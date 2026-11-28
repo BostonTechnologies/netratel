@@ -816,11 +816,7 @@
 
             var lockedFolder = EffectiveFolderPath;
             var schedule = _scheduleDirty ? ScheduleDraft() : null;
-            if (_scheduleEnabled && schedule is not null)
-            {
-                await RefreshSchedulePreviewAsync(debounce: false);
-                if (_scheduleError is not null) { _detailsTab = 5; return; }
-            }
+            if (_jobId is not null && schedule is not null) _schedulePreviewCancellation?.Cancel();
 
             JobDto job;
             if (_jobId == null)

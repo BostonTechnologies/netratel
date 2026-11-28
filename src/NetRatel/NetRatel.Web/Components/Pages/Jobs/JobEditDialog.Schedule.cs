@@ -69,10 +69,8 @@ public partial class JobEditDialog
         if (!_scheduleEnabled) return _savedSchedule is not null || _scheduleDirty ? new(false) : null;
         if (!_scheduleCronMode && _schedulePreset is DailySchedule or WeekdaySchedule)
         {
-            var expression = MakeDailyExpression();
-            if (expression is not null) return new(true, _scheduleTimeZoneId, CronExpression: expression);
             return new(true, _scheduleTimeZoneId, _scheduleTime?.ToString(@"hh\:mm", CultureInfo.InvariantCulture),
-                _selectedScheduleDays.Select(day => day.ToString()).ToArray());
+                ScheduleDays.Where(_selectedScheduleDays.Contains).Select(day => day.ToString()).ToArray(), MakeDailyExpression());
         }
         return new(true, _scheduleTimeZoneId, CronExpression: _scheduleExpression);
     }
