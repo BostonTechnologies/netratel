@@ -123,7 +123,9 @@ public static class NetRatelMcpCatalog
             var index = result.FindIndex(tool => tool.Name == group.Key);
             if (index >= 0)
                 result[index] = result[index] with { Operations = [.. result[index].Operations, .. operations],
-                    Description = result[index].Description + " metadata reads hostname, friendlyName and tags with telemetry.read; set_metadata replaces operator labels with client.manage and confirm: true. Labels do not grant MCP target-policy authority." };
+                    Description = result[index].Description + (group.Key == "netratel_jobs"
+                        ? " Schedule operations use a tenant-level job policy. schedule_preview validates a cron draft without changing state. schedule_get and schedule_occurrences read one job. schedule_update and schedule_activate require confirmation, the current schedule revision and an explicit recurring-execution grant."
+                        : " metadata reads hostname, friendlyName and tags with telemetry.read; set_metadata replaces operator labels with client.manage and confirm: true. Labels do not grant MCP target-policy authority.") };
             else
             {
                 var writes = group.Any(operation => operation.Mutation);

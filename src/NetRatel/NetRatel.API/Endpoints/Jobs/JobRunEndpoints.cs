@@ -133,7 +133,7 @@ public static partial class JobRunEndpoints
         TargetPlanDigest = run.TargetPlanDigest, DefinitionDigest = run.DefinitionDigest,
         TargetSource = run.TargetSource, ExecutionPolicy = run.ExecutionPolicy,
         TargetCount = run.TargetCount, EffectiveConcurrency = run.EffectiveConcurrency,
-        NodeCounts = run.NodeCounts, NodesTotalCount = run.TargetCount
+        NodeCounts = run.NodeCounts, NodesTotalCount = run.TargetCount, Scheduling = run.Scheduling
     };
     private static bool Terminal(JobRunState s) => s is JobRunState.Succeeded or JobRunState.Failed or JobRunState.Cancelled or JobRunState.TimedOut or JobRunState.Unknown;
     private static long? Micros(DateTimeOffset? value) => value?.ToUnixTimeMilliseconds() * 1000;

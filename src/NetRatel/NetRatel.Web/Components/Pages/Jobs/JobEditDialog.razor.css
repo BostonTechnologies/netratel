@@ -43,3 +43,11 @@
 @media (pointer: coarse) {
     .jobs-editor-container ::deep .jobs-editor-row-actions .mud-icon-button { width: 44px; height: 44px; }
 }
+
+.jobs-schedule-preview {
+    margin: 0.25rem 0 0;
+    padding-inline-start: 1.4rem;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}

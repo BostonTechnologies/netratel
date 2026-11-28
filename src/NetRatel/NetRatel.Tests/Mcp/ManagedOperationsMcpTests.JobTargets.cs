@@ -23,10 +23,37 @@ public sealed partial class ManagedOperationsMcpTests
             schema.Should().Be(stdio[name].ProtocolTool.InputSchema.GetRawText());
             schema.Should().NotContain("\"$ref\"");
         }
-        http["netratel_jobs"].ProtocolTool.InputSchema.GetRawText().Should().Contain("threadCount").And.Contain("nodeFailurePolicy").And.Contain("RuntimeInput");
+        http["netratel_jobs"].ProtocolTool.InputSchema.GetRawText().Should().Contain("threadCount").And.Contain("nodeFailurePolicy").And.Contain("RuntimeInput")
+            .And.Contain("schedule_preview").And.Contain("cronExpression").And.Contain("expectedRevision");
         http["netratel_job_runs"].ProtocolTool.InputSchema.GetRawText().Should().Contain("runtimeTarget").And.Contain("nodeAgentId").And.Contain("stepRunId");
         ManagedOperationCatalog.Find("netratel_execution_groups", "list")!.Permission.Should().Be("tenant.admin");
         ManagedOperationCatalog.Find("netratel_job_targets", "groups")!.Permission.Should().Be("job.manage");
+    }
+
+    [Theory]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    public async Task Schedule_preview_and_confirmed_update_share_typed_managed_job_routes(NetRatelMcpTransport transport)
+    {
+        var client = new RecordingClient();
+        var tools = Tools(client, transport);
+        var schedule = new JobScheduleDto(true, "UTC", CronExpression: JobSchedulePresets.Every30Seconds);
+        var preview = JsonSerializer.SerializeToElement(new { tenantId = 7, data = schedule }, ManagedOperationCatalog.JsonOptions);
+        Assert.True((await tools.netratel_jobs("schedule_preview", preview)).Success);
+        Assert.EndsWith("/netratel_jobs/schedule_preview", client.Calls.Single().Path);
+
+        var update = JsonSerializer.SerializeToElement(new { tenantId = 7, data = new
+        {
+            jobId = "9007199254740993", expectedRevision = 2, schedule
+        } }, ManagedOperationCatalog.JsonOptions);
+        Assert.True((await tools.netratel_jobs("schedule_update", update)).RequiresConfirmation);
+        Assert.True((await tools.netratel_jobs("schedule_update", update, confirm: true)).Success);
+        var request = client.Calls.Last();
+        Assert.EndsWith("/netratel_jobs/schedule_update", request.Path);
+        Assert.True(request.Body!["confirm"]!.GetValue<bool>());
+        Assert.Equal("9007199254740993", request.Body["request"]!["data"]!["jobId"]!.GetValue<string>());
+        Assert.Equal(JobSchedulePresets.Every30Seconds,
+            request.Body["request"]!["data"]!["schedule"]!["cronExpression"]!.GetValue<string>());
     }
 
     [Theory]

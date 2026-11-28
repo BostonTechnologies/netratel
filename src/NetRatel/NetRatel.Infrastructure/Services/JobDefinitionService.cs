@@ -72,6 +72,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             UpdatedAtUtc = now
         };
 
+        ApplyScheduleState(job, command.ScheduleState);
         _db.Jobs.Add(job);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
@@ -114,9 +115,15 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (command.Name is not null) job.Name = command.Name.Trim();
         if (command.FolderPath is not null) job.FolderPath = NormalizeFolder(command.FolderPath);
         if (command.Description is not null) job.Description = NormalizeNullable(command.Description);
-        if (command.TenantId.HasValue) job.TenantId = command.TenantId;
+        if (command.TenantId.HasValue && command.TenantId != job.TenantId)
+        {
+            job.TenantId = command.TenantId;
+            job.LastScheduleOccurrenceAtUtc = null;
+            job.LastScheduleOccurrenceJson = null;
+        }
         if (command.Target is null && command.ClientIdentity is not null) job.ClientIdentity = command.ClientIdentity.Trim();
         if (command.OptionsJson is not null) job.OptionsJson = NormalizeNullable(command.OptionsJson);
+        ApplyScheduleState(job, command.ScheduleState);
         job.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
         if (shellCompatibility is not null)
@@ -148,6 +155,9 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
 
         var retiredAt = DateTimeOffset.UtcNow;
         job.DeletedAtUtc = retiredAt;
+        job.NextScheduledAtUtc = null;
+        if (job.ScheduleActivation == JobScheduleActivation.Active)
+            job.ScheduleActivation = JobScheduleActivation.Disabled;
         job.UpdatedAtUtc = retiredAt;
         var operatorOwner = await _db.McpOperatorJobs.SingleOrDefaultAsync(x => x.JobId == job.Id, ct);
         if (operatorOwner is not null)
@@ -521,8 +531,18 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             row.AgentId)
         {
             Target = ReadTarget(row.TargetJson),
-            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson)
+            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson),
+            ScheduleState = new(row.ScheduleRevision, row.ScheduleActivation,
+                row.NextScheduledAtUtc, row.LastScheduleOccurrenceJson)
         };
+
+    private static void ApplyScheduleState(JobDefinition job, JobDefinitionScheduleState? state)
+    {
+        if (state is null) return;
+        job.ScheduleRevision = state.Revision;
+        job.ScheduleActivation = state.Activation;
+        job.NextScheduledAtUtc = state.NextScheduledAtUtc;
+    }
 
     private static JobParameterInfo Map(JobParameterDefinition row)
         => new(
@@ -561,7 +581,9 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             row.AgentId)
         {
             Target = ReadTarget(row.TargetJson),
-            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson)
+            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson),
+            ScheduleState = new(row.ScheduleRevision, row.ScheduleActivation,
+                row.NextScheduledAtUtc, row.LastScheduleOccurrenceJson)
         };
 
     private static Expression<Func<JobParameterDefinition, JobParameterInfo>> MapParam() =>

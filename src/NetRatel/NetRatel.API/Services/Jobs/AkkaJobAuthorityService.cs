@@ -30,6 +30,8 @@ public interface IAkkaJobAuthorityService
     Task<JobRunInfo> StartAsync(ulong jobId, RunJobRequest request, CancellationToken cancellationToken);
     Task<JobRunInfo> StartScheduledAsync(ulong jobId, string occurrenceId, CancellationToken cancellationToken)
         => StartAsync(jobId, new("hangfire:schedule", null, null), cancellationToken);
+    Task<JobRunInfo> StartScheduledAsync(JobScheduleAdmission scheduled, CancellationToken cancellationToken)
+        => throw new NotSupportedException("Durable schedule admission is unavailable.");
     Task<JobRunInfo> StartAggregateNodeAsync(ulong nativeRunId, CancellationToken cancellationToken)
         => throw new NotSupportedException("Durable aggregate node admission is unavailable.");
     Task<JobRunInfo> StartRequestAsync(ulong jobId, RunJobRequest request, int recordedRequestId, CancellationToken cancellationToken)
@@ -144,6 +146,8 @@ public sealed class AkkaJobAuthorityService(
             throw new InvalidOperationException("Flow execution identity requires canonical keyed admission.");
         if (request.StartedBy?.Trim().StartsWith("aggregate-node:", StringComparison.Ordinal) == true)
             throw new InvalidOperationException("Native aggregate node identities are server-owned.");
+        if (request.StartedBy?.Trim() is JobScheduleAdmission.Source or "hangfire:schedule")
+            throw new InvalidOperationException("Scheduled execution identities are server-owned.");
         if (!string.IsNullOrWhiteSpace(request.ClientIdentityOverride))
             throw new InvalidOperationException("A fixed job cannot be retargeted through ClientIdentityOverride.");
         var definition = await jobDefinitions.GetAsync(jobId, cancellationToken);
@@ -163,6 +167,11 @@ public sealed class AkkaJobAuthorityService(
         return (aggregates ?? throw new InvalidOperationException("Occurrence-safe schedule admission is unavailable."))
             .StartFreshAsync(jobId, new("hangfire:schedule", null, null), cancellationToken, occurrenceId);
     }
+
+    public Task<JobRunInfo> StartScheduledAsync(JobScheduleAdmission scheduled, CancellationToken cancellationToken)
+        => (aggregates ?? throw new InvalidOperationException("Occurrence-safe schedule admission is unavailable."))
+            .StartFreshAsync(scheduled.JobId, new(JobScheduleAdmission.Source, null, null), cancellationToken,
+                scheduled.OccurrenceKey, scheduled);
 
     public Task<JobRunInfo> StartAggregateNodeAsync(ulong nativeRunId, CancellationToken cancellationToken)
         => OwnAsync(nativeRunId, async ct =>

@@ -511,6 +511,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
         public AggregateAccess Access { get; } = new();
         public SyntheticGateway Gateway { get; private set; } = null!;
         public ClaimCommitCrash ClaimCrash { get; } = new();
+        public ScheduleTestWakeup Wakeups { get; } = new();
         private ServiceProvider? originalServices;
         public IJobRuntimeRouter NativeRouter => _native;
         public void UseServices(ServiceProvider services) { originalServices ??= Services; Services = services; }
@@ -529,7 +530,13 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
             services.AddSingleton(new OwnershipPolicy(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10)));
             services.AddSingleton<IClientConnectionEpochStore, ClientConnectionEpochStore>();
             services.AddSingleton<IHttpContextAccessor>(new FixtureHttpContext { HttpContext = new DefaultHttpContext { User = Principal } });
-            services.AddSingleton<IJobAggregateWakeup, NoWakeup>(); services.AddSingleton<JobAuthorityIdGenerator>();
+            services.AddSingleton<IJobAggregateWakeup>(h.Wakeups); services.AddSingleton<JobAuthorityIdGenerator>();
+            services.AddOptions<JobScheduleSettings>();
+            services.AddSingleton<JobScheduleCron>();
+            services.AddScoped<JobScheduleClock>();
+            services.AddScoped<JobScheduleConfiguration>();
+            services.AddScoped<JobScheduleStore>();
+            services.AddScoped<JobScheduleDispatcher>();
             services.AddOptions<JobAggregateOptions>(); services.AddNetRatelJobObservationPersistence();
             services.AddScoped<IJobDefinitionService, JobDefinitionService>(); services.AddScoped<IJobRunService, JobRunService>();
             services.AddScoped<IScriptService, NoScripts>(); services.AddScoped<IJobExecutionSnapshotCapture, PinnedJobExecutionSnapshotCapture>();

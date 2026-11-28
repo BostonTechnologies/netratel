@@ -172,6 +172,18 @@
             <summary>Run details and inputs</summary>
             <MudStack Spacing="2" Class="pa-3">
                 <MudText Typo="Typo.caption">Started by @(_run.StartedBy ?? "Unknown") · Created @FormatTimestamp(_run.CreatedAtMicros) · Started @FormatTimestamp(_run.StartedAtMicros) · @(_run.Status == JobRunStatusDto.Unknown ? "Reconciled" : "Completed") @FormatTimestamp(_run.CompletedAtMicros)</MudText>
+                @if (_run.Scheduling is { } scheduling)
+                {
+                    <MudText Typo="Typo.caption">
+                        Scheduled @scheduling.ScheduledAtUtc.ToString("yyyy-MM-dd HH:mm:ss 'UTC'") ·
+                        Admitted @scheduling.AdmittedAtUtc.ToString("HH:mm:ss.fff 'UTC'") ·
+                        Dispatch lag @scheduling.DispatchLagSeconds.ToString("0.000") s
+                    </MudText>
+                    @if (scheduling.ExecutionStartLagSeconds is { } lag)
+                    {
+                        <MudText Typo="Typo.caption">Execution-start lag @lag.ToString("0.000") s</MudText>
+                    }
+                }
                 @if (!string.IsNullOrWhiteSpace(_run.Error))
                 {
                     <pre class="job-run-diagnostic-text">@BoundText(_run.Error)</pre>

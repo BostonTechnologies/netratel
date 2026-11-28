@@ -266,53 +266,119 @@
                         </NoRecordsContent>
                     </MudTable>
                 </MudTabPanel>
-<MudTabPanel Text="Schedule" Icon="@Icons.Material.Filled.Schedule">
-                                    <MudStack Spacing="2">
-                                        <MudSwitch T="bool"
-                                                   @bind-Value="_scheduleEnabled"
-                                                   Color="Color.Primary"
-                                                   Label="Run on a schedule" />
+                <MudTabPanel Text="Schedule" Icon="@Icons.Material.Filled.Schedule">
+                    <MudStack Spacing="2">
+                        <MudSwitch T="bool" Value="_scheduleEnabled" ValueChanged="SetScheduleEnabled"
+                                   Color="Color.Primary" Label="Run on a schedule" />
+                        @if (_savedSchedule is { } savedSchedule && JobId.HasValue)
+                        {
+                            <MudText Typo="Typo.body2">@ScheduleStateLabel(savedSchedule.Activation)</MudText>
+                            @if (savedSchedule.NextScheduledAtUtc is { } next)
+                            {
+                                <MudText Typo="Typo.caption">Next @next.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")</MudText>
+                            }
+                            @if (savedSchedule.Activation == JobScheduleActivation.PendingActivation)
+                            {
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ActivateScheduleAsync"
+                                           Disabled="@(!_scheduleEnabled || _scheduleDirty || DefinitionSnapshot != _savedDefinition || _isSaving)">
+                                    Activate saved schedule
+                                </MudButton>
+                            }
+                        }
 
-                                        <MudSelect T="SchedulePreset"
-                                                   Label="Repeat"
-                                                   @bind-Value="_schedulePreset"
-                                                   Variant="Variant.Outlined"
-                                                   Margin="Margin.Dense"
-                                                   Disabled="@(!_scheduleEnabled)">
-                                            <MudSelectItem Value="@SchedulePreset.EveryDay">Every day</MudSelectItem>
-                                            <MudSelectItem Value="@SchedulePreset.SelectedDays">Selected days</MudSelectItem>
-                                        </MudSelect>
+                        <MudGrid Spacing="2">
+                            <MudItem xs="12" sm="6">
+                                <MudRadioGroup T="bool" Value="_scheduleCronMode" ValueChanged="SetScheduleMode"
+                                               Disabled="@(!_scheduleEnabled)" aria-label="Schedule editor mode">
+                                    <MudRadio T="bool" Value="@false" Dense="true">Presets</MudRadio>
+                                    <MudRadio T="bool" Value="@true" Dense="true">Cron expression</MudRadio>
+                                </MudRadioGroup>
+                            </MudItem>
+                            <MudItem xs="12" sm="6">
+                                <MudAutocomplete T="string" Label="Time zone" Value="_scheduleTimeZoneId"
+                                                 ValueChanged="SetScheduleZone" SearchFunc="SearchScheduleZones"
+                                                 CoerceValue="false" MaxItems="15" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                                 Disabled="@(!_scheduleEnabled)" />
+                            </MudItem>
+                        </MudGrid>
 
-                                        @if (_schedulePreset == SchedulePreset.SelectedDays)
-                                        {
-                                            <MudGrid Spacing="1">
-                                                @foreach (var day in ScheduleDays)
-                                                {
-                                                    <MudItem xs="6">
-                                                        <MudCheckBox T="bool"
-                                                                     Value="@IsScheduleDaySelected(day)"
-                                                                     ValueChanged="@(value => SetScheduleDay(day, value))"
-                                                                     Disabled="@(!_scheduleEnabled)"
-                                                                     Label="@day.ToString()" />
-                                                    </MudItem>
-                                                }
-                                            </MudGrid>
-                                        }
+                        @if (_scheduleCronMode)
+                        {
+                            <MudTextField T="string" Label="Cron expression" Value="_scheduleExpression"
+                                          ValueChanged="SetScheduleExpression" Immediate="true" MaxLength="160"
+                                          Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(!_scheduleEnabled)"
+                                          Error="@(_scheduleError is not null)"
+                                          HelperText="Use five fields (minute first) or six fields (seconds first). Try */5 * * * * or */30 * * * * *." />
+                        }
+                        else
+                        {
+                            <MudSelect T="string" Label="Repeat" Value="_schedulePreset" ValueChanged="SetSchedulePreset"
+                                       Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(!_scheduleEnabled)">
+                                @if (_schedulePreset.Length == 0)
+                                {
+                                    <MudSelectItem T="string" Value="@string.Empty" Disabled="true">Choose a preset to replace the expression</MudSelectItem>
+                                }
+                                @foreach (var expression in FixedSchedulePresets)
+                                {
+                                    <MudSelectItem T="string" Value="@expression">@JobSchedulePresets.Describe(expression)</MudSelectItem>
+                                }
+                                <MudSelectItem T="string" Value="@DailySchedule">Daily at a selected time</MudSelectItem>
+                                <MudSelectItem T="string" Value="@WeekdaySchedule">Selected weekdays at a selected time</MudSelectItem>
+                            </MudSelect>
+                            @if (_schedulePreset.Length == 0)
+                            {
+                                <MudText Typo="Typo.caption">Current expression <code>@_scheduleExpression</code></MudText>
+                            }
+                            @if (_schedulePreset is DailySchedule or WeekdaySchedule)
+                            {
+                                <MudTimePicker Label="Local time" Time="_scheduleTime" TimeChanged="OnScheduleTimeChanged"
+                                               Variant="Variant.Outlined" Margin="Margin.Dense" AmPm="false"
+                                               Disabled="@(!_scheduleEnabled)" />
+                            }
+                            @if (_schedulePreset == WeekdaySchedule)
+                            {
+                                <MudGrid Spacing="1">
+                                    @foreach (var day in ScheduleDays)
+                                    {
+                                        <MudItem xs="6" sm="4" md="3">
+                                            <MudCheckBox T="bool" Value="@_selectedScheduleDays.Contains(day)"
+                                                         ValueChanged="@(value => SetScheduleDay(day, value))"
+                                                         Dense="true" Disabled="@(!_scheduleEnabled)" Label="@day.ToString()" />
+                                        </MudItem>
+                                    }
+                                </MudGrid>
+                            }
+                        }
 
-                                        <MudTimePicker Label="Run time"
-                                                       Time="_scheduleTime"
-                                                       TimeChanged="OnScheduleTimeChanged"
-                                                       Variant="Variant.Outlined"
-                                                       Margin="Margin.Dense"
-                                                       AmPm="false"
-                                                       Disabled="@(!_scheduleEnabled)" />
-
-                                        <MudPaper Class="pa-2 jobs-editor-folder-preview" Outlined="true">
-                                            <MudText Typo="Typo.caption" Class="jobs-editor-field-caption">Timezone</MudText>
-                                            <MudText Typo="Typo.body2">@_scheduleTimeZoneId</MudText>
-                                        </MudPaper>
-                                    </MudStack>
-                                </MudTabPanel>
+                        @if (_savedSchedule is not null && JobId.HasValue && _scheduleEnabled)
+                        {
+                            <MudCheckBox T="bool" @bind-Value="_reauthorizeSchedule" Dense="true"
+                                         Label="Reauthorize with my current identity" />
+                        }
+                        @if (_scheduleError is not null)
+                        {
+                            <MudAlert Severity="Severity.Error" Dense="true" role="alert">@_scheduleError</MudAlert>
+                        }
+                        @if (_schedulePreview is { } preview && _scheduleEnabled)
+                        {
+                            <div aria-live="polite">
+                                <MudText Typo="Typo.subtitle2">@preview.Summary</MudText>
+                                <MudText Typo="Typo.caption">Minimum interval @preview.MinimumIntervalSeconds seconds</MudText>
+                                <MudText Typo="Typo.subtitle2" Class="mt-2">Next executions</MudText>
+                                <ol class="jobs-schedule-preview">
+                                    @foreach (var time in preview.NextOccurrences)
+                                    {
+                                        <li>@time.Local.ToString("ddd dd MMM HH:mm:ss zzz") · @time.Utc.ToString("dd MMM HH:mm:ss 'UTC'")</li>
+                                    }
+                                </ol>
+                            </div>
+                        }
+                        @if (_scheduleEnabled)
+                        {
+                            <MudText Typo="Typo.caption">Executions are skipped when the admission window has passed or another scheduled run is still active.</MudText>
+                        }
+                    </MudStack>
+                </MudTabPanel>
             </MudTabs>
             </fieldset>
         </div>
@@ -337,12 +403,6 @@
     [Parameter] public ulong? CloneFromJobId { get; set; }
     [Parameter] public string? SuggestedFolder { get; set; }
 
-    private enum SchedulePreset
-    {
-        EveryDay,
-        SelectedDays
-    }
-
     private ulong? _jobId;
     private bool _isSaving;
     private bool _isLoading = true;
@@ -359,10 +419,9 @@
         Name = _name, Description = _description, TenantId = _selectedTenant?.Id, Environment = _environment,
         Target = _target, ExecutionPolicy = CurrentExecutionPolicy, Folder = _folderSubfolder,
         ExpectedMinutes = _expectedRuntimeMinutes, GraceMinutes = _graceRuntimeMinutes,
-        ScheduleEnabled = _scheduleEnabled, ScheduleTimeZone = _scheduleTimeZoneId, SchedulePreset = _schedulePreset, ScheduleTime = _scheduleTime,
-        ScheduleDays = _selectedScheduleDays.OrderBy(day => day).ToArray()
+        Schedule = ScheduleDraft()
     });
-    private bool HasDefinitionChanges => DefinitionSnapshot != _savedDefinition;
+    private bool HasDefinitionChanges => DefinitionSnapshot != _savedDefinition || _reauthorizeSchedule;
     private string _name = string.Empty;
     private string? _description;
     private string? _validationMessage;
@@ -373,7 +432,6 @@
     private bool _isCloneDraft;
     private int _expectedRuntimeMinutes = 30;
     private int _graceRuntimeMinutes;
-    private string _scheduleTimeZoneId = "Africa/Johannesburg";
     private int? _originalExpectedSeconds;
     private int? _originalGraceSeconds;
     private int? _originalHardTimeoutSeconds;
@@ -386,22 +444,6 @@
     private int EffectiveHardTimeoutSeconds => _originalHardTimeoutSeconds.HasValue && _expectedRuntimeMinutes == _loadedExpectedMinutes && _graceRuntimeMinutes == _loadedGraceMinutes
         ? _originalHardTimeoutSeconds.Value : EffectiveExpectedSeconds + EffectiveGraceSeconds;
     private readonly Dictionary<ulong, ScriptSummaryDto> _scriptSummaries = new();
-    private static readonly DayOfWeek[] ScheduleDays =
-    [
-        DayOfWeek.Monday,
-        DayOfWeek.Tuesday,
-        DayOfWeek.Wednesday,
-        DayOfWeek.Thursday,
-        DayOfWeek.Friday,
-        DayOfWeek.Saturday,
-        DayOfWeek.Sunday
-    ];
-    private bool _scheduleEnabled;
-    private bool _hadSchedule;
-    private SchedulePreset _schedulePreset = SchedulePreset.EveryDay;
-    private TimeSpan? _scheduleTime = new(8, 0, 0);
-    private HashSet<DayOfWeek> _selectedScheduleDays = ScheduleDays.ToHashSet();
-
     // --- Tenant / Client Selection State ---
     private List<TenantDto> _tenants = new();
     private TenantDto? _selectedTenant;
@@ -504,6 +546,7 @@
         }
         _savedDefinition = DefinitionSnapshot;
         _isLoading = false;
+        await RefreshSchedulePreviewAsync(debounce: false);
     }
 
     private async Task LoadTenantsAsync()
@@ -598,6 +641,7 @@
 
             await LoadScriptSummariesAsync();
             _isCloneDraft = true;
+            _scheduleDirty = job.Schedule is not null;
         }
         catch (Exception ex)
         {
@@ -617,7 +661,7 @@
         return Task.FromResult(result);
     }
 
-    private void OnTenantChanged(TenantDto? tenant)
+    private async Task OnTenantChanged(TenantDto? tenant)
     {
         if (tenant?.Id != _selectedTenant?.Id) _runAs = null;
         _selectedTenant = tenant;
@@ -633,6 +677,7 @@
         SetSubfolder(string.Empty, isUserOverride: false);
 
         StateHasChanged();
+        await RefreshSchedulePreviewAsync();
     }
 
     private void OnEnvironmentChanged(ClientEnvironment? env)
@@ -770,11 +815,11 @@
             }
 
             var lockedFolder = EffectiveFolderPath;
-            var schedule = BuildScheduleRequest();
-            if (_scheduleEnabled && schedule is null)
+            var schedule = _scheduleDirty ? ScheduleDraft() : null;
+            if (_scheduleEnabled && schedule is not null)
             {
-                _validationMessage = "Select at least one schedule day and a run time.";
-                return;
+                await RefreshSchedulePreviewAsync(debounce: false);
+                if (_scheduleError is not null) { _detailsTab = 5; return; }
             }
 
             JobDto job;
@@ -844,12 +889,18 @@
                     HardTimeoutSeconds: EffectiveHardTimeoutSeconds,
                     Schedule: schedule,
                     AgentId: PreserveLegacyTarget ? _definitionOrigin!.AgentId : finalAgentId,
-                    Environment: _environment) { Target = PreserveLegacyTarget ? null : _target, ExecutionPolicy = UpdatedExecutionPolicy };
+                    Environment: _environment) { Target = PreserveLegacyTarget ? null : _target, ExecutionPolicy = UpdatedExecutionPolicy,
+                    ReauthorizeSchedule = _reauthorizeSchedule };
                 job = await JobApi.UpdateJobAsync(_jobId.Value, req);
                 _savedDefinition = DefinitionSnapshot;
                 _savedJob = job;
                 MudDialog.Close(DialogResult.Ok(job));
             }
+        }
+        catch (JobScheduleApiException error)
+        {
+            _scheduleError = error.Message;
+            _detailsTab = 5;
         }
         catch (Exception ex)
         {
@@ -898,87 +949,6 @@
         _loadedGraceMinutes = _graceRuntimeMinutes;
     }
 
-    private void ApplySchedule(JobScheduleDto? schedule)
-    {
-        _hadSchedule = schedule is not null;
-        _scheduleTimeZoneId = string.IsNullOrWhiteSpace(schedule?.TimeZoneId) ? "Africa/Johannesburg" : schedule.TimeZoneId;
-        if (schedule is null)
-        {
-            _scheduleEnabled = false;
-            _schedulePreset = SchedulePreset.EveryDay;
-            _scheduleTime = new TimeSpan(8, 0, 0);
-            _selectedScheduleDays = ScheduleDays.ToHashSet();
-            return;
-        }
-
-        _scheduleEnabled = schedule.Enabled;
-        _scheduleTime = TimeSpan.TryParse(schedule.TimeOfDay, out var parsedTime)
-            ? parsedTime
-            : new TimeSpan(8, 0, 0);
-
-        var selectedDays = schedule.DaysOfWeek
-            .Select(day => Enum.TryParse<DayOfWeek>(day, ignoreCase: true, out var parsedDay) ? parsedDay : (DayOfWeek?)null)
-            .Where(day => day.HasValue)
-            .Select(day => day!.Value)
-            .ToHashSet();
-
-        _selectedScheduleDays = selectedDays.Count == 0
-            ? ScheduleDays.ToHashSet()
-            : selectedDays;
-        _schedulePreset = _selectedScheduleDays.Count == ScheduleDays.Length
-            ? SchedulePreset.EveryDay
-            : SchedulePreset.SelectedDays;
-    }
-
-    private JobScheduleDto? BuildScheduleRequest()
-    {
-        if (!_scheduleEnabled && !_hadSchedule)
-        {
-            return null;
-        }
-
-        if (_scheduleTime is null)
-        {
-            return null;
-        }
-
-        var days = _schedulePreset == SchedulePreset.EveryDay
-            ? ScheduleDays
-            : ScheduleDays.Where(_selectedScheduleDays.Contains).ToArray();
-
-        if (days.Length == 0)
-        {
-            return null;
-        }
-
-        return new JobScheduleDto(
-            _scheduleEnabled,
-            _scheduleTimeZoneId,
-            $"{_scheduleTime.Value.Hours:00}:{_scheduleTime.Value.Minutes:00}",
-            days.Select(day => day.ToString()).ToList());
-    }
-
-    private bool IsScheduleDaySelected(DayOfWeek day) => _selectedScheduleDays.Contains(day);
-
-    private void SetScheduleDay(DayOfWeek day, bool selected)
-    {
-        if (selected)
-        {
-            _selectedScheduleDays.Add(day);
-        }
-        else
-        {
-            _selectedScheduleDays.Remove(day);
-        }
-    }
-
-    private void OnScheduleTimeChanged(TimeSpan? time)
-    {
-        _scheduleTime = time;
-    }
-
-    // --- Standard Helpers (Same as previous) ---
-
     private async Task CancelAsync()
     {
         if (_isSaving || _detailsBusy || _parameterDialogOpen) return;
@@ -1016,6 +986,7 @@
 
     public void Dispose()
     {
+        _schedulePreviewCancellation?.Cancel();
         _disposeCts.Cancel();
         _disposeCts.Dispose();
     }

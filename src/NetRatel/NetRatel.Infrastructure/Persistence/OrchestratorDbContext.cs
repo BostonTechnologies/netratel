@@ -64,6 +64,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
     public DbSet<ExecutionGroupMemberRecord> ExecutionGroupMembers => Set<ExecutionGroupMemberRecord>();
     public DbSet<ExecutionGroupAuditRecord> ExecutionGroupAudits => Set<ExecutionGroupAuditRecord>();
     public DbSet<JobDefinition> Jobs => Set<JobDefinition>();
+    public DbSet<JobScheduleOccurrenceRecord> JobScheduleOccurrences => Set<JobScheduleOccurrenceRecord>();
     public DbSet<JobParameterDefinition> JobParameters => Set<JobParameterDefinition>();
     public DbSet<JobStepDefinition> JobSteps => Set<JobStepDefinition>();
     public DbSet<JobRunRecord> JobRuns => Set<JobRunRecord>();
@@ -228,6 +229,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         modelBuilder.ConfigureExecutionGroupModel();
         modelBuilder.ConfigureJobRunControlModel();
         modelBuilder.ConfigureJobAggregateModel();
+        modelBuilder.ConfigureJobScheduleModel();
         modelBuilder.ConfigureMcpJobTargetReservations();
         modelBuilder.ConfigureJobGatewayLifecycleReceiptModel();
         modelBuilder.ConfigureClientConnectionOwnershipModel();

@@ -235,3 +235,15 @@ original durable key ring alongside the database; missing keys fail recovery
 with a value-free error. The migration refuses destructive downgrade once
 protected payloads exist. See [self-hosting](../deployment/SELF_HOSTING.md)
 for durable storage and backup requirements.
+
+## Recurring job schedules
+
+Job definitions return a canonical cron expression, named time zone, server-owned
+revision and activation state, next due UTC instant, and previous occurrence.
+Schedule validation and preview use `POST /api/v1/jobs/schedule/preview`.
+The existing definition write operations accept the same schedule input. A
+standalone schedule update uses `PUT /api/v1/jobs/{id}/schedule` and activation
+uses `POST /api/v1/jobs/{id}/schedule/activate`. The tenant-filtered outcome
+ledger is available at `GET /api/v1/jobs/{id}/schedule/occurrences`.
+See [recurring schedules](../operations/JOBS.md#recurring-schedules) for
+request examples and upgrade behavior.

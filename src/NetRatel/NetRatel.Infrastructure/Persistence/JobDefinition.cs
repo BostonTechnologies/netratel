@@ -1,3 +1,5 @@
+using NetRatel.Shared.Contracts.Jobs;
+
 namespace NetRatel.Infrastructure.Persistence;
 
 public sealed class JobDefinition
@@ -11,6 +13,11 @@ public sealed class JobDefinition
     // Retained only to display historical definitions that predate Agent targeting.
     public string ClientIdentity { get; set; } = string.Empty;
     public string? OptionsJson { get; set; }
+    public long ScheduleRevision { get; set; }
+    public JobScheduleActivation ScheduleActivation { get; set; }
+    public DateTimeOffset? NextScheduledAtUtc { get; set; }
+    public DateTimeOffset? LastScheduleOccurrenceAtUtc { get; set; }
+    public string? LastScheduleOccurrenceJson { get; set; }
     public string? TargetJson { get; set; }
     public string? ExecutionPolicyJson { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }

@@ -67,6 +67,8 @@ public record JobRunDto(
     public int TargetCount { get; init; }
     public int EffectiveConcurrency { get; init; }
     public JobRunNodeCountsDto? NodeCounts { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduledJobRunDto? Scheduling { get; init; }
     public IReadOnlyList<JobRunNodeDto>? Nodes { get; init; }
     public int NodesTotalCount { get; init; }
 }

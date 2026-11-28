@@ -625,3 +625,11 @@ The existing inline alternative is `--body '{"expectedRevision":4}'`. Both MCP t
 Omitted/false confirmation performs an authorized metadata-only preview with the exact flow UUID, expected/current revisions and deletion/retention semantics. The name appears only with current read authority. Unauthorized calls reveal no existence, name or graph. Confirmed execution rechecks the current actor, credential, policy, tenant, instance/environment/resource constraints and revision; preview is not durable permission and `confirm=true` grants no authority.
 
 AI clients must have explicit user deletion intent, discover the exact authorized target and revision, and explain that future processing stops while history follows existing retention. Never guess IDs, automatically clean up flows, or bulk delete. Deleted/already-deleted results describe persisted state. Permission/policy denial, stale revision and unfinished-work conflicts are structured failures. On transport uncertainty, reconcile the exact same intent through preview before retrying; never silently select a newer revision. See [Flows lifecycle and retention](../operations/FLOWS.md#delete-a-flow) for terminal unknown-delivery rules and retained historical routes.
+
+## Recurring job scheduling
+
+The `jobs schedule-preview`, `schedule-update`, `schedule-activate`, and
+`schedule-occurrences` commands share the job API contracts. HTTP and stdio MCP
+expose the corresponding operations on `netratel_jobs`. The
+[Jobs schedule guide](../operations/JOBS.md#recurring-schedules) covers CLI syntax,
+confirmed MCP writes, and the required application and tenant policy grants.

@@ -110,6 +110,7 @@
                             <MudTh>Workflow</MudTh>
                             <MudTh>Tenant / folder</MudTh>
                             <MudTh>Target / environment</MudTh>
+                            <MudTh>Schedule</MudTh>
                             <MudTh>Updated</MudTh>
                             <MudTh Class="text-right">Actions</MudTh>
                         </HeaderContent>
@@ -132,6 +133,27 @@
                             <MudTd DataLabel="Target / environment">
                                 <MudTooltip Text="@GetClientTooltip(context)"><span>@GetClientDisplayText(context)</span></MudTooltip>
                                 <MudText Typo="Typo.caption" Color="Color.Secondary">@(context.Environment?.ToShortLabel() ?? "Unknown environment")</MudText>
+                            </MudTd>
+                            <MudTd DataLabel="Schedule">
+                                @if (context.Schedule is { } schedule)
+                                {
+                                    <MudText Typo="Typo.body2">@ScheduleLabel(schedule)</MudText>
+                                    @if (schedule.NextScheduledAtUtc is { } next)
+                                    {
+                                        <MudText Typo="Typo.caption">Next @next.ToString("dd MMM HH:mm:ss 'UTC'")</MudText>
+                                    }
+                                    @if (schedule.PreviousOccurrence is { } previous)
+                                    {
+                                        <MudText Typo="Typo.caption">Previous @OccurrenceLabel(previous.Outcome)</MudText>
+                                    }
+                                    <span @onclick:stopPropagation="true">
+                                        <MudButton Size="Size.Small" OnClick="@(() => ShowScheduleHistoryAsync(context))">Occurrences</MudButton>
+                                    </span>
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.caption">Off</MudText>
+                                }
                             </MudTd>
                             <MudTd DataLabel="Updated">@FormatTimestamp(context.UpdatedAtMicros)</MudTd>
                             <MudTd DataLabel="Actions" Class="text-right">
@@ -163,6 +185,60 @@
                             <MudTablePager PageSizeOptions="new int[] { 10, 20, 50 }" />
                         </PagerContent>
                     </MudTable>
+                }
+                @if (_scheduleHistoryJob is { } historyJob)
+                {
+                    <MudPaper Outlined="true" Class="pa-3" aria-label="Schedule occurrences">
+                        <MudStack Row="true" AlignItems="AlignItems.Center">
+                            <MudText Typo="Typo.subtitle2">@historyJob.Name · Schedule occurrences</MudText>
+                            <MudSpacer />
+                            <MudButton Size="Size.Small" OnClick="CloseScheduleHistory">Close</MudButton>
+                        </MudStack>
+                        @if (_scheduleHistoryLoading)
+                        {
+                            <MudText Typo="Typo.caption" role="status">Loading occurrences…</MudText>
+                        }
+                        else if (_scheduleHistoryError)
+                        {
+                            <MudAlert Severity="Severity.Error" Dense="true">Schedule history is unavailable.</MudAlert>
+                        }
+                        else if (_scheduleHistory.Count == 0)
+                        {
+                            <MudText Typo="Typo.caption">No scheduler outcomes recorded.</MudText>
+                        }
+                        else
+                        {
+                            <MudSimpleTable Dense="true" Elevation="0" Class="overflow-auto">
+                                <thead><tr><th>Scheduled UTC</th><th>Outcome</th><th>Admitted UTC</th><th>Run</th></tr></thead>
+                                <tbody>
+                                    @foreach (var row in _scheduleHistory)
+                                    {
+                                        <tr>
+                                            <td>@row.ScheduledAtUtc.ToString("dd MMM HH:mm:ss")</td>
+                                            <td>
+                                                @OccurrenceLabel(row.Outcome)
+                                                @if (row.MissedThroughUtc is { } through)
+                                                {
+                                                    <span> through @through.ToString("dd MMM HH:mm:ss 'UTC'")</span>
+                                                }
+                                                else if (row.Reason is { } reason)
+                                                {
+                                                    <span> · @reason.Replace('_', ' ')</span>
+                                                }
+                                            </td>
+                                            <td>@(row.AdmittedAtUtc?.ToString("dd MMM HH:mm:ss.fff") ?? "—")</td>
+                                            <td>
+                                                @if (row.ParentRunId is { } parent)
+                                                {
+                                                    <MudLink Href="@($"/jobs/{historyJob.Id}/runs/{parent}")">Run @parent</MudLink>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </MudSimpleTable>
+                        }
+                    </MudPaper>
                 }
             </MudStack>
         </MudPaper>
@@ -275,6 +351,10 @@
                         </MudTd>
                         <MudTd DataLabel="Timing">
                             <span>@FormatTimestamp(context.StartedAtMicros ?? context.CreatedAtMicros)</span>
+                            @if (context.Scheduling is { } scheduling)
+                            {
+                                <MudText Typo="Typo.caption">Scheduled @scheduling.ScheduledAtUtc.ToString("HH:mm:ss 'UTC'") · dispatch @scheduling.DispatchLagSeconds.ToString("0.00") s</MudText>
+                            }
                             @if (context.StartedAtMicros is { } start && context.CompletedAtMicros is { } finish)
                             { <span class="jobs-run-tenant"> · @RunDuration(finish - start)</span> }
                         </MudTd>
@@ -304,6 +384,59 @@
 
 
 @code {
+    private JobDto? _scheduleHistoryJob;
+    private IReadOnlyList<JobScheduleOccurrenceDto> _scheduleHistory = [];
+    private bool _scheduleHistoryLoading;
+    private bool _scheduleHistoryError;
+    private long _scheduleHistoryRequest;
+
+    private async Task ShowScheduleHistoryAsync(JobDto job)
+    {
+        var request = ++_scheduleHistoryRequest;
+        _scheduleHistoryJob = job;
+        _scheduleHistoryLoading = true;
+        _scheduleHistoryError = false;
+        try
+        {
+            var history = await JobApi.GetScheduleOccurrencesAsync(job.Id);
+            if (request == _scheduleHistoryRequest) _scheduleHistory = history;
+        }
+        catch (Exception error)
+        {
+            if (request == _scheduleHistoryRequest)
+            {
+                _scheduleHistoryError = true;
+                Snackbar.Add(error.Message, Severity.Error);
+            }
+        }
+        finally
+        {
+            if (request == _scheduleHistoryRequest) _scheduleHistoryLoading = false;
+        }
+    }
+
+    private void CloseScheduleHistory()
+    {
+        _scheduleHistoryRequest++;
+        _scheduleHistoryJob = null;
+    }
+
+    private static string ScheduleLabel(JobScheduleDto schedule) => schedule.Activation switch
+    {
+        JobScheduleActivation.Active => "Active",
+        JobScheduleActivation.PendingActivation => "Pending activation",
+        _ => "Disabled"
+    };
+
+    private static string OccurrenceLabel(JobScheduleOutcome outcome) => outcome switch
+    {
+        JobScheduleOutcome.OverlapSkipped => "Overlap skipped",
+        JobScheduleOutcome.StaleSchedule => "Schedule changed",
+        JobScheduleOutcome.AuthorityRejected => "Authority rejected",
+        JobScheduleOutcome.ValidationRejected => "Validation rejected",
+        _ => outcome.ToString()
+    };
+
     private static string RunDuration(long micros)
     {
         var duration = TimeSpan.FromMilliseconds(Math.Max(0, micros) / 1000d);
