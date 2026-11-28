@@ -7,6 +7,7 @@ using NetRatel.API.Services.Jobs;
 using NetRatel.API.Services.Secrets;
 using NetRatel.API.Services.AgentDirectory;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Services;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared;
 using NetRatel.Shared.Contracts.Jobs;
@@ -15,19 +16,15 @@ using NetRatel.Shared.Security;
 namespace NetRatel.API.Endpoints;
 
 /// <summary>PostgreSQL-backed job definition management with Agent-ID targets.</summary>
-public static class JobEndpoints
+public static partial class JobEndpoints
 {
     public static IEndpointRouteBuilder MapJobEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v1/jobs").WithTags("Jobs").RequireAuthorization();
-        group.AddEndpointFilter(async (context, next) =>
-        {
-            try { return await next(context); }
-            catch (JobTargetValidationException error)
-            { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
-            catch (ExecutionAccountException error)
-            { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
-        });
+        group.AddEndpointFilter(HandleJobFailuresAsync);
+        var scheduleGroup = app.MapGroup("/api/v1/jobs").WithTags("Jobs").RequireAuthorization(ScheduleAccessPolicy);
+        scheduleGroup.AddEndpointFilter(HandleJobFailuresAsync);
+        MapScheduleEndpoints(scheduleGroup);
         group.MapGet("/", async (HttpContext http, IJobDefinitionService jobs, ITenantService tenants, [FromServices] IEffectiveAccessService access, [FromServices] OrchestratorDbContext db, [FromQuery] string? folder, [FromQuery] string? search, CancellationToken ct) =>
         {
             var agentLookup = await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
@@ -78,7 +75,7 @@ public static class JobEndpoints
             try { return Results.Ok(await shells.VerifyDefinitionAsync(new(job, current.Params, steps), ct)); }
             catch (JobTargetValidationException error) { return Results.Ok(new JobShellPreviewDto(false, true, error.Message)); }
         });
-        group.MapPost("/", async ([FromBody] CreateJobRequest request, HttpContext http, [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs, [FromServices] OrchestratorDbContext db, IEventRecorder events, ICorrelationContext correlation, CancellationToken ct) =>
+        group.MapPost("/", async ([FromBody] CreateJobRequest request, HttpContext http, [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs, [FromServices] OrchestratorDbContext db, IEventRecorder events, ICorrelationContext correlation, [FromServices] JobScheduleConfiguration schedules, CancellationToken ct) =>
         {
             if (!await CanManageAsync(http, access, request.TenantId, ct)) return Results.Forbid();
             var targetError = await ValidateTargetAsync(db, request.TenantId, request.AgentId, request.Target, request.ExecutionPolicy, ct); if (targetError is not null) return targetError;
@@ -86,19 +83,27 @@ public static class JobEndpoints
                 await ValidateExecutionAccountAsync(http, request.TenantId, runAs, ct);
             if (string.IsNullOrWhiteSpace(request.Name)) return Results.BadRequest("Name is required.");
             if (request.Environment is { } environment && !Enum.IsDefined(environment)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["environment"] = ["Environment is invalid."] });
-            var options = JobSchedulePolicy.MergeOptionsJson(JobExecutionRuntimePolicy.MergeOptionsJson(null, JobExecutionRuntimePolicy.FromValues(request.ExpectedRuntimeSeconds, request.GraceSeconds, request.HardTimeoutSeconds)), request.Schedule);
+            var options = JobExecutionRuntimePolicy.MergeOptionsJson(null, JobExecutionRuntimePolicy.FromValues(
+                request.ExpectedRuntimeSeconds, request.GraceSeconds, request.HardTimeoutSeconds));
             options = JobExecutionContextPolicy.MergeOptionsJson(options, request.Environment);
-            options = JobScheduleAuthority.Capture(options, http.User);
-            try { JobTargetScheduleValidation.RequireComplete(request.Target, options, []); }
-            catch (JobTargetValidationException error) { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
-            var created = await jobs.CreateAsync(new CreateJobDefinitionCommand(request.Name.Trim(), NormalizeFolder(request.FolderPath), request.Description, request.TenantId, string.Empty, options, request.AgentId) { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy }, ct);
+            var schedule = await schedules.PrepareAsync(null, request.Schedule, false, false,
+                request.TenantId, http.User, options, ct);
+            var created = await jobs.CreateAsync(new CreateJobDefinitionCommand(request.Name.Trim(),
+                NormalizeFolder(request.FolderPath), request.Description, request.TenantId, string.Empty, schedule.OptionsJson, request.AgentId)
+                { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy, ScheduleState = schedule.State }, ct);
             await RecordAsync(events, correlation, NetRatelEventTypes.Job.Created, created, "created", ct);
             return Results.Created($"/api/v1/jobs/{created.Id}", MapJob(created, new Dictionary<int, string>(), await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct)));
         });
-        group.MapPut("/{id:long}", async (ulong id, [FromBody] UpdateJobRequest request, HttpContext http, [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs, [FromServices] OrchestratorDbContext db, IEventRecorder events, ICorrelationContext correlation, CancellationToken ct) =>
+        group.MapPut("/{id:long}", async (ulong id, [FromBody] UpdateJobRequest request, HttpContext http, [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs, [FromServices] OrchestratorDbContext db, IEventRecorder events, ICorrelationContext correlation, [FromServices] JobScheduleConfiguration schedules, CancellationToken ct) =>
         {
             var current = await jobs.GetAsync(id, ct); if (current is null) return Results.NotFound();
             if (!await CanManageAsync(http, access, current.TenantId, ct)) return Results.Forbid();
+            await using var transaction = await JobDefinitionMutationFence.BeginAsync(db, ct);
+            if (!await JobDefinitionMutationFence.LockActiveAsync(db, checked((long)id), ct)) return Results.NotFound();
+            var locked = await jobs.GetAsync(id, ct); if (locked is null) return Results.NotFound();
+            if (locked.TenantId != current.TenantId && !await CanManageAsync(http, access, locked.TenantId, ct))
+                return Results.Forbid();
+            current = locked;
             var targetTenant = request.TenantId ?? current.TenantId;
             var targetAgent = request.Target is null ? request.AgentId ?? current.AgentId : request.AgentId;
             var target = request.Target ?? (request.AgentId.HasValue ? null : current.Target);
@@ -111,15 +116,18 @@ public static class JobEndpoints
             var options = JobExecutionRuntimePolicy.MergeOptionsJson(current.OptionsJson,
                 JobExecutionRuntimePolicy.FromValues(request.ExpectedRuntimeSeconds ?? savedRuntime.ExpectedRuntimeSeconds,
                     request.GraceSeconds ?? savedRuntime.GraceSeconds, request.HardTimeoutSeconds ?? savedRuntime.HardTimeoutSeconds));
-            if (request.Schedule is not null) options = JobSchedulePolicy.MergeOptionsJson(options, request.Schedule);
             if (request.Environment is { } environment && !Enum.IsDefined(environment)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["environment"] = ["Environment is invalid."] });
             options = JobExecutionContextPolicy.MergeOptionsJson(options, request.Environment);
-            options = JobScheduleAuthority.Capture(options, http.User);
-            try { JobTargetScheduleValidation.RequireComplete(target, options, (await jobs.ListParamsAsync(id, ct)).Select(parameter => new KeyValuePair<string, string?>(parameter.Name, parameter.DefaultValue))); }
-            catch (JobTargetValidationException error) { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
-            var updated = await jobs.UpdateAsync(new UpdateJobDefinitionCommand(id, request.Name, request.FolderPath is null ? null : NormalizeFolder(request.FolderPath), request.Description, targetTenant, string.Empty, options, request.Target is null ? targetAgent : request.AgentId) { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy }, ct);
-            await RecordAsync(events, correlation, NetRatelEventTypes.Job.StateChanged, updated!, "updated", ct);
-            return Results.Ok(MapJob(updated!, new Dictionary<int, string>(), await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct)));
+            var schedule = await schedules.PrepareAsync(current, request.Schedule, false, request.ReauthorizeSchedule,
+                targetTenant, http.User, options, ct);
+            var updated = await jobs.UpdateAsync(new UpdateJobDefinitionCommand(id, request.Name,
+                request.FolderPath is null ? null : NormalizeFolder(request.FolderPath), request.Description, targetTenant, string.Empty,
+                schedule.OptionsJson, request.Target is null ? targetAgent : request.AgentId)
+                { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy, ScheduleState = schedule.State }, ct);
+            if (updated is null) return Results.NotFound();
+            if (transaction is not null) await transaction.CommitAsync(ct);
+            await RecordAsync(events, correlation, NetRatelEventTypes.Job.StateChanged, updated, "updated", ct);
+            return Results.Ok(MapJob(updated, new Dictionary<int, string>(), await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct)));
         });
         group.MapDelete("/{id:long}", async (ulong id, HttpContext http, [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs,
             IEventRecorder events, ICorrelationContext correlation, CancellationToken ct) =>
@@ -203,6 +211,18 @@ public static class JobEndpoints
         return app;
     }
 
+    private static async ValueTask<object?> HandleJobFailuresAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        try { return await next(context); }
+        catch (JobTargetValidationException error)
+        { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
+        catch (ExecutionAccountException error)
+        { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
+        catch (JobScheduleValidationException error) { return ScheduleValidationProblem(error); }
+        catch (JobScheduleRevisionException error) { return Results.Conflict(new { code = "schedule_revision_changed", detail = error.Message }); }
+        catch (ExecutionAdmissionDeniedException error) { return Results.Problem(error.Message, statusCode: 403); }
+    }
+
     private static async Task ValidateExecutionAccountAsync(HttpContext http, int? tenantId, NetRatel.Shared.Contracts.Secrets.ExecutionIdentitySetting? requested, CancellationToken ct)
     {
         if (tenantId is not > 0) throw new ExecutionAccountException("run_as_tenant_required", "Select a tenant before configuring an execution account.", 400);
@@ -261,7 +281,7 @@ public static class JobEndpoints
         var target = agent is null ? null : AgentDirectoryPresentation.Create(agent.TenantId, agent.Id,
             agent.Name, agent.IsEnabled, agent.DeviceInfoJson, tenant, agent.Tags, agent.FriendlyName);
         var policy = JobExecutionRuntimePolicy.FromJob(job);
-        return new(job.Id, job.Name, job.FolderPath, job.Description, job.TenantId, job.ClientIdentity, job.CreatedAtUtc.ToUnixTimeMilliseconds() * 1000, job.UpdatedAtUtc.ToUnixTimeMilliseconds() * 1000, tenant, target?.HostName ?? target?.DisplayName ?? agent?.Name, JobExecutionContextPolicy.FromJob(job), policy.ExpectedRuntimeSeconds, policy.GraceSeconds, policy.HardTimeoutSeconds, JobSchedulePolicy.FromJob(job)?.ToDto(), job.AgentId, summary) { Target = job.Target, ExecutionPolicy = job.ExecutionPolicy };
+        return new(job.Id, job.Name, job.FolderPath, job.Description, job.TenantId, job.ClientIdentity, job.CreatedAtUtc.ToUnixTimeMilliseconds() * 1000, job.UpdatedAtUtc.ToUnixTimeMilliseconds() * 1000, tenant, target?.HostName ?? target?.DisplayName ?? agent?.Name, JobExecutionContextPolicy.FromJob(job), policy.ExpectedRuntimeSeconds, policy.GraceSeconds, policy.HardTimeoutSeconds, JobSchedulePolicy.FromJob(job)?.ToDto(job.ScheduleState), job.AgentId, summary) { Target = job.Target, ExecutionPolicy = job.ExecutionPolicy };
     }
     private static async Task<Dictionary<ulong, string>> BuildSummariesAsync(OrchestratorDbContext db, ulong[] jobIds, CancellationToken ct)
     {

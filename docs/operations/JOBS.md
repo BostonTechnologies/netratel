@@ -195,16 +195,160 @@ multiline source, comments, here-documents, substitutions, quoted token
 positions and Bash-backslash/PowerShell-backtick prefixes are rejected. Use
 typed library-script parameters for general scripts and multiline content.
 
-Schedules resolve current group/filter membership for each fresh occurrence.
-A retry of the same persisted Hangfire occurrence reuses its admission; the
-next firing has a distinct identity. A runtime-target schedule needs complete
-saved/default bindings before activation. Existing timezone and schedule
-controls retain their meaning.
+## Recurring schedules
 
-Historical fixed-target schedules retain a narrow single-agent authority
-adapter. Saving a schedule captures its current configuring identity; new target
-modes require that saved authority. Retries of old serialized Hangfire dispatcher
-methods also use the actual background-job occurrence identity.
+In **Jobs**, edit a definition and open **Schedule**. Turn on **Run on a schedule**,
+choose a time zone, and select a preset or enter a cron expression. The available
+presets are every 30 seconds, every minute, every 5, 15, or 30 minutes, hourly,
+daily at a local time, and selected weekdays at a local time. Use **Cron expression**
+to see or edit the canonical expression. Choosing a replacement preset changes
+the expression. Changing editor modes alone preserves it.
+
+The server displays a summary and the next five timestamps with local offsets and
+UTC values. Saving a newly enabled schedule starts its timeline at the next future
+occurrence. Turning it off keeps its expression, time zone, and configuring identity.
+Omitting the schedule from a definition update preserves those settings and its
+revision. Invalid schedule input returns field errors and leaves the saved job intact.
+
+| Example | Schedule |
+| --- | --- |
+| `*/30 * * * * *` | Every 30 seconds |
+| `*/5 * * * *` | Every five minutes |
+| `0 8 * * MON-FRI` | 08:00 on weekdays in the selected zone |
+| `0 8 13 * FRI` | 08:00 on Fridays that are the 13th |
+
+Five fields start at minutes. Six fields put seconds first. Cronos accepts numbers,
+abbreviated month and weekday names, wildcards, lists, ranges, and steps. Both
+`0` and `7` mean Sunday. When both day fields are constrained, both must match.
+Macros, year fields, jitter, `?`, `L`, `W`, and `#` are outside the supported dialect.
+Expressions are limited to 160 characters and must have a future match. Preview
+and dispatch use the same parser, named zone rules, and PostgreSQL UTC clock.
+
+Cronos moves a nonexistent local occurrence forward to the first valid minute
+when a zone jumps forward. When a clock moves backward, interval expressions can
+fire in both passes through the repeated interval. Fixed local times run once.
+Use a zone such as `Africa/Johannesburg` for a constant current offset or
+`America/New_York` to preview daylight-saving changes.
+
+The minimum cadence defaults to 30 seconds. Validation checks the time-field
+masks through minute, hour, and civil-day rollover. It then bounds the effect of
+future zone offsets and the minute alignment of forward-transition adjustments.
+The proof conservatively includes calendar days the expression may exclude and
+can reject a pattern whose spacing cannot be certified for its selected zone.
+For example, `0,59 * * * * *` can fire one second apart across adjacent minutes.
+The unchanged timeline is used for every cursor advance.
+
+### Activation and authority
+
+When upgrading from a build without the PostgreSQL scheduler, stop the old API
+and Web instances, run the release's migrations service, and start all instances
+from the same upgraded release. The database rejects legacy attempts to rewrite
+protected schedule fields without advancing their revision. Use the coordinated
+server upgrade before resuming editing and dispatch.
+
+Previously enabled schedules are **Pending activation**. Open each job's Schedule
+tab, review its settings and upcoming timestamps, then choose **Activate saved
+schedule**. Existing disabled schedules stay disabled. An operator can choose
+**Reauthorize with my current identity** to replace an unavailable or revoked
+configuration authority. This identity must have current job management access
+and meet target, protected parameter, and execution account checks when admitted.
+Tenant-bound API and MCP credentials remain subject to their current grants.
+Unrelated definition edits preserve the configuring identity. Historical
+fixed-agent occurrence identities remain readable and retain their original
+narrow execution authority.
+
+Fresh occurrences use current group or filter membership. Runtime-target jobs
+need complete typed saved defaults, and parameter references in node filters need
+saved values. Each admitted execution binds the same protected definition,
+inputs, and targets used for other aggregate runs.
+
+### Operations and recovery
+
+Every API replica polls the indexed PostgreSQL schedule cursor. It claims a due
+row, journals its occurrence, and advances the cursor together in a short
+transaction. A per-job definition lock serializes the final revision and authority
+checks with job edits and starts. A stable occurrence key admits at most one
+aggregate. The existing aggregate recovery worker finds committed runs after a
+lost coordinator wakeup. If a different replica holds the client's job stream,
+the existing native recovery worker can advance the original undispatched intent
+on that replica within eight seconds of the node claim. A durable dispatch stamp
+then governs reconciliation for that intent.
+
+The scheduler skips expired admission windows and overlapping scheduled runs.
+A 45-second run on a 30-second schedule skips the intervening firing. Manual-run
+concurrency follows the existing job execution rules. An outage advances to
+the current timeline and records one bounded missed-window entry per affected
+schedule. Recovery can admit an expired lease only while the firing's admission
+window is still open. If a parent was already committed, recovery records its
+original run.
+
+| API environment variable | Default | Meaning |
+| --- | --- | --- |
+| `Jobs__Scheduler__MinimumIntervalSeconds` | `30` | Smallest permitted spacing between occurrences |
+| `Jobs__Scheduler__PollIntervalSeconds` | `1` | Delay between scheduler turns |
+| `Jobs__Scheduler__AdmissionGraceSeconds` | `10` | Time allowed from scheduled instant to admission |
+| `Jobs__Scheduler__LeaseSeconds` | `3` | Time before another replica may recover an unfinished claim |
+| `Jobs__Scheduler__BatchSize` | `16` | Maximum claims per turn per replica |
+| `Jobs__Scheduler__Parallelism` | `4` | Concurrent admission attempts per replica |
+| `Jobs__Scheduler__RetentionDays` | `30` | Retention of resolved occurrence rows |
+
+The admission window must be shorter than the minimum cadence and longer than the
+poll interval and lease. Use the same settings on all API replicas. Retention
+preserves unresolved claims and admitted parents that still need recovery.
+The linked run retains its schedule metadata after the occurrence ledger is pruned.
+
+The **Schedule** column in Jobs shows the activation state, next due time, and last
+result. **Occurrences** lists admitted and skipped windows with available run links.
+The run details include the scheduled UTC instant, actual admission time and
+dispatch lag. Execution-start lag is recorded separately when the gateway reports
+an execution start. Use the run's existing console for step output.
+
+OpenTelemetry exports `netratel.jobs.scheduler.occurrences` by outcome,
+`netratel.jobs.scheduler.admission.delay` and
+`netratel.jobs.scheduler.execution_start.delay` in seconds, plus backlog, error,
+health, expired-claim, and duplicate-suppression instruments. Check the timeline,
+pending activation, current authority, and worker logs when a run is missing.
+Inspect target validation and the linked run for execution failures. A repeated
+missed-window outcome under load indicates contention or degraded database access.
+
+### REST, CLI, and MCP
+
+Submit `{"schedule":{"enabled":true,"cronExpression":"*/30 * * * * *","timeZoneId":"UTC"}}`
+with a job create or update. The schedule update route also supports an
+`expectedRevision` and explicit `reauthorize`. Send `{"schedule":{"enabled":false}}`
+to retain the saved time and expression while disabling dispatch. Legacy
+daily and selected-day inputs still accept `timeOfDay` and `daysOfWeek`.
+Cron schedules that cannot be expressed in the legacy fields omit them.
+
+| Method and path | Request or result |
+| --- | --- |
+| `POST /api/v1/jobs/schedule/preview` | `tenantId` and a `schedule` draft |
+| `GET /api/v1/jobs/{id}/schedule` | Schedule status and current revision |
+| `PUT /api/v1/jobs/{id}/schedule` | `schedule`, optional `expectedRevision` and `reauthorize` |
+| `POST /api/v1/jobs/{id}/schedule/activate` | Current `expectedRevision` and optional `reauthorize` |
+| `GET /api/v1/jobs/{id}/schedule/occurrences` | Recent occurrence outcomes, optionally bounded by `limit` |
+
+From a terminal with the [configured NetRatel CLI](../integrations/CLI_AND_MCP.md),
+use the existing `jobs` commands:
+
+```sh
+netratel jobs schedule-preview --body '{"tenantId":7,"schedule":{"enabled":true,"cronExpression":"*/30 * * * * *","timeZoneId":"UTC"}}'
+netratel jobs schedule-get 41
+netratel jobs schedule-update 41 --body '{"expectedRevision":2,"schedule":{"enabled":true,"cronExpression":"*/5 * * * *","timeZoneId":"UTC"}}'
+netratel jobs schedule-activate 41 --body '{"expectedRevision":1,"reauthorize":true}'
+netratel jobs schedule-occurrences 41
+```
+
+The `netratel_jobs` tool offers `schedule_preview`, `schedule_get`,
+`schedule_occurrences`, `schedule_update`, and `schedule_activate` on stdio and
+HTTP. Supply `request.tenantId` and typed `request.data`. Use the draft schedule
+as `data` for preview. For other operations include the job ID in `data.jobId`.
+Mutations require the current `data.expectedRevision` and `confirm: true`.
+Delegated HTTP MCP changes that enable dispatch need a current tenant-level
+recurring-execution policy. Credential and policy revocation block future starts.
+Policies with per-run restrictions that the scheduler cannot enforce stay
+restricted to reviewed executions. Agent-scoped owned-job operations retain
+their existing permission and ownership checks.
 
 Public Requests remain singular. Their resolved set must be exactly their
 protected TargetAgentId. RuntimeInput may bind that ID; a wider or different
@@ -376,6 +520,27 @@ credential verification. [Typed Flow binding checks](../../src/NetRatel/NetRatel
 and [responsive browser fixtures](../../src/NetRatel/NetRatel.Web.PlaywrightTests/MultiNodeWorkspacesAcceptanceTests.cs)
 cover event targeting and the workspaces. Native deployment acceptance is
 recorded separately using the installed candidate below.
+
+## Recurring schedule acceptance
+
+Run the opt-in cadence test from the repository root with the pinned SDK, Docker
+and `curl` available in the test shell. It starts two scheduler workers against
+disposable PostgreSQL, runs the persisted job's loopback HTTP step through a
+synthetic native gateway, restarts one worker, and measures 20 consecutive
+30-second firings. The same job then runs on the five-minute preset before a
+45-second response exercises overlap. The fixture reports dispatch and
+execution-start lag separately.
+
+```sh
+dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj --configuration Release \
+  --filter-method 'NetRatel.Tests.API.JobAggregatePostgresTests.Scheduled_health_check_measures_real_time_cadences_and_skips_a_slow_execution' \
+  --output Detailed
+```
+
+On a disposable owner deployment, repeat the health job with two API replicas
+and a real enrolled Client. Check the schedule revision changes, linked parent
+runs and console, one admission per due instant, lag under the intended workload,
+and overlap while the deliberately slow run is still active.
 
 ## Owner functional acceptance
 

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
+using NetRatel.API.Endpoints;
 using NetRatel.API.Endpoints.SystemPairing;
 using NetRatel.API.Security.Authorization;
 using NetRatel.API.Security.M2M;
@@ -60,6 +61,7 @@ public static class NetRatelOpenApiCatalog
             ["FileDeleter"] = DefaultAuthenticatedSchemes,
             ["ArtifactPublisher"] = DefaultAuthenticatedSchemes,
             ["McpOperatorPolicyAdmin"] = DefaultAuthenticatedSchemes,
+            [JobEndpoints.ScheduleAccessPolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.ReadPolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.ManagePolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.AcknowledgePolicy] = DefaultAuthenticatedSchemes,

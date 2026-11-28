@@ -4,13 +4,6 @@ using NetRatel.Shared.Contracts.Secrets;
 
 namespace NetRatel.Shared.Contracts.Jobs;
 
-public sealed record JobScheduleDto(
-    bool Enabled,
-    string TimeZoneId,
-    string TimeOfDay,
-    IReadOnlyList<string> DaysOfWeek
-);
-
 public record JobDto(
     [property: System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.WriteAsString | System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString)] ulong Id,
     string Name,
@@ -119,6 +112,9 @@ public record UpdateJobRequest(
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReauthorizeSchedule { get; init; }
+
 }
 
 

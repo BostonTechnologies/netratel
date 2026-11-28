@@ -18,6 +18,13 @@ public interface IJobApiClient
     Task<JobShellPreviewDto?> PreviewShellsAsync(ulong jobId, JobShellPreviewRequest request, CancellationToken ct = default)
         => Task.FromResult<JobShellPreviewDto?>(null);
 
+    Task<JobSchedulePreviewDto?> PreviewScheduleAsync(JobSchedulePreviewRequest request, CancellationToken ct = default)
+        => Task.FromResult<JobSchedulePreviewDto?>(null);
+    Task<JobScheduleDto> ActivateScheduleAsync(ulong jobId, JobScheduleActivationRequest request, CancellationToken ct = default)
+        => throw new NotSupportedException("Schedule activation is unavailable on this client.");
+    Task<IReadOnlyList<JobScheduleOccurrenceDto>> GetScheduleOccurrencesAsync(ulong jobId, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<JobScheduleOccurrenceDto>>([]);
+
     Task<IReadOnlyList<JobParamDto>> GetJobParamsAsync(ulong jobId, CancellationToken cancellationToken = default);
     Task<JobParamDto> AddJobParamAsync(ulong jobId, AddJobParamRequest request, CancellationToken cancellationToken = default);
     Task<JobParamDto> UpdateJobParamAsync(ulong paramId, UpdateJobParamRequest request, CancellationToken cancellationToken = default);
@@ -169,10 +176,29 @@ public sealed class JobApiClient : IJobApiClient
         response.EnsureSuccessStatusCode();
     }
 
+    public async Task<JobSchedulePreviewDto?> PreviewScheduleAsync(JobSchedulePreviewRequest request, CancellationToken ct = default)
+    {
+        using var response = await _http.PostAsJsonAsync("/api/v1/jobs/schedule/preview", request, ct);
+        await EnsureDefinitionWriteAsync(response, ct);
+        return await response.Content.ReadFromJsonAsync<JobSchedulePreviewDto>(cancellationToken: ct);
+    }
+
+    public async Task<JobScheduleDto> ActivateScheduleAsync(ulong jobId, JobScheduleActivationRequest request,
+        CancellationToken ct = default)
+    {
+        using var response = await _http.PostAsJsonAsync($"/api/v1/jobs/{jobId}/schedule/activate", request, ct);
+        await EnsureDefinitionWriteAsync(response, ct);
+        return (await response.Content.ReadFromJsonAsync<JobScheduleDto>(cancellationToken: ct))!;
+    }
+
+    public async Task<IReadOnlyList<JobScheduleOccurrenceDto>> GetScheduleOccurrencesAsync(ulong jobId,
+        CancellationToken ct = default) =>
+        await _http.GetFromJsonAsync<JobScheduleOccurrenceDto[]>($"/api/v1/jobs/{jobId}/schedule/occurrences", ct) ?? [];
+
     public async Task<JobDto> CreateJobAsync(CreateJobRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _http.PostAsJsonAsync("/api/v1/jobs", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _http.PostAsJsonAsync("/api/v1/jobs", request, cancellationToken);
+        await EnsureDefinitionWriteAsync(response, cancellationToken);
         return (await response.Content.ReadFromJsonAsync<JobDto>(cancellationToken: cancellationToken))!;
     }
 
@@ -188,13 +214,18 @@ public sealed class JobApiClient : IJobApiClient
         if ((int)response.StatusCode is 400 or 409)
         {
             var problem = await response.Content.ReadFromJsonAsync<DefinitionWriteProblem>(cancellationToken: ct);
+            if (problem?.Errors is { } errors &&
+                errors.Where(pair => pair.Key.StartsWith("schedule.", StringComparison.Ordinal)).SelectMany(pair => pair.Value).FirstOrDefault() is { } error)
+                throw new JobScheduleApiException(error);
+            if (problem is { Code: "schedule_revision_changed", Detail: { } scheduleDetail })
+                throw new JobScheduleApiException(scheduleDetail);
             if ((problem?.Code is "required_shell_unavailable" or "shell_executor_conflict") && problem.Detail is { } detail)
                 throw new InvalidOperationException(detail);
         }
         response.EnsureSuccessStatusCode();
     }
 
-    private sealed record DefinitionWriteProblem(string? Code, string? Detail);
+    private sealed record DefinitionWriteProblem(string? Code, string? Detail, Dictionary<string, string[]>? Errors);
 
     public async Task DeleteJobAsync(ulong id, CancellationToken cancellationToken = default)
     {
@@ -322,3 +353,5 @@ public sealed class JobApiClient : IJobApiClient
         response.EnsureSuccessStatusCode();
     }
 }
+
+public sealed class JobScheduleApiException(string message) : InvalidOperationException(message);

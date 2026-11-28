@@ -8,6 +8,25 @@ namespace NetRatel.Tests.Cli;
 public sealed partial class NetRatelCliTests
 {
     [Fact]
+    public async Task Recurring_schedule_update_preserves_the_exact_job_id_revision_and_expression()
+    {
+        const string body = """
+            {"expectedRevision":3,"schedule":{"enabled":true,"timeZoneId":"Africa/Johannesburg","cronExpression":"*/30 * * * * *"}}
+            """;
+        var code = await RunCliAsync(["jobs", "schedule-update", "9007199254740993", "--body", body], async request =>
+        {
+            if (request.RequestUri!.Host == "auth.example") return Json(HttpStatusCode.OK, """{"access_token":"minted-token"}""");
+            Assert.Equal(HttpMethod.Put, request.Method);
+            Assert.Equal("/api/v1/jobs/9007199254740993/schedule", request.RequestUri.AbsolutePath);
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            Assert.Equal(3, json.RootElement.GetProperty("expectedRevision").GetInt32());
+            Assert.Equal("*/30 * * * * *", json.RootElement.GetProperty("schedule").GetProperty("cronExpression").GetString());
+            return Json(HttpStatusCode.OK, "{}");
+        });
+        Assert.Equal(CliExitCodes.Success, code);
+    }
+
+    [Fact]
     public async Task Node_log_pages_forward_exact_cursor_and_budget_without_rounding_ids()
     {
         var anchor = Guid.NewGuid(); var node = Guid.NewGuid();

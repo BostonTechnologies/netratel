@@ -94,6 +94,11 @@ public sealed class ApiEndpointRegistrationSourceTests
         source.Should().NotContain("RemoteSupportSessionRegistry");
         source.Should().NotContain("RemoteSupportWindowsSessionInventoryCache");
         source.Should().NotContain("IAkkaJobAuthorityService");
+
+        var runtime = File.ReadAllText(Path.Combine(RepoRoot, "src/NetRatel/NetRatel.API/Gateway/NetRatelAkkaRuntimeRegistration.cs"));
+        runtime.Should().Contain("AddHostedService<JobScheduleWorker>()");
+        runtime.Should().NotContain("AddHangfire");
+        runtime.Should().NotContain("JobScheduleStartupSyncHostedService");
     }
 
     [Fact]

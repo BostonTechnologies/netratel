@@ -5,9 +5,9 @@ using NetRatel.Infrastructure.Persistence;
 namespace NetRatel.Infrastructure.Services;
 
 /// <summary>Serializes active definition changes and new run admission with retirement across replicas.</summary>
-internal static class JobDefinitionMutationFence
+public static class JobDefinitionMutationFence
 {
-    internal static async Task<IDbContextTransaction?> BeginAsync(OrchestratorDbContext db, CancellationToken ct) =>
+    public static async Task<IDbContextTransaction?> BeginAsync(OrchestratorDbContext db, CancellationToken ct) =>
         db.Database.IsRelational() && db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
@@ -19,7 +19,7 @@ internal static class JobDefinitionMutationFence
              receipt.Outcome == NetRatel.Application.Operations.McpOperatorIdempotencyOutcome.Pending
          select material.IdempotencyId).AnyAsync(ct);
 
-    internal static async Task<bool> LockActiveAsync(OrchestratorDbContext db, long jobId, CancellationToken ct)
+    public static async Task<bool> LockActiveAsync(OrchestratorDbContext db, long jobId, CancellationToken ct)
     {
         if (db.Database.IsRelational())
         {

@@ -507,6 +507,7 @@ builder.Services.AddAuthorization(options =>
 {
     MonitoringAuthorization.AddPolicies(options);
     ManagedOperationAuthorization.AddPolicies(options);
+    MonitoringFlowPermissionAuthorization.AddDiscoveryPolicy(options, JobEndpoints.ScheduleAccessPolicy, NetRatelPermissions.JobManagement);
     McpOperatorFileAuthorization.AddPolicies(options);
     ClientMetadataAuthorization.AddPolicies(options);
     NetclawAuthorization.AddPolicies(options);

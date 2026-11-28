@@ -112,6 +112,8 @@ public static partial class ManagedOperationEndpoints
             return VaultMetadataAsync(descriptor, tenant, request, http.RequestServices.GetRequiredService<NetRatel.Application.Secrets.ITenantSecretService>(), ct);
         var access = http.RequestServices.GetRequiredService<IEffectiveAccessService>();
         var db = http.RequestServices.GetRequiredService<OrchestratorDbContext>();
+        if (descriptor.Tool == "netratel_jobs")
+            return JobScheduleOperationAsync(descriptor, tenant, request, http, db, admitted, ct);
         if (descriptor.Tool is "netratel_execution_groups" or "netratel_job_targets")
             return JobTargetsAsync(descriptor, request, http, admitted, ct);
         if (descriptor.Tool == "netratel_software")

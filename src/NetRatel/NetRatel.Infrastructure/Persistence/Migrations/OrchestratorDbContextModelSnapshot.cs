@@ -3822,12 +3822,27 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("LastScheduleOccurrenceAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastScheduleOccurrenceJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("NextScheduledAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("OptionsJson")
                         .HasColumnType("text");
+
+                    b.Property<int>("ScheduleActivation")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("ScheduleRevision")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("TargetJson")
                         .HasColumnType("text");
@@ -3848,9 +3863,15 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("FolderPath", "Name");
 
+                    b.HasIndex("NextScheduledAtUtc", "Id")
+                        .HasFilter("\"ScheduleActivation\" = 2 AND \"DeletedAtUtc\" IS NULL AND \"NextScheduledAtUtc\" IS NOT NULL");
+
                     b.HasIndex("TenantId", "AgentId");
 
-                    b.ToTable("Jobs", (string)null);
+                    b.ToTable("Jobs", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Jobs_ScheduleCursor", "((\"ScheduleActivation\" = 2) = (\"NextScheduledAtUtc\" IS NOT NULL))\nAND (\"ScheduleActivation\" <> 2 OR (\"ScheduleRevision\" > 0 AND \"TenantId\" IS NOT NULL AND \"TenantId\" > 0))");
+                        });
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobGatewayLifecycleReceiptRecord", b =>
@@ -4115,6 +4136,15 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<string>("ProtectedExecutionJson")
                         .HasColumnType("text");
 
+                    b.Property<long?>("ScheduleRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("ScheduledExecutionStartedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ScheduledForUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset?>("StartedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -4159,11 +4189,77 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.HasIndex("Id", "TenantId")
                         .IsUnique();
 
+                    b.HasIndex("JobId", "Status")
+                        .HasFilter("\"IsAggregate\" AND (\"StartedBy\" = 'scheduler:cron' OR \"StartedBy\" = 'hangfire:schedule')");
+
                     b.HasIndex("TenantId", "AgentId", "CreatedAtUtc");
 
                     b.ToTable("JobRuns", null, t =>
                         {
                             t.HasCheckConstraint("CK_JobRuns_AggregateTarget", "NOT \"IsAggregate\" OR (\"AgentId\" IS NULL AND \"ParentRunId\" IS NULL AND \"TenantId\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobScheduleOccurrenceRecord", b =>
+                {
+                    b.Property<long>("JobId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("ScheduledAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("AdmittedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ClaimedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("LeaseUntilUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("MissedThroughUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("ParentRunId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("ResolvedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("JobId", "Revision", "ScheduledAtUtc");
+
+                    b.HasIndex("ParentRunId")
+                        .IsUnique();
+
+                    b.HasIndex("ResolvedAtUtc")
+                        .HasFilter("\"ResolvedAtUtc\" IS NOT NULL");
+
+                    b.HasIndex("LeaseUntilUtc", "JobId")
+                        .HasFilter("\"Outcome\" = 0");
+
+                    b.HasIndex("JobId", "TenantId", "ScheduledAtUtc");
+
+                    b.ToTable("JobScheduleOccurrences", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_JobScheduleOccurrences_Admission", "(\"Outcome\" = 1 AND \"ParentRunId\" IS NOT NULL AND \"AdmittedAtUtc\" IS NOT NULL)\nOR (\"Outcome\" <> 1 AND \"ParentRunId\" IS NULL AND \"AdmittedAtUtc\" IS NULL)");
+
+                            t.HasCheckConstraint("CK_JobScheduleOccurrences_Lease", "(\"Outcome\" = 0 AND \"LeaseToken\" IS NOT NULL AND \"LeaseUntilUtc\" IS NOT NULL AND \"ResolvedAtUtc\" IS NULL)\nOR (\"Outcome\" <> 0 AND \"LeaseToken\" IS NULL AND \"LeaseUntilUtc\" IS NULL AND \"ResolvedAtUtc\" IS NOT NULL)");
                         });
                 });
 
@@ -8807,6 +8903,20 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobScheduleOccurrenceRecord", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Persistence.JobDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NetRatel.Infrastructure.Persistence.JobRunRecord", null)
+                        .WithMany()
+                        .HasForeignKey("ParentRunId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobStepDefinition", b =>

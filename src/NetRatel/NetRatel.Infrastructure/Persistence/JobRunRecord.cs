@@ -23,6 +23,9 @@ public sealed class JobRunRecord
     public int CurrentStepOrdinal { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset? StartedAtUtc { get; set; }
+    public DateTimeOffset? ScheduledForUtc { get; set; }
+    public long? ScheduleRevision { get; set; }
+    public DateTimeOffset? ScheduledExecutionStartedAtUtc { get; set; }
     public DateTimeOffset? CompletedAtUtc { get; set; }
     public string? Error { get; set; }
     public string? InputsJson { get; set; }

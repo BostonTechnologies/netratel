@@ -125,6 +125,16 @@ public static class NetRatelAkkaRuntimeRegistration
         services.TryAddScoped<HaGroupWorkerSelector>();
         services.TryAddScoped<IJobAggregatePump>(provider => provider.GetRequiredService<JobAggregateOrchestrator>());
         services.AddHostedService<JobAggregateRecoveryWorker>();
+        services.AddOptions<JobScheduleSettings>().Bind(configuration.GetSection(JobScheduleSettings.SectionName))
+            .Validate(value => value.IsValid(), "Scheduler settings must be within their bounds and polling and leases must fit inside the admission window and cadence.")
+            .ValidateOnStart();
+        services.TryAddSingleton<JobScheduleCron>();
+        services.TryAddScoped<JobScheduleClock>();
+        services.TryAddScoped<JobScheduleConfiguration>();
+        services.TryAddScoped<JobScheduleMcpPolicy>();
+        services.TryAddScoped<JobScheduleStore>();
+        services.TryAddScoped<JobScheduleDispatcher>();
+        services.AddHostedService<JobScheduleWorker>();
         services.TryAddScoped<IKeyedScriptExecutionService, KeyedScriptExecutionService>();
         services.TryAddScoped<IFlowExecutionActionDispatcher, FlowExecutionActionDispatcher>();
         services.TryAddSingleton<AgentJobGatewaySessionRegistry>();
