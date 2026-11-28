@@ -917,11 +917,9 @@ public sealed class JobAggregateOrchestrator(
     {
         if (string.IsNullOrWhiteSpace(principalId))
             throw new ExecutionAdmissionDeniedException("A current configuring principal is required; save the schedule again before activation.");
-        var claims = new List<Claim> { new("netratel_principal_id", principalId) };
-        if (credentialId is not null) claims.Add(new("netratel_integration_credential_id", credentialId));
         // Rehydrate only the existing persisted, expiring validated OIDC authority.
-        // No role claim is copied into a durable admission and credential attenuation still applies.
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "NetclawSavedAuthority"));
+        // Credential attenuation still applies and no role assertion is copied into admission.
+        var principal = JobScheduleAuthority.CreateSavedPrincipal(principalId, credentialId);
         if (!await access.AuthorizeAsync(principal, NetRatelPermissions.JobManagement, plan.TenantId, ct))
             throw new ExecutionAdmissionDeniedException("Current job execution permission was revoked.");
         foreach (var agent in subset ?? plan.Nodes.Select(node => node.AgentId).ToArray())

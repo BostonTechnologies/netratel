@@ -34,10 +34,14 @@ public static class JobScheduleAuthority
         var root = JobSchedulePolicy.ReadOptions(optionsJson);
         if (root["scheduleAuthority"] is not JsonObject authority ||
             ReadString(authority, "principalId") is not { Length: > 0 } principal) return null;
+        return CreateSavedPrincipal(principal, ReadString(authority, "integrationCredentialId"));
+    }
+
+    internal static ClaimsPrincipal CreateSavedPrincipal(string principal, string? credential)
+    {
         var claims = new List<Claim> { new(PrincipalClaim, principal) };
-        if (ReadString(authority, "integrationCredentialId") is { Length: > 0 } credential)
-            claims.Add(new(CredentialClaim, credential));
-        return new(new ClaimsIdentity(claims, "ScheduledJobAdmission"));
+        if (!string.IsNullOrWhiteSpace(credential)) claims.Add(new(CredentialClaim, credential));
+        return new(new ClaimsIdentity(claims, "NetclawSavedAuthority"));
     }
 
     internal static JobScheduleMcpBinding? ReadMcpBinding(string? optionsJson)
