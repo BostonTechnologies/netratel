@@ -551,28 +551,33 @@ public sealed class McpCoreIsolationTests
     }
 
     [Fact]
-    public void Stdio_job_definition_contract_has_only_the_verified_bounded_reads()
+    public void Stdio_job_definition_contract_has_bounded_reads_and_managed_schedule_operations()
     {
         var schema = NetRatelMcpToolDefinitions.CreateForStdio(StdioCompatibilityHandlers)
             .Single(tool => tool.ProtocolTool.Name == "netratel_jobs")
             .ProtocolTool.InputSchema;
         var alternatives = AlternativesByOperation(schema);
 
-        alternatives.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps"]);
+        alternatives.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps",
+            "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate"]);
         alternatives["list"].GetProperty("properties").GetProperty("request").GetProperty("additionalProperties").GetBoolean().Should().BeFalse();
         alternatives["list"].GetProperty("properties").GetProperty("request").GetProperty("properties").GetProperty("folder").GetProperty("maxLength").GetInt32().Should().Be(512);
         alternatives["get"].GetProperty("properties").GetProperty("request").GetProperty("properties").GetProperty("jobId").GetProperty("oneOf").GetArrayLength().Should().Be(2);
+        AssertScheduleOperationRequests(alternatives);
     }
 
     [Fact]
-    public void Production_job_contract_exposes_only_owned_closed_lifecycle_operations()
+    public void Production_job_contract_exposes_owned_lifecycle_and_managed_schedule_operations()
     {
         var tools = NetRatelMcpToolDefinitions.CreateForHttp("prod")
             .ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
         var jobs = AlternativesByOperation(tools["netratel_jobs"].ProtocolTool.InputSchema);
         var runs = AlternativesByOperation(tools["netratel_job_runs"].ProtocolTool.InputSchema);
 
-        jobs.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps", "create", "update", "delete", "param_add", "param_update", "param_delete", "step_add", "step_update", "step_reorder", "step_delete"]);
+        jobs.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps", "create", "update", "delete",
+            "param_add", "param_update", "param_delete", "step_add", "step_update", "step_reorder", "step_delete",
+            "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate"]);
+        AssertScheduleOperationRequests(jobs);
         runs.Keys.Should().BeEquivalentTo(["list", "query", "get", "steps", "logs", "nodes", "node_steps", "node_logs", "start", "cancel", "delete"]);
         AlternativesByOperation(tools["netratel_execution_groups"].ProtocolTool.InputSchema).Keys.Should()
             .BeEquivalentTo(["list", "get", "create", "update", "delete", "membership"]);
@@ -588,6 +593,33 @@ public sealed class McpCoreIsolationTests
         var start = runs["start"].GetProperty("properties").GetProperty("request");
         start.GetProperty("properties").GetProperty("jobId").GetProperty("oneOf").GetArrayLength().Should().Be(2);
         runs["cancel"].GetProperty("properties").GetProperty("confirm").GetProperty("type").GetString().Should().Be("boolean");
+    }
+
+    private static void AssertScheduleOperationRequests(IReadOnlyDictionary<string, JsonElement> operations)
+    {
+        foreach (var (operation, confirmation, fields) in new (string, bool, string[])[]
+        {
+            ("schedule_preview", false, ["enabled"]),
+            ("schedule_get", false, ["jobId"]),
+            ("schedule_occurrences", false, ["jobId"]),
+            ("schedule_update", true, ["jobId", "expectedRevision", "schedule"]),
+            ("schedule_activate", true, ["jobId", "expectedRevision"])
+        })
+        {
+            var properties = operations[operation].GetProperty("properties");
+            var request = properties.GetProperty("request");
+            request.GetProperty("additionalProperties").GetBoolean().Should().BeFalse();
+            request.GetProperty("required").EnumerateArray().Select(value => value.GetString()).Should().Equal("tenantId", "data");
+            var data = request.GetProperty("properties").GetProperty("data");
+            data.GetProperty("additionalProperties").GetBoolean().Should().BeFalse();
+            data.GetProperty("required").EnumerateArray().Select(value => value.GetString()).Should().Equal(fields);
+            properties.TryGetProperty("confirm", out var confirm).Should().Be(confirmation);
+            if (confirmation)
+            {
+                confirm.GetProperty("type").GetString().Should().Be("boolean");
+                confirm.GetProperty("default").GetBoolean().Should().BeFalse();
+            }
+        }
     }
 
     [Fact]

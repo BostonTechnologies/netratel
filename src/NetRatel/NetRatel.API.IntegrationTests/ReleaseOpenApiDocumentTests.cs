@@ -61,6 +61,18 @@ public sealed class ReleaseOpenApiDocumentTests
             .Should().BeEquivalentTo(["Bearer", "LocalSession", "IntegrationCredential", "M2M"]);
         SecuritySchemes(document, "/api/v2/software-inventory/tenants", "get")
             .Should().BeEquivalentTo(["Bearer", "LocalSession", "IntegrationCredential"]);
+        foreach (var (path, method) in new[]
+        {
+            ("/api/v1/jobs/schedule/preview", "post"),
+            ("/api/v1/jobs/{id}/schedule", "get"),
+            ("/api/v1/jobs/{id}/schedule", "put"),
+            ("/api/v1/jobs/{id}/schedule/activate", "post"),
+            ("/api/v1/jobs/{id}/schedule/occurrences", "get")
+        })
+        {
+            SecuritySchemes(document, path, method)
+                .Should().BeEquivalentTo(["Bearer", "LocalSession", "IntegrationCredential"]);
+        }
         SecuritySchemes(document, "/api/v2/agent/software-inventory/work", "post")
             .Should().BeEquivalentTo(["Agent"]);
         SecuritySchemes(document, "/api/v2/agent/software-inventory/chunks", "post")
