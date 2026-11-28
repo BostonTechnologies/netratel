@@ -21,18 +21,10 @@ public static partial class JobEndpoints
     public static IEndpointRouteBuilder MapJobEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v1/jobs").WithTags("Jobs").RequireAuthorization();
-        group.AddEndpointFilter(async (context, next) =>
-        {
-            try { return await next(context); }
-            catch (JobTargetValidationException error)
-            { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
-            catch (ExecutionAccountException error)
-            { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
-            catch (JobScheduleValidationException error) { return ScheduleValidationProblem(error); }
-            catch (JobScheduleRevisionException error) { return Results.Conflict(new { code = "schedule_revision_changed", detail = error.Message }); }
-            catch (ExecutionAdmissionDeniedException error) { return Results.Problem(error.Message, statusCode: 403); }
-        });
-        MapScheduleEndpoints(group);
+        group.AddEndpointFilter(HandleJobFailuresAsync);
+        var scheduleGroup = app.MapGroup("/api/v1/jobs").WithTags("Jobs").RequireAuthorization(ScheduleAccessPolicy);
+        scheduleGroup.AddEndpointFilter(HandleJobFailuresAsync);
+        MapScheduleEndpoints(scheduleGroup);
         group.MapGet("/", async (HttpContext http, IJobDefinitionService jobs, ITenantService tenants, [FromServices] IEffectiveAccessService access, [FromServices] OrchestratorDbContext db, [FromQuery] string? folder, [FromQuery] string? search, CancellationToken ct) =>
         {
             var agentLookup = await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
@@ -217,6 +209,18 @@ public static partial class JobEndpoints
             return !await CanManageAsync(http, access, scope.TenantId, ct) ? Results.Forbid() : await jobs.DeleteStepAsync(id, ct) ? Results.NoContent() : Results.NotFound();
         });
         return app;
+    }
+
+    private static async ValueTask<object?> HandleJobFailuresAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        try { return await next(context); }
+        catch (JobTargetValidationException error)
+        { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
+        catch (ExecutionAccountException error)
+        { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
+        catch (JobScheduleValidationException error) { return ScheduleValidationProblem(error); }
+        catch (JobScheduleRevisionException error) { return Results.Conflict(new { code = "schedule_revision_changed", detail = error.Message }); }
+        catch (ExecutionAdmissionDeniedException error) { return Results.Problem(error.Message, statusCode: 403); }
     }
 
     private static async Task ValidateExecutionAccountAsync(HttpContext http, int? tenantId, NetRatel.Shared.Contracts.Secrets.ExecutionIdentitySetting? requested, CancellationToken ct)

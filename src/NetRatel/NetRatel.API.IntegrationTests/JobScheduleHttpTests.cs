@@ -38,7 +38,8 @@ public sealed class JobScheduleHttpTests(ApiFactory factory)
             new JobSchedulePreviewRequest(draft, authority.ForeignTenantId), ct);
         Assert.Equal(HttpStatusCode.Forbidden, crossTenant.StatusCode);
 
-        using var createdResponse = await first.PostAsJsonAsync("/api/v1/jobs/", new CreateJobRequest(
+        var editor = authority.LocalAccount;
+        using var createdResponse = await editor.PostAsJsonAsync("/api/v1/jobs/", new CreateJobRequest(
             "Synthetic scheduled job", "/", "Original", authority.TenantId, "", ExpectedRuntimeSeconds: 120,
             GraceSeconds: 10, HardTimeoutSeconds: 130, Schedule: draft with { CronExpression = "0 8 29 FEB *" },
             AgentId: agentId), ct);
@@ -49,13 +50,13 @@ public sealed class JobScheduleHttpTests(ApiFactory factory)
         await using var replica = authority.CreateReplica();
         using var second = authority.CredentialClient(replica);
         var path = $"/api/v1/jobs/{created.Id}";
-        using var invalid = await second.PutAsJsonAsync(path, new UpdateJobRequest(null, null, "Invalid replacement",
+        using var invalid = await editor.PutAsJsonAsync(path, new UpdateJobRequest(null, null, "Invalid replacement",
             null, null, ExpectedRuntimeSeconds: 600, Schedule: draft with { CronExpression = "0,59 * * * * *" }), ct);
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         var problem = (await invalid.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ValidationProblemDetails>(ct))!;
         Assert.Contains("schedule.cronExpression", problem.Errors.Keys);
 
-        var saved = (await first.GetFromJsonAsync<JobDto>(path, ct))!;
+        var saved = (await editor.GetFromJsonAsync<JobDto>(path, ct))!;
         Assert.Equal("Original", saved.Description);
         Assert.Equal(120, saved.ExpectedRuntimeSeconds);
         Assert.Equal(created.Schedule.Revision, saved.Schedule!.Revision);
@@ -64,14 +65,14 @@ public sealed class JobScheduleHttpTests(ApiFactory factory)
         using var disabledResponse = await second.PutAsJsonAsync(path + "/schedule",
             new JobScheduleUpdateRequest(new(false), saved.Schedule.Revision), ct);
         disabledResponse.EnsureSuccessStatusCode();
-        var disabled = (await first.GetFromJsonAsync<JobDto>(path, ct))!.Schedule!;
+        var disabled = (await first.GetFromJsonAsync<JobScheduleDto>(path + "/schedule", ct))!;
         Assert.False(disabled.Enabled);
         Assert.Equal(JobScheduleActivation.Disabled, disabled.Activation);
         Assert.Equal(saved.Schedule.CronExpression, disabled.CronExpression);
         Assert.Equal(saved.Schedule.TimeZoneId, disabled.TimeZoneId);
         Assert.Null(disabled.NextScheduledAtUtc);
 
-        using var retired = await first.DeleteAsync(path, ct);
+        using var retired = await editor.DeleteAsync(path, ct);
         Assert.Equal(HttpStatusCode.NoContent, retired.StatusCode);
     }
 }

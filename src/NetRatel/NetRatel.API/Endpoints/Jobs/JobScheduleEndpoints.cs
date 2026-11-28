@@ -10,6 +10,8 @@ namespace NetRatel.API.Endpoints;
 
 public static partial class JobEndpoints
 {
+    internal const string ScheduleAccessPolicy = "JobScheduleAccess";
+
     private static void MapScheduleEndpoints(RouteGroupBuilder group)
     {
         group.MapPost("/schedule/preview", async (JobSchedulePreviewRequest request, HttpContext http,
@@ -19,6 +21,15 @@ public static partial class JobEndpoints
             if (!await CanManageAsync(http, access, request.TenantId, ct)) return Results.Forbid();
             return await PreviewScheduleAsync(request.Schedule, cron, clock, ct);
         }).Produces<JobSchedulePreviewDto>().ProducesValidationProblem();
+
+        group.MapGet("/{id:long}/schedule", async (ulong id, HttpContext http,
+            [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs, CancellationToken ct) =>
+        {
+            var job = await jobs.GetAsync(id, ct);
+            if (job?.TenantId is not { } tenant) return Results.NotFound();
+            if (!await CanManageAsync(http, access, tenant, ct)) return Results.Forbid();
+            return Results.Ok(JobSchedulePolicy.FromJob(job)?.ToDto(job.ScheduleState));
+        }).Produces<JobScheduleDto>();
 
         group.MapPut("/{id:long}/schedule", async (ulong id, JobScheduleUpdateRequest request, HttpContext http,
             [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs,

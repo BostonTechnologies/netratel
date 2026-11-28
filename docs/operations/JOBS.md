@@ -320,7 +320,7 @@ Cron schedules that cannot be expressed in the legacy fields omit them.
 | Method and path | Request or result |
 | --- | --- |
 | `POST /api/v1/jobs/schedule/preview` | `tenantId` and a `schedule` draft |
-| `GET /api/v1/jobs/{id}` | Definition with schedule status |
+| `GET /api/v1/jobs/{id}/schedule` | Schedule status and current revision |
 | `PUT /api/v1/jobs/{id}/schedule` | `schedule`, optional `expectedRevision` and `reauthorize` |
 | `POST /api/v1/jobs/{id}/schedule/activate` | Current `expectedRevision` and optional `reauthorize` |
 | `GET /api/v1/jobs/{id}/schedule/occurrences` | Recent occurrence outcomes, optionally bounded by `limit` |
@@ -330,6 +330,7 @@ use the existing `jobs` commands:
 
 ```sh
 netratel jobs schedule-preview --body '{"tenantId":7,"schedule":{"enabled":true,"cronExpression":"*/30 * * * * *","timeZoneId":"UTC"}}'
+netratel jobs schedule-get 41
 netratel jobs schedule-update 41 --body '{"expectedRevision":2,"schedule":{"enabled":true,"cronExpression":"*/5 * * * *","timeZoneId":"UTC"}}'
 netratel jobs schedule-activate 41 --body '{"expectedRevision":1,"reauthorize":true}'
 netratel jobs schedule-occurrences 41

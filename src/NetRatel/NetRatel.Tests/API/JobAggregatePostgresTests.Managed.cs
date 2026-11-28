@@ -95,6 +95,9 @@ public sealed partial class JobAggregatePostgresTests
                     protection: scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>());
             }
             using var client = await OpenPairedClientAsync(app, credential);
+            // Synthetic clients have no heartbeat loop. Establish current leases
+            // after starting the service-identity host and migrating its identity DB.
+            foreach (var agent in h.AgentIds) await h.ConnectAgentAsync(agent, ct);
             var capabilities = await client.GetFromJsonAsync<NetRatelAutomationCapabilities>("/internal/catalog/capabilities", ct);
             capabilities!.AggregateExecution.Should().BeTrue();
             var choices = await client.GetFromJsonAsync<NetRatelAutomationTargetChoice[]>("/internal/catalog/target-choices", ct);
@@ -222,6 +225,9 @@ public sealed partial class JobAggregatePostgresTests
             var runtimeJob = (await runtimeCreate.Content.ReadFromJsonAsync<NetRatelCatalogRequestDefinitionDto>(ct))!;
             runtimeJob.Target!.Readiness.Should().Be("requires-input");
             runtimeJob.Inputs.Should().Contain(input => input.Key == "workers" && input.Required);
+            // The prior parent is terminal. Model the same enrolled worker
+            // reconnecting before the new invocation binds its current owner.
+            await h.ConnectAgentAsync(h.AgentIds[0], ct);
             using var runtimeAccepted = await client.PostAsJsonAsync("/internal/ingest", Ingest(runtimeJob.RequestDefinitionId, "runtime-attempt",
                 JsonSerializer.Serialize(new { input = new { workers = new[] { h.AgentIds[0].ToString("D") } } })), ct);
             runtimeAccepted.EnsureSuccessStatusCode();
