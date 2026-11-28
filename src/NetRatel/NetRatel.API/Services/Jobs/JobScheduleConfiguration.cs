@@ -80,7 +80,7 @@ public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleCl
         // Bind an enabled schedule to its execution identity. A disable uses the
         // current actor and preserves the saved identity for later reauthorization.
         var (configuredOptions, authority) = candidate.Enabled
-            ? BindEnabledAuthority(current?.OptionsJson, optionsJson, tenantId, actor, unconfigured, definitionChanged, reauthorize, mcp)
+            ? ResolveEnabledConfiguration(current?.OptionsJson, optionsJson, tenantId, actor, unconfigured, definitionChanged, reauthorize, mcp)
             : (optionsJson, actor);
         if (!await access.AuthorizeAsync(authority, NetRatelPermissions.JobManagement, tenantId, ct))
             throw new JobScheduleValidationException("authority", "The schedule needs current job management authority.");
@@ -96,7 +96,7 @@ public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleCl
         return new(configuredOptions, new(revision, activation, due));
     }
 
-    private static (string OptionsJson, ClaimsPrincipal Authority) BindEnabledAuthority(string? storedOptions,
+    private static (string OptionsJson, ClaimsPrincipal Principal) ResolveEnabledConfiguration(string? storedOptions,
         string optionsJson, int? tenantId, ClaimsPrincipal actor, bool unconfigured, bool definitionChanged,
         bool reauthorize, JobScheduleMcpBinding? mcp)
     {
