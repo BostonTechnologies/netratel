@@ -79,6 +79,7 @@ public sealed class AkkaJobAuthorityService(
 {
     private const string Authority = "akka";
     private const string Feature = "jobs";
+    private static readonly TimeSpan ScheduledGatewayHandoff = TimeSpan.FromSeconds(8);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly TimeSpan _undispatchedRecoveryGrace = (options ?? new NetRatelAkkaOptions()).AskTimeout;
     private IJobRunOwner? _owner;
@@ -180,37 +181,49 @@ public sealed class AkkaJobAuthorityService(
                 throw new ExecutionAdmissionDeniedException("Durable native node authority is unavailable.");
             var run = await jobRuns.GetAsync(nativeRunId, ct)
                 ?? throw new KeyNotFoundException("The claimed native node intent is unavailable.");
-            if (run.ParentRunId is null || run.IsAggregate || run.AgentId is null)
+            if (run.ParentRunId is null || run.IsAggregate || run.AgentId is not { } agentId || run.TenantId is not { } tenantId)
                 throw new ExecutionAdmissionDeniedException("Only a persisted aggregate node may use this admission path.");
             var control = await db.Set<JobRunControlRecord>().SingleAsync(row => row.RunId == checked((long)nativeRunId), ct);
-            // A repeated turn observes an admitted/ambiguous child. It cannot resend physical work.
-            if (run.Status != JobRunState.Pending || control.DispatchPreparedAtUtc is not null) return run;
-            try
-            {
-                await aggregates.RequireNodeAuthorityAsync(run, ct);
-                var pin = await jobRuns.GetPinnedExecutionSnapshotAsync(nativeRunId, ct);
-                var reviewed = await jobRuns.GetMcpExecutionSnapshotAsync(nativeRunId, ct);
-                if (pin is null && reviewed is null)
-                    throw new ExecutionAdmissionDeniedException("The admitted native definition is unavailable.");
-                var request = new RunJobRequest(run.StartedBy, await jobRuns.GetExecutionInputsAsync(run.Id, ct), null,
-                    Environment: run.Environment);
-                return await StartOwnedAsync(run.JobId, request, null, null, run.Id, ct,
-                    mcpSnapshot: reviewed, pinnedSnapshot: pin, preparedNativeIntent: true);
-            }
-            catch (Exception error) when (error is ExecutionAdmissionDeniedException or AgentJobGatewaySessionUnavailableException)
-            {
-                control = await db.Set<JobRunControlRecord>().SingleAsync(row => row.RunId == checked((long)nativeRunId), ct);
-                var current = (await jobRuns.GetAsync(nativeRunId, ct))!;
-                if (control.DispatchPreparedAtUtc is not null || IsTerminal(current.Status)) return current;
-                var reason = error is AgentJobGatewaySessionUnavailableException
-                    ? "Unavailable: the selected client has no current native job gateway; no execution was dispatched."
-                    : "execution-admission-denied: current target or configuring authority is unavailable; no execution was dispatched.";
-                if (await NextOwnedSequenceAsync(run.Id, ct) == 1)
-                    await RecordRunAsync(run, JobRunState.Pending, 0, run.CreatedAtUtc, null, null, 1, ct);
-                await FailBeforeDispatchAsync(run, ct, reason);
-                return (await jobRuns.GetAsync(run.Id, ct))!;
-            }
+            if (!IsProvenUndispatched(run, control)) return run;
+            if (!sessions.IsAvailable(new(tenantId, agentId)) &&
+                _clock.GetUtcNow() < run.CreatedAtUtc + ScheduledGatewayHandoff &&
+                await IsScheduledNodeAsync(run, ct)) return run;
+            return await StartAggregateNodeOwnedAsync(run, ct);
         }, cancellationToken);
+
+    private async Task<JobRunInfo> StartAggregateNodeOwnedAsync(JobRunInfo run, CancellationToken ct)
+    {
+        try
+        {
+            await aggregates!.RequireNodeAuthorityAsync(run, ct);
+            var pin = await jobRuns.GetPinnedExecutionSnapshotAsync(run.Id, ct);
+            var reviewed = await jobRuns.GetMcpExecutionSnapshotAsync(run.Id, ct);
+            if (pin is null && reviewed is null)
+                throw new ExecutionAdmissionDeniedException("The admitted native definition is unavailable.");
+            var request = new RunJobRequest(run.StartedBy, await jobRuns.GetExecutionInputsAsync(run.Id, ct), null,
+                Environment: run.Environment);
+            return await StartOwnedAsync(run.JobId, request, null, null, run.Id, ct,
+                mcpSnapshot: reviewed, pinnedSnapshot: pin, preparedNativeIntent: true);
+        }
+        catch (Exception error) when (error is ExecutionAdmissionDeniedException or AgentJobGatewaySessionUnavailableException)
+        {
+            var control = await db!.Set<JobRunControlRecord>().SingleAsync(row => row.RunId == checked((long)run.Id), ct);
+            var current = (await jobRuns.GetAsync(run.Id, ct))!;
+            if (control.DispatchPreparedAtUtc is not null || IsTerminal(current.Status)) return current;
+            var reason = error is AgentJobGatewaySessionUnavailableException
+                ? "Unavailable: the selected client has no current native job gateway; no execution was dispatched."
+                : "execution-admission-denied: current target or configuring authority is unavailable; no execution was dispatched.";
+            if (await NextOwnedSequenceAsync(run.Id, ct) == 1)
+                await RecordRunAsync(run, JobRunState.Pending, 0, run.CreatedAtUtc, null, null, 1, ct);
+            await FailBeforeDispatchAsync(run, ct, reason);
+            return (await jobRuns.GetAsync(run.Id, ct))!;
+        }
+    }
+
+    private Task<bool> IsScheduledNodeAsync(JobRunInfo run, CancellationToken ct) =>
+        run.ParentRunId is { } parent
+            ? db!.JobRuns.AsNoTracking().AnyAsync(row => row.Id == checked((long)parent) && row.ScheduledForUtc != null, ct)
+            : Task.FromResult(false);
 
     public async Task<JobRunInfo> StartKeyedAsync(KeyedJobAdmissionRequest admission, CancellationToken cancellationToken)
     {
@@ -1401,6 +1414,19 @@ public sealed class AkkaJobAuthorityService(
             if (details is null || control is null || IsTerminal(details.Run.Status)) return false;
             var run = details.Run;
             var now = _clock.GetUtcNow();
+            // Each replica runs the existing recovery scan. Only the replica with
+            // the registered job stream can advance a fresh scheduled intent.
+            // The native owner fence and prepared stamp still guard physical IO.
+            var scheduledHandoff = aggregates is not null && run.AgentId is not null && run.TenantId is not null &&
+                IsProvenUndispatched(run, control) && await IsScheduledNodeAsync(run, ct);
+            if (scheduledHandoff && now < run.CreatedAtUtc + ScheduledGatewayHandoff)
+            {
+                if (control.CancellationRequestedAtUtc is not null)
+                    await CancelUndispatchedRunAsync(run, control, ct);
+                else if (sessions.IsAvailable(new(run.TenantId!.Value, run.AgentId!.Value)))
+                    await StartAggregateNodeOwnedAsync(run, ct);
+                return false;
+            }
             var provenUndispatched = run.Status == JobRunState.Pending && control.DispatchPreparedAtUtc is null &&
                 now >= run.CreatedAtUtc.Add(_undispatchedRecoveryGrace);
             var deadlineExpired = control.NativeDeadlineUtc is { } originalDeadline && now >= originalDeadline;
@@ -1413,7 +1439,9 @@ public sealed class AkkaJobAuthorityService(
                 return false;
             }
             var status = provenUndispatched ? (control.CancellationRequestedAtUtc is not null ? JobRunState.Cancelled : JobRunState.Failed) : JobRunState.Unknown;
-            var error = provenUndispatched ? "The process stopped before physical dispatch; the recorded run was not replayed." :
+            var error = provenUndispatched ? (scheduledHandoff
+                ? "The scheduled gateway handoff elapsed before physical dispatch."
+                : "The process stopped before physical dispatch; the recorded run was not replayed.") :
                 legacyCancellation ? "Cancellation was durably requested for a historical run with no recorded dispatch deadline; the physical outcome is unknown and no dispatch was replayed." :
                 "The original conservative dispatch reconciliation deadline elapsed without a durable native terminal receipt; the physical outcome is unknown and no dispatch was replayed.";
             var sequence = await NextOwnedSequenceAsync(run.Id, ct);

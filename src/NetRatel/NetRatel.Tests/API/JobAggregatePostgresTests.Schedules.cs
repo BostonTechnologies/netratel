@@ -60,6 +60,44 @@ public sealed partial class JobAggregatePostgresTests
         finally { await recovery.StopAsync(ct); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scheduled_native_intent_hands_off_to_the_gateway_replica_only_before_its_dispatch_boundary(bool elapsed)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
+        await FixtureDueScheduleAsync(h, ct);
+        var claim = Assert.Single(await ClaimAsync(h, ct));
+        await DispatchScheduleAsync(h, claim, ct);
+        var parent = await h.Wakeups.First.Task.WaitAsync(ct);
+
+        var owners = h.Gateway.Owners.ToArray();
+        h.Gateway.Owners.Clear();
+        await h.PumpAsync(parent, ct);
+        var node = Assert.Single((await h.NodesAsync(parent, ct)).Where(node => node.State == JobRunNodeState.Claimed));
+        var child = checked((ulong)node.NativeRunId!.Value);
+        await h.RecoverNativeAsync(child, ct);
+        Assert.Equal(JobRunState.Pending, (await h.ReadAsync(child, ct)).Status);
+        Assert.Empty(h.Gateway.Dispatches);
+
+        if (elapsed) h.Clock.UtcNow = h.Clock.GetUtcNow().AddSeconds(9);
+        foreach (var owner in owners) h.Gateway.Owners.TryAdd(owner.Key, owner.Value);
+        await Task.WhenAll(h.RecoverNativeAsync(child, ct), h.RecoverNativeAsync(child, ct));
+        if (elapsed)
+        {
+            var expired = await h.ReadAsync(child, ct);
+            Assert.Equal(JobRunState.Failed, expired.Status);
+            Assert.Contains("scheduled gateway handoff elapsed", expired.Error);
+            Assert.Empty(h.Gateway.Dispatches);
+        }
+        else
+        {
+            Assert.Equal(JobRunState.Running, (await h.ReadAsync(child, ct)).Status);
+            Assert.Equal(child, Assert.Single(h.Gateway.Dispatches).Dispatch.JobRunId);
+        }
+    }
+
     [Fact]
     public async Task Schedule_updates_keep_authority_and_configuration_and_invalidate_older_claims()
     {

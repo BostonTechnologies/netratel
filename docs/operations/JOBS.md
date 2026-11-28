@@ -269,7 +269,10 @@ row, journals its occurrence, and advances the cursor together in a short
 transaction. A per-job definition lock serializes the final revision and authority
 checks with job edits and starts. A stable occurrence key admits at most one
 aggregate. The existing aggregate recovery worker finds committed runs after a
-lost coordinator wakeup.
+lost coordinator wakeup. If a different replica holds the client's job stream,
+the existing native recovery worker can advance the original undispatched intent
+on that replica within eight seconds of the node claim. A durable dispatch stamp
+then governs reconciliation for that intent.
 
 The scheduler skips expired admission windows and overlapping scheduled runs.
 A 45-second run on a 30-second schedule skips the intervening firing. Manual-run
