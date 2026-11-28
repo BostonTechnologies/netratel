@@ -72,6 +72,20 @@ public sealed class JobScheduleHttpTests(ApiFactory factory)
         Assert.Equal(saved.Schedule.TimeZoneId, disabled.TimeZoneId);
         Assert.Null(disabled.NextScheduledAtUtc);
 
+        using var enabledResponse = await editor.PutAsJsonAsync(path + "/schedule",
+            new JobScheduleUpdateRequest(new(true), disabled.Revision), ct);
+        enabledResponse.EnsureSuccessStatusCode();
+        var enabled = (await enabledResponse.Content.ReadFromJsonAsync<JobScheduleDto>(ct))!;
+        Assert.Equal(JobScheduleActivation.Active, enabled.Activation);
+
+        await authority.ChangeCurrentAuthorityAsync("grant", NetRatelPermissions.JobManagement, ct);
+        using var deniedDisable = await second.PutAsJsonAsync(path + "/schedule",
+            new JobScheduleUpdateRequest(new(false), enabled.Revision), ct);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedDisable.StatusCode);
+        var stillActive = (await editor.GetFromJsonAsync<JobScheduleDto>(path + "/schedule", ct))!;
+        Assert.Equal(JobScheduleActivation.Active, stillActive.Activation);
+        Assert.Equal(enabled.Revision, stillActive.Revision);
+
         using var retired = await editor.DeleteAsync(path, ct);
         Assert.Equal(HttpStatusCode.NoContent, retired.StatusCode);
     }
