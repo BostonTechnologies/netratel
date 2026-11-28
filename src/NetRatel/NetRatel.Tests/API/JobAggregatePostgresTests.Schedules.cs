@@ -97,6 +97,34 @@ public sealed partial class JobAggregatePostgresTests
     }
 
     [Fact]
+    public async Task A_different_job_editor_cannot_take_schedule_authority_without_explicit_reauthorization()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
+        var original = await FixtureDueScheduleAsync(h, ct);
+        h.Access.AdditionalPrincipal = "synthetic-other-editor";
+        var editor = new ClaimsPrincipal(new ClaimsIdentity([new("netratel_principal_id", "synthetic-other-editor")], "fixture"));
+        await using var edit = h.Services.CreateAsyncScope();
+        var schedules = edit.ServiceProvider.GetRequiredService<JobScheduleConfiguration>();
+        var db = edit.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var saved = await db.Jobs.AsNoTracking().SingleAsync(ct);
+        var unchanged = new JobScheduleDto(true, original.TimeZoneId, CronExpression: original.CronExpression);
+        var same = await schedules.UpdateScheduleAsync(41, 7, editor, unchanged, false, false, original.Revision, ct);
+        Assert.Equal(original.Revision, same!.Revision);
+        Assert.Equal(saved.OptionsJson, (await db.Jobs.AsNoTracking().SingleAsync(ct)).OptionsJson);
+
+        var edited = unchanged with { CronExpression = JobSchedulePresets.Every5Minutes };
+        var error = await Assert.ThrowsAsync<JobScheduleValidationException>(() =>
+            schedules.UpdateScheduleAsync(41, 7, editor, edited, false, false, original.Revision, ct));
+        Assert.Equal("schedule.authority", error.Field);
+
+        var rebound = await schedules.UpdateScheduleAsync(41, 7, editor, edited, false, true, original.Revision, ct);
+        Assert.Equal(original.Revision + 1, rebound!.Revision);
+        Assert.Equal("synthetic-other-editor", JobScheduleAuthority.Read((await db.Jobs.AsNoTracking().SingleAsync(ct)).OptionsJson)?
+            .FindFirstValue("netratel_principal_id"));
+    }
+
+    [Fact]
     public async Task Scheduled_overlap_spans_revisions_and_recovery_collapses_downtime()
     {
         var ct = TestContext.Current.CancellationToken;

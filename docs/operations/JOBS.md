@@ -517,6 +517,27 @@ and [responsive browser fixtures](../../src/NetRatel/NetRatel.Web.PlaywrightTest
 cover event targeting and the workspaces. Native deployment acceptance is
 recorded separately using the installed candidate below.
 
+## Recurring schedule acceptance
+
+Run the opt-in cadence test from the repository root with the pinned SDK, Docker
+and `curl` available in the test shell. It starts two scheduler workers against
+disposable PostgreSQL, runs the persisted job's loopback HTTP step through a
+synthetic native gateway, restarts one worker, and measures 20 consecutive
+30-second firings. The same job then runs on the five-minute preset before a
+45-second response exercises overlap. The fixture reports dispatch and
+execution-start lag separately.
+
+```sh
+dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj --configuration Release \
+  --filter-method 'NetRatel.Tests.API.JobAggregatePostgresTests.Scheduled_health_check_measures_real_time_cadences_and_skips_a_slow_execution' \
+  --output Detailed
+```
+
+On a disposable owner deployment, repeat the health job with two API replicas
+and a real enrolled Client. Check the schedule revision changes, linked parent
+runs and console, one admission per due instant, lag under the intended workload,
+and overlap while the deliberately slow run is still active.
+
 ## Owner functional acceptance
 
 Run these checks after installing the verified beta in a disposable tenant.

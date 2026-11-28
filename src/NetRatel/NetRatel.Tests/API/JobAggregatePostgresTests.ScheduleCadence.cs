@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Jobs;
+using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.Tasks;
@@ -170,8 +171,22 @@ public sealed partial class JobAggregatePostgresTests
                 NextVersion = dispatch.NextVersion + 1, NextSequence = dispatch.NextSequence + 1
             };
             await h.FillAsync(parent, ct);
-            var output = await curl.StandardOutput.ReadToEndAsync(ct);
-            await curl.WaitForExitAsync(ct);
+            var outputTask = curl.StandardOutput.ReadToEndAsync(ct);
+            var store = h.Services.GetRequiredService<IClientConnectionEpochStore>();
+            var exit = curl.WaitForExitAsync(ct);
+            using var heartbeat = new PeriodicTimer(TimeSpan.FromSeconds(15));
+            var sequence = 1UL;
+            while (!exit.IsCompleted)
+            {
+                var tick = heartbeat.WaitForNextTickAsync(ct).AsTask();
+                if (await Task.WhenAny(exit, tick) == exit) break;
+                if (!await tick) break;
+                var renewal = await store.RecordHeartbeatAsync(new(dispatch.ExpectedOwner!.Value, ++sequence,
+                    TimeProvider.System.GetUtcNow()), ct);
+                Assert.Equal(OwnershipDisposition.Accepted, renewal.Disposition);
+            }
+            await exit;
+            var output = await outputTask;
             Assert.Equal(0, curl.ExitCode);
             Assert.Equal("healthy", output);
             h.Clock.Reset();

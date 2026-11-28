@@ -695,9 +695,11 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     {
         public bool Allowed = true;
         public bool SecretUseAllowed = true;
+        public string? AdditionalPrincipal { get; set; }
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenant, CancellationToken cancellationToken = default)
             => Task.FromResult(Allowed && (permission != NetRatelPermissions.SecretUse || SecretUseAllowed) &&
-                tenant == 7 && principal.FindFirstValue("netratel_principal_id") == "synthetic-manager");
+                tenant == 7 && principal.FindFirstValue("netratel_principal_id") is { } id &&
+                (id == "synthetic-manager" || id == AdditionalPrincipal));
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenant, CancellationToken cancellationToken = default)
             => Task.FromResult(new EffectiveAccessSnapshot("synthetic-manager", false, false, Allowed ? NetRatelPermissions.All : new HashSet<string>()));
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
