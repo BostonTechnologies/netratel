@@ -75,25 +75,30 @@ public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleCl
         var revision = checked((current?.ScheduleState?.Revision ?? 0) + 1);
         optionsJson = JobSchedulePolicy.MergeOptionsJson(optionsJson, candidate);
 
-        // The mutation entry points authorize the current actor for both paths.
-        // Disabling clears the cursor and preserves the saved execution identity.
-        if (!candidate.Enabled)
-            return new(optionsJson, new(revision, JobScheduleActivation.Disabled, null));
-
         var unconfigured = saved is null || !saved.Enabled && saved.CronExpression is null;
         var definitionChanged = request is not null && saved != candidate;
-        optionsJson = await BindEnabledAuthorityAsync(current?.OptionsJson, optionsJson, tenantId,
-            actor, unconfigured, definitionChanged, reauthorize, mcp, ct);
+        // Bind an enabled schedule to its execution identity. A disable uses the
+        // current actor and preserves the saved identity for later reauthorization.
+        var (configuredOptions, authority) = candidate.Enabled
+            ? BindEnabledAuthority(current?.OptionsJson, optionsJson, tenantId, actor, unconfigured, definitionChanged, reauthorize, mcp)
+            : (optionsJson, actor);
+        if (!await access.AuthorizeAsync(authority, NetRatelPermissions.JobManagement, tenantId, ct))
+            throw new JobScheduleValidationException("authority", "The schedule needs current job management authority.");
+        var binding = candidate.Enabled ? JobScheduleAuthority.ReadMcpBinding(configuredOptions) : null;
+        if (binding is not null)
+            await (mcpPolicy ?? throw new ExecutionAdmissionDeniedException("The scheduling policy service is unavailable."))
+                .RequireAllowedAsync(binding, authority, tenantId!.Value, null, ct);
 
-        var activation = previous == JobScheduleActivation.PendingActivation && !activate
-            ? JobScheduleActivation.PendingActivation : JobScheduleActivation.Active;
+        var activation = !candidate.Enabled ? JobScheduleActivation.Disabled :
+            previous == JobScheduleActivation.PendingActivation && !activate
+                ? JobScheduleActivation.PendingActivation : JobScheduleActivation.Active;
         var due = activation == JobScheduleActivation.Active ? validated!.NextAfter(await clock.GetUtcNowAsync(ct)) : null;
-        return new(optionsJson, new(revision, activation, due));
+        return new(configuredOptions, new(revision, activation, due));
     }
 
-    private async Task<string> BindEnabledAuthorityAsync(string? storedOptions, string optionsJson, int? tenantId,
-        ClaimsPrincipal actor, bool unconfigured, bool definitionChanged, bool reauthorize, JobScheduleMcpBinding? mcp,
-        CancellationToken ct)
+    private static (string OptionsJson, ClaimsPrincipal Authority) BindEnabledAuthority(string? storedOptions,
+        string optionsJson, int? tenantId, ClaimsPrincipal actor, bool unconfigured, bool definitionChanged,
+        bool reauthorize, JobScheduleMcpBinding? mcp)
     {
         if (tenantId is not > 0)
             throw new JobScheduleValidationException("enabled", "Select a tenant before enabling a schedule.");
@@ -111,12 +116,9 @@ public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleCl
         else if (definitionChanged && authority is not null && !JobScheduleAuthority.Matches(authority, actor))
             throw new JobScheduleValidationException("authority", "Explicitly reauthorize the schedule to change its configuration with your current identity.");
 
-        if (authority is null || !await access.AuthorizeAsync(authority, NetRatelPermissions.JobManagement, tenantId, ct))
+        if (authority is null)
             throw new JobScheduleValidationException("authority", "The schedule needs reauthorization by a current job operator.");
-        if (JobScheduleAuthority.ReadMcpBinding(optionsJson) is { } binding)
-            await (mcpPolicy ?? throw new ExecutionAdmissionDeniedException("The scheduling policy service is unavailable."))
-                .RequireAllowedAsync(binding, authority, tenantId.Value, null, ct);
-        return optionsJson;
+        return (optionsJson, authority);
     }
 }
 
