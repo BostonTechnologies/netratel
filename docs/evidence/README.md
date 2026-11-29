@@ -8,3 +8,4 @@ Evidence files retain the measurements and publication checks they record. They 
 - [Windows archive verification](client-dependency-trimming/windows-archive-verification.json)
 
 - [Monitoring workspace acceptance](monitoring-workspace-acceptance.md)
+- [API reference verification](api-reference-taxonomy/README.md)

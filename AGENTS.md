@@ -75,3 +75,11 @@ The upstream specialist agents are assistant-specific and are not installed as p
 - Operator setup guides must show runnable entry commands, the terminal where each runs, and how to obtain every referenced local tool. Keep host/server setup distinct from client setup in the command reference.
 - Use synthetic domains, paths and identities in public guides, screenshots, PRs and release notes. Never copy private operator deployment-manager names, topology or handoff transcripts into public documentation. Preserve compatibility identifiers in code where needed.
 - Run `tools/ci/validate-layout.sh` for documentation placement/local-link validation. Keep this check lightweight and part of existing fast CI; do not add an external-link crawler or mandatory deployment acceptance.
+
+## API documentation taxonomy and integrity
+
+- Maintain the Web-hosted Scalar reference as a curated, hierarchical product API. `NetRatelOpenApiCatalog` owns the ordered functional groups, canonical tags, descriptions and operation classification.
+- Assign every new or modified documented REST operation exactly one canonical tag in an existing functional group. Add a concise action-oriented summary and an accurate description. Document applicable authentication, permissions, tenant scope, parameters, pagination and responses. Reuse established product terminology and avoid ad hoc tags, slash-combined names, flat top-level entries and catch-all categories.
+- Add a functional group only for a distinct product domain. Explain taxonomy changes in the PR and update the catalog, endpoint mapping, generated-document tests and canonical guidance together.
+- Preserve operation IDs, HTTP contracts, authentication and endpoint visibility. Keep authorization, tenant isolation, CSRF and proxy rules in force. Use synthetic or redacted examples and screenshots.
+- Run the focused generated OpenAPI tests before submitting an API-affecting PR. Each documented method and template needs one canonical tag, a unique ID, resolvable references and deterministic, populated navigation. Verify rendered Scalar navigation when changing the taxonomy or UI. Extend the current fast suite and resolve failures before merging.

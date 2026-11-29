@@ -830,6 +830,7 @@ builder.Services.AddOpenApi(options =>
     });
 
     options.AddOperationTransformer(NetRatelOpenApiCatalog.TransformOperationAsync);
+    options.AddDocumentTransformer(NetRatelOpenApiCatalog.TransformDocumentAsync);
 
 });
 

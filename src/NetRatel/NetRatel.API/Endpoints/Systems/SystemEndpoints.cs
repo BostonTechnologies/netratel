@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.Extensions.Options;
+using NetRatel.API.OpenApi;
 using NetRatel.Application.Common;
 using NetRatel.Application.Agents;
 using NetRatel.Infrastructure.Services;
@@ -43,7 +44,10 @@ public static class SystemEndpoints
                 commit = provenance.Commit,
                 builtAtUtc = provenance.BuiltAtUtc
             });
-        }).AllowAnonymous();
+        }).AllowAnonymous()
+            .WithApiDocumentation(NetRatelOpenApiCatalog.Tag.VersionAndCapabilities,
+                "Read the installed product version",
+                "Returns the API build's release version and available source and build provenance.");
 
         group.MapGet("/m2m/ping", (HttpContext ctx) =>
         {

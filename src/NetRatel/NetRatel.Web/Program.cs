@@ -571,6 +571,7 @@ app.MapScalarApiReference(
     {
         var request = context.Request;
         var openApiUrl = $"{request.PathBase}/api/openapi/v1.json";
+        options.WithTitle("NetRatel API").WithDefaultOpenAllTags(false);
         options.AddDocument("v1", "NetRatel API", openApiUrl, isDefault: true);
         options.Servers = new[] { new ScalarServer(ScalarApiReferenceOptions.BuildPublicServerUrl(request, gatewayOptions.PublicOrigin)) };
     }).AllowAnonymous();
