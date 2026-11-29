@@ -14,7 +14,8 @@ public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffective
 {
     internal async Task<Visibility> GetVisibilityAsync(int tenant, ClaimsPrincipal actor, CancellationToken ct)
     {
-        if (tenant <= 0 || !await access.AuthorizeAsync(actor, NetRatelPermissions.FlowRead, tenant, ct))
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenant);
+        if (!await access.AuthorizeAsync(actor, NetRatelPermissions.FlowRead, tenant, ct))
             return new(false, false, false, false, false);
         var monitoring = await access.AuthorizeAsync(actor, NetRatelPermissions.MonitoringRead, tenant, ct);
         var jobs = await access.AuthorizeAsync(actor, NetRatelPermissions.JobManagement, tenant, ct);

@@ -652,6 +652,8 @@ Store the returned group as `supportGroup: {id, name}` on the incident node or
 grouped action. For execution-event drafts, use `save-draft-v2`,
 `validate-v2`, `dry-run-execution` and `publish-v2`.
 
+Use `test-incident-connector --tenant-id 7 --connector-id <uuid> --confirm`
+to verify a connector under its management permission.
 Use `incident-delivery` with `{"runId":"…","actionId":"…"}` as its body to
 read one delivery and its audit. For a resolution, save a request in
 `delivery-review.json` using the action IDs in that response. Include a stable

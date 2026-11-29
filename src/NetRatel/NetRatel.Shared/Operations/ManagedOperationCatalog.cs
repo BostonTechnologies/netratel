@@ -26,6 +26,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         "flow.execute" => McpOperationAccessScope.Execute,
         "job.manage" when Tool == "netratel_jobs" && Mutation => McpOperationAccessScope.Execute,
         "tenant.admin" => McpOperationAccessScope.Admin,
+        "integration.manage" => McpOperationAccessScope.Write,
         "flow.delete" or "flow.edit" or "flow.publish" or "monitoring.manage" or "monitoring.ack" or
             "monitoring.clear" or "monitoring.bypass" => McpOperationAccessScope.Write,
         _ => McpOperationAccessScope.Observe
@@ -57,6 +58,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         ("netratel_ai", "create" or "archive") => ["telemetry.read"],
         ("netratel_ai", "send" or "respond" or "reconcile") => ["telemetry.read", "secret.use"],
         ("netratel_flows", "support_groups" or "incident_deliveries_resolve") => ["secret.use"],
+        ("netratel_flows", "test_incident_connector") => ["flow.read"],
         ("netratel_secrets", "profiles") => ["secret.use", "execution.run-as"],
         _ => []
     };
@@ -148,6 +150,7 @@ public static class ManagedOperationCatalog
         new("netratel_flows", "template", "flow.read", false, false),
         new("netratel_flows", "connectors", "flow.read", false, false),
         new("netratel_flows", "support_groups", "flow.read", false, false, typeof(RatelDeskSupportGroupQuery), "connectorId"),
+        new("netratel_flows", "test_incident_connector", "integration.manage", true, false, IdProperty: "connectorId"),
         new("netratel_flows", "incident_deliveries", "flow.read", false, false, typeof(IncidentDeliveryQuery)),
         new("netratel_flows", "incident_delivery", "flow.read", false, false, typeof(IncidentDeliveryId)),
         new("netratel_flows", "incident_deliveries_resolve", "flow.execute", true, false, typeof(IncidentDeliveryResolutionRequest)),

@@ -1,3 +1,5 @@
+using NetRatel.API.Endpoints.RatelDesk;
+using NetRatel.Application.RatelDesk;
 using NetRatel.API.Services.IncidentDeliveries;
 using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Shared.Contracts.RatelDesk;
@@ -237,6 +239,8 @@ public static partial class ManagedOperationEndpoints
             "dry_run" => FlowEndpoints.DryRunAsync(tenant, Data<FlowDryRunRequest>(request), http, access, db, ct),
             "dry_run_execution" => FlowEndpoints.ExecutionDryRunAsync(tenant, Data<FlowExecutionDryRunRequest>(request), http, access, db, ct),
             "support_groups" => SearchSupportGroupsAsync(tenant, Id(request, "connectorId"), Data<RatelDeskSupportGroupQuery>(request), http, access, db, ct),
+            "test_incident_connector" => RatelDeskConnectorEndpoints.TestAsync(tenant, Id(request, "connectorId"), http,
+                http.RequestServices.GetRequiredService<IRatelDeskConnectorService>(), ct),
             "incident_deliveries" => ListIncidentDeliveriesAsync(tenant, Data<IncidentDeliveryQuery>(request), http, access, db, ct),
             "incident_delivery" => ReadIncidentDeliveryAsync(tenant, Data<IncidentDeliveryId>(request), http, access, db, ct),
             "incident_deliveries_resolve" => IncidentDeliveryReviewAsync(request, http, true, ct),

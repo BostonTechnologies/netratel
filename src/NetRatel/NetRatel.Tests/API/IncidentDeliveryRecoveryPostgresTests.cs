@@ -225,6 +225,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         { Id = Guid.NewGuid(), Revision = 2 };
         internal ConcurrentBag<string> Creates { get; } = [];
         internal TaskCompletionSource Created { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<RatelDeskReceiverObservation> _heldResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _reads;
         internal int ReceiptReads => _reads;
 
@@ -261,8 +262,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         {
             Creates.Add(prepared.ReceiverIdempotencyKey);
             Created.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-            throw new InvalidOperationException("The test must interrupt the original connection.");
+            return await _heldResponse.Task.WaitAsync(ct);
         }
     }
 }
