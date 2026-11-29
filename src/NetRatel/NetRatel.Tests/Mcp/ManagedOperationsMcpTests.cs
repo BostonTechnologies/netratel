@@ -196,6 +196,34 @@ public sealed partial class ManagedOperationsMcpTests
         client.Calls[0].Body!["confirm"]!.GetValue<bool>().Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    public async Task Incident_recovery_previews_and_confirms_the_shared_typed_operation(NetRatelMcpTransport transport)
+    {
+        var client = new RecordingClient
+        {
+            Reply = JsonSerializer.SerializeToNode(new { requiresConfirm = true, items = new[] { new { previewToken = new string('a', 64) } } })
+        };
+        var tools = Tools(client, transport);
+        var id = new IncidentDeliveryId(Guid.NewGuid(), Guid.NewGuid());
+        var resolution = new IncidentDeliveryResolutionRequest(Guid.NewGuid(), IncidentDeliveryDecision.Discard, "Reviewed",
+            [new(id)]);
+        JsonElement Request(IncidentDeliveryResolutionRequest data) =>
+            JsonSerializer.SerializeToElement(new { tenantId = 7, data }, ManagedOperationCatalog.JsonOptions);
+        var preview = await tools.netratel_flows("incident_deliveries_resolve", Request(resolution));
+        Assert.True(preview.RequiresConfirmation);
+        Assert.Contains("preview tokens", preview.Summary);
+        client.Reply = JsonSerializer.SerializeToNode(new[] { new { id, code = "delivery-discarded" } });
+        var confirmed = await tools.netratel_flows("incident_deliveries_resolve",
+            Request(resolution with { Items = [new(id, PreviewToken: new string('a', 64))] }), true);
+        Assert.True(confirmed.Success);
+        Assert.Equal(2, client.Calls.Count);
+        Assert.All(client.Calls, call => Assert.EndsWith("/netratel_flows/incident_deliveries_resolve", call.Path, StringComparison.Ordinal));
+        Assert.True(client.Calls[1].Body!["confirm"]!.GetValue<bool>());
+        Assert.Equal(resolution.OperationId.ToString("D"), client.Calls[1].Body!["request"]!["data"]!["operationId"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task Flow_dry_run_and_draft_edit_remain_distinct_from_publication()
     {

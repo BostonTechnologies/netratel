@@ -64,7 +64,7 @@ public static class FlowGraphV2Validator
                 foreach (var issue in legacyIssues) issues.Add(issue);
             }
             else if (node.Condition is not null || node.Mapping is not null || node.Actions is not null ||
-                node.AiSettings is not null || node.ConnectorId is not null || node.ConnectorRevision is not null)
+                node.AiSettings is not null || node.ConnectorId is not null || node.ConnectorRevision is not null || node.SupportGroup is not null)
                 Error("node-properties", node.Id);
             if (node.Kind != FlowNodeKind.ExecutionEvent && node.ExecutionTrigger is not null ||
                 node.Kind is not (FlowNodeKind.RunLibraryScript or FlowNodeKind.RunJob) && node.ExecutionAction is not null ||

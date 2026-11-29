@@ -69,3 +69,14 @@ set returns an explicit validation/unsupported result.
 ## Historical metrics
 
 Use `netratel_monitoring` with `metrics_catalog` and `metrics_query` for the exact tenant and agent. Choose RX and TX series IDs for one interface. Whole-range summaries report weighted B/s, observed peaks, coverage and exact decimal-string byte totals when source windows are available. `metrics_status` uses `monitoring.read`. `metrics_settings` and confirmed `save_metrics_settings` use `monitoring.manage`. Current policy must allow the tenant and exact selected watch targets. [Request examples](../integrations/CLI_AND_MCP.md#historical-metrics) · [Collection and retention](../operations/MONITORING.md#historical-metrics)
+
+## RatelDesk support groups and delivery recovery
+
+Use `netratel_flows/support_groups` to search approved destinations through an
+authorized tenant connector. `incident_deliveries` and `incident_delivery`
+read the tenant's action deliveries. `incident_deliveries_resolve` previews
+and confirms up to 20 exact action deliveries and requires an allowed
+`AutomationWrite` policy, current `flow.execute` and `secret.use`, and the
+source-specific permissions. Clearing also requires `monitoring.clear`. The
+[CLI and MCP guide](../integrations/CLI_AND_MCP.md#rateldesk-destinations-and-incident-delivery-recovery)
+describes the shared request and confirmation fields.

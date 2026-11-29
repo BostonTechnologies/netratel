@@ -8,8 +8,16 @@ namespace NetRatel.Infrastructure.Persistence;
 public sealed partial class MonitoringStore
 {
     /// <summary>Compare the occurrence and operator/configuration fences against locked current state, independently of observations.</summary>
-    public async Task<MonitoringStoreWriteResult> OperateOccurrenceAsync(MonitoringOperatorCommand command, bool clear,
-        CancellationToken cancellationToken)
+    public Task<MonitoringStoreWriteResult> OperateOccurrenceAsync(MonitoringOperatorCommand command, bool clear,
+        CancellationToken cancellationToken) => OperateOccurrenceAsync(command, clear, null, cancellationToken);
+
+    /// <summary>Clear an exact occurrence and commit an authorized delivery resolution in the same transaction.</summary>
+    public Task<MonitoringStoreWriteResult> ClearDeliveryOccurrenceAsync(MonitoringOperatorCommand command,
+        Func<OrchestratorDbContext, MonitoringRuleDto, CancellationToken, Task<string?>> guard, CancellationToken cancellationToken) =>
+        OperateOccurrenceAsync(command, true, guard, cancellationToken);
+
+    private async Task<MonitoringStoreWriteResult> OperateOccurrenceAsync(MonitoringOperatorCommand command, bool clear,
+        Func<OrchestratorDbContext, MonitoringRuleDto, CancellationToken, Task<string?>>? guard, CancellationToken cancellationToken)
     {
         RequireSeries(command.Series);
         MonitoringContractValidator.RequireReason(command.OperatorId, command.Reason);
@@ -29,7 +37,7 @@ public sealed partial class MonitoringStore
         // Retrying the same action has one deliberate successful result and creates no second event/audit.
         if (!clear && occurrence is { EndedAtUtc: null, AcknowledgedAtUtc: not null } ||
             clear && occurrence.ClosureDisposition == MonitoringClosureDisposition.ManuallyCleared)
-            return new(MonitoringStoreWriteDisposition.Stored, state);
+            return guard is null ? new(MonitoringStoreWriteDisposition.Stored, state) : Conflict("monitoring_occurrence_closed");
         if (occurrence.EndedAtUtc is not null || state.Phase is MonitoringPhase.Suspended or MonitoringPhase.NotApplicable)
             return Conflict("monitoring_occurrence_closed");
         if (command.ExpectedOperatorRevision is { } expectedOperator && expectedOperator != state.OperatorRevision)
@@ -39,6 +47,8 @@ public sealed partial class MonitoringStore
         var rule = definition is null ? null : Deserialize<MonitoringRuleDto>(definition.DefinitionJson);
         if (rule is null || !rule.Enabled || rule.EvaluationRevision != occurrence.PinnedRule.EvaluationRevision)
             return Conflict("monitoring_configuration_conflict");
+        if (guard is not null && await guard(db, rule, cancellationToken).ConfigureAwait(false) is { } error)
+            return Conflict(error);
         var result = clear
             ? _evaluator.Clear(state, rule, command.OperatorId, command.Reason, command.OperatorDisplayName)
             : _evaluator.Acknowledge(state, rule, command.OperatorId, command.Reason, command.OperatorDisplayName);

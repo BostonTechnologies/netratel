@@ -76,12 +76,11 @@ public static partial class NetRatelMcpToolDefinitions
                 ["description"] = "Exact callId from the investigation's pendingApprovals. Never invent an approval." };
         if (operation.DataType is { } dataType)
         {
-            // Existing managed Flows operations advertise schema one until explicit v2 MCP
-            // admission is enabled. Use the real DTO, with only that unsupported additive metadata
-            // excluded from this export; never change persistence or HTTP serializer options.
+            // Existing schema-one operations keep their original graph boundary.
+            // Schema-two operations export the full typed graph.
             var resolver = new DefaultJsonTypeInfoResolver();
             resolver.Modifiers.Add(ExcludeSavedAccountSchemaFields);
-            if (operation.Tool == "netratel_flows") resolver.Modifiers.Add(LegacyFlowSchemaMetadata);
+            if (operation.ManagedFlowSchema == FlowLimits.SchemaVersion) resolver.Modifiers.Add(LegacyFlowSchemaMetadata);
             var options = new JsonSerializerOptions(ManagedOperationCatalog.JsonOptions)
             { TypeInfoResolver = resolver };
             var schema = options.GetJsonSchemaAsNode(dataType, new JsonSchemaExporterOptions
@@ -89,7 +88,7 @@ public static partial class NetRatelMcpToolDefinitions
                 TreatNullObliviousAsNonNullable = true,
                 TransformSchemaNode = (context, node) =>
                 {
-                    if (operation.Tool == "netratel_flows" && context.TypeInfo.Type == typeof(FlowNodeKind) &&
+                    if (operation.ManagedFlowSchema == FlowLimits.SchemaVersion && context.TypeInfo.Type == typeof(FlowNodeKind) &&
                         node is JsonObject enumSchema && enumSchema["enum"] is JsonArray)
                         enumSchema["enum"] = new JsonArray("AlertRaised", "Condition", "MapIncident", "CreateIncident", "ActionGroup", "InvestigateWithAi");
                     if (operation.Tool == "netratel_monitoring" && context.TypeInfo.Type == typeof(MonitoringConditionDto) && node is JsonObject condition)
@@ -128,6 +127,14 @@ public static partial class NetRatelMcpToolDefinitions
                     metricFields[name]!["maximum"] = maximum;
                 }
                 properties["data"]!["description"] = "Review the current revision with metrics_settings. Retention is absolute age, ordered by tier and defaults to 14/90/365 days. Watches are exact client/platform/service selections.";
+            }
+            if (operation.Tool == "netratel_flows" && operation.Operation == "incident_deliveries_resolve")
+            {
+                var fields = properties["data"]!["properties"]!;
+                fields["items"]!["minItems"] = 1;
+                fields["items"]!["maxItems"] = IncidentDeliveryLimits.MaximumBatch;
+                fields["reason"]!["maxLength"] = IncidentDeliveryLimits.MaximumReasonLength;
+                properties["data"]!["description"] = "Use exact worklist action IDs and a stable operation ID. Request a preview with confirm false, review per-item results and pass each returned previewToken with confirm true. Keep the original operation ID for transport retries.";
             }
             if (operation.Tool == "netratel_flows" && operation.Operation == "delete")
             {

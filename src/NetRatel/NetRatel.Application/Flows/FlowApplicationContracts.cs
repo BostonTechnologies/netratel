@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using NetRatel.Shared.Contracts.Flows;
+using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.Application.Flows;
 
@@ -45,6 +46,8 @@ public sealed record FlowIncidentActionDraft(int TenantId, Guid RunId, Guid Acti
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTrace.Contracts.IncidentPresentationReference? IncidentPresentation { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RatelDeskSupportGroup? SupportGroup { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public FlowActionKind Kind { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -62,6 +65,8 @@ public sealed record FlowIncidentActionRequest(int TenantId, Guid RunId, Guid Ac
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTrace.Contracts.AutomationIncidentCreate? PresentationPayload { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssignedSupportGroupId { get; init; }
 }
 public enum FlowIncidentPreparationStatus { Ready, Unavailable, Denied, Invalid }
 public sealed record FlowIncidentPreparationResult(FlowIncidentPreparationStatus Status, FlowIncidentActionRequest? Action = null, string? Code = null);

@@ -1,3 +1,6 @@
+using NetRatel.API.Services.IncidentDeliveries;
+using NetRatel.Infrastructure.RatelDesk;
+using NetRatel.Shared.Contracts.RatelDesk;
 using System.Text.Json;
 using NetRatel.API.Endpoints.Monitoring;
 using NetRatel.API.Services;
@@ -78,6 +81,18 @@ public static partial class ManagedOperationEndpoints
                         Data<FlowDeleteRequest>(request), http, http.RequestServices.GetRequiredService<IEffectiveAccessService>(),
                         http.RequestServices.GetRequiredService<OrchestratorDbContext>(),
                         http.RequestServices.GetRequiredService<IFlowDefinitionService>(), cancellationToken).ConfigureAwait(false);
+                }
+                finally { http.User = previewOriginal; }
+            }
+            if (descriptor.Tool == "netratel_flows" && descriptor.Operation == "incident_deliveries_resolve" && !confirmed)
+            {
+                var previewOriginal = http.User;
+                try
+                {
+                    http.User = admitted.User!;
+                    var preview = await IncidentDeliveryReviewAsync(request, http, false, cancellationToken);
+                    return preview is IValueHttpResult { Value: IReadOnlyList<IncidentDeliveryItemOutcome> items }
+                        ? Results.Ok(new { requiresConfirm = true, items }) : preview;
                 }
                 finally { http.User = previewOriginal; }
             }
@@ -199,11 +214,12 @@ public static partial class ManagedOperationEndpoints
     {
         var tenant = request.GetProperty("tenantId").GetInt32();
         var flows = http.RequestServices.GetRequiredService<IFlowDefinitionService>();
-        if (operation is "publish" or "set_enabled" or "clone")
+        if (operation is "publish" or "publish_v2" or "set_enabled" or "clone")
         {
             var stored = await flows.GetAsync(tenant, Id(request, "flowId"), ct).ConfigureAwait(false);
-            if (stored?.Draft.SchemaVersion is > FlowLimits.SchemaVersion)
-                return Invalid("The existing netratel_flows contract supports schema one. Use the schema-aware editor for this draft.");
+            if (stored is not null && (operation == "publish_v2" ? stored.Draft.SchemaVersion != FlowGraphV2Limits.SchemaVersion :
+                stored.Draft.SchemaVersion > FlowLimits.SchemaVersion))
+                return Invalid("Use the managed operation for the stored draft's graph schema.");
         }
         return await (operation switch
         {
@@ -212,13 +228,18 @@ public static partial class ManagedOperationEndpoints
             "template" => FlowEndpoints.TemplateAsync(tenant, http, access, db, ct),
             "connectors" => FlowEndpoints.ConnectorsAsync(tenant, http, access, db, http.RequestServices.GetRequiredService<IFlowConnectorCatalog>(), ct),
             "create" => FlowEndpoints.CreateAsync(tenant, Data<FlowCreateRequest>(request), http, access, db, flows, ct),
-            "save_draft" => FlowEndpoints.SaveAsync(tenant, Id(request, "flowId"), Data<FlowSaveDraftRequest>(request), http, access, db, flows, ct),
+            "save_draft" or "save_draft_v2" => FlowEndpoints.SaveAsync(tenant, Id(request, "flowId"), Data<FlowSaveDraftRequest>(request), http, access, db, flows, ct),
             "clone" => FlowEndpoints.CloneAsync(tenant, Id(request, "flowId"), Data<FlowCloneRequest>(request), http, access, db, flows, ct),
             "delete" => FlowEndpoints.DeleteAsync(tenant, Id(request, "flowId"), Data<FlowDeleteRequest>(request), http, access, db, flows, ct),
             "set_enabled" => FlowEndpoints.EnabledAsync(tenant, Id(request, "flowId"), Data<FlowEnabledRequest>(request), http, access, db, flows, ct),
-            "publish" => FlowEndpoints.PublishAsync(tenant, Id(request, "flowId"), Data<FlowRevisionRequest>(request), http, access, db, flows, ct),
-            "validate" => FlowEndpoints.ValidateAsync(tenant, Data<FlowGraphDto>(request), http, access, db, ct),
+            "publish" or "publish_v2" => FlowEndpoints.PublishAsync(tenant, Id(request, "flowId"), Data<FlowRevisionRequest>(request), http, access, db, flows, ct),
+            "validate" or "validate_v2" => FlowEndpoints.ValidateAsync(tenant, Data<FlowGraphDto>(request), http, access, db, ct),
             "dry_run" => FlowEndpoints.DryRunAsync(tenant, Data<FlowDryRunRequest>(request), http, access, db, ct),
+            "dry_run_execution" => FlowEndpoints.ExecutionDryRunAsync(tenant, Data<FlowExecutionDryRunRequest>(request), http, access, db, ct),
+            "support_groups" => SearchSupportGroupsAsync(tenant, Id(request, "connectorId"), Data<RatelDeskSupportGroupQuery>(request), http, access, db, ct),
+            "incident_deliveries" => ListIncidentDeliveriesAsync(tenant, Data<IncidentDeliveryQuery>(request), http, access, db, ct),
+            "incident_delivery" => ReadIncidentDeliveryAsync(tenant, Data<IncidentDeliveryId>(request), http, access, db, ct),
+            "incident_deliveries_resolve" => IncidentDeliveryReviewAsync(request, http, true, ct),
             "versions" => FlowEndpoints.VersionsAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
             "version" => FlowEndpoints.VersionByIdAsync(tenant, Id(request, "versionId"), http, access, db, flows, ct),
             "runs" => FlowEndpoints.RunsAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
@@ -226,6 +247,26 @@ public static partial class ManagedOperationEndpoints
             _ => throw new InvalidOperationException("Unmapped managed flow operation.")
         }).ConfigureAwait(false);
     }
+
+    private static Task<IResult> SearchSupportGroupsAsync(int tenant, Guid connectorId, RatelDeskSupportGroupQuery query,
+        HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct) =>
+        FlowEndpoints.SupportGroupsAsync(tenant, connectorId, query.Revision, query.Q, query.Id, query.Take, http, access, db,
+            http.RequestServices.GetRequiredService<RatelDeskSupportGroupService>(), ct);
+
+    private static Task<IResult> ListIncidentDeliveriesAsync(int tenant, IncidentDeliveryQuery query,
+        HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct) =>
+        FlowEndpoints.ListIncidentDeliveriesAsync(tenant, query.Filter, query.Search, query.ConnectorId, query.Page, query.PageSize, query.OldestFirst,
+            http, access, db, http.RequestServices.GetRequiredService<IncidentDeliveryQueries>(), ct);
+
+    private static Task<IResult> ReadIncidentDeliveryAsync(int tenant, IncidentDeliveryId id, HttpContext http,
+        IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct) =>
+        FlowEndpoints.IncidentDeliveryDetailAsync(tenant, id.RunId, id.ActionId, http, access, db,
+            http.RequestServices.GetRequiredService<IncidentDeliveryQueries>(), ct);
+
+    private static Task<IResult> IncidentDeliveryReviewAsync(JsonElement request, HttpContext http, bool confirm, CancellationToken ct) =>
+        FlowEndpoints.ReviewIncidentDeliveriesAsync(request.GetProperty("tenantId").GetInt32(),
+            Data<IncidentDeliveryResolutionRequest>(request), confirm, http, http.RequestServices.GetRequiredService<IEffectiveAccessService>(),
+            http.RequestServices.GetRequiredService<OrchestratorDbContext>(), http.RequestServices.GetRequiredService<IncidentDeliveryRecovery>(), ct);
 
     private static Task<IResult> InvestigationsAsync(string operation, JsonElement request, HttpContext http,
         IEffectiveAccessService access, CancellationToken ct)

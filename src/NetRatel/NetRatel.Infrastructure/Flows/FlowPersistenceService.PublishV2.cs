@@ -68,11 +68,13 @@ public sealed partial class FlowPersistenceService
             if (!await ValidateIncidentPresentationAsync(services, row.TenantId, action,
                     sources?.Select(source => source.ToString().ToLowerInvariant()).ToArray() ?? ["monitoring"], ct))
                 return new(FlowWriteDisposition.Invalid, Code: "incident-presentation-incompatible-or-unavailable");
-            pinned.Add(action.Id, action with { ConnectorRevision = connector.Revision, Name = connector.Name });
+            var (group, error) = await ValidateSupportGroupAsync(services, row.TenantId, action, connector.Revision, authority, ct);
+            if (error is not null) return new(FlowWriteDisposition.ConnectorDenied, Code: error);
+            pinned.Add(action.Id, action with { ConnectorRevision = connector.Revision, Name = connector.Name, SupportGroup = group });
         }
         graph = graph with { Nodes = graph.Nodes.Select(node => node.Kind switch
         {
-            FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi => node with { ConnectorRevision = pinned[node.Id].ConnectorRevision },
+            FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi => node with { ConnectorRevision = pinned[node.Id].ConnectorRevision, SupportGroup = pinned[node.Id].SupportGroup },
             FlowNodeKind.ActionGroup => node with { Actions = node.Actions!.Select(action => pinned[action.Id]).ToArray() },
             _ => node
         }).ToArray() };

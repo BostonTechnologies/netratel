@@ -633,3 +633,49 @@ The `jobs schedule-preview`, `schedule-update`, `schedule-activate`, and
 expose the corresponding operations on `netratel_jobs`. The
 [Jobs schedule guide](../operations/JOBS.md#recurring-schedules) covers CLI syntax,
 confirmed MCP writes, and the required application and tenant policy grants.
+
+## RatelDesk destinations and incident delivery recovery
+
+Install and configure the CLI in an operator terminal using the
+[CLI setup instructions](#explicit-setup-and-profiles). The examples use
+synthetic IDs.
+
+```sh
+netratel flows support-groups --tenant-id 7 \
+  --connector-id 11111111-1111-4111-8111-111111111111 \
+  --body '{"revision":4,"q":"application","take":25}'
+netratel flows incident-deliveries --tenant-id 7 \
+  --body '{"filter":"Outstanding","page":0,"pageSize":20}'
+```
+
+Store the returned group as `supportGroup: {id, name}` on the incident node or
+grouped action. For execution-event drafts, use `save-draft-v2`,
+`validate-v2`, `dry-run-execution` and `publish-v2`.
+
+Use `incident-delivery` with `{"runId":"…","actionId":"…"}` as its body to
+read one delivery and its audit. For a resolution, save a request in
+`delivery-review.json` using the action IDs in that response. Include a stable
+UUID `operationId`, a `decision` of `Retry`, `Discard` or `DiscardAndClear`,
+a `reason` and an `items` array of up to 20 entries. Each entry contains an
+`id` object with the run and action IDs. A retry entry can also pin a
+`correctedConnector` with an `id` and `revision`.
+
+```sh
+netratel flows incident-deliveries-resolve --tenant-id 7 --body-file delivery-review.json
+```
+
+Review the per-item response. Add the returned `previewToken` to each eligible
+entry in the file and retain the operation ID and reviewed arguments. To
+confirm, run the same command with `--confirm`. If the transport response is
+lost, send the same confirmed operation with the same tokens and ID. Read the
+delivery again to observe the final result of a queued retry.
+
+For stdio or HTTP MCP, use `netratel_flows` with the corresponding operation
+name using underscores. Pass the JSON body as `request.data`, the tenant as
+`request.tenantId`, and the connector ID for `support_groups` as
+`request.connectorId`. Preview with `confirm: false`. The authenticated
+confirmation uses `confirm: true` with the per-item tokens. The integration
+credential needs the underlying tenant and source permissions and an
+allowing policy for the chosen operation. See
+[Flows](../operations/FLOWS.md#recover-a-failed-incident-delivery) for recovery
+eligibility.

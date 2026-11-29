@@ -15,7 +15,8 @@ public sealed partial class FlowPersistenceService
             return null;
         var target = FlowGraphValidator.ActionTargets(lease.Version.Graph).SingleOrDefault(action => action.Id == draft.ActionNodeId);
         if (target is null || target.Kind != draft.Kind || target.ConnectorId != draft.ConnectorId ||
-            target.ConnectorRevision != draft.ConnectorRevision) return null;
+            target.ConnectorRevision != draft.ConnectorRevision ||
+            target.SupportGroup != draft.SupportGroup || target.IncidentPresentation != draft.IncidentPresentation) return null;
         await using var transaction = await BeginAsync(db, ct).ConfigureAwait(false);
         var run = await CurrentLeaseAsync(db, lease, ct).ConfigureAwait(false);
         var state = run?.ContinuationJson is null ? null : Parse<FlowContinuationDto>(run.ContinuationJson).Node;

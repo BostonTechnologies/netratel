@@ -25,6 +25,8 @@ public sealed class RatelDeskFlowConnector(IRatelDeskConnectorStore store, IRate
     }
     public async Task<FlowIncidentPreparationResult> PrepareAsync(FlowIncidentActionDraft draft, CancellationToken cancellationToken = default)
     {
+        if (draft.SupportGroup is not null)
+            return new(FlowIncidentPreparationStatus.Unavailable, Code: "receiver-queue-capability-unsupported");
         if (!FlowContractValidation.ValidEnvelope(draft.Event) || draft.Event.TenantId != draft.TenantId || draft.SourceInstanceId == Guid.Empty || draft.RunId == Guid.Empty || draft.ActionNodeId == Guid.Empty ||
             draft.Event.EventId == Guid.Empty || draft.Event.OccurrenceId == Guid.Empty || draft.Event.FlowVersionId == Guid.Empty ||
             draft.IdempotencyKey is not { Length: > 0 and <= 256 } || draft.IdempotencyKey.Any(char.IsControl))

@@ -4,9 +4,9 @@ using NetRatel.Application.Flows;
 namespace NetRatel.Infrastructure.Flows;
 
 /// <summary>Rehydrates only the configuring identity; current persisted grants and expiring OIDC facts remain authoritative.</summary>
-internal static class FlowAuthorityPrincipal
+public static class FlowAuthorityPrincipal
 {
-    internal static ClaimsPrincipal Create(FlowExecutionAuthorityDto authority)
+    public static ClaimsPrincipal Create(FlowExecutionAuthorityDto authority)
     {
         var claims = new List<Claim> { new("netratel_principal_id", authority.PrincipalId) };
         if (authority.IntegrationCredentialId is { } credential)

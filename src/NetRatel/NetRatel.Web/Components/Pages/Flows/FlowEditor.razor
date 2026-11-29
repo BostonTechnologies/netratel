@@ -63,7 +63,8 @@
                 @if (_preview is not null)
                 {
                     <div role="status" data-testid="flow-preview">@(_preview.Skipped ? "Sample event did not continue through this graph" : _preview.Valid ? "Preview only — no action sent" : "Preview could not validate the graph")
-                        @if (_preview.Incident is { } fields) { <p><strong>@fields.Title</strong></p><p>@fields.Description</p><p>Priority: @(fields.Priority?.ToString() ?? "Connector default")</p> }
+                        @if (_preview.Incident is { } fields) { <p><strong>@fields.Title</strong></p><p>@fields.Description</p><p>Priority @(fields.Priority?.ToString() ?? "Connector default")</p> }
+                        @foreach (var route in _preview.IncidentDestinations ?? []) { <p>Support group <strong>@route.Group.Name</strong></p> }
                     </div>
                 }
             }
@@ -79,7 +80,8 @@
                 @if (_preview is not null)
                 {
                     <div role="status" data-testid="flow-preview">@(_preview.Skipped ? "Skipped by condition" : _preview.Valid ? "Preview only — no action sent" : "Preview could not validate the graph")
-                        @if (_preview.Incident is { } fields) { <p><strong>@fields.Title</strong></p><p>@fields.Description</p><p>Priority: @(fields.Priority?.ToString() ?? "Connector default")</p> }
+                        @if (_preview.Incident is { } fields) { <p><strong>@fields.Title</strong></p><p>@fields.Description</p><p>Priority @(fields.Priority?.ToString() ?? "Connector default")</p> }
+                        @foreach (var route in _preview.IncidentDestinations ?? []) { <p>Support group <strong>@route.Group.Name</strong></p> }
                     </div>
                 }
             </fieldset>
@@ -233,6 +235,10 @@
                                 }
                                 @if (selected.Kind == FlowNodeKind.CreateIncident)
                                 {
+                                    <RatelDeskSupportGroupPicker @key="selected.Id" TenantId="Definition.TenantId" ConnectorId="selected.ConnectorId"
+                                        ConnectorRevision="selected.ConnectorRevision" Value="selected.SupportGroup"
+                                        SourceContext="@(string.Join(",", IncidentSourceKinds))" Disabled="@(ReadOnly || !EditingAllowed || _busy)"
+                                        Changed="group => UpdateNode(selected with { SupportGroup = group })" />
                                     <FlowIncidentTemplateFields TenantId="Definition.TenantId" ConnectorId="selected.ConnectorId"
                                         Presentation="selected.IncidentPresentation" SourceKinds="IncidentSourceKinds"
                                         Disabled="@(ReadOnly || !EditingAllowed || _busy)" Changed="reference => UpdateNode(selected with { IncidentPresentation = reference })" />
@@ -693,9 +699,9 @@
     }
     private void ConvertToGroup(FlowNodeDto node) => UpdateNode(node with
     {
-        Kind = FlowNodeKind.ActionGroup, Name = "Action group", ConnectorId = null, ConnectorRevision = null, IncidentPresentation = null,
+        Kind = FlowNodeKind.ActionGroup, Name = "Action group", ConnectorId = null, ConnectorRevision = null, IncidentPresentation = null, SupportGroup = null,
         Actions = [new(Guid.NewGuid(), TargetKind(node), node.ConnectorId, node.ConnectorRevision)
-            { Name = SelectedConnector(node)?.Name, IncidentPresentation = node.IncidentPresentation }]
+            { Name = SelectedConnector(node)?.Name, IncidentPresentation = node.IncidentPresentation, SupportGroup = node.SupportGroup }]
     });
     private bool HasNodeKind(FlowNodeKind kind) => _adapter?.SchemaVersion == FlowGraphV2Limits.SchemaVersion
         ? FlowNodeCatalogue.IsTrigger(kind) && _adapter.Metadata.Values.Any(node => FlowNodeCatalogue.IsTrigger(node.Kind))
@@ -811,7 +817,8 @@
     {
         var reference = Guid.TryParse(e.Value?.ToString(), out var id) ? Connectors.FirstOrDefault(c => c.Id == id && c.TenantId == Definition.TenantId && c.Kind == TargetKind(node)) : null;
         UpdateNode(node with { ConnectorId = reference?.Id, ConnectorRevision = reference is { Revision: > 0 } ? reference.Revision : null,
-            IncidentPresentation = node.ConnectorId == reference?.Id ? node.IncidentPresentation : null });
+            IncidentPresentation = node.ConnectorId == reference?.Id ? node.IncidentPresentation : null,
+            SupportGroup = node.ConnectorId == reference?.Id ? node.SupportGroup : null });
     }
     private IReadOnlyList<string> IncidentSourceKinds => _adapter?.Capture().Nodes.Where(node => node.ExecutionTrigger is not null)
         .SelectMany(node => node.ExecutionTrigger!.Sources).Select(source => source.ToString().ToLowerInvariant()).Distinct().ToArray() is { Length: > 0 } kinds ? kinds : ["monitoring"];
