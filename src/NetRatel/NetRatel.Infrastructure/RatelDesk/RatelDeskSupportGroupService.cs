@@ -7,7 +7,8 @@ namespace NetRatel.Infrastructure.RatelDesk;
 
 public sealed class RatelDeskSupportGroupService(IRatelDeskConnectorStore connectors,
     IRatelDeskConnectorBindingStore bindings, IRatelDeskConnectorAuthorization authorization,
-    IRatelDeskOutboundBindingResolver credentials, IRatelDeskQueueTransport queues, IFlowSourceIdentityResolver sourceIdentity)
+    IRatelDeskOutboundBindingResolver credentials, IRatelDeskQueueTransport queues, IRatelDeskReceiverTransport receiver,
+    IFlowSourceIdentityResolver sourceIdentity)
 {
     internal const string CreateScope = "rateldesk.incidents.create";
 
@@ -30,6 +31,13 @@ public sealed class RatelDeskSupportGroupService(IRatelDeskConnectorStore connec
             var peer = await credentials.CaptureAsync(connector, authentication, await sourceIdentity.EnsureAsync(ct), ct);
             var bearer = await credentials.GetBearerAsync(connector, peer, CreateScope, ct);
             var capability = await queues.QueueCapabilitiesAsync(peer, bearer, ct);
+            if (id is not null)
+            {
+                var receiptBearer = await credentials.GetBearerAsync(connector, peer, "rateldesk.incident-receipts.read", ct);
+                var presentation = await receiver.CapabilitiesAsync(peer, receiptBearer, ct);
+                if (presentation.AutomationPresentation is null)
+                    return new(RatelDeskSupportGroupStatus.Unsupported, "incident-presentation-peer-incompatible", []);
+            }
             var groups = await queues.SearchQueuesAsync(peer, capability, bearer, q, id, take, ct);
             _ = await credentials.GetBearerAsync(connector, peer, CreateScope, ct);
             if (!await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenantId, ct))

@@ -13,8 +13,8 @@ namespace NetRatel.Tests.Mcp;
 public sealed class McpCatalogDiscoveryTests
 {
     [Theory]
-    [InlineData(NetRatelMcpTransport.StreamableHttp, "dev", 30, "6d5a2e78595f9a78735cb1946198e1a6310f443d6377c260d7d8730ce6bc08a0")]
-    [InlineData(NetRatelMcpTransport.Stdio, "prod", 36, "d9ef0f565484bf1925b05bb5103f6f6e142436ab36aa8512b4e0c7e32e0931e6")]
+    [InlineData(NetRatelMcpTransport.StreamableHttp, "dev", 30, "51b25fbc66b12e6221705a43736c27062cd9c13e04693007b05348505e9e7c1f")]
+    [InlineData(NetRatelMcpTransport.Stdio, "prod", 36, "f3671697f4d448201d9824834ca7decea0e6063abdc754c2c6486a08fff2a6b8")]
     public void Factory_preserves_frozen_schema_bytes_for_selected_surfaces(
         NetRatelMcpTransport transport, string instance, int count, string expectedDigest)
     {

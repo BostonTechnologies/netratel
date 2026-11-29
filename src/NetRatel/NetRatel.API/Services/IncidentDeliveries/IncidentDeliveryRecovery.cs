@@ -233,7 +233,7 @@ public sealed partial class IncidentDeliveryRecovery(OrchestratorDbContext db, I
         // Whole-flow dispatch always fences the run row. Keep that same boundary for a manual decision.
         var run = await context.FlowRuns.FromSqlInterpolated($"""
             SELECT * FROM "FlowRuns" WHERE "TenantId" = {plan.Run.TenantId} AND "Id" = {plan.Run.Id} FOR UPDATE
-            """).SingleOrDefaultAsync(ct);
+            """).AsNoTracking().SingleOrDefaultAsync(ct);
         if (run is null || run.CompletedAtUtc != plan.Run.CompletedAtUtc || run.Fence != plan.Run.Fence || run.LeaseToken is not null)
             return "preview-changed";
         var actionMatches = await context.FlowActions.AnyAsync(row => row.TenantId == run.TenantId && row.RunId == run.Id &&

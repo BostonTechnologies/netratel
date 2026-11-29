@@ -15,6 +15,7 @@ internal static class IncidentDeliveryDiagnostic
         "receiver-readiness-required" or "receiver-readiness-expired" or "receiver-paired-grant-changed" => "Run a connection test to verify the current mapping and grant.",
         "queue-not-authorized" or "receiver-queue-authority-denied" => "Review the RatelDesk source allowlist and confirm the group is enabled for the mapped organization.",
         "receiver-queue-capability-unsupported" or "receiver-capability-drift" or "receiver-queue-capability-drift" => "Verify the receiver version and its advertised contract for this route.",
+        "incident-presentation-peer-incompatible" => "Check that RatelDesk advertises the typed incident presentation and a valid HTTPS Web origin.",
         "invalid-queue-request" or "invalid-incident-target" or "incident-presentation-rejected" => "Review the destination, assignment and incident template on the published action.",
         "receiver-rate-limited" or "connector-busy" => "The connector or receiver is busy. Review readiness before retrying.",
         "receiver-dns-unavailable" or "receiver-tls-unverified" or "receiver-transport-unavailable" or

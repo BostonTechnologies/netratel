@@ -103,6 +103,7 @@ public sealed record FlowDryRunResultDto(bool Valid, bool Skipped, string Code, 
 }
 public sealed record FlowCreateRequest(string Name, bool UseTemplate = true);
 public sealed record FlowSaveDraftRequest(long ExpectedRevision, string Name, FlowGraphDto Graph);
+public sealed record FlowIncidentSupportGroupRequest(long ExpectedRevision, Guid ActionId, [property: JsonRequired] string? SupportGroupId);
 public sealed record FlowRevisionRequest(long ExpectedRevision);
 public sealed record FlowCloneRequest(long ExpectedRevision, string Name);
 public sealed record FlowEnabledRequest(long ExpectedRevision, bool Enabled);

@@ -76,11 +76,10 @@ public static partial class NetRatelMcpToolDefinitions
                 ["description"] = "Exact callId from the investigation's pendingApprovals. Never invent an approval." };
         if (operation.DataType is { } dataType)
         {
-            // Existing schema-one operations keep their original graph boundary.
-            // Schema-two operations export the full typed graph.
+            // Existing managed Flow graph authoring retains the schema-one contract.
             var resolver = new DefaultJsonTypeInfoResolver();
             resolver.Modifiers.Add(ExcludeSavedAccountSchemaFields);
-            if (operation.ManagedFlowSchema == FlowLimits.SchemaVersion) resolver.Modifiers.Add(LegacyFlowSchemaMetadata);
+            if (operation.Tool == "netratel_flows") resolver.Modifiers.Add(LegacyFlowSchemaMetadata);
             var options = new JsonSerializerOptions(ManagedOperationCatalog.JsonOptions)
             { TypeInfoResolver = resolver };
             var schema = options.GetJsonSchemaAsNode(dataType, new JsonSchemaExporterOptions
@@ -88,7 +87,7 @@ public static partial class NetRatelMcpToolDefinitions
                 TreatNullObliviousAsNonNullable = true,
                 TransformSchemaNode = (context, node) =>
                 {
-                    if (operation.ManagedFlowSchema == FlowLimits.SchemaVersion && context.TypeInfo.Type == typeof(FlowNodeKind) &&
+                    if (operation.Tool == "netratel_flows" && context.TypeInfo.Type == typeof(FlowNodeKind) &&
                         node is JsonObject enumSchema && enumSchema["enum"] is JsonArray)
                         enumSchema["enum"] = new JsonArray("AlertRaised", "Condition", "MapIncident", "CreateIncident", "ActionGroup", "InvestigateWithAi");
                     if (operation.Tool == "netratel_monitoring" && context.TypeInfo.Type == typeof(MonitoringConditionDto) && node is JsonObject condition)

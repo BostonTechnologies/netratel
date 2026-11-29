@@ -157,6 +157,48 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Assert.Equal(IncidentDeliveryResolution.Recovered, detail.Delivery.Resolution);
     }
 
+    [Fact]
+    public async Task Bulk_retry_recovers_eligible_actions_and_leaves_an_unavailable_selection_untouched()
+    {
+        var connection = await postgres.CreateOrchestratorDatabaseAsync();
+        var receiver = new Receiver(holdCreate: false);
+        await using var replica = Services(connection, receiver);
+        await using var scope = replica.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var first = await SeedAsync(db, Tenant, FlowActionStatus.Failed, FlowRunStatus.Failed, "connector-disabled");
+        var second = await SeedAsync(db, Tenant, FlowActionStatus.Failed, FlowRunStatus.PartiallySucceeded, "connector-disabled");
+        var foreign = await SeedAsync(db, Tenant + 1, FlowActionStatus.Failed, FlowRunStatus.Failed, "connector-disabled");
+        var pin = new IncidentDeliveryConnectorPin(receiver.Replacement.Id, receiver.Replacement.Revision);
+        var request = new IncidentDeliveryResolutionRequest(Guid.NewGuid(), IncidentDeliveryDecision.Retry, "Reviewed paired mapping",
+            [new(first.Id, pin), new(second.Id, pin), new(foreign.Id, pin)]);
+        var recovery = scope.ServiceProvider.GetRequiredService<IncidentDeliveryRecovery>();
+        var preview = (await recovery.ReviewAsync(Tenant, Operator, request, false, default))!;
+        var confirmed = (await recovery.ReviewAsync(Tenant, Operator, WithPreview(request, preview), true, default))!;
+        Assert.Equal(IncidentDeliveryResolution.Queued, confirmed[0].Resolution);
+        Assert.Equal(IncidentDeliveryResolution.Queued, confirmed[1].Resolution);
+        Assert.Equal("delivery-not-found", confirmed[2].Code);
+        var worker = Assert.Single(replica.GetServices<IHostedService>());
+        await worker.StartAsync(default);
+        try
+        {
+            using var until = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            using var pulse = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+            while (await db.Set<IncidentDeliveryResolutionRecord>().CountAsync(row =>
+                       row.Resolution == IncidentDeliveryResolution.Recovered, until.Token) < 2)
+                await pulse.WaitForNextTickAsync(until.Token);
+        }
+        finally { await worker.StopAsync(default); }
+
+        Assert.Equal(2, receiver.Creates.Count);
+        Assert.Equal(2, receiver.Creates.Distinct().Count());
+        Assert.Equal(0, receiver.ReceiptReads);
+        var queries = scope.ServiceProvider.GetRequiredService<IncidentDeliveryQueries>();
+        Assert.Equal(new IncidentDeliveryCountsDto(0, 0, 0), await queries.CountAsync(Tenant, Operator, default));
+        var history = await queries.ListAsync(Tenant, Operator, IncidentDeliveryFilter.Recovered, null, null, 0, 20, false, default);
+        Assert.Equal(2, history!.Total);
+        Assert.All(history.Items, row => Assert.Equal(FlowActionStatus.Failed, row.DeliveryStatus));
+    }
+
     private static IncidentDeliveryResolutionRequest WithPreview(IncidentDeliveryResolutionRequest request,
         IReadOnlyList<IncidentDeliveryItemOutcome> preview) => request with
     {
@@ -168,7 +210,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         var services = new ServiceCollection().AddLogging().AddSingleton(TimeProvider.System)
             .AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection))
             .AddSingleton<FlowPersistenceService>().AddScoped<IEffectiveAccessService, Access>();
-        services.AddRatelDeskReceiverAdapter(new ConfigurationBuilder().Build());
+        services.AddRatelDeskConnector().AddRatelDeskReceiverAdapter(new ConfigurationBuilder().Build());
         services.AddSingleton<IRatelDeskConnectorStore>(receiver).AddSingleton<IRatelDeskConnectorBindingStore>(receiver)
             .AddSingleton<IRatelDeskConnectorAuthorization>(receiver).AddSingleton<IRatelDeskOutboundBindingResolver>(receiver)
             .AddSingleton<IRatelDeskReceiverTransport>(receiver).AddSingleton<IRatelDeskConnectorReadiness>(receiver);
@@ -216,7 +258,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
-    private sealed class Receiver : IRatelDeskConnectorStore, IRatelDeskConnectorBindingStore, IRatelDeskConnectorAuthorization,
+    private sealed class Receiver(bool holdCreate = true) : IRatelDeskConnectorStore, IRatelDeskConnectorBindingStore, IRatelDeskConnectorAuthorization,
         IRatelDeskOutboundBindingResolver, IRatelDeskReceiverTransport, IRatelDeskConnectorReadiness
     {
         private readonly RatelDeskConnectorState _retired = RatelDeskReceiverFixture.Connector() with
@@ -262,7 +304,9 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         {
             Creates.Add(prepared.ReceiverIdempotencyKey);
             Created.TrySetResult();
-            return await _heldResponse.Task.WaitAsync(ct);
+            return holdCreate ? await _heldResponse.Task.WaitAsync(ct) :
+                new(RatelDeskReceiverObservationKind.Committed, "incident-receipt-verified",
+                    ReceiverWireValidation.Receipt(RatelDeskReceiverFixture.Receipt(prepared), RatelDeskReceiverFixture.Location, prepared));
         }
     }
 }

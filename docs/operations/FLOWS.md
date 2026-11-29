@@ -234,8 +234,9 @@ preserves the existing default. Use the clear icon to return to Main Queue.
 Refresh the picker to check an existing selection after a group rename or grant
 change. Results are capped at 50 in the editor. Refine the search to find more.
 
-Upgrade every API replica before publishing a named route. Validate and dry-run
-the draft, then publish. These checks authenticate an
+Upgrade every API replica before publishing a named route. Configure the
+RatelDesk HTTPS Web origin so it can advertise the typed incident presentation.
+Validate and dry-run the draft, then publish. These checks authenticate an
 explicit destination through the paired connector. Update monitoring rules to
 reference the intended published version. Execution-event flows pin their
 connector and queue at publication as well. An unavailable or revoked group

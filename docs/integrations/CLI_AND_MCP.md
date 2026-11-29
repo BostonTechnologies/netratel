@@ -648,9 +648,13 @@ netratel flows incident-deliveries --tenant-id 7 \
   --body '{"filter":"Outstanding","page":0,"pageSize":20}'
 ```
 
-Store the returned group as `supportGroup: {id, name}` on the incident node or
-grouped action. For execution-event drafts, use `save-draft-v2`,
-`validate-v2`, `dry-run-execution` and `publish-v2`.
+Use `flows set-support-group` with `--tenant-id`, `--flow-id` and a body containing
+`expectedRevision`, `actionId` and `supportGroupId`. Pass `null` for `supportGroupId`
+to use Main Queue. Confirm with `--confirm`. This updates one action in a saved
+monitoring or execution-event draft. Use `validate-draft-routes` to validate it or
+`preview-draft-routes` with one synthetic `alert` or execution `input` to simulate it.
+Use `publish` for schema-one monitoring drafts. Schema-two drafts use
+`clone-v2`, `publish-v2` and `set-enabled-v2`.
 
 Use `test-incident-connector --tenant-id 7 --connector-id <uuid> --confirm`
 to verify a connector under its management permission.

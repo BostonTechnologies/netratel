@@ -202,6 +202,7 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
             ("put", "/api/v2/tenants/{tenantId}/connectors/notifications/{id}", "Notification Connectors"),
             ("get", "/api/pairing/v1/directory", "System Pairing"),
             ("get", "/api/v1/tenants/{tenantId}/flows/connectors/{connectorId}/support-groups", "Flows"),
+            ("put", "/api/v1/tenants/{tenantId}/flows/{flowId}/draft/incident-support-group", "Flows"),
             ("get", "/api/v1/tenants/{tenantId}/flows/incident-deliveries", "Flows"),
             ("post", "/api/v1/tenants/{tenantId}/flows/incident-deliveries/resolve", "Flows"),
             ("get", "/api/v1/ops/ai-agent/logs", "AI Agent Operations"),

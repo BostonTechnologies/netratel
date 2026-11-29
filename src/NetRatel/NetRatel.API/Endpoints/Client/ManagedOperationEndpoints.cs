@@ -216,12 +216,14 @@ public static partial class ManagedOperationEndpoints
     {
         var tenant = request.GetProperty("tenantId").GetInt32();
         var flows = http.RequestServices.GetRequiredService<IFlowDefinitionService>();
-        if (operation is "publish" or "publish_v2" or "set_enabled" or "clone")
+        var schemaTwo = operation is "publish_v2" or "set_enabled_v2" or "clone_v2";
+        if (schemaTwo || operation is "publish" or "set_enabled" or "clone")
         {
             var stored = await flows.GetAsync(tenant, Id(request, "flowId"), ct).ConfigureAwait(false);
-            if (stored is not null && (operation == "publish_v2" ? stored.Draft.SchemaVersion != FlowGraphV2Limits.SchemaVersion :
-                stored.Draft.SchemaVersion > FlowLimits.SchemaVersion))
-                return Invalid("Use the managed operation for the stored draft's graph schema.");
+            if (schemaTwo && stored is not null && stored.Draft.SchemaVersion != FlowGraphV2Limits.SchemaVersion)
+                return Invalid("This operation requires a schema two draft.");
+            if (!schemaTwo && stored?.Draft.SchemaVersion is > FlowLimits.SchemaVersion)
+                return Invalid("The existing netratel_flows contract supports schema one. Use the schema-aware editor for this draft.");
         }
         return await (operation switch
         {
@@ -230,14 +232,16 @@ public static partial class ManagedOperationEndpoints
             "template" => FlowEndpoints.TemplateAsync(tenant, http, access, db, ct),
             "connectors" => FlowEndpoints.ConnectorsAsync(tenant, http, access, db, http.RequestServices.GetRequiredService<IFlowConnectorCatalog>(), ct),
             "create" => FlowEndpoints.CreateAsync(tenant, Data<FlowCreateRequest>(request), http, access, db, flows, ct),
-            "save_draft" or "save_draft_v2" => FlowEndpoints.SaveAsync(tenant, Id(request, "flowId"), Data<FlowSaveDraftRequest>(request), http, access, db, flows, ct),
-            "clone" => FlowEndpoints.CloneAsync(tenant, Id(request, "flowId"), Data<FlowCloneRequest>(request), http, access, db, flows, ct),
+            "save_draft" => FlowEndpoints.SaveAsync(tenant, Id(request, "flowId"), Data<FlowSaveDraftRequest>(request), http, access, db, flows, ct),
+            "clone" or "clone_v2" => FlowEndpoints.CloneAsync(tenant, Id(request, "flowId"), Data<FlowCloneRequest>(request), http, access, db, flows, ct),
             "delete" => FlowEndpoints.DeleteAsync(tenant, Id(request, "flowId"), Data<FlowDeleteRequest>(request), http, access, db, flows, ct),
-            "set_enabled" => FlowEndpoints.EnabledAsync(tenant, Id(request, "flowId"), Data<FlowEnabledRequest>(request), http, access, db, flows, ct),
+            "set_enabled" or "set_enabled_v2" => FlowEndpoints.EnabledAsync(tenant, Id(request, "flowId"), Data<FlowEnabledRequest>(request), http, access, db, flows, ct),
             "publish" or "publish_v2" => FlowEndpoints.PublishAsync(tenant, Id(request, "flowId"), Data<FlowRevisionRequest>(request), http, access, db, flows, ct),
-            "validate" or "validate_v2" => FlowEndpoints.ValidateAsync(tenant, Data<FlowGraphDto>(request), http, access, db, ct),
+            "validate" => FlowEndpoints.ValidateAsync(tenant, Data<FlowGraphDto>(request), http, access, db, ct),
             "dry_run" => FlowEndpoints.DryRunAsync(tenant, Data<FlowDryRunRequest>(request), http, access, db, ct),
-            "dry_run_execution" => FlowEndpoints.ExecutionDryRunAsync(tenant, Data<FlowExecutionDryRunRequest>(request), http, access, db, ct),
+            "set_support_group" => FlowEndpoints.SetSupportGroupAsync(tenant, Id(request, "flowId"), Data<FlowIncidentSupportGroupRequest>(request), http, access, db, flows, ct),
+            "validate_draft_routes" => FlowEndpoints.ValidateDraftRoutesAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
+            "preview_draft_routes" => FlowEndpoints.PreviewDraftRoutesAsync(tenant, Id(request, "flowId"), Data<FlowDraftRoutePreviewRequest>(request), http, access, db, flows, ct),
             "support_groups" => SearchSupportGroupsAsync(tenant, Id(request, "connectorId"), Data<RatelDeskSupportGroupQuery>(request), http, access, db, ct),
             "test_incident_connector" => RatelDeskConnectorEndpoints.TestAsync(tenant, Id(request, "connectorId"), http,
                 http.RequestServices.GetRequiredService<IRatelDeskConnectorService>(), ct),

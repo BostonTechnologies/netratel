@@ -13,6 +13,7 @@ public sealed record FlowPreviewFixtureDto(Guid NodeId, string Outcome)
 /// <summary>Schema-two pure preview data. Exactly the graph trigger's source must be supplied.</summary>
 public sealed record FlowExecutionDryRunRequest(FlowGraphDto Graph, FlowExecutionEventDto? Input = null,
     FlowEventDataDto? Alert = null, IReadOnlyList<FlowPreviewFixtureDto>? Fixtures = null);
+public sealed record FlowDraftRoutePreviewRequest(FlowExecutionEventDto? Input = null, FlowEventDataDto? Alert = null);
 
 public static class FlowPreviewLimits
 {

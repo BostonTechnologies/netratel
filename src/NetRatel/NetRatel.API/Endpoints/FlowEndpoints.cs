@@ -30,6 +30,9 @@ public static partial class FlowEndpoints
         group.MapPost("/dry-run-execution", ExecutionDryRunAsync);
         group.MapGet("/{flowId:guid}", GetAsync);
         group.MapPut("/{flowId:guid}/draft", SaveAsync); group.MapPost("/{flowId:guid}/clone", CloneAsync);
+        group.MapPut("/{flowId:guid}/draft/incident-support-group", SetSupportGroupAsync).Produces<FlowDefinitionDto>();
+        group.MapGet("/{flowId:guid}/draft/incident-route-validation", ValidateDraftRoutesAsync).Produces<FlowValidationResultDto>();
+        group.MapPost("/{flowId:guid}/draft/incident-route-preview", PreviewDraftRoutesAsync).Produces<FlowDryRunResultDto>();
         group.MapPut("/{flowId:guid}/enabled", EnabledAsync); group.MapPost("/{flowId:guid}/publish", PublishAsync);
         group.MapGet("/{flowId:guid}/versions", VersionsAsync); group.MapGet("/{flowId:guid}/runs", RunsAsync);
         group.MapGet("/{flowId:guid}/runs/{runId:guid}", RunAsync);

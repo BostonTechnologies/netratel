@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using NetRatel.Application.Flows;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.RatelDesk;
@@ -9,6 +10,65 @@ namespace NetRatel.API.Endpoints;
 
 public static partial class FlowEndpoints
 {
+    internal static async Task<IResult> SetSupportGroupAsync(int tenantId, Guid flowId, FlowIncidentSupportGroupRequest request,
+        HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
+    {
+        var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowEdit, http, access, db, ct);
+        if (denied is not null) return denied;
+        if (!await access.AuthorizeAsync(http.User, NetRatelPermissions.FlowRead, tenantId, ct) ||
+            !await access.AuthorizeAsync(http.User, NetRatelPermissions.SecretUse, tenantId, ct)) return Results.Forbid();
+        if (request.ExpectedRevision <= 0 || request.ActionId == Guid.Empty ||
+            request.SupportGroupId is { } supplied && !RatelDeskSupportGroup.ValidId(supplied))
+            return Results.BadRequest(new { code = "incident-support-group-request-invalid" });
+        var flow = await flows.GetAsync(tenantId, flowId, ct);
+        if (flow is null) return Results.NotFound();
+        if (flow.Revision != request.ExpectedRevision) return Results.Conflict(new { code = "flow-revision-conflict" });
+        denied = await PromptAccessAsync(tenantId, UsesPrompts(flow.Draft) || ContainsPromptBodies(flow.Draft), http, access, ct);
+        if (denied is not null) return denied;
+        var target = FlowGraphValidator.ActionTargets(flow.Draft).SingleOrDefault(action => action.Id == request.ActionId);
+        if (target is not { Kind: FlowActionKind.RatelDeskIncident, ConnectorId: { } connector }) return Results.NotFound();
+        RatelDeskSupportGroup? group = null;
+        if (request.SupportGroupId is { } id)
+        {
+            if (Authority(http) is not { } authority) return Results.Forbid();
+            var result = await http.RequestServices.GetRequiredService<RatelDeskSupportGroupService>()
+                .SearchAsync(tenantId, connector, target.ConnectorRevision, authority, null, id, 1, ct);
+            if (result.Status != RatelDeskSupportGroupStatus.Available || result.Groups is not [var approved])
+                return Failure(FlowWriteDisposition.ConnectorDenied,
+                    result.Status == RatelDeskSupportGroupStatus.Available ? "queue-not-authorized" : result.Code);
+            group = approved;
+        }
+        var graph = flow.Draft with { Nodes = flow.Draft.Nodes.Select(node => node.Kind switch
+        {
+            FlowNodeKind.CreateIncident when node.Id == target.Id => node with { SupportGroup = group },
+            FlowNodeKind.ActionGroup when node.Actions?.Any(action => action.Id == target.Id) == true => node with
+            { Actions = node.Actions.Select(action => action.Id == target.Id ? action with { SupportGroup = group } : action).ToArray() },
+            _ => node
+        }).ToArray() };
+        return await SaveAsync(tenantId, flowId, new(request.ExpectedRevision, flow.Name, graph), http, access, db, flows, ct);
+    }
+
+    internal static async Task<IResult> ValidateDraftRoutesAsync(int tenantId, Guid flowId, HttpContext http,
+        IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
+    {
+        var found = await GetAsync(tenantId, flowId, http, access, db, flows, ct);
+        return found is IValueHttpResult { Value: FlowDefinitionDto flow }
+            ? await ValidateAsync(tenantId, flow.Draft, http, access, db, ct) : found;
+    }
+
+    internal static async Task<IResult> PreviewDraftRoutesAsync(int tenantId, Guid flowId, FlowDraftRoutePreviewRequest request,
+        HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
+    {
+        var found = await GetAsync(tenantId, flowId, http, access, db, flows, ct);
+        if (found is not IValueHttpResult { Value: FlowDefinitionDto flow }) return found;
+        if ((request.Input is null) == (request.Alert is null)) return Results.BadRequest(new { code = "one-preview-input-required" });
+        if (flow.Draft.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
+            return await ExecutionDryRunAsync(tenantId, new(flow.Draft, request.Input, request.Alert), http, access, db, ct);
+        return request.Alert is { } alert
+            ? await DryRunAsync(tenantId, new(flow.Draft, alert), http, access, db, ct)
+            : Results.BadRequest(new { code = "alert-preview-input-required" });
+    }
+
     internal static async Task<IResult> SupportGroupsAsync(int tenantId, Guid connectorId,
         long? revision, string? q, string? id, int? take, HttpContext http, IEffectiveAccessService access,
         OrchestratorDbContext db, [FromServices] RatelDeskSupportGroupService groups, CancellationToken ct)

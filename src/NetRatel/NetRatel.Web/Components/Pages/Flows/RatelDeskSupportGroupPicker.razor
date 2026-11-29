@@ -121,6 +121,8 @@
             {
                 RatelDeskSupportGroupStatus.Available when selected is { Status: RatelDeskSupportGroupStatus.Available, Groups.Count: 0 } =>
                     "The selected group is no longer approved. Review the RatelDesk source allowlist or select another group.",
+                RatelDeskSupportGroupStatus.Available when selected?.Code == "incident-presentation-peer-incompatible" =>
+                    "Verify the RatelDesk incident presentation capability and HTTPS Web origin.",
                 RatelDeskSupportGroupStatus.Available when _groups.Count == PageSize => "Refine the search to find more groups.",
                 RatelDeskSupportGroupStatus.Available when _groups.Count == 0 =>
                     query.Length == 0 ? "No support groups are approved for this connection." : "No approved groups match this search.",

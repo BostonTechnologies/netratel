@@ -73,7 +73,9 @@ Use `netratel_monitoring` with `metrics_catalog` and `metrics_query` for the exa
 ## RatelDesk support groups and delivery recovery
 
 Use `netratel_flows/support_groups` to search approved destinations through an
-authorized tenant connector. `incident_deliveries` and `incident_delivery`
+authorized tenant connector. Use `set_support_group`, `validate_draft_routes`
+and `preview_draft_routes` for saved monitoring or execution-event drafts.
+`incident_deliveries` and `incident_delivery`
 read the tenant's action deliveries. `incident_deliveries_resolve` previews
 and confirms up to 20 exact action deliveries and requires an allowed
 `AutomationWrite` policy, current `flow.execute` and `secret.use`, and the

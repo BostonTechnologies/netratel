@@ -48,7 +48,11 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
             { AssignedSupportGroupId = draft.SupportGroup?.Id };
             var presentation = draft.IncidentPresentation;
             if (queueCapability is not null && presentation is null)
-                presentation = capability.AutomationPresentation?.Standard ?? throw new InvalidOperationException("incident-presentation-unverified");
+            {
+                presentation = capability.AutomationPresentation?.Standard;
+                if (presentation is null)
+                    return new(FlowIncidentPreparationStatus.Invalid, Code: "incident-presentation-peer-incompatible");
+            }
             if (presentation is not null)
             {
                 if (presentationScopes is null) return new(FlowIncidentPreparationStatus.Unavailable, Code: "incident-presentation-unavailable");
