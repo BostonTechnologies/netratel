@@ -52,7 +52,7 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
             // Exact row CAS cannot erase a newer successful observation or concurrent credential/configuration edit.
             if (!persistReadiness) return failure;
             try { _ = await observations.ClearReadinessAsync(state, token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return failure; }
             catch (Exception error) when (error is DbException or DbUpdateException or IOException or InvalidDataException or InvalidOperationException)
             {
                 logger?.LogWarning("Receiver readiness cleanup failed Stage={Stage} Code={Code} Reference={Reference}",
