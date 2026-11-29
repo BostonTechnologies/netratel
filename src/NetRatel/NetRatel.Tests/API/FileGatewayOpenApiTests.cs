@@ -4,6 +4,7 @@ using AwesomeAssertions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,6 +13,7 @@ using Microsoft.OpenApi;
 using NetRatel.API.Endpoints.Client;
 using NetRatel.API.OpenApi;
 using Xunit;
+using Tag = NetRatel.API.OpenApi.NetRatelOpenApiCatalog.Tag;
 
 namespace NetRatel.Tests.API;
 
@@ -42,6 +44,7 @@ public sealed class FileGatewayOpenApiTests
                 return Task.CompletedTask;
             });
             options.AddOperationTransformer(NetRatelOpenApiCatalog.TransformOperationAsync);
+            options.AddDocumentTransformer(NetRatelOpenApiCatalog.TransformDocumentAsync);
         });
 
         await using var app = builder.Build();
@@ -53,6 +56,10 @@ public sealed class FileGatewayOpenApiTests
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var document = JsonNode.Parse(await response.Content.ReadAsStringAsync())!.AsObject();
+        document["tags"]!.AsArray().Select(tag => tag!["name"]!.GetValue<string>()).Should().Equal("Files");
+        var groups = document["x-tagGroups"]!.AsArray();
+        groups.Should().ContainSingle();
+        groups[0]!["name"]!.GetValue<string>().Should().Be("Remote Operations");
         var endpoints = app.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToArray();
         foreach (var (method, suffix, policy) in new[]
         {
@@ -71,11 +78,50 @@ public sealed class FileGatewayOpenApiTests
 
             var path = ("/api/v2/agents/{tenantId}/{agentId}/filesystem" + suffix).TrimEnd('/');
             document["paths"]!.AsObject().Select(pair => pair.Key).Should().Contain(path);
-            var requirements = document["paths"]![path]![method]!["security"]!.AsArray();
+            var operation = document["paths"]![path]![method]!;
+            operation["tags"]!.AsArray().Select(tag => tag!.GetValue<string>()).Should().Equal("Files");
+            var requirements = operation["security"]!.AsArray();
             requirements.Should().OnlyContain(requirement => requirement != null && requirement.AsObject().Count == 1,
                 "supported authentication schemes are independent alternatives");
             requirements.SelectMany(requirement => requirement!.AsObject().Select(pair => pair.Key))
                 .Should().BeEquivalentTo(["Bearer", "LocalSession", "IntegrationCredential"]);
         }
+    }
+
+    [Fact]
+    public async Task Unknown_missing_and_duplicate_assignments_are_visible_to_the_generated_document_guard()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
+        builder.WebHost.UseTestServer();
+        builder.Services.AddOpenApi(options =>
+        {
+            options.AddOperationTransformer(NetRatelOpenApiCatalog.TransformOperationAsync);
+            options.AddDocumentTransformer(NetRatelOpenApiCatalog.TransformDocumentAsync);
+        });
+        await using var app = builder.Build();
+        app.MapGet("/mapped", () => Results.Ok()).AllowAnonymous()
+            .WithApiDocumentation(Tag.InstanceSetup, "Read setup status", "Returns the synthetic fixture status.");
+        app.MapGet("/unmapped", () => Results.Ok()).AllowAnonymous().WithTags("Accidental tag");
+        app.MapGet("/ambiguous", () => Results.Ok()).AllowAnonymous()
+            .WithApiDocumentation(Tag.Health, "Check health", "Returns synthetic health status.")
+            .WithApiDocumentation(Tag.Diagnostics, "Check diagnostics", "Returns synthetic diagnostics.");
+        app.MapGet("/invalid", () => Results.Ok()).AllowAnonymous()
+            .WithApiDocumentation((Tag)int.MaxValue, "Read fixture", "Returns synthetic fixture data.");
+
+        app.MapOpenApi().AllowAnonymous();
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        var document = JsonNode.Parse(await client.GetStringAsync("/openapi/v1.json"))!.AsObject();
+
+        document["paths"]!["/mapped"]!["get"]!["tags"]!.AsArray()
+            .Select(tag => tag!.GetValue<string>()).Should().Equal("Instance Setup");
+        foreach (var path in new[] { "/unmapped", "/ambiguous", "/invalid" })
+        {
+            var operation = document["paths"]![path]!["get"]!;
+            (operation["tags"]?.AsArray().Count ?? 0).Should().Be(0, $"{path} has no unique canonical assignment");
+            operation["operationId"]!.GetValue<string>().Should().Be("get_" + path[1..]);
+        }
+        document["tags"]!.AsArray().Select(tag => tag!["name"]!.GetValue<string>()).Should().Equal("Instance Setup");
+        document["x-tagGroups"]!.AsArray().Select(group => group!["name"]!.GetValue<string>()).Should().Equal("Getting Started");
     }
 }

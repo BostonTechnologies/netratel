@@ -26,6 +26,7 @@ public sealed class ApiEndpointRegistrationSourceTests
         var catalog = File.ReadAllText(Path.Combine(RepoRoot, "src/NetRatel/NetRatel.API/OpenApi/NetRatelOpenApiCatalog.cs"));
 
         program.Should().Contain("options.AddOperationTransformer(NetRatelOpenApiCatalog.TransformOperationAsync);")
+            .And.Contain("options.AddDocumentTransformer(NetRatelOpenApiCatalog.TransformDocumentAsync);")
             .And.Contain("SecuritySchemes[\"IntegrationCredential\"]")
             .And.Contain("SecuritySchemes[\"LocalSession\"]")
             .And.NotContain("document.Security.Add(");
@@ -35,9 +36,7 @@ public sealed class ApiEndpointRegistrationSourceTests
             .And.Contain("AgentGatewayAccess")
             .And.Contain("[\"TerminalSessionAccess\"] = DefaultAuthenticatedSchemes")
             .And.Contain("DefaultAuthenticatedSchemes")
-            .And.Contain("ResolveSupportedSchemes")
-            .And.Contain("Integrations/MCP")
-            .And.Contain("Remote Support");
+            .And.Contain("ResolveSupportedSchemes");
     }
 
     [Fact]
@@ -290,7 +289,6 @@ public sealed class ApiEndpointRegistrationSourceTests
         health.Should().Contain("/health/ready");
         health.Should().Contain("RequireAuthorization(\"HealthRead\")");
         health.Should().Contain("StatusCodes.Status503ServiceUnavailable");
-        health.Should().Contain("WithTags(\"Health\")");
         health.Should().Contain("Liveness probe");
         health.Should().Contain("Readiness probe for required NetRatel dependencies");
         health.Should().NotContain("SpacetimeDbService");
@@ -301,7 +299,6 @@ public sealed class ApiEndpointRegistrationSourceTests
 
         status.Should().Contain("/api/v1/auth/machine-token/status");
         status.Should().Contain("RequireAuthorization(\"MachineTokenApi\")");
-        status.Should().Contain("WithTags(\"Authentication\")");
         status.Should().Contain("identityProvider");
         status.Should().Contain("Distinct(StringComparer.OrdinalIgnoreCase)");
     }

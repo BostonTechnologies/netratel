@@ -1,0 +1,78 @@
+{
+  "baseline": "dbb04dd878c66e8da70c17f9b7b398beb071bafb",
+  "normalization": [
+    "Omit info.title, info.description, root tags, x-tagGroups, operation tags, operation summary and operation description.",
+    "Normalize only the ephemeral HTTP loopback port in servers[].url.",
+    "Sort object keys, retain array order, and serialize compact UTF-8 JSON before SHA-256."
+  ],
+  "environments": {
+    "Production": {
+      "paths": 604,
+      "operations": 670,
+      "methods": {
+        "DELETE": 23,
+        "GET": 333,
+        "HEAD": 2,
+        "PATCH": 1,
+        "POST": 272,
+        "PUT": 39
+      },
+      "schema_count": 454,
+      "security_schemes": [
+        "Agent",
+        "Bearer",
+        "IntegrationCredential",
+        "LocalSession",
+        "M2M",
+        "MachineToken",
+        "ManagedService",
+        "PairingSetup"
+      ],
+      "before_top_level_tags": 93,
+      "after_top_level_tags": 63,
+      "after_functional_groups": 13,
+      "before_operation_summaries": 9,
+      "before_operation_descriptions": 1,
+      "after_operation_summaries": 670,
+      "after_operation_descriptions": 670,
+      "before_normalized_sha256": "ec9ec3a5ba55e58b023078ccd8995c60753a52a8842ee9f5acaab229c578ad6b",
+      "after_normalized_sha256": "ec9ec3a5ba55e58b023078ccd8995c60753a52a8842ee9f5acaab229c578ad6b",
+      "api_explorer_templates_and_policies_equal": true,
+      "direct_and_web_documents_equal": true
+    },
+    "Development": {
+      "paths": 632,
+      "operations": 702,
+      "methods": {
+        "DELETE": 26,
+        "GET": 349,
+        "HEAD": 2,
+        "PATCH": 1,
+        "POST": 284,
+        "PUT": 40
+      },
+      "schema_count": 464,
+      "security_schemes": [
+        "Agent",
+        "Bearer",
+        "IntegrationCredential",
+        "LocalSession",
+        "M2M",
+        "MachineToken",
+        "ManagedService",
+        "PairingSetup"
+      ],
+      "before_top_level_tags": 99,
+      "after_top_level_tags": 64,
+      "after_functional_groups": 13,
+      "before_operation_summaries": 9,
+      "before_operation_descriptions": 1,
+      "after_operation_summaries": 702,
+      "after_operation_descriptions": 702,
+      "before_normalized_sha256": "ba1bb9819c56b33e3f031d9f9e74d0c1f0ed89b8366a7bf2f9e73f60d18aea9d",
+      "after_normalized_sha256": "ba1bb9819c56b33e3f031d9f9e74d0c1f0ed89b8366a7bf2f9e73f60d18aea9d",
+      "api_explorer_templates_and_policies_equal": true,
+      "direct_and_web_documents_equal": true
+    }
+  }
+}
