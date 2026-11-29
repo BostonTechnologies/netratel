@@ -283,7 +283,7 @@ internal static partial class NetRatelCli
             ("netratel_flows", "template") => "Read a valid starting graph for a new monitoring flow.",
             ("netratel_flows", "connectors") => "List configured action connectors and their execution availability.",
             ("netratel_flows", "support_groups") => "Search approved RatelDesk groups through the paired tenant connector.",
-            ("netratel_flows", "test_incident_connector") => "Verify the current paired connector and its target mapping. Use --confirm to run the check.",
+            ("netratel_flows", "test_incident_connector") => "Verify the current paired connector and its mapped targets without saving readiness.",
             ("netratel_flows", "incident_deliveries") => "Page and filter historical RatelDesk action deliveries.",
             ("netratel_flows", "incident_delivery") => "Read one incident delivery and its recent operator audit.",
             ("netratel_flows", "incident_deliveries_resolve") => "Preview selected deliveries for retry, discard or clear. Copy each preview token and use --confirm with the same operation ID.",

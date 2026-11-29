@@ -18,6 +18,7 @@ internal static class IncidentDeliveryDiagnostic
         "incident-presentation-peer-incompatible" => "Check that RatelDesk advertises the typed incident presentation and a valid HTTPS Web origin.",
         "invalid-queue-request" or "invalid-incident-target" or "incident-presentation-rejected" => "Review the destination, assignment and incident template on the published action.",
         "receiver-rate-limited" or "connector-busy" => "The connector or receiver is busy. Review readiness before retrying.",
+        "receiver-queue-lookup-unavailable" => "The paired receiver could not verify the selected queue. Check connectivity and repeat the review.",
         "receiver-dns-unavailable" or "receiver-tls-unverified" or "receiver-transport-unavailable" or
             "receiver-operation-interrupted" or "receiver-preparation-interrupted" => "Check receiver DNS, TLS and connectivity, then test the connector.",
         "receiver-commit-unconfirmed" or "receiver-receipt-unverified" => "Delivery may have committed. Retry starts with an authenticated receipt lookup.",

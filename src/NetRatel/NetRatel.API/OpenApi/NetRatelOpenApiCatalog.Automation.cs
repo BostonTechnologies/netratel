@@ -194,6 +194,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Applies the confirmed reviewed actions by operation ID and preview token. Retry queues an action-level recovery. Clear requires monitoring clear permission and a current published rule binding. Returns per-item outcomes."),
                 new("GET", "/connectors/{connectorId:guid}/support-groups", "Search approved RatelDesk support groups",
                     "Requires tenant flow read and connector execution authority. Supply a connector revision, up to 200 search characters or an exact group ID. Returns at most 100 approved destinations and the receiver capability status."),
+                new("GET", "/connectors/{connectorId:guid}/verification", "Verify the current incident connector mapping",
+                    "Checks the authenticated receiver and mapped targets under tenant Flow read and connector execution authority. Leaves persisted readiness unchanged."),
                 new("GET", "/schema-capabilities", "Read Flow schema capabilities",
                     "Distinguishes supported draft schema versions from executable schema versions."),
                 new("GET", "/connectors", "List Flow connector choices",

@@ -1,5 +1,3 @@
-using NetRatel.API.Endpoints.RatelDesk;
-using NetRatel.Application.RatelDesk;
 using NetRatel.API.Services.IncidentDeliveries;
 using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Shared.Contracts.RatelDesk;
@@ -243,8 +241,7 @@ public static partial class ManagedOperationEndpoints
             "validate_draft_routes" => FlowEndpoints.ValidateDraftRoutesAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
             "preview_draft_routes" => FlowEndpoints.PreviewDraftRoutesAsync(tenant, Id(request, "flowId"), Data<FlowDraftRoutePreviewRequest>(request), http, access, db, flows, ct),
             "support_groups" => SearchSupportGroupsAsync(tenant, Id(request, "connectorId"), Data<RatelDeskSupportGroupQuery>(request), http, access, db, ct),
-            "test_incident_connector" => RatelDeskConnectorEndpoints.TestAsync(tenant, Id(request, "connectorId"), http,
-                http.RequestServices.GetRequiredService<IRatelDeskConnectorService>(), ct),
+            "test_incident_connector" => FlowEndpoints.ProbeIncidentConnectorAsync(tenant, Id(request, "connectorId"), http, access, db, ct),
             "incident_deliveries" => ListIncidentDeliveriesAsync(tenant, Data<IncidentDeliveryQuery>(request), http, access, db, ct),
             "incident_delivery" => ReadIncidentDeliveryAsync(tenant, Data<IncidentDeliveryId>(request), http, access, db, ct),
             "incident_deliveries_resolve" => IncidentDeliveryReviewAsync(request, http, true, ct),

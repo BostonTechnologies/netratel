@@ -49,6 +49,8 @@ public sealed class RatelDeskSupportGroupService(IRatelDeskConnectorStore connec
         catch (Exception error) when (error is UnauthorizedAccessException or PairingException { StatusCode: 401 or 403 } or
             RatelDeskReceiverReadException { HttpStatus: 401 or 403 })
         { return new(RatelDeskSupportGroupStatus.Denied, "receiver-queue-authority-denied", []); }
+        catch (RatelDeskReceiverReadException error) when (error.Code is "connector-busy" or "receiver-rate-limited")
+        { return new(RatelDeskSupportGroupStatus.Unavailable, error.Code, []); }
         catch (Exception error) when (error is RatelDeskReceiverReadException or PairingException or
             HttpRequestException or IOException or InvalidDataException or System.Text.Json.JsonException or ArgumentException or
             InvalidOperationException or OperationCanceledException && !ct.IsCancellationRequested)

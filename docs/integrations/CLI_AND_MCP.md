@@ -656,8 +656,10 @@ monitoring or execution-event draft. Use `validate-draft-routes` to validate it 
 Use `publish` for schema-one monitoring drafts. Schema-two drafts use
 `clone-v2`, `publish-v2` and `set-enabled-v2`.
 
-Use `test-incident-connector --tenant-id 7 --connector-id <uuid> --confirm`
-to verify a connector under its management permission.
+Use `test-incident-connector --tenant-id 7 --connector-id <uuid>` to verify a
+connector under current Flow read, execution and secret-use permissions.
+An administrator can refresh persisted readiness using the connector's
+management page.
 Use `incident-delivery` with `{"runId":"…","actionId":"…"}` as its body to
 read one delivery and its audit. For a resolution, save a request in
 `delivery-review.json` using the action IDs in that response. Include a stable

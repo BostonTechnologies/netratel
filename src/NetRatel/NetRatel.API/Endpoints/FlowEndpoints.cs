@@ -22,6 +22,8 @@ public static partial class FlowEndpoints
         group.MapGet("/template", TemplateAsync); group.MapGet("/connectors", ConnectorsAsync);
         group.MapGet("/connectors/{connectorId:guid}/support-groups", SupportGroupsAsync)
             .Produces<NetRatel.Shared.Contracts.RatelDesk.RatelDeskSupportGroupResult>();
+        group.MapGet("/connectors/{connectorId:guid}/verification", ProbeIncidentConnectorAsync)
+            .Produces<NetRatel.Shared.Contracts.RatelDesk.RatelDeskConnectionTestResult>();
         group.MapGet("/schema-capabilities", SchemaCapabilitiesAsync);
         group.MapGet("/execution-connectors", ExecutionConnectorsAsync);
         group.MapGet("/templates", TemplatesAsync); group.MapPost("/from-template", CreateFromTemplateAsync);

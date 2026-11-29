@@ -58,13 +58,17 @@ public sealed partial class IncidentDeliveryRecovery
         foreach (var target in targets.DistinctBy(target => (target.ConnectorId, target.ConnectorRevision, target.SupportGroup?.Id)))
         {
             var connector = await authorizedTargets.GetAsync(tenant, target.ConnectorId!.Value, authority, ct);
-            if (connector is not { Enabled: true, CanExecute: true } || connector.Revision != target.ConnectorRevision)
+            if (connector is null || connector.Revision != target.ConnectorRevision)
+                return Blocked("connector-revision-unavailable");
+            if (!connector.Enabled || !connector.CanExecute)
                 return Blocked("rearm-connector-unready");
             if (target.SupportGroup is { } group)
             {
                 var available = await routeService.SearchAsync(tenant, connector.Id, connector.Revision, authority, null, group.Id, 1, ct);
-                if (available.Status != RatelDeskSupportGroupStatus.Available || available.Groups.Count != 1)
-                    return Blocked("rearm-connector-unready");
+                if (available.Status != RatelDeskSupportGroupStatus.Available)
+                    return Blocked(available.Code);
+                if (available.Groups.Count != 1)
+                    return Blocked("queue-not-authorized");
             }
         }
 
@@ -92,8 +96,8 @@ public sealed partial class IncidentDeliveryRecovery
             {
                 var connector = await transactionDb.RatelDeskConnectors.FromSqlInterpolated($"""
                     SELECT * FROM "RatelDeskConnectors" WHERE "TenantId" = {tenant} AND "Id" = {target.ConnectorId!.Value} FOR SHARE
-                    """).SingleOrDefaultAsync(token);
-                if (connector?.Revision != target.ConnectorRevision) return "rearm-connector-unready";
+                    """).AsNoTracking().SingleOrDefaultAsync(token);
+                if (connector?.Revision != target.ConnectorRevision) return "connector-revision-unavailable";
             }
             foreach (var plan in reviewed.OrderBy(plan => plan.Id.RunId))
                 if (await RecheckAsync(transactionDb, plan, token) is { } conflict) return conflict;

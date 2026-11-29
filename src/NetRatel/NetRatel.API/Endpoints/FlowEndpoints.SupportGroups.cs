@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using NetRatel.Application.Flows;
+using NetRatel.Application.RatelDesk;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.RatelDesk;
@@ -79,6 +80,25 @@ public static partial class FlowEndpoints
         if (Authority(http) is not { } authority) return Results.Forbid();
         var result = await groups.SearchAsync(tenantId, connectorId, revision, authority, q, id, take ?? 25, ct);
         return result.Status == RatelDeskSupportGroupStatus.InvalidQuery ? Results.BadRequest(result) : Results.Ok(result);
+    }
+
+    internal static async Task<IResult> ProbeIncidentConnectorAsync(int tenantId, Guid connectorId, HttpContext http,
+        IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowRead, http, access, db, ct);
+        if (denied is not null) return denied;
+        if (Authority(http) is not { } authority) return Results.Forbid();
+        var authorization = http.RequestServices.GetRequiredService<IRatelDeskConnectorAuthorization>();
+        if (!await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenantId, ct))
+            return Results.Forbid();
+        var connector = await http.RequestServices.GetRequiredService<IRatelDeskConnectorStore>().GetAsync(tenantId, connectorId, ct);
+        if (connector is null) return Results.NotFound();
+        if (!connector.Configuration.Enabled)
+            return Results.Ok(new RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus.Unavailable, "connector-disabled", false));
+        var result = await http.RequestServices.GetRequiredService<RatelDeskConnectorReceiver>().ProbeAsync(connector, ct);
+        return await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenantId, ct)
+            ? Results.Ok(result) : Results.Forbid();
     }
 
     private static FlowDryRunResultDto WithIncidentDestinations(FlowGraphDto graph, FlowDryRunResultDto result)
