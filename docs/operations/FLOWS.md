@@ -219,3 +219,57 @@ Focused verification uses `NetRatel.Tests.Flows.*` for canonical validation, act
 The Web inspector and existing CLI/HTTP-MCP/stdio managed Flow schemas accept optional `incidentPresentation` on a `CreateIncident` node and a RatelDesk target within `ActionGroup`. Omission retains the legacy contract. Use the saved connector's authenticated `GET /api/v2/tenants/{tenantId}/connectors/rateldesk/{connectorId}/incident-templates` to obtain its standard reference and compatible published catalogue, then `POST` to the same path plus `/preview` with `{ "presentation": <exact reference>, "sourceKind": "job" }` for synthetic read-only preview. Never invent digests or select mutable latest during delivery. Publish validation checks source compatibility and the exact revision through that connector. No browse, preview, validation or dry-run creates an incident or execution.
 
 Keep the complete returned immutable reference (`mode`, `templateId`, `revision`, `schemaVersion`, `contentDigest`, `layoutDigest`) in the graph. The headless graph uses the same server validators and preparation path as Web. The optional template scope is approved on the system connection, not by supplying a broader email credential. See [paired upgrade and activation](../integrations/rateldesk-pairing.md#automation-traceability-and-internal-reports).
+
+## Route an incident to a support group
+
+In RatelDesk, approve destination groups for the paired NetRatel source
+namespace. The [pairing guide](../integrations/rateldesk-pairing.md#route-incidents-to-approved-support-groups)
+covers the receiver requirements and approvals.
+
+In NetRatel, choose the paired connector on **Create incident** or on each
+RatelDesk action in an **Action group**. Open **Assign to support group /
+queue**, search by name and select the approved destination. A single connector
+can deliver different actions to different support groups. **Main Queue**
+preserves the existing default. Use the clear icon to return to Main Queue.
+Refresh the picker to check an existing selection after a group rename or grant
+change. Results are capped at 50 in the editor. Refine the search to find more.
+
+Upgrade every API replica before publishing a named route. Configure the
+RatelDesk HTTPS Web origin so it can advertise the typed incident presentation.
+Validate and dry-run the draft, then publish. These checks authenticate an
+explicit destination through the paired connector. Update monitoring rules to
+reference the intended published version. Execution-event flows pin their
+connector and queue at publication as well. An unavailable or revoked group
+causes an explicit delivery failure. Dispatch and recovery retain the intended
+queue, receiver identity, request and idempotency key.
+
+## Recover a failed incident delivery
+
+Open **Failed incident deliveries** on the tenant Dashboard. The worklist
+counts work at the action level, including failures in partially successful
+runs and ended monitoring occurrences. Use the history filters for recovered,
+discarded or automatically retrying deliveries. Open a row's details to review
+the original failure, action and run references, and the resolution audit.
+Current connector readiness and its verification time describe the saved
+connection. The pinned revision describes the original published binding.
+
+Use **Test current connector** to verify the current tenant mapping and
+authority. Make and publish any future flow correction separately. To recover
+a historical delivery, select up to 20 rows and choose **Retry or reconcile**.
+Enter an audit reason. Choose the original pins or explicitly select a current
+connector revision for the reviewed rows. Review the original and proposed
+bindings, eligible rows and blocked reasons, then confirm. Refresh to see the
+durable per-action results. Recovery resumes an interrupted lease, looks up a
+possible receipt before resending, and reuses the original request and key
+whenever any prior create could have committed. An expired resend window can
+still permit receipt lookup within the receiver's verified retention period.
+
+**Discard delivery** records a manual resolution and preserves the original
+status and evidence. A discarded uncertain delivery still shows its
+uncertainty in history. **Discard and clear alert** additionally requires a
+current monitoring occurrence, `monitoring.clear`, and a corrected published
+version bound to the active rule. It clears each eligible selected occurrence
+once under the monitoring concurrency fences. If an earlier acceptance or a
+potentially committed delivery makes re-arm unsafe, review the receipts and
+operator audit. A cleared alert starts a new occurrence only after fresh
+qualifying telemetry and its configured hold. See [Monitoring](MONITORING.md#evidence-and-episodes).

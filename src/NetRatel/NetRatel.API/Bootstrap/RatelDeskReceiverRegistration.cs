@@ -1,3 +1,4 @@
+using NetRatel.API.Services.IncidentDeliveries;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using NetRatel.Application.Flows;
@@ -37,11 +38,18 @@ public static class RatelDeskReceiverRegistration
         services.TryAddScoped<IRatelDeskProducerContinuity, RatelDeskProducerContinuity>();
         services.TryAddScoped<IRatelDeskInstallationIdentityReader, RatelDeskInstallationIdentityReader>();
         services.TryAddScoped<IRatelDeskOutboundBindingResolver, PairingRatelDeskBindingResolver>();
-        services.TryAddScoped<IRatelDeskReceiverTransport, RatelDeskReceiverTransport>();
+        services.TryAddScoped<RatelDeskReceiverTransport>();
+        services.TryAddScoped<IRatelDeskReceiverTransport>(p => p.GetRequiredService<RatelDeskReceiverTransport>());
+        services.TryAddScoped<IRatelDeskQueueTransport>(p => p.GetRequiredService<RatelDeskReceiverTransport>());
+        services.TryAddScoped<RatelDeskSupportGroupService>();
         services.TryAddScoped<IRatelDeskConnectorReadiness, RatelDeskConnectorReadiness>();
         services.TryAddScoped<RatelDeskConnectorReceiver>();
         services.TryAddScoped<AutomationIncidentContextBuilder>();
-        services.TryAddScoped<IFlowReceiverDispatcher, RatelDeskFlowReceiverAdapter>();
+        services.TryAddScoped<RatelDeskFlowReceiverAdapter>();
+        services.TryAddScoped<IFlowReceiverDispatcher>(p => p.GetRequiredService<RatelDeskFlowReceiverAdapter>());
+        services.TryAddScoped<IncidentDeliveryQueries>();
+        services.TryAddScoped<IncidentDeliveryRecovery>();
+        services.AddHostedService<IncidentDeliveryRecoveryWorker>();
         return services;
     }
 }

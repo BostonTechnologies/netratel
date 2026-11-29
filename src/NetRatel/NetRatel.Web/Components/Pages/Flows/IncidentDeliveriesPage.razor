@@ -1,0 +1,457 @@
+@page "/flows/incident-deliveries"
+@rendermode InteractiveServer
+@attribute [Authorize]
+@implements IDisposable
+@using System.Net.Http.Json
+@using NetRatel.Shared.Contracts.Flows
+@using NetRatel.Shared.Contracts.RatelDesk
+@using NetRatel.Web.Services.Flows
+@inject IFlowApiService Flows
+@inject IHttpClientFactory HttpClients
+@inject NavigationManager Navigation
+
+<PageTitle>Failed incident deliveries</PageTitle>
+<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="py-3" data-testid="incident-deliveries-page">
+    <header class="delivery-toolbar">
+        <MudLink Href="@($"/?tenantId={_tenant}")">Dashboard</MudLink>
+        <MudText Typo="Typo.h5">Failed incident deliveries</MudText>
+        <MudSelect T="int" Label="Tenant" Value="_tenant" ValueChanged="ChangeTenant" Dense="true"
+                   Margin="Margin.Dense" Variant="Variant.Outlined" Class="delivery-field">
+            @foreach (var tenant in _tenants)
+            {
+                <MudSelectItem T="int" Value="tenant.TenantId">@tenant.TenantName</MudSelectItem>
+            }
+        </MudSelect>
+    </header>
+    @if (_error is not null)
+    {
+        <MudAlert Dense="true" Severity="Severity.Warning" Class="mb-2">@_error</MudAlert>
+    }
+    @if (_notice is not null)
+    {
+        <MudAlert Dense="true" Severity="Severity.Info" Class="mb-2" role="status">@_notice</MudAlert>
+    }
+    @if (_tenant > 0)
+    {
+        <section aria-label="Delivery filters and actions" class="delivery-toolbar">
+            <MudTextField T="string" Label="Search deliveries" Value="_search" ValueChanged="SearchAsync"
+                          MaxLength="@IncidentDeliveryLimits.MaximumSearchLength" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Class="delivery-field" Immediate="true" DebounceInterval="350" />
+            <MudSelect T="IncidentDeliveryFilter" Label="Status" Value="_filter" ValueChanged="ChangeFilterAsync"
+                       Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined" Class="delivery-field">
+                @foreach (var filter in Enum.GetValues<IncidentDeliveryFilter>())
+                {
+                    <MudSelectItem T="IncidentDeliveryFilter" Value="filter">@FilterLabel(filter)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudTooltip Text="Refresh deliveries"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Refresh" OnClick="RefreshAsync" aria-label="Refresh deliveries" /></MudTooltip>
+            <MudTooltip Text="@(_oldestFirst ? "Newest first" : "Oldest first")">
+                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Sort" aria-label="@(_oldestFirst ? "Sort newest first" : "Sort oldest first")" OnClick="ToggleSortAsync" />
+            </MudTooltip>
+            @if (_connectorFilter is not null)
+            {
+                <MudChip T="string" OnClose="ClearConnectorFilterAsync" Size="Size.Small">Connector filter</MudChip>
+            }
+            @if (_page?.CanResolve == true)
+            {
+                <div class="delivery-buttons" aria-label="Selected deliveries">
+                    <label class="delivery-selection"><input type="checkbox" aria-label="Select all eligible deliveries on this page" checked="@PageSelected"
+                        disabled="@(_loading || !EligibleIds.Any())" @onchange="SelectPage" /> Select page</label>
+                    <MudText Typo="Typo.caption" role="status">@SelectionLabel</MudText>
+                    <MudTooltip Text="Retry or reconcile selected deliveries">
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Replay" Disabled="@(!CanApplySelection || _busy)" aria-label="Retry selected deliveries"
+                                       OnClick="() => ReviewAsync(IncidentDeliveryDecision.Retry, _selection)" />
+                    </MudTooltip>
+                    <MudTooltip Text="Discard selected deliveries">
+                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.RemoveCircleOutline" Disabled="@(!CanApplySelection || _busy)" aria-label="Discard selected deliveries"
+                                       OnClick="() => ReviewAsync(IncidentDeliveryDecision.Discard, _selection)" />
+                    </MudTooltip>
+                    @if (_page.CanClear)
+                    {
+                        <MudTooltip Text="Discard selected deliveries and clear their alerts">
+                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.NotificationsOff" Disabled="@(!CanClearSelection || _busy)" aria-label="Discard and clear selected alerts"
+                                           OnClick="() => ReviewAsync(IncidentDeliveryDecision.DiscardAndClear, _selection)" />
+                        </MudTooltip>
+                    }
+                </div>
+            }
+        </section>
+        @if (_loading) { <MudProgressLinear Indeterminate="true" aria-label="Loading deliveries" /> }
+        <MudTable T="IncidentDeliveryRowDto" Items="@(_page?.Items ?? [])" Dense="true" Hover="true" Elevation="0"
+                  Breakpoint="Breakpoint.Md" Class="delivery-table">
+            <HeaderContent>
+                @if (_page?.CanResolve == true)
+                {
+                    <MudTh>Select</MudTh>
+                }
+                <MudTh>Source</MudTh><MudTh>Flow</MudTh><MudTh>Connector and queue</MudTh><MudTh>Delivery</MudTh><MudTh>Actions</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                @if (_page?.CanResolve == true)
+                {
+                    <MudTd DataLabel="Select"><input type="checkbox" aria-label="@($"Select {context.FlowName} action {context.Id.ActionId:D}")"
+                           checked="@_selection.Contains(context.Id)" disabled="@(!IsEligible(context))" @onchange="args => Select(context.Id, args)" /></MudTd>
+                }
+                <MudTd DataLabel="Source">
+                    <strong>@(context.SourceName ?? "Execution event")</strong>
+                    <span class="delivery-sub">@(context.ClientName ?? "—")</span>
+                    @if (context.SourceKind is null)
+                    {
+                        <MudLink Typo="Typo.caption" Href="@MonitoringLink(context)">Occurrence @Short(context.OccurrenceId)</MudLink>
+                    }
+                    else { <span class="delivery-sub">@context.SourceKind @context.ExecutionId</span> }
+                </MudTd>
+                <MudTd DataLabel="Flow">
+                    <strong>@context.FlowName</strong>
+                    <span class="delivery-sub">Published v@context.FlowVersion · current v@context.CurrentPublishedVersion · draft rev @context.DraftRevision</span>
+                    <MudLink Typo="Typo.caption" Href="@($"/flows?tenantId={_tenant}&run={context.Id.RunId:D}")">Run @Short(context.Id.RunId)</MudLink>
+                    <span class="delivery-sub">Action @Short(context.Id.ActionId)</span>
+                </MudTd>
+                <MudTd DataLabel="Connector and queue">
+                    <strong>@(context.ConnectorName ?? "Connector unavailable")</strong>
+                    <span class="delivery-sub">Pinned rev @context.PinnedRevision · current @(context.CurrentRevision?.ToString() ?? "—")</span>
+                    <span class="delivery-sub">@Readiness(context.CurrentReadiness) @Time(context.VerifiedAtUtc)</span>
+                    <span class="delivery-sub">@(context.SupportGroup?.Name ?? "Main Queue")</span>
+                </MudTd>
+                <MudTd DataLabel="Delivery">
+                    <strong>@DeliveryStatus(context)</strong>
+                    <span class="delivery-sub"><code>@context.FailureCode</code></span>
+                    <span class="delivery-sub">@context.AttemptCount attempts · last @Time(context.LastAttemptUtc)</span>
+                    @if (context.Receipt is { } receipt)
+                    {
+                        @if (receipt.SafeLink is { } link)
+                        { <MudLink Typo="Typo.caption" Href="@link" Target="_blank" rel="noopener noreferrer">@receipt.TrackingId</MudLink> }
+                        else { <span class="delivery-sub">Incident @receipt.TrackingId</span> }
+                    }
+                </MudTd>
+                <MudTd DataLabel="Actions">
+                    <div class="delivery-buttons">
+                        <MudTooltip Text="View failure and audit"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Info" aria-label="View failure and audit" OnClick="() => DetailsAsync(context.Id)" /></MudTooltip>
+                        <MudTooltip Text="Edit flow draft"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" aria-label="Edit flow draft" Href="@($"/flows?tenantId={_tenant}&draftId={context.FlowId:D}")" /></MudTooltip>
+                        <MudTooltip Text="Manage system connections"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.SettingsEthernet" aria-label="Manage system connections" Href="@($"/account/integration-credentials?tab=connections&tenant_id={_tenant}")" /></MudTooltip>
+                        <MudTooltip Text="Test current connector"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.HealthAndSafety" aria-label="Test current connector" Disabled="@(_busy || context.CurrentRevision is null)" OnClick="() => TestAsync(context.ConnectorId)" /></MudTooltip>
+                        @if (_page?.CanResolve == true && IsEligible(context))
+                        {
+                            <MudTooltip Text="Retry or reconcile delivery"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Replay" aria-label="Retry or reconcile delivery" OnClick="() => ReviewAsync(IncidentDeliveryDecision.Retry, [context.Id])" Disabled="_busy" /></MudTooltip>
+                            <MudTooltip Text="Discard delivery"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.RemoveCircleOutline" aria-label="Discard delivery" OnClick="() => ReviewAsync(IncidentDeliveryDecision.Discard, [context.Id])" Disabled="_busy" /></MudTooltip>
+                            @if (_page.CanClear && context.SourceKind is null)
+                            {
+                                <MudTooltip Text="Discard and clear alert"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.NotificationsOff" aria-label="Discard and clear alert"
+                                           OnClick="() => ReviewAsync(IncidentDeliveryDecision.DiscardAndClear, [context.Id])" Disabled="_busy" /></MudTooltip>
+                            }
+                        }
+                    </div>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><MudText Typo="Typo.body2" Class="pa-3">No matching incident deliveries.</MudText></NoRecordsContent>
+        </MudTable>
+        <footer class="delivery-toolbar">
+            <MudText Typo="Typo.caption">@(_page?.Total ?? 0) deliveries</MudText>
+            <MudSelect T="int" Label="Rows per page" Value="_pageSize" ValueChanged="ChangeSizeAsync" Dense="true" Class="delivery-field">
+                <MudSelectItem T="int" Value="20">20</MudSelectItem><MudSelectItem T="int" Value="50">50</MudSelectItem><MudSelectItem T="int" Value="100">100</MudSelectItem>
+            </MudSelect>
+            <MudTooltip Text="Previous page"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ChevronLeft" aria-label="Previous page" Disabled="@(_loading || _index == 0)" OnClick="() => PageAsync(-1)" /></MudTooltip>
+            <MudTooltip Text="Next page"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ChevronRight" aria-label="Next page" Disabled="@(_loading || (_index + 1L) * _pageSize >= (_page?.Total ?? 0))" OnClick="() => PageAsync(1)" /></MudTooltip>
+        </footer>
+    }
+</MudContainer>
+
+<MudDialog Visible="@(_detail is not null)" VisibleChanged="DetailVisibility" Options="DialogOptions" AriaLabel="Incident delivery details">
+    <TitleContent><MudText Typo="Typo.h6">Incident delivery details</MudText></TitleContent>
+    <DialogContent>
+        @if (_detail is { } detail)
+        {
+            <MudText Typo="Typo.body2">@detail.Delivery.Diagnostic</MudText>
+            <dl class="delivery-details">
+                <dt>Event</dt><dd>@detail.Delivery.EventId</dd>
+                <dt>Occurrence</dt><dd>@detail.Delivery.OccurrenceId</dd>
+                <dt>Action</dt><dd>@detail.Delivery.Id.ActionId</dd>
+                <dt>Pinned connector</dt><dd>@detail.Delivery.ConnectorId · rev @detail.Delivery.PinnedRevision</dd>
+                <dt>Queue</dt><dd>@(detail.Delivery.SupportGroup is { } group ? $"{group.Name} ({group.Id})" : "Main Queue")</dd>
+                <dt>Current readiness</dt><dd>@detail.Delivery.CurrentReadiness</dd>
+            </dl>
+            @if (detail.Audit.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2">Resolution history</MudText>
+                <ul class="delivery-audit">
+                    @foreach (var entry in detail.Audit)
+                    {
+                        <li>@entry.Resolution · @Time(entry.RequestedAtUtc) · @entry.Actor<br />@entry.Reason · @entry.Code</li>
+                    }
+                </ul>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Size="Size.Small" OnClick="FilterConnectorAsync" Disabled="@(_detail is null || _detail.Delivery.ConnectorId == Guid.Empty)">Filter by connector</MudButton>
+        <MudButton Size="Size.Small" OnClick="() => _detail = null">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+<MudDialog Visible="@(_operation is not null)" VisibleChanged="ReviewVisibility" Options="DialogOptions" AriaLabel="Review incident delivery operation">
+    <TitleContent><MudText Typo="Typo.h6">@DecisionLabel(_decision)</MudText></TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2">@_reviewIds.Length selected deliveries</MudText>
+        @if (_decision == IncidentDeliveryDecision.DiscardAndClear)
+        {
+            <MudText Typo="Typo.body2">A cleared alert requires fresh qualifying telemetry and its configured hold before it can fire again.</MudText>
+        }
+        <MudTextField T="string" Label="Audit reason" Value="_reason" ValueChanged="ChangeReason" Required="true" MaxLength="@IncidentDeliveryLimits.MaximumReasonLength"
+                      Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(_busy || _completed)" Immediate="true" />
+        @if (_decision == IncidentDeliveryDecision.Retry)
+        {
+            <MudSelect T="Guid?" Value="_corrected" ValueChanged="ChangeBinding" Margin="Margin.Dense" Variant="Variant.Outlined"
+                       Label="Connector for selected deliveries" Disabled="@(_busy || _completed)">
+                <MudSelectItem T="Guid?" Value="@((Guid?)null)">Use each original pin</MudSelectItem>
+                @foreach (var connector in _connectors)
+                {
+                    <MudSelectItem T="Guid?" Value="@((Guid?)connector.Id)">@connector.Name · rev @connector.Revision</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        @if (_outcomes.Length > 0)
+        {
+            <ul class="delivery-audit" aria-label="Per-delivery outcomes">
+                @foreach (var item in _outcomes)
+                {
+                    <li><strong>@RowLabel(item.Id)</strong> · @item.Diagnostic
+                        @if (item.Original is { } original) { <span class="delivery-sub">Original · @Binding(original)</span> }
+                        @if (item.Corrected is { } corrected) { <span class="delivery-sub">Reviewed · @Binding(corrected)</span> }
+                        @if (item.ActivePublishedVersion is { } active) { <span class="delivery-sub">Active published version · @active</span> }
+                    </li>
+                }
+            </ul>
+        }
+        @if (_reviewError is not null) { <MudAlert Dense="true" Severity="Severity.Warning">@_reviewError</MudAlert> }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Size="Size.Small" OnClick="CloseReview" Disabled="_busy">Close</MudButton>
+        @if (!_completed)
+        {
+            <MudButton Size="Size.Small" OnClick="PreviewAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_reason))">Preview</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="ConfirmAsync"
+                       Disabled="@(_busy || _plan is null || !_outcomes.Any(item => item.Eligible && item.PreviewToken is not null))">Confirm</MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [SupplyParameterFromQuery(Name = "tenantId")] public int? RequestedTenant { get; set; }
+
+    private static readonly DialogOptions DialogOptions = new() { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true };
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _listRequest;
+    private IReadOnlyList<FlowTenantAccessDto> _tenants = [];
+    private IReadOnlyList<FlowConnectorReferenceDto> _connectors = [];
+    private IncidentDeliveryPageDto? _page;
+    private IncidentDeliveryDetailsDto? _detail;
+    private IncidentDeliveryResolutionRequest? _plan;
+    private IncidentDeliveryItemOutcome[] _outcomes = [];
+    private IncidentDeliveryId[] _reviewIds = [];
+    private readonly HashSet<IncidentDeliveryId> _selection = [];
+    private int _tenant, _index, _pageSize = 20;
+    private IncidentDeliveryFilter _filter;
+    private IncidentDeliveryDecision _decision;
+    private Guid? _operation, _corrected, _connectorFilter;
+    private string _search = "", _reason = "";
+    private string? _error, _notice, _reviewError;
+    private bool _oldestFirst, _loading, _busy, _completed;
+    private string Root => $"/api/v1/tenants/{_tenant}/flows/incident-deliveries";
+    private IEnumerable<IncidentDeliveryId> EligibleIds => (_page?.Items ?? []).Where(IsEligible).Select(row => row.Id);
+    private bool PageSelected => _selection.Count > 0 && EligibleIds.All(_selection.Contains);
+    private bool CanApplySelection => _selection.Count is > 0 and <= IncidentDeliveryLimits.MaximumBatch;
+    private bool CanClearSelection => CanApplySelection && _page?.Items.Any(row => _selection.Contains(row.Id) && row.SourceKind is not null) == false;
+    private string SelectionLabel => _selection.Count > IncidentDeliveryLimits.MaximumBatch
+        ? $"Choose up to {IncidentDeliveryLimits.MaximumBatch} per operation" : $"{_selection.Count} selected";
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { _tenants = await Flows.GetTenantsAsync(_lifetime.Token); }
+        catch (HttpRequestException) { _error = "Authorized tenants could not be loaded."; }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var selected = RequestedTenant is { } tenant ? _tenants.FirstOrDefault(item => item.TenantId == tenant) : _tenants.FirstOrDefault();
+        if (selected?.TenantId == _tenant) return;
+        _listRequest?.Cancel();
+        _page = null; _detail = null; _operation = null; _notice = null; _connectorFilter = null;
+        _tenant = selected?.TenantId ?? 0;
+        await ResetPageAsync();
+    }
+
+    private void ChangeTenant(int tenant) => Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("tenantId", tenant));
+    private Task SearchAsync(string? query) { _search = query ?? ""; return ResetPageAsync(); }
+    private Task ChangeFilterAsync(IncidentDeliveryFilter filter) { _filter = filter; return ResetPageAsync(); }
+    private Task ChangeSizeAsync(int size) { _pageSize = size; return ResetPageAsync(); }
+    private Task ToggleSortAsync() { _oldestFirst = !_oldestFirst; return ResetPageAsync(); }
+    private Task ResetPageAsync() { _index = 0; return RefreshAsync(); }
+    private Task PageAsync(int offset) { _index += offset; return RefreshAsync(); }
+    private Task ClearConnectorFilterAsync() { _connectorFilter = null; return ResetPageAsync(); }
+    private Task FilterConnectorAsync() { _connectorFilter = _detail?.Delivery.ConnectorId; _detail = null; return ResetPageAsync(); }
+
+    private async Task RefreshAsync()
+    {
+        if (_tenant <= 0) return;
+        _listRequest?.Cancel();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _listRequest = request;
+        _loading = true; _error = null; _selection.Clear();
+        try
+        {
+            var path = $"{Root}?filter={_filter}&page={_index}&pageSize={_pageSize}&oldestFirst={_oldestFirst}&search={Uri.EscapeDataString(_search)}";
+            if (_connectorFilter is { } connector) path += $"&connectorId={connector:D}";
+            var page = await SendAsync<IncidentDeliveryPageDto>(HttpMethod.Get, path, null, request.Token);
+            if (!request.IsCancellationRequested) _page = page;
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
+        catch (HttpRequestException error)
+        {
+            if (!request.IsCancellationRequested)
+                _error = error.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized
+                    ? "You do not have access to this tenant's incident deliveries." : "Incident deliveries could not be loaded. Refresh to try again.";
+        }
+        finally
+        {
+            if (ReferenceEquals(request, _listRequest)) { _listRequest = null; _loading = false; }
+        }
+    }
+
+    private void Select(IncidentDeliveryId id, ChangeEventArgs args)
+    {
+        if (args.Value is true) _selection.Add(id); else _selection.Remove(id);
+    }
+
+    private void SelectPage(ChangeEventArgs args)
+    {
+        _selection.Clear();
+        if (args.Value is true) _selection.UnionWith(EligibleIds);
+    }
+
+    private async Task DetailsAsync(IncidentDeliveryId id)
+    {
+        var tenant = _tenant;
+        try
+        {
+            var detail = await SendAsync<IncidentDeliveryDetailsDto>(HttpMethod.Get, $"{Root}/{id.RunId:D}/{id.ActionId:D}", null, _lifetime.Token);
+            if (_tenant == tenant) _detail = detail;
+        }
+        catch (HttpRequestException) { _notice = "The delivery details are unavailable."; }
+    }
+
+    private void DetailVisibility(bool visible) { if (!visible) _detail = null; }
+
+    private async Task TestAsync(Guid id)
+    {
+        _busy = true;
+        try
+        {
+            var result = await SendAsync<RatelDeskConnectionTestResult>(HttpMethod.Post,
+                $"/api/v2/tenants/{_tenant}/connectors/rateldesk/{id:D}/connection-test", null, _lifetime.Token);
+            _notice = $"Connector test · {result.Code}";
+            await RefreshAsync();
+        }
+        catch (HttpRequestException) { _notice = "The connection test is unavailable. Check your connector management permission."; }
+        finally { _busy = false; }
+    }
+
+    private async Task ReviewAsync(IncidentDeliveryDecision decision, IEnumerable<IncidentDeliveryId> ids)
+    {
+        _reviewIds = ids.ToArray();
+        _operation = Guid.NewGuid(); _decision = decision; _reason = ""; _corrected = null;
+        _plan = null; _outcomes = []; _reviewError = null; _connectors = []; _completed = false;
+        if (decision != IncidentDeliveryDecision.Retry) return;
+        _busy = true;
+        try
+        {
+            _connectors = (await Flows.GetConnectorsAsync(_tenant, _lifetime.Token)).Where(connector =>
+                connector.Kind == FlowActionKind.RatelDeskIncident && connector.Enabled && connector.CanExecute).ToArray();
+        }
+        catch (HttpRequestException) { _reviewError = "Current connector choices are unavailable."; }
+        finally { _busy = false; }
+    }
+
+    private void ChangeReason(string? reason) { _reason = reason ?? ""; InvalidateReview(); }
+    private void ChangeBinding(Guid? connector) { _corrected = connector; InvalidateReview(); }
+    private void InvalidateReview() { _outcomes = []; _plan = null; _reviewError = null; }
+
+    private async Task PreviewAsync()
+    {
+        if (_operation is not { } operation || string.IsNullOrWhiteSpace(_reason)) return;
+        var connector = _connectors.SingleOrDefault(item => item.Id == _corrected);
+        var binding = connector is null ? null : new IncidentDeliveryConnectorPin(connector.Id, connector.Revision);
+        var request = new IncidentDeliveryResolutionRequest(operation, _decision, _reason,
+            _reviewIds.Select(id => new IncidentDeliverySelection(id, binding)).ToArray());
+        _busy = true; InvalidateReview();
+        try
+        {
+            _outcomes = await SendAsync<IncidentDeliveryItemOutcome[]>(HttpMethod.Post, $"{Root}/preview", request, _lifetime.Token);
+            var tokens = _outcomes.Where(item => item.Eligible && item.PreviewToken is not null).ToDictionary(item => item.Id, item => item.PreviewToken);
+            _plan = request with { Items = request.Items.Where(item => tokens.ContainsKey(item.Id))
+                .Select(item => item with { PreviewToken = tokens[item.Id] }).ToArray() };
+        }
+        catch (HttpRequestException) { _reviewError = "Could not preview the selected deliveries. Check your access and try again."; }
+        finally { _busy = false; }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_plan is not { Items.Count: > 0 } plan) return;
+        _busy = true; _reviewError = null;
+        try
+        {
+            var applied = await SendAsync<IncidentDeliveryItemOutcome[]>(HttpMethod.Post, $"{Root}/resolve", plan, _lifetime.Token);
+            var byId = applied.ToDictionary(item => item.Id);
+            _outcomes = _outcomes.Select(item => byId.GetValueOrDefault(item.Id, item)).ToArray();
+            _completed = true;
+            await RefreshAsync();
+        }
+        catch (HttpRequestException) { _reviewError = "The response could not be verified. Confirm the same reviewed selection again to check its outcome."; }
+        finally { _busy = false; }
+    }
+
+    private void ReviewVisibility(bool visible) { if (!visible && !_busy) CloseReview(); }
+    private void CloseReview() { _operation = null; _plan = null; }
+
+    private async Task<T> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        using var client = HttpClients.CreateClient("FlowsApi");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(90));
+        using var message = new HttpRequestMessage(method, path);
+        if (body is not null) message.Content = JsonContent.Create(body, body.GetType());
+        try
+        {
+            using var response = await client.SendAsync(message, deadline.Token);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadFromJsonAsync<T>(cancellationToken: deadline.Token) ?? throw new HttpRequestException("Empty delivery response.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new HttpRequestException("The delivery request timed out."); }
+        catch (System.Text.Json.JsonException) { throw new HttpRequestException("The delivery response could not be read."); }
+    }
+
+    private string RowLabel(IncidentDeliveryId id) => (_page?.Items.FirstOrDefault(item => item.Id == id)?.FlowName ?? "Action") + $" · {Short(id.ActionId)}";
+    private string MonitoringLink(IncidentDeliveryRowDto row) => $"/monitoring?tenantId={_tenant}" + (row.AgentId is { } agent && agent != Guid.Empty ? $"&clientId={agent:D}" : "");
+    private static bool IsEligible(IncidentDeliveryRowDto row) => row.DeliveryStatus is FlowActionStatus.Failed or FlowActionStatus.DeliveryUnknown &&
+        row.Resolution is null or IncidentDeliveryResolution.RetryFailed;
+    private static string Time(DateTimeOffset? at) => at?.ToUniversalTime().ToString("dd MMM yyyy HH:mm 'UTC'") ?? "—";
+    private static string Short(Guid id) => id.ToString("D")[..8];
+    private static string Binding(IncidentDeliveryBinding binding) =>
+        $"{binding.Name ?? binding.Connector.Id.ToString("D")} · rev {binding.Connector.Revision} · {binding.OrganizationId ?? "—"} / {binding.CustomerId ?? "—"} · {binding.SupportGroup?.Name ?? "Main Queue"}";
+    private static string Readiness(string code) => code switch
+    { "receiver-ready" => "Verified", "connector-disabled" => "Disabled", "connector-revision-unavailable" => "Unavailable", _ => "Verification required" };
+    private static string FilterLabel(IncidentDeliveryFilter filter) => filter == IncidentDeliveryFilter.AutomaticRetry ? "Automatic retry" : filter.ToString();
+    private static string DecisionLabel(IncidentDeliveryDecision decision) => decision switch
+    { IncidentDeliveryDecision.Retry => "Retry or reconcile delivery", IncidentDeliveryDecision.DiscardAndClear => "Discard and clear alert", _ => "Discard delivery" };
+    private static string DeliveryStatus(IncidentDeliveryRowDto row) => row.Resolution switch
+    {
+        IncidentDeliveryResolution.Queued => "Recovery queued",
+        IncidentDeliveryResolution.Processing => "Recovery in progress",
+        IncidentDeliveryResolution.Recovered => "Recovered",
+        IncidentDeliveryResolution.Discarded => row.DeliveryUncertain ? "Discarded · delivery uncertain" : "Discarded",
+        IncidentDeliveryResolution.Cleared => "Discarded · alert cleared",
+        _ => row.DeliveryStatus == FlowActionStatus.RetryWaiting ? "Automatic retry" : row.DeliveryUncertain ? "Delivery uncertain" : "Failed"
+    };
+
+    public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); }
+}

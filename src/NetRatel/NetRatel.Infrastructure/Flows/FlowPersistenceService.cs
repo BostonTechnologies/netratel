@@ -129,11 +129,13 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
                 return new(FlowWriteDisposition.Conflict, Code: "connector-revision-conflict");
             if (!await ValidateIncidentPresentationAsync(provider, tenantId, action, ["monitoring"], ct))
                 return new(FlowWriteDisposition.Invalid, Code: "incident-presentation-incompatible-or-unavailable");
-            pinned.Add(action.Id, action with { ConnectorRevision = connector.Revision, Name = connector.Name });
+            var (group, error) = await ValidateSupportGroupAsync(provider, tenantId, action, connector.Revision, authority, ct);
+            if (error is not null) return new(FlowWriteDisposition.ConnectorDenied, Code: error);
+            pinned.Add(action.Id, action with { ConnectorRevision = connector.Revision, Name = connector.Name, SupportGroup = group });
         }
         graph = graph with { Nodes = graph.Nodes.Select(node => node.Kind switch
         {
-            FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi => node with { ConnectorRevision = pinned[node.Id].ConnectorRevision },
+            FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi => node with { ConnectorRevision = pinned[node.Id].ConnectorRevision, SupportGroup = pinned[node.Id].SupportGroup },
             FlowNodeKind.ActionGroup => node with { Actions = node.Actions!.Select(action => pinned[action.Id]).ToArray() },
             _ => node
         }).ToArray() };
@@ -146,6 +148,18 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         Audit(db, row, authority.PrincipalId, "version-published"); await db.SaveChangesAsync(ct).ConfigureAwait(false); if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
         return new(FlowWriteDisposition.Stored, Version(version));
     });
+
+    private static async Task<(NetRatel.Shared.Contracts.RatelDesk.RatelDeskSupportGroup? Group, string? Error)>
+        ValidateSupportGroupAsync(IServiceProvider services, int tenantId, FlowActionTargetDto action,
+            long connectorRevision, FlowExecutionAuthorityDto authority, CancellationToken ct)
+    {
+        if (action.SupportGroup is not { } group) return (null, null);
+        var result = await services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.RatelDeskSupportGroupService>()
+            .SearchAsync(tenantId, action.ConnectorId!.Value, connectorRevision, authority, null, group.Id, 1, ct);
+        return result.Status == NetRatel.Shared.Contracts.RatelDesk.RatelDeskSupportGroupStatus.Available
+            ? (result.Groups.SingleOrDefault(), result.Groups.Count == 1 ? null : "queue-not-authorized")
+            : (null, result.Code);
+    }
 
     private static async Task<bool> ValidateIncidentPresentationAsync(IServiceProvider services, int tenantId,
         FlowActionTargetDto action, IReadOnlyList<string> sources, CancellationToken ct)
@@ -186,10 +200,15 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         var targets = FlowGraphValidator.ActionTargets(Parse<FlowGraphDto>(version.GraphJson)).ToDictionary(target => target.Id);
         var original = Parse<FlowEventEnvelope>(row.EventJson);
         var checkpoint = row.ContinuationJson is null ? null : Parse<FlowContinuationDto>(row.ContinuationJson).Node;
+        var recovery = await db.Set<IncidentDeliveryResolutionRecord>().AsNoTracking()
+            .Where(entry => entry.TenantId == tenantId && entry.RunId == runId)
+            .GroupBy(entry => entry.NodeId).Select(group => group.OrderByDescending(entry => entry.Id).First())
+            .ToDictionaryAsync(entry => entry.NodeId, ct).ConfigureAwait(false);
         return new(Summary(row), original.Data, actions.Select(action => new FlowActionSummaryDto(action.NodeId, action.IdempotencyKey, action.Status, action.Attempts,
             action.ConnectorRevision, action.Code, action.ReceiptJson is null ? null : Parse<FlowActionReceiptDto>(action.ReceiptJson))
             { Kind = targets.GetValueOrDefault(action.NodeId)?.Kind ?? FlowActionKind.RatelDeskIncident,
                 Name = targets.GetValueOrDefault(action.NodeId)?.Name,
+                IncidentRecovery = recovery.TryGetValue(action.NodeId, out var entry) ? RecoveryProjection(entry) : null,
                 AiResult = action.AiResultJson is null ? null : Parse<FlowAiResultDto>(action.AiResultJson),
                 AiFailureBehavior = targets.GetValueOrDefault(action.NodeId)?.Kind == FlowActionKind.NetclawInvestigation
                     ? Parse<FlowGraphDto>(version.GraphJson).Nodes.SingleOrDefault(node => node.Id == action.NodeId)?.AiSettings?.FailureBehavior ?? FlowAiFailureBehavior.ContinueWithAlert : null }).ToArray())
@@ -197,6 +216,13 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
                 .Select(definition => definition.DeletedAtUtc).SingleOrDefaultAsync(ct).ConfigureAwait(false),
             ExecutionEvent = original.ExecutionEvent, SourceEventIds = original.SourceEventIds,
             SourceEventIdsTruncated = original.SourceEventIdsTruncated, Trace = checkpoint?.Trace };
+    }
+
+    private static FlowActionRecoveryDto RecoveryProjection(IncidentDeliveryResolutionRecord entry)
+    {
+        var receipt = entry.ReceiptJson is null ? null : Parse<RatelDeskVerifiedReceipt>(entry.ReceiptJson);
+        return new(entry.Resolution, entry.Code, entry.PreviousAttempts + entry.PostAttempts,
+            receipt is null ? null : new(receipt.IncidentId, receipt.TrackingId, receipt.PresentationReceipt?.PublicLink));
     }
 
     public Task<FlowIngressResult> EnqueueAsync(FlowEventEnvelope input, CancellationToken ct = default) => WithDb(async (db, _) =>

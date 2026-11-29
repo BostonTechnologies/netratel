@@ -33,25 +33,26 @@ public static class RatelDeskReceiverSafeHttpMessageHandler
         if (!request.Options.TryGetValue(ApprovedApiBaseOption, out var approvedApiBase))
             throw new HttpRequestException("receiver-approved-api-base-missing");
         policy.ValidateEndpoint(mode, approvedApiBase, uri.OriginalString);
+        var policyUri = RatelDeskReceiverNetworkPolicy.WithoutQueueQuery(uri);
         cancellationToken.ThrowIfCancellationRequested();
         IReadOnlyList<IPAddress> addresses = IPAddress.TryParse(context.DnsEndPoint.Host, out var literal)
             ? [literal] : await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, cancellationToken);
         policy.ValidateEndpoint(mode, approvedApiBase, uri.OriginalString);
-        PairingEndpointPolicy.ValidateResolvedAddresses(uri, addresses, "RatelDesk receiver endpoint",
+        PairingEndpointPolicy.ValidateResolvedAddresses(policyUri, addresses, "RatelDesk receiver endpoint",
             policy.CurrentAllowPrivateHttp(mode));
         SocketException? lastConnectionError = null;
         foreach (var address in addresses)
         {
             cancellationToken.ThrowIfCancellationRequested();
             policy.ValidateEndpoint(mode, approvedApiBase, uri.OriginalString);
-            PairingEndpointPolicy.ValidateResolvedAddresses(uri, addresses, "RatelDesk receiver endpoint",
+            PairingEndpointPolicy.ValidateResolvedAddresses(policyUri, addresses, "RatelDesk receiver endpoint",
                 policy.CurrentAllowPrivateHttp(mode));
             var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             try
             {
                 await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), cancellationToken);
                 policy.ValidateEndpoint(mode, approvedApiBase, uri.OriginalString);
-                PairingEndpointPolicy.ValidateResolvedAddresses(uri, addresses, "RatelDesk receiver endpoint",
+                PairingEndpointPolicy.ValidateResolvedAddresses(policyUri, addresses, "RatelDesk receiver endpoint",
                     policy.CurrentAllowPrivateHttp(mode));
                 return new NetworkStream(socket, ownsSocket: true);
             }

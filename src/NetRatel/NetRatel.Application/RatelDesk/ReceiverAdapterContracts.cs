@@ -35,6 +35,8 @@ public sealed record RatelDeskVerifiedCapability(
     public string? CustomerName { get; init; }
 }
 
+public sealed record RatelDeskQueueCapability(string QueueEndpoint, string CreateEndpoint, string ReceiptEndpoint);
+
 public sealed record RatelDeskReceiverPreparationV2(
     int SchemaVersion, Guid ConnectorId, long ConnectorRevision,
     RatelDeskSemanticPeer Peer, RatelDeskVerifiedCapability Capability,
@@ -45,6 +47,10 @@ public sealed record RatelDeskReceiverPreparationV2(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? PresentationContract { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RatelDeskQueueCapability? QueueCapability { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssignedSupportGroupId { get; init; }
 }
 
 // Existing IncidentDto fields may be additive; retain the complete accepted body privately.
@@ -56,6 +62,8 @@ public sealed record RatelDeskVerifiedReceipt(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTrace.Contracts.AutomationIncidentReceipt? PresentationReceipt { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssignedSupportGroupId { get; init; }
 }
 
 public sealed record RatelDeskDispatchEvidence(
@@ -82,6 +90,9 @@ public interface IRatelDeskOutboundBindingResolver
     Task<string> GetBearerAsync(RatelDeskConnectorState currentConnector,
         RatelDeskSemanticPeer capturedPeer, string requiredScope,
         CancellationToken cancellationToken);
+    Task VerifyCredentialAsync(RatelDeskConnectorState currentConnector, RatelDeskSemanticPeer capturedPeer,
+        string requiredScope, CancellationToken cancellationToken) =>
+        GetBearerAsync(currentConnector, capturedPeer, requiredScope, cancellationToken);
 }
 
 public interface IRatelDeskReceiverTransport
@@ -95,6 +106,13 @@ public interface IRatelDeskReceiverTransport
         string bearer, CancellationToken cancellationToken);
     Task<RatelDeskReceiverObservation> CreateAsync(RatelDeskReceiverPreparationV2 prepared,
         string bearer, CancellationToken cancellationToken);
+}
+
+public interface IRatelDeskQueueTransport
+{
+    Task<RatelDeskQueueCapability> QueueCapabilitiesAsync(RatelDeskSemanticPeer peer, string bearer, CancellationToken ct);
+    Task<IReadOnlyList<RatelDeskSupportGroup>> SearchQueuesAsync(RatelDeskSemanticPeer peer,
+        RatelDeskQueueCapability capability, string bearer, string? query, string? id, int take, CancellationToken ct);
 }
 
 public interface IFlowSourceIdentityResolver

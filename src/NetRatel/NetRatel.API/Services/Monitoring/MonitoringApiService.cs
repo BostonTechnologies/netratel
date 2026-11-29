@@ -396,6 +396,16 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
     public async Task<MonitoringSeriesState> ActAsync(int tenantId, Guid agentId, Guid ruleId, string resourceKey,
         MonitoringOperatorActionDto request, bool clear, ClaimsPrincipal user, CancellationToken cancellationToken)
     {
+        var command = await AuthorizeOperatorAsync(tenantId, agentId, ruleId, resourceKey, request, clear, user, cancellationToken);
+        var result = clear ? await runtime.ClearAsync(command, cancellationToken).ConfigureAwait(false) : await runtime.AcknowledgeAsync(command, cancellationToken).ConfigureAwait(false);
+        if (result.Disposition != MonitoringStoreWriteDisposition.Stored || result.State is null) throw new MonitoringApiException(409, result.Code ?? "monitoring_series_conflict");
+        if (result.State.Series != command.Series) throw new InvalidOperationException("Monitoring command returned a different series.");
+        return Bounded(result.State);
+    }
+
+    internal async Task<MonitoringOperatorCommand> AuthorizeOperatorAsync(int tenantId, Guid agentId, Guid ruleId, string resourceKey,
+        MonitoringOperatorActionDto request, bool clear, ClaimsPrincipal user, CancellationToken cancellationToken)
+    {
         var permission = clear ? NetRatelPermissions.MonitoringClear : NetRatelPermissions.MonitoringAcknowledge;
         var offline = MonitoringOfflinePresentation.IsSeries(new(tenantId, ruleId, agentId, resourceKey));
         await RequireAsync(user, permission, offline ? new(tenantId, MonitoringResourceKind.Rule, ruleId) :
@@ -406,12 +416,8 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
         if (configuration.Rules.All(rule => rule.RuleId != ruleId)) throw new MonitoringApiException(404, "monitoring_resource_not_found");
         if (string.IsNullOrWhiteSpace(resourceKey) || resourceKey.Length > MonitoringLimits.MaximumResourceKeyLength || resourceKey.Any(char.IsControl) || request.OccurrenceId == Guid.Empty)
             throw new MonitoringApiException(400, "invalid_monitoring_series");
-        var command = new MonitoringOperatorCommand(new(tenantId, ruleId, agentId, resourceKey), request.OccurrenceId, operatorId, request.Reason, request.ExpectedStateRevision,
+        return new MonitoringOperatorCommand(new(tenantId, ruleId, agentId, resourceKey), request.OccurrenceId, operatorId, request.Reason, request.ExpectedStateRevision,
             request.ExpectedConfigurationRevision, request.ExpectedOperatorRevision, OperatorDisplayName(user));
-        var result = clear ? await runtime.ClearAsync(command, cancellationToken).ConfigureAwait(false) : await runtime.AcknowledgeAsync(command, cancellationToken).ConfigureAwait(false);
-        if (result.Disposition != MonitoringStoreWriteDisposition.Stored || result.State is null) throw new MonitoringApiException(409, result.Code ?? "monitoring_series_conflict");
-        if (result.State.Series != command.Series) throw new InvalidOperationException("Monitoring command returned a different series.");
-        return Bounded(result.State);
     }
 
     private async Task<MonitoringConfigurationDto> FinishConfigurationWriteAsync(MonitoringConfigurationWriteResult result, CancellationToken cancellationToken)

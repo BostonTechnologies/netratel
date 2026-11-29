@@ -416,8 +416,31 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
             await actor.Ask<MonitoringInputResult>(new RecordMonitoringTelemetry(rig.Telemetry(5)));
             var clear = command with { Reason = "Controlled test complete", ExpectedStateRevision = clearDrawer.StateRevision,
                 ExpectedOperatorRevision = clearDrawer.OperatorRevision };
-            var cleared = await actor.Ask<MonitoringStoreWriteResult>(new ClearMonitoringOccurrence(clear));
+            var proposedResolution = Guid.NewGuid();
+            var guardedStore = rig.Provider.GetRequiredService<MonitoringStore>();
+            Task<string?> StageResolution(OrchestratorDbContext db, MonitoringRuleDto rule, bool allowed)
+            {
+                rule.RuleId.Should().Be(rig.Rule.RuleId);
+                db.FlowAudits.Add(new()
+                {
+                    Id = proposedResolution, TenantId = clear.Series.TenantId, FlowId = clear.OccurrenceId, Revision = 1,
+                    ActorId = operatorId.ToString("D"), Operation = "fixture-delivery-discard", AtUtc = rig.Time.GetUtcNow()
+                });
+                return Task.FromResult(allowed ? null : "rearm-duplicate-risk");
+            }
+            var blocked = await guardedStore.ClearDeliveryOccurrenceAsync(clear,
+                (db, rule, _) => StageResolution(db, rule, false), default);
+            blocked.Code.Should().Be("rearm-duplicate-risk");
+            blocked.State!.Occurrence!.EndedAtUtc.Should().BeNull();
+            await using (var auditScope = rig.Provider.CreateAsyncScope())
+                (await auditScope.ServiceProvider.GetRequiredService<OrchestratorDbContext>().FlowAudits
+                    .AnyAsync(row => row.Id == proposedResolution)).Should().BeFalse();
+            var cleared = await guardedStore.ClearDeliveryOccurrenceAsync(clear,
+                (db, rule, _) => StageResolution(db, rule, true), default);
             cleared.Disposition.Should().Be(MonitoringStoreWriteDisposition.Stored);
+            await using (var auditScope = rig.Provider.CreateAsyncScope())
+                (await auditScope.ServiceProvider.GetRequiredService<OrchestratorDbContext>().FlowAudits
+                    .CountAsync(row => row.Id == proposedResolution)).Should().Be(1);
             cleared.State!.Phase.Should().Be(MonitoringPhase.Cleared);
             (await actor.Ask<MonitoringStoreWriteResult>(new ClearMonitoringOccurrence(clear))).Disposition.Should().Be(MonitoringStoreWriteDisposition.Stored);
             (await actor.Ask<MonitoringStoreWriteResult>(new AcknowledgeMonitoringOccurrence(command))).Code.Should().Be("monitoring_occurrence_closed");

@@ -217,3 +217,20 @@ The existing local outbox projects associations in bounded transactions. Project
 For owner retesting after distribution verification: publish/select an internal template, submit a successful isolated request and confirm normal fulfillment, then submit a deliberately failing isolated multi-node directory check. Inspect the safe subject, **5 of 5 targets failed**, actual later activity/exit code, report and reciprocal request relation. Search both tracking references, open the exact job execution and flow, and confirm that source failure and successful incident delivery remain separate. Retry/restart the delivery without another incident, report or relation. Production deployment and owner acceptance remain separate from automated and distribution checks.
 
 See the mirrored [v2 contract](../contracts/rateldesk-incident-create.v2.md) for exact bounds and fingerprint semantics.
+
+## Route incidents to approved support groups
+
+Use RatelDesk v0.1.4-beta.12 or a later release that advertises the
+[queue-enabled receiver contract](../contracts/rateldesk-incident-create.v3.md).
+Approve **Create incidents** and receipt access for the paired NetRatel source.
+In RatelDesk, authorize each enabled group on the source namespace's queue
+allowlist. The group must serve the mapped organization through the approved
+support relationship. For custom incident templates, approve the existing
+template capability as well. RatelDesk v0.1.4-beta.13 allows 100 approved
+groups per source mapping.
+
+Then select the group on each [NetRatel Flow action](../operations/FLOWS.md#route-an-incident-to-a-support-group).
+NetRatel requests authorized queue names and exact IDs from that connection.
+The receiver checks the queue again during creation and receipt lookup. The
+receipt records the group at acceptance, so later ticket transfers stay
+independent of delivery reconciliation.

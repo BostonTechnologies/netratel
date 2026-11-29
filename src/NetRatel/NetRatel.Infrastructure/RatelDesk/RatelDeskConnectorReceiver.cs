@@ -24,7 +24,13 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
     public Task<(bool Available, string Code)> CurrentAsync(RatelDeskConnectorState state, CancellationToken ct) =>
         readiness.CurrentAsync(state, ct);
 
-    public async Task<RatelDeskConnectionTestResult> TestAsync(RatelDeskConnectorState state, CancellationToken ct)
+    public Task<RatelDeskConnectionTestResult> TestAsync(RatelDeskConnectorState state, CancellationToken ct) =>
+        VerifyAsync(state, persistReadiness: true, ct);
+
+    public Task<RatelDeskConnectionTestResult> ProbeAsync(RatelDeskConnectorState state, CancellationToken ct) =>
+        VerifyAsync(state, persistReadiness: false, ct);
+
+    private async Task<RatelDeskConnectionTestResult> VerifyAsync(RatelDeskConnectorState state, bool persistReadiness, CancellationToken ct)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(20), clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
@@ -44,8 +50,9 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
         {
             // A failed fresh observation cannot leave an older success presented as current.
             // Exact row CAS cannot erase a newer successful observation or concurrent credential/configuration edit.
+            if (!persistReadiness) return failure;
             try { _ = await observations.ClearReadinessAsync(state, token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return failure; }
             catch (Exception error) when (error is DbException or DbUpdateException or IOException or InvalidDataException or InvalidOperationException)
             {
                 logger?.LogWarning("Receiver readiness cleanup failed Stage={Stage} Code={Code} Reference={Reference}",
@@ -55,7 +62,7 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
         }
         try
         {
-            if (state.Readiness is not null)
+            if (persistReadiness && state.Readiness is not null)
             {
                 // Invalidate the previous observation before probing, so inner ten-second
                 // cancellation or a caller stop cannot expose a retained success afterward.
@@ -77,12 +84,17 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
             await transport.ValidateTargetsAsync(peer, capability, bearer, token);
             // The current resolver rechecks local owner/source/profile after every network phase.
             stage = "create-token";
-            _ = await bindings.GetBearerAsync(state, peer, "rateldesk.incidents.create", token);
+            await bindings.VerifyCredentialAsync(state, peer, "rateldesk.incidents.create", token);
             stage = "readiness-persistence";
             var after = await connectors.GetAsync(state.TenantId, state.Id, token);
             if (after is null || after.Revision != state.Revision || after.RowVersion != state.RowVersion ||
                 after.CredentialRevision != state.CredentialRevision || after.OwnerPrincipalId != state.OwnerPrincipalId)
                 return await FailureAsync(Failure("connector-changed-during-readiness"));
+            if (!persistReadiness)
+            {
+                var current = await readiness.CurrentAsync(after, token).ConfigureAwait(false);
+                return new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-mapping-verified", current.Available);
+            }
             var observed = new RatelDeskReadinessObservation(state.Revision, peer, capability, clock.GetUtcNow());
             if (!await observations.SaveReadinessAsync(after, observed, token))
                 return await FailureAsync(Failure("connector-changed-during-readiness"));

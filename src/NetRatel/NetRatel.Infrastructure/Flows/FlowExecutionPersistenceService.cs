@@ -126,7 +126,8 @@ public sealed partial class FlowPersistenceService
         if (draft.RunId != lease.RunId || draft.TenantId != lease.Event.TenantId || draft.SourceInstanceId != lease.SourceInstanceId ||
             draft.IdempotencyKey != FlowActionKeys.Create(lease, draft.ActionNodeId) || Serialize(draft.Event) != Serialize(lease.Event)) return null;
         var target = FlowGraphValidator.ActionTargets(lease.Version.Graph).SingleOrDefault(action => action.Id == draft.ActionNodeId);
-        if (target is null || target.Kind != draft.Kind || target.ConnectorId != draft.ConnectorId || target.ConnectorRevision != draft.ConnectorRevision) return null;
+        if (target is null || target.Kind != draft.Kind || target.ConnectorId != draft.ConnectorId || target.ConnectorRevision != draft.ConnectorRevision ||
+            target.SupportGroup != draft.SupportGroup || target.IncidentPresentation != draft.IncidentPresentation) return null;
         var mapping = lease.Version.Graph.Nodes.SingleOrDefault(node => node.Kind == FlowNodeKind.MapIncident)?.Mapping;
         if (mapping is null) return null;
         await using var transaction = await BeginAsync(db, ct).ConfigureAwait(false);
@@ -388,12 +389,15 @@ public sealed partial class FlowPersistenceService
     public Task<int> PruneHistoryAsync(CancellationToken ct = default) => WithDb(async (db, _) =>
     {
         var cutoff = Now - FlowLimits.HistoryRetention;
-        var ids = await db.FlowRuns.Where(row => row.CompletedAtUtc < cutoff && row.Status != FlowRunStatus.DeliveryUnknown &&
-                !db.FlowActions.Any(action => action.RunId == row.Id && action.TenantId == row.TenantId && action.Status == FlowActionStatus.DeliveryUnknown))
-            .OrderBy(row => row.CompletedAtUtc).Select(row => row.Id).Take(100).ToListAsync(ct).ConfigureAwait(false);
+        var prunable = db.FlowRuns.Where(row => row.CompletedAtUtc < cutoff && row.Status != FlowRunStatus.DeliveryUnknown &&
+            !db.FlowActions.Any(action => action.RunId == row.Id && action.TenantId == row.TenantId && action.Status == FlowActionStatus.DeliveryUnknown) &&
+            !db.Set<IncidentDeliveryResolutionRecord>().Any(entry => entry.RunId == row.Id && entry.TenantId == row.TenantId &&
+                (entry.Resolution == IncidentDeliveryResolution.Queued || entry.Resolution == IncidentDeliveryResolution.Processing ||
+                 entry.MayHaveCommitted)));
+        var ids = await prunable.OrderBy(row => row.CompletedAtUtc).Select(row => row.Id).Take(100).ToListAsync(ct).ConfigureAwait(false);
         if (ids.Count == 0) return 0;
         // Ambiguous deliveries retain their keys/semantic evidence for explicit reconciliation.
-        if (db.Database.IsRelational()) return await db.FlowRuns.Where(row => ids.Contains(row.Id)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        if (db.Database.IsRelational()) return await prunable.Where(row => ids.Contains(row.Id)).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         db.FlowRuns.RemoveRange(await db.FlowRuns.Where(row => ids.Contains(row.Id)).ToListAsync(ct).ConfigureAwait(false)); await db.SaveChangesAsync(ct).ConfigureAwait(false); return ids.Count;
     });
     private static bool ValidAiResult(FlowAiResultDto result) => Enum.IsDefined(result.Status) && result.TenantId > 0 && result.FlowRunId != Guid.Empty &&

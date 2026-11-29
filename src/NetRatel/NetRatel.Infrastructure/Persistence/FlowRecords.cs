@@ -69,6 +69,7 @@ public sealed class FlowActionRecord
     public string? ReceiptJson { get; set; }
     public long LeaseFence { get; set; }
     public int Attempts { get; set; }
+    public DateTimeOffset? LastAttemptAtUtc { get; set; }
     public DateTimeOffset? NextAttemptAtUtc { get; set; }
     public string? Code { get; set; }
 }

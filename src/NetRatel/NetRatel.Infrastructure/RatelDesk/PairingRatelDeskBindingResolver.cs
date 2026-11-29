@@ -22,12 +22,21 @@ public sealed class PairingRatelDeskBindingResolver(IRatelDeskConnectorStore con
             "netratel_to_rateldesk", source, mappingId, connector.Configuration.OrganizationId, connector.Configuration.CustomerId,
             connector.Configuration.AssignedToId, connector.Configuration.CategoryIds.Select(x => x.ToString("D")).Order(StringComparer.Ordinal).ToArray());
     }
-    public async Task<string> GetBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct)
+    public Task<string> GetBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct) =>
+        ResolveBearerAsync(connector, captured, scope, ct, reuseReceiverToken: true);
+
+    public Task VerifyCredentialAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct) =>
+        ResolveBearerAsync(connector, captured, scope, ct, reuseReceiverToken: false);
+
+    private async Task<string> ResolveBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured,
+        string scope, CancellationToken ct, bool reuseReceiverToken)
     {
         var current = await CaptureAsync(connector, connector.Authentication!, captured.SourceInstanceId, ct);
         if (current != captured && !Same(current, captured)) throw new UnauthorizedAccessException("captured-connection-no-longer-authorized");
         var profile = await profiles.ResolveAsync(connector.TenantId, captured.LinkId!, scope, ct);
-        var bearer = await profiles.GetAccessTokenAsync(profile, scope, ct);
+        // Resolve the live profile before and after reuse. The receiver authenticates
+        // its current grant and credential revision on every protected request.
+        var bearer = await profiles.GetAccessTokenAsync(profile, scope, ct, reuseReceiverToken);
         var after = await CaptureAsync(connector, connector.Authentication!, captured.SourceInstanceId, ct);
         if (!Same(after, captured)) throw new UnauthorizedAccessException("connection-changed-during-token-acquisition");
         return bearer;

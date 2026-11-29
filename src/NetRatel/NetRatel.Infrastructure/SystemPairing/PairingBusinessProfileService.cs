@@ -10,7 +10,8 @@ public sealed record PairingBusinessProfile(Guid MappingId, long Revision, strin
     string AdministratorId, long PairRevision);
 public sealed record PairingCallbackAuthorization(string CallbackUrl, string BearerToken);
 public sealed class PairingBusinessProfileService(OrchestratorDbContext db, IDataProtectionProvider protection,
-    PairingAuthority authority, InstallationIdentityStore identities, PairingTransport transport)
+    PairingAuthority authority, InstallationIdentityStore identities, PairingTransport transport,
+    PairingReceiverTokenCache? receiverTokens = null)
 {
     public async Task<PairingBusinessProfile> ResolveAsync(int tenant, string mappingId, string scope, CancellationToken ct)
     {
@@ -33,9 +34,11 @@ public sealed class PairingBusinessProfileService(OrchestratorDbContext db, IDat
             throw new PairingException(403, "connection-credential-mismatch", "The business credential differs from the saved mapping and producer identity.");
         return new(id, row.Revision, PairingService.Hash(row.MappingJson), mapping, peer, credential, row.AdministratorId, pair.Revision);
     }
-    public async Task<string> GetAccessTokenAsync(PairingBusinessProfile profile, string scope, CancellationToken ct)
+    public async Task<string> GetAccessTokenAsync(PairingBusinessProfile profile, string scope, CancellationToken ct, bool reuseReceiverToken = false)
     {
-        var bearer = await transport.TokenAsync(profile.Peer, profile.Credential, scope, ct);
+        var bearer = reuseReceiverToken && receiverTokens is not null
+            ? await receiverTokens.GetAsync(profile, scope, transport, ct)
+            : await transport.TokenAsync(profile.Peer, profile.Credential, scope, ct);
         var current = await ResolveAsync(int.Parse(profile.Mapping.NetRatelTenantId, CultureInfo.InvariantCulture), profile.MappingId.ToString("D"), scope, ct);
         if (current.Revision != profile.Revision || current.AuthorityHash != profile.AuthorityHash || current.PairRevision != profile.PairRevision || current.Peer != profile.Peer || current.Credential.ClientId != profile.Credential.ClientId)
             throw new PairingException(403, "connection-changed", "The connection authority changed while authenticated access was obtained.");

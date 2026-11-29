@@ -35,6 +35,7 @@ public static class FlowPersistenceModel
             entity.HasIndex(row => new { row.TenantId, row.EventId, row.FlowVersionId }).IsUnique();
             entity.HasIndex(row => new { row.Status, row.NextAttemptAtUtc, row.LeaseExpiresAtUtc });
             entity.HasIndex(row => new { row.TenantId, row.FlowId, row.CreatedAtUtc });
+            entity.HasIndex(row => new { row.TenantId, row.OccurrenceId });
             entity.HasOne<FlowVersionRecord>().WithMany().HasForeignKey(row => new { row.TenantId, row.FlowVersionId }).HasPrincipalKey(row => new { row.TenantId, row.Id }).OnDelete(DeleteBehavior.Restrict);
         });
         builder.Entity<FlowActionRecord>(entity =>
@@ -46,8 +47,11 @@ public static class FlowPersistenceModel
             entity.Property(row => row.DraftJson).HasColumnType("jsonb").IsRequired(); entity.Property(row => row.PreparedJson).HasColumnType("jsonb");
             entity.Property(row => row.SemanticFingerprint).HasMaxLength(64); entity.Property(row => row.ReceiptJson).HasColumnType("jsonb");
             entity.Property(row => row.Code).HasMaxLength(128); entity.Property(row => row.Status).HasConversion<int>();
+            entity.HasIndex(row => new { row.TenantId, row.Status, row.RunId, row.NodeId })
+                .HasFilter(""" "Status" IN (3, 5, 6) AND COALESCE("DraftJson" ->> 'kind', '0') = '0' """);
             entity.HasOne<FlowRunRecord>().WithMany().HasForeignKey(row => new { row.TenantId, row.RunId }).HasPrincipalKey(row => new { row.TenantId, row.Id }).OnDelete(DeleteBehavior.Cascade);
         });
+        IncidentDeliveryResolutionRecord.Configure(builder);
         builder.Entity<FlowAuditRecord>(entity =>
         {
             entity.ToTable("FlowAudits"); entity.HasKey(row => row.Id);

@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Netclaw;
+using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.Shared.Contracts.Flows;
 
@@ -35,6 +36,8 @@ public sealed record FlowActionTargetDto(Guid Id, FlowActionKind Kind, Guid? Con
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTrace.Contracts.IncidentPresentationReference? IncidentPresentation { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RatelDeskSupportGroup? SupportGroup { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Name { get; init; }
 }
 public sealed record FlowNodeDto(Guid Id, FlowNodeKind Kind, string Name, FlowPositionDto Position,
@@ -42,6 +45,8 @@ public sealed record FlowNodeDto(Guid Id, FlowNodeKind Kind, string Name, FlowPo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTrace.Contracts.IncidentPresentationReference? IncidentPresentation { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RatelDeskSupportGroup? SupportGroup { get; init; }
     // Omit this new property for historical graphs: their persisted configuration hash remains valid.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<FlowActionTargetDto>? Actions { get; init; }
@@ -87,14 +92,18 @@ public sealed record FlowIncidentFieldsDto(string Title, string Description, int
     public AutomationTrace.Contracts.IncidentPresentationSupplement? PresentationSupplement { get; init; }
 }
 public sealed record FlowDryRunRequest(FlowGraphDto Graph, FlowEventDataDto Input);
+public sealed record FlowIncidentDestination(Guid ActionId, Guid ConnectorId, long? ConnectorRevision, RatelDeskSupportGroup Group);
 public sealed record FlowDryRunResultDto(bool Valid, bool Skipped, string Code, FlowIncidentFieldsDto? Incident,
     IReadOnlyList<Guid> VisitedNodeIds, IReadOnlyList<FlowValidationIssueDto> Issues)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FlowTraceDto? Trace { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FlowIncidentDestination>? IncidentDestinations { get; init; }
 }
 public sealed record FlowCreateRequest(string Name, bool UseTemplate = true);
 public sealed record FlowSaveDraftRequest(long ExpectedRevision, string Name, FlowGraphDto Graph);
+public sealed record FlowIncidentSupportGroupRequest(long ExpectedRevision, Guid ActionId, [property: JsonRequired] string? SupportGroupId);
 public sealed record FlowRevisionRequest(long ExpectedRevision);
 public sealed record FlowCloneRequest(long ExpectedRevision, string Name);
 public sealed record FlowEnabledRequest(long ExpectedRevision, bool Enabled);
@@ -110,6 +119,7 @@ public sealed record FlowVersionDto(Guid Id, Guid FlowId, int TenantId, int Vers
 public sealed record FlowRunSummaryDto(Guid Id, Guid FlowId, Guid FlowVersionId, Guid EventId, Guid OccurrenceId,
     FlowRunStatus Status, DateTimeOffset CreatedAtUtc, DateTimeOffset? CompletedAtUtc, string? Code = null);
 public sealed record FlowActionReceiptDto(string IncidentId, string? TrackingId = null, string? SafeLink = null);
+public sealed record FlowActionRecoveryDto(IncidentDeliveryResolution Status, string Code, int Attempts, FlowActionReceiptDto? Receipt);
 public sealed record FlowActionSummaryDto(Guid NodeId, string IdempotencyKey, FlowActionStatus Status, int Attempts,
     long? ConnectorRevision, string? Code, FlowActionReceiptDto? Receipt)
 {
@@ -117,6 +127,8 @@ public sealed record FlowActionSummaryDto(Guid NodeId, string IdempotencyKey, Fl
     public string? Name { get; init; }
     public FlowAiResultDto? AiResult { get; init; }
     public FlowAiFailureBehavior? AiFailureBehavior { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FlowActionRecoveryDto? IncidentRecovery { get; init; }
 }
 public sealed record FlowRunDetailDto(FlowRunSummaryDto Run,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FlowEventDataDto? Input,

@@ -90,17 +90,25 @@ public sealed class RatelDeskReceiverNetworkPolicy(IOptionsMonitor<RatelDeskRece
     {
         var api = ValidateApprovedApiBase(mode, approvedApiBase);
         if (endpoint is not { Length: > 0 and <= 4096 } || endpoint.Any(char.IsControl) ||
-            endpoint.IndexOfAny(['\\', '%', '?', '#']) >= 0 ||
+            !ReceiverWireValidation.ValidQueueSearchEndpoint(api, endpoint) &&
+            (endpoint.IndexOfAny(['\\', '%', '?', '#']) >= 0 ||
             !(endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.CapabilitiesPath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.CreatePath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TargetsPath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.PresentationCreatePath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TemplateCataloguePath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TemplatePreviewPath) ||
-              IsReceiptEndpoint(api, endpoint)))
+              endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.QueueCapabilitiesPath) ||
+              endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.QueueCreatePath) ||
+              endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.QueueReceiptPath) ||
+              IsReceiptEndpoint(api, endpoint))))
             throw new InvalidDataException("receiver-endpoint-outside-approved-api-base");
-        PairingEndpointPolicy.Validate(new Uri(endpoint, UriKind.Absolute), "RatelDesk receiver endpoint", CurrentAllowPrivateHttp(mode));
+        PairingEndpointPolicy.Validate(WithoutQueueQuery(new Uri(endpoint, UriKind.Absolute)), "RatelDesk receiver endpoint", CurrentAllowPrivateHttp(mode));
     }
+
+    // ValidateEndpoint admits a query only after verifying the fixed queue path and canonical arguments.
+    internal static Uri WithoutQueueQuery(Uri endpoint) => endpoint.OriginalString.Contains('?')
+        ? new Uri(endpoint.GetLeftPart(UriPartial.Path)) : endpoint;
 
     public static bool IsReceiptEndpoint(string canonicalApiBase, string endpoint)
     {

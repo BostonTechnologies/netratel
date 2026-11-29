@@ -20,6 +20,10 @@ public static partial class FlowEndpoints
         group.MapDelete("/{flowId:guid}", DeleteAsync);
         group.MapGet("", ListAsync); group.MapPost("", CreateAsync);
         group.MapGet("/template", TemplateAsync); group.MapGet("/connectors", ConnectorsAsync);
+        group.MapGet("/connectors/{connectorId:guid}/support-groups", SupportGroupsAsync)
+            .Produces<NetRatel.Shared.Contracts.RatelDesk.RatelDeskSupportGroupResult>();
+        group.MapGet("/connectors/{connectorId:guid}/verification", ProbeIncidentConnectorAsync)
+            .Produces<NetRatel.Shared.Contracts.RatelDesk.RatelDeskConnectionTestResult>();
         group.MapGet("/schema-capabilities", SchemaCapabilitiesAsync);
         group.MapGet("/execution-connectors", ExecutionConnectorsAsync);
         group.MapGet("/templates", TemplatesAsync); group.MapPost("/from-template", CreateFromTemplateAsync);
@@ -28,9 +32,13 @@ public static partial class FlowEndpoints
         group.MapPost("/dry-run-execution", ExecutionDryRunAsync);
         group.MapGet("/{flowId:guid}", GetAsync);
         group.MapPut("/{flowId:guid}/draft", SaveAsync); group.MapPost("/{flowId:guid}/clone", CloneAsync);
+        group.MapPut("/{flowId:guid}/draft/incident-support-group", SetSupportGroupAsync).Produces<FlowDefinitionDto>();
+        group.MapGet("/{flowId:guid}/draft/incident-route-validation", ValidateDraftRoutesAsync).Produces<FlowValidationResultDto>();
+        group.MapPost("/{flowId:guid}/draft/incident-route-preview", PreviewDraftRoutesAsync).Produces<FlowDryRunResultDto>();
         group.MapPut("/{flowId:guid}/enabled", EnabledAsync); group.MapPost("/{flowId:guid}/publish", PublishAsync);
         group.MapGet("/{flowId:guid}/versions", VersionsAsync); group.MapGet("/{flowId:guid}/runs", RunsAsync);
         group.MapGet("/{flowId:guid}/runs/{runId:guid}", RunAsync);
+        MapIncidentDeliveryEndpoints(group);
         return app;
     }
     internal static async Task<IResult> TenantsAsync(HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct)
@@ -92,7 +100,19 @@ public static partial class FlowEndpoints
             if (execution.TenantId != tenantId || !await access.AuthorizeAsync(http.User, permission, tenantId, ct).ConfigureAwait(false))
                 return run with { Input = null, ExecutionEvent = null, SourceEventIds = null, SourceEventIdsTruncated = false,
                     Trace = null, DataUnavailableReason = "source-read-denied",
-                    Actions = run.Actions.Select(action => action with { AiResult = null }).ToArray() };
+                    Actions = run.Actions.Select(action => action with { AiResult = null, IncidentRecovery = null }).ToArray() };
+        }
+        if (run.Actions.Any(action => action.IncidentRecovery is not null))
+        {
+            var monitoringReadable = run.ExecutionEvent is not null ||
+                await access.AuthorizeAsync(http.User, NetRatelPermissions.MonitoringRead, tenantId, ct).ConfigureAwait(false);
+            var receiptReadable = monitoringReadable &&
+                await access.AuthorizeAsync(http.User, NetRatelPermissions.SecretUse, tenantId, ct).ConfigureAwait(false);
+            run = run with { Actions = run.Actions.Select(action => action with
+            {
+                IncidentRecovery = !monitoringReadable || action.IncidentRecovery is null ? null :
+                    action.IncidentRecovery with { Receipt = receiptReadable ? action.IncidentRecovery.Receipt : null }
+            }).ToArray() };
         }
         var traceContainsAi = false;
         if (run.Trace is not null)
@@ -184,6 +204,8 @@ public static partial class FlowEndpoints
             ? FlowGraphV2Validator.ValidateComplete(graph) : FlowGraphValidator.ValidateComplete(graph);
         if (validation.Valid && !await PromptReferencesAvailableAsync(tenantId, graph, http, ct).ConfigureAwait(false))
             return Results.Ok(new FlowValidationResultDto(false, [new("ai-prompt-unavailable")]));
+        if (validation.Valid && await ValidateSupportGroupsAsync(tenantId, graph, http, ct) is { Count: > 0 } issues)
+            return Results.Ok(new FlowValidationResultDto(false, issues));
         return Results.Ok(validation);
     }
     internal static async Task<IResult> DryRunAsync(int tenantId, FlowDryRunRequest request, HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct)
@@ -192,7 +214,10 @@ public static partial class FlowEndpoints
         denied = await PromptAccessAsync(tenantId, UsesPrompts(request.Graph), http, access, ct).ConfigureAwait(false); if (denied is not null) return denied;
         if (FlowGraphValidator.ValidateComplete(request.Graph).Valid && !await PromptReferencesAvailableAsync(tenantId, request.Graph, http, ct).ConfigureAwait(false))
             return Results.BadRequest(new { code = "ai-prompt-unavailable" });
-        try { return Results.Ok(FlowPureEvaluation.DryRun(request)); } catch (InvalidOperationException) { return Results.BadRequest(new { code = "mapping-output-limit" }); }
+        if (FlowGraphValidator.ValidateComplete(request.Graph).Valid &&
+            await ValidateSupportGroupsAsync(tenantId, request.Graph, http, ct) is { Count: > 0 } issues)
+            return Results.Ok(new FlowDryRunResultDto(false, false, "incident-support-group-unavailable", null, [], issues));
+        try { return Results.Ok(WithIncidentDestinations(request.Graph, FlowPureEvaluation.DryRun(request))); } catch (InvalidOperationException) { return Results.BadRequest(new { code = "mapping-output-limit" }); }
     }
     internal static async Task<IResult> VersionsAsync(int tenantId, Guid flowId, HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
     {

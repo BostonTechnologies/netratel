@@ -3396,6 +3396,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<DateTimeOffset?>("LastAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<long>("LeaseFence")
                         .HasColumnType("bigint");
 
@@ -3422,6 +3425,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "IdempotencyKey")
                         .IsUnique();
+
+                    b.HasIndex("TenantId", "Status", "RunId", "NodeId")
+                        .HasFilter(" \"Status\" IN (3, 5, 6) AND COALESCE(\"DraftJson\" ->> 'kind', '0') = '0' ");
 
                     b.ToTable("FlowActions", (string)null);
                 });
@@ -3660,6 +3666,8 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "FlowVersionId");
 
+                    b.HasIndex("TenantId", "OccurrenceId");
+
                     b.HasIndex("Status", "NextAttemptAtUtc", "LeaseExpiresAtUtc");
 
                     b.HasIndex("TenantId", "EventId", "FlowVersionId")
@@ -3727,6 +3735,123 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("FlowVersions", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.IncidentDeliveryResolutionRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ActionJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid?>("ConnectorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("ConnectorRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Decision")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("FinishedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IntegrationCredentialId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("LastAttemptUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("MayHaveCommitted")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("NodeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OccurrenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PeerJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("PostAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("PostLeaseToken")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PreparationJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("PreviewToken")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("PreviousAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ReceiptJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("RequestedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Resolution")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Resolution", "LeaseExpiresAtUtc", "Id")
+                        .HasFilter(" \"Resolution\" IN (1, 2) ");
+
+                    b.HasIndex("TenantId", "OccurrenceId", "Resolution");
+
+                    b.HasIndex("TenantId", "RunId", "NodeId")
+                        .IsUnique()
+                        .HasFilter(" \"Resolution\" IN (1, 2) ");
+
+                    b.HasIndex("TenantId", "RunId", "NodeId", "Id");
+
+                    b.HasIndex("TenantId", "RunId", "NodeId", "OperationId")
+                        .IsUnique();
+
+                    b.ToTable("IncidentDeliveryResolutions", (string)null);
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobAggregateControlRecord", b =>
@@ -8828,6 +8953,16 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasForeignKey("TenantId", "FlowId")
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.IncidentDeliveryResolutionRecord", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Persistence.FlowActionRecord", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RunId", "NodeId")
+                        .HasPrincipalKey("TenantId", "RunId", "NodeId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

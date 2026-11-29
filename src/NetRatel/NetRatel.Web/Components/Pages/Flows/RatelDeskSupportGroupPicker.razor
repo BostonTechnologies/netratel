@@ -1,0 +1,173 @@
+@using System.Net
+@using System.Net.Http.Json
+@using NetRatel.Shared.Contracts.RatelDesk
+@inject IHttpClientFactory HttpClientFactory
+@implements IDisposable
+
+<div class="d-flex flex-wrap align-center gap-1" data-testid="rateldesk-support-group-picker">
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Search"
+               Disabled="@(Disabled || ConnectorId is null)" OnClick="OpenAsync" aria-label="Assign to support group or queue">
+        @(_selectedName ?? Value?.Name ?? "Main Queue")
+    </MudButton>
+    @if (Value is not null && !Disabled)
+    {
+        <MudTooltip Text="Clear selection to use Main Queue">
+            <MudIconButton Icon="@Icons.Material.Outlined.Clear" Size="Size.Small" OnClick="ClearAsync" aria-label="Use Main Queue" />
+        </MudTooltip>
+    }
+</div>
+
+<MudDialog Visible="@_open" VisibleChanged="VisibilityChanged" Options="DialogOptions" AriaLabel="Assign to support group or queue">
+    <TitleContent><MudText Typo="Typo.h6">Assign to support group / queue</MudText></TitleContent>
+    <DialogContent>
+        <div class="d-flex align-center gap-2">
+            <MudTextField T="string" Label="Search approved groups" Value="@_query" ValueChanged="SearchChangedAsync"
+                          Immediate="true" MaxLength="@RatelDeskSupportGroup.MaximumSearchLength" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" InputType="InputType.Search" AutoFocus="true" />
+            <MudTooltip Text="Refresh support groups">
+                <MudIconButton Icon="@Icons.Material.Outlined.Refresh" Size="Size.Small"
+                               OnClick="RefreshAsync" aria-label="Refresh support groups" />
+            </MudTooltip>
+        </div>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="my-2" aria-label="Loading support groups" />
+        }
+        @if (_message is not null)
+        {
+            <MudText Typo="Typo.body2" role="status" Class="my-2">@_message</MudText>
+        }
+        <div class="d-flex flex-column align-start overflow-y-auto" style="max-height: min(45vh, 22rem)">
+            <MudButton Size="Size.Small" OnClick="ClearAsync">Main Queue</MudButton>
+            @foreach (var group in _groups)
+            {
+                <MudButton @key="group.Id" Size="Size.Small" OnClick="() => ChooseAsync(group)"
+                           Color="@(Value?.Id == group.Id ? Color.Primary : Color.Default)" Class="text-start">
+                    @group.Name
+                </MudButton>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions><MudButton Size="Size.Small" OnClick="Close">Close</MudButton></DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public Guid? ConnectorId { get; set; }
+    [Parameter] public long? ConnectorRevision { get; set; }
+    [Parameter] public RatelDeskSupportGroup? Value { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? SourceContext { get; set; }
+    [Parameter] public EventCallback<RatelDeskSupportGroup?> Changed { get; set; }
+
+    private const int PageSize = 50;
+    private static readonly DialogOptions DialogOptions = new() { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true };
+    private (int Tenant, Guid? Connector, long? Revision, string? Source, string? SelectedId) _scope;
+    private CancellationTokenSource? _request;
+    private IReadOnlyList<RatelDeskSupportGroup> _groups = [];
+    private string _query = "";
+    private string? _message, _selectedName;
+    private bool _open, _loading;
+
+    protected override void OnParametersSet()
+    {
+        var current = (TenantId, ConnectorId, ConnectorRevision, SourceContext, Value?.Id);
+        if (_scope == current && !Disabled) return;
+        _scope = current;
+        Close();
+        _selectedName = null;
+    }
+
+    private Task OpenAsync()
+    {
+        _open = true;
+        _query = "";
+        return SearchAsync(revalidate: true);
+    }
+
+    private Task SearchChangedAsync(string? query)
+    {
+        _query = query ?? "";
+        return SearchAsync(debounce: true);
+    }
+
+    private Task RefreshAsync() => SearchAsync(revalidate: true);
+
+    private async Task SearchAsync(bool debounce = false, bool revalidate = false)
+    {
+        _request?.Cancel();
+        using var request = new CancellationTokenSource();
+        _request = request;
+        var token = request.Token;
+        var scope = _scope;
+        var query = _query.Trim();
+        _loading = true;
+        _groups = [];
+        _message = null;
+        try
+        {
+            if (debounce) await Task.Delay(TimeSpan.FromMilliseconds(300), token);
+            using var api = HttpClientFactory.CreateClient("FlowsApi");
+            var path = $"api/v1/tenants/{scope.Tenant}/flows/connectors/{scope.Connector:D}/support-groups?";
+            if (scope.Revision is { } revision) path += $"revision={revision}&";
+            RatelDeskSupportGroupResult? selected = null;
+            if (revalidate && scope.SelectedId is { } id)
+                selected = await api.GetFromJsonAsync<RatelDeskSupportGroupResult>(path + $"take=1&id={Uri.EscapeDataString(id)}", token);
+            var result = await api.GetFromJsonAsync<RatelDeskSupportGroupResult>(path + $"take={PageSize}&q={Uri.EscapeDataString(query)}", token);
+            if (token.IsCancellationRequested || scope != _scope) return;
+            _groups = result?.Groups ?? [];
+            _selectedName = selected?.Groups.SingleOrDefault()?.Name ?? _groups.FirstOrDefault(group => group.Id == scope.SelectedId)?.Name ?? _selectedName;
+            _message = result?.Status switch
+            {
+                RatelDeskSupportGroupStatus.Available when selected is { Status: RatelDeskSupportGroupStatus.Available, Groups.Count: 0 } =>
+                    "The selected group is no longer approved. Review the RatelDesk source allowlist or select another group.",
+                RatelDeskSupportGroupStatus.Available when selected?.Code == "incident-presentation-peer-incompatible" =>
+                    "Verify the RatelDesk incident presentation capability and HTTPS Web origin.",
+                RatelDeskSupportGroupStatus.Available when _groups.Count == PageSize => "Refine the search to find more groups.",
+                RatelDeskSupportGroupStatus.Available when _groups.Count == 0 =>
+                    query.Length == 0 ? "No support groups are approved for this connection." : "No approved groups match this search.",
+                RatelDeskSupportGroupStatus.Available => null,
+                RatelDeskSupportGroupStatus.Unsupported => "This receiver does not advertise queue routing. Check its RatelDesk version.",
+                RatelDeskSupportGroupStatus.Denied => "Queue lookup was denied. Check the connection and the RatelDesk source allowlist.",
+                RatelDeskSupportGroupStatus.StaleConnector => "The connector revision changed. Review the updated connector to choose a group.",
+                _ => "Support group lookup is unavailable. Check the connector and refresh."
+            };
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        { return; }
+        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested && scope == _scope)
+                _message = error is HttpRequestException { StatusCode: HttpStatusCode.Forbidden }
+                    ? "You do not have permission to browse support groups." : "Support group lookup is unavailable. Refresh to try again.";
+        }
+        finally
+        {
+            if (ReferenceEquals(_request, request))
+            {
+                _request = null;
+                _loading = false;
+            }
+        }
+    }
+
+    private void VisibilityChanged(bool visible) { if (!visible) Close(); }
+
+    private void Close()
+    {
+        _open = false;
+        _request?.Cancel();
+        _request = null;
+        _loading = false;
+    }
+
+    private async Task ChooseAsync(RatelDeskSupportGroup? group)
+    {
+        if (Disabled || group is not null && (!_open || !_groups.Contains(group))) return;
+        Close();
+        await Changed.InvokeAsync(group);
+    }
+
+    private Task ClearAsync() => ChooseAsync(null);
+    public void Dispose() => Close();
+}

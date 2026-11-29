@@ -42,6 +42,19 @@
             </a>
             <MudPaper Outlined="true" Class="dashboard-metric"><MudText Typo="Typo.caption">Clients with firing alerts</MudText><MudText Typo="Typo.h5" Color="Color.Warning">@Count(_snapshot?.FiringClients)</MudText></MudPaper>
             <MudPaper Outlined="true" Class="dashboard-metric"><MudText Typo="Typo.caption">Active alert occurrences</MudText><MudText Typo="Typo.h5" Color="Color.Error">@Count(_snapshot?.ActiveOccurrences)</MudText></MudPaper>
+            @if (_snapshot?.FailedIncidentDeliveries is { } deliveries)
+            {
+                <a class="dashboard-metric-link" href="@($"/flows/incident-deliveries?tenantId={_tenantId}")" data-testid="dashboard-failed-incident-deliveries">
+                    <MudPaper Outlined="true" Class="dashboard-metric">
+                        <div><MudText Typo="Typo.caption">Failed incident deliveries</MudText>
+                            <MudText Typo="Typo.h5" Color="@(deliveries.Outstanding > 0 ? Color.Error : Color.Default)">@Count(deliveries.Outstanding)</MudText>
+                            <MudText Typo="Typo.caption">@deliveries.AffectedConnectors affected connectors</MudText>
+                            @if (deliveries.AutomaticRetry > 0) { <MudText Typo="Typo.caption">@deliveries.AutomaticRetry retrying automatically</MudText> }
+                        </div>
+                        <MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" />
+                    </MudPaper>
+                </a>
+            }
         </div>
         <div class="dashboard-sections">
         <MudPaper Outlined="true" Class="dashboard-panel">

@@ -6,6 +6,7 @@ using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Netclaw;
+using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Shared.Contracts.Services;
 using NetRatel.Shared.Contracts.Secrets;
 using NetRatel.Shared.Contracts.SoftwareInventory;
@@ -48,6 +49,9 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
     {
         ("netratel_ai", "create" or "archive") => ["telemetry.read"],
         ("netratel_ai", "send" or "respond" or "reconcile") => ["telemetry.read", "secret.use"],
+        ("netratel_flows", "support_groups" or "incident_deliveries_resolve") => ["secret.use"],
+        ("netratel_flows", "test_incident_connector") => ["flow.execute", "secret.use"],
+        ("netratel_flows", "set_support_group") => ["flow.read", "secret.use"],
         ("netratel_secrets", "profiles") => ["secret.use", "execution.run-as"],
         _ => []
     };
@@ -138,6 +142,17 @@ public static class ManagedOperationCatalog
         new("netratel_flows", "get", "flow.read", false, false, IdProperty: "flowId"),
         new("netratel_flows", "template", "flow.read", false, false),
         new("netratel_flows", "connectors", "flow.read", false, false),
+        new("netratel_flows", "support_groups", "flow.read", false, false, typeof(RatelDeskSupportGroupQuery), "connectorId"),
+        new("netratel_flows", "test_incident_connector", "flow.read", false, false, IdProperty: "connectorId"),
+        new("netratel_flows", "incident_deliveries", "flow.read", false, false, typeof(IncidentDeliveryQuery)),
+        new("netratel_flows", "incident_delivery", "flow.read", false, false, typeof(IncidentDeliveryId)),
+        new("netratel_flows", "incident_deliveries_resolve", "flow.execute", true, false, typeof(IncidentDeliveryResolutionRequest)),
+        new("netratel_flows", "set_support_group", "flow.edit", true, false, typeof(FlowIncidentSupportGroupRequest), "flowId"),
+        new("netratel_flows", "validate_draft_routes", "flow.read", false, false, IdProperty: "flowId"),
+        new("netratel_flows", "preview_draft_routes", "flow.read", false, false, typeof(FlowDraftRoutePreviewRequest), "flowId"),
+        new("netratel_flows", "publish_v2", "flow.publish", true, false, typeof(FlowRevisionRequest), "flowId"),
+        new("netratel_flows", "clone_v2", "flow.edit", true, false, typeof(FlowCloneRequest), "flowId"),
+        new("netratel_flows", "set_enabled_v2", "flow.edit", true, false, typeof(FlowEnabledRequest), "flowId"),
         new("netratel_flows", "validate", "flow.read", false, false, typeof(FlowGraphDto)),
         new("netratel_flows", "dry_run", "flow.read", false, false, typeof(FlowDryRunRequest)),
         new("netratel_flows", "create", "flow.edit", true, false, typeof(FlowCreateRequest)),
@@ -226,8 +241,7 @@ public static class ManagedOperationCatalog
                     FlowSaveDraftRequest save => save.Graph,
                     _ => null
                 };
-                if (descriptor.Tool == "netratel_flows" && flowGraph is not null &&
-                    flowGraph.SchemaVersion != FlowLimits.SchemaVersion)
+                if (descriptor.Tool == "netratel_flows" && flowGraph is not null && flowGraph.SchemaVersion != FlowLimits.SchemaVersion)
                     return Invalid("Existing managed Flows operations require graph schema one; this graph schema is unsupported.", out error);
             }
             catch (JsonException)
