@@ -226,7 +226,8 @@ Approve **Create incidents** and receipt access for the paired NetRatel source.
 In RatelDesk, authorize each enabled group on the source namespace's queue
 allowlist. The group must serve the mapped organization through the approved
 support relationship. For custom incident templates, approve the existing
-template capability as well.
+template capability as well. RatelDesk v0.1.4-beta.13 allows 100 approved
+groups per source mapping.
 
 Then select the group on each [NetRatel Flow action](../operations/FLOWS.md#route-an-incident-to-a-support-group).
 NetRatel requests authorized queue names and exact IDs from that connection.

@@ -145,7 +145,7 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
             current = await CurrentConnector(peer.LocalTenantId, connectorId, connectorRevision, ct);
             if (!await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, peer.LocalTenantId, ct))
                 return new(RatelDeskReceiverObservationKind.AuthenticationRejected, "connector-current-authority-denied");
-            _ = await credentials.GetBearerAsync(current, peer, "rateldesk.incident-receipts.read", ct);
+            await credentials.VerifyCredentialAsync(current, peer, "rateldesk.incident-receipts.read", ct);
             if (lookup.Kind != RatelDeskReceiverObservationKind.Missing) return lookup;
         }
         if (receiptOnly) return new(RatelDeskReceiverObservationKind.Missing, "receiver-receipt-missing");

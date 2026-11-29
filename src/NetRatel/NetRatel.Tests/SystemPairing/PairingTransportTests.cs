@@ -36,6 +36,35 @@ public sealed class PairingTransportTests
         }
     }
 
+    [Fact]
+    public async Task Queue_refreshes_reuse_only_unexpired_tokens_for_the_same_pairing_and_scope()
+    {
+        const string create = "rateldesk.incidents.create";
+        const string receipts = "rateldesk.incident-receipts.read";
+        var handler = new ScopeHandler();
+        using var http = new HttpClient(handler);
+        var transport = new PairingTransport(http);
+        var clock = new TokenClock();
+        using var cache = new PairingReceiverTokenCache(clock);
+        var peer = new PairingMetadata(PairingProtocol.Contract, "rateldesk", Guid.NewGuid().ToString("D"), "Synthetic peer",
+            "https://peer.example.test", "https://peer.example.test", null);
+        var credential = new PairingBusinessCredential("synthetic-client", "synthetic-private-secret",
+            "https://peer.example.test/connect/token", "audience", "issuer", [create, receipts], null, null);
+        var mapping = new PairingMapping(Guid.NewGuid(), "pair", "Synthetic mapping", "1", "organization", null, true, false);
+        var profile = new PairingBusinessProfile(mapping.Id, 1, "original-binding", mapping, peer, credential, "owner", 1);
+
+        await Task.WhenAll(Enumerable.Range(0, 25).Select(_ => cache.GetAsync(profile, create, transport, default)));
+        Assert.Equal(1, handler.Calls);
+        await cache.GetAsync(profile, receipts, transport, default);
+        Assert.Equal(receipts, handler.RequestedScope);
+        await cache.GetAsync(profile with { Revision = 2 }, create, transport, default);
+        await cache.GetAsync(profile with { MappingId = Guid.NewGuid() }, create, transport, default);
+        Assert.Equal(4, handler.Calls);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await cache.GetAsync(profile, create, transport, default);
+        Assert.Equal(5, handler.Calls);
+    }
+
     [Theory]
     [InlineData("not-json synthetic-private-token")]
     [InlineData("[]")]
@@ -177,7 +206,7 @@ public sealed class PairingTransportTests
             var fields = (await request.Content!.ReadAsStringAsync(cancellationToken)).Split('&')
                 .Select(x => x.Split('=', 2)).ToDictionary(x => WebUtility.UrlDecode(x[0]), x => WebUtility.UrlDecode(x[1]));
             RequestedScope = fields["scope"];
-            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { access_token = "synthetic-access-token" }) };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { access_token = "synthetic-access-token", expires_in = 300 }) };
         }
     }
     private sealed class TokenHandler(string body) : HttpMessageHandler
@@ -192,5 +221,12 @@ public sealed class PairingTransportTests
     {
         public string? Current => "corr-67f452da36d541b892c21f50dd7d8f83";
         public string GetOrCreate() => Current!;
+    }
+
+    private sealed class TokenClock : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
     }
 }

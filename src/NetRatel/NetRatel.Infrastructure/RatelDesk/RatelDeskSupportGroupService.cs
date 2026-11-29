@@ -39,8 +39,9 @@ public sealed class RatelDeskSupportGroupService(IRatelDeskConnectorStore connec
                     return new(RatelDeskSupportGroupStatus.Unsupported, "incident-presentation-peer-incompatible", []);
             }
             var groups = await queues.SearchQueuesAsync(peer, capability, bearer, q, id, take, ct);
-            _ = await credentials.GetBearerAsync(connector, peer, CreateScope, ct);
-            if (!await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenantId, ct))
+            var current = await credentials.CaptureAsync(connector, authentication, peer.SourceInstanceId, ct);
+            if (!PairingRatelDeskBindingResolver.Same(peer, current) ||
+                !await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenantId, ct))
                 return new(RatelDeskSupportGroupStatus.Denied, "connector-current-authority-denied", []);
             return new(RatelDeskSupportGroupStatus.Available, "queue-lookup-verified", groups);
         }
@@ -51,6 +52,8 @@ public sealed class RatelDeskSupportGroupService(IRatelDeskConnectorStore connec
         { return new(RatelDeskSupportGroupStatus.Denied, "receiver-queue-authority-denied", []); }
         catch (RatelDeskReceiverReadException error) when (error.Code is "connector-busy" or "receiver-rate-limited")
         { return new(RatelDeskSupportGroupStatus.Unavailable, error.Code, []); }
+        catch (PairingException error) when (error.StatusCode == 429)
+        { return new(RatelDeskSupportGroupStatus.Unavailable, "receiver-rate-limited", []); }
         catch (Exception error) when (error is RatelDeskReceiverReadException or PairingException or
             HttpRequestException or IOException or InvalidDataException or System.Text.Json.JsonException or ArgumentException or
             InvalidOperationException or OperationCanceledException && !ct.IsCancellationRequested)

@@ -145,7 +145,10 @@ public sealed class PairingTransport(HttpClient http, ICorrelationContext? corre
         }
         catch (RegexMatchTimeoutException) { return true; }
     }
-    public async Task<string> TokenAsync(PairingMetadata peer, PairingBusinessCredential credential, string scope, CancellationToken ct)
+    public async Task<string> TokenAsync(PairingMetadata peer, PairingBusinessCredential credential, string scope, CancellationToken ct) =>
+        (await IssueTokenAsync(peer, credential, scope, ct)).Value;
+
+    internal async Task<PairingAccessToken> IssueTokenAsync(PairingMetadata peer, PairingBusinessCredential credential, string scope, CancellationToken ct)
     {
         if (credential.TokenEndpoint != Origin(peer.ApiOrigin) + "/connect/token" || !ScopesAllowed(credential.Scopes, scope))
             throw new PairingException(403, "business-credential-mismatch", "The selected connection does not authorize this operation.");
@@ -164,7 +167,9 @@ public sealed class PairingTransport(HttpClient http, ICorrelationContext? corre
             using var doc = JsonDocument.Parse(buffer.ToArray());
             if (!doc.RootElement.TryGetProperty("access_token", out var token) || token.ValueKind != JsonValueKind.String ||
                 token.GetString() is not { Length: > 0 and <= 16384 } value) throw new JsonException();
-            return value;
+            var lifetime = doc.RootElement.TryGetProperty("expires_in", out var expires) &&
+                expires.ValueKind == JsonValueKind.Number && expires.TryGetInt32(out var seconds) ? seconds : 0;
+            return new(value, lifetime);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         { throw new PairingException(502, "token-response-invalid", "The peer did not return a usable scoped access token."); }
@@ -185,4 +190,10 @@ public sealed class PairingTransport(HttpClient http, ICorrelationContext? corre
         return (int)response.StatusCode;
     }
 
+}
+
+internal sealed class PairingAccessToken(string value, int lifetimeSeconds)
+{
+    public string Value { get; } = value;
+    public int LifetimeSeconds { get; } = lifetimeSeconds;
 }

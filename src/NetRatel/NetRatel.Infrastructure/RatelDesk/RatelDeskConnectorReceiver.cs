@@ -84,7 +84,7 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
             await transport.ValidateTargetsAsync(peer, capability, bearer, token);
             // The current resolver rechecks local owner/source/profile after every network phase.
             stage = "create-token";
-            _ = await bindings.GetBearerAsync(state, peer, "rateldesk.incidents.create", token);
+            await bindings.VerifyCredentialAsync(state, peer, "rateldesk.incidents.create", token);
             stage = "readiness-persistence";
             var after = await connectors.GetAsync(state.TenantId, state.Id, token);
             if (after is null || after.Revision != state.Revision || after.RowVersion != state.RowVersion ||

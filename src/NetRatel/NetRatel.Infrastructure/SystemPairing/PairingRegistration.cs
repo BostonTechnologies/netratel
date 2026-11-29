@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NetRatel.Infrastructure.SystemPairing.Network;
@@ -8,6 +9,8 @@ public static class PairingRegistration
 {
     public static IServiceCollection AddSystemPairing(this IServiceCollection services, IConfiguration configuration)
     {
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<PairingReceiverTokenCache>();
         services.AddScoped<InstallationIdentityStore>(); services.AddScoped<PairingAuthority>(); services.AddScoped<PairingService>(); services.AddScoped<PairingBusinessProfileService>();
         services.AddHttpClient<PairingTransport>(client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigureAdditionalHttpMessageHandlers((handlers, _) => { for (var i = handlers.Count - 1; i >= 0; i--) if (handlers[i].GetType().FullName == "Microsoft.Extensions.Http.Resilience.ResilienceHandler") handlers.RemoveAt(i); })
