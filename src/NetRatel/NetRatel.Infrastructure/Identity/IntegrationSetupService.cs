@@ -20,9 +20,12 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
     public async Task ReviewAsync(ClaimsPrincipal principal, IntegrationCredentialCreateRequest request,
         IReadOnlyList<McpIntegrationPolicy> approved, CancellationToken ct)
     {
-        if (request.Purpose != IntegrationCredentialPurpose.HttpMcp || !McpResourceUri.TryNormalize(request.Resource, out var resource) ||
-            request.Resource != resource || !ReviewedMcpAccessExpiry.IsSupported(request.ExpiresAtUtc))
-            throw IntegrationCredentialGrantValidationException.Invalid("credential", "integration_setup_invalid");
+        if (request.Purpose != IntegrationCredentialPurpose.HttpMcp)
+            throw IntegrationCredentialGrantValidationException.Invalid("purpose", "integration_purpose_invalid");
+        if (!McpResourceUri.TryNormalize(request.Resource, out var resource) || request.Resource != resource)
+            throw IntegrationCredentialGrantValidationException.Invalid("resource", "integration_resource_invalid");
+        if (!ReviewedMcpAccessExpiry.IsSupported(request.ExpiresAtUtc))
+            throw IntegrationCredentialGrantValidationException.Invalid("expiresAtUtc", "integration_expiry_invalid");
         if (!await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
             throw new UnauthorizedAccessException();
         await validator.ValidateAsync(principal, request, ct).ConfigureAwait(false);
@@ -41,10 +44,7 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
         McpOperatorEnvironment environment, CancellationToken ct)
     {
         var owner = principal.FindFirstValue("netratel_principal_id") ?? throw new UnauthorizedAccessException();
-        if (!ReviewedMcpAccessExpiry.IsSupported(request.ExpiresAtUtc))
-            throw IntegrationCredentialGrantValidationException.Invalid("expiresAtUtc", "integration_expiry_invalid");
-        if (!Guid.TryParse(requestId, out var id) || id == Guid.Empty || request.Purpose != IntegrationCredentialPurpose.HttpMcp ||
-            !McpResourceUri.TryNormalize(request.Resource, out var resource) || request.Resource != resource || !Enum.IsDefined(environment))
+        if (!Guid.TryParse(requestId, out var id) || id == Guid.Empty || !Enum.IsDefined(environment))
             throw IntegrationCredentialGrantValidationException.Invalid("credential", "integration_setup_invalid");
         var hash = IntegrationCredentialService.Hash(JsonSerializer.Serialize(new { request, approved, environment }));
         await using var transaction = await identity.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
@@ -78,7 +78,7 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
                     new(policy.TenantId == 0 ? McpOperatorTargetSelectorKind.ControlPlane : McpOperatorTargetSelectorKind.Tenant, policy.TenantId),
                     null, policy.Families, null, IntegrationAllAccessReconciliation.Stamp(policy.Constraints, permissions), policy.ExpiresAtUtc, null, "integration-setup:" + id.ToString("N"))
                 {
-                    IntegrationCredentialId = created.CredentialId, Resource = resource,
+                    IntegrationCredentialId = created.CredentialId, Resource = request.Resource,
                     IntegrationReviewApproved = true, Operations = selected
                 }, owner, ct).ConfigureAwait(false);
             }

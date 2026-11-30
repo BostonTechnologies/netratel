@@ -179,7 +179,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(record => record.CredentialId).HasMaxLength(32).IsRequired();
             entity.Property(record => record.OwnerPrincipalId).HasMaxLength(32).IsRequired();
             entity.Property(record => record.ActorPrincipalId).HasMaxLength(32).IsRequired();
-            entity.Property(record => record.Action).HasMaxLength(16).IsRequired();
+            entity.Property(record => record.Action).HasMaxLength(40).IsRequired();
             entity.HasIndex(record => new { record.CredentialId, record.OccurredAtUtc });
         });
 

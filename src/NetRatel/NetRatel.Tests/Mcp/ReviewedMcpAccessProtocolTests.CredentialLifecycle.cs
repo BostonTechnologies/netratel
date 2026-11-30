@@ -38,9 +38,11 @@ namespace NetRatel.Tests.Mcp;
 
 public sealed partial class ReviewedMcpAccessProtocolTests
 {
-    [Fact]
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     [Trait("category", "manual-integration")]
-    public async Task Native_setup_bearer_reads_five_tenants_and_rotation_invalidates_the_warmed_transport()
+    public async Task Native_setup_bearer_reads_five_tenants_and_rotation_invalidates_the_warmed_transport(bool oidc)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var postgres = new PostgreSqlPersistenceFixture();
@@ -56,10 +58,8 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         await db.Database.MigrateAsync(ct);
         await identity.Database.MigrateAsync(ct);
-        const string owner = "synthetic-local-owner";
-        identity.ApplicationPrincipals.Add(new() { Id = owner });
-        identity.Users.Add(new() { Id = owner, PrincipalId = owner, UserName = owner, IsInstanceAdministrator = true, IsEnabled = true });
-        await identity.SaveChangesAsync(ct);
+        var (principal, assignment) = await SeedCredentialOwnerAsync(scope.ServiceProvider, identity, oidc, ct);
+        var owner = principal.FindFirstValue("netratel_principal_id")!;
         var selected = Enumerable.Range(701, 5).ToArray();
         db.Tenants.AddRange(selected.Append(706).Select(tenant => new Tenant { Id = tenant, Name = $"Synthetic tenant {tenant}" }));
         var flowId = Guid.NewGuid();
@@ -67,7 +67,6 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             Enabled = true, DraftJson = "{\"schemaVersion\":2,\"protectedGraph\":true}" });
         await db.SaveChangesAsync(ct);
 
-        var principal = new ClaimsPrincipal(new ClaimsIdentity([new("netratel_principal_id", owner)], "LocalSession"));
         var permissions = IntegrationPermissionCatalog.Delegable.Select(permission => permission.Id).ToArray();
         var expiry = IntegrationCredentialLifetime.Reference(DateTimeOffset.UtcNow.AddDays(7));
         var request = new IntegrationCredentialCreateRequest("Synthetic MCP integration", IntegrationCredentialPurpose.HttpMcp, expiry,
@@ -98,6 +97,17 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             new { tenantId = selected[0], flowId, data = new { expectedRevision = 4 } }, ct);
         Assert.True(preview.GetProperty("data").GetProperty("requiresConfirm").GetBoolean());
         Assert.Null((await db.FlowDefinitions.AsNoTracking().SingleAsync(ct)).DeletedAtUtc);
+        if (assignment is not null)
+        {
+            identity.PrincipalRoleAssignments.Remove(assignment);
+            await identity.SaveChangesAsync(ct);
+            Assert.Contains(await oldClient.ListToolsAsync(cancellationToken: ct), tool => tool.Name == "netratel_flows");
+            var rejected = await OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct);
+            Assert.False(rejected.GetProperty("success").GetBoolean());
+            identity.PrincipalRoleAssignments.Add(assignment);
+            await identity.SaveChangesAsync(ct);
+            Assert.True((await OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct)).GetProperty("success").GetBoolean());
+        }
 
         await scope.ServiceProvider.GetRequiredService<IMcpOperatorPolicyAdministration>().CreateAsync(new("Synthetic explicit deny",
             McpOperatorEnvironment.Production, McpOperatorPolicyEffect.Deny, 30, new(McpOperatorPrincipalSelectorKind.OAuthClientId, issued.CredentialId),
@@ -121,6 +131,28 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         Assert.True((await OperationAsync(newClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct)).GetProperty("success").GetBoolean());
         Assert.False((await OperationAsync(newClient, "netratel_flows", "list", new { tenantId = selected[1] }, ct)).GetProperty("success").GetBoolean());
         Assert.Equal(before, await db.McpOperatorPolicies.AsNoTracking().OrderBy(policy => policy.Id).Select(policy => policy.Id).ToArrayAsync(ct));
+    }
+
+    private static async Task<(ClaimsPrincipal Principal, PrincipalRoleAssignment? Assignment)> SeedCredentialOwnerAsync(
+        IServiceProvider services, NetRatelIdentityDbContext identity, bool oidc, CancellationToken ct)
+    {
+        const string owner = "synthetic-mcp-owner";
+        const string issuer = "https://issuer.example.test/oidc";
+        const string subject = "synthetic-native-oidc-owner";
+        identity.ApplicationPrincipals.Add(new() { Id = owner, ExternalIssuer = oidc ? issuer : null, ExternalSubject = oidc ? subject : null });
+        var claims = new List<Claim> { new("netratel_principal_id", owner) };
+        PrincipalRoleAssignment? assignment = null;
+        if (oidc)
+        {
+            claims.AddRange([new("iss", issuer), new("sub", subject)]);
+            await services.GetRequiredService<IEffectiveAccessService>().ReconcileBuiltInRolesAsync(ct);
+            var role = await identity.AccessRoles.SingleAsync(role => role.IsInstanceAdministratorRole, ct);
+            assignment = new() { PrincipalId = owner, RoleId = role.Id };
+            identity.PrincipalRoleAssignments.Add(assignment);
+        }
+        else identity.Users.Add(new() { Id = owner, PrincipalId = owner, UserName = owner, IsInstanceAdministrator = true, IsEnabled = true });
+        await identity.SaveChangesAsync(ct);
+        return (new(new ClaimsIdentity(claims, oidc ? "Oidc" : "LocalSession")), assignment);
     }
 
     private static async Task<WebApplication> StartCredentialProtocolApiAsync(string connection, string resource,
@@ -174,12 +206,24 @@ public sealed partial class ReviewedMcpAccessProtocolTests
     private static async Task<WebApplication> StartCredentialProtocolMcpAsync(WebApplication api, string resource,
         McpOperatorDelegationOptions options, CancellationToken ct)
     {
+        var configPath = Path.Combine(Path.GetTempPath(), $"netratel-mcp-fixture-{Guid.NewGuid():N}.json");
+        var configuration = new NetRatel.AgentClient.AgentClientConfiguration("https://api.example.test",
+            "https://issuer.example.test/token", "fixture-outbound", "fixture", "synthetic-outbound", "mcp:read");
+        await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(configuration, NetRatel.AgentClient.AgentClientConfiguration.JsonOptions), ct);
+        try { return await StartConfiguredMcpAsync(api, resource, options, configPath, ct); }
+        finally { File.Delete(configPath); }
+    }
+
+    private static async Task<WebApplication> StartConfiguredMcpAsync(WebApplication api, string resource,
+        McpOperatorDelegationOptions options, string configurationPath, CancellationToken ct)
+    {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["NetRatel:Mcp:Http:PublicResourceUri"] = resource, ["NetRatel:Mcp:Http:AllowedOrigins:0"] = "https://operator.example.test",
             ["NetRatel:Mcp:Http:Instance"] = "prod", ["NetRatel:Mcp:Http:OperatorSurfaceEnabled"] = "true",
+            ["NetRatel:Mcp:Http:ConfigurationPath"] = configurationPath,
             ["NetRatel:Mcp:Http:DevApiBaseUrl"] = "https://dev-api.example.test", ["NetRatel:Mcp:Http:ProdApiBaseUrl"] = "https://api.example.test",
             ["NetRatel:Mcp:Http:LocalCredentialMode"] = "true", ["NetRatel:Mcp:Delegation:Enabled"] = "true",
             ["NetRatel:Mcp:Delegation:Issuer"] = options.Issuer, ["NetRatel:Mcp:Delegation:Audience"] = options.Audience,

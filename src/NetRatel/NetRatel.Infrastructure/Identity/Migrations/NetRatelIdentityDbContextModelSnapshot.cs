@@ -617,8 +617,8 @@ namespace NetRatel.Infrastructure.Identity.Migrations
 
                     b.Property<string>("Action")
                         .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
 
                     b.Property<string>("ActorPrincipalId")
                         .IsRequired()

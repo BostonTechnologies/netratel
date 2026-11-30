@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Operations;
@@ -44,6 +45,13 @@ public sealed partial class IntegrationSetupTransactionTests
         var other = (await resolver.ResolveExternalAsync(otherIssuer, ct))!;
         Assert.NotEqual(owner, other);
         Assert.Equal("synthetic-shared-subject", (await ApplicationPrincipalResolver.DescribeAsync(session.Identity, other, ct))!.Label);
+        var refreshed = new ClaimsPrincipal(new ClaimsIdentity(browser.Claims.Where(claim => claim.Type is not ("name" or "email" or "iat"))
+            .Append(new Claim("name", "Renamed synthetic operator")).Append(new Claim("iat", now.AddSeconds(1).ToUnixTimeSeconds().ToString())), "Oidc"));
+        Assert.Equal(owner, await resolver.ResolveExternalAsync(refreshed, ct));
+        Assert.Equal(owner, await resolver.ResolveExternalAsync(browser, ct));
+        var currentProfile = await ApplicationPrincipalResolver.DescribeAsync(session.Identity, owner, ct);
+        Assert.Equal("Renamed synthetic operator", currentProfile!.Label);
+        Assert.Null(currentProfile.Email);
 
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         { ["Authorization:Oidc:AdminGroupId"] = "fixture-admin" }).Build();
@@ -183,7 +191,8 @@ public sealed partial class IntegrationSetupTransactionTests
             McpOperatorPolicyEffect.Deny, 3, new(McpOperatorPrincipalSelectorKind.OAuthClientId, issued.CredentialId),
             new(McpOperatorTargetSelectorKind.Tenant, 701), null, McpOperatorOperationFamily.AutomationRead,
             "netratel_flows/get", new(), oldExpiry, null), Owner, ct);
-        await using var host = await StartAccountApiAsync(connection, protection, clock: clock);
+        var auditFailure = new FailExpiryAuditOnce();
+        await using var host = await StartAccountApiAsync(connection, protection, auditFailure, clock);
         using var api = IntegrationCredentialAccessEndpointTests.AccountClient(host, owner: Owner);
         using var wrongOwner = IntegrationCredentialAccessEndpointTests.AccountClient(host, owner: "other-owner");
         const string root = "/api/v2/account/integration-credentials/";
@@ -201,11 +210,18 @@ public sealed partial class IntegrationSetupTransactionTests
         Assert.Contains(preview.Policies, policy => policy.PolicyId == deny.PolicyId && !policy.WillExtend);
         Assert.Contains(preview.Policies, policy => policy.TenantId == 702 && !policy.WillExtend && policy.ExpiresAtUtc == oldExpiry.AddDays(-1));
         var confirmation = new IntegrationExpiryConfirmation(preview.PlanToken);
-        using var first = await api.PostAsJsonAsync(path + "/confirm", confirmation, ct);
-        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
-        using var conflict = await api.PostAsJsonAsync(path + "/confirm", confirmation, ct);
-        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
-        var after = (await first.Content.ReadFromJsonAsync<IntegrationCredentialSummary>(ct))!;
+        auditFailure.Armed = true;
+        using (var failed = await api.PostAsJsonAsync(path + "/confirm", confirmation, ct))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.StatusCode);
+        Assert.Equal(oldExpiry, await setup.Identity.IntegrationCredentials.AsNoTracking().Select(row => row.ExpiresAtUtc).SingleAsync(ct));
+        var rolledBack = await setup.App.McpOperatorPolicies.AsNoTracking().ToDictionaryAsync(policy => policy.Id, ct);
+        Assert.All(preview.Policies, policy => Assert.Equal(policy.ExpiresAtUtc, rolledBack[policy.PolicyId].ExpiresAtUtc));
+
+        var attempts = await Task.WhenAll(api.PostAsJsonAsync(path + "/confirm", confirmation, ct),
+            api.PostAsJsonAsync(path + "/confirm", confirmation, ct));
+        Assert.Single(attempts, attempt => attempt.StatusCode == HttpStatusCode.Conflict).Dispose();
+        using var accepted = Assert.Single(attempts, attempt => attempt.StatusCode == HttpStatusCode.OK);
+        var after = (await accepted.Content.ReadFromJsonAsync<IntegrationCredentialSummary>(ct))!;
         Assert.Equal(before.Grants, after.Grants);
         Assert.Equal(exact, after.ExpiresAtUtc);
         var persisted = await setup.App.McpOperatorPolicies.AsNoTracking().ToDictionaryAsync(policy => policy.Id, ct);
@@ -219,5 +235,22 @@ public sealed partial class IntegrationSetupTransactionTests
         Assert.Null(await verifier.VerifyAsync(issued.Secret, IntegrationCredentialPurpose.HttpMcp, ct));
         using var expired = await api.PostAsJsonAsync(path + "/preview", new IntegrationExpiryPreviewRequest(exact.AddMonths(1), after.LifecycleRevision!), ct);
         Assert.Equal(HttpStatusCode.Conflict, expired.StatusCode);
+    }
+
+    private sealed class FailExpiryAuditOnce : SaveChangesInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Armed && eventData.Context?.ChangeTracker.Entries<McpOperatorPolicyChangeAuditRecord>()
+                .Any(entry => entry.State == EntityState.Added && entry.Entity.Action == "credential_expiry_extended") == true)
+            {
+                Armed = false;
+                throw new TimeoutException("Synthetic failure at policy audit persistence.");
+            }
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
     }
 }

@@ -21,10 +21,10 @@ internal static class JobsWorkspaceFixture
     public static void Configure(IServiceCollection services, int parameterCount = 1, bool mixed = false, JobsRunFixtureStream? stream = null,
         IReadOnlyList<JobParamDto>? parameters = null, Action<RunJobRequest>? runAccepted = null, bool multiNode = false,
         Action<ExecutionGroupWriteDto>? groupSaved = null, int nodeCount = 30, bool haGroup = false, bool secretVault = false,
-        JobScheduleDto? schedule = null)
+        JobScheduleDto? schedule = null, JobRunDto? recordedRun = null)
     {
         services.AddSingleton<IHttpClientFactory>(provider => new JobsTransport(parameterCount, mixed, parameters, runAccepted,
-            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault, schedule));
+            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault, schedule, recordedRun));
         services.AddSingleton<IJobApiClient>(provider => new JobApiClient(provider.GetRequiredService<IHttpClientFactory>()));
         services.AddSingleton<ITenantApiService, JobsTenants>();
         services.AddSingleton<IJobRunStreamService>(stream ?? new JobsRunFixtureStream());
@@ -42,7 +42,8 @@ internal static class JobsWorkspaceFixture
     }
 
     private sealed class JobsTransport(int parameterCount, bool mixed, IReadOnlyList<JobParamDto>? parameters, Action<RunJobRequest>? runAccepted,
-        bool multiNode, ClientDirectoryFixtureData directory, Action<ExecutionGroupWriteDto>? groupSaved, int nodeCount, bool haGroup, bool secretVault, JobScheduleDto? schedule) : HttpMessageHandler, IHttpClientFactory
+        bool multiNode, ClientDirectoryFixtureData directory, Action<ExecutionGroupWriteDto>? groupSaved, int nodeCount, bool haGroup, bool secretVault, JobScheduleDto? schedule,
+        JobRunDto? recordedRun) : HttpMessageHandler, IHttpClientFactory
     {
         private JobDto _job = new(42, "Nightly backup", "/Visual fixture/Backups/", "Back up the development database", 3, "gateway-agent-01", 0, 0,
             "Visual fixture", "gateway-agent-01", ClientEnvironment.Dev,
@@ -51,7 +52,7 @@ internal static class JobsWorkspaceFixture
         private List<JobStepDto> _steps = [new(1, 42, 1, JobStepTypeDto.RunCommand, "bash", "echo fixture backup", null, null, true)];
         private List<JobParamDto> _parameters = Enumerable.Range(1, parameterCount).Select(index =>
             new JobParamDto((ulong)index, 42, $"Input {index}", "string", true, $"value {index}", $"Short help for input {index}", null)).ToList();
-        private JobRunDto _run = JobsRunFixtureStream.Run;
+        private JobRunDto _run = recordedRun ?? JobsRunFixtureStream.Run;
         private IReadOnlyList<JobStepRunDto> _runSteps = JobsRunFixtureStream.Steps(1);
         private static readonly Guid GroupId = Guid.Parse("c186e933-9b40-4d99-9d12-dbb944b59001");
         private static readonly Guid VaultConnectionId = Guid.Parse("b59b9b79-2e0c-4d0b-950c-000000000003");

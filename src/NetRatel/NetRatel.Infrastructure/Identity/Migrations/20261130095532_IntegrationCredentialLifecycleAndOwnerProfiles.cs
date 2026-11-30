@@ -82,6 +82,10 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                 type: "text",
                 nullable: true);
 
+            migrationBuilder.AlterColumn<string>(
+                name: "Action", table: "IntegrationCredentialLifecycleEvents", type: "character varying(40)", maxLength: 40,
+                nullable: false, oldClrType: typeof(string), oldType: "character varying(16)", oldMaxLength: 16);
+
             migrationBuilder.AddColumn<string>(
                 name: "ExternalDisplayName",
                 table: "ApplicationPrincipals",
@@ -106,6 +110,9 @@ namespace NetRatel.Infrastructure.Identity.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AlterColumn<string>(
+                name: "Action", table: "IntegrationCredentialLifecycleEvents", type: "character varying(16)", maxLength: 16,
+                nullable: false, oldClrType: typeof(string), oldType: "character varying(40)", oldMaxLength: 40);
             migrationBuilder.DropIndex(
                 name: "IX_IntegrationCredentials_PendingSecretHash",
                 table: "IntegrationCredentials");
