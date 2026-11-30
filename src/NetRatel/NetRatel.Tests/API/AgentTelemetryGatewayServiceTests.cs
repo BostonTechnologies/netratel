@@ -162,9 +162,7 @@ public sealed class AgentTelemetryGatewayServiceTests
         await call.RequestStream.WriteAsync(hello);
         (await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
         call.ResponseStream.Current.Accepted.AcceptedCapabilities.Should().BeEmpty();
-        await call.RequestStream.WriteAsync(ServicesFrame(key, connection, 1));
-        var read = async () => await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-        (await read.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.FailedPrecondition);
+        await AssertServicesFrameRejectedAsync(call, ServicesFrame(key, connection, 1), StatusCode.FailedPrecondition);
         services.Chunks.Should().BeEmpty();
     }
 
@@ -198,10 +196,24 @@ public sealed class AgentTelemetryGatewayServiceTests
                     State = ServiceState.Stopped, ObservedAtUtc = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
                 });
         if (defect == "missing-unconfirmed") frame.ServicesChunk.Services[0].State = ServiceState.Missing;
-        await call.RequestStream.WriteAsync(frame);
+        await AssertServicesFrameRejectedAsync(call, frame, expected);
+        services.Chunks.Should().BeEmpty();
+    }
+
+    private static async Task AssertServicesFrameRejectedAsync(AsyncDuplexStreamingCall<AgentTelemetryFrame, GatewayTelemetryFrame> call,
+        AgentTelemetryFrame frame, StatusCode expected)
+    {
+        try
+        {
+            await call.RequestStream.WriteAsync(frame);
+        }
+        catch (RpcException exception) when (exception.StatusCode == expected ||
+            exception.StatusCode == StatusCode.Cancelled && exception.Status.DebugException is OperationCanceledException)
+        {
+            // TestServer can close the rejected request pipe before the write finishes.
+        }
         var read = async () => await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
         (await read.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(expected);
-        services.Chunks.Should().BeEmpty();
     }
 
     private static AgentTelemetryFrame ServicesFrame(ClientKey client, Guid connection, ulong sequence) => new()

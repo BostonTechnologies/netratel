@@ -7,7 +7,7 @@ public sealed record IntegrationPermission(string Id, string Label, string Descr
     {
         "agent" or "agents" or "computer" or "computers" or "inventory" or "client" or "clients" => "Computers and inventory",
         "job" or "jobs" or "script" or "scripts" or "automation" or "flow" or "flows" => "Jobs and automation",
-        "telemetry" or "monitoring" or "log" or "logs" or "service" or "services" => "Monitoring and services",
+        "telemetry" or "monitoring" or "sensor" or "log" or "logs" or "service" or "services" => "Monitoring and services",
         "file" or "files" or "terminal" or "remote-support" => "Files, terminals and remote support",
         "computer-use" => "Computer use automation",
         "tenant" or "tenants" or "user" or "users" or "role" or "roles" or "access" or "identity" => "Accounts and access",

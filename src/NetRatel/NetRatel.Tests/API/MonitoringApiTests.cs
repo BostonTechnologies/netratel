@@ -50,13 +50,20 @@ public sealed partial class MonitoringApiTests
         var cursor = new string('A', 308) + "-_";
         var path = $"/api/v2/tenants/7/monitoring/series?view=Firing&clientId={fixture.AgentId:D}&severity=Warning&text=Backup&maximumCount=20&cursor={Uri.EscapeDataString(cursor)}&fromUtc=2026-11-01T00%3A00%3A00Z&toExclusiveUtc=2026-11-08T00%3A00%3A00Z";
         (await http.GetAsync(path)).StatusCode.Should().Be(HttpStatusCode.OK);
-        fixture.Runtime.LastQuery.Should().Be(new MonitoringQueryDto(7, MonitoringView.Firing, fixture.AgentId,
+        var expected = new MonitoringQueryDto(7, MonitoringView.Firing, fixture.AgentId,
             MonitoringSeverity.Warning, "backup", DateTimeOffset.Parse("2026-11-01T00:00:00Z"),
-            DateTimeOffset.Parse("2026-11-08T00:00:00Z"), MonitoringSort.SeriesIdentity, 20));
+            DateTimeOffset.Parse("2026-11-08T00:00:00Z"), MonitoringSort.SeriesIdentity, 20);
+        fixture.Runtime.LastQuery.Should().Be(expected with { Source = MonitoringSource.Infrastructure });
         fixture.Runtime.LastCursor.Should().Be(cursor);
         fixture.Runtime.LastQuery = null;
         (await http.GetAsync(path.Replace("tenants/7", "tenants/8", StringComparison.Ordinal))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         fixture.Runtime.LastQuery.Should().BeNull();
+        (await http.GetAsync(path + "&source=Sensors")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        fixture.Runtime.LastQuery.Should().BeNull();
+        fixture.Access.Granted.Add((NetRatelPermissions.SensorRead, 7));
+        (await http.GetAsync(path + "&source=Sensors")).StatusCode.Should().Be(HttpStatusCode.OK);
+        fixture.Runtime.LastQuery.Should().Be(expected with { Source = MonitoringSource.Sensors });
+        fixture.Runtime.LastCursor.Should().Be(cursor);
         (await http.GetAsync(path + "&sort=EventTimeDescending")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await http.GetAsync(path.Replace(cursor, new string('A', MonitoringQueryLimits.MaximumCursorLength + 1), StringComparison.Ordinal))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
