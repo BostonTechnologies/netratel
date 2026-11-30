@@ -28,7 +28,9 @@
                 <ChildContent>
                     @if (_expanded.Contains(node.AgentId))
                     {
-                        <JobRunNodeDetails @key="(Run.Id, node.AgentId, node.NativeRunId)" ParentRunId="Run.Id" Node="node" ViewState="ViewState(node.AgentId)" Following="@(_followSelected && _selected == node.AgentId)" FollowingChanged="@(following => FollowChanged(node.AgentId, following))" />
+                        <div class="job-run-node-children">
+                            <JobRunNodeDetails @key="(Run.Id, node.AgentId, node.NativeRunId)" ParentRunId="Run.Id" Node="node" ViewState="ViewState(node.AgentId)" Following="@(_followSelected && _selected == node.AgentId)" FollowingChanged="@(following => FollowChanged(node.AgentId, following))" />
+                        </div>
                     }
                 </ChildContent>
             </MudExpansionPanel>

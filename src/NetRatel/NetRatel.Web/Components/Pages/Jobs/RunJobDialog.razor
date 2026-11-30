@@ -105,7 +105,7 @@
                             else if (type == "select")
                             {
                                 <MudSelect T="string" Value="@GetValue(p.Name)" ValueChanged="value => SetValue(p.Name, value)" Label="@p.Name" InputId="@FieldId(p)" UserAttributes="@JobParameterInput.OperationalAttributes(FieldId(p))" Required="p.Required" Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(error is not null)" HelperText="@p.Description" Disabled="_isSubmitting" Clearable="@(!p.Required)">
-                                    @foreach (var option in JobParameterInput.SelectOptions(p.OptionsJson))
+                                    @foreach (var option in JobParameterValue.SelectOptions(p.OptionsJson))
                                     { <MudSelectItem T="string" Value="@option">@option</MudSelectItem> }
                                 </MudSelect>
                             }
@@ -199,7 +199,7 @@
             foreach (var p in _params)
                 if (!_values.ContainsKey(p.Name))
                 {
-                    _values[p.Name] = p.Type.Equals("bool", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(p.Default) ? "false" : p.Default ?? string.Empty;
+                    _values[p.Name] = JobParameterValue.DefaultForRun(p.Type, p.Default, p.Required);
                     if (_providerInputsAllowed && p.HasProviderDefault) _providerMode.Add(p.Name);
                 }
             await MudDialog.SetOptionsAsync(MudDialog.Options with { MaxWidth = _params.Count > 1 ? MaxWidth.Large : MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
@@ -211,7 +211,7 @@
     private string? GetValue(string key) => _values.GetValueOrDefault(key);
     private string? ValidateInput(JobParamDto parameter) => _providerMode.Contains(parameter.Name)
         ? (_providerInputs.ContainsKey(parameter.Name) || parameter.HasProviderDefault ? null : "Choose a secret reference.")
-        : JobParameterInput.Validate(parameter.Type, GetValue(parameter.Name), parameter.Required && !parameter.HasProtectedDefault, parameter.OptionsJson);
+        : JobParameterValue.Validate(parameter.Type, GetValue(parameter.Name), parameter.Required && !parameter.HasProtectedDefault, parameter.OptionsJson);
     private string? FieldError(JobParamDto p) => _touched.Contains(p.Name) || !string.IsNullOrWhiteSpace(GetValue(p.Name)) ? ValidateInput(p) : null;
     private Task SetProviderModeAsync(JobParamDto parameter, bool provider)
     {
@@ -302,7 +302,8 @@
     private RunJobRequest BuildRequest(bool reviewed)
     {
         var payload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in (_params ?? []).Where(p => !_providerMode.Contains(p.Name) && (!p.HasProtectedDefault || !string.IsNullOrEmpty(GetValue(p.Name)))))
+        foreach (var p in (_params ?? []).Where(p => !_providerMode.Contains(p.Name) &&
+            (!string.IsNullOrWhiteSpace(GetValue(p.Name)) || _touched.Contains(p.Name) && !p.HasProtectedDefault && !p.HasProviderDefault)))
             payload[p.Name] = p.Type.Equals("bool", StringComparison.OrdinalIgnoreCase) ? GetBoolValue(p.Name) : GetValue(p.Name);
         return new RunJobRequest(_startedBy, JsonSerializer.Serialize(payload), ClientIdentityOverride: null, Environment: Job.Environment)
         {

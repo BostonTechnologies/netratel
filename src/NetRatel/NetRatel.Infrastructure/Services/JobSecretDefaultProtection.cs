@@ -40,7 +40,8 @@ public sealed class JobSecretDefaultProtection(OrchestratorDbContext db, IDataPr
         await db.JobParameters.AsNoTracking().Where(row => row.JobId == jobId && row.ProtectedDefaultValue != null)
             .OrderBy(row => row.Id).Select(row => new PinnedJobSecretDefault((ulong)row.Id, row.Name, row.ProtectedDefaultValue!)).ToArrayAsync(ct);
 
-    internal string? Apply(JobRunRecord run, string? inputs, IReadOnlyList<PinnedJobSecretDefault> defaults)
+    internal string? Apply(JobRunRecord run, string? inputs, IReadOnlyList<PinnedJobSecretDefault> defaults,
+        IReadOnlyList<JobRunInputProtection.Parameter> parameters)
     {
         if (defaults.Count == 0)
             return inputs;
@@ -57,7 +58,12 @@ public sealed class JobSecretDefaultProtection(OrchestratorDbContext db, IDataPr
         try
         {
             foreach (var value in defaults.Where(value => !supplied.Contains(value.Name)))
-                (nested ?? values)[value.Name] = ForParameter(run.TenantId, run.JobId, checked((long)value.ParameterId)).Unprotect(value.ProtectedValue);
+            {
+                var plaintext = ForParameter(run.TenantId, run.JobId, checked((long)value.ParameterId)).Unprotect(value.ProtectedValue);
+                if (!string.IsNullOrWhiteSpace(plaintext)) (nested ?? values)[value.Name] = plaintext;
+                else if (parameters.Any(parameter => parameter.Id == (long)value.ParameterId && parameter.Required))
+                    throw new JobTargetValidationException("job_input_required", $"Job input '{value.Name}' needs a protected default value.");
+            }
         }
         catch (CryptographicException)
         {

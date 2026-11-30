@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -9,6 +10,7 @@ using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Jobs;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Jobs;
+using NetRatel.Shared.Contracts.Tasks;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -17,6 +19,92 @@ public sealed partial class JobAggregatePostgresTests
 {
     private static readonly ClaimsPrincipal ScheduleOwner = new(new ClaimsIdentity(
         [new("netratel_principal_id", "synthetic-manager")], "fixture"));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scheduled_and_manual_workers_use_frozen_defaults_and_keep_protected_inputs_redacted(bool ha)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
+        if (ha) await UseHaGroupAsync(h, 2, ct);
+        await using var setup = h.Services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        if (!ha)
+            await db.Jobs.ExecuteUpdateAsync(edit => edit.SetProperty(job => job.TargetJson, (string?)null)
+                .SetProperty(job => job.AgentId, h.AgentIds[0]).SetProperty(job => job.ExecutionPolicyJson, (string?)null), ct);
+        await db.JobSteps.Where(step => step.Ordinal == 1).ExecuteUpdateAsync(edit =>
+            edit.SetProperty(step => step.Command, "printf '%s' '@option.uri@'"), ct);
+        await db.JobSteps.Where(step => step.Ordinal == 2).ExecuteUpdateAsync(edit => edit.SetProperty(step => step.Enabled, false), ct);
+        var jobs = setup.ServiceProvider.GetRequiredService<IJobDefinitionService>();
+        const string original = "https://health.example.test/original";
+        const string changed = "https://health.example.test/changed";
+        const string manualOverride = "https://health.example.test/manual";
+        const string protectedDefault = "synthetic-redaction-canary-381";
+        var uri = await jobs.AddParamAsync(new(41, "uri", "string", true, original, null, null), ct);
+        await jobs.AddParamAsync(new(41, "protected", "secret", true, protectedDefault, null, null), ct);
+        await jobs.AddParamAsync(new(41, "optional", "string", false, null, null, null), ct);
+
+        await FixtureDueScheduleAsync(h, ct);
+        var claim = Assert.Single(await ClaimAsync(h, ct));
+        await DispatchScheduleAsync(h, claim, ct);
+        var scheduled = await h.Wakeups.First.Task.WaitAsync(ct);
+        var manual = await h.StartAsync(ct);
+        await jobs.UpdateParamAsync(new(uri!.Id, null, null, null, changed, null, null), ct);
+        await DispatchScheduleAsync(h, claim, ct);
+        Assert.Equal(2, await db.JobRuns.CountAsync(ct));
+
+        await AssertWorkerInputsAsync(h, manual.Id, original, ct);
+        await AssertWorkerInputsAsync(h, scheduled, original, ct);
+        var overridden = await h.StartAsync(ct, new("synthetic-manager", JsonSerializer.Serialize(new { uri = manualOverride }), null));
+        await AssertWorkerInputsAsync(h, overridden.Id, manualOverride, ct);
+        var saved = await h.ReadAsync(scheduled, ct);
+        Assert.Equal(claim.Admission.ScheduledAtUtc, saved.Scheduling!.ScheduledAtUtc);
+        Assert.Equal(claim.Admission.Revision, saved.Scheduling.Revision);
+    }
+
+    private static async Task AssertWorkerInputsAsync(AggregateHarness h, ulong runId, string expected, CancellationToken ct)
+    {
+        var aggregate = (await h.ReadAsync(runId, ct)).IsAggregate;
+        if (aggregate) await h.FillAsync(runId, ct);
+        var (worker, dispatch) = Assert.Single(h.Gateway.Active);
+        var command = JsonSerializer.Deserialize<ExecShellCommandPayload>(dispatch.PayloadJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Command;
+        Assert.Equal($"printf '%s' '{expected}'", command);
+        await h.SucceedNodeAsync(worker, ct);
+        if (aggregate) await h.FillAsync(runId, ct);
+        var recorded = await h.ReadAsync(runId, ct);
+        Assert.Equal(JobRunState.Succeeded, recorded.Status);
+        var inputs = JobTemplateHelper.BuildOptions(recorded.OptionsJson, recorded.InputsJson);
+        Assert.Collection(inputs,
+            input => Assert.Equal(new JobRunOptionDto("protected", "[REDACTED]", "@option.protected@"), input),
+            input => Assert.Equal(new JobRunOptionDto("uri", expected, "@option.uri@"), input));
+    }
+
+    [Fact]
+    public async Task Cron_rejects_missing_required_input_and_invalid_typed_default_before_creating_a_run()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
+        await using var setup = h.Services.CreateAsyncScope();
+        var jobs = setup.ServiceProvider.GetRequiredService<IJobDefinitionService>();
+        var db = setup.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var input = await jobs.AddParamAsync(new(41, "count", "int", true, null, null, null), ct);
+
+        foreach (var reason in new[] { "job_input_required", "job_input_invalid" })
+        {
+            await FixtureDueScheduleAsync(h, ct, reauthorize: true);
+            var claim = Assert.Single(await ClaimAsync(h, ct));
+            await DispatchScheduleAsync(h, claim, ct);
+            var occurrence = await db.JobScheduleOccurrences.AsNoTracking().SingleAsync(row => row.Revision == claim.Admission.Revision, ct);
+            Assert.Equal(JobScheduleOutcome.ValidationRejected, occurrence.Outcome);
+            Assert.Equal(reason, occurrence.Reason);
+            Assert.Null(occurrence.ParentRunId);
+            if (reason == "job_input_required") await jobs.UpdateParamAsync(new(input!.Id, null, null, null, "not-a-number", null, null), ct);
+        }
+        Assert.False(await db.JobRuns.AnyAsync(ct));
+        Assert.Empty(h.Gateway.Dispatches);
+    }
 
     [Fact]
     public async Task Schedule_claims_are_exclusive_and_an_expired_lease_recovers_before_admission()

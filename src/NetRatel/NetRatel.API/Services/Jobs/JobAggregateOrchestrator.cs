@@ -52,7 +52,8 @@ public sealed class JobAggregateOrchestrator(
     {
         var job = await definitions.GetAsync(jobId, ct) ?? throw new KeyNotFoundException("The job definition is unavailable.");
         var snapshot = await snapshots.CaptureAsync(jobId, job.TenantId ?? 0, ct);
-        return await ResolvePlanAsync(snapshot, request, ct);
+        return await ResolvePlanAsync(snapshot, JobInvocationInputs.Resolve(snapshot.Definition, request), ct,
+            useDefinitionDefaults: false);
     }
 
     internal async Task<JobResolvedTargetPlan> PlanManagedRunAsAsync(ulong jobId, ServicePrincipalRegistration principal, CancellationToken ct)
@@ -67,7 +68,7 @@ public sealed class JobAggregateOrchestrator(
     }
 
     public async Task<JobResolvedTargetPlan> ResolvePlanAsync(PinnedJobExecutionSnapshot snapshot,
-        RunJobRequest request, CancellationToken ct)
+        RunJobRequest request, CancellationToken ct, bool useDefinitionDefaults = true)
     {
         snapshot.Validate(snapshot.Definition.Job.TenantId ?? 0);
         if (!string.IsNullOrWhiteSpace(request.ClientIdentityOverride))
@@ -76,7 +77,7 @@ public sealed class JobAggregateOrchestrator(
         var target = job.Target ?? (job.AgentId is { } agent ? JobTargetDefinition.FromLegacy(agent) :
             throw new InvalidOperationException("A complete current target is required."));
         target.Validate();
-        var parameters = TargetParameters(snapshot.Definition, request.InputsJson);
+        var parameters = TargetParameters(snapshot.Definition, request.InputsJson, useDefinitionDefaults);
         var result = await resolver.ResolveAsync(job.TenantId!.Value, target,
             request.Environment ?? JobExecutionContextPolicy.FromJob(job), parameters, request.RuntimeTarget,
             authorizedAgentIds: null, cancellationToken: ct);
@@ -156,7 +157,8 @@ public sealed class JobAggregateOrchestrator(
             await LockHaGroupForAdmissionAsync(job, ct);
         }
         var snapshot = await snapshots.CaptureAsync(jobId, job.TenantId ?? 0, ct);
-        var plan = await ResolvePlanAsync(snapshot, request, ct);
+        request = JobInvocationInputs.Resolve(snapshot.Definition, request);
+        var plan = await ResolvePlanAsync(snapshot, request, ct, useDefinitionDefaults: false);
         var principal = occurrenceId is null ? http?.HttpContext?.User : JobScheduleAuthority.Read(job.OptionsJson);
         if (occurrenceId is not null && scheduled is null && principal is null && job.Target is null &&
             job.AgentId is { } fixedAgent && request.RuntimeTarget is null && plan.Nodes.Count == 1 &&
@@ -281,7 +283,8 @@ public sealed class JobAggregateOrchestrator(
     {
         var definition = await definitions.GetAsync(jobId, ct) ?? throw new KeyNotFoundException("The requested job is unavailable.");
         var runtime = RequestTargetInput(definition.Target, protectedAgentId);
-        var plan = await PlanAsync(jobId, new("request:preview", inputsJson, null) { RuntimeTarget = runtime }, ct);
+        var snapshot = await snapshots.CaptureAsync(jobId, definition.TenantId ?? 0, ct);
+        var plan = await ResolvePlanAsync(snapshot, new("request:preview", inputsJson, null) { RuntimeTarget = runtime }, ct);
         RequireSingularRequestPlan(plan, protectedAgentId);
         return plan;
     }
@@ -454,7 +457,8 @@ public sealed class JobAggregateOrchestrator(
         var environment = request.Environment ?? JobExecutionContextPolicy.FromJob(snapshot.Definition.Job);
         await runs.UpsertRunAsync(new(parentId, plan.JobId, plan.TenantId, string.Empty,
             string.IsNullOrWhiteSpace(request.StartedBy) ? "aggregate:manual" : request.StartedBy.Trim(),
-            JobRunState.Pending, 0, now, null, null, null, request.InputsJson,
+            JobRunState.Pending, 0, now, null, null, null,
+            providerInputs is null ? request.InputsJson : JobInvocationInputs.WithProtectedBindings(request.InputsJson, requestedInputs),
             JobExecutionContextPolicy.MergeOptionsJson(JobExecutionRuntimePolicy.MergeOptionsJson(snapshot.Definition.Job.OptionsJson, policy), environment),
             AgentId: null, Environment: environment) { IsAggregate = true, TargetPlan = plan }, ct);
         var row = await db.JobRuns.SingleAsync(row => row.Id == checked((long)parentId), ct);
@@ -943,11 +947,13 @@ public sealed class JobAggregateOrchestrator(
         return (id, principal?.FindFirstValue("netratel_integration_credential_id"));
     }
 
-    public static IReadOnlyDictionary<string, string[]> TargetParameters(JobDefinitionDetails definition, string? inputsJson)
+    public static IReadOnlyDictionary<string, string[]> TargetParameters(JobDefinitionDetails definition, string? inputsJson,
+        bool useDefinitionDefaults = true)
     {
         var values = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        foreach (var parameter in definition.Params.Where(parameter => parameter.DefaultValue is not null))
-            values[parameter.Name] = [parameter.DefaultValue!];
+        if (useDefinitionDefaults)
+            foreach (var parameter in definition.Params.Where(parameter => parameter.DefaultValue is not null))
+                values[parameter.Name] = [parameter.DefaultValue!];
         if (string.IsNullOrWhiteSpace(inputsJson)) return values;
         using var document = ParseTargetInputs(inputsJson);
         if (document.RootElement.ValueKind != JsonValueKind.Object)

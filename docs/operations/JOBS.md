@@ -210,6 +210,18 @@ occurrence. Turning it off keeps its expression, time zone, and configuring iden
 Omitting the schedule from a definition update preserves those settings and its
 revision. Invalid schedule input returns field errors and leaves the saved job intact.
 
+At admission, the scheduler uses the saved parameter defaults from the same job
+revision it will execute. **Run job** uses the same defaults and accepts explicit
+overrides. Optional fields without defaults can be omitted. A required Boolean
+without a saved default starts at `false`, as it does in the Run job switch.
+Missing required values and invalid typed defaults appear as **Validation rejected**
+in schedule history before a client starts. Update the definition before the
+next occurrence. Protected inputs stay redacted in run history.
+
+Open **Run details and inputs** above the output to check the invocation, timing
+and captured input count. Expand the input row to see each binding and its
+`@option.name@` source. Editing a job after admission affects later occurrences.
+
 | Example | Schedule |
 | --- | --- |
 | `*/30 * * * * *` | Every 30 seconds |
