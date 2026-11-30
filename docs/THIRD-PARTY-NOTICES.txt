@@ -705,6 +705,11 @@ copy of the Program in return for a fee.
                      END OF TERMS AND CONDITIONS
 
 
+DnsClient.NET 1.8.0
+Source: https://github.com/MichaCo/DnsClient.NET/tree/f1e7ca33d713dc3bc70e7b3664aa3a2b6c090d5d
+Copyright (c) 2024 Michael Conrad
+Apache License 2.0. The full license follows with the docx-preview notice.
+
 docx-preview 0.3.3
 Source: https://registry.npmjs.org/docx-preview/-/docx-preview-0.3.3.tgz
 
