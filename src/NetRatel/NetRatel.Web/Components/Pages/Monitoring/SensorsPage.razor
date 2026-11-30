@@ -79,10 +79,10 @@
         @if (_alerts.Length != 0)
         {
             <h3>Active alerts</h3>
-            <ul class="sensor-rules">
+            <ul class="sensor-rules sensor-alerts">
                 @foreach (var alert in _alerts)
                 {
-                    <li><a href="@($"/monitoring?tenantId={_tenant}&alert={alert.OccurrenceId:D}&source=Sensors")">@alert.Condition</a> · @alert.Phase
+                    <li><span><a href="@($"/monitoring?tenantId={_tenant}&alert={alert.OccurrenceId:D}&source=Sensors")">@alert.Condition</a> · @alert.Phase</span>
                         @if (alert.FlowRunId is { } run) { <a href="@($"/flows?tenantId={_tenant}&run={run:D}")">Flow run</a> }
                         @if (alert.IncidentUrl is { } incident) { <a href="@incident" rel="noopener noreferrer">RatelDesk incident</a> }
                     </li>
@@ -93,10 +93,10 @@
     else if (_tenant > 0)
     {
         <div class="sensor-summary" aria-label="Sensor state">
-            <button type="button" aria-pressed="@(_query.State is null)" @onclick="@(() => ChangeState(null))">All <strong>@_summary.Sum(item => item.Count)</strong></button>
+            <button type="button" aria-pressed="@(_query.State is null ? "true" : "false")" @onclick="@(() => ChangeState(null))">All <strong>@_summary.Sum(item => item.Count)</strong></button>
             @foreach (var state in Enum.GetValues<SensorState>())
             {
-                <button type="button" aria-pressed="@(_query.State == state)" @onclick="@(() => ChangeState(state))">
+                <button type="button" aria-pressed="@(_query.State == state ? "true" : "false")" @onclick="@(() => ChangeState(state))">
                     @state <strong>@(_summary.FirstOrDefault(item => item.State == state)?.Count ?? 0)</strong>
                 </button>
             }

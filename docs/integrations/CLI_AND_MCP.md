@@ -4,12 +4,6 @@ The CLI, stdio MCP server, and HTTP MCP service are separate product
 interfaces. They use the API's authorization boundaries and should receive
 least-privilege credentials appropriate to their caller.
 
-Use `netratel sensors --help` for synthetic monitoring operations. In either
-MCP transport, inspect the `netratel_sensors` schemas and grant only the
-tenant operations needed by the caller. Read the current sensor revision
-before writes. Review the exact resource and input before confirmation.
-See [Sensor configuration and sample interpretation](../operations/SENSORS.md).
-
 The stdio MCP server is intended for a local MCP host process. HTTP MCP is an
 optional separately deployed service; it is not required for normal Web/API or
 native Client operation. Configure its explicit authentication mode, canonical resource, allowed operations and network policy before exposing HTTP MCP. See the [HTTP MCP operator guide](../mcp-http/README.md) and [Web/YARP single-origin routing](../deployment/web-gateway.md).
@@ -631,6 +625,22 @@ The existing inline alternative is `--body '{"expectedRevision":4}'`. Both MCP t
 Omitted/false confirmation performs an authorized metadata-only preview with the exact flow UUID, expected/current revisions and deletion/retention semantics. The name appears only with current read authority. Unauthorized calls reveal no existence, name or graph. Confirmed execution rechecks the current actor, credential, policy, tenant, instance/environment/resource constraints and revision; preview is not durable permission and `confirm=true` grants no authority.
 
 AI clients must have explicit user deletion intent, discover the exact authorized target and revision, and explain that future processing stops while history follows existing retention. Never guess IDs, automatically clean up flows, or bulk delete. Deleted/already-deleted results describe persisted state. Permission/policy denial, stale revision and unfinished-work conflicts are structured failures. On transport uncertainty, reconcile the exact same intent through preview before retrying; never silently select a newer revision. See [Flows lifecycle and retention](../operations/FLOWS.md#delete-a-flow) for terminal unknown-delivery rules and retained historical routes.
+
+## Synthetic monitoring sensors
+
+Use the current sensor revision for changes. Read it with `sensors get` and
+inspect the exact tenant and resource before confirming a mutation.
+
+```sh
+netratel sensors list --tenant-id 7 --body '{"pageSize":20,"search":"health"}'
+netratel sensors get --tenant-id 7 --sensor-id "$SENSOR_ID"
+netratel sensors pause --tenant-id 7 --sensor-id "$SENSOR_ID" --body '{"expectedRevision":2}' --confirm
+```
+
+Both MCP transports use `netratel_sensors` with the same typed operation data.
+The equivalent list call uses `{"operation":"list","request":{"tenantId":7,"data":{"pageSize":20,"search":"health"}}}`.
+Use `test` to preview a redacted execution result and `run` to request a
+monitored poll. [Sensor configuration and sample interpretation](../operations/SENSORS.md)
 
 ## Recurring job scheduling
 

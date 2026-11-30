@@ -6,7 +6,7 @@ Open **Monitoring → Sensors** and select a tenant. Each sensor keeps its own d
 
 Grant **Read sensors**, **Manage sensors**, and **Run sensors** separately. Give **Approve sensor targets** to the operators who own outbound network access. Refer to [scoped RBAC](rbac.md) for role assignments. Sensor alert acknowledgement and clearing also require the corresponding existing Monitoring permissions.
 
-Approve one tenant, execution location, protocol, canonical hostname, and port. A Client approval names the registered Client UUID. A private destination additionally needs approved CIDRs for all of the addresses the name can resolve to. Install this mapping only after verifying that the destination belongs to the intended application. Configure `Sensors:ProtectedHosts` and `Sensors:ProtectedNetworks` for your control plane and management networks.
+Approve one tenant, execution location, protocol, canonical hostname, and port. A Client approval names the registered Client UUID. A private destination additionally needs approved CIDRs for all of the addresses the name can resolve to. Install this mapping only after verifying that the destination belongs to the intended application. Probes block the configured public NetRatel origins and standard internal service names. Add management aliases and address ranges with `Sensors:ProtectedHosts` and `Sensors:ProtectedNetworks`, including any addresses reachable directly.
 
 Use the direct REST sensor policy endpoints or `netratel sensors save-target-policy` to create a policy. The REST route is `PUT /api/v2/tenants/{tenantId}/sensors/target-policies/{policyId}`. Use a new UUID and `expectedRevision: 0` when creating a policy. This example approves an HTTP health endpoint on one synthetic private Client. Replace the IDs, host, and network with authorized fixture values.
 
@@ -62,3 +62,12 @@ The PostgreSQL schema separates definitions, current results, immutable admitted
 Back up PostgreSQL and keep the last verified distribution bundle. Apply the included migrations through the deployment's migration service before running API replicas with Sensors. Upgrade Clients independently and select only those that advertise the sensor protocol. Older Clients keep their current telemetry and job paths.
 
 For rollback, pause active sensors and account for outstanding incident deliveries. Restore the verified API, Web, and tooling bundle and confirm the prior version against a backup in a disposable environment. Keep the sensor tables and their evidence intact unless restoring PostgreSQL from the pre-upgrade backup. Resume the old schedule manually only after checking the active incident and delivery state.
+
+## Owner acceptance in a disposable tenant
+
+1. Approve a synthetic HTTP endpoint for **Server** execution and a second private fixture for one enrolled **Client**. Confirm that the selected Client advertises sensor protocol v1 and that the server cannot reach the private fixture.
+2. Create the two sensors. On each, use **Test now** and confirm the result appears in the wizard. Check that history and Active alerts are empty. Enable both and check that ordinary polls fill history, availability, and latency under their selected locations.
+3. Bind the server sensor's availability condition to a published alert flow with an approved RatelDesk support group. Switch the fixture to HTTP 503. After three known failures, record the occurrence, flow run, accepted incident, and assigned group. Keep the fixture failing and check that the IDs stay the same.
+4. Restore HTTP 200. Confirm recovery after two known successes and verify that the existing RatelDesk ticket stays open. Switch back to HTTP 503 and verify a new occurrence and accepted incident.
+5. Disconnect the selected Client. Confirm that freshness expires or the next poll records an unavailable executor. Check that current state is **Unknown** and that the last known result is still visible. Reconnect the Client and verify that fresh polls use its new session.
+6. Check that a scoped operator in a second tenant cannot read or run either sensor. Keep the fixture configuration, poll IDs, timestamps, occurrence IDs, and confirmed incident receipts with the acceptance record.

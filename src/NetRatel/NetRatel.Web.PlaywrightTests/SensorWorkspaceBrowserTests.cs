@@ -32,6 +32,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
         await Assertions.Expect(page.GetByTestId("signals-workspace-tabs").GetByText("Sensors")).ToHaveAttributeAsync("aria-current", "page");
         await Assertions.Expect(page.Locator(".sensor-table tbody tr")).ToHaveCountAsync(4);
+        await Assertions.Expect(page.Locator(".sensor-summary button").First).ToHaveAttributeAsync("aria-pressed", "true");
         var mobile = await page.GetByTestId("mobile-overflow").IsVisibleAsync();
         await page.GetByTestId(mobile ? "mobile-overflow" : "theme-preference-menu").ClickAsync();
         await page.GetByTestId($"{(mobile ? "mobile-theme-option" : "theme-option")}-{theme}").ClickAsync();
@@ -57,6 +58,9 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
             "href", new System.Text.RegularExpressions.Regex("tenantId=17&source=Sensors"));
         await AssertFitsAsync(page);
         await CaptureAsync(page, "detail");
+        await page.GetByTestId("sensor-tenant").SelectOptionAsync("18");
+        await Assertions.Expect(page).ToHaveURLAsync(fixture.BaseAddress + "/sensors?tenantId=18");
+        await Assertions.Expect(page.GetByText("Storefront health", new() { Exact = true })).ToHaveCountAsync(0);
         await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=18&sensorId=" + SensorFixtureFactory.SensorId, new()
             { WaitUntil = WaitUntilState.DOMContentLoaded });
         await Assertions.Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("unavailable in this tenant");
@@ -112,7 +116,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 object? value;
                 if (path == "/api/v2/sensors/tenants") value = new SensorTenant[] { new(17, "Example operations"), new(18, "Example warehouse") };
                 else if (path.EndsWith("/permissions", StringComparison.Ordinal)) value = new SensorPermissions(true, true, true);
-                else if (!path.Contains("/17/", StringComparison.Ordinal)) value = null;
+                else if (!path.Contains("/17/", StringComparison.Ordinal)) value = path.EndsWith("/sensors", StringComparison.Ordinal)
+                    ? new SensorListPage([], 0, 0, 20) : path.EndsWith("/summary", StringComparison.Ordinal) ? Array.Empty<SensorStateCount>() : null;
                 else if (path.EndsWith("/summary", StringComparison.Ordinal))
                     value = Rows.GroupBy(row => row.State).Select(group => new SensorStateCount(group.Key, group.Count())).ToArray();
                 else if (path.EndsWith("/alerts", StringComparison.Ordinal))

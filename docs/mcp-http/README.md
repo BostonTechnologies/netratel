@@ -70,6 +70,10 @@ set returns an explicit validation/unsupported result.
 
 Use `netratel_monitoring` with `metrics_catalog` and `metrics_query` for the exact tenant and agent. Choose RX and TX series IDs for one interface. Whole-range summaries report weighted B/s, observed peaks, coverage and exact decimal-string byte totals when source windows are available. `metrics_status` uses `monitoring.read`. `metrics_settings` and confirmed `save_metrics_settings` use `monitoring.manage`. Current policy must allow the tenant and exact selected watch targets. [Request examples](../integrations/CLI_AND_MCP.md#historical-metrics) · [Collection and retention](../operations/MONITORING.md#historical-metrics)
 
+## Synthetic monitoring
+
+Use `netratel_sensors` to read sensor definitions, active alerts, or bounded samples for an explicit tenant. Supply the typed request under `data` for configuration, test, revision, and history operations. Mutations require the tool's confirmation and current sensor permissions. Recurring execution configured through HTTP MCP also depends on the policy version that authorized it. Use `test` for an isolated result and `run` to request an ordinary monitored poll. [Sensor configuration and target approvals](../operations/SENSORS.md) · [CLI and MCP examples](../integrations/CLI_AND_MCP.md#synthetic-monitoring-sensors)
+
 ## RatelDesk support groups and delivery recovery
 
 Use `netratel_flows/support_groups` to search approved destinations through an
