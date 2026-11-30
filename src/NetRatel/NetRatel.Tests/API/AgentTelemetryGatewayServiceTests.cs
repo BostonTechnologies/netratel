@@ -203,17 +203,23 @@ public sealed class AgentTelemetryGatewayServiceTests
     private static async Task AssertServicesFrameRejectedAsync(AsyncDuplexStreamingCall<AgentTelemetryFrame, GatewayTelemetryFrame> call,
         AgentTelemetryFrame frame, StatusCode expected)
     {
-        try
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var writeFailure = await Record.ExceptionAsync(() => call.RequestStream.WriteAsync(frame, timeout.Token));
+        timeout.Token.ThrowIfCancellationRequested();
+        if (writeFailure is not null)
         {
-            await call.RequestStream.WriteAsync(frame);
+            var rpc = Assert.IsType<RpcException>(writeFailure);
+            if (rpc.StatusCode != expected)
+            {
+                // TestServer can close the rejected request pipe before the write finishes.
+                rpc.StatusCode.Should().Be(StatusCode.Cancelled);
+                rpc.Status.DebugException.Should().BeAssignableTo<OperationCanceledException>();
+            }
         }
-        catch (RpcException exception) when (exception.StatusCode == expected ||
-            exception.StatusCode == StatusCode.Cancelled && exception.Status.DebugException is OperationCanceledException)
-        {
-            // TestServer can close the rejected request pipe before the write finishes.
-        }
-        var read = async () => await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-        (await read.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(expected);
+        var responseFailure = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(timeout.Token));
+        timeout.Token.ThrowIfCancellationRequested();
+        responseFailure.StatusCode.Should().Be(expected);
     }
 
     private static AgentTelemetryFrame ServicesFrame(ClientKey client, Guid connection, ulong sequence) => new()
