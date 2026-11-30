@@ -42,9 +42,15 @@ public sealed partial class MonitoringStore
             return Conflict("monitoring_occurrence_closed");
         if (command.ExpectedOperatorRevision is { } expectedOperator && expectedOperator != state.OperatorRevision)
             return Conflict("monitoring_operator_conflict");
-        var definition = await db.MonitoringRules.AsNoTracking().SingleOrDefaultAsync(row => row.TenantId == command.Series.TenantId &&
-            row.RuleId == command.Series.RuleId, cancellationToken).ConfigureAwait(false);
-        var rule = definition is null ? null : Deserialize<MonitoringRuleDto>(definition.DefinitionJson);
+        MonitoringRuleDto? rule;
+        if (state.Series.Sensor is not null)
+            rule = await ReadSensorRuleAsync(db, state.Series, cancellationToken).ConfigureAwait(false);
+        else
+        {
+            var definition = await db.MonitoringRules.AsNoTracking().SingleOrDefaultAsync(row => row.TenantId == command.Series.TenantId &&
+                row.RuleId == command.Series.RuleId, cancellationToken).ConfigureAwait(false);
+            rule = definition is null ? null : Deserialize<MonitoringRuleDto>(definition.DefinitionJson);
+        }
         if (rule is null || !rule.Enabled || rule.EvaluationRevision != occurrence.PinnedRule.EvaluationRevision)
             return Conflict("monitoring_configuration_conflict");
         if (guard is not null && await guard(db, rule, cancellationToken).ConfigureAwait(false) is { } error)

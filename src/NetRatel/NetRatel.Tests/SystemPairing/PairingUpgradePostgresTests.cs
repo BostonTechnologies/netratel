@@ -59,7 +59,9 @@ public sealed class PairingUpgradePostgresTests(PostgreSqlPersistenceFixture pos
             .Concat(TenantSecretVaultPostgresTests.MigrationIds)
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.ManagedJobRunAsGrantsMigration)
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.RecurringJobSchedulesMigration)
-            .Append(CommittedConnectionOwnershipMigrationPostgresTests.IncidentDeliveryRecoveryMigration),
+            .Append(CommittedConnectionOwnershipMigrationPostgresTests.IncidentDeliveryRecoveryMigration)
+            .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddSensorsMigration)
+            .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddSensorClientTestsMigration),
             await db.Database.GetAppliedMigrationsAsync());
         var binding = await db.Set<ManagedOrchestrationRequestBinding>().SingleAsync();
         Assert.Equal(agent, binding.AgentId); Assert.Null(binding.TargetPlanDigest); Assert.Null(binding.OriginContextJson);

@@ -72,7 +72,8 @@ public sealed partial class MonitoringStore
         {
             var previousOccurrence = current is null ? null : ReadState(current).Occurrence;
             var identity = previousOccurrence?.OccurrenceId == occurrence.OccurrenceId ? previousOccurrence.ClientIdentity : null;
-            if (identity is null && !MonitoringOfflinePresentation.IsSeries(result.State.Series))
+            if (identity is null && !MonitoringOfflinePresentation.IsSeries(result.State.Series) &&
+                (result.State.Series.Sensor is null || result.State.Series.Sensor.Source.AgentId is not null))
             {
                 var agent = await db.Agents.IgnoreQueryFilters().AsNoTracking().Where(agent => agent.TenantId == result.State.Series.TenantId && agent.Id == result.State.Series.AgentId)
                     .Select(agent => new { agent.Name, agent.FriendlyName, agent.DeviceInfoJson, agent.DeletedAtUtc }).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -249,6 +250,8 @@ public sealed partial class MonitoringStore
         var clientBytes = await db.Database.SqlQuery<long>($"""
             SELECT COALESCE(SUM(OCTET_LENGTH("StateJson"::text)), 0)::bigint AS "Value" FROM "MonitoringSeries"
             WHERE "TenantId" = {state.Series.TenantId} AND "AgentId" = {state.Series.AgentId}
+            AND (CASE WHEN {state.Series.Sensor != null} THEN "RuleId" = {state.Series.RuleId} AND "ResourceKey" LIKE 'sensor:%'
+                 ELSE "ResourceKey" NOT LIKE 'sensor:%' END)
             """).SingleAsync(ct).ConfigureAwait(false);
         var nextBytes = await db.Database.SqlQuery<long>($"""
             SELECT OCTET_LENGTH(({stateJson}::jsonb)::text)::bigint AS "Value"
@@ -263,7 +266,8 @@ public sealed partial class MonitoringStore
             db.MonitoringEvents.Add(new() { EventId = intent.EventId, TenantId = state.Series.TenantId, OccurrenceId = intent.OccurrenceId, AtUtc = intent.AtUtc, EventJson = Serialize(intent) });
             db.OutboxMessages.Add(new() { Id = intent.EventId, OccurredUtc = intent.AtUtc, Type = MonitoringLimits.NotificationEventPrefix + intent.Kind,
                 PayloadJson = Serialize(intent), Source = "monitoring", CorrelationId = intent.OccurrenceId.ToString("N"), TenantId = intent.Series.TenantId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                EntityId = intent.Series.AgentId.ToString("N"), Severity = intent.PinnedRule.Severity.ToString(), Message = intent.PinnedRule.Name, Status = OutboxStatuses.Published });
+                EntityId = (intent.Series.Sensor?.SensorId ?? intent.Series.AgentId).ToString("N"),
+                Severity = intent.PinnedRule.Severity.ToString(), Message = intent.PinnedRule.Name, Status = OutboxStatuses.Published });
         }
         foreach (var intent in result.Outbox)
         {

@@ -1538,6 +1538,7 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
 [Route("/clients")]
 [Route("/flows")]
 [Route("/monitoring")]
+[Route("/sensors")]
 [Route("/flows/connectors")]
 [Route("/ai/prompts")]
 [Route("/ai/chat")]

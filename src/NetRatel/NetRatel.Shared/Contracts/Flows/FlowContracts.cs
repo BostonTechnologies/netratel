@@ -7,7 +7,11 @@ namespace NetRatel.Shared.Contracts.Flows;
 
 public enum FlowNodeKind { AlertRaised = 1, Condition = 2, MapIncident = 3, CreateIncident = 4, ActionGroup = 5, InvestigateWithAi = 6, ExecutionEvent = 7, RunLibraryScript = 8, RunJob = 9, RerunOriginalExecution = 10, Finish = 11 }
 public enum FlowActionKind { RatelDeskIncident = 0, Discord = 1, Slack = 2, NetclawInvestigation = 3 }
-public enum FlowValueField { NumericValue = 1, Severity = 2, Metric = 3, Resource = 4, RuleName = 5, ClientName = 6, ServiceState = 7 }
+public enum FlowValueField
+{
+    NumericValue = 1, Severity = 2, Metric = 3, Resource = 4, RuleName = 5, ClientName = 6, ServiceState = 7,
+    Source = 8, SensorType = 9, SensorCondition = 10, SensorLocation = 11, SensorStatus = 12, SensorFailure = 13, SensorLatency = 14
+}
 public enum FlowComparison { Equal = 1, NotEqual = 2, GreaterThan = 3, GreaterThanOrEqual = 4, LessThan = 5, LessThanOrEqual = 6 }
 public enum FlowRunStatus { Queued = 1, Running = 2, RetryWaiting = 3, Succeeded = 4, Skipped = 5, Failed = 6, DeliveryUnknown = 7, PartiallySucceeded = 8, WaitingForAi = 9, AwaitingApproval = 10, WaitingForExecution = 11 }
 public enum FlowActionStatus { Pending = 1, Dispatching = 2, RetryWaiting = 3, Succeeded = 4, Failed = 5, DeliveryUnknown = 6, WaitingForAi = 7, AwaitingApproval = 8 }
@@ -85,7 +89,11 @@ public sealed record FlowEventDataDto(Guid AgentId, Guid RuleId, string RuleName
     public MonitoringOfflineSnapshotDto? OfflineSummary { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MonitoringPresentationSnapshotDto? Presentation { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FlowSensorEventDto? Sensor { get; init; }
 }
+public sealed record FlowSensorEventDto(MonitoringSensorOrigin Origin, NetRatel.Shared.Contracts.Sensors.SensorKind Type,
+    string Target, string Condition, string Location, MonitoringSensorEvidence Evidence);
 public sealed record FlowIncidentFieldsDto(string Title, string Description, int? Priority = null)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

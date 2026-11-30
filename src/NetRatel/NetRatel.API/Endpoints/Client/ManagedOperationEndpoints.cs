@@ -158,6 +158,8 @@ public static partial class ManagedOperationEndpoints
         }
         if (descriptor.Tool == "netratel_monitoring")
             return MonitoringAsync(descriptor.Operation, request, http, ct);
+        if (descriptor.Tool == "netratel_sensors")
+            return SensorOperationAsync(descriptor.Operation, tenant, request, http, admitted, ct);
         if (descriptor.Tool == "netratel_flows")
             return FlowsAsync(descriptor.Operation, request, http, access, db, ct);
         if (descriptor.Tool == "netratel_ai")

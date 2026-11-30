@@ -159,6 +159,7 @@ public static class Extensions
             .WithMetrics(metrics =>
             {
                 metrics.AddMeter(NetRatelMeterName).AddMeter("NetRatel.Chat")
+                    .AddMeter("NetRatel.Sensors")
                     .AddMeter(NetRatelAkkaMeterName)
                     .AddMeter(NetRatelFileBrowserMeterName)
                     .AddAspNetCoreInstrumentation()

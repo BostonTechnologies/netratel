@@ -7,18 +7,18 @@ using NetRatel.Application.Telemetry;
 namespace NetRatel.Application.Monitoring;
 
 /// <summary>Pure per-series decisions. Persistence owns serialization, uniqueness, authorization and dispatch leases.</summary>
-public sealed class MonitoringSeriesEvaluator(TimeProvider timeProvider, Func<Guid>? nextId = null)
+public sealed partial class MonitoringSeriesEvaluator(TimeProvider timeProvider, Func<Guid>? nextId = null)
 {
     private static readonly TimeSpan ClientObservationClockTolerance = TimeSpan.FromMilliseconds(250);
     private readonly Func<Guid> _nextId = nextId ?? Guid.NewGuid;
 
     public MonitoringSeriesState CreateInitial(MonitoringSeriesKey series, MonitoringRuleDto rule)
     {
-        MonitoringContractValidator.RequireRule(rule);
+        RequireLifecycleRule(rule);
         if (!MatchesRule(series, rule)) throw new ArgumentException("invalid_series");
         return new(series, 0, rule.EvaluationRevision, MonitoringPhase.Healthy, MonitoringEvidenceQuality.Unknown,
             NotBeforeObservedAtUtc: timeProvider.GetUtcNow(), NotBeforeReceivedAtUtc: timeProvider.GetUtcNow(),
-            ApplicableBypassIds: [], EvaluationFingerprint: MonitoringContractValidator.EvaluationFingerprint(rule));
+            ApplicableBypassIds: [], EvaluationFingerprint: LifecycleFingerprint(rule));
     }
 
     public MonitoringEvaluationResult Evaluate(MonitoringSeriesState state, MonitoringRuleDto rule, MonitoringObservationDto observation,
@@ -261,7 +261,7 @@ public sealed class MonitoringSeriesEvaluator(TimeProvider timeProvider, Func<Gu
         var now = timeProvider.GetUtcNow();
         if (currentAdmittedEvidenceStreamId == Guid.Empty || currentAdmittedEvidenceStreamId != state.EvidenceStreamId ||
             state.LatestEvidence?.EvidenceStreamId != currentAdmittedEvidenceStreamId || !currentRule.Enabled || currentRule.EvaluationRevision != state.EvaluationRevision ||
-            MonitoringContractValidator.EvaluationFingerprint(currentRule) != state.EvaluationFingerprint || state.Series != intent.Series ||
+            LifecycleFingerprint(currentRule) != state.EvaluationFingerprint || state.Series != intent.Series ||
             !HasOpenOccurrence(state) || state.Occurrence!.OccurrenceId != intent.OccurrenceId || state.Occurrence.RaisedEventId != intent.EventId ||
             state.Occurrence.FlowDispatchDisposition != MonitoringFlowDispatchDisposition.Enqueued ||
             state.Occurrence.PinnedRule.PublishedFlowVersionId != intent.PublishedFlowVersionId ||
@@ -518,7 +518,7 @@ public sealed class MonitoringSeriesEvaluator(TimeProvider timeProvider, Func<Gu
     private static MonitoringSeriesState InterruptContinuity(MonitoringSeriesState state) => state with
     {
         Phase = HasOpenOccurrence(state) ? MonitoringPhase.Firing : state.Phase == MonitoringPhase.Pending ? MonitoringPhase.Healthy : state.Phase,
-        WindowStartedAtUtc = null, WindowStartedObservedAtUtc = null, PreviousQualifyingReceivedAtUtc = null
+        WindowStartedAtUtc = null, WindowStartedObservedAtUtc = null, PreviousQualifyingReceivedAtUtc = null, SensorStreak = 0
     };
 
     private static bool IsNewCursor(MonitoringAcceptedCursor incoming, MonitoringAcceptedCursor? current) =>
@@ -583,6 +583,7 @@ public sealed class MonitoringSeriesEvaluator(TimeProvider timeProvider, Func<Gu
     {
         if (series.TenantId != rule.TenantId || series.RuleId != rule.RuleId || string.IsNullOrWhiteSpace(series.ResourceKey) ||
             series.ResourceKey.Length > MonitoringLimits.MaximumResourceKeyLength || series.ResourceKey.Any(char.IsControl)) return false;
+        if (rule.Sensor is not null || series.Sensor is not null) return SensorMonitoringRule.Matches(series, rule);
         if (MonitoringOfflinePresentation.IsSeries(series)) return rule.AlertIfOffline;
         if (series.AgentId == Guid.Empty) return false;
         return rule.Condition.Kind switch
@@ -608,9 +609,9 @@ public sealed class MonitoringSeriesEvaluator(TimeProvider timeProvider, Func<Gu
 
     private static void RequireDefinition(MonitoringSeriesState state, MonitoringRuleDto rule)
     {
-        MonitoringContractValidator.RequireRule(rule);
+        RequireLifecycleRule(rule);
         if (state.Series.TenantId != rule.TenantId || state.Series.RuleId != rule.RuleId) throw new ArgumentException("foreign_rule");
-        if (state.EvaluationRevision != rule.EvaluationRevision || state.EvaluationFingerprint != MonitoringContractValidator.EvaluationFingerprint(rule))
+        if (state.EvaluationRevision != rule.EvaluationRevision || state.EvaluationFingerprint != LifecycleFingerprint(rule))
             throw new InvalidOperationException("explicit_condition_scope_reset_required");
     }
 

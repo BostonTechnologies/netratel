@@ -68,6 +68,7 @@ public static partial class NetRatelOpenApiCatalog
         GlobalSearch,
         Health,
         Diagnostics,
+        Sensors,
     }
 
     private static readonly Group[] Groups =
@@ -169,6 +170,8 @@ public static partial class NetRatelOpenApiCatalog
         [
             new(Tag.Monitoring, "Monitoring",
                 "Monitoring rules, targets, groups, bypasses and tenant series."),
+            new(Tag.Sensors, "Sensors",
+                "Synthetic monitoring definitions, authorized probe execution, state and retained history."),
             new(Tag.Alerts, "Alerts",
                 "Monitoring events, alert detail, acknowledgement and clearing."),
             new(Tag.HistoricalMetrics, "Historical Metrics",

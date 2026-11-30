@@ -27,8 +27,10 @@ internal sealed class AkkaMonitoringRuntime(IRequiredActor<ClientMonitoringRegio
     public Task<MonitoringEventPageDto> ReadTenantEventsAsync(MonitoringQueryDto query, string? cursor, CancellationToken ct) => store.ReadTenantEventsAsync(query, cursor, ct);
     public Task<MonitoringSummaryDto> ReadTenantSummaryAsync(int tenant, CancellationToken ct) => store.ReadTenantSummaryAsync(tenant, ct);
     public Task<MonitoringStoreWriteResult> AcknowledgeAsync(MonitoringOperatorCommand command, CancellationToken ct) =>
-        MonitoringOfflinePresentation.IsSeries(command.Series) ? store.OperateOccurrenceAsync(command, false, ct) : Ask<MonitoringStoreWriteResult>(new AcknowledgeMonitoringOccurrence(command), ct);
+        command.Series.Sensor is not null || MonitoringOfflinePresentation.IsSeries(command.Series)
+            ? store.OperateOccurrenceAsync(command, false, ct) : Ask<MonitoringStoreWriteResult>(new AcknowledgeMonitoringOccurrence(command), ct);
     public Task<MonitoringStoreWriteResult> ClearAsync(MonitoringOperatorCommand command, CancellationToken ct) =>
-        MonitoringOfflinePresentation.IsSeries(command.Series) ? store.OperateOccurrenceAsync(command, true, ct) : Ask<MonitoringStoreWriteResult>(new ClearMonitoringOccurrence(command), ct);
+        command.Series.Sensor is not null || MonitoringOfflinePresentation.IsSeries(command.Series)
+            ? store.OperateOccurrenceAsync(command, true, ct) : Ask<MonitoringStoreWriteResult>(new ClearMonitoringOccurrence(command), ct);
     public async Task RefreshAsync(ClientKey client, CancellationToken ct) => _ = await Ask<bool>(new RefreshClientMonitoring(client), ct).ConfigureAwait(false);
 }

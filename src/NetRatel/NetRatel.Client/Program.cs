@@ -434,6 +434,8 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         gatewayOptions,
         GetAgentVersion(),
         message => LogManager.WriteLog($"[Gateway] {message}"));
+    var sensorGateway = new AgentSensorGatewayClient(gatewayOptions, GetAgentVersion(),
+        message => LogManager.WriteLog($"[Gateway] {message}"));
     var fileGateway = new AgentFileGatewayClient(
         gatewayOptions,
         new FileSystemService(),
@@ -505,6 +507,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
                 : Array.Empty<GatewayPresenceExtension>()).Concat(
             [
                 new GatewayPresenceExtension("telemetry", telemetryPublisher.RunForPresenceSessionAsync),
+                new GatewayPresenceExtension("sensors", sensorGateway.RunForPresenceSessionAsync),
                 new GatewayPresenceExtension("software-inventory", softwareInventory.RunAsync),
                 new GatewayPresenceExtension("control", controlGateway.RunForPresenceSessionAsync),
                 new GatewayPresenceExtension("file", fileGateway.RunForPresenceSessionAsync),

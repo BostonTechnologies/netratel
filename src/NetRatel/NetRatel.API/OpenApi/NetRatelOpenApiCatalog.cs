@@ -2,10 +2,12 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 using NetRatel.API.Endpoints;
+using NetRatel.API.Endpoints.Monitoring;
 using NetRatel.API.Endpoints.SystemPairing;
 using NetRatel.API.Security.Authorization;
 using NetRatel.API.Security.M2M;
 using NetRatel.API.Services.Orchestration;
+using NetRatel.Infrastructure.Identity.Authorization;
 
 namespace NetRatel.API.OpenApi;
 
@@ -70,6 +72,11 @@ public static partial class NetRatelOpenApiCatalog
             [MonitoringAuthorization.ReadOrManagePolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.PermissionsSummaryPolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.DiscoveryPolicy] = DefaultAuthenticatedSchemes,
+            [SensorEndpoints.DiscoveryPolicy] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorRead] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorManage] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorRun] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorTargetPolicyManage] = DefaultAuthenticatedSchemes,
 
             [ClientMetadataAuthorization.ReadPolicy] = DefaultAuthenticatedSchemes,
             [ClientMetadataAuthorization.WritePolicy] = DefaultAuthenticatedSchemes,

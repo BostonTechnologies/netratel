@@ -626,6 +626,22 @@ Omitted/false confirmation performs an authorized metadata-only preview with the
 
 AI clients must have explicit user deletion intent, discover the exact authorized target and revision, and explain that future processing stops while history follows existing retention. Never guess IDs, automatically clean up flows, or bulk delete. Deleted/already-deleted results describe persisted state. Permission/policy denial, stale revision and unfinished-work conflicts are structured failures. On transport uncertainty, reconcile the exact same intent through preview before retrying; never silently select a newer revision. See [Flows lifecycle and retention](../operations/FLOWS.md#delete-a-flow) for terminal unknown-delivery rules and retained historical routes.
 
+## Synthetic monitoring sensors
+
+Use the current sensor revision for changes. Read it with `sensors get` and
+inspect the exact tenant and resource before confirming a mutation.
+
+```sh
+netratel sensors list --tenant-id 7 --body '{"pageSize":20,"search":"health"}'
+netratel sensors get --tenant-id 7 --sensor-id "$SENSOR_ID"
+netratel sensors pause --tenant-id 7 --sensor-id "$SENSOR_ID" --body '{"expectedRevision":2}' --confirm
+```
+
+Both MCP transports use `netratel_sensors` with the same typed operation data.
+The equivalent list call uses `{"operation":"list","request":{"tenantId":7,"data":{"pageSize":20,"search":"health"}}}`.
+Use `test` to preview a redacted execution result and `run` to request a
+monitored poll. [Sensor configuration and sample interpretation](../operations/SENSORS.md)
+
 ## Recurring job scheduling
 
 The `jobs schedule-preview`, `schedule-update`, `schedule-activate`, and

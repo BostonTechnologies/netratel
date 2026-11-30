@@ -129,6 +129,8 @@ public static class McpOperatorOperationCatalog
         (operation.Tool, operation.Operation) switch
         {
             ("netratel_jobs", "schedule_update" or "schedule_activate") => McpOperatorConfirmationClass.RemoteExecution,
+            ("netratel_sensors", "run" or "test" or "resume") => McpOperatorConfirmationClass.RemoteExecution,
+            ("netratel_sensors", "delete" or "delete_target_policy") => McpOperatorConfirmationClass.Destructive,
             ("netratel_services", "control") or ("netratel_ai", "send" or "respond" or "reconcile") =>
                 McpOperatorConfirmationClass.RemoteExecution,
             ("netratel_ai", "pair") => McpOperatorConfirmationClass.CredentialIssuance,

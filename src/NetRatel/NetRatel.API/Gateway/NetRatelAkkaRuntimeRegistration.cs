@@ -196,6 +196,7 @@ public static class NetRatelAkkaRuntimeRegistration
 
         endpoints.MapGrpcService<AgentGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentTelemetryGatewayV2Service>().RequireAuthorization("AgentGatewayAccess");
+        endpoints.MapGrpcService<AgentSensorGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentCommandGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentJobGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentControlGatewayService>().RequireAuthorization("AgentGatewayAccess");

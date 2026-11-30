@@ -27,6 +27,9 @@
                 <summary @ref="_filtersSummary" @onclick="ToggleFilters" @onclick:preventDefault>Filters (@FilterCount)</summary>
                 <div class="monitoring-filter-fields">
                     <label>Severity<select value="@_severity" @onchange="SeverityChanged" data-testid="monitoring-severity"><option value="">All severities</option><option value="Information">Information</option><option value="Warning">Warning</option><option value="Critical">Critical</option></select></label>
+                    <label>Source<select value="@_sourceFilter" @onchange="SourceChanged"><option value="">All sources</option>
+                        <option value="Infrastructure">Infrastructure</option><option value="Sensors">Sensors</option>
+                    </select></label>
                     <MonitoringClientFilter TenantId="@State.TenantId" Value="@State.ClientFilter" ValueChanged="ClientChanged" />
                     <label>@(_tab == "History" ? "Event / audit date from" : "Raised date from")<input type="date" value="@_fromDate" @onchange="FromChanged" data-testid="monitoring-from" /></label>
                     <label>@(_tab == "History" ? "Event / audit date to (inclusive)" : "Raised date to (inclusive)")<input type="date" value="@_toDate" @onchange="ToChanged" data-testid="monitoring-to" /></label>
@@ -130,9 +133,20 @@
                                         </details>
                                     }
                                 }
+                                else if (row.Series.Sensor is { Source.AgentId: null }) { <span>Server</span> }
                                 else { <ClientIdentity Identity="@State.ClientIdentity(row.Series.AgentId)" /> }
                             </td>
-                            <td data-label="Rule"><strong>@RuleName(row.Series.RuleId)</strong><div class="monitoring-secondary monitoring-resource-preview" title="@row.Series.ResourceKey">@row.Series.ResourceKey</div></td>
+                            <td data-label="Rule">
+                                @if (row.Series.Sensor is { } sensor)
+                                {
+                                    <a href="@($"/sensors?tenantId={row.Series.TenantId}&sensorId={sensor.SensorId:D}")">@(row.Occurrence?.PinnedRule.Name ?? "Sensor")</a>
+                                    <div class="monitoring-secondary">@(row.Occurrence?.PinnedRule.Sensor?.Condition.Name ?? "Sensor condition")</div>
+                                }
+                                else
+                                {
+                                    <strong>@RuleName(row.Series.RuleId)</strong><div class="monitoring-secondary monitoring-resource-preview" title="@row.Series.ResourceKey">@row.Series.ResourceKey</div>
+                                }
+                            </td>
                             <td data-label="Severity / state"><MudChip T="string" Size="Size.Small" Color="@SeverityColor(SeverityFor(row))" Variant="Variant.Outlined">@Label(SeverityFor(row))</MudChip><div class="monitoring-health" data-state="@Health(row)">@(row.Suppressed ? "Suppressed" : Health(row) == "Unknown" ? "Unknown" : Label(row.Phase))</div></td>
                             <td data-label="Latest reading">@EvidenceValue(row)<div class="monitoring-secondary">@Time(row.LatestEvidence?.ObservedAtUtc)</div></td>
                             <td data-label="Since / acknowledged">@Time(row.Occurrence?.BreachSinceAtUtc ?? row.WindowStartedAtUtc)<div class="monitoring-secondary">@(row.Occurrence?.AcknowledgedAtUtc is { } at ? $"Acknowledged {Time(at)}" : row.Occurrence is not null ? "Unacknowledged" : "—")</div></td>
@@ -141,9 +155,12 @@
                                 {
                                     <MudTooltip Text="Record awareness; alert remains active"><MudIconButton Icon="@Icons.Material.Filled.Done" Size="Size.Small" Disabled="@(!snapshot.Permissions.CanAcknowledge || row.Occurrence.AcknowledgedAtUtc is not null)" OnClick='() => OpenOperator(row, "ack")' aria-label="Acknowledge alert" data-testid="monitoring-ack" /></MudTooltip>
                                     <MudTooltip Text="Clear this occurrence"><MudIconButton Icon="@Icons.Material.Filled.Clear" Size="Size.Small" Disabled="@(!snapshot.Permissions.CanClear)" OnClick='() => OpenOperator(row, "clear")' aria-label="Clear alert" data-testid="monitoring-clear" /></MudTooltip>
-                                    <MudTooltip Text="Bypass new actions"><MudIconButton Icon="@Icons.Material.Filled.Pause" Size="Size.Small" Disabled="@(!snapshot.Permissions.CanBypass)" OnClick='() => OpenOperator(row, "bypass")' aria-label="Bypass alert actions" data-testid="monitoring-bypass" /></MudTooltip>
+                                    @if (row.Series.Sensor is null)
+                                    {
+                                        <MudTooltip Text="Bypass new actions"><MudIconButton Icon="@Icons.Material.Filled.Pause" Size="Size.Small" Disabled="@(!snapshot.Permissions.CanBypass)" OnClick='() => OpenOperator(row, "bypass")' aria-label="Bypass alert actions" data-testid="monitoring-bypass" /></MudTooltip>
+                                    }
                                 }
-                                @if (!MonitoringOfflinePresentation.IsSeries(row.Series))
+                                @if (row.Series.Sensor is null && !MonitoringOfflinePresentation.IsSeries(row.Series))
                                 {
                                     var metricsHref = row.Occurrence is { } occurrence && snapshot.Permissions.CanRead
                                         ? MetricsLink(row.Series.TenantId, row.Series.AgentId, row.Series.ResourceKey, occurrence.RaisedAtUtc)
@@ -152,7 +169,7 @@
                                                          HostLabel="@ClientName(row.Series.AgentId)" TenantLabel="@TenantName"
                                                          Readiness="_clientToolReadiness" ScopeKey="@Navigation.Uri" MetricsHref="@metricsHref" />
                                 }
-                                @if (!MonitoringOfflinePresentation.IsSeries(row.Series) || row.Occurrence is not null)
+                                @if (row.Series.Sensor is null && (!MonitoringOfflinePresentation.IsSeries(row.Series) || row.Occurrence is not null))
                                 { <MonitoringInvestigationLauncher @key="(row.Series, 1)" Row="row" ClientLabel="@(MonitoringOfflinePresentation.IsSeries(row.Series) ? "monitored clients" : ClientName(row.Series.AgentId))" /> }
                             </div></td>
                         </tr>

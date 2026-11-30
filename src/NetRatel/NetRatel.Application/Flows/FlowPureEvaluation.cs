@@ -67,7 +67,8 @@ public static class FlowPureEvaluation
             : new(true, false, "inert-preview", fields, visited, []) { Trace = trace.Build() };
     }
     public static bool ValidEventData(FlowEventDataDto? data) => data is not null && data.RuleId != Guid.Empty &&
-        (data.AgentId != Guid.Empty || ValidOfflineSummary(data)) &&
+        (data.AgentId != Guid.Empty || ValidOfflineSummary(data) || data.Sensor is not null) &&
+        (data.Sensor is null || ValidSensor(data, data.Sensor)) &&
         (data.OfflineSummary is null || ValidOfflineSummary(data)) &&
         (data.Presentation is null || MonitoringPresentationSnapshot.IsValid(data.Presentation) && data.Presentation.AgentId == data.AgentId && data.Presentation.RuleId == data.RuleId) &&
         new[] { data.RuleName, data.ClientName, data.Resource, data.Metric, data.Severity }.All(value => FlowGraphValidator.IsBoundedText(value, FlowLimits.MaximumEventTextLength)) &&
@@ -77,18 +78,33 @@ public static class FlowPureEvaluation
     private static bool ValidOfflineSummary(FlowEventDataDto data) => data.Resource == MonitoringOfflinePresentation.ResourceKey &&
         data.Metric == "ClientOffline" && MonitoringOfflinePresentation.IsValid(data.OfflineSummary);
 
+    private static bool ValidSensor(FlowEventDataDto data, FlowSensorEventDto sensor) =>
+        data.OfflineSummary is null && data.Metric == nameof(MonitoringMetricKind.SyntheticSensor) &&
+        sensor.Origin.SensorId == data.RuleId && sensor.Origin.ConditionId != Guid.Empty && sensor.Evidence.PollId != Guid.Empty &&
+        (sensor.Origin.Source.AgentId ?? Guid.Empty) == data.AgentId &&
+        data.Resource == Monitoring.SensorMonitoringRule.ResourcePrefix + sensor.Origin.ConditionId.ToString("N") &&
+        FlowGraphValidator.IsBoundedText(sensor.Target, 288) && FlowGraphValidator.IsBoundedText(sensor.Condition, 128) &&
+        FlowGraphValidator.IsBoundedText(sensor.Location, 256) && sensor.Evidence.ConsecutiveCount is >= 1 and <= 20 &&
+        NetRatel.Shared.Sensors.SensorResultValidation.Valid(sensor.Type,
+            new(sensor.Evidence.Outcome, sensor.Evidence.Failure, sensor.Evidence.Measurements));
+
     public static bool Matches(FlowConditionDto condition, FlowEventDataDto input)
     {
-        if (condition.Field == FlowValueField.NumericValue)
+        if (condition.Field is FlowValueField.NumericValue or FlowValueField.SensorLatency)
         {
-            if (input.NumericValue is not { } actual || condition.NumericValue is not { } expected) return false;
+            var value = condition.Field == FlowValueField.NumericValue ? input.NumericValue : input.Sensor?.Evidence.Measurements.TotalMilliseconds;
+            if (value is not { } actual || condition.NumericValue is not { } expected) return false;
             return condition.Comparison switch { FlowComparison.Equal => actual == expected, FlowComparison.NotEqual => actual != expected,
                 FlowComparison.GreaterThan => actual > expected, FlowComparison.GreaterThanOrEqual => actual >= expected,
                 FlowComparison.LessThan => actual < expected, FlowComparison.LessThanOrEqual => actual <= expected, _ => false };
         }
         var text = condition.Field switch { FlowValueField.Severity => input.Severity, FlowValueField.Metric => input.Metric,
             FlowValueField.Resource => input.Resource, FlowValueField.RuleName => input.RuleName, FlowValueField.ClientName => input.ClientName,
-            FlowValueField.ServiceState => input.ServiceState, _ => null };
+            FlowValueField.ServiceState => input.ServiceState,
+            FlowValueField.Source => input.Sensor is null ? "Infrastructure" : "Sensors",
+            FlowValueField.SensorType => input.Sensor?.Type.ToString(), FlowValueField.SensorCondition => input.Sensor?.Condition,
+            FlowValueField.SensorLocation => input.Sensor?.Location, FlowValueField.SensorStatus => input.Sensor?.Evidence.Outcome.ToString(),
+            FlowValueField.SensorFailure => input.Sensor?.Evidence.Failure.ToString(), _ => null };
         if (text is null) return false;
         var equal = string.Equals(text, condition.TextValue, StringComparison.Ordinal);
         return condition.Comparison == FlowComparison.Equal ? equal : condition.Comparison == FlowComparison.NotEqual && !equal;
@@ -177,6 +193,12 @@ public static class FlowPureEvaluation
                 "offlineSummary" => input.OfflineSummary?.Summary ?? "", "offlineCount" => input.OfflineSummary is { } offline
                     ? (offline.OfflineCount - offline.SuppressedCount).ToString(CultureInfo.InvariantCulture) : "0",
                 "offlineClients" => input.OfflineSummary?.ClientNames ?? "",
+                "source" => input.Sensor is null ? "Infrastructure" : "Sensors",
+                "sensorId" => input.Sensor?.Origin.SensorId.ToString("D") ?? "", "sensorType" => input.Sensor?.Type.ToString() ?? "",
+                "sensorCondition" => input.Sensor?.Condition ?? "", "sensorTarget" => input.Sensor?.Target ?? "",
+                "sensorLocation" => input.Sensor?.Location ?? "", "sensorStatus" => input.Sensor?.Evidence.Outcome.ToString() ?? "",
+                "sensorFailure" => input.Sensor?.Evidence.Failure.ToString() ?? "",
+                "sensorLatency" => input.Sensor?.Evidence.Measurements.TotalMilliseconds?.ToString("0.###", CultureInfo.InvariantCulture) ?? "",
                 "aiSummary" => ai?.Status == FlowAiResultStatus.Completed ? ai.Summary ?? "" : "",
                 "aiEvidence" => ai?.Status == FlowAiResultStatus.Completed ? ai.Evidence ?? "" : "",
                 "aiRecommendations" => ai?.Status == FlowAiResultStatus.Completed ? ai.Recommendations ?? "" : "",

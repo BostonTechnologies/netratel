@@ -1,0 +1,173 @@
+using System.Security.Claims;
+using NetRatel.Application.Monitoring;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Sensors;
+
+namespace NetRatel.API.Services.Sensors;
+
+public sealed class SensorApiService(SensorStore store, SensorAdmission admission, SensorTestQueue tests,
+    SensorClientTestTransport clientTests, IMonitoringPublishedFlowProvider flows)
+{
+    public async Task<SensorPermissions> PermissionsAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        return new(await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false),
+            await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false),
+            await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false));
+    }
+
+    public async Task<MonitoringPublishedFlowDto[]> PublishedFlowsAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        if (!await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.FlowRead, ct).ConfigureAwait(false) ||
+            !await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.FlowExecute, ct).ConfigureAwait(false)) return [];
+        return (await flows.ListPublishedAsync(tenantId, 100, ct).ConfigureAwait(false)).ToArray();
+    }
+
+    public async Task<SensorListPage> ListAsync(int tenantId, SensorListQuery query, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        return await store.ListAsync(tenantId, query, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorStateCount[]> SummaryAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        return await store.CountStatesAsync(tenantId, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorClientOption[]> ClientsAsync(int tenantId, string? search, int limit, ClaimsPrincipal actor,
+        CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        return await store.ClientsAsync(tenantId, search, limit, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorDefinition> GetAsync(int tenantId, Guid sensorId, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        return await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorDefinition> CreateAsync(int tenantId, SensorSettings settings, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        var validated = await admission.AuthorizeDefinitionAsync(actor, tenantId, settings, ct).ConfigureAwait(false);
+        return await store.CreateAsync(tenantId, validated, admission.Identity(actor), ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorDefinition> UpdateAsync(int tenantId, Guid sensorId, SensorWrite write, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        var validated = await admission.AuthorizeDefinitionAsync(actor, tenantId, write.Settings, ct).ConfigureAwait(false);
+        return await store.UpdateAsync(tenantId, sensorId, write with { Settings = validated }, admission.Identity(actor), ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<SensorDefinition> SetEnabledAsync(int tenantId, Guid sensorId, long revision, bool enabled,
+        ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        if (enabled)
+        {
+            var definition = await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+            await admission.AuthorizeDefinitionAsync(actor, tenantId, definition.Settings with { Enabled = true }, ct).ConfigureAwait(false);
+        }
+        return await store.SetEnabledAsync(tenantId, sensorId, revision, enabled, admission.Identity(actor), ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorDefinition> CloneAsync(int tenantId, Guid sensorId, long revision, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        var definition = await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        if (definition.Revision != revision)
+            throw new SensorStoreException(SensorStoreFailure.Conflict, "sensor_revision_conflict");
+        var settings = definition.Settings;
+        var target = settings.Target is HttpSensorTarget http ? http with { Authentication = null } : settings.Target;
+        var draft = settings with
+        {
+            Target = target, Enabled = false, Name = settings.Name[..Math.Min(settings.Name.Length, 123)] + " copy",
+            Conditions = [..settings.Conditions.Select(condition => condition with { PublishedFlowVersionId = null })]
+        };
+        return await CreateAsync(tenantId, draft, actor, ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> DeleteAsync(int tenantId, Guid sensorId, long revision, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        await store.RetireAsync(tenantId, sensorId, revision, admission.Identity(actor), ct).ConfigureAwait(false);
+        return true;
+    }
+
+    public async Task<SensorHistoryPage> HistoryAsync(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
+        DateTimeOffset toUtc, long? before, int limit, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        return await store.HistoryAsync(tenantId, sensorId, fromUtc, toUtc, before, limit, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorAlertLink[]> ActiveAlertsAsync(int tenantId, Guid sensorId, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        if (!await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.MonitoringRead, ct).ConfigureAwait(false)) return [];
+        return await store.ActiveAlertsAsync(tenantId, sensorId,
+            await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.FlowRead, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorAvailabilityPoint[]> AvailabilityAsync(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
+        DateTimeOffset toUtc, int points, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        return await store.AvailabilityAsync(tenantId, sensorId, fromUtc, toUtc, points, ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> RunAsync(int tenantId, Guid sensorId, long revision, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
+        var definition = await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        await admission.RequireClientAsync(tenantId, definition.Settings.Source, ct).ConfigureAwait(false);
+        await admission.RequireApprovalAsync(tenantId, definition.Settings, ct).ConfigureAwait(false);
+        if (definition.Settings.Target is HttpSensorTarget { Authentication: not null })
+            await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
+        return await store.RequestRunAsync(tenantId, sensorId, revision, admission.Identity(actor), ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorProbeResult> TestAsync(int tenantId, SensorSettings settings, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
+        if (settings is null) throw new SensorValidationException("sensor_invalid_definition");
+        settings = await admission.AuthorizeDefinitionAsync(actor, tenantId, settings with { Enabled = false, Conditions = [] }, ct)
+            .ConfigureAwait(false);
+        var authority = admission.Identity(actor);
+        await store.RecordTestAsync(tenantId, authority, ct).ConfigureAwait(false);
+        return settings.Source.Kind == SensorSourceKind.Server
+            ? await tests.EnqueueAsync(tenantId, settings, authority, ct).ConfigureAwait(false)
+            : await clientTests.SubmitAsync(tenantId, settings, authority, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorTargetPolicyDefinition[]> ListPoliciesAsync(int tenantId, int offset, int limit,
+        ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false);
+        return await store.ListPoliciesAsync(tenantId, offset, limit, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorTargetPolicyDefinition> SavePolicyAsync(int tenantId, Guid policyId, SensorTargetPolicyWrite write,
+        ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false);
+        var approval = await admission.AuthorizePolicyAsync(actor, tenantId, write.Approval, ct).ConfigureAwait(false);
+        return await store.SavePolicyAsync(tenantId, policyId, write with { Approval = approval }, admission.Identity(actor), ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> DeletePolicyAsync(int tenantId, Guid policyId, long revision, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false);
+        await store.DeletePolicyAsync(tenantId, policyId, revision, admission.Identity(actor), ct).ConfigureAwait(false);
+        return true;
+    }
+}

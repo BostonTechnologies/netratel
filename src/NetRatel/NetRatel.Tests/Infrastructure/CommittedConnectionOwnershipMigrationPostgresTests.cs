@@ -31,6 +31,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
     internal const string ManagedJobRunAsGrantsMigration = "20261126182902_AddManagedJobRunAsGrants";
     internal const string RecurringJobSchedulesMigration = "20261128204906_AddRecurringJobSchedules";
     internal const string IncidentDeliveryRecoveryMigration = "20261129145101_AddIncidentDeliveryRecovery";
+    internal const string AddSensorsMigration = "20261130162825_AddSensors";
+    internal const string AddSensorClientTestsMigration = "20261130163534_AddSensorClientTests";
     private const string ResourcePrefix = "NetRatel.Tests.MigrationBaselines.CommittedConnectionOwnership.";
     private const string FoundationSha256 = "432115f47c10fb74e6b68a5403fa0c9ef4fa74f63855074a212584a9aad42a8e";
     private const string ServicesSha256 = "90af775cdc7f48184d086feaedd45977fbebdeedeb997b4deedec2ce3296f6dc";
@@ -226,7 +228,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                 .Append(FlowDeletionMigration).Append(FlowDeletionAuditCorrelationMigration).Append(JobTargetPlansMigration).Append(ExecutionGroupsMigration).Append(AgentTenantMetadataMutableMigration).Append(McpReviewedJobAdmissionsAndQuotasMigration).Append(HaGroupWorkerCursorMigration).Append(ManagedAggregateBindingsMigration).Append(AutomationTraceabilityMigration)
                 .Append(HistoricalMetricsMigration).Append(ProtectSecretValuesMigration)
                 .Concat(TenantSecretVaultPostgresTests.MigrationIds).Append(ManagedJobRunAsGrantsMigration)
-                .Append(RecurringJobSchedulesMigration).Append(IncidentDeliveryRecoveryMigration),
+                .Append(RecurringJobSchedulesMigration).Append(IncidentDeliveryRecoveryMigration)
+                .Append(AddSensorsMigration).Append(AddSensorClientTestsMigration),
             "the exact historical ownership range precedes the registered additive migrations");
         // These historical Down/Up proofs explicitly stop at the shipped native-refresh range.
         // Later pairing, client metadata/offboarding, notification connector, client operation,
@@ -416,7 +419,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
         (await db.Database.GetPendingMigrationsAsync(ct)).Should().Equal(
             [PairingCutoverMigration, ClientMetadataAndOffboardingMigration, NotificationConnectorsMigration, ClientOperationsAndNetclawMigration, TenantPromptsAndAiFlowContinuationsMigration, LocalClientReleaseDeletionMigration, ExecutionContextAndLifecycleReceiptsMigration, ClientUpdateReconciliationEvidenceMigration, ProtectJobRunInputsMigration, ProtectTaskOutputsMigration, ScopeOrchestrationExecutionAttemptsMigration, PairedCatalogInputPresentationMigration, CallbackTerminalRejectionMigration, RetainJobDefinitionHistoryMigration, ComputerUseSessionsMigration, IntegrationPolicyHierarchyMigration, SoftwareInventoryMigration, ConversationTraceAndScriptPlacementMigration, TenantAndUpdateRetirementMigration, ExecutionAdmissionsMigration, FlowExecutionPinsMigration, ScriptExecutionDispatchMigration, ScriptExecutionReplayMigration, FlowDeletionMigration, FlowDeletionAuditCorrelationMigration, JobTargetPlansMigration, ExecutionGroupsMigration, AgentTenantMetadataMutableMigration, McpReviewedJobAdmissionsAndQuotasMigration, HaGroupWorkerCursorMigration, ManagedAggregateBindingsMigration, AutomationTraceabilityMigration,
                  HistoricalMetricsMigration, ProtectSecretValuesMigration, .. TenantSecretVaultPostgresTests.MigrationIds,
-                 ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration],
+                 ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
+                 AddSensorsMigration, AddSensorClientTestsMigration],
             "the historical range leaves exactly the subsequent migrations unapplied");
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }

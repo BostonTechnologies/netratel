@@ -58,7 +58,9 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
     {
         await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(tenantId, MonitoringResourceKind.Tenant), cancellationToken).ConfigureAwait(false);
         RequirePage(maximumCount, cursor);
-        var result = await runtime.ReadTenantAsync(tenantId, maximumCount, cursor, cancellationToken).ConfigureAwait(false);
+        var query = await FilterSourcesAsync(new(tenantId, MaximumCount: maximumCount), user, cancellationToken).ConfigureAwait(false);
+        var result = query.Source is null ? await runtime.ReadTenantAsync(tenantId, maximumCount, cursor, cancellationToken).ConfigureAwait(false) :
+            await runtime.ReadTenantAsync(query, cursor, cancellationToken).ConfigureAwait(false);
         if (result.Items.Any(item => item.Series.TenantId != tenantId)) throw new InvalidOperationException("Monitoring series returned a different tenant.");
         return await ProjectSeriesPageAsync(tenantId, result, null, cancellationToken).ConfigureAwait(false);
     }
@@ -67,7 +69,9 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
     {
         await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(tenantId, MonitoringResourceKind.Tenant), cancellationToken).ConfigureAwait(false);
         RequirePage(maximumCount, cursor);
-        var result = await runtime.ReadTenantEventsAsync(tenantId, maximumCount, cursor, cancellationToken).ConfigureAwait(false);
+        var query = await FilterSourcesAsync(new(tenantId, MaximumCount: maximumCount), user, cancellationToken).ConfigureAwait(false);
+        var result = query.Source is null ? await runtime.ReadTenantEventsAsync(tenantId, maximumCount, cursor, cancellationToken).ConfigureAwait(false) :
+            await runtime.ReadTenantEventsAsync(query, cursor, cancellationToken).ConfigureAwait(false);
         if (result.Items.Any(item => item.Series.TenantId != tenantId)) throw new InvalidOperationException("Monitoring events returned a different tenant.");
         var identities = await ReadPageIdentitiesAsync(tenantId, result.Items.Select(item => item.Series.AgentId), cancellationToken).ConfigureAwait(false);
         return Bounded(result with { ClientIdentities = identities.Items, ClientIdentitiesTruncated = identities.Truncated });
@@ -76,9 +80,10 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
     public async Task<MonitoringSeriesPageDto> GetSeriesAsync(MonitoringQueryDto requested, string? cursor, ClaimsPrincipal user, CancellationToken cancellationToken)
     {
         var query = requested.Normalize();
-        if (query.View == MonitoringView.All && query.ClientId is null && query.Severity is null && query.Text is null && query.FromUtc is null && query.ToExclusiveUtc is null)
+        if (query.Source is null && query.View == MonitoringView.All && query.ClientId is null && query.Severity is null && query.Text is null && query.FromUtc is null && query.ToExclusiveUtc is null)
             return await GetSeriesAsync(query.TenantId, query.MaximumCount, cursor, user, cancellationToken).ConfigureAwait(false);
         await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(query.TenantId, MonitoringResourceKind.Tenant), cancellationToken).ConfigureAwait(false);
+        query = await FilterSourcesAsync(query, user, cancellationToken).ConfigureAwait(false);
         RequirePage(query.MaximumCount, cursor);
         if (query.ClientId is { } client)
             await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(query.TenantId, MonitoringResourceKind.Agent, client, client), cancellationToken).ConfigureAwait(false);
@@ -90,9 +95,10 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
     public async Task<MonitoringEventPageDto> GetEventsAsync(MonitoringQueryDto requested, string? cursor, ClaimsPrincipal user, CancellationToken cancellationToken)
     {
         var query = requested.Normalize(history: true);
-        if (query.ClientId is null && query.Severity is null && query.Text is null && query.FromUtc is null && query.ToExclusiveUtc is null)
+        if (query.Source is null && query.ClientId is null && query.Severity is null && query.Text is null && query.FromUtc is null && query.ToExclusiveUtc is null)
             return await GetEventsAsync(query.TenantId, query.MaximumCount, cursor, user, cancellationToken).ConfigureAwait(false);
         await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(query.TenantId, MonitoringResourceKind.Tenant), cancellationToken).ConfigureAwait(false);
+        query = await FilterSourcesAsync(query, user, cancellationToken).ConfigureAwait(false);
         RequirePage(query.MaximumCount, cursor);
         if (query.ClientId is { } client)
             await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(query.TenantId, MonitoringResourceKind.Agent, client, client), cancellationToken).ConfigureAwait(false);
@@ -105,9 +111,23 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
     public async Task<MonitoringSummaryDto> GetSummaryAsync(int tenantId, ClaimsPrincipal user, CancellationToken cancellationToken)
     {
         await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(tenantId, MonitoringResourceKind.Tenant), cancellationToken).ConfigureAwait(false);
+        if (identityScopes is not null && !await access.AuthorizeAsync(user, NetRatelPermissions.SensorRead, tenantId, cancellationToken).ConfigureAwait(false))
+        {
+            await using var scope = identityScopes.CreateAsyncScope();
+            if (scope.ServiceProvider.GetService<MonitoringStore>() is { } monitoring)
+                return await monitoring.ReadTenantSummaryAsync(tenantId, includeSensors: false, cancellationToken).ConfigureAwait(false);
+        }
         var result = await runtime.ReadTenantSummaryAsync(tenantId, cancellationToken).ConfigureAwait(false);
         if (result.TenantId != tenantId) throw new InvalidOperationException("Monitoring summary returned a different tenant.");
         return result;
+    }
+
+    private async Task<MonitoringQueryDto> FilterSourcesAsync(MonitoringQueryDto query, ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (query.Source == MonitoringSource.Infrastructure ||
+            await access.AuthorizeAsync(user, NetRatelPermissions.SensorRead, query.TenantId, ct).ConfigureAwait(false)) return query;
+        if (query.Source == MonitoringSource.Sensors) throw new MonitoringApiException(403, "sensor_read_required");
+        return query with { Source = MonitoringSource.Infrastructure };
     }
 
     public async Task<ImmutableArray<MonitoringSeriesState>> GetClientAsync(int tenantId, Guid agentId, ClaimsPrincipal user, CancellationToken cancellationToken)
@@ -407,6 +427,24 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
         MonitoringOperatorActionDto request, bool clear, ClaimsPrincipal user, CancellationToken cancellationToken)
     {
         var permission = clear ? NetRatelPermissions.MonitoringClear : NetRatelPermissions.MonitoringAcknowledge;
+        if (resourceKey.StartsWith(SensorMonitoringRule.ResourcePrefix, StringComparison.Ordinal))
+        {
+            await RequireAsync(user, permission, new(tenantId, MonitoringResourceKind.Tenant), cancellationToken).ConfigureAwait(false);
+            if (identityScopes is null || request.OccurrenceId == Guid.Empty ||
+                !Guid.TryParseExact(resourceKey[SensorMonitoringRule.ResourcePrefix.Length..], "N", out var condition) ||
+                !await access.AuthorizeAsync(user, NetRatelPermissions.SensorRead, tenantId, cancellationToken).ConfigureAwait(false))
+                throw new MonitoringApiException(403, "sensor_alert_authority_required");
+            await using var scope = identityScopes.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<SensorStore>();
+            NetRatel.Shared.Contracts.Sensors.SensorDefinition sensor;
+            try { sensor = await store.GetAsync(tenantId, ruleId, cancellationToken).ConfigureAwait(false); }
+            catch (SensorStoreException) { throw new MonitoringApiException(404, "monitoring_resource_not_found"); }
+            var series = SensorMonitoringRule.Key(tenantId, new(sensor.SensorId, condition, sensor.Settings.Source));
+            if (series.AgentId != agentId || !sensor.Settings.Conditions.Any(item => item.ConditionId == condition))
+                throw new MonitoringApiException(404, "monitoring_resource_not_found");
+            return new(series, request.OccurrenceId, RequireOperator(user, request.Reason), request.Reason, request.ExpectedStateRevision,
+                request.ExpectedConfigurationRevision, request.ExpectedOperatorRevision, OperatorDisplayName(user));
+        }
         var offline = MonitoringOfflinePresentation.IsSeries(new(tenantId, ruleId, agentId, resourceKey));
         await RequireAsync(user, permission, offline ? new(tenantId, MonitoringResourceKind.Rule, ruleId) :
             new(tenantId, MonitoringResourceKind.Series, ruleId, agentId, resourceKey), cancellationToken).ConfigureAwait(false);

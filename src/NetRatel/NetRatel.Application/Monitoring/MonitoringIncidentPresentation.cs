@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text;
 using NetRatel.Shared.Client;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.Sensors;
 
 namespace NetRatel.Application.Monitoring;
 
@@ -16,7 +17,9 @@ public static class MonitoringIncidentPresentation
         var evidence = occurrence.RaisedEvidence;
         var offline = evidence.OfflineSummary;
         var isOffline = MonitoringOfflinePresentation.IsSeries(series);
-        var name = isOffline ? "Monitored clients" : Compact(Clean(identity?.DisplayName, 160, "Client details unavailable"), 256);
+        var sensor = rule.Sensor;
+        var name = isOffline ? "Monitored clients" : sensor is { Origin.Source.AgentId: null } ? "Server" :
+            Compact(Clean(identity?.DisplayName, 160, "Client details unavailable"), 256);
         var host = isOffline || string.IsNullOrWhiteSpace(identity?.Hostname) ? null : Compact(Clean(identity.Hostname, 160, ""), 256);
         if (identity?.Deleted is true) name = Compact(Clean(name + " (deleted)", 200, "Deleted client"), 256);
         var tenant = Compact(Clean(tenantName, 96, "Tenant details unavailable"), 192);
@@ -25,7 +28,8 @@ public static class MonitoringIncidentPresentation
         var facts = evidence.DiskFacts is { TotalBytes: > 0 } disk && disk.FreeBytes <= disk.TotalBytes ? disk : null;
         var percent = rule.Condition.Kind == MonitoringMetricKind.DiskFreePercent ? evidence.NumericValue :
             facts is null ? (double?)null : 100d * facts.FreeBytes / facts.TotalBytes;
-        var formatted = isOffline ? offline?.Summary ?? "Client availability unavailable" : rule.Condition.Kind switch
+        var formatted = sensor is not null && evidence.Sensor is { } result ? SensorValue(sensor, result, evidence.NumericValue) :
+            isOffline ? offline?.Summary ?? "Client availability unavailable" : rule.Condition.Kind switch
         {
             MonitoringMetricKind.DiskFreePercent or MonitoringMetricKind.DiskFreeSpace when percent is { } free =>
                 Number(free) + "% free (" + Number(100 - free) + "% used)",
@@ -34,14 +38,17 @@ public static class MonitoringIncidentPresentation
             _ when evidence.NumericValue is { } number => Number(number) + "%",
             _ => "Measured value unavailable"
         };
-        var condition = isOffline ? "Offline for " + Seconds(rule.OfflineGraceSeconds ?? MonitoringOfflinePresentation.DefaultGraceSeconds) :
+        var condition = sensor is not null ? SensorConditionText(sensor, recovery: false) :
+            isOffline ? "Offline for " + Seconds(rule.OfflineGraceSeconds ?? MonitoringOfflinePresentation.DefaultGraceSeconds) :
             Condition(rule, recovery: false);
-        var recovery = isOffline ? "Client availability restored" : Condition(rule, recovery: true);
-        var title = isOffline ? $"{rule.Severity} · Client availability · {offline?.OfflineCount - offline?.SuppressedCount ?? 0} offline" :
+        var recovery = sensor is not null ? SensorConditionText(sensor, recovery: true) :
+            isOffline ? "Client availability restored" : Condition(rule, recovery: true);
+        var title = sensor is not null ? $"{rule.Severity} · {rule.Name} · {formatted}" :
+            isOffline ? $"{rule.Severity} · Client availability · {offline?.OfflineCount - offline?.SuppressedCount ?? 0} offline" :
             rule.Condition.Kind is MonitoringMetricKind.DiskFreePercent or MonitoringMetricKind.DiskFreeSpace
                 ? $"{rule.Severity} · {host ?? name} · {mount} · {formatted}"
                 : $"{rule.Severity} · {host ?? name} · {rule.Name} · {formatted}";
-        string? clientUrl = null, alertUrl = null;
+        string? clientUrl = null, alertUrl = null, sensorUrl = null;
         var unavailableLinkReason = "configure the public Web base";
         try
         {
@@ -52,13 +59,28 @@ public static class MonitoringIncidentPresentation
                 var client = $"{web}/clients?tenantId={series.TenantId.ToString(CultureInfo.InvariantCulture)}&clientId={series.AgentId:D}";
                 if (alert.Length <= MonitoringPresentationSnapshot.MaximumLinkLength) alertUrl = alert;
                 else unavailableLinkReason = "the public Web link exceeds the presentation limit";
-                if (!isOffline && client.Length <= MonitoringPresentationSnapshot.MaximumLinkLength) clientUrl = client;
+                if (!isOffline && series.AgentId != Guid.Empty && client.Length <= MonitoringPresentationSnapshot.MaximumLinkLength) clientUrl = client;
+                if (sensor is not null)
+                {
+                    var sensorLink = $"{web}/sensors?tenantId={series.TenantId.ToString(CultureInfo.InvariantCulture)}&sensorId={sensor.Origin.SensorId:D}";
+                    if (sensorLink.Length <= MonitoringPresentationSnapshot.MaximumLinkLength) sensorUrl = sensorLink;
+                }
             }
         }
         catch (ArgumentException) { unavailableLinkReason = "the configured public Web base is invalid"; }
-        var lines = new List<string> { "Tenant: " + tenant, isOffline ? "Client availability" : "Client: " + name };
+        var lines = new List<string> { "Tenant: " + tenant, sensor is not null ? "Execution location: " + name :
+            isOffline ? "Client availability" : "Client: " + name };
         if (host is not null && host != name) lines.Add("Hostname: " + host);
-        if (isOffline) lines.Add(offline?.Summary ?? "Affected clients unavailable");
+        if (sensor is not null)
+        {
+            lines.Add("Sensor: " + Clean(rule.Name, 128, "Sensor"));
+            lines.Add("Target: " + sensor.TargetLabel);
+            lines.Add("Condition: " + Clean(sensor.Condition.Name, 128, "Availability"));
+            lines.Add("Measured: " + formatted);
+            lines.Add("Poll interval: " + Seconds(sensor.IntervalSeconds));
+            lines.Add("Consecutive qualifying polls: " + (evidence.Sensor?.ConsecutiveCount ?? 0).ToString(CultureInfo.InvariantCulture));
+        }
+        else if (isOffline) lines.Add(offline?.Summary ?? "Affected clients unavailable");
         else
         {
             lines.Add("Resource: " + mount);
@@ -75,6 +97,7 @@ public static class MonitoringIncidentPresentation
         lines.Add("Observed: " + evidence.ObservedAtUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture));
         lines.Add("Raised: " + occurrence.RaisedAtUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture));
         if (clientUrl is not null) lines.Add("Open client: " + clientUrl);
+        if (sensorUrl is not null) lines.Add("Open sensor: " + sensorUrl);
         if (alertUrl is not null) lines.Add("Open alert: " + alertUrl);
         else lines.Add("Links unavailable: " + unavailableLinkReason + ".");
         var snapshot = new MonitoringPresentationSnapshotDto(MonitoringPresentationSnapshot.CurrentVersion, series.TenantId,
@@ -107,6 +130,22 @@ public static class MonitoringIncidentPresentation
     }
 
     private static string Seconds(double value) => Number(value) + " seconds";
+    private static string SensorValue(MonitoringSensorRule sensor, MonitoringSensorEvidence evidence, double? value)
+    {
+        if (sensor.Condition.Threshold is { } threshold && value is { } observed)
+            return Number(observed) + " " + threshold.Channel;
+        return evidence.Measurements.HttpStatus is { } status ? "HTTP " + status.ToString(CultureInfo.InvariantCulture) :
+            evidence.Failure.ToString();
+    }
+
+    private static string SensorConditionText(MonitoringSensorRule sensor, bool recovery)
+    {
+        var condition = sensor.Condition;
+        var polls = recovery ? condition.RecoveryCount : condition.BreachCount;
+        if (condition.Threshold is not { } threshold) return $"{polls} consecutive {(recovery ? "successful" : "failed")} polls";
+        var above = (threshold.Direction == SensorThresholdDirection.Above) != recovery;
+        return $"{threshold.Channel} {(above ? "above" : "below")} {Number(recovery ? threshold.RecoveryValue : threshold.BreachValue)} for {polls} consecutive polls";
+    }
     private static string Number(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
     public static string Bytes(double value) => value >= 1024d * 1024 * 1024 ? Number(value / (1024d * 1024 * 1024)) + " GiB" :
         value >= 1024 * 1024 ? Number(value / (1024 * 1024)) + " MiB" : value >= 1024 ? Number(value / 1024) + " KiB" : Number(value) + " bytes";
