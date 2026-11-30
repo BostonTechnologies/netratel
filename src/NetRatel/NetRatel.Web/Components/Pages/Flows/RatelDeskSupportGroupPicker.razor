@@ -123,7 +123,7 @@
             using var api = HttpClientFactory.CreateClient("FlowsApi");
             var path = $"api/v1/tenants/{scope.Tenant}/flows/connectors/{scope.Connector:D}/support-groups?";
             if (scope.Revision is { } revision) path += $"revision={revision}&";
-            var search = query.Length == 0 ? "" : $"&q={Uri.EscapeDataString(query)}";
+            var search = $"&q={Uri.EscapeDataString(query)}";
             var result = await api.GetFromJsonAsync<RatelDeskSupportGroupResult>(path + $"take={PageSize}" + search, token);
             RatelDeskSupportGroupResult? selected = null;
             if ((revalidate || !_selectionChecked) && scope.SelectedId is { } id && result?.Status == RatelDeskSupportGroupStatus.Available)
