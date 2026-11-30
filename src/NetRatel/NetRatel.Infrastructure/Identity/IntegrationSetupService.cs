@@ -26,9 +26,10 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
             throw IntegrationCredentialGrantValidationException.Invalid("resource", "integration_resource_invalid");
         if (!ReviewedMcpAccessExpiry.IsSupported(request.ExpiresAtUtc))
             throw IntegrationCredentialGrantValidationException.Invalid("expiresAtUtc", "integration_expiry_invalid");
-        if (!await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
+        if (principal.FindFirstValue("netratel_principal_id") is not { } owner ||
+            !await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
             throw new UnauthorizedAccessException();
-        await validator.ValidateAsync(principal, request, ct).ConfigureAwait(false);
+        await validator.ValidateAsync(IntegrationCredentialGrantValidator.OwnerPrincipal(owner), request, ct).ConfigureAwait(false);
         var scopes = request.Grants.Select(g => g.TenantId).Concat((request.InstancePermissions?.Count ?? 0) > 0 ? [0] : []).Distinct().ToArray();
         ValidatePolicyScopes(scopes, approved);
         foreach (var policy in approved)

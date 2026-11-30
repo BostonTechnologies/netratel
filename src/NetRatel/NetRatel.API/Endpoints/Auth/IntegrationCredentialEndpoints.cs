@@ -178,6 +178,7 @@ public static partial class IntegrationCredentialEndpoints
             }
 
             var create = ToCreateRequest(request);
+            var durableOwner = IntegrationCredentialGrantValidator.OwnerPrincipal(owner);
             try
             {
                 IntegrationCredentialSecret created;
@@ -186,7 +187,7 @@ public static partial class IntegrationCredentialEndpoints
                     if (request.SetupRequestId is null || request.Policies is null || !request.ConfirmPolicies ||
                         !environment.IsProduction() && !environment.IsDevelopment())
                     {
-                        await validator.ValidateAsync(principal, create, ct).ConfigureAwait(false);
+                        await validator.ValidateAsync(durableOwner, create, ct).ConfigureAwait(false);
                         return IntegrationPairingFailureResponses.CredentialFailure(context,
                             IntegrationPairingFailure.ForCode("integration_policies_required", "policies") with { Field = "policies" }, StatusCodes.Status400BadRequest);
                     }
@@ -195,7 +196,7 @@ public static partial class IntegrationCredentialEndpoints
                 }
                 else
                 {
-                    await validator.ValidateAsync(principal, create, ct).ConfigureAwait(false);
+                    await validator.ValidateAsync(durableOwner, create, ct).ConfigureAwait(false);
                     created = await credentials.CreateAsync(owner, create, ct).ConfigureAwait(false);
                 }
                 context.Response.Headers.CacheControl = "no-store";

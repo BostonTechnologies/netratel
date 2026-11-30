@@ -63,7 +63,6 @@ public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContex
             throw IntegrationCredentialGrantValidationException.Invalid("grants", "integration_tenant_unavailable");
         // One snapshot per scope retains the permission/tenant intersection without a
         // database round trip for every selected permission.
-        var durable = OwnerPrincipal(owner);
         var blocked = new List<IntegrationCredentialBlockedScope>();
         if (instance.Count > 0)
             await CheckPermissionsAsync(instance, null).ConfigureAwait(false);
@@ -80,8 +79,8 @@ public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContex
 
         async Task CheckPermissionsAsync(IEnumerable<string> permissions, int? tenantId)
         {
-            var snapshot = await access.GetSnapshotAsync(durable, tenantId, cancellationToken).ConfigureAwait(false);
-            if (snapshot.IsInstanceAdministrator) return;
+            var snapshot = await access.GetSnapshotAsync(principal, tenantId, cancellationToken).ConfigureAwait(false);
+            if (snapshot.IsLegacyOperator || snapshot.IsInstanceAdministrator) return;
             var missing = permissions.Where(permission => !snapshot.Permissions.Contains(permission)).Order(StringComparer.Ordinal).ToArray();
             if (missing.Length > 0) blocked.Add(new(tenantId ?? 0, missing));
         }

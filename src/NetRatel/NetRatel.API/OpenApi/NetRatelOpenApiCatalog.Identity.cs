@@ -99,7 +99,7 @@ public static partial class NetRatelOpenApiCatalog
                     "Returns the current UTC server reference, calendar-month choices and maximum expiry."),
                 new("POST", "/{credentialId}/rotation", "Rotate an integration key",
                     "Starts or retries a protected key handoff for the signed-in owner. Requires the credential revision and a request UUID."),
-                new("POST", "/{credentialId}/rotation/{requestId}/acknowledge", "Complete an integration key rotation",
+                new("POST", "/{credentialId}/rotation/{requestId:guid}/acknowledge", "Complete an integration key rotation",
                     "Acknowledges the current protected handoff and retires the previous key in a planned rotation."),
                 new("POST", "/{credentialId}/expiry/preview", "Review an integration credential expiry extension",
                     "Previews the exact UTC expiry and effective policy deadlines for the signed-in owner's active credential."),
