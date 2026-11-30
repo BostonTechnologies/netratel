@@ -14,7 +14,7 @@ namespace NetRatel.API.Endpoints.Monitoring;
 
 public static class SensorEndpoints
 {
-    private const string DiscoveryPolicy = "SensorTenantDiscovery";
+    internal const string DiscoveryPolicy = "SensorTenantDiscovery";
     private const string Read = NetRatelPermissions.SensorRead;
     private const string Manage = NetRatelPermissions.SensorManage;
     private const string Run = NetRatelPermissions.SensorRun;
@@ -110,7 +110,7 @@ public static class SensorEndpoints
 
     private static void Document<T>(RouteHandlerBuilder route, string permission, string summary, string description) =>
         route.RequireAuthorization(permission).Produces<T>().ProducesProblem(400).ProducesProblem(403).ProducesProblem(404)
-            .ProducesProblem(409).ProducesProblem(429).WithApiDocumentation(NetRatelOpenApiCatalog.Tag.Sensors, summary, description);
+            .ProducesProblem(409).ProducesProblem(422).ProducesProblem(429).WithApiDocumentation(NetRatelOpenApiCatalog.Tag.Sensors, summary, description);
 
     internal static async Task<IResult> ExecuteAsync<T>(Func<Task<T>> execute)
     {

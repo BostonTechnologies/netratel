@@ -46,6 +46,7 @@ message SensorGatewayPoll {
   int64 revision = 5;
   string lease_id = 6;
   bool test_only = 7;
+  string scope_fingerprint = 8;
 }
 
 message SensorGatewayOffer {

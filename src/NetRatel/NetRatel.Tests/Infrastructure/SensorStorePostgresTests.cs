@@ -106,6 +106,52 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
     }
 
     [Fact]
+    public async Task Client_work_requires_the_committed_connection_and_disconnect_records_unknown()
+    {
+        var connection = await fixture.CreateOrchestratorDatabaseAsync();
+        await using var services = new ServiceCollection().AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection))
+            .BuildServiceProvider();
+        var ownerStore = new ClientConnectionEpochStore(services.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System,
+            new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), TimeSpan.FromSeconds(10)));
+        var client = new ClientKey(11, Guid.NewGuid());
+        var now = DateTimeOffset.UtcNow;
+        var reserved = await ownerStore.ReserveAsync(new(client, Guid.NewGuid(), Guid.NewGuid(), 0, now,
+            now.AddSeconds(30), now.AddMinutes(10), new("sensor-fixture", ["presence"], null)), default);
+        var owner = Assert.IsType<Reservation>(reserved.Reservation).Owner;
+        Assert.Equal(OwnershipDisposition.Accepted,
+            (await ownerStore.CommitAsync(reserved.Reservation!, new(owner, 1, DateTimeOffset.UtcNow), default)).Disposition);
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var clock = new FixtureClock { Now = now };
+        var store = new SensorStore(db, clock);
+        Assert.True(await store.AnnounceClientAsync(11, client.AgentId, owner.Epoch, owner.ConnectionId,
+            SensorLimits.Capability(SensorKind.Http), "fixture", default));
+        Assert.True(await store.SupportsClientSensorAsync(11, client.AgentId, SensorKind.Http, default));
+        var settings = Settings with { Source = new(SensorSourceKind.Client, client.AgentId) };
+        var definition = await store.CreateAsync(11, settings, Operator, default);
+        clock.Now = Assert.Single((await store.ListAsync(11, new(), default)).Items).NextPollUtc!.Value;
+        Assert.Empty(await store.AdmitDueAsync(Budget, default));
+        Assert.Null(await store.TakeClientPollAsync(12, client.AgentId, owner.Epoch, owner.ConnectionId, default));
+        Assert.Null(await store.TakeClientPollAsync(11, client.AgentId, owner.Epoch + 1, owner.ConnectionId, default));
+        var lease = Assert.IsType<SensorPollLease>(await store.TakeClientPollAsync(11, client.AgentId, owner.Epoch, owner.ConnectionId, default));
+        var success = new SensorProbeResult(SensorOutcome.Up, SensorFailure.None, new(HttpStatus: 200));
+        Assert.False(await store.CompleteAsync(lease with { ClientConnectionId = Guid.NewGuid() }, success, clock.Now, default));
+        Assert.True(await store.CompleteAsync(lease, success, clock.Now, default));
+        await db.ClientConnectionOwners.Where(row => row.TenantId == 11 && row.AgentId == client.AgentId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Active, false));
+        clock.Now = clock.Now.AddMinutes(1);
+        Assert.Empty(await store.AdmitDueAsync(Budget, default));
+        Assert.Null(await store.TakeClientPollAsync(11, client.AgentId, owner.Epoch, owner.ConnectionId, default));
+        clock.Now = clock.Now.AddSeconds(settings.TimeoutSeconds + 6);
+        Assert.Empty(await store.AdmitDueAsync(Budget, default));
+        var state = Assert.Single((await store.ListAsync(11, new(), default)).Items);
+        Assert.Equal(definition.SensorId, state.SensorId);
+        Assert.Equal(SensorState.Unknown, state.State);
+        Assert.Equal(SensorFailure.ExecutorUnavailable, state.Latest?.Failure);
+        Assert.Equal(SensorOutcome.Up, state.LastKnownOutcome);
+    }
+
+    [Fact]
     public async Task Accepted_sensor_results_use_shared_occurrences_and_outbox_and_unknown_breaks_recovery()
     {
         var connection = await fixture.CreateOrchestratorDatabaseAsync();

@@ -90,7 +90,9 @@ public sealed partial class MonitoringStore(IServiceScopeFactory scopeFactory, T
     private static MonitoringSeriesState ReadState(MonitoringSeriesRecord row)
     {
         var state = Deserialize<MonitoringSeriesState>(row.StateJson);
-        if (state.Series != new MonitoringSeriesKey(row.TenantId, row.RuleId, row.AgentId, row.ResourceKey) || state.StateRevision != row.StateRevision)
+        var storedKey = new MonitoringSeriesKey(row.TenantId, row.RuleId, row.AgentId, row.ResourceKey);
+        if ((state.Series with { Sensor = null }) != storedKey || state.StateRevision != row.StateRevision ||
+            state.Series.Sensor is { } sensor && state.Series != SensorMonitoringRule.Key(row.TenantId, sensor))
             throw new InvalidOperationException("inconsistent_monitoring_state");
         return state;
     }

@@ -26,7 +26,7 @@ public sealed class SensorRuntimeOptionsValidator : IValidateOptions<SensorRunti
             options.GlobalParallelism is < 1 or > 128 || options.ServerParallelism < 1 ||
             options.ServerParallelism > Math.Min(32, options.GlobalParallelism) || options.TenantParallelism < 1 ||
             options.TenantParallelism > options.GlobalParallelism || options.TargetParallelism < 1 ||
-            options.TargetParallelism > options.TenantParallelism || options.ProtectedHosts.Length > 128 ||
+            options.TargetParallelism > options.TenantParallelism || options.ProtectedHosts.Length > 112 ||
             options.ProtectedNetworks.Length > 128 || options.TenantRetentionDays.Count > 128 ||
             options.TenantRetentionDays.Any(entry => entry.Key <= 0 || entry.Value is < 1 or > SensorLimits.RawRetentionDays))
             return ValidateOptionsResult.Fail("Sensor runtime settings are outside the supported bounds.");

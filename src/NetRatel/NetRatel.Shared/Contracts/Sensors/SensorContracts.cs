@@ -160,7 +160,7 @@ public static class SensorLimits
     public static uint Capability(SensorKind kind) => 1u << ((int)kind - 1);
 }
 
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, AllowOutOfOrderMetadataProperties = true)]
 [JsonSerializable(typeof(SensorSettings))]
 [JsonSerializable(typeof(SensorTargetApproval))]
 [JsonSerializable(typeof(SensorProbeResult))]

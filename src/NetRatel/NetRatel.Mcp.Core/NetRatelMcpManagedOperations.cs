@@ -43,6 +43,11 @@ public sealed partial class NetRatelMcpOperationalTools
         bool confirm = false, CancellationToken cancellationToken = default) =>
         ManagedOperationAsync("netratel_monitoring", operation, request, confirm, cancellationToken);
 
+    [McpServerTool(UseStructuredContent = true), Description("Read or manage synthetic sensors. Use the exact tenant and sensor, typed probe settings, and current revision. Mutations require confirmation.")]
+    public Task<NetRatelToolResponse> netratel_sensors(string operation, JsonElement? request = null,
+        bool confirm = false, CancellationToken cancellationToken = default) =>
+        ManagedOperationAsync("netratel_sensors", operation, request, confirm, cancellationToken);
+
     [McpServerTool(UseStructuredContent = true), Description("Create and edit inert tenant flow drafts. Read template and connectors, create, edit graph with save_draft and current expectedRevision, validate/dry_run, then explicitly publish. Bind the resulting immutable version through a monitoring rule to execute on alerts; inspect runs and per-action receipts. Published actions can notify Discord/Slack, open RatelDesk incidents or start Netclaw investigations. Mutations require confirm:true and their distinct flow.edit/flow.publish permissions. Delete requires explicit user deletion intent, exact discovered tenant/flow/revision, current delegated flow.delete, Write scope and an allowing destructive AutomationWrite policy. Omit/false confirm for a metadata-only preview; confirm:true rechecks authority. Deletion works across graph generations, stops future processing and retains history under existing retention. Never guess IDs, perform automatic/bulk cleanup, or silently retry a newer revision. After transport uncertainty reconcile the exact same intent via preview before retrying.")]
     public Task<NetRatelToolResponse> netratel_flows(string operation, JsonElement? request = null,
         bool confirm = false, CancellationToken cancellationToken = default) =>

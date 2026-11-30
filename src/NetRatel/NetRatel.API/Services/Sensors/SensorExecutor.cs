@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Options;
 using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
@@ -7,15 +6,17 @@ using NetRatel.Shared.Sensors;
 
 namespace NetRatel.API.Services.Sensors;
 
-public sealed class SensorExecution(SensorSettings settings, SensorTargetPolicyDefinition policy, string? secret)
+public sealed class SensorExecution(SensorSettings settings, SensorTargetPolicyDefinition policy,
+    SensorEgressRestrictions restrictions, string? secret)
 {
     public SensorSettings Settings { get; } = settings;
     public SensorTargetPolicyDefinition Policy { get; } = policy;
+    public SensorEgressRestrictions Restrictions { get; } = restrictions;
     public string? Secret { get; } = secret;
 }
 
 public sealed class SensorExecutor(SensorStore store, SensorAdmission admission, SensorProbeRunner runner,
-    IServiceScopeFactory scopes, TimeProvider timeProvider, IOptionsMonitor<SensorRuntimeOptions> options)
+    IServiceScopeFactory scopes, TimeProvider timeProvider)
 {
     public async Task<SensorExecution?> PrepareAsync(SensorPollLease lease, CancellationToken ct)
     {
@@ -32,9 +33,10 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
         var principal = SensorAdmission.Principal(authority);
         await admission.RequireExecutionAsync(authority, tenantId, ct).ConfigureAwait(false);
         await admission.RequireClientAsync(tenantId, settings.Source, ct).ConfigureAwait(false);
-        var policy = await admission.RequireApprovalAsync(tenantId, settings, ct).ConfigureAwait(false);
+        var restrictions = await admission.RestrictionsAsync(ct).ConfigureAwait(false);
+        var policy = await admission.RequireApprovalAsync(tenantId, settings, ct, restrictions).ConfigureAwait(false);
         var secret = await admission.ResolveSecretAsync(principal, tenantId, settings, ct).ConfigureAwait(false);
-        return new(settings, policy, secret);
+        return new(settings, policy, restrictions, secret);
     }
 
     public async Task RunServerAsync(SensorPollLease lease, CancellationToken ct)
@@ -49,10 +51,9 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
         {
             var prepared = await PrepareAsync(lease, token).ConfigureAwait(false);
             if (prepared is null) return;
-            var governingOptions = options.CurrentValue;
-            var policy = admission.AddressScope(prepared.Policy.Approval);
+            var policy = prepared.Restrictions.AddressScope(prepared.Policy.Approval);
             Task<bool> Current(CancellationToken currentToken) =>
-                IsCurrentAsync(lease, prepared, governingOptions, currentToken);
+                IsCurrentAsync(lease, prepared, currentToken);
             using var watch = CancellationTokenSource.CreateLinkedTokenSource(token);
             var invalidated = WatchAsync(Current, watch, lifetime);
             try
@@ -84,19 +85,16 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
         try
         {
             var prepared = await PrepareAsync(tenantId, settings, authority, ct).ConfigureAwait(false);
-            var governing = options.CurrentValue;
-            return await runner.RunAsync(settings, prepared.Policy.Approval, admission.AddressScope(prepared.Policy.Approval), prepared.Secret,
-                async token => ReferenceEquals(governing, options.CurrentValue) &&
-                    await ApprovalIsCurrentAsync(tenantId, prepared, authority, token).ConfigureAwait(false), ct).ConfigureAwait(false);
+            return await runner.RunAsync(settings, prepared.Policy.Approval,
+                prepared.Restrictions.AddressScope(prepared.Policy.Approval), prepared.Secret,
+                token => ApprovalIsCurrentAsync(tenantId, prepared, authority, token), ct).ConfigureAwait(false);
         }
         catch (UnauthorizedAccessException) { return SensorProbeRunner.Unknown(SensorFailure.PolicyDenied); }
         catch (SecretProviderException) { return SensorProbeRunner.Unknown(SensorFailure.CredentialUnavailable); }
     }
 
-    private async Task<bool> IsCurrentAsync(SensorPollLease lease, SensorExecution prepared,
-        SensorRuntimeOptions governingOptions, CancellationToken ct)
+    private async Task<bool> IsCurrentAsync(SensorPollLease lease, SensorExecution prepared, CancellationToken ct)
     {
-        if (!ReferenceEquals(governingOptions, options.CurrentValue)) return false;
         await using var scope = scopes.CreateAsyncScope();
         var currentStore = scope.ServiceProvider.GetRequiredService<SensorStore>();
         if (!await currentStore.IsCurrentAsync(lease, ct).ConfigureAwait(false)) return false;
@@ -116,7 +114,9 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
             await currentAdmission.RequireExecutionAsync(authority, tenantId, ct).ConfigureAwait(false);
             if (prepared.Settings.Target is HttpSensorTarget { Authentication: not null })
                 await currentAdmission.RequireAsync(principal, tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
-            var approval = await currentAdmission.RequireApprovalAsync(tenantId, prepared.Settings, ct).ConfigureAwait(false);
+            var restrictions = await currentAdmission.RestrictionsAsync(ct).ConfigureAwait(false);
+            if (restrictions.Fingerprint != prepared.Restrictions.Fingerprint) return false;
+            var approval = await currentAdmission.RequireApprovalAsync(tenantId, prepared.Settings, ct, restrictions).ConfigureAwait(false);
             return approval.PolicyId == prepared.Policy.PolicyId && approval.Revision == prepared.Policy.Revision;
         }
         catch (UnauthorizedAccessException) { return false; }

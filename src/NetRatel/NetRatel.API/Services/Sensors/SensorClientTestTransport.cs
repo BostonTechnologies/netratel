@@ -112,7 +112,7 @@ public sealed class SensorClientTestTransport(OrchestratorDbContext db, IDataPro
     }
 
     public async Task<bool> CheckAsync(int tenantId, Guid agentId, Guid connectionId, long epoch, Guid testId, Guid leaseId,
-        SensorProbeResult? result, CancellationToken ct)
+        string scopeFingerprint, SensorProbeResult? result, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
         var target = await db.SensorClientTests.AsNoTracking().SingleOrDefaultAsync(row => row.TenantId == tenantId &&
@@ -123,8 +123,9 @@ public sealed class SensorClientTestTransport(OrchestratorDbContext db, IDataPro
         try
         {
             await admission.RequireExecutionAsync(input.Authority, tenantId, ct).ConfigureAwait(false);
-            var policy = await admission.RequireApprovalAsync(tenantId, input.Settings, ct).ConfigureAwait(false);
-            if (policy.PolicyId != target.PolicyId || policy.Revision != target.PolicyRevision)
+            var restrictions = await admission.RestrictionsAsync(ct).ConfigureAwait(false);
+            var policy = await admission.RequireApprovalAsync(tenantId, input.Settings, ct, restrictions).ConfigureAwait(false);
+            if (restrictions.Fingerprint != scopeFingerprint || policy.PolicyId != target.PolicyId || policy.Revision != target.PolicyRevision)
                 throw new UnauthorizedAccessException("sensor_test_policy_changed");
             if (input.Settings.Target is HttpSensorTarget { Authentication: not null })
                 await admission.RequireAsync(SensorAdmission.Principal(input.Authority), tenantId,

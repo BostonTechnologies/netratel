@@ -69,6 +69,7 @@ public sealed class AgentSensorGatewayClient(GatewayClientOptions options, strin
     {
         var poll = offer.Poll;
         if (poll.ConnectionId != session.ConnectionId.ToString("D") || poll.ConnectionEpoch != session.ConnectionEpoch ||
+            poll.ScopeFingerprint.Length != 64 ||
             offer.Deadline is null || offer.ProtectedHosts.Count > 128 || offer.ProtectedNetworks.Count > 128 ||
             offer.Credential.Length > 8192) return;
         var remaining = offer.Deadline.ToDateTimeOffset() - DateTimeOffset.UtcNow;

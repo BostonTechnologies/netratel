@@ -160,8 +160,11 @@ public sealed partial class SensorStore
                 new { sensor.TenantId, sensor.SensorId, DefinitionRevision = sensor.Revision }
                 equals new { current.TenantId, current.SensorId, current.DefinitionRevision } into results
             from latest in results.DefaultIfEmpty()
-            select new ListRow(sensor.SensorId, sensor.Revision, sensor.Name, sensor.Kind, sensor.SourceKind,
-                sensor.AgentId, sensor.TargetLabel, sensor.Tags, !sensor.Enabled ? SensorState.Paused :
+            select new ListRow
+            {
+                SensorId = sensor.SensorId, Revision = sensor.Revision, Name = sensor.Name, Kind = sensor.Kind,
+                SourceKind = sensor.SourceKind, AgentId = sensor.AgentId, TargetLabel = sensor.TargetLabel, Tags = sensor.Tags,
+                State = !sensor.Enabled ? SensorState.Paused :
                     latest == null || latest.FreshUntilUtc < now ? SensorState.Unknown :
                     latest.Outcome == SensorOutcome.Up ?
                         (db.MonitoringSeries.Any(series => series.TenantId == tenantId && series.RuleId == sensor.SensorId &&
@@ -169,14 +172,32 @@ public sealed partial class SensorStore
                             (series.ActiveOccurrenceId != null || series.Phase == MonitoringPhase.Pending))
                             ? SensorState.Degraded : SensorState.Up) :
                     latest.Outcome == SensorOutcome.Down ? SensorState.Down : SensorState.Unknown,
-                latest == null ? null : latest.ReceivedAtUtc, latest == null ? null : latest.ResultJson, sensor.NextSlotUtc,
-                latest == null ? null : latest.LastKnownOutcome, latest == null ? null : latest.LastKnownAtUtc);
+                LastPollUtc = latest == null ? null : latest.ReceivedAtUtc,
+                ResultJson = latest == null ? null : latest.ResultJson,
+                NextSlotUtc = sensor.NextSlotUtc,
+                LastKnownOutcome = latest == null ? null : latest.LastKnownOutcome,
+                LastKnownAtUtc = latest == null ? null : latest.LastKnownAtUtc
+            };
     }
 
     private static string EscapeLike(string input) => input.Replace("\\", "\\\\", StringComparison.Ordinal)
         .Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
 
-    private sealed record ListRow(Guid SensorId, long Revision, string Name, SensorKind Kind, SensorSourceKind SourceKind,
-        Guid? AgentId, string TargetLabel, string[] Tags, SensorState State, DateTimeOffset? LastPollUtc, string? ResultJson,
-        DateTimeOffset? NextSlotUtc, SensorOutcome? LastKnownOutcome, DateTimeOffset? LastKnownAtUtc);
+    private sealed class ListRow
+    {
+        public Guid SensorId { get; init; }
+        public long Revision { get; init; }
+        public required string Name { get; init; }
+        public SensorKind Kind { get; init; }
+        public SensorSourceKind SourceKind { get; init; }
+        public Guid? AgentId { get; init; }
+        public required string TargetLabel { get; init; }
+        public required string[] Tags { get; init; }
+        public SensorState State { get; init; }
+        public DateTimeOffset? LastPollUtc { get; init; }
+        public string? ResultJson { get; init; }
+        public DateTimeOffset? NextSlotUtc { get; init; }
+        public SensorOutcome? LastKnownOutcome { get; init; }
+        public DateTimeOffset? LastKnownAtUtc { get; init; }
+    }
 }

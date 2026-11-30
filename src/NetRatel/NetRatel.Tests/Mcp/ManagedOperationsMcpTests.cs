@@ -41,7 +41,7 @@ public sealed partial class ManagedOperationsMcpTests
         {
             ["netratel_config"] = typeof(ReadOnlyTools), ["netratel_remote_support_v2"] = typeof(MutationTools)
         }, "prod").ToDictionary(tool => tool.ProtocolTool.Name);
-        foreach (var name in new[] { "netratel_services", "netratel_monitoring", "netratel_flows", "netratel_ai", "netratel_software" })
+        foreach (var name in new[] { "netratel_services", "netratel_monitoring", "netratel_sensors", "netratel_flows", "netratel_ai", "netratel_software" })
         {
             var schema = http[name].ProtocolTool.InputSchema;
             schema.GetRawText().Should().Be(stdio[name].ProtocolTool.InputSchema.GetRawText());
@@ -53,6 +53,24 @@ public sealed partial class ManagedOperationsMcpTests
         http["netratel_flows"].ProtocolTool.InputSchema.GetRawText().Should().Contain("InvestigateWithAi").And.Contain("expectedRevision").And.Contain("incidentPresentation").And.Contain("layoutDigest");
         http["netratel_monitoring"].ProtocolTool.InputSchema.GetRawText().Should().Contain("expectedConfigurationRevision");
         http["netratel_ai"].ProtocolTool.InputSchema.GetRawText().Should().Contain("selectedKey").And.Contain("callId");
+    }
+
+    [Theory]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    public async Task Sensor_retirement_preserves_tenant_identity_and_expected_revision(NetRatelMcpTransport transport)
+    {
+        var client = new RecordingClient();
+        var tools = Tools(client, transport);
+        var sensorId = Guid.NewGuid();
+        var request = JsonSerializer.SerializeToElement(new { tenantId = 17, sensorId, data = new { expectedRevision = 4 } });
+        Assert.True((await tools.netratel_sensors("delete", request)).RequiresConfirmation);
+        Assert.True((await tools.netratel_sensors("delete", request, confirm: true)).Success);
+        Assert.Equal(2, client.Calls.Count);
+        var sent = client.Calls[1];
+        Assert.EndsWith("/netratel_sensors/delete", sent.Path);
+        Assert.Equal(sensorId.ToString("D"), sent.Body!["request"]!["sensorId"]!.GetValue<string>());
+        Assert.Equal(4, sent.Body["request"]!["data"]!["expectedRevision"]!.GetValue<int>());
     }
 
     [Theory]
