@@ -88,6 +88,7 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
             migrationBuilder.Sql("""
                 DO $$
                 BEGIN
+                    LOCK TABLE "RemoteSupportSessions" IN ACCESS EXCLUSIVE MODE;
                     IF EXISTS (SELECT 1 FROM "RemoteSupportSessions" WHERE "ContractVersion" = 3) THEN
                         RAISE EXCEPTION 'Remote Support V3 history exists. Roll back the application with the additive schema in place.';
                     END IF;
