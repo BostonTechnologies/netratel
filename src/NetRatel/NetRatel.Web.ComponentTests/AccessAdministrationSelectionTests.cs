@@ -1,5 +1,6 @@
 using Bunit;
 using AwesomeAssertions;
+using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using MudBlazor.Services;
@@ -106,6 +107,36 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Oidc_profile_search_and_assignment_keep_identical_labels_bound_to_the_selected_issuer()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        var access = new DelayedAccessAdministrationApiService { ShowExternalPrincipal = true };
+        Services.AddSingleton<IAccessAdministrationApiService>(access);
+        Services.GetRequiredService<NavigationManager>().NavigateTo("/admin/access?principalId=external-other");
+        access.Complete("external-other", "Existing scoped role");
+
+        var cut = Render<AccessAdministration>();
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Existing scoped role"));
+        var search = cut.FindComponents<MudTextField<string>>().Single(field => field.Instance.Label == "Find an OIDC user");
+        search.Find("input").Input("duplicate@example.test");
+        cut.WaitForAssertion(() => cut.FindAll("[data-testid^='access-user-external-']").Should().HaveCount(2));
+        cut.Find("[data-testid='access-user-external-other']").TextContent.Should().Contain("https://second.example.test");
+        search.Find("input").Input("Duplicate Operator");
+        cut.WaitForAssertion(() => cut.FindAll("[data-testid^='access-user-external-']").Should().HaveCount(2));
+
+        var role = cut.FindComponent<MudSelect<string>>();
+        await cut.InvokeAsync(() => role.Instance.ValueChanged.InvokeAsync("role"));
+        cut.Find("[data-testid='access-add-assignment']").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            access.Assigned.Should().Be(("external-other", "role", (int?)7));
+            cut.Find("[data-testid='access-assignment-scope']").TextContent.Should().Be("Tenant Seven");
+        });
+    }
+
+    [Fact]
     public void Slow_previous_selection_cannot_replace_the_current_users_assignments()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
@@ -139,10 +170,12 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
             {
                 ["principal-a"] = new(TaskCreationOptions.RunContinuationsAsynchronously),
                 ["external-principal"] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+                ["external-other"] = new(TaskCreationOptions.RunContinuationsAsynchronously),
                 ["principal-b"] = new(TaskCreationOptions.RunContinuationsAsynchronously)
             };
 
         public (string DisplayName, string Email)? Created { get; private set; }
+        public (string PrincipalId, string RoleId, int? TenantId)? Assigned { get; private set; }
         public int? LastRoleScope { get; private set; }
         public int? LastUserScope { get; private set; }
         public TaskCompletionSource<IReadOnlyList<LocalUserAccessDto>>? PendingUsers { get; set; }
@@ -153,7 +186,7 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default)
         {
             LastRoleScope = tenantId;
-            return Task.FromResult<IReadOnlyList<AccessRoleDto>>([]);
+            return Task.FromResult<IReadOnlyList<AccessRoleDto>>([new("role", "Scoped role", null, false, false, 0, [])]);
         }
 
         public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
@@ -173,7 +206,9 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
 
         public Task<IReadOnlyList<ExternalPrincipalAccessDto>> GetExternalPrincipalsAsync(int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ExternalPrincipalAccessDto>>(ShowExternalPrincipal && tenantId == 7
-                ? [new("external-principal", "https://identity.example.test", "operator-a")] : []);
+                ? [new("external-principal", "https://identity.example.test", "operator-a", "Duplicate Operator", "duplicate@example.test"),
+                    new("external-other", "https://second.example.test", "operator-a", "Duplicate Operator", "duplicate@example.test"),
+                    new("external-unprofiled", "https://second.example.test", "unprofiled")] : []);
 
         public Task<LocalAccountActivationDto> CreateLocalUserAsync(string displayName, string email, CancellationToken cancellationToken = default)
         {
@@ -184,7 +219,11 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         public Task<IReadOnlyList<RoleAssignmentDto>> GetAssignmentsAsync(string principalId, int? tenantId, CancellationToken cancellationToken = default) =>
             _assignments[principalId].Task;
 
-        public Task AssignAsync(string principalId, string roleId, int? tenantId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task AssignAsync(string principalId, string roleId, int? tenantId, CancellationToken cancellationToken = default)
+        {
+            Assigned = (principalId, roleId, tenantId);
+            return Task.CompletedTask;
+        }
 
         public Task RemoveAssignmentAsync(string principalId, string assignmentId, CancellationToken cancellationToken = default) => Task.CompletedTask;
 

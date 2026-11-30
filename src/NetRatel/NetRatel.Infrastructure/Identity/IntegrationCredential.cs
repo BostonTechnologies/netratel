@@ -1,9 +1,9 @@
 namespace NetRatel.Infrastructure.Identity;
 
 /// <summary>
-/// An opaque, one-time-revealed automation credential owned by an application
-/// principal. The bearer secret is deliberately never retained; only its
-/// SHA-256 verifier is stored.
+/// An opaque automation credential owned by an application principal. Keys
+/// are verified using SHA-256 hashes. A rotation delivery is protected until
+/// acknowledgement or the end of its bounded recovery window.
 /// </summary>
 public sealed class IntegrationCredential
 {

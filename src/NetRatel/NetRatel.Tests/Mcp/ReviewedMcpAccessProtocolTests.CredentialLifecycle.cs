@@ -84,17 +84,19 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         await using var oldClient = await ConnectAsync(oldHttp, ct);
         var catalog = await oldClient.ListToolsAsync(cancellationToken: ct);
         Assert.Contains(catalog, tool => tool.Name == "netratel_flows");
-        Assert.True((await OperationAsync(oldClient, "netratel_auth", "status", new { }, ct)).GetProperty("success").GetBoolean());
-        var discovery = await OperationAsync(oldClient, "netratel_tenants", "list", new { }, ct);
-        Assert.True(discovery.GetProperty("success").GetBoolean());
+        Assert.Contains(HttpStatusCode.OK, transport.Statuses);
+        AssertSuccessful(await OperationAsync(oldClient, "netratel_auth", "status", null, ct));
+        var discovery = await OperationAsync(oldClient, "netratel_tenants", "list", null, ct);
+        AssertSuccessful(discovery);
         foreach (var tenant in selected)
         {
             Assert.Contains($"Synthetic tenant {tenant}", discovery.GetProperty("data").GetRawText());
-            Assert.True((await OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = tenant }, ct)).GetProperty("success").GetBoolean());
+            AssertSuccessful(await OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = tenant }, ct));
         }
         Assert.False((await OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = 706 }, ct)).GetProperty("success").GetBoolean());
         var preview = await OperationAsync(oldClient, "netratel_flows", "delete",
             new { tenantId = selected[0], flowId, data = new { expectedRevision = 4 } }, ct);
+        Assert.True(preview.GetProperty("requiresConfirmation").GetBoolean());
         Assert.True(preview.GetProperty("data").GetProperty("requiresConfirm").GetBoolean());
         Assert.Null((await db.FlowDefinitions.AsNoTracking().SingleAsync(ct)).DeletedAtUtc);
         if (assignment is not null)
@@ -106,7 +108,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             Assert.False(rejected.GetProperty("success").GetBoolean());
             identity.PrincipalRoleAssignments.Add(assignment);
             await identity.SaveChangesAsync(ct);
-            Assert.True((await OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct)).GetProperty("success").GetBoolean());
+            AssertSuccessful(await OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct));
         }
 
         await scope.ServiceProvider.GetRequiredService<IMcpOperatorPolicyAdministration>().CreateAsync(new("Synthetic explicit deny",
@@ -123,12 +125,12 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         var rotated = await lifecycle.RotateAsync(owner, issued.CredentialId, new(rotationId, current.LifecycleRevision!, IntegrationKeyRotationMode.Planned), ct);
         using var newHttp = CredentialTransport(mcp, rotated.Key.Secret, out _);
         await using var newClient = await ConnectAsync(newHttp, ct);
-        Assert.True((await OperationAsync(newClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct)).GetProperty("success").GetBoolean());
+        AssertSuccessful(await OperationAsync(newClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct));
         await lifecycle.AcknowledgeRotationAsync(owner, issued.CredentialId, rotationId, rotated.ConfirmationRevision, ct);
         var failed = await Record.ExceptionAsync(() => OperationAsync(oldClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct));
         Assert.NotNull(failed);
         Assert.Contains(HttpStatusCode.Unauthorized, transport.Statuses);
-        Assert.True((await OperationAsync(newClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct)).GetProperty("success").GetBoolean());
+        AssertSuccessful(await OperationAsync(newClient, "netratel_flows", "list", new { tenantId = selected[0] }, ct));
         Assert.False((await OperationAsync(newClient, "netratel_flows", "list", new { tenantId = selected[1] }, ct)).GetProperty("success").GetBoolean());
         Assert.Equal(before, await db.McpOperatorPolicies.AsNoTracking().OrderBy(policy => policy.Id).Select(policy => policy.Id).ToArrayAsync(ct));
     }
@@ -250,11 +252,22 @@ public sealed partial class ReviewedMcpAccessProtocolTests
     private static Task<McpClient> ConnectAsync(HttpClient client, CancellationToken ct) => McpClient.CreateAsync(
         new HttpClientTransport(new() { Endpoint = new Uri(client.BaseAddress!, "/mcp"), TransportMode = HttpTransportMode.StreamableHttp }, client), cancellationToken: ct);
 
-    private static async Task<JsonElement> OperationAsync(McpClient client, string tool, string operation, object request, CancellationToken ct)
+    private static async Task<JsonElement> OperationAsync(McpClient client, string tool, string operation, object? request, CancellationToken ct)
     {
-        var result = await client.CallToolAsync(tool, new Dictionary<string, object?>
-        { ["operation"] = operation, ["request"] = request, ["confirm"] = false }, cancellationToken: ct);
+        var arguments = new Dictionary<string, object?> { ["operation"] = operation };
+        if (request is not null)
+            arguments["request"] = request;
+        var result = await client.CallToolAsync(tool, arguments, cancellationToken: ct);
         return result.StructuredContent ?? throw new InvalidOperationException("The native call returned no structured result.");
+    }
+
+    private static void AssertSuccessful(JsonElement result)
+    {
+        if (result.GetProperty("success").GetBoolean())
+            return;
+
+        var failure = result.GetProperty("failure");
+        Assert.Fail($"{failure.GetProperty("requiredOperation").GetString()} failed with {failure.GetProperty("code").GetString()} ({failure.GetProperty("layer").GetString()}).");
     }
 
     private sealed class TransportEvidence(HttpMessageHandler inner) : DelegatingHandler(inner)

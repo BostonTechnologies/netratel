@@ -149,7 +149,7 @@ Review an extension while the credential is active. An eligible setup-managed Al
 
 Web sign-in mode and HTTP MCP ingress authentication are independent. To use a NetRatel `nrt_ic_…` credential, configure [Local credential MCP mode](local-credential-mode.md); a Hybrid Web login does not select that MCP mode automatically.
 
-In **Integrations → API & MCP credentials → Create credential**, choose **HTTP MCP gateway** and follow **Connection → Server access → Tenant access → Policies → Review & create**. Enter the verified `/mcp` URL and exact UTC expiry. Select instance permissions under **Server access**, then add named tenants and select their permissions separately. Either scope may be empty; choose at least one permission overall. Back/Next retains the draft.
+In **Integrations → API & MCP credentials → Create credential**, choose **HTTP MCP gateway** and follow **Connection → Server access → Tenant access → Policies → Review & create**. Enter the verified `/mcp` URL and select a calendar-month expiry or enter an exact UTC instant. Select instance permissions under **Server access** and add named tenants, or choose **Select server and all eligible tenants** to populate both scopes at once. Review each scope's permissions. Choose at least one permission overall. Moving between steps retains the draft.
 
 On **Policies**, inspect one named base policy for each selected tenant and a separate **Server access** base. **All access** includes every supported operation within the selected grants and removes discretionary policy limits. Inspect its scope before approval, or choose **Read only** or custom operation families and limits. Policy expiry cannot exceed credential expiry. Creating policies also requires current policy-administration authority.
 
@@ -157,7 +157,7 @@ The final review groups the connection, server scope, named tenants, selected gr
 
 For a first flow read, select **Read flows** (`flow.read`) under exactly the intended tenant and **Discover MCP capabilities** (`mcp.discovery.read`) under **Server-level access**. A credential with only server grants still lacks the tenant grant for that read, even if server-level `flow.read` is selected. The Policies step creates the matching explicitly approved base policies together with the credential. Customer credentials do not need every server permission or `mcp.policy.admin` for this workflow.
 
-A credential created with **Create credential** belongs to the signed-in account that creates it. Local and OIDC logins are separate principals, and their credential lists are owner-scoped. Its owner must have the current durable NetRatel permissions for the requested access. Selecting a grant or approving a policy does not create missing owner role assignments. **Admin → Access** currently lists local users; assignments for an OIDC principal require the authenticated [access-administration API](../operations/rbac.md).
+A credential created with **Create credential** belongs to the signed-in account that creates it. Local and OIDC logins are separate principals, and their credential lists are owner-scoped. Setup identifies the exact owner and any scopes that lack durable NetRatel permissions. An authorized administrator can open the owner in **Admin → Access**, verify an OIDC account's issuer and subject, and review any required [role assignment](../operations/rbac.md). After remediation, recheck the saved draft before issuing a key.
 
 ### Edit an existing credential's access in the browser
 
