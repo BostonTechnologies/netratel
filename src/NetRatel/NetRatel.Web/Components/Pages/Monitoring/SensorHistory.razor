@@ -1,0 +1,90 @@
+@using NetRatel.Shared.Contracts.Sensors
+
+@if (Availability.Length != 0)
+{
+    <section class="sensor-history" aria-labelledby="sensor-availability">
+        <h3 id="sensor-availability">Availability and coverage</h3>
+        <div role="img" aria-label="@CoverageSummary" class="sensor-bins">
+            @foreach (var point in Availability)
+            {
+                <span title="@BucketLabel(point)" data-state="@(point.Expected == 0 || point.Expected == point.Unknown ? "unknown" : point.Down == 0 ? "up" : "down")"></span>
+            }
+        </div>
+        <p>@CoverageSummary</p>
+        @if (Availability.Any(point => point.P95Milliseconds is not null))
+        {
+            var max = Availability.Max(point => point.P95Milliseconds ?? 0);
+            <h3>Successful poll duration</h3>
+            <div role="img" aria-label="@($"95th percentile duration by time bucket, highest {max:0.#} milliseconds")" class="sensor-latency">
+                @foreach (var point in Availability)
+                {
+                    <span title="@BucketLabel(point)" style="@($"--height:{Height(point, max)}%")"></span>
+                }
+            </div>
+        }
+    </section>
+}
+<section class="sensor-history" aria-labelledby="sensor-samples">
+    <h3 id="sensor-samples">Poll diagnostics</h3>
+    @if (Samples.Count == 0) { <p role="status">No samples in this range.</p> }
+    else
+    {
+        <table>
+            <thead><tr><th scope="col">Slot (UTC)</th><th scope="col">Outcome</th><th scope="col">Reading</th><th scope="col">Diagnostic</th></tr></thead>
+            <tbody>
+                @foreach (var sample in Samples)
+                {
+                    <tr @key="sample.PollId"><td>@sample.SlotUtc.UtcDateTime.ToString("dd MMM HH:mm:ss") @if (sample.Trigger == SensorTrigger.Manual) { <small>Manual</small> }</td>
+                        <td>@sample.Result.Outcome</td><td>@Measurement(sample.Result)</td><td>@FailureText(sample.Result.Failure)</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</section>
+
+@code {
+    [Parameter] public IReadOnlyList<SensorSample> Samples { get; set; } = [];
+    [Parameter] public SensorAvailabilityPoint[] Availability { get; set; } = [];
+
+    private string CoverageSummary
+    {
+        get
+        {
+            var expected = Availability.Sum(point => point.Expected);
+            var up = Availability.Sum(point => point.Up);
+            var known = up + Availability.Sum(point => point.Down);
+            if (expected == 0) return "No eligible completed polls in this range.";
+            var availability = known == 0 ? "Availability unavailable" : $"Availability {up * 100d / known:0.#}%";
+            return $"{availability} · Coverage {known * 100d / expected:0.#}% · {expected - known} unknown slots";
+        }
+    }
+    private static string Height(SensorAvailabilityPoint point, double maximum) => point.P95Milliseconds is { } value
+        ? (maximum == 0 ? 2 : Math.Max(2, value * 100 / maximum)).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "0";
+    private static string BucketLabel(SensorAvailabilityPoint point) =>
+        $"{point.FromUtc.UtcDateTime:dd MMM HH:mm} UTC · {point.Up} up, {point.Down} down, {point.Unknown} unknown" +
+        (point.P95Milliseconds is { } value ? $" · p95 {value:0.#} ms" : "");
+
+    public static string Measurement(SensorProbeResult? result)
+    {
+        var measurements = result?.Measurements;
+        if (measurements is null) return "—";
+        if (measurements.HttpStatus is { } status)
+            return measurements.TotalMilliseconds is { } elapsed ? $"HTTP {status} · {elapsed:0.#} ms" : $"HTTP {status}";
+        if (measurements.CertificateDaysRemaining is { } remaining) return $"{remaining:0.#} days remaining";
+        if (measurements.DnsAnswers is { } answers) return $"{answers} answers";
+        if ((measurements.RoundTripMilliseconds ?? measurements.ConnectMilliseconds ?? measurements.TotalMilliseconds) is { } time)
+            return $"{time:0.#} ms";
+        return "—";
+    }
+
+    public static string FailureText(SensorFailure failure) => failure switch
+    {
+        SensorFailure.None => "—",
+        SensorFailure.ExecutorUnavailable => "Execution Client unavailable",
+        SensorFailure.PolicyDenied => "Target policy blocked the probe",
+        SensorFailure.CredentialUnavailable => "Credential unavailable",
+        SensorFailure.Unsupported => "Probe type unavailable on this executor",
+        SensorFailure.MissedDeadline => "Execution deadline elapsed",
+        _ => failure.ToString()
+    };
+}

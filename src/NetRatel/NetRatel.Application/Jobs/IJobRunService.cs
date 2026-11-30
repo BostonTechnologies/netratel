@@ -58,6 +58,8 @@ public sealed record JobRunInfo(
     public int TargetCount { get; init; }
     public int EffectiveConcurrency { get; init; }
     public JobRunNodeCountsDto? NodeCounts { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduledJobRunDto? Scheduling { get; init; }
 }
 
 

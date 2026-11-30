@@ -6,7 +6,7 @@ namespace NetRatel.Web.Services;
 public static class IntegrationCredentialExpiry
 {
     // The generated preset starts at the same representable instant shown to the reviewer.
-    public static DateTimeOffset Reference(DateTimeOffset clockReading) => new(clockReading.UtcTicks - clockReading.UtcTicks % TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
+    public static DateTimeOffset Reference(DateTimeOffset clockReading) => IntegrationCredentialLifetime.Reference(clockReading);
     public static DateTimeOffset ThirtyDaysFrom(DateTimeOffset reference)
     {
         reference = reference.ToUniversalTime();

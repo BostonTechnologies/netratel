@@ -73,12 +73,13 @@
                         @if (_externalPrincipals.Count > 0)
                         {
                             <MudText Typo="Typo.h6">OIDC users</MudText>
+                            <MudTextField T="string" Label="Find an OIDC user" @bind-Value="_oidcSearch" Immediate="true" Clearable="true" />
                             <MudList T="ExternalPrincipalAccessDto" Dense="true">
-                                @foreach (var principal in _externalPrincipals)
+                                @foreach (var principal in _externalPrincipals.Where(MatchesOidcSearch))
                                 {
                                     <MudListItem Value="principal" OnClick="@(() => SelectUserAsync(principal.PrincipalId))" data-testid="@($"access-user-{principal.PrincipalId}")">
-                                        <MudText>@principal.Subject</MudText>
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary">@principal.Issuer</MudText>
+                                        <MudText Style="overflow-wrap:anywhere">@principal.Label</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap:anywhere">@principal.Email @principal.Issuer · @principal.Subject</MudText>
                                     </MudListItem>
                                 }
                             </MudList>
@@ -94,6 +95,16 @@
                         }
                         else
                         {
+                            @if (_externalPrincipals.FirstOrDefault(principal => principal.PrincipalId == _selectedPrincipalId) is { } oidc)
+                            {
+                                <MudText Typo="Typo.subtitle2" Style="overflow-wrap:anywhere">@oidc.Label</MudText>
+                                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap:anywhere">@oidc.Email @oidc.Issuer · @oidc.Subject</MudText>
+                            }
+                            else if (_users.FirstOrDefault(user => user.PrincipalId == _selectedPrincipalId) is { } local)
+                            {
+                                <MudText Typo="Typo.subtitle2">@local.DisplayName</MudText>
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">@local.Email</MudText>
+                            }
                             <MudGrid Spacing="2" Class="mb-3">
                                 <MudItem xs="12" md="6">
                                     <MudSelect T="string" Label="Role" @bind-Value="_draftRoleId" data-testid="access-assignment-role">
@@ -141,6 +152,9 @@
     private IReadOnlyList<AccessTenantDto> _tenants = [];
     private IReadOnlyList<RoleAssignmentDto> _assignments = [];
     private string? _selectedPrincipalId;
+    private string? _oidcSearch;
+    private string? _lastRequestedPrincipal;
+    [SupplyParameterFromQuery(Name = "principalId")] public string? RequestedPrincipal { get; set; }
     private string? _draftRoleId;
     private int? _scopeTenantId;
     private bool _isInstanceAdministrator;
@@ -185,6 +199,22 @@
 
         _assignments = assignments;
     }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (RequestedPrincipal is not { } id || _lastRequestedPrincipal == id) return;
+        _lastRequestedPrincipal = id;
+        if (_users.Any(user => user.PrincipalId == id) || _externalPrincipals.Any(principal => principal.PrincipalId == id))
+            await SelectUserAsync(id);
+        else if (!_loading) Snackbar.Add("The linked principal is unavailable in this Access scope.", Severity.Warning);
+    }
+
+    private bool MatchesOidcSearch(ExternalPrincipalAccessDto principal) => string.IsNullOrWhiteSpace(_oidcSearch) ||
+        principal.Label.Contains(_oidcSearch, StringComparison.OrdinalIgnoreCase) ||
+        principal.Email?.Contains(_oidcSearch, StringComparison.OrdinalIgnoreCase) == true ||
+        principal.Issuer.Contains(_oidcSearch, StringComparison.OrdinalIgnoreCase) ||
+        principal.Subject.Contains(_oidcSearch, StringComparison.OrdinalIgnoreCase) ||
+        principal.PrincipalId.Equals(_oidcSearch, StringComparison.Ordinal);
 
     private async Task CreateLocalUserAsync()
     {

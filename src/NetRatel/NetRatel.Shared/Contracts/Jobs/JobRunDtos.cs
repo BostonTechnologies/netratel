@@ -67,6 +67,8 @@ public record JobRunDto(
     public int TargetCount { get; init; }
     public int EffectiveConcurrency { get; init; }
     public JobRunNodeCountsDto? NodeCounts { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduledJobRunDto? Scheduling { get; init; }
     public IReadOnlyList<JobRunNodeDto>? Nodes { get; init; }
     public int NodesTotalCount { get; init; }
 }
@@ -91,6 +93,8 @@ public record JobStepRunDto(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ObservedExecutionIdentity? ObservedIdentity { get; init; }
+    public string? RequestedExecutor { get; init; }
+    public string? ResolvedEngine { get; init; }
 }
 
 public sealed record PagedJobRunsDto(

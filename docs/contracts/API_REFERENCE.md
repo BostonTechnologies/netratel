@@ -5,50 +5,96 @@ its Scalar reference UI at `/api/docs/`. Both routes are anonymous so an
 operator can inspect the contract before signing in; calling a protected
 operation remains subject to the API's normal authorization boundary.
 
-The UI is hosted by the Web application but reads the document through the
-same-origin API proxy. It does not proxy credentials or store a server-side
-secret. Scalar's **Try it** therefore uses the browser's normal same-origin
-request rules, including antiforgery and an existing local or OIDC browser
-session where that is the supported credential.
+The Web application serves the UI and proxies the document on the same origin.
+Use the server selected in Scalar as the base URL and keep each operation's
+version prefix in its path. The `v1` document describes the published API,
+including `/api/v2` routes. Call `GET /api/v1/system/version` for the installed
+product build.
 
-## Stable catalog
+## Navigate the reference
 
-The release-generated document assigns every operation a deterministic ID and
-one of these tags:
+Expand a functional group and then a child tag. Each operation appears under one
+tag. Use search to find an operation by its summary or path. Scalar lists schemas
+under **Models** and offers a JSON download from the introduction.
 
-- Authentication/Accounts
-- Setup/Instance
-- Tenants/Access
-- Clients/Enrollment
-- Telemetry/Logs
-- Scripts/Commands
-- Jobs/Tasks
-- Files/Terminal
-- Remote Support
-- Integrations/MCP
-- Health/Diagnostics
+| Functional group | Includes |
+| --- | --- |
+| Getting Started | Setup status and installed product version |
+| Identity & Access | Sign-in, accounts, roles, integration credentials and device pairing |
+| Tenants & Configuration | Tenant settings, instance configuration and branding |
+| Secrets & Execution Credentials | Secrets, vault connections and tenant execution accounts |
+| Clients & Fleet | Client records, enrollment, installs, services, updates, inventory and offboarding |
+| Automation & Execution | Jobs and runs, execution groups, tasks, requests, scripts and Flows |
+| Remote Operations | Commands, terminals, files, remote support and computer use |
+| Monitoring & Telemetry | Monitoring, alerts, historical metrics, Client data and dashboard |
+| Integrations & Notifications | RatelDesk, system pairing, external orchestration, notifications and delivery |
+| AI Assistant | Netclaw, investigations, prompts and AI-agent diagnostics |
+| MCP & Operator Tools | Delegation, policy administration, operator v2 tools and managed application operations |
+| Reporting & Search | Global search and related automation resources |
+| System & Diagnostics | Health probes and signing diagnostics |
 
-Tags improve navigation only. They do not rename routes, environment-variable
-aliases, cookies, MCP tool names, native Client enrollment paths, or existing
-request/response contracts.
+The document preserves the operation IDs. Scalar links to operations can include
+the child tag slug. If an old link no longer opens the operation, search for its
+method and path and copy the current link. Clients generated with a tag-based
+grouping option may generate different classes or modules.
 
-## Authentication shown by the reference
+## Authentication and scope
 
-The document describes the credential boundary for each operation rather than
-applying a blanket bearer requirement:
+The authentication alternatives shown on each operation describe the credentials
+it accepts. Local sign-in uses a browser session. When using **Try it** on the same
+origin, authenticate first. Supply `X-NetRatel-Account-Request` with value `1` for
+local-session writes that require the account-request CSRF check. OIDC uses a
+bearer access token, and Hybrid enables both sign-in methods. Use a scoped API
+integration credential where the operation lists that alternative.
 
-- Anonymous setup/status, discovery, branding, and explicitly public routes
-  declare no credential.
-- Local-account routes use the protected browser-session cookie.
-- Interactive operator routes use the configured OIDC bearer boundary.
-- M2M-only and delegated MCP routes use their dedicated bearer credentials.
-- Native Client/agent and machine-token routes show their separate bearer
-  schemes.
+Native Clients, machine callers and paired services have separate credential
+boundaries. A v1 pairing setup call requires the applicable peer proof. A paired
+business operation checks the current saved connection and scopes. HTTP MCP
+ingress credentials are purpose-bound. Operator routes also check the delegated
+caller, requested operation and target where applicable. Keep deployment
+credentials in approved client storage.
 
-An integration credential is purpose-scoped. A normal API credential is not
-an HTTP-MCP credential, and the HTTP-MCP exchange routes remain the only
-place the delegated credential is accepted. Do not paste deployment secrets
-into the reference UI.
+Provide tenant and resource IDs allowed by your current grants. Use the paging
+convention described on each operation. Repeat cursor queries with the same
+filters and sort. Check the HTTP status and use the response's error code or
+correlation reference when supplied.
+
+## Maintain the catalog
+
+[NetRatelOpenApiCatalog](../../src/NetRatel/NetRatel.API/OpenApi/NetRatelOpenApiCatalog.cs)
+owns the groups, child tags and order used by the generated document and Scalar.
+Choose an existing tag when registering a new documented operation. Attach one
+`WithApiDocumentation` call to the operation, alongside its authorization and
+response metadata. The established version endpoint uses this pattern.
+
+```csharp
+group.MapGet("/version", ReadVersion)
+    .AllowAnonymous()
+    .WithApiDocumentation(
+        NetRatelOpenApiCatalog.Tag.VersionAndCapabilities,
+        "Read the installed product version",
+        "Returns the API build's release version and available source and build provenance.");
+```
+
+For an existing route already assigned in a catalog file, update its entry or
+move the assignment to endpoint metadata in the same change. If a new domain needs
+a tag, add its descriptor under the appropriate group, give it a short description,
+and update the generated-document expectations. Add specific constraints, paging
+or lifecycle details where the handler supports them. Use synthetic examples.
+
+Run the focused tests from the repository root with the pinned SDK and Docker
+available to the API test fixture.
+
+```bash
+dotnet test --project src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj \
+  -c Release --filter-class NetRatelOpenApiTaxonomyTests ReleaseOpenApiDocumentTests
+tools/ci/validate-layout.sh
+```
+
+Open `/api/docs/` through the Web gateway when changing the taxonomy or UI. Check
+the sidebar, search, operation links and a supported test request. See
+[CLI and stdio MCP](../integrations/CLI_AND_MCP.md) and
+[HTTP MCP setup](../mcp-http/setup.md) for runnable integration guidance.
 
 ## Client install link contract
 
@@ -179,9 +225,9 @@ See [Flows](../operations/FLOWS.md) for durable admission, replay, recovery and 
 
 ## Release verification
 
-The protected release and PR workflows validate the generated surface with
-the normal build/test matrix, Scalar Web routing, local-first browser journey,
-and source/release-image OIDC Compose smoke. For runnable deployment and
+The fast PR and main workflows run the generated-document and Web-proxy
+regressions. The existing optional browser and Compose checks cover deployment
+journeys. For runnable deployment and
 credential examples, use [first-run setup](../deployment/FIRST_RUN_SETUP.md),
 [configuration](../deployment/CONFIGURATION.md), [self-hosting](../deployment/SELF_HOSTING.md), and
 [CLI and MCP](../integrations/CLI_AND_MCP.md).
@@ -235,3 +281,15 @@ original durable key ring alongside the database; missing keys fail recovery
 with a value-free error. The migration refuses destructive downgrade once
 protected payloads exist. See [self-hosting](../deployment/SELF_HOSTING.md)
 for durable storage and backup requirements.
+
+## Recurring job schedules
+
+Job definitions return a canonical cron expression, named time zone, server-owned
+revision and activation state, next due UTC instant, and previous occurrence.
+Schedule validation and preview use `POST /api/v1/jobs/schedule/preview`.
+The existing definition write operations accept the same schedule input. A
+standalone schedule update uses `PUT /api/v1/jobs/{id}/schedule` and activation
+uses `POST /api/v1/jobs/{id}/schedule/activate`. The tenant-filtered outcome
+ledger is available at `GET /api/v1/jobs/{id}/schedule/occurrences`.
+See [recurring schedules](../operations/JOBS.md#recurring-schedules) for
+request examples and upgrade behavior.

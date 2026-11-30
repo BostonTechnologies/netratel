@@ -162,9 +162,7 @@ public sealed class AgentTelemetryGatewayServiceTests
         await call.RequestStream.WriteAsync(hello);
         (await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
         call.ResponseStream.Current.Accepted.AcceptedCapabilities.Should().BeEmpty();
-        await call.RequestStream.WriteAsync(ServicesFrame(key, connection, 1));
-        var read = async () => await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-        (await read.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.FailedPrecondition);
+        await AssertServicesFrameRejectedAsync(call, ServicesFrame(key, connection, 1), StatusCode.FailedPrecondition);
         services.Chunks.Should().BeEmpty();
     }
 
@@ -198,10 +196,30 @@ public sealed class AgentTelemetryGatewayServiceTests
                     State = ServiceState.Stopped, ObservedAtUtc = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
                 });
         if (defect == "missing-unconfirmed") frame.ServicesChunk.Services[0].State = ServiceState.Missing;
-        await call.RequestStream.WriteAsync(frame);
-        var read = async () => await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
-        (await read.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(expected);
+        await AssertServicesFrameRejectedAsync(call, frame, expected);
         services.Chunks.Should().BeEmpty();
+    }
+
+    private static async Task AssertServicesFrameRejectedAsync(AsyncDuplexStreamingCall<AgentTelemetryFrame, GatewayTelemetryFrame> call,
+        AgentTelemetryFrame frame, StatusCode expected)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var writeFailure = await Record.ExceptionAsync(() => call.RequestStream.WriteAsync(frame, timeout.Token));
+        timeout.Token.ThrowIfCancellationRequested();
+        if (writeFailure is not null)
+        {
+            var rpc = Assert.IsType<RpcException>(writeFailure);
+            if (rpc.StatusCode != expected)
+            {
+                // TestServer can close the rejected request pipe before the write finishes.
+                rpc.StatusCode.Should().Be(StatusCode.Cancelled);
+                rpc.Status.DebugException.Should().BeAssignableTo<OperationCanceledException>();
+            }
+        }
+        var responseFailure = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(timeout.Token));
+        timeout.Token.ThrowIfCancellationRequested();
+        responseFailure.StatusCode.Should().Be(expected);
     }
 
     private static AgentTelemetryFrame ServicesFrame(ClientKey client, Guid connection, ulong sequence) => new()

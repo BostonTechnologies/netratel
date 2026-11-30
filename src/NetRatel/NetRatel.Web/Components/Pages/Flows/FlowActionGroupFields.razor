@@ -35,8 +35,12 @@
             }
             @if (action.Kind == FlowActionKind.RatelDeskIncident)
             {
+                <RatelDeskSupportGroupPicker TenantId="TenantId" ConnectorId="action.ConnectorId"
+                    ConnectorRevision="action.ConnectorRevision" Value="action.SupportGroup"
+                    SourceContext="@(string.Join(",", IncidentSourceKinds))" Disabled="Disabled"
+                    Changed="group => UpdateAsync(action with { SupportGroup = group })" />
                 <FlowIncidentTemplateFields TenantId="TenantId" ConnectorId="action.ConnectorId" Presentation="action.IncidentPresentation"
-                    SourceKinds="IncidentSourceKinds" Disabled="Disabled" Changed="reference => UpdateAsync(action with { IncidentPresentation = reference })" />
+                    SupportGroup="action.SupportGroup" SourceKinds="IncidentSourceKinds" Disabled="Disabled" Changed="reference => UpdateAsync(action with { IncidentPresentation = reference })" />
             }
             <button type="button" @onclick="() => RemoveAsync(action.Id)" data-testid="flow-action-remove">Remove action</button>
         </fieldset>
@@ -64,7 +68,7 @@
 
     private Task ChangeKindAsync(FlowActionTargetDto action, ChangeEventArgs args) =>
         Enum.TryParse<FlowActionKind>(args.Value?.ToString(), out var kind) && Enum.IsDefined(kind)
-            ? UpdateAsync(action with { Kind = kind, ConnectorId = null, ConnectorRevision = null, Name = null, IncidentPresentation = null }) : Task.CompletedTask;
+            ? UpdateAsync(action with { Kind = kind, ConnectorId = null, ConnectorRevision = null, Name = null, IncidentPresentation = null, SupportGroup = null }) : Task.CompletedTask;
 
     private Task SelectTargetAsync(FlowActionTargetDto action, ChangeEventArgs args)
     {
@@ -75,7 +79,8 @@
 
     private Task UpdateTargetAsync(FlowActionTargetDto action, FlowConnectorReferenceDto? target) =>
         UpdateAsync(action with { ConnectorId = target?.Id, ConnectorRevision = target is { Revision: > 0 } ? target.Revision : null, Name = target?.Name,
-            IncidentPresentation = action.ConnectorId == target?.Id ? action.IncidentPresentation : null });
+            IncidentPresentation = action.ConnectorId == target?.Id ? action.IncidentPresentation : null,
+            SupportGroup = action.ConnectorId == target?.Id ? action.SupportGroup : null });
 
     private Task UpdateAsync(FlowActionTargetDto action) => Disabled ? Task.CompletedTask :
         Changed.InvokeAsync(Node with { Actions = (Node.Actions ?? []).Select(current => current.Id == action.Id ? action : current).ToArray() });

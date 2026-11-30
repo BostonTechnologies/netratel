@@ -11,7 +11,7 @@ using System.Text.Json;
 namespace NetRatel.Infrastructure.Services;
 
 public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefaultProtection? secretDefaults = null,
-    ITenantSecretService? vault = null) : IJobDefinitionService
+    ITenantSecretService? vault = null, IJobShellCompatibility? shellCompatibility = null) : IJobDefinitionService
 {
     private readonly OrchestratorDbContext _db = db;
     private static readonly JsonSerializerOptions ProviderDefaultJson = new(JsonSerializerDefaults.Web);
@@ -72,6 +72,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             UpdatedAtUtc = now
         };
 
+        ApplyScheduleState(job, command.ScheduleState);
         _db.Jobs.Add(job);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
@@ -114,11 +115,19 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (command.Name is not null) job.Name = command.Name.Trim();
         if (command.FolderPath is not null) job.FolderPath = NormalizeFolder(command.FolderPath);
         if (command.Description is not null) job.Description = NormalizeNullable(command.Description);
-        if (command.TenantId.HasValue) job.TenantId = command.TenantId;
+        if (command.TenantId.HasValue && command.TenantId != job.TenantId)
+        {
+            job.TenantId = command.TenantId;
+            job.LastScheduleOccurrenceAtUtc = null;
+            job.LastScheduleOccurrenceJson = null;
+        }
         if (command.Target is null && command.ClientIdentity is not null) job.ClientIdentity = command.ClientIdentity.Trim();
         if (command.OptionsJson is not null) job.OptionsJson = NormalizeNullable(command.OptionsJson);
+        ApplyScheduleState(job, command.ScheduleState);
         job.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
+        if (shellCompatibility is not null)
+            await ValidateShellsAsync(job, await _db.JobSteps.AsNoTracking().Where(step => step.JobId == job.Id).ToArrayAsync(ct), ct);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Map(job);
@@ -146,6 +155,9 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
 
         var retiredAt = DateTimeOffset.UtcNow;
         job.DeletedAtUtc = retiredAt;
+        job.NextScheduledAtUtc = null;
+        if (job.ScheduleActivation == JobScheduleActivation.Active)
+            job.ScheduleActivation = JobScheduleActivation.Disabled;
         job.UpdatedAtUtc = retiredAt;
         var operatorOwner = await _db.McpOperatorJobs.SingleOrDefaultAsync(x => x.JobId == job.Id, ct);
         if (operatorOwner is not null)
@@ -326,6 +338,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             Enabled = command.Enabled ?? true
         };
 
+        await ValidateShellsAsync(job, job.Steps.Append(row), ct);
         _db.JobSteps.Add(row);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
@@ -357,9 +370,24 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (command.PayloadJson is not null) row.PayloadJson = command.PayloadJson;
         if (command.Enabled.HasValue) row.Enabled = command.Enabled.Value;
 
+        if (shellCompatibility is not null)
+        {
+            var job = await _db.Jobs.AsNoTracking().SingleAsync(parent => parent.Id == row.JobId, ct);
+            var otherSteps = await _db.JobSteps.AsNoTracking().Where(step => step.JobId == row.JobId && step.Id != row.Id).ToArrayAsync(ct);
+            await ValidateShellsAsync(job, otherSteps.Append(row), ct);
+        }
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Map(row);
+    }
+
+    private async Task ValidateShellsAsync(JobDefinition job, IEnumerable<JobStepDefinition> steps, CancellationToken ct)
+    {
+        if (shellCompatibility is null) return;
+        var enabled = steps.Where(step => step.Enabled).Select(Map).OrderBy(step => step.Ordinal).ToArray();
+        if (enabled.Length == 0) return;
+        var parameters = await ListParamsAsync(checked((ulong)job.Id), ct);
+        await shellCompatibility.RequireDefinitionAsync(new(Map(job), parameters, enabled), ct);
     }
 
     public async Task<JobStepInfo?> ReorderStepAsync(ulong stepId, int newOrdinal, CancellationToken ct = default)
@@ -489,7 +517,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
     private static string? NormalizeNullable(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static JobDefinitionInfo Map(JobDefinition row)
+    internal static JobDefinitionInfo Map(JobDefinition row)
         => new(
             checked((ulong)row.Id),
             row.Name,
@@ -503,8 +531,18 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             row.AgentId)
         {
             Target = ReadTarget(row.TargetJson),
-            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson)
+            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson),
+            ScheduleState = new(row.ScheduleRevision, row.ScheduleActivation,
+                row.NextScheduledAtUtc, row.LastScheduleOccurrenceJson)
         };
+
+    private static void ApplyScheduleState(JobDefinition job, JobDefinitionScheduleState? state)
+    {
+        if (state is null) return;
+        job.ScheduleRevision = state.Revision;
+        job.ScheduleActivation = state.Activation;
+        job.NextScheduledAtUtc = state.NextScheduledAtUtc;
+    }
 
     private static JobParameterInfo Map(JobParameterDefinition row)
         => new(
@@ -517,7 +555,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             row.Description,
             row.OptionsJson) { HasProtectedDefault = row.ProtectedDefaultValue is not null, ProviderDefault = ReadProviderDefault(row.ProviderDefaultReferenceJson) };
 
-    private static JobStepInfo Map(JobStepDefinition row)
+    internal static JobStepInfo Map(JobStepDefinition row)
         => new(
             checked((ulong)row.Id),
             checked((ulong)row.JobId),
@@ -543,7 +581,9 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             row.AgentId)
         {
             Target = ReadTarget(row.TargetJson),
-            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson)
+            ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson),
+            ScheduleState = new(row.ScheduleRevision, row.ScheduleActivation,
+                row.NextScheduledAtUtc, row.LastScheduleOccurrenceJson)
         };
 
     private static Expression<Func<JobParameterDefinition, JobParameterInfo>> MapParam() =>

@@ -32,24 +32,26 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
     private const string Resource = "https://mcp.example.test/mcp";
 
     [Fact]
-    public async Task Account_endpoint_creates_four_full_tenants_and_server_scope_with_one_protected_handoff()
+    public async Task Account_endpoint_creates_five_full_tenants_and_server_scope_with_one_protected_handoff()
     {
         var connection = await InitializeAsync();
         var protection = new EphemeralDataProtectionProvider();
         await using (var seed = Open(connection, protection))
         {
-            seed.App.Tenants.AddRange(new Tenant { Id = 703, Name = "Customer C" }, new Tenant { Id = 704, Name = "Customer D" });
+            seed.App.Tenants.AddRange(Enumerable.Range(703, 3).Select(id => new Tenant { Id = id, Name = $"Synthetic tenant {id}" }));
             await seed.App.SaveChangesAsync();
         }
         var permissions = IntegrationPermissionCatalog.Delegable.Select(permission => permission.Id).ToArray();
         var request = new IntegrationCredentialCreateRequest("Customer connection", IntegrationCredentialPurpose.HttpMcp, ExactExpiry(),
-            Enumerable.Range(701, 4).SelectMany(id => permissions.Select(permission => new IntegrationCredentialGrantRequest(id, permission))).ToArray(), Resource, permissions);
+            Enumerable.Range(701, 5).SelectMany(id => permissions.Select(permission => new IntegrationCredentialGrantRequest(id, permission))).ToArray(), Resource, permissions);
         var requestId = Guid.NewGuid().ToString("N");
         var body = new IntegrationCredentialEndpoints.CreateIntegrationCredentialRequest(request.Name, request.Purpose, request.ExpiresAtUtc,
             request.Grants, Resource, request.InstancePermissions, requestId, Plan(request), true);
         await using var host = await StartAccountApiAsync(connection, protection);
         using var client = IntegrationCredentialAccessEndpointTests.AccountClient(host, owner: Owner);
         const string path = "/api/v2/account/integration-credentials/";
+        using var preflight = await client.PostAsJsonAsync(path + "setup/preflight", body);
+        Assert.Equal(HttpStatusCode.NoContent, preflight.StatusCode);
         using var invalid = await client.PostAsJsonAsync(path, body with { SetupRequestId = "invalid-setup-id" });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var problem = await invalid.Content.ReadFromJsonAsync<JsonDocument>();
@@ -59,7 +61,7 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var credential = Assert.IsType<IntegrationCredentialSecret>(await created.Content.ReadFromJsonAsync<IntegrationCredentialSecret>());
         using var replay = await client.PostAsJsonAsync(path, body);
-        Assert.Equal(credential, await replay.Content.ReadFromJsonAsync<IntegrationCredentialSecret>());
+        Assert.True(credential == await replay.Content.ReadFromJsonAsync<IntegrationCredentialSecret>(), "Setup replay changed a protected handoff.");
         using var acknowledged = await client.PostAsync(path + $"setup/{requestId}/acknowledge", null);
         Assert.Equal(HttpStatusCode.NoContent, acknowledged.StatusCode);
 
@@ -70,7 +72,7 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
         Assert.Equal(request.Grants.OrderBy(g => g.TenantId).ThenBy(g => g.Permission),
             persisted.Grants.OrderBy(g => g.TenantId).ThenBy(g => g.Permission).Select(g => new IntegrationCredentialGrantRequest(g.TenantId, g.Permission)));
         Assert.Equal(permissions.Order(), persisted.InstanceGrants.Select(g => g.Permission).Order());
-        Assert.Equal(new[] { 0, 701, 702, 703, 704 }, await readback.App.McpOperatorPolicies
+        Assert.Equal(new[] { 0, 701, 702, 703, 704, 705 }, await readback.App.McpOperatorPolicies
             .Where(policy => policy.IntegrationCredentialId == credential.CredentialId && policy.ParentPolicyId == null)
             .OrderBy(policy => policy.TenantId).Select(policy => policy.TenantId).ToArrayAsync());
         Assert.Null((await readback.Identity.IntegrationSetupAttempts.SingleAsync()).ProtectedDelivery);
@@ -206,7 +208,7 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
     }
 
     private static async Task<WebApplication> StartAccountApiAsync(string connection, IDataProtectionProvider protection,
-        SaveChangesInterceptor? interceptor = null)
+        SaveChangesInterceptor? interceptor = null, TimeProvider? clock = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
         builder.WebHost.UseTestServer();
@@ -220,10 +222,11 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
             if (interceptor is not null) options.AddInterceptors(interceptor);
         });
         builder.Services.AddSingleton(protection);
-        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddScoped<IEffectiveAccessService, EffectiveAccessService>();
         builder.Services.AddScoped<IIntegrationCredentialGrantValidator, IntegrationCredentialGrantValidator>();
         builder.Services.AddScoped<IIntegrationCredentialService, IntegrationCredentialService>();
+        builder.Services.AddScoped<IntegrationCredentialLifecycle>();
         builder.Services.AddScoped<IMcpOperatorPolicyAdministration, McpOperatorPolicyAdministration>();
         builder.Services.AddScoped<IMcpOperatorAuthorization, McpOperatorAuthorization>();
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
@@ -281,6 +284,8 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
             failed.Identity.ApplicationPrincipals.Add(new() { Id = ordinaryOwner });
             await failed.Identity.SaveChangesAsync();
             var ordinary = new ClaimsPrincipal(new ClaimsIdentity([new Claim("netratel_principal_id", ordinaryOwner)], "local"));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                failed.Setup.ReviewAsync(ordinary, request with { Purpose = IntegrationCredentialPurpose.Api }, valid, default));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 failed.Setup.CreateAsync(ordinary, id, request, valid, McpOperatorEnvironment.Production, default));
             Assert.Equal("integration_policy_invalid", (await Assert.ThrowsAsync<IntegrationCredentialGrantValidationException>(

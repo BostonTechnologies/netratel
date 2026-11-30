@@ -511,9 +511,10 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
         public AggregateAccess Access { get; } = new();
         public SyntheticGateway Gateway { get; private set; } = null!;
         public ClaimCommitCrash ClaimCrash { get; } = new();
+        public ScheduleTestWakeup Wakeups { get; } = new();
         private ServiceProvider? originalServices;
         public IJobRuntimeRouter NativeRouter => _native;
-        public void UseServices(ServiceProvider services) { originalServices = Services; Services = services; }
+        public void UseServices(ServiceProvider services) { originalServices ??= Services; Services = services; }
         private ActorSystem _actors = null!;
         private NativeRouter _native = null!;
         private static readonly ClaimsPrincipal Principal = new(new ClaimsIdentity([new("netratel_principal_id", "synthetic-manager")], "fixture"));
@@ -529,9 +530,16 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
             services.AddSingleton(new OwnershipPolicy(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10)));
             services.AddSingleton<IClientConnectionEpochStore, ClientConnectionEpochStore>();
             services.AddSingleton<IHttpContextAccessor>(new FixtureHttpContext { HttpContext = new DefaultHttpContext { User = Principal } });
-            services.AddSingleton<IJobAggregateWakeup, NoWakeup>(); services.AddSingleton<JobAuthorityIdGenerator>();
+            services.AddSingleton<IJobAggregateWakeup>(h.Wakeups); services.AddSingleton<JobAuthorityIdGenerator>();
+            services.AddOptions<JobScheduleSettings>();
+            services.AddSingleton<JobScheduleCron>();
+            services.AddScoped<JobScheduleClock>();
+            services.AddScoped<JobScheduleConfiguration>();
+            services.AddScoped<JobScheduleStore>();
+            services.AddScoped<JobScheduleDispatcher>();
             services.AddOptions<JobAggregateOptions>(); services.AddNetRatelJobObservationPersistence();
             services.AddScoped<IJobDefinitionService, JobDefinitionService>(); services.AddScoped<IJobRunService, JobRunService>();
+            services.AddScoped<JobSecretDefaultProtection>();
             services.AddScoped<IScriptService, NoScripts>(); services.AddScoped<IJobExecutionSnapshotCapture, PinnedJobExecutionSnapshotCapture>();
             services.AddScoped<IJobNodeDirectory, JobNodeDirectory>(); services.AddScoped<IJobTargetResolver, JobTargetResolver>();
             services.AddScoped<JobAggregateOrchestrator>(); services.AddScoped<IJobAggregatePump>(provider => provider.GetRequiredService<JobAggregateOrchestrator>());
@@ -575,16 +583,24 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
                     new JobStepDefinition { Id = 43, JobId = 41, Ordinal = 2, Type = 0, Runner = "bash", Command = "printf phase-two", Enabled = true });
                 await db.SaveChangesAsync(ct);
             }
-            var ownership = h.Services.GetRequiredService<IClientConnectionEpochStore>();
             foreach (var agent in h.AgentIds)
-            {
-                h.Clock.Reset(); var now = h.Clock.GetUtcNow(); var client = new ClientKey(7, agent);
-                var reservation = await ownership.ReserveAsync(new(client, Guid.NewGuid(), Guid.NewGuid(), 0, now, now.AddSeconds(30), now.AddMinutes(10), new("synthetic-gateway", ["presence"], null)), ct);
-                reservation.Disposition.Should().Be(OwnershipDisposition.Accepted);
-                var committed = await ownership.CommitAsync(reservation.Reservation!, new(reservation.Reservation!.Owner, 1, now), ct);
-                committed.Disposition.Should().Be(OwnershipDisposition.Accepted); h.Gateway.Owners[client] = committed.Current!.Owner;
-            }
+                await h.ConnectAgentAsync(agent, ct);
             return h;
+        }
+
+        public async Task ConnectAgentAsync(Guid agent, CancellationToken ct)
+        {
+            Clock.Reset();
+            var now = Clock.GetUtcNow();
+            var client = new ClientKey(7, agent);
+            var ownership = Services.GetRequiredService<IClientConnectionEpochStore>();
+            var reservation = await ownership.ReserveAsync(new(client, Guid.NewGuid(), Guid.NewGuid(), 0,
+                now, now.AddSeconds(30), now.AddMinutes(10), new("synthetic-gateway", ["presence"], null)), ct);
+            reservation.Disposition.Should().Be(OwnershipDisposition.Accepted);
+            var admitted = reservation.Reservation!;
+            var committed = await ownership.CommitAsync(admitted, new(admitted.Owner, 1, now), ct);
+            committed.Disposition.Should().Be(OwnershipDisposition.Accepted);
+            Gateway.Owners[client] = committed.Current!.Owner;
         }
         public async Task<JobRunInfo> StartAsync(CancellationToken ct, RunJobRequest? request = null)
         { await using var scope = Services.CreateAsyncScope(); return await scope.ServiceProvider.GetRequiredService<IAkkaJobAuthorityService>().StartAsync(41, request ?? new("synthetic-manager", null, null), ct); }
@@ -680,9 +696,11 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     {
         public bool Allowed = true;
         public bool SecretUseAllowed = true;
+        public string? AdditionalPrincipal { get; set; }
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenant, CancellationToken cancellationToken = default)
             => Task.FromResult(Allowed && (permission != NetRatelPermissions.SecretUse || SecretUseAllowed) &&
-                tenant == 7 && principal.FindFirstValue("netratel_principal_id") == "synthetic-manager");
+                tenant == 7 && principal.FindFirstValue("netratel_principal_id") is { } id &&
+                (id == "synthetic-manager" || id == AdditionalPrincipal));
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenant, CancellationToken cancellationToken = default)
             => Task.FromResult(new EffectiveAccessSnapshot("synthetic-manager", false, false, Allowed ? NetRatelPermissions.All : new HashSet<string>()));
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;

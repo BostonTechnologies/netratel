@@ -27,7 +27,8 @@ public static class McpOperatorOperationCatalog
     [
         .. ManagedOperationCatalog.Operations.Select(operation => new McpOperatorOperationDescriptor(
             operation.Tool, operation.Operation,
-            operation.Tool is "netratel_clients" or "netratel_services" ? McpOperatorOperationFamily.ClientAdministration :
+            operation.Tool == "netratel_jobs" && operation.Mutation ? McpOperatorOperationFamily.JobExecution :
+                operation.Tool is "netratel_clients" or "netratel_services" ? McpOperatorOperationFamily.ClientAdministration :
                 operation.Mutation ? McpOperatorOperationFamily.AutomationWrite : McpOperatorOperationFamily.AutomationRead,
             ManagedConfirmationClass(operation),
             false, operation.Scope, McpOperationMinimumRole.Operator)),
@@ -127,10 +128,13 @@ public static class McpOperatorOperationCatalog
     private static McpOperatorConfirmationClass ManagedConfirmationClass(ManagedOperationDescriptor operation) =>
         (operation.Tool, operation.Operation) switch
         {
+            ("netratel_jobs", "schedule_update" or "schedule_activate") => McpOperatorConfirmationClass.RemoteExecution,
+            ("netratel_sensors", "run" or "test" or "resume") => McpOperatorConfirmationClass.RemoteExecution,
+            ("netratel_sensors", "delete" or "delete_target_policy") => McpOperatorConfirmationClass.Destructive,
             ("netratel_services", "control") or ("netratel_ai", "send" or "respond" or "reconcile") =>
                 McpOperatorConfirmationClass.RemoteExecution,
             ("netratel_ai", "pair") => McpOperatorConfirmationClass.CredentialIssuance,
-            ("netratel_flows", "delete") => McpOperatorConfirmationClass.Destructive,
+            ("netratel_flows", "delete" or "incident_deliveries_resolve") => McpOperatorConfirmationClass.Destructive,
             ("netratel_monitoring", "delete_rule" or "delete_group" or "delete_silence") =>
                 McpOperatorConfirmationClass.Destructive,
             _ => operation.Mutation ? McpOperatorConfirmationClass.StandardMutation : McpOperatorConfirmationClass.None

@@ -64,6 +64,9 @@ public sealed class RatelDeskReceiverHttpPipelineTests
     [InlineData("/api/v1/integrations/netratel/capabilities?token=unexpected")]
     [InlineData("/api/v1/integrations/netratel/capabilities#fragment")]
     [InlineData("/api/v1/integrations/netratel/unknown")]
+    [InlineData("/api/v1/integrations/netratel/queues?take=101")]
+    [InlineData("/api/v1/integrations/netratel/queues?take=25&q=one&q=two")]
+    [InlineData("/api/v1/integrations/netratel/queues?take=1&id=bad%2Fgroup")]
     public async Task Endpoints_outside_the_fixed_protocol_are_rejected_before_HTTP(string suffix)
     {
         using var fixture = new HttpFixture();
@@ -73,6 +76,31 @@ public sealed class RatelDeskReceiverHttpPipelineTests
             peer.ApiBaseUrl + suffix, null, CancellationToken.None));
         Assert.Empty(fixture.Handler.Requests);
         Assert.Empty(fixture.Factory.Names);
+    }
+
+    [Fact]
+    public async Task Queue_lookup_is_bounded_and_receipt_lookup_sends_the_key_in_the_header()
+    {
+        using var fixture = new HttpFixture();
+        var (_, action, prepared) = RatelDeskQueueProtocolTests.Prepare();
+        fixture.Handler.Respond = (_, _) => Task.FromResult(JsonReply(RatelDeskQueueProtocolTests.QueueCapabilityDocument().ToJsonString()));
+        var capability = await fixture.Transport.QueueCapabilitiesAsync(prepared.Peer, Bearer, CancellationToken.None);
+        fixture.Handler.Respond = (_, _) => Task.FromResult(JsonReply("""[{"id":"app-vendor","name":"App & vendor"}]"""));
+        var groups = await fixture.Transport.SearchQueuesAsync(prepared.Peer, capability, Bearer, "App & vendor", null, 50, CancellationToken.None);
+        Assert.Equal("app-vendor", Assert.Single(groups).Id);
+        Assert.EndsWith("/queues?take=50&q=App%20%26%20vendor", fixture.Handler.Requests[1].Uri, StringComparison.Ordinal);
+        fixture.Handler.Respond = (_, _) =>
+        {
+            var reply = JsonReply(Encoding.UTF8.GetString(RatelDeskQueueProtocolTests.Receipt(prepared, action.PresentationPayload!, "app-vendor")));
+            reply.Headers.Location = new Uri(RatelDeskReceiverFixture.Location, UriKind.Relative);
+            return Task.FromResult(reply);
+        };
+        var receipt = await fixture.Transport.LookupAsync(prepared, Bearer, CancellationToken.None);
+        Assert.Equal(RatelDeskReceiverObservationKind.Committed, receipt.Kind);
+        var lookup = fixture.Handler.Requests[2];
+        Assert.Equal(capability.ReceiptEndpoint, lookup.Uri);
+        Assert.Equal(prepared.ReceiverIdempotencyKey, lookup.Key);
+        Assert.Equal(prepared.Peer.SourceInstanceId.ToString("D"), lookup.Source);
     }
 
     [Fact]
@@ -359,6 +387,28 @@ public sealed class RatelDeskReceiverHttpPipelineTests
             if (lease is not null) return (id, lease);
         }
         throw new InvalidOperationException("No connector slot was available below the documented capacity.");
+    }
+
+    [Fact]
+    public async Task Queue_lookup_waits_for_the_active_connector_without_expanding_concurrency()
+    {
+        var limiter = new RatelDeskTransportLimiter();
+        var connector = RatelDeskReceiverFixture.Id(82);
+        using var active = await limiter.TryAcquireAsync(1, connector, CancellationToken.None);
+        Assert.NotNull(active);
+        using var cancellation = new CancellationTokenSource();
+        var canceled = limiter.TryAcquireQueueReadAsync(1, connector, cancellation.Token);
+        Assert.False(canceled.IsCompleted);
+        Assert.Null(await limiter.TryAcquireQueueReadAsync(1, connector, CancellationToken.None));
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
+
+        var waiting = limiter.TryAcquireQueueReadAsync(1, connector, CancellationToken.None);
+        Assert.False(waiting.IsCompleted);
+        active.Dispose();
+        using var read = await waiting;
+        Assert.NotNull(read);
+        Assert.Null(await limiter.TryAcquireAsync(1, connector, CancellationToken.None));
     }
 
     private static Task<HttpResponseMessage> FaultReply(RatelDeskReceiverPreparationV2 prepared, string fault)

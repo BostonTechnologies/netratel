@@ -27,7 +27,14 @@ public sealed record JobDefinitionInfo(
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public JobDefinitionScheduleState? ScheduleState { get; init; }
+
 }
+
+public sealed record JobDefinitionScheduleState(
+    long Revision, JobScheduleActivation Activation, DateTimeOffset? NextScheduledAtUtc,
+    string? PreviousOccurrenceJson = null);
 
 public sealed record JobParameterInfo(
     ulong Id,
@@ -74,6 +81,9 @@ public sealed record CreateJobDefinitionCommand(
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public JobDefinitionScheduleState? ScheduleState { get; init; }
+
 }
 
 public sealed record UpdateJobDefinitionCommand(
@@ -90,6 +100,9 @@ public sealed record UpdateJobDefinitionCommand(
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public JobDefinitionScheduleState? ScheduleState { get; init; }
+
 }
 
 public sealed record AddJobParameterCommand(

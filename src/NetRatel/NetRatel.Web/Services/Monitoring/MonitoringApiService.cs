@@ -121,6 +121,7 @@ public sealed class MonitoringApiService(IHttpClientFactory clients) : IMonitori
         if (cursor is not null) values.Add(new("cursor", cursor));
         if (query.ClientId is { } client) values.Add(new("clientId", client.ToString("D")));
         if (query.Severity is { } severity) values.Add(new("severity", severity.ToString()));
+        if (query.Source is { } source) values.Add(new("source", source.ToString()));
         if (query.Text is { } text) values.Add(new("text", text));
         if (query.FromUtc is { } from) values.Add(new("fromUtc", from.ToString("O", System.Globalization.CultureInfo.InvariantCulture)));
         if (query.ToExclusiveUtc is { } to) values.Add(new("toExclusiveUtc", to.ToString("O", System.Globalization.CultureInfo.InvariantCulture)));

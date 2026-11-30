@@ -193,6 +193,8 @@ public sealed partial class NetRatelMcpOperationalTools
     [McpServerTool(UseStructuredContent = true), Description("Inspect and manage explicitly-owned jobs. The policy-admitted V2 profile (explicitly enabled in Development and default in Production) provides list, get, details, params, steps, create, update, delete, parameter and library-script-step lifecycle through target policy, ETags, preview/confirm, idempotency, immutable audit, and exact script revisions. Development retains its existing read-only job compatibility path.")]
     public Task<NetRatelToolResponse> netratel_jobs(string operation, JsonElement? request = null, bool confirm = false, CancellationToken cancellationToken = default)
     {
+        if (ManagedOperationCatalog.Find("netratel_jobs", operation) is not null)
+            return ManagedOperationAsync("netratel_jobs", operation, request, confirm, cancellationToken);
         if (UsesProductionOperatorRoutes)
         {
             return operation switch

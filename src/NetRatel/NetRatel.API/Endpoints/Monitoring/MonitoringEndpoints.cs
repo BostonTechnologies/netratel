@@ -32,14 +32,14 @@ public static class MonitoringEndpoints
             ExecuteAsync(() => service.GetSummaryAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
         group.MapGet("/series", (int tenantId, HttpContext http, MonitoringApiService service, int? maximumCount, string? cursor,
             MonitoringView? view, Guid? clientId, MonitoringSeverity? severity, string? text, DateTimeOffset? fromUtc,
-            DateTimeOffset? toExclusiveUtc, MonitoringSort? sort, CancellationToken ct) =>
+            DateTimeOffset? toExclusiveUtc, MonitoringSort? sort, MonitoringSource? source, CancellationToken ct) =>
             ExecuteAsync(() => service.GetSeriesAsync(new MonitoringQueryDto(tenantId, view ?? MonitoringView.All, clientId, severity,
-                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50), cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
+                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50) { Source = source }, cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
         group.MapGet("/events", (int tenantId, HttpContext http, MonitoringApiService service, int? maximumCount, string? cursor,
             MonitoringView? view, Guid? clientId, MonitoringSeverity? severity, string? text, DateTimeOffset? fromUtc,
-            DateTimeOffset? toExclusiveUtc, MonitoringSort? sort, CancellationToken ct) =>
+            DateTimeOffset? toExclusiveUtc, MonitoringSort? sort, MonitoringSource? source, CancellationToken ct) =>
             ExecuteAsync(() => service.GetEventsAsync(new MonitoringQueryDto(tenantId, view ?? MonitoringView.All, clientId, severity,
-                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50), cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
+                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50) { Source = source }, cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
         group.MapGet("/published-flows", (int tenantId, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.GetPublishedFlowsAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadOrManagePolicy);
         group.MapGet("/clients", (int tenantId, HttpContext http, MonitoringApiService service, int? maximumCount, string? cursor, string? search, CancellationToken ct) =>

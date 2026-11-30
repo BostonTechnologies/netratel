@@ -22,12 +22,32 @@ public sealed class PairingRatelDeskBindingResolver(IRatelDeskConnectorStore con
             "netratel_to_rateldesk", source, mappingId, connector.Configuration.OrganizationId, connector.Configuration.CustomerId,
             connector.Configuration.AssignedToId, connector.Configuration.CategoryIds.Select(x => x.ToString("D")).Order(StringComparer.Ordinal).ToArray());
     }
-    public async Task<string> GetBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct)
+    public Task<string> GetBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct) =>
+        ResolveBearerAsync(connector, captured, scope, ct, reuseReceiverToken: true);
+
+    public Task VerifyCredentialAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct) =>
+        ResolveBearerAsync(connector, captured, scope, ct, reuseReceiverToken: false);
+
+    public async Task<string?> QueueAdministrationUrlAsync(RatelDeskSemanticPeer captured, CancellationToken ct)
+    {
+        var profile = await profiles.ResolveAsync(captured.LocalTenantId, captured.LinkId!, RatelDeskSupportGroupService.CreateScope, ct);
+        if (profile.Revision != captured.LinkRevision || profile.AuthorityHash != captured.GrantHash ||
+            profile.MappingId != captured.SourceNamespaceId || profile.Credential.ClientId != captured.ClientId ||
+            profile.Peer.ApiOrigin != captured.ApiBaseUrl)
+            throw new UnauthorizedAccessException("captured-connection-no-longer-authorized");
+        var origin = PairingTransport.Origin(profile.Peer.WebOrigin);
+        return $"{origin}/admin/integration?tab=connections&queueMapping={profile.MappingId:D}";
+    }
+
+    private async Task<string> ResolveBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured,
+        string scope, CancellationToken ct, bool reuseReceiverToken)
     {
         var current = await CaptureAsync(connector, connector.Authentication!, captured.SourceInstanceId, ct);
         if (current != captured && !Same(current, captured)) throw new UnauthorizedAccessException("captured-connection-no-longer-authorized");
         var profile = await profiles.ResolveAsync(connector.TenantId, captured.LinkId!, scope, ct);
-        var bearer = await profiles.GetAccessTokenAsync(profile, scope, ct);
+        // Resolve the live profile before and after reuse. The receiver authenticates
+        // its current grant and credential revision on every protected request.
+        var bearer = await profiles.GetAccessTokenAsync(profile, scope, ct, reuseReceiverToken);
         var after = await CaptureAsync(connector, connector.Authentication!, captured.SourceInstanceId, ct);
         if (!Same(after, captured)) throw new UnauthorizedAccessException("connection-changed-during-token-acquisition");
         return bearer;

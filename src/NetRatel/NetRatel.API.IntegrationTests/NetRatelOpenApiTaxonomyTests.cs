@@ -1,0 +1,268 @@
+extern alias WebHost;
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Xunit;
+using Yarp.ReverseProxy.Forwarder;
+using WebEntryPoint = WebHost::NetRatel.Web.Configuration.WebGatewayOptions;
+
+[Trait("category", "integration")]
+[Collection(ApiIntegrationCollection.Name)]
+public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
+{
+    private const string ApiDocumentPath = "/openapi/v1.json";
+    private static readonly string[] GroupOrder =
+    [
+        "Getting Started", "Identity & Access", "Tenants & Configuration",
+        "Secrets & Execution Credentials", "Clients & Fleet", "Automation & Execution",
+        "Remote Operations", "Monitoring & Telemetry", "Integrations & Notifications",
+        "AI Assistant", "MCP & Operator Tools", "Reporting & Search", "System & Diagnostics"
+    ];
+
+    private static readonly HashSet<string> HttpMethods =
+        new(["get", "put", "post", "delete", "options", "head", "patch", "trace", "connect"], StringComparer.Ordinal);
+
+    [Fact]
+    public async Task Production_document_covers_ApiExplorer_and_matches_the_Web_proxy()
+    {
+        using var api = factory.CreateClient();
+        using var document = JsonDocument.Parse(await api.GetStringAsync(ApiDocumentPath));
+
+        AssertTaxonomy(document.RootElement, factory.Services);
+        Assert.DoesNotContain("Development Operator Tools", ReadTagNames(document.RootElement));
+        AssertRepresentativeOperations(document.RootElement.GetProperty("paths"));
+
+        using var regenerated = JsonDocument.Parse(await api.GetStringAsync(ApiDocumentPath));
+        foreach (var key in new[] { "tags", "x-tagGroups", "paths" })
+            Assert.Equal(document.RootElement.GetProperty(key).GetRawText(), regenerated.RootElement.GetProperty(key).GetRawText());
+
+        await using var webRoot = new WebApplicationFactory<WebEntryPoint>();
+        await using var web = webRoot.WithWebHostBuilder(host => host.UseEnvironment(Environments.Production)
+            .ConfigureTestServices(services =>
+                services.AddSingleton<IForwarderHttpClientFactory>(new ApiTestTransport(factory.Server))));
+        using var browser = web.CreateClient();
+        var scalar = await browser.GetStringAsync("/api/docs/");
+        Assert.Contains("<title>NetRatel API</title>", scalar, StringComparison.Ordinal);
+        Assert.Contains("api/openapi/v1.json", scalar, StringComparison.Ordinal);
+
+        var served = JsonNode.Parse(await browser.GetStringAsync("/api/openapi/v1.json"))!.AsObject();
+        var direct = JsonNode.Parse(document.RootElement.GetRawText())!.AsObject();
+        // Server origins are taken from each request by the OpenAPI framework.
+        direct.Remove("servers");
+        served.Remove("servers");
+        Assert.True(JsonNode.DeepEquals(direct, served), "The Web proxy must serve the same generated OpenAPI contract and navigation.");
+    }
+
+    [Fact]
+    public async Task Development_document_classifies_fixture_operations_without_changing_Production_visibility()
+    {
+        await using var development = factory.WithWebHostBuilder(host => host.UseEnvironment(Environments.Development));
+        using var dev = development.CreateClient();
+        using var document = JsonDocument.Parse(await dev.GetStringAsync(ApiDocumentPath));
+        AssertTaxonomy(document.RootElement, development.Services);
+
+        using var prod = factory.CreateClient();
+        using var production = JsonDocument.Parse(await prod.GetStringAsync(ApiDocumentPath));
+        var productionIds = Operations(production.RootElement).Select(item => OperationId(item.Value)).ToHashSet(StringComparer.Ordinal);
+        var developmentOnly = Operations(document.RootElement)
+            .Where(item => !productionIds.Remove(OperationId(item.Value))).ToArray();
+
+        Assert.Empty(productionIds);
+        Assert.NotEmpty(developmentOnly);
+        foreach (var item in developmentOnly)
+        {
+            Assert.True(
+                item.Path.StartsWith("/api/v2/dev-operator-targets", StringComparison.Ordinal) ||
+                item.Path.StartsWith("/api/v2/development/mcp/", StringComparison.Ordinal),
+                $"Unexpected Development-only operation {item.Method} {item.Path}");
+            Assert.Equal("Development Operator Tools", Assert.Single(item.Value.GetProperty("tags").EnumerateArray()).GetString());
+        }
+
+        var paths = document.RootElement.GetProperty("paths");
+        foreach (var path in new[]
+        {
+            "/api/v2/dev-operator-targets/grants",
+            "/api/v2/development/mcp/agents/{tenantId}/{agentId}/files/inline",
+            "/api/v2/development/mcp/agents/{tenantId}/{agentId}/telemetry/stream-window",
+            "/api/v2/development/mcp/agents/{tenantId}/{agentId}/scripts",
+            "/api/v2/development/mcp/agents/{tenantId}/{agentId}/marker-jobs/{scriptId}",
+            "/api/v2/development/mcp/agents/{tenantId}/{agentId}/onboarding/enrollment-codes"
+        })
+        {
+            Assert.True(paths.TryGetProperty(path, out _), $"Development route missing from generated OpenAPI: {path}");
+            Assert.False(production.RootElement.GetProperty("paths").TryGetProperty(path, out _), $"Development route leaked into Production OpenAPI: {path}");
+        }
+    }
+
+    private static void AssertTaxonomy(JsonElement document, IServiceProvider services)
+    {
+        Assert.Equal("NetRatel API", document.GetProperty("info").GetProperty("title").GetString());
+        Assert.Equal("1.0.0", document.GetProperty("info").GetProperty("version").GetString());
+
+        var groupedTags = document.GetProperty("x-tagGroups").EnumerateArray().ToArray();
+        Assert.Equal(GroupOrder, groupedTags.Select(group => group.GetProperty("name").GetString()));
+        var orderedTags = new List<string>();
+        foreach (var group in groupedTags)
+        {
+            var tags = group.GetProperty("tags").EnumerateArray().Select(tag => tag.GetString()!).ToArray();
+            Assert.True(tags.Length > 0, $"Empty navigation group {group.GetProperty("name")}");
+            orderedTags.AddRange(tags);
+        }
+        Assert.Equal(orderedTags.Count, orderedTags.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(orderedTags, ReadTagNames(document));
+        foreach (var tag in document.GetProperty("tags").EnumerateArray())
+            Assert.False(string.IsNullOrWhiteSpace(tag.GetProperty("description").GetString()), $"Missing description for {tag.GetProperty("name")}");
+
+        var tagsUsed = new HashSet<string>(StringComparer.Ordinal);
+        var operationIds = new HashSet<string>(StringComparer.Ordinal);
+        var paths = document.GetProperty("paths").EnumerateObject().ToArray();
+        Assert.Equal(paths.Select(path => path.Name).Order(StringComparer.Ordinal), paths.Select(path => path.Name));
+        foreach (var path in paths)
+        {
+            var methods = path.Value.EnumerateObject().Where(item => HttpMethods.Contains(item.Name)).Select(item => item.Name).ToArray();
+            Assert.Equal(methods.Order(StringComparer.Ordinal), methods);
+        }
+
+        var securitySchemes = document.GetProperty("components").GetProperty("securitySchemes");
+        var expectedOperations = DescribeExpectedOperations(services);
+        foreach (var operation in Operations(document))
+        {
+            var label = $"{operation.Method.ToUpperInvariant()} {operation.Path}";
+            Assert.True(expectedOperations.Remove((operation.Path, operation.Method), out var expectedId), $"Unexpected OpenAPI operation {label}");
+            var id = OperationId(operation.Value);
+            Assert.True(operationIds.Add(id), $"{label} repeats operation ID '{id}'.");
+            Assert.True(expectedId == id, $"Changed operation ID on {label}. Expected {expectedId}, found {id}.");
+            tagsUsed.Add(AssertOperationDocumentation(operation.Value, orderedTags, label));
+            AssertOperationSecurity(operation.Value, securitySchemes, label);
+        }
+
+        Assert.True(expectedOperations.Count == 0, $"ApiExplorer operations missing from OpenAPI: {string.Join(", ", expectedOperations.Keys)}");
+        Assert.Equal(orderedTags.Order(StringComparer.Ordinal), tagsUsed.Order(StringComparer.Ordinal));
+        AssertReferencesResolve(document, document);
+    }
+
+    private static Dictionary<(string Path, string Method), string> DescribeExpectedOperations(IServiceProvider services)
+    {
+        var explorer = services.GetRequiredService<IApiDescriptionGroupCollectionProvider>();
+        var descriptions = explorer.ApiDescriptionGroups.Items.SelectMany(group => group.Items)
+            .Where(item => (item.GroupName is null or "v1") && item.HttpMethod is not null);
+        return descriptions.ToDictionary(
+            endpoint => ("/" + Regex.Replace(endpoint.RelativePath!.Trim('/'), @"\{(\w+):[^}]+\}", "{$1}"), endpoint.HttpMethod!.ToLowerInvariant()),
+            endpoint => endpoint.HttpMethod!.ToLowerInvariant() + "_" +
+                Regex.Replace(endpoint.RelativePath!.ToLowerInvariant(), @"[^\p{L}\p{Nd}]", "_").Trim('_')
+                    .Replace("__", "_", StringComparison.Ordinal));
+    }
+
+    private static string AssertOperationDocumentation(JsonElement value, List<string> knownTags, string label)
+    {
+        Assert.True(value.TryGetProperty("tags", out var tags) && tags.GetArrayLength() == 1,
+            $"{label} needs exactly one canonical documentation assignment. Check for an unmapped or ambiguous route.");
+        var tag = tags[0].GetString()!;
+        Assert.True(knownTags.Contains(tag), $"{label} uses undeclared tag '{tag}'.");
+        Assert.False(tag.Contains('/') || tag is "Other" or "Default" or "Misc", $"{label} uses a placeholder or slash-combined tag '{tag}'.");
+        Assert.True(value.TryGetProperty("summary", out var summary) && !string.IsNullOrWhiteSpace(summary.GetString()),
+            $"{label} needs an action-oriented summary.");
+        Assert.True(value.TryGetProperty("description", out var description) && !string.IsNullOrWhiteSpace(description.GetString()),
+            $"{label} needs an accurate operation description.");
+        return tag;
+    }
+
+    private static void AssertOperationSecurity(JsonElement value, JsonElement securitySchemes, string label)
+    {
+        Assert.True(value.TryGetProperty("security", out var alternatives), $"{label} needs explicit authentication metadata.");
+        foreach (var requirement in alternatives.EnumerateArray())
+        {
+            var scheme = Assert.Single(requirement.EnumerateObject());
+            Assert.True(securitySchemes.TryGetProperty(scheme.Name, out _), $"{label} references an undeclared security scheme '{scheme.Name}'.");
+        }
+    }
+
+    private static void AssertRepresentativeOperations(JsonElement paths)
+    {
+        foreach (var (method, path, tag) in new[]
+        {
+            ("get", "/health/ready", "Health"),
+            ("get", "/api/v1/auth/machine-token/status", "Authentication"),
+            ("put", "/api/v1/tenants/{id}", "Tenant Settings"),
+            ("get", "/api/v1/tenants/{tenantId}/secret-vault/connections", "Secret Providers & Vaults"),
+            ("get", "/api/v1/tenants/{tenantId}/secret-vault/execution-accounts", "Execution Accounts"),
+            ("get", "/api/v1/jobruns/{id}/steps/{ordinal}/logs", "Job Runs"),
+            ("get", "/api/v2/tasks/{id}/logs", "Tasks"),
+            ("delete", "/api/v2/agents/{tenantId}/{agentId}/filesystem/directory", "Files"),
+            ("post", "/api/v2/mcp/operator/agents/{tenantId}/{agentId}/files/delete/confirm", "Operator Remote Operations"),
+            ("post", "/api/v2/gateway-terminal/{sessionId}/close", "Terminal Sessions"),
+            ("post", "/api/v2/mcp/operator/agents/{tenantId}/{agentId}/terminal/sessions/{sessionId}/close", "Operator Remote Operations"),
+            ("put", "/api/v2/tenants/{tenantId}/connectors/notifications/{id}", "Notification Connectors"),
+            ("get", "/api/pairing/v1/directory", "System Pairing"),
+            ("get", "/api/v1/tenants/{tenantId}/flows/connectors/{connectorId}/support-groups", "Flows"),
+            ("put", "/api/v1/tenants/{tenantId}/flows/{flowId}/draft/incident-support-group", "Flows"),
+            ("get", "/api/v1/tenants/{tenantId}/flows/incident-deliveries", "Flows"),
+            ("post", "/api/v1/tenants/{tenantId}/flows/incident-deliveries/resolve", "Flows"),
+            ("get", "/api/v1/ops/ai-agent/logs", "AI Agent Operations"),
+            ("get", "/api/v2/tenants/{tenantId}/monitoring/metrics/settings", "Historical Metrics"),
+            ("get", "/api/v1/auth/http-host/status", "MCP Access & Delegation"),
+            ("get", "/api/v2/mcp/operator/auth/status", "MCP Access & Delegation"),
+            ("get", "/api/v2/mcp-operator/policies", "MCP Policies"),
+            ("get", "/api/v2/mcp/operator/policy/policies", "Operator Policies"),
+            ("post", "/api/v2/mcp/operator/application/{tool}/{operation}", "Managed Application Operations"),
+            ("get", "/api/v1/client-artifacts/{rid}/{version}/onboarding-download", "Installation & Onboarding"),
+            ("get", "/api/v2/client-artifacts/{rid}/{version}/onboarding-download", "Installation & Onboarding"),
+            ("head", "/clients/install/{token}.{extension}", "Installation & Onboarding")
+        })
+        {
+            var actual = Assert.Single(paths.GetProperty(path).GetProperty(method).GetProperty("tags").EnumerateArray()).GetString();
+            Assert.True(actual == tag, $"{method.ToUpperInvariant()} {path} must appear under '{tag}', found '{actual}'.");
+        }
+    }
+
+    private static void AssertReferencesResolve(JsonElement root, JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in node.EnumerateArray()) AssertReferencesResolve(root, item);
+        }
+        if (node.ValueKind != JsonValueKind.Object) return;
+
+        foreach (var property in node.EnumerateObject())
+        {
+            if (property.NameEquals("$ref"))
+            {
+                var reference = property.Value.GetString()!;
+                Assert.StartsWith("#/", reference, StringComparison.Ordinal);
+                var target = root;
+                foreach (var segment in reference[2..].Split('/'))
+                {
+                    var name = segment.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+                    Assert.True(target.TryGetProperty(name, out target), $"Unresolvable OpenAPI reference {reference}");
+                }
+            }
+            else
+            {
+                AssertReferencesResolve(root, property.Value);
+            }
+        }
+    }
+
+    private static string[] ReadTagNames(JsonElement document) =>
+        document.GetProperty("tags").EnumerateArray().Select(tag => tag.GetProperty("name").GetString()!).ToArray();
+
+    private static string OperationId(JsonElement operation) => operation.GetProperty("operationId").GetString()!;
+
+    private static IEnumerable<(string Path, string Method, JsonElement Value)> Operations(JsonElement document) =>
+        from path in document.GetProperty("paths").EnumerateObject()
+        from operation in path.Value.EnumerateObject()
+        where HttpMethods.Contains(operation.Name)
+        select (path.Name, operation.Name, operation.Value);
+
+    private sealed class ApiTestTransport(TestServer server) : IForwarderHttpClientFactory
+    {
+        public HttpMessageInvoker CreateClient(ForwarderHttpClientContext context) => new(server.CreateHandler());
+    }
+}

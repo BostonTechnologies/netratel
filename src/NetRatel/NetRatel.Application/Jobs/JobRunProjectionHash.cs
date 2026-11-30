@@ -34,7 +34,8 @@ public static class JobRunProjectionHash
         }
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            Run = Shape(details.Run, "Environment", "TargetDisplayName", "TargetHostName", "TargetName"),
+            Run = Shape(details.Run, "Environment", "TargetDisplayName", "TargetHostName", "TargetName",
+                nameof(JobRunInfo.Scheduling)),
             Steps = details.Steps.OrderBy(x => x.Id),
             Activities = details.Activities.OrderBy(x => x.Id).Select(activity => Shape(activity,
                 "Environment", "StartedAtUtc", "ExitCode", "TargetDisplayName", "TargetHostName", "TargetName",

@@ -1,0 +1,73 @@
+# Synthetic monitoring sensors
+
+Open **Monitoring → Sensors** and select a tenant. Each sensor keeps its own definition revision, execution location, poll history, and alert conditions. Scheduled polls run in the API's bounded worker or on the exact Client selected in the definition.
+
+## Approve destinations
+
+Grant **Read sensors**, **Manage sensors**, and **Run sensors** separately. Give **Approve sensor targets** to the operators who own outbound network access. Refer to [scoped RBAC](rbac.md) for role assignments. Sensor alert acknowledgement and clearing also require the corresponding existing Monitoring permissions.
+
+Approve one tenant, execution location, protocol, canonical hostname, and port. A Client approval names the registered Client UUID. A private destination additionally needs approved CIDRs for all of the addresses the name can resolve to. Install this mapping only after verifying that the destination belongs to the intended application. Probes block the configured public NetRatel origins and standard internal service names. Add management aliases and address ranges with `Sensors:ProtectedHosts` and `Sensors:ProtectedNetworks`, including any addresses reachable directly.
+
+Use the direct REST sensor policy endpoints or `netratel sensors save-target-policy` to create a policy. The REST route is `PUT /api/v2/tenants/{tenantId}/sensors/target-policies/{policyId}`. Use a new UUID and `expectedRevision: 0` when creating a policy. This example approves an HTTP health endpoint on one synthetic private Client. Replace the IDs, host, and network with authorized fixture values.
+
+```json
+{
+  "expectedRevision": 0,
+  "approval": {
+    "source": { "kind": 2, "agentId": "bc26dd0a-aeee-4c6c-8139-771b800e0672" },
+    "protocol": 1,
+    "host": "health.example.test",
+    "port": 8080,
+    "privateNetworks": ["10.20.8.0/24"]
+  }
+}
+```
+
+Allow authentication only on HTTPS and bind the keystore reference and authentication kind to an exact path. The configuring identity also needs **Use secrets** when creating or running the definition. Approve an exact path for repeat-safe POST and confirm that repeating the request is safe. Configure a DNS resolver by approved numeric IP for DNS checks. The [sensor execution authority decision](../adr/0007-sensor-execution-authority.md) records the egress and transport boundaries.
+
+## Configure and interpret probes
+
+| Type | Configuration | Measurements |
+| --- | --- | --- |
+| HTTP and HTTPS | GET, HEAD, approved repeat-safe POST, status range, bounded text or JSON scalar assertion, optional scoped authentication | Status, time to complete headers, total time, bytes read and truncation |
+| TCP | Host and port | Connection latency, total time |
+| DNS | Name, A, AAAA, CNAME, MX or TXT, optional expected answer | Answer count, query time |
+| ICMP | Host | One echo round trip when supported |
+| TLS | Host and port, system trust and hostname verification | Handshake result, connect latency, certificate expiry and days remaining when supplied |
+
+HTTP URLs support an absolute path and no query, fragment, or embedded credentials. The probe reads up to 16 KiB to measure or assert on a response. Additional headers and payloads must contain fixture or application data that can be retained in the definition. Put credential material in the keystore. A successful HEAD response has no response body. Timing channels are omitted when they cannot be measured.
+
+The default interval is 60 seconds and timeout is 10 seconds. The product floor is 15 seconds and an installation can raise it with `Sensors:MinimumIntervalSeconds`. The default condition raises after three consecutive known failures and recovers after two consecutive known successes. Gaps, unsupported execution, policy denials, and offline Clients show **Unknown** and reset a streak. An ICMP failure describes echo reachability. Use an application-level sensor to monitor service health.
+
+**Test now** returns a redacted preview. **Run now** requests an audited manual poll and can affect the alert lifecycle. The scheduler coalesces requests while a poll is active and preserves the scheduled cadence. Pause stops scheduling and suspends active occurrences. Clone makes a paused copy with credential and flow bindings omitted. Delete retires the definition and fences late results while preserving alert history.
+
+Use **Active alerts** or **History** with the **Sensors** source filter. Bind a published alert flow from the sensor's alert condition. Configure the flow with a paired RatelDesk connector and an approved support group. Use Flow run history to verify the accepted destination, track uncertainty, and reconcile a receipt. Recovery resolves the NetRatel occurrence. The RatelDesk incident remains open until handled there. See [Flows](FLOWS.md) and [RatelDesk pairing](../integrations/rateldesk-pairing.md).
+
+## History and retention
+
+Availability is the fraction of known scheduled results that are Up. Coverage is the fraction of eligible scheduled slots with a known result. A scheduled gap contributes to coverage as Unknown. Manual samples appear in diagnostics. Paused periods have no eligible slots. No-data ranges have unavailable availability.
+
+The PostgreSQL schema separates definitions, current results, immutable admitted poll identities, compressed missed slots, approvals, and audit entries. It indexes tenant and sensor history and limits the eligible range to 30 days. Raw rows default to 30 days and an operator can lower a tenant's retention through `Sensors:TenantRetentionDays`. Sensor audit retention is 90 days. Monitoring alert, flow, and incident evidence follow their existing retention rules.
+
+## Migrate scheduled HTTP GET jobs
+
+1. Read the job's target, approved credentials, schedule, and incident routing. Decide which location actually needs to reach the endpoint.
+2. Approve the matching target and create a paused HTTP sensor. Select its published flow and verify the support group approval in RatelDesk.
+3. Run a test and check the redacted result. Enable the sensor and observe a known successful poll and bounded history.
+4. Use a synthetic fixture to verify one incident after the breach threshold, no extra incident during continued failure, and separate occurrence identity after a recovery and second outage.
+5. Manually disable the old schedule when the sensor is verified. Keep the job definition and history until you have completed owner acceptance.
+
+## Upgrade and rollback
+
+Back up PostgreSQL and keep the last verified distribution bundle. Apply the included migrations through the deployment's migration service before running API replicas with Sensors. Upgrade Clients independently and select only those that advertise the sensor protocol. Older Clients keep their current telemetry and job paths.
+
+For rollback, pause active sensors and account for outstanding incident deliveries. Restore the verified API, Web, and tooling bundle and confirm the prior version against a backup in a disposable environment. Keep the sensor tables and their evidence intact unless restoring PostgreSQL from the pre-upgrade backup. Resume the old schedule manually only after checking the active incident and delivery state.
+
+## Owner acceptance in a disposable tenant
+
+1. Approve a synthetic HTTP endpoint for **Server** execution and a second private fixture for one enrolled **Client**. Confirm that the selected Client advertises sensor protocol v1 and that the server cannot reach the private fixture.
+2. Create the two sensors. On each, use **Test now** and confirm the result appears in the wizard. Check that history and Active alerts are empty. Enable both and check that ordinary polls fill history, availability, and latency under their selected locations.
+3. Bind the server sensor's availability condition to a published alert flow with an approved RatelDesk support group. Switch the fixture to HTTP 503. After three known failures, record the occurrence, flow run, accepted incident, and assigned group. Keep the fixture failing and check that the IDs stay the same.
+4. Restore HTTP 200. Confirm recovery after two known successes and verify that the existing RatelDesk ticket stays open. Switch back to HTTP 503 and verify a new occurrence and accepted incident.
+5. Disconnect the selected Client. Confirm that freshness expires or the next poll records an unavailable executor. Check that current state is **Unknown** and that the last known result is still visible. Reconnect the Client and verify that fresh polls use its new session.
+6. Check that a scoped operator in a second tenant cannot read or run either sensor. Keep the fixture configuration, poll IDs, timestamps, occurrence IDs, and confirmed incident receipts with the acceptance record.

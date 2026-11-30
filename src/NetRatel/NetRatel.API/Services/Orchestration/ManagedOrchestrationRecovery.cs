@@ -67,6 +67,7 @@ public static class ManagedOrchestrationRecovery
 /// <summary>
 /// Recovers durable run intent without replaying physical start. The original
 /// conservative dispatch reconciliation boundary never moves on retry.
+/// A scheduled child can reach its gateway replica while its native intent is still unprepared.
 /// </summary>
 public sealed class ManagedJobRunRecoveryWorker(IServiceScopeFactory scopes, TimeProvider clock,
     ILogger<ManagedJobRunRecoveryWorker> logger) : BackgroundService

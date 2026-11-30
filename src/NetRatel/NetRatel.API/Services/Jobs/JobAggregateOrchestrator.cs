@@ -19,6 +19,8 @@ using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.Secrets;
+using NetRatel.Infrastructure.ServiceIdentity;
+using NetRatel.Shared.SystemPairing;
 
 namespace NetRatel.API.Services.Jobs;
 
@@ -40,7 +42,9 @@ public sealed class JobAggregateOrchestrator(
     TimeProvider clock, IOptions<JobAggregateOptions> options, IHttpContextAccessor? http = null,
     IExecutionAdmissionStore? admissions = null, IKeyedExecutionAuthority? keyedAuthority = null,
     IMcpAggregateExecutionAuthority? mcpAuthority = null, IRequestService? requests = null,
-    HaGroupWorkerSelector? haWorkers = null, ManagedOrchestrationInvocationGuard? managedGuard = null) : IJobAggregatePump
+    HaGroupWorkerSelector? haWorkers = null, ManagedOrchestrationInvocationGuard? managedGuard = null,
+    ManagedJobRunAsGrants? managedRunAs = null, JobShellCompatibility? shellCompatibility = null,
+    JobScheduleMcpPolicy? scheduleMcp = null) : IJobAggregatePump
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -48,11 +52,23 @@ public sealed class JobAggregateOrchestrator(
     {
         var job = await definitions.GetAsync(jobId, ct) ?? throw new KeyNotFoundException("The job definition is unavailable.");
         var snapshot = await snapshots.CaptureAsync(jobId, job.TenantId ?? 0, ct);
-        return await ResolvePlanAsync(snapshot, request, ct);
+        return await ResolvePlanAsync(snapshot, JobInvocationInputs.Resolve(snapshot.Definition, request), ct,
+            useDefinitionDefaults: false);
+    }
+
+    internal async Task<JobResolvedTargetPlan> PlanManagedRunAsAsync(ulong jobId, ServicePrincipalRegistration principal, CancellationToken ct)
+    {
+        var job = await definitions.GetAsync(jobId, ct);
+        if (job?.TenantId != principal.TenantId)
+            throw new PairingException(404, "job_unavailable", "The job is unavailable in the connection's tenant.");
+        var snapshot = await snapshots.CaptureAsync(jobId, principal.TenantId, ct);
+        try { return await ResolvePlanAsync(snapshot, ManagedRequest(job, $"service:{principal.Id:N}", null), ct); }
+        catch (JobTargetValidationException error)
+        { throw new PairingException(422, error.Code, "The paired job's current targets and execution accounts could not be resolved."); }
     }
 
     public async Task<JobResolvedTargetPlan> ResolvePlanAsync(PinnedJobExecutionSnapshot snapshot,
-        RunJobRequest request, CancellationToken ct)
+        RunJobRequest request, CancellationToken ct, bool useDefinitionDefaults = true)
     {
         snapshot.Validate(snapshot.Definition.Job.TenantId ?? 0);
         if (!string.IsNullOrWhiteSpace(request.ClientIdentityOverride))
@@ -61,7 +77,7 @@ public sealed class JobAggregateOrchestrator(
         var target = job.Target ?? (job.AgentId is { } agent ? JobTargetDefinition.FromLegacy(agent) :
             throw new InvalidOperationException("A complete current target is required."));
         target.Validate();
-        var parameters = TargetParameters(snapshot.Definition, request.InputsJson);
+        var parameters = TargetParameters(snapshot.Definition, request.InputsJson, useDefinitionDefaults);
         var result = await resolver.ResolveAsync(job.TenantId!.Value, target,
             request.Environment ?? JobExecutionContextPolicy.FromJob(job), parameters, request.RuntimeTarget,
             authorizedAgentIds: null, cancellationToken: ct);
@@ -80,6 +96,7 @@ public sealed class JobAggregateOrchestrator(
             result.GroupRevision, result.Bindings, nodes, job.ExecutionPolicy ?? new(), request.SelectedTargetAgentIds,
             null, version == 2 ? result.GroupName : null);
         RequireExpectedPlan(request, plan);
+        shellCompatibility?.RequireAdmission(snapshot, plan);
         return plan;
     }
 
@@ -116,17 +133,36 @@ public sealed class JobAggregateOrchestrator(
         return result;
     }
 
+    internal Task<JobRunInfo?> FindScheduledAsync(JobScheduleAdmission scheduled, CancellationToken ct) =>
+        ExistingByKeyAsync(ScheduleAdmissionKey(scheduled.JobId, scheduled.OccurrenceKey), ct);
+
     public async Task<JobRunInfo> StartFreshAsync(ulong jobId, RunJobRequest request, CancellationToken ct,
-        string? occurrenceId = null)
+        string? occurrenceId = null, JobScheduleAdmission? scheduled = null)
     {
-        var key = occurrenceId is null ? null : AdmissionKey("schedule", jobId.ToString(), occurrenceId);
+        var key = occurrenceId is null ? null : ScheduleAdmissionKey(jobId, occurrenceId);
         if (key is not null && await ExistingByKeyAsync(key, ct) is { } existing) return existing;
+        if (scheduled is not null &&
+            (jobId != scheduled.JobId || occurrenceId != scheduled.OccurrenceKey || db.Database.CurrentTransaction is null ||
+             !await JobDefinitionMutationFence.LockActiveAsync(db, checked((long)jobId), ct)))
+            throw new JobScheduleStaleException();
+
         var job = await definitions.GetAsync(jobId, ct) ?? throw new KeyNotFoundException("The job definition is unavailable.");
+        if (scheduled is not null)
+        {
+            if (job.TenantId != scheduled.TenantId ||
+                job.ScheduleState is not { Activation: JobScheduleActivation.Active } state ||
+                state.Revision != scheduled.Revision)
+                throw new JobScheduleStaleException();
+
+            await LockHaGroupForAdmissionAsync(job, ct);
+        }
         var snapshot = await snapshots.CaptureAsync(jobId, job.TenantId ?? 0, ct);
-        var plan = await ResolvePlanAsync(snapshot, request, ct);
+        request = JobInvocationInputs.Resolve(snapshot.Definition, request);
+        var plan = await ResolvePlanAsync(snapshot, request, ct, useDefinitionDefaults: false);
         var principal = occurrenceId is null ? http?.HttpContext?.User : JobScheduleAuthority.Read(job.OptionsJson);
-        if (occurrenceId is not null && principal is null && job.Target is null && job.AgentId is { } fixedAgent &&
-            request.RuntimeTarget is null && plan.Nodes.Count == 1 && plan.Nodes[0].AgentId == fixedAgent)
+        if (occurrenceId is not null && scheduled is null && principal is null && job.Target is null &&
+            job.AgentId is { } fixedAgent && request.RuntimeTarget is null && plan.Nodes.Count == 1 &&
+            plan.Nodes[0].AgentId == fixedAgent)
         {
             // Historical fixed schedules did not record a configuring principal. Preserve only
             // their existing exact native target authority; never lend it to a new target mode.
@@ -136,8 +172,26 @@ public sealed class JobAggregateOrchestrator(
         }
         var authority = CaptureAuthority(principal);
         await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
+        var mcp = scheduled is null ? null : JobScheduleAuthority.ReadMcpBinding(job.OptionsJson);
+        if (mcp is not null)
+            await (scheduleMcp ?? throw new ExecutionAdmissionDeniedException("The scheduling policy service is unavailable."))
+                .RequireAllowedAsync(mcp, principal!, plan.TenantId, plan, ct);
         return await PersistAsync(ids.Next(), snapshot, request, plan, key, authority.PrincipalId,
-            authority.CredentialId, occurrenceId is null ? "manual" : "schedule", null, null, ct);
+            authority.CredentialId, occurrenceId is null ? "manual" : mcp is null ? "schedule" : "mcp-schedule", null, null, ct,
+            deferWakeup: scheduled is not null, scheduled: scheduled);
+    }
+
+    private static string ScheduleAdmissionKey(ulong jobId, string occurrenceId) =>
+        AdmissionKey("schedule", jobId.ToString(System.Globalization.CultureInfo.InvariantCulture), occurrenceId);
+
+    private async Task LockHaGroupForAdmissionAsync(JobDefinitionInfo job, CancellationToken ct)
+    {
+        if (job.Target is not { Source: JobTargetSource.ExecutionGroup, ExecutionGroupId: { } groupId } || !db.Database.IsNpgsql())
+            return;
+        // Resolve membership under the same exclusive lock used for worker selection.
+        await db.ExecutionGroups.FromSqlInterpolated($"""
+            SELECT * FROM "ExecutionGroups" WHERE "TenantId" = {job.TenantId} AND "Id" = {groupId} FOR UPDATE
+            """).AsNoTracking().SingleOrDefaultAsync(ct);
     }
 
     /// <summary>Ingress holds its task-attempt fence and commits this parent before waking the coordinator.</summary>
@@ -149,18 +203,16 @@ public sealed class JobAggregateOrchestrator(
             throw new ManagedOrchestrationGrantUnavailableException("Managed aggregate admission requires a durable ingress transaction.");
         var snapshot = await snapshots.CaptureAsync(jobId, binding.TenantId, ct);
         await managedGuard.AuthorizeStartAsync(binding.RequestId, snapshot.Definition.Job, principal, ct);
-        if (snapshot.Definition.Job.Target is { Source: JobTargetSource.ExecutionGroup, ExecutionGroupId: { } groupId } && db.Database.IsNpgsql())
-        {
-            // Take the worker-selection lock before the resolver's membership read.
-            // Two different jobs in the same group must not both upgrade a shared lock.
-            await db.ExecutionGroups.FromSqlInterpolated($"SELECT * FROM \"ExecutionGroups\" WHERE \"TenantId\" = {binding.TenantId} AND \"Id\" = {groupId} FOR UPDATE")
-                .AsNoTracking().SingleOrDefaultAsync(ct);
-        }
+        await LockHaGroupForAdmissionAsync(snapshot.Definition.Job, ct);
         var request = ManagedRequest(snapshot.Definition.Job, binding.SourceSystem, inputs) with
         { ExpectedRuntimeSeconds = ingest.ExpectedRuntimeSeconds, GraceSeconds = ingest.GraceSeconds, HardTimeoutSeconds = ingest.HardTimeoutSeconds };
         var plan = await ResolvePlanAsync(snapshot, request, ct);
+        if (ManagedJobRunAsGrants.Candidates(plan).Any(node => node.ExecutionAccount is not null))
+            binding.RunAsGrantId = await (managedRunAs ?? throw ManagedJobRunAsGrants.Denied(PairedRunAsReasons.ConnectionUnavailable))
+                .RequireAsync(binding, plan, ct);
         var parent = await PersistAsync(ids.Next(), snapshot, request, plan,
-            $"managed:{binding.ServicePrincipalId:N}:{binding.RequestId}", null, null, "managed", null, clock.GetUtcNow().Add(JobExecutionRuntimePolicy.FromJobAndRequest(snapshot.Definition.Job, request).HardTimeout), ct, deferWakeup: true);
+            $"managed:{binding.ServicePrincipalId:N}:{binding.RequestId}", null, null, "managed", null, clock.GetUtcNow().Add(JobExecutionRuntimePolicy.FromJobAndRequest(snapshot.Definition.Job, request).HardTimeout), ct,
+            deferWakeup: true, managedRunAsApproval: binding.RunAsGrantId);
         binding.ExecutionId = parent.Id.ToString(CultureInfo.InvariantCulture);
         binding.TargetPlanDigest = parent.TargetPlanDigest;
         await db.SaveChangesAsync(ct);
@@ -231,7 +283,8 @@ public sealed class JobAggregateOrchestrator(
     {
         var definition = await definitions.GetAsync(jobId, ct) ?? throw new KeyNotFoundException("The requested job is unavailable.");
         var runtime = RequestTargetInput(definition.Target, protectedAgentId);
-        var plan = await PlanAsync(jobId, new("request:preview", inputsJson, null) { RuntimeTarget = runtime }, ct);
+        var snapshot = await snapshots.CaptureAsync(jobId, definition.TenantId ?? 0, ct);
+        var plan = await ResolvePlanAsync(snapshot, new("request:preview", inputsJson, null) { RuntimeTarget = runtime }, ct);
         RequireSingularRequestPlan(plan, protectedAgentId);
         return plan;
     }
@@ -327,10 +380,14 @@ public sealed class JobAggregateOrchestrator(
     private async Task<JobRunInfo> PersistAsync(ulong parentId, PinnedJobExecutionSnapshot snapshot,
         RunJobRequest request, JobResolvedTargetPlan plan, string? admissionKey, string? principalId,
         string? credentialId, string sourceKind, McpOperatorJobExecutionSnapshot? mcpSnapshot,
-        DateTimeOffset? actionDeadline, CancellationToken ct, int? sourceRequestId = null, bool deferWakeup = false)
+        DateTimeOffset? actionDeadline, CancellationToken ct, int? sourceRequestId = null, bool deferWakeup = false,
+        Guid? managedRunAsApproval = null, JobScheduleAdmission? scheduled = null)
     {
         // An advisory key also covers the absent-row case for same-occurrence reservations.
         await using var transaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        // Definition mutations and new admissions acquire the job row before the HA group.
+        if (!await JobDefinitionMutationFence.LockActiveAsync(db, checked((long)plan.JobId), ct))
+            throw new JobDefinitionUnavailableException();
         if (db.Database.IsNpgsql())
         {
             var fence = admissionKey ?? $"aggregate:{parentId}";
@@ -388,20 +445,30 @@ public sealed class JobAggregateOrchestrator(
             catch (SecretProviderException error)
             { throw new JobTargetValidationException("job_provider_input_unavailable", error.Message); }
         }
-        var accountBindings = await BindExecutionAccountsAsync(plan, principalId, credentialId, ct);
+        var accountBindings = await BindExecutionAccountsAsync(plan, principalId, credentialId, sourceKind, managedRunAsApproval, ct);
+        shellCompatibility?.RequireAdmission(snapshot, plan);
         if (mcpSnapshot is null) runs.BindPinnedExecutionSnapshot(parentId, snapshot);
         else runs.BindMcpExecutionSnapshot(parentId, mcpSnapshot);
-        var now = clock.GetUtcNow();
+        var now = scheduled is null
+            ? clock.GetUtcNow() : await new JobScheduleClock(db, clock).GetUtcNowAsync(ct);
+        if (scheduled is not null && now >= scheduled.ClosesAtUtc)
+            throw new JobScheduleWindowClosedException();
         var policy = JobExecutionRuntimePolicy.FromJobAndRequest(snapshot.Definition.Job, request);
         var environment = request.Environment ?? JobExecutionContextPolicy.FromJob(snapshot.Definition.Job);
         await runs.UpsertRunAsync(new(parentId, plan.JobId, plan.TenantId, string.Empty,
             string.IsNullOrWhiteSpace(request.StartedBy) ? "aggregate:manual" : request.StartedBy.Trim(),
-            JobRunState.Pending, 0, now, null, null, null, request.InputsJson,
+            JobRunState.Pending, 0, now, null, null, null,
+            providerInputs is null ? request.InputsJson : JobInvocationInputs.WithProtectedBindings(request.InputsJson, requestedInputs),
             JobExecutionContextPolicy.MergeOptionsJson(JobExecutionRuntimePolicy.MergeOptionsJson(snapshot.Definition.Job.OptionsJson, policy), environment),
             AgentId: null, Environment: environment) { IsAggregate = true, TargetPlan = plan }, ct);
         var row = await db.JobRuns.SingleAsync(row => row.Id == checked((long)parentId), ct);
         if (!row.IsAggregate || row.DefinitionDigest != plan.DefinitionDigest || row.TargetPlanDigest != plan.ComputeDigest())
             throw new InvalidOperationException("The protected parent differs from its admitted complete target plan.");
+        if (scheduled is not null)
+        {
+            row.ScheduledForUtc = scheduled.ScheduledAtUtc;
+            row.ScheduleRevision = scheduled.Revision;
+        }
         db.Set<JobAggregateControlRecord>().Add(new()
         {
             ParentRunId = row.Id, AdmissionKey = admissionKey, PrincipalId = principalId,
@@ -440,6 +507,7 @@ public sealed class JobAggregateOrchestrator(
         var cancellations = new List<long>();
         var active = true;
         var immediate = false;
+        ScheduledJobRunDto? scheduledStart = null;
         await using (var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null)
         {
             var control = await LockControlAsync(parentId, ct);
@@ -499,6 +567,12 @@ public sealed class JobAggregateOrchestrator(
             parent.Status = nodes.Any(node => !IsNodeTerminal(node.State)) ? (int)JobRunState.Running :
                 (int)TerminalState(nodes, control);
             parent.StartedAtUtc ??= nodes.Any(node => node.State != JobRunNodeState.NeverStarted) ? now : null;
+            if (parent.ScheduledForUtc is { } scheduledFor && parent.ScheduleRevision is { } revision &&
+                parent.ScheduledExecutionStartedAtUtc is null && nodes.Min(node => node.StartedAtUtc) is { } firstStart)
+            {
+                parent.ScheduledExecutionStartedAtUtc = firstStart;
+                scheduledStart = new(revision, scheduledFor, parent.CreatedAtUtc, firstStart);
+            }
             active = !IsTerminal((JobRunState)parent.Status);
             if (!active)
             {
@@ -511,6 +585,7 @@ public sealed class JobAggregateOrchestrator(
             if (!active) await MarkParentTerminalAsync(parentRunId, control, nodes, now, ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
+        if (scheduledStart is not null) JobScheduleTelemetry.RecordExecutionStart(scheduledStart);
         // The claim, native identity, protected snapshot and gate are committed before any gateway IO.
         foreach (var nativeId in cancellations)
         {
@@ -594,8 +669,19 @@ public sealed class JobAggregateOrchestrator(
             try
             {
                 if (managedGuard is null) throw new ManagedOrchestrationGrantUnavailableException("Managed authority is unavailable.");
-                await managedGuard.AuthorizeAggregateAsync((await runs.GetAsync(parentId, ct))!, plan,
+                var (binding, currentNodes) = await managedGuard.AuthorizeAggregateAsync((await runs.GetAsync(parentId, ct))!, plan,
                     await runs.GetExecutionInputsAsync(parentId, ct), ct);
+                var accounts = await ResolveExecutionAccountsAsync(plan.TenantId, currentNodes, plan.ExecutionPolicy.RunAs, ct);
+                var admitted = ManagedJobRunAsGrants.Candidates(plan).ToDictionary(node => node.AgentId, node => node.ExecutionAccount);
+                if (accounts.Any(node => node.ExecutionAccount != admitted[node.AgentId]))
+                    throw ManagedJobRunAsGrants.Denied();
+                if (admitted.Values.Any(account => account is not null))
+                {
+                    if (binding.RunAsGrantId is null || managedRunAs is null ||
+                        (await snapshots.CaptureAsync(plan.JobId, plan.TenantId, ct)).ComputeDigest() != plan.DefinitionDigest)
+                        throw ManagedJobRunAsGrants.Denied();
+                    await managedRunAs.RequireAsync(binding, plan, ct);
+                }
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException or KeyNotFoundException)
             { throw new ExecutionAdmissionDeniedException("The paired managed target or connection authority is no longer available."); }
@@ -609,7 +695,20 @@ public sealed class JobAggregateOrchestrator(
                 control.PrincipalId is not null || control.IntegrationCredentialId is not null)
                 throw new ExecutionAdmissionDeniedException("The historical fixed schedule cannot authorize this target policy.");
         }
-        else await RequirePrincipalAsync(control.PrincipalId, control.IntegrationCredentialId, plan, ct, [agentId]);
+        else
+        {
+            await RequirePrincipalAsync(control.PrincipalId, control.IntegrationCredentialId, plan, ct, [agentId]);
+            if (control.SourceKind == "mcp-schedule")
+            {
+                var original = await runs.GetPinnedExecutionSnapshotAsync(parentId, ct);
+                var optionsJson = original?.Definition.Job.OptionsJson;
+                var binding = JobScheduleAuthority.ReadMcpBinding(optionsJson);
+                var configuring = JobScheduleAuthority.Read(optionsJson);
+                if (binding is null || configuring is null || scheduleMcp is null)
+                    throw new ExecutionAdmissionDeniedException("The admitted recurring-execution policy is unavailable.");
+                await scheduleMcp.RequireAllowedAsync(binding, configuring, plan.TenantId, plan, ct);
+            }
+        }
     }
 
     internal async Task<JobProviderExecutionInputs.Binding[]> GetProviderInputsAsync(ulong parentRunId, CancellationToken ct)
@@ -620,14 +719,18 @@ public sealed class JobAggregateOrchestrator(
     }
 
     private async Task<string?> BindExecutionAccountsAsync(JobResolvedTargetPlan plan, string? principalId, string? credentialId,
-        CancellationToken ct)
+        string sourceKind, Guid? managedRunAsApproval, CancellationToken ct)
     {
         if (plan.Nodes.All(node => node.ExecutionAccount is null)) return null;
         await using var scope = scopes.CreateAsyncScope();
         var accounts = scope.ServiceProvider.GetRequiredService<ExecutionAccountService>();
         try
         {
-            await accounts.RequireSavedAsync(principalId, credentialId, plan.TenantId, ct);
+            if (sourceKind == "managed")
+            {
+                if (managedRunAsApproval is null) throw ManagedJobRunAsGrants.Denied();
+            }
+            else await accounts.RequireSavedAsync(principalId, credentialId, plan.TenantId, ct);
             var bindings = new Dictionary<Guid, ExecutionAccountService.Binding>();
             var byAccount = new Dictionary<JobExecutionAccount, ExecutionAccountService.Binding>();
             foreach (var node in plan.Nodes)
@@ -658,11 +761,21 @@ public sealed class JobAggregateOrchestrator(
             throw new ExecutionAccountException("run_as_admission_unavailable", "The admitted execution account binding is unavailable.");
         await using var scope = scopes.CreateAsyncScope();
         var accounts = scope.ServiceProvider.GetRequiredService<ExecutionAccountService>();
-        await accounts.RequireSavedAsync(control.PrincipalId, control.IntegrationCredentialId, tenantId, ct);
+        if (control.SourceKind == "managed") await RequireNodeAuthorityAsync(run, ct);
+        else await accounts.RequireSavedAsync(control.PrincipalId, control.IntegrationCredentialId, tenantId, ct);
         var client = await accounts.GetClientAsync(tenantId, agentId, ct);
         var credential = await accounts.ResolveAsync(client, binding, false, ct);
-        await accounts.RequireSavedAsync(control.PrincipalId, control.IntegrationCredentialId, tenantId, ct);
-        return credential;
+        try
+        {
+            if (control.SourceKind == "managed") await RequireNodeAuthorityAsync(run, ct);
+            else await accounts.RequireSavedAsync(control.PrincipalId, control.IntegrationCredentialId, tenantId, ct);
+            return credential;
+        }
+        catch
+        {
+            ExecutionAccountServiceCapability.Clear(credential);
+            throw;
+        }
     }
 
     internal async Task<IReadOnlyDictionary<string, string>> ResolveProviderInputsAsync(JobRunInfo run,
@@ -808,11 +921,9 @@ public sealed class JobAggregateOrchestrator(
     {
         if (string.IsNullOrWhiteSpace(principalId))
             throw new ExecutionAdmissionDeniedException("A current configuring principal is required; save the schedule again before activation.");
-        var claims = new List<Claim> { new("netratel_principal_id", principalId) };
-        if (credentialId is not null) claims.Add(new("netratel_integration_credential_id", credentialId));
         // Rehydrate only the existing persisted, expiring validated OIDC authority.
-        // No role claim is copied into a durable admission and credential attenuation still applies.
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "NetclawSavedAuthority"));
+        // Credential attenuation still applies and no role assertion is copied into admission.
+        var principal = JobScheduleAuthority.CreateSavedPrincipal(principalId, credentialId);
         if (!await access.AuthorizeAsync(principal, NetRatelPermissions.JobManagement, plan.TenantId, ct))
             throw new ExecutionAdmissionDeniedException("Current job execution permission was revoked.");
         foreach (var agent in subset ?? plan.Nodes.Select(node => node.AgentId).ToArray())
@@ -836,11 +947,13 @@ public sealed class JobAggregateOrchestrator(
         return (id, principal?.FindFirstValue("netratel_integration_credential_id"));
     }
 
-    public static IReadOnlyDictionary<string, string[]> TargetParameters(JobDefinitionDetails definition, string? inputsJson)
+    public static IReadOnlyDictionary<string, string[]> TargetParameters(JobDefinitionDetails definition, string? inputsJson,
+        bool useDefinitionDefaults = true)
     {
         var values = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        foreach (var parameter in definition.Params.Where(parameter => parameter.DefaultValue is not null))
-            values[parameter.Name] = [parameter.DefaultValue!];
+        if (useDefinitionDefaults)
+            foreach (var parameter in definition.Params.Where(parameter => parameter.DefaultValue is not null))
+                values[parameter.Name] = [parameter.DefaultValue!];
         if (string.IsNullOrWhiteSpace(inputsJson)) return values;
         using var document = ParseTargetInputs(inputsJson);
         if (document.RootElement.ValueKind != JsonValueKind.Object)

@@ -90,6 +90,8 @@ internal static partial class NetRatelCli
             "Read cached or live service inventories and control an exact Windows or systemd service. Read inventory before selecting its canonical name and platform."));
         root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_monitoring", "monitoring",
             "Read monitoring data and manage tenant rules, groups, silences and alert occurrences. Read configuration before edits and preserve its revision."));
+        root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_sensors", "sensors",
+            "Read and manage synthetic monitoring sensors, approved targets, polls and retained history."));
         root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_flows", "flows",
             "Read and edit tenant flows, validate drafts, dry-run sample events, and publish reviewed versions. Mutations accept typed JSON data and --confirm."));
         root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_ai", "ai",
@@ -1817,7 +1819,7 @@ internal static partial class NetRatelCli
 
     private static Command BuildJobsCommand(CliRuntime runtime, GlobalOptions globals)
     {
-        var jobs = new Command("jobs", "Inspect job definitions.");
+        var jobs = new Command("jobs", "Inspect job definitions and manage recurring schedules.");
         var folder = new Option<string?>("--folder") { Description = "Filter by folder." };
         var search = new Option<string?>("--search") { Description = "Search jobs." };
         jobs.AddCommand(GetAgentListCommand(runtime, globals, "list", "/api/v1/jobs/", AgentShape.Jobs, (folder, "folder"), (search, "search")));
@@ -1825,6 +1827,11 @@ internal static partial class NetRatelCli
         jobs.AddCommand(GetByIdCommand(runtime, globals, "details", "/api/v1/jobs/{id}/details"));
         jobs.AddCommand(GetByIdCommand(runtime, globals, "params", "/api/v1/jobs/{id}/params"));
         jobs.AddCommand(GetByIdCommand(runtime, globals, "steps", "/api/v1/jobs/{id}/steps"));
+        jobs.AddCommand(BodyCommand(runtime, globals, "schedule-preview", HttpMethod.Post, "/api/v1/jobs/schedule/preview"));
+        jobs.AddCommand(GetByIdCommand(runtime, globals, "schedule-get", "/api/v1/jobs/{id}/schedule"));
+        jobs.AddCommand(BodyCommand(runtime, globals, "schedule-update", HttpMethod.Put, "/api/v1/jobs/{id}/schedule"));
+        jobs.AddCommand(BodyCommand(runtime, globals, "schedule-activate", HttpMethod.Post, "/api/v1/jobs/{id}/schedule/activate"));
+        jobs.AddCommand(GetByIdCommand(runtime, globals, "schedule-occurrences", "/api/v1/jobs/{id}/schedule/occurrences"));
         return jobs;
     }
 

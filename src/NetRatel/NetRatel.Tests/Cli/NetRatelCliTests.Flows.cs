@@ -7,6 +7,25 @@ namespace NetRatel.Tests.Cli;
 
 public sealed partial class NetRatelCliTests
 {
+    [Fact]
+    public async Task Support_group_search_sends_the_exact_connector_revision_and_bounds()
+    {
+        var id = Guid.NewGuid();
+        var code = await RunCliAsync(["flows", "support-groups", "--tenant-id", "7", "--connector-id", id.ToString(),
+            "--body", """{"revision":4,"q":"vendor","take":25}"""], async request =>
+        {
+            if (request.RequestUri!.Host == "auth.example") return Json(HttpStatusCode.OK, """{"access_token":"minted-token"}""");
+            Assert.EndsWith("/netratel_flows/support_groups", request.RequestUri.AbsolutePath, StringComparison.Ordinal);
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var target = document.RootElement.GetProperty("request");
+            Assert.Equal(id, target.GetProperty("connectorId").GetGuid());
+            Assert.Equal(4, target.GetProperty("data").GetProperty("revision").GetInt64());
+            Assert.Equal(25, target.GetProperty("data").GetProperty("take").GetInt32());
+            return Json(HttpStatusCode.OK, "{}");
+        });
+        Assert.Equal(CliExitCodes.Success, code);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

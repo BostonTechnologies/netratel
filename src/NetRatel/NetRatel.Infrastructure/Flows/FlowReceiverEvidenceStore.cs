@@ -155,8 +155,10 @@ public sealed partial class FlowPersistenceService
         if (action.PreparedJson is null || !ReceiverPreparedBinding.Valid(Parse<RatelDeskReceiverPreparationV2>(record.PreparationJson),
                 Parse<FlowIncidentActionRequest>(action.PreparedJson), Parse<FlowIncidentActionDraft>(action.DraftJson),
                 run.CreatedAtUtc, services.GetRequiredService<IRatelDeskReceiverFingerprint>())) return false;
-        action.Attempts = checked(action.Attempts + 1); record.LastPostLeaseFence = lease.Fence;
-        record.MayHaveCommitted = true; record.FirstPostAttemptAtUtc ??= Now; record.RowVersion = checked(record.RowVersion + 1);
+        action.Attempts = checked(action.Attempts + 1);
+        action.LastAttemptAtUtc = Now;
+        record.LastPostLeaseFence = lease.Fence;
+        record.MayHaveCommitted = true; record.FirstPostAttemptAtUtc ??= action.LastAttemptAtUtc; record.RowVersion = checked(record.RowVersion + 1);
         if (lease.ExpiresAtUtc <= Now ||
             !(await admission.CanStartActionAsync(db, lease, ct).ConfigureAwait(false)).Allowed) return false;
         ct.ThrowIfCancellationRequested();

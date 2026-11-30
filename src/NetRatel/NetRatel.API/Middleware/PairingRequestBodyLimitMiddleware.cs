@@ -17,15 +17,17 @@ public sealed class PairingRequestBodyLimitMiddleware(RequestDelegate next)
         var isAccountCreate = HttpMethods.IsPost(http.Request.Method) && exact.Equals(new PathString(credentialsPath), StringComparison.OrdinalIgnoreCase);
         var accountSegments = path.StartsWithSegments(credentialsPath, StringComparison.OrdinalIgnoreCase, out var accountPath)
             ? accountPath.Value?.Split('/', StringSplitOptions.RemoveEmptyEntries) : null;
+        var isSetupPreflight = exact.Equals(new PathString(credentialsPath + "/setup/preflight"), StringComparison.OrdinalIgnoreCase);
+        var isLifecycle = accountSegments is [_, "rotation" or "expiry", ..];
         var isAccountAccessEdit = accountSegments is [_, var accountAction, ..] &&
             string.Equals(accountAction, "access-requests", StringComparison.OrdinalIgnoreCase);
-        var grantsAndPolicies = isAccountCreate || isAccountAccessEdit && accountSegments!.Length == 2;
+        var grantsAndPolicies = isAccountCreate || isSetupPreflight || isAccountAccessEdit && accountSegments!.Length == 2;
         var isReviewedAccess = isAccountAccessEdit || exact.Equals(new PathString(McpLocalDelegationEndpoints.AccessStartPath), StringComparison.OrdinalIgnoreCase) ||
             exact.Equals(new PathString("/api/v2/mcp/operator/access/requests"), StringComparison.OrdinalIgnoreCase) ||
             exact.Equals(new PathString("/api/v2/mcp/operator/access/receipt"), StringComparison.OrdinalIgnoreCase) ||
             exact.Equals(new PathString("/api/v2/mcp/operator/access/resume"), StringComparison.OrdinalIgnoreCase) ||
             exact.Equals(new PathString("/api/v2/mcp/operator/access/cancel"), StringComparison.OrdinalIgnoreCase);
-        var isPairing = isAccountCreate || isReviewedAccess || path.StartsWithSegments(PairingProtocol.Route, StringComparison.OrdinalIgnoreCase) ||
+        var isPairing = grantsAndPolicies || isLifecycle || isReviewedAccess || path.StartsWithSegments(PairingProtocol.Route, StringComparison.OrdinalIgnoreCase) ||
             path.StartsWithSegments(PairingProtocol.AdminRoute, StringComparison.OrdinalIgnoreCase) ||
             path.StartsWithSegments(IntegrationPairingProtocol.Route, StringComparison.OrdinalIgnoreCase) ||
             path.StartsWithSegments(IntegrationPairingProtocol.AccountRoute, StringComparison.OrdinalIgnoreCase) ||

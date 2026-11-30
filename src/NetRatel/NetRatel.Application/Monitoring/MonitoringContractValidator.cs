@@ -11,7 +11,8 @@ public static class MonitoringContractValidator
     public static bool TryValidateRule(MonitoringRuleDto rule, out string? error)
     {
         error = null;
-        if (rule.TenantId <= 0 || rule.RuleId == Guid.Empty || rule.Revision == 0 || rule.EvaluationRevision == 0 ||
+        if (rule.Sensor is not null || rule.Condition.Kind == MonitoringMetricKind.SyntheticSensor ||
+            rule.TenantId <= 0 || rule.RuleId == Guid.Empty || rule.Revision == 0 || rule.EvaluationRevision == 0 ||
             !Text(rule.Name, MonitoringLimits.MaximumNameLength) || !Enum.IsDefined(rule.Severity) ||
             rule.BreachHold < MonitoringLimits.MinimumHold || rule.BreachHold > MonitoringLimits.MaximumHold ||
             rule.RecoveryHold < MonitoringLimits.MinimumHold || rule.RecoveryHold > MonitoringLimits.MaximumHold ||

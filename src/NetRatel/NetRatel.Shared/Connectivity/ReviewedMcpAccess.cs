@@ -68,6 +68,7 @@ public sealed record CredentialMcpAdmission(string CredentialId, DateTimeOffset 
 {
     public bool TargetsTruncated { get; init; }
     public IReadOnlyList<CredentialMcpPolicy> MatchingPolicies { get; init; } = [];
+    public NetRatel.Infrastructure.Identity.IntegrationCredentialOwner? Owner { get; init; }
 }
 
 public sealed record CredentialMcpPolicy(Guid PolicyId, string Environment, int TenantId, Guid? AgentId,

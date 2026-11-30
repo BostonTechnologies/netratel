@@ -85,6 +85,7 @@ public sealed partial class IntegrationPairingService
             "Use Details → Configured access → Edit access to review grants and base policies. Use Admin → MCP Policies for exceptions or required profile facts. Unrestricted tenant policies cover current and newly enrolled clients without profiles. Retain existing grants and exact expiry unless intentionally changing them.")
         {
             TargetsTruncated = truncated,
+            Owner = await ApplicationPrincipalResolver.DescribeAsync(db, owner, ct).ConfigureAwait(false),
             MatchingPolicies = policies.Select(x => new CredentialMcpPolicy(x.Id, x.Environment.ToString(), x.TenantId, x.AgentId,
                 x.Operation, x.Effect.ToString(), x.ExpiresAtUtc, x.ReviewByUtc, x.Version)).ToArray()
         };
@@ -162,7 +163,8 @@ public sealed partial class IntegrationPairingService
                 { TargetProfileInvalid = facts.Invalid }, ct).ConfigureAwait(false) : null;
             var ownerGranted = true;
             foreach (var required in new[] { permission }.Concat(McpLocalOperationAuthorizationCatalog.AdditionalPermissions(target.Tool, target.Operation)))
-                ownerGranted &= await effectiveAccess!.AuthorizeAsync(DurablePrincipal(owner), required, target.TenantId == 0 ? null : target.TenantId, ct).ConfigureAwait(false);
+                ownerGranted &= await effectiveAccess!.AuthorizeAsync(IntegrationCredentialGrantValidator.OwnerPrincipal(owner), required,
+                    target.TenantId == 0 ? null : target.TenantId, ct).ConfigureAwait(false);
             admissions.Add(new(target, scope, roles, configured, visible, decision?.IsAllowed,
                 state != "active" ? "credential_" + state : !configured ? "application_grant_missing" : !ownerGranted ? "owner_permission_missing" : !visible ? "tenant_not_authorized" : decision?.FailureCode,
                 decision?.MatchingPolicyIds ?? [])

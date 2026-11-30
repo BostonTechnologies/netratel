@@ -1,0 +1,94 @@
+using System.Net;
+using System.Text.Json;
+using NetRatel.Shared.Contracts.Secrets;
+using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Sensors;
+using Xunit;
+
+namespace NetRatel.Tests.Monitoring;
+
+public sealed class SensorPolicyTests
+{
+    private static readonly SensorSource Server = new(SensorSourceKind.Server);
+
+    [Fact]
+    public void Definition_round_trips_with_typed_target_and_default_condition()
+    {
+        var settings = SensorValidation.Normalize(new(" Example ", Server, new HttpSensorTarget("https://Health.Example.test/status")));
+        var encoded = JsonSerializer.Serialize(settings, SensorJsonContext.Default.SensorSettings);
+        var decoded = JsonSerializer.Deserialize(encoded, SensorJsonContext.Default.SensorSettings)!;
+        var condition = Assert.Single(decoded.Conditions);
+        Assert.Equal("Example", decoded.Name);
+        Assert.Equal("https://health.example.test/status", Assert.IsType<HttpSensorTarget>(decoded.Target).Url);
+        Assert.Equal("https://health.example.test:443", SensorValidation.Endpoint(decoded.Target).Label);
+        Assert.Equal(60, decoded.PollIntervalSeconds);
+        Assert.Equal(10, decoded.TimeoutSeconds);
+        Assert.Equal((3, 2), (condition.BreachCount, condition.RecoveryCount));
+    }
+
+    [Fact]
+    public void Minimal_definition_keeps_defaults_when_jsonb_reorders_the_discriminator()
+    {
+        var input = JsonSerializer.Deserialize("""
+            {"name":"Example","source":{"kind":1},"target":{"url":"https://health.example.test/","type":"http"}}
+            """, SensorJsonContext.Default.SensorSettings)!;
+        var settings = SensorValidation.Normalize(input);
+        var http = Assert.IsType<HttpSensorTarget>(settings.Target);
+        Assert.True(settings.Enabled);
+        Assert.Equal((60, 10), (settings.PollIntervalSeconds, settings.TimeoutSeconds));
+        Assert.Equal((200, 299), (http.MinimumStatus, http.MaximumStatus));
+        Assert.Equal("Availability", Assert.Single(settings.Conditions).Name);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("::1")]
+    [InlineData("::ffff:127.0.0.1")]
+    [InlineData("169.254.10.7")]
+    [InlineData("fd00:ec2::254")]
+    [InlineData("64:ff9b::c0a8:1")]
+    [InlineData("192.0.2.25")]
+    [InlineData("224.0.0.1")]
+    public void Private_approval_never_enables_reserved_addresses(string address)
+    {
+        var policy = new SensorAddressPolicy(["10.20.0.0/16", "fd00::/8"], [], []);
+        Assert.False(policy.AllowsAddress(IPAddress.Parse(address)));
+    }
+
+    [Fact]
+    public void Exact_private_network_and_deployment_denials_apply_after_normalization()
+    {
+        var policy = SensorAddressPolicy.FromConfiguration(["10.20.0.0/16"], ["10.20.7.0/24"], ["control.example.test"]);
+        Assert.True(policy.AllowsAddress(IPAddress.Parse("::ffff:10.20.8.22")));
+        Assert.False(policy.AllowsAddress(IPAddress.Parse("10.20.7.22")));
+        Assert.False(policy.AllowsAddress(IPAddress.Parse("10.21.8.22")));
+        Assert.False(policy.AllowsHost("edge.control.example.test"));
+    }
+
+    [Fact]
+    public void Credential_and_post_approval_require_the_exact_source_origin_and_path()
+    {
+        var reference = new SecretReference(1, Guid.NewGuid(), "sensors/health", null, SecretVersionMode.LatestAtExecution, null);
+        var approval = SensorTargetPolicy.Normalize(new(Server, SensorProtocol.Https, "health.example.test", 443, RepeatSafePostPath: "/health")
+        {
+            HttpSecrets = [new(reference, SensorHttpAuthenticationKind.Bearer, "/health")]
+        });
+        var target = new HttpSensorTarget("https://health.example.test/health", SensorHttpMethod.Post, RepeatSafePost: true,
+            Authentication: new(SensorHttpAuthenticationKind.Bearer, reference));
+        Assert.True(SensorTargetPolicy.Grants(approval, Server, target));
+        Assert.False(SensorTargetPolicy.Grants(approval, new(SensorSourceKind.Client, Guid.NewGuid()), target));
+        Assert.False(SensorTargetPolicy.Grants(approval, Server, target with { Url = "https://health.example.test/ready" }));
+        Assert.False(SensorTargetPolicy.Grants(approval, Server, target with
+        {
+            Authentication = new(SensorHttpAuthenticationKind.Bearer, reference with { Locator = "other" })
+        }));
+    }
+
+    [Theory]
+    [InlineData("https://health.example.test/status?mode=debug")]
+    [InlineData("https://health.example.test/status#detail")]
+    [InlineData("file:///example")]
+    [InlineData("https://user@health.example.test/")]
+    public void Http_targets_reject_unsupported_url_elements(string url) =>
+        Assert.Throws<SensorValidationException>(() => SensorValidation.Normalize(new("Example", Server, new HttpSensorTarget(url))));
+}

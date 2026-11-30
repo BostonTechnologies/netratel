@@ -63,6 +63,8 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(principal => principal.LocalUserId).HasMaxLength(450);
             entity.Property(principal => principal.ExternalIssuer).HasMaxLength(2048);
             entity.Property(principal => principal.ExternalSubject).HasMaxLength(512);
+            entity.Property(principal => principal.ExternalDisplayName).HasMaxLength(256);
+            entity.Property(principal => principal.ExternalEmail).HasMaxLength(320);
             entity.Property(principal => principal.ExternalAuthorityClaimsJson).HasMaxLength(131072);
             entity.HasIndex(principal => principal.LocalUserId).IsUnique();
             entity.HasIndex(principal => new { principal.ExternalIssuer, principal.ExternalSubject }).IsUnique();
@@ -148,6 +150,12 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
         builder.Entity<IntegrationCredential>(entity =>
         {
             entity.ToTable("IntegrationCredentials");
+            entity.Property(credential => credential.KeyGeneration).HasDefaultValue(1L);
+            entity.Property(credential => credential.LatestKeyGeneration).HasDefaultValue(1L);
+            entity.Property(credential => credential.RotationExpectedRevision).HasMaxLength(64);
+            entity.Property(credential => credential.PendingSecretHash).HasMaxLength(64);
+            entity.Property(credential => credential.PendingTokenPrefix).HasMaxLength(32);
+            entity.HasIndex(credential => credential.PendingSecretHash).IsUnique();
             entity.HasKey(credential => credential.Id);
             entity.Property(credential => credential.Id).HasMaxLength(32);
             entity.Property(credential => credential.PublicId).HasMaxLength(24).IsRequired();
@@ -171,7 +179,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(record => record.CredentialId).HasMaxLength(32).IsRequired();
             entity.Property(record => record.OwnerPrincipalId).HasMaxLength(32).IsRequired();
             entity.Property(record => record.ActorPrincipalId).HasMaxLength(32).IsRequired();
-            entity.Property(record => record.Action).HasMaxLength(16).IsRequired();
+            entity.Property(record => record.Action).HasMaxLength(40).IsRequired();
             entity.HasIndex(record => new { record.CredentialId, record.OccurredAtUtc });
         });
 

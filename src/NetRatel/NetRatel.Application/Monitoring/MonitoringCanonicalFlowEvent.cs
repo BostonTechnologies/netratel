@@ -10,7 +10,9 @@ public static class MonitoringCanonicalFlowEvent
 {
     public static FlowEventEnvelope? Create(MonitoringOutboxIntent intent)
     {
-        if (!MonitoringContractValidator.TryValidateRule(intent.PinnedRule, out _) ||
+        var sensor = intent.PinnedRule.Sensor;
+        if (!(sensor is null ? MonitoringContractValidator.TryValidateRule(intent.PinnedRule, out _) :
+                SensorMonitoringRule.Matches(intent.Series, intent.PinnedRule) && intent.PinnedEvidence.Sensor is not null) ||
             intent.Series.TenantId != intent.PinnedRule.TenantId || intent.Series.RuleId != intent.PinnedRule.RuleId ||
             intent.PublishedFlowVersionId != intent.PinnedRule.PublishedFlowVersionId ||
             intent.PinnedRule.ExecutionPrincipalId is not { } principal ||
@@ -26,7 +28,13 @@ public static class MonitoringCanonicalFlowEvent
                 MonitoringOfflinePresentation.IsSeries(intent.Series) ? "ClientOffline" : intent.PinnedRule.Condition.Kind.ToString(), intent.PinnedRule.Severity.ToString(),
                 offline?.OfflineCount ?? intent.PinnedEvidence.NumericValue, intent.PinnedEvidence.ServiceState?.ToString(),
                 intent.OfflineSummary is null ? intent.PinnedEvidence.ObservedAtUtc : intent.AtUtc)
-                { OfflineSummary = offline, Presentation = intent.Presentation },
+                {
+                    OfflineSummary = offline, Presentation = intent.Presentation,
+                    Sensor = sensor is not null && intent.PinnedEvidence.Sensor is { } observation
+                        ? new(sensor.Origin, sensor.Kind, sensor.TargetLabel, sensor.Condition.Name,
+                            sensor.Origin.Source.AgentId is { } client ? intent.Presentation?.ClientName ?? client.ToString("D") : "Server",
+                            observation) : null
+                },
             new(principal, intent.PinnedRule.ExecutionCredentialId));
         if (intent.Presentation is not null) input = FitPresentation(input);
         return FlowContractValidation.ValidEnvelope(input) ? input : null;

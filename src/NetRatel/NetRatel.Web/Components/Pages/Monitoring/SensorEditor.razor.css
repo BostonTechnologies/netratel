@@ -1,0 +1,17 @@
+.sensor-editor { max-width: 56rem; padding: .5rem 0; }
+.sensor-editor-title, .sensor-editor-actions, .sensor-steps, .sensor-types, .sensor-secret { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.sensor-editor-title { justify-content: space-between; }
+.sensor-types, .sensor-steps, .sensor-editor-actions { margin: .6rem 0; }
+.sensor-fields { display: grid; gap: .7rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); margin: .65rem 0; }
+.sensor-fields label { display: grid; gap: .2rem; min-width: 0; font-size: .87rem; }
+.sensor-fields input:not([type="checkbox"]), .sensor-fields textarea, .sensor-fields select {
+    width: 100%; padding: .45rem; color: var(--mud-palette-text-primary); background: var(--mud-palette-surface);
+    border: 1px solid var(--mud-palette-divider); border-radius: .25rem;
+}
+.sensor-fields .wide, .sensor-secret { grid-column: 1 / -1; }
+.sensor-editor .check { display: flex; align-items: center; gap: .35rem; }
+.sensor-condition { border: 1px solid var(--mud-palette-divider); border-radius: .3rem; padding: .6rem; min-width: 0; }
+.sensor-condition legend { padding-inline: .3rem; }
+.sensor-editor dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem .65rem; }
+.sensor-editor dd { overflow-wrap: anywhere; }
+.sensor-editor a { color: var(--mud-palette-primary); }

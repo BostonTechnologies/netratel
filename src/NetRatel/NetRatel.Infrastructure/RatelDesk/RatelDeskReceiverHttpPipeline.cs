@@ -25,7 +25,13 @@ public sealed class RatelDeskReceiverHttpPipeline(IHttpClientFactory clients,
         if (idempotencyKey is not null && !RatelDeskReceiverKey.IsConforming(idempotencyKey))
             throw new InvalidDataException("receiver-key-invalid");
         network.ValidateEndpoint(mode, approvedApiBase, endpoint);
-        using var admission = await limiter.TryAcquireAsync(tenantId, connectorId, ct);
+        var canonicalApiBase = RatelDeskApiBase.Canonical(approvedApiBase);
+        var queueRead = method == HttpMethod.Get &&
+            (endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.QueueCapabilitiesPath) ||
+             ReceiverWireValidation.ValidQueueSearchEndpoint(canonicalApiBase, endpoint));
+        using var admission = queueRead
+            ? await limiter.TryAcquireQueueReadAsync(tenantId, connectorId, ct)
+            : await limiter.TryAcquireAsync(tenantId, connectorId, ct);
         if (admission is null) throw new RatelDeskReceiverReadException("connector-busy", null, null);
         using var operationDeadline = new CancellationTokenSource(OperationTimeout, time);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, operationDeadline.Token);
@@ -39,15 +45,15 @@ public sealed class RatelDeskReceiverHttpPipeline(IHttpClientFactory clients,
             // A conforming durable key can be '.' or '..'. Preserve its exact final segment.
             destination = new(endpoint, new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
         }
-        var canonicalApiBase = RatelDeskApiBase.Canonical(approvedApiBase);
-        var expectedMethod = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.CreatePath) ||
+        var isQueueCreate = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.QueueCreatePath);
+        var isQueueReceipt = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.QueueReceiptPath);
+        var isCreate = isQueueCreate || endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.CreatePath) ||
+            endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.PresentationCreatePath);
+        var expectedMethod = isCreate ||
             endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.TargetsPath) ||
-            endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.PresentationCreatePath) ||
             endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.TemplatePreviewPath)
             ? HttpMethod.Post : HttpMethod.Get;
-        var isCreate = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.CreatePath) ||
-            endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.PresentationCreatePath);
-        if (method != expectedMethod || isCreate != (idempotencyKey is not null) ||
+        if (method != expectedMethod || (isCreate || isQueueReceipt) != (idempotencyKey is not null) ||
             expectedMethod == HttpMethod.Get && body is not null ||
             expectedMethod == HttpMethod.Post && body is null)
             throw new InvalidDataException("receiver-operation-endpoint-invalid");
@@ -60,7 +66,8 @@ public sealed class RatelDeskReceiverHttpPipeline(IHttpClientFactory clients,
         if (idempotencyKey is not null) request.Headers.Add("Idempotency-Key", idempotencyKey);
         if (body is not null)
         {
-            var maximum = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.PresentationCreatePath) ||
+            var maximum = isQueueCreate ? ReceiverWireValidation.MaximumQueuedRequestBytes :
+                endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.PresentationCreatePath) ||
                 endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.TemplatePreviewPath) ? 131_072 : RatelDeskConnectorLimits.MaximumRequestBytes;
             if (body.Length > maximum) throw new InvalidDataException("receiver-request-too-large");
             request.Content = new ByteArrayContent(body);

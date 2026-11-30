@@ -1,15 +1,18 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
+using NetRatel.API.Endpoints;
+using NetRatel.API.Endpoints.Monitoring;
 using NetRatel.API.Endpoints.SystemPairing;
 using NetRatel.API.Security.Authorization;
 using NetRatel.API.Security.M2M;
 using NetRatel.API.Services.Orchestration;
+using NetRatel.Infrastructure.Identity.Authorization;
 
 namespace NetRatel.API.OpenApi;
 
-/// <summary>Applies stable, consumer-facing taxonomy and security metadata to generated API operations.</summary>
-public static class NetRatelOpenApiCatalog
+/// <summary>Defines the generated NetRatel API reference and its operation metadata.</summary>
+public static partial class NetRatelOpenApiCatalog
 {
     private static readonly HashSet<string> DefaultAuthenticatedSchemes = ["Bearer", "LocalSession", "IntegrationCredential"];
     private static readonly HashSet<string> InteractiveAccountSchemes = ["Bearer", "LocalSession"];
@@ -60,6 +63,7 @@ public static class NetRatelOpenApiCatalog
             ["FileDeleter"] = DefaultAuthenticatedSchemes,
             ["ArtifactPublisher"] = DefaultAuthenticatedSchemes,
             ["McpOperatorPolicyAdmin"] = DefaultAuthenticatedSchemes,
+            [JobEndpoints.ScheduleAccessPolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.ReadPolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.ManagePolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.AcknowledgePolicy] = DefaultAuthenticatedSchemes,
@@ -68,6 +72,11 @@ public static class NetRatelOpenApiCatalog
             [MonitoringAuthorization.ReadOrManagePolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.PermissionsSummaryPolicy] = DefaultAuthenticatedSchemes,
             [MonitoringAuthorization.DiscoveryPolicy] = DefaultAuthenticatedSchemes,
+            [SensorEndpoints.DiscoveryPolicy] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorRead] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorManage] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorRun] = DefaultAuthenticatedSchemes,
+            [NetRatelPermissions.SensorTargetPolicyManage] = DefaultAuthenticatedSchemes,
 
             [ClientMetadataAuthorization.ReadPolicy] = DefaultAuthenticatedSchemes,
             [ClientMetadataAuthorization.WritePolicy] = DefaultAuthenticatedSchemes,
@@ -96,15 +105,8 @@ public static class NetRatelOpenApiCatalog
     {
         var description = context.Description;
         var path = description.RelativePath ?? string.Empty;
-        var tag = Classify(path);
         var document = context.Document ?? throw new InvalidOperationException("OpenAPI operation transformation requires a document.");
-        var tags = document.Tags ?? new HashSet<OpenApiTag>();
-        if (!tags.Any(existing => string.Equals(existing.Name, tag, StringComparison.Ordinal)))
-        {
-            tags.Add(new OpenApiTag { Name = tag });
-        }
-        document.Tags = tags;
-        operation.Tags = new HashSet<OpenApiTagReference> { new(tag, document, null) };
+        DescribeOperation(operation, description, document);
         operation.OperationId = $"{(description.HttpMethod ?? "operation").ToLowerInvariant()}_{Normalize(path)}";
 
         var metadata = description.ActionDescriptor.EndpointMetadata;
@@ -174,21 +176,6 @@ public static class NetRatelOpenApiCatalog
     private static IReadOnlyList<string> Ordered(IEnumerable<string> schemes) => schemes
         .OrderBy(scheme => scheme, StringComparer.Ordinal)
         .ToArray();
-
-    private static string Classify(string path) => path.ToLowerInvariant() switch
-    {
-        var value when value.Contains("mcp") => "Integrations/MCP",
-        var value when value.Contains("remote-support") || value.Contains("terminal") => "Remote Support",
-        var value when value.Contains("telemetry") || value.Contains("logs") => "Telemetry/Logs",
-        var value when value.Contains("script") || value.Contains("command") => "Scripts/Commands",
-        var value when value.Contains("job") || value.Contains("task") => "Jobs/Tasks",
-        var value when value.Contains("file") => "Files/Terminal",
-        var value when value.Contains("health") || value.Contains("system") || value.Contains("diagnostic") => "Health/Diagnostics",
-        var value when value.Contains("setup") || value.Contains("branding") => "Setup/Instance",
-        var value when value.Contains("tenant") || value.Contains("access") => "Tenants/Access",
-        var value when value.Contains("agent") || value.Contains("client") || value.Contains("enrollment") => "Clients/Enrollment",
-        _ => "Authentication/Accounts"
-    };
 
     private static string Normalize(string path) => string.Concat(path.Select(character => char.IsLetterOrDigit(character) ? char.ToLowerInvariant(character) : '_'))
         .Trim('_')

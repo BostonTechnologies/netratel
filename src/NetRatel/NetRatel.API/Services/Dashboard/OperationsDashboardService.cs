@@ -3,6 +3,7 @@ using System.Data;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Services.Monitoring;
+using NetRatel.API.Services.IncidentDeliveries;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Monitoring;
@@ -76,10 +77,13 @@ public sealed class OperationsDashboardService(IMonitoringResourceAuthorizer aut
             Enum.IsDefined((MonitoringSeverity)row.HighestSeverity) ? (MonitoringSeverity)row.HighestSeverity : throw new InvalidOperationException("invalid_monitoring_severity"),
             row.ActiveOccurrences, row.AcknowledgedOccurrences, row.FiringOccurrences,
             row.UnknownOccurrences, row.SuppressedOccurrences)).ToImmutableArray();
+        var deliveries = scope.ServiceProvider.GetService<IncidentDeliveryQueries>();
+        var incidentCounts = deliveries is null ? null : await deliveries.CountAsync(tenantId, user, cancellationToken);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(tenantId, presence.OnlineClients, presence.TotalClients - presence.OnlineClients,
             counts.FiringClients, counts.ActiveOccurrences, counts.PendingSeries, counts.UnknownSeries,
-            counts.SuppressedOccurrences, counts.AlertingClients, clients, page, pageSize, now);
+            counts.SuppressedOccurrences, counts.AlertingClients, clients, page, pageSize, now)
+        { FailedIncidentDeliveries = incidentCounts };
     }
 }
 

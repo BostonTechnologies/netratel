@@ -5,7 +5,7 @@ using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.Infrastructure.RatelDesk;
 
-public static class ReceiverWireValidation
+public static partial class ReceiverWireValidation
 {
     public const string Contract = "rateldesk.incident-create.v1";
     public const string CapabilitiesPath = "/api/v1/integrations/netratel/capabilities";
@@ -217,16 +217,24 @@ public static class ReceiverWireValidation
     private static RatelDeskVerifiedReceipt PresentationReceipt(byte[] body, string? locationHeader, RatelDeskReceiverPreparationV2 prepared)
     {
         using var document = Parse(body); var root = document.RootElement;
-        var receipt = Required(root, "integrationReceipt", JsonValueKind.Object).Deserialize<AutomationTrace.Contracts.AutomationIncidentReceipt>(AutomationTrace.AutomationTraceValidation.Json)
+        var wireReceipt = Required(root, "integrationReceipt", JsonValueKind.Object);
+        var receipt = wireReceipt.Deserialize<AutomationTrace.Contracts.AutomationIncidentReceipt>(AutomationTrace.AutomationTraceValidation.Json)
             ?? throw new InvalidDataException("presentation-receipt-unverified");
-        var payload = JsonSerializer.Deserialize<AutomationTrace.Contracts.AutomationIncidentCreate>(prepared.ExactCreateBodyJson, AutomationTrace.AutomationTraceValidation.Json)
-            ?? throw new InvalidDataException("presentation-payload-unverified");
+        var payload = PreparedPresentation(prepared) ?? throw new InvalidDataException("presentation-payload-unverified");
         var capability = prepared.Capability.AutomationPresentation;
+        var queue = prepared.AssignedSupportGroupId;
+        if (queue is not null)
+        {
+            Equal(Text(wireReceipt, "assignedSupportGroupId"), queue);
+            if (!ValidQueueCapability(prepared.QueueCapability, prepared.Peer))
+                throw new InvalidDataException("receiver-queue-capability-binding-unverified");
+        }
         if (!AutomationTrace.AutomationTraceValidation.Create(payload) || !ValidPresentationCapability(capability, prepared.Peer) ||
-            receipt.ContractVersion != prepared.PresentationContract || receipt.ReceiverInstanceId != prepared.Peer.ReceiverInstanceId ||
+            receipt.ContractVersion != (queue is null ? prepared.PresentationContract : QueueContract) || receipt.ReceiverInstanceId != prepared.Peer.ReceiverInstanceId ||
             receipt.SourceNamespaceId != prepared.Peer.SourceNamespaceId.ToString("D") || receipt.SourceInstanceId != prepared.Peer.SourceInstanceId.ToString("D") ||
             receipt.Key != prepared.ReceiverIdempotencyKey || receipt.Fingerprint != prepared.ReceiverFingerprint ||
-            receipt.Fingerprint != AutomationTrace.AutomationTraceValidation.Fingerprint(payload) || receipt.Outcome != "committed" ||
+            receipt.Fingerprint != (queue is null ? AutomationTrace.AutomationTraceValidation.Fingerprint(payload) : QueueFingerprint(payload, queue)) ||
+            receipt.Outcome != "committed" ||
             receipt.OrganizationId != prepared.Peer.OrganizationId || receipt.CustomerId != prepared.Peer.CustomerId ||
             receipt.FlowRunId != payload.Context.FlowRunId || receipt.ActionId != payload.Context.ActionId || receipt.Presentation != payload.Presentation ||
             receipt.CommittedAtUtc == default || receipt.CommittedAtUtc.Offset != TimeSpan.Zero)
@@ -248,7 +256,7 @@ public static class ReceiverWireValidation
             throw new InvalidDataException("presentation-origin-relation-unverified");
         return new(receipt.ContractVersion, receipt.ReceiverInstanceId, prepared.Peer.SourceNamespaceId, prepared.Peer.SourceInstanceId,
             receipt.Key, receipt.Fingerprint, receipt.Outcome, incident, tracking, receipt.OrganizationId, receipt.CustomerId,
-            receipt.CommittedAtUtc, receipt.Location, System.Text.Encoding.UTF8.GetString(body)) { PresentationReceipt = receipt };
+            receipt.CommittedAtUtc, receipt.Location, System.Text.Encoding.UTF8.GetString(body)) { PresentationReceipt = receipt, AssignedSupportGroupId = queue };
     }
 
     public static string? ProblemCode(byte[] body)

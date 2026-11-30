@@ -105,6 +105,39 @@ public sealed class JobRunDetailsTests : AsyncBunitContext
         _stream.Subscriptions.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(5, false)]
+    [InlineData(10, false)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(5, true)]
+    [InlineData(10, true)]
+    public void Captured_inputs_and_run_timing_appear_above_output(int count, bool scheduled)
+    {
+        var start = DateTimeOffset.UnixEpoch.AddHours(1);
+        _transport.Run = _transport.Run with
+        {
+            Status = JobRunStatusDto.Succeeded,
+            StartedBy = scheduled ? "scheduler:cron" : "synthetic-operator",
+            Scheduling = scheduled ? new(4, start, start.AddSeconds(1), start.AddSeconds(2)) : null,
+            Options = Enumerable.Range(1, count).Select(index => new JobRunOptionDto($"argument-{index}",
+                index == 1 ? "[REDACTED]" : new string('v', 200), $"@option.argument-{index}@")).ToArray()
+        };
+        var cut = Render<JobRunDetails>(value => value.Add(page => page.RunId, 9).Add(page => page.JobId, 42));
+        cut.WaitForElement(".job-run-header + .job-run-overview");
+        cut.FindAll(".job-run-overview, .job-run-legacy-node").Select(element => element.ClassList.First())
+            .Should().Equal("job-run-overview", "job-run-legacy-node");
+        cut.Find(".job-run-inputs").HasAttribute("open").Should().BeFalse();
+        cut.Find(".job-run-inputs summary").TextContent.Should().Be($"{count} {(count == 1 ? "input" : "inputs")}");
+        cut.FindAll(".job-run-options tbody tr").Count.Should().Be(count);
+        cut.Find(".job-run-facts").TextContent.Should().Contain(_transport.Run.StartedBy);
+        cut.FindAll(".job-run-facts dt").Any(label => label.TextContent == "Scheduled").Should().Be(scheduled);
+        if (count > 0) cut.Find(".job-run-options tbody").TextContent.Should().Contain("[REDACTED]").And.Contain("@option.argument-1@");
+        else cut.Find(".job-run-inputs p").TextContent.Should().Be("No run inputs were captured.");
+    }
+
     [Fact]
     public async Task Terminal_snapshot_stops_subscription_and_bounds_large_output_without_repeating_failure()
     {

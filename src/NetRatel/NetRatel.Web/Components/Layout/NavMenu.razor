@@ -26,7 +26,7 @@
 
             <div class="nav-section-heading"><span>Signals</span></div>
             <MudNavLink Href="/notifications" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Notifications" aria-label="Notifications" title="Notifications">Notifications</MudNavLink>
-            @if (canReadMonitoring || canReadFlows)
+            @if (canReadMonitoring || canReadFlows || canReadSensors)
             {
                 <MudNavLink Href="@MonitoringHref" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.MonitorHeart" aria-label="Monitoring" title="Monitoring">Monitoring</MudNavLink>
             }
@@ -73,12 +73,19 @@
     private bool canAdministerPolicies;
     private bool canReadFlows;
     private bool canReadMonitoring;
+    private bool canReadSensors;
     private bool orchestrationExpanded = true;
     private bool adminExpanded;
 
     private string CurrentPath => (currentUrl ?? string.Empty).Split('?', '#')[0].TrimEnd('/');
-    private string MonitoringHref => canReadFlows && (IsRouteBranch(CurrentPath, "flows") || !canReadMonitoring)
-        ? "/flows" : "/monitoring";
+    private string MonitoringHref => ActiveWorkspaceTab switch
+    {
+        "/sensors" when canReadSensors => "/sensors",
+        "/flows" when canReadFlows => "/flows",
+        _ when canReadMonitoring => "/monitoring",
+        _ when canReadFlows => "/flows",
+        _ => "/sensors"
+    };
     private string AiOpsHref => IsRouteBranch(CurrentPath, "ai") ? "/" + CurrentPath : "/ai/chat";
     private string? ActiveWorkspaceTab => WorkspaceNavigation.TabFor(CurrentPath);
     private string TasksHref => ActiveWorkspaceTab == "/tasks/history" ? "/tasks/history" : "/tasks/new";
@@ -103,6 +110,12 @@
         {
             try { canReadFlows = (await FlowApi.GetTenantsAsync()).Count > 0; }
             catch (HttpRequestException) { canReadFlows = false; }
+            try
+            {
+                var sensors = Services.GetService<NetRatel.Web.Services.Monitoring.SensorApiClient>();
+                canReadSensors = sensors is not null && (await sensors.TenantsAsync()).Length > 0;
+            }
+            catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException) { canReadSensors = false; }
             try
             {
                 var access = await AccessApi.GetSelfAsync();

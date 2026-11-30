@@ -110,7 +110,7 @@ public sealed class JobParameterDialogTests : AsyncBunitContext
     [InlineData("json", "{bad", false, null, "Enter valid JSON.")]
     [InlineData("select", "wrong", false, "[\"safe\"]", "Choose one of the configured options.")]
     public void Input_validation_preserves_optional_empty_false_zero_and_reports_types(string type, string value, bool required, string? options, string? error) =>
-        JobParameterInput.Validate(type, value, required, options).Should().Be(error);
+        JobParameterValue.Validate(type, value, required, options).Should().Be(error);
 
     private AngleSharp.Dom.IElement Save() => _dialogs.FindAll("button").Single(button => button.TextContent == "Save");
     private sealed class Transport : HttpMessageHandler, IHttpClientFactory

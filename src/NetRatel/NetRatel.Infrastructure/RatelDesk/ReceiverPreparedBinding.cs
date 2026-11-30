@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using NetRatel.Application.Flows;
 using NetRatel.Application.RatelDesk;
 using NetRatel.Shared.Contracts.Flows;
@@ -9,7 +8,6 @@ namespace NetRatel.Infrastructure.RatelDesk;
 
 public static class ReceiverPreparedBinding
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static bool Valid(RatelDeskReceiverPreparationV2 evidence, FlowIncidentActionRequest action,
         FlowIncidentActionDraft draft, DateTimeOffset runCreatedAtUtc, IRatelDeskReceiverFingerprint receiverHash)
     {
@@ -32,18 +30,19 @@ public static class ReceiverPreparedBinding
         var body = new RatelDeskCreateIncidentDto(action.Fields.Title, action.Fields.Description,
             action.Fields.Priority!.Value, action.Target.CustomerId, action.Target.OrganizationId,
             action.Target.AssignedToId, action.Target.CategoryIds);
-        if (action.PresentationPayload is { } presentation)
-        {
-            if (evidence.PresentationContract != AutomationTrace.Contracts.AutomationTraceContract.IncidentVersion ||
-                !AutomationTrace.AutomationTraceValidation.Create(presentation) ||
+        var presentation = action.PresentationPayload;
+        var queue = action.AssignedSupportGroupId;
+        if (evidence.AssignedSupportGroupId != queue ||
+            (queue is null ? evidence.QueueCapability is not null :
+                !RatelDeskSupportGroup.ValidId(queue) || !ReceiverWireValidation.ValidQueueCapability(evidence.QueueCapability, evidence.Peer)) ||
+            evidence.PresentationContract != presentation?.ContractVersion ||
+            presentation is not null && (!AutomationTrace.AutomationTraceValidation.Create(presentation) ||
                 !ReceiverWireValidation.ValidPresentationCapability(evidence.Capability.AutomationPresentation, evidence.Peer) ||
-                evidence.ExactCreateBodyJson != JsonSerializer.Serialize(AutomationTrace.AutomationTraceValidation.Normalize(presentation), Json) ||
-                Encoding.UTF8.GetByteCount(evidence.ExactCreateBodyJson) > 131_072 ||
-                evidence.ReceiverFingerprint != AutomationTrace.AutomationTraceValidation.Fingerprint(presentation)) return false;
-        }
-        else if (evidence.PresentationContract is not null || evidence.ExactCreateBodyJson != JsonSerializer.Serialize(body, Json) ||
-            Encoding.UTF8.GetByteCount(evidence.ExactCreateBodyJson) > RatelDeskConnectorLimits.MaximumRequestBytes ||
-            evidence.ReceiverFingerprint != receiverHash.Compute(body)) return false;
+                draft.IncidentPresentation is null && presentation.Presentation != evidence.Capability.AutomationPresentation!.Standard) ||
+            evidence.ExactCreateBodyJson != ReceiverPreparationBuilder.ExactBody(body, presentation, queue) ||
+            Encoding.UTF8.GetByteCount(evidence.ExactCreateBodyJson) > (presentation is null ? RatelDeskConnectorLimits.MaximumRequestBytes : 131_072) ||
+            evidence.ReceiverFingerprint != ReceiverPreparationBuilder.ReceiverFingerprint(body, presentation, queue, receiverHash))
+            return false;
         string expectedKey;
         try { expectedKey = RatelDeskReceiverKey.Prepare(draft, null); }
         catch (ArgumentException) { return false; }

@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+using System.Text;
+using AutomationTrace;
+using AutomationTrace.Contracts;
 using System.Text.Json;
 using NetRatel.Application.Flows;
 using NetRatel.Application.RatelDesk;
@@ -18,7 +21,7 @@ public sealed class ReceiverPreparationBuilder(IRatelDeskReceiverFingerprint fin
     public RatelDeskReceiverPreparationV2 Build(FlowIncidentActionDraft draft,
         FlowIncidentActionRequest action, RatelDeskSemanticPeer peer,
         RatelDeskVerifiedCapability capability, DateTimeOffset originalCreatedAtUtc,
-        string? previouslyPersistedWireKey)
+        string? previouslyPersistedWireKey, RatelDeskQueueCapability? queueCapability = null)
     {
         if (!FlowContractValidation.ValidPrepared(action, draft) || action.SourceInstanceId != peer.SourceInstanceId ||
             action.ConnectorId != peer.ConnectorId || action.TenantId != peer.LocalTenantId ||
@@ -36,22 +39,39 @@ public sealed class ReceiverPreparationBuilder(IRatelDeskReceiverFingerprint fin
         if (presentation is not null && (!AutomationTrace.AutomationTraceValidation.Create(presentation) ||
             !ReceiverWireValidation.ValidPresentationCapability(capability.AutomationPresentation, peer)))
             throw new InvalidOperationException("incident-presentation-unverified");
-        var exactBody = presentation is null ? JsonSerializer.Serialize(body, Json) : JsonSerializer.Serialize(AutomationTrace.AutomationTraceValidation.Normalize(presentation), Json);
-        if (System.Text.Encoding.UTF8.GetByteCount(exactBody) > (presentation is null ? RatelDeskConnectorLimits.MaximumRequestBytes : 131_072))
+        var queue = action.AssignedSupportGroupId;
+        if (queue is not null && (presentation is null || !RatelDeskSupportGroup.ValidId(queue) ||
+            !ReceiverWireValidation.ValidQueueCapability(queueCapability, peer)) ||
+            queue is null && queueCapability is not null)
+            throw new InvalidOperationException("incident-queue-unverified");
+        var exactBody = ExactBody(body, presentation, queue);
+        if (Encoding.UTF8.GetByteCount(exactBody) > (presentation is null ? RatelDeskConnectorLimits.MaximumRequestBytes : 131_072))
             throw new InvalidOperationException("incident-request-too-large");
         var key = RatelDeskReceiverKey.Prepare(draft, previouslyPersistedWireKey);
         var replaySeconds = Math.Min((long)NetRatel.Shared.Contracts.Flows.FlowLimits.MaximumRetryAge.TotalSeconds,
             capability.MaximumAutomaticReplaySeconds);
         var evidence = new RatelDeskReceiverPreparationV2(2, action.ConnectorId, action.ConnectorRevision,
             peer, capability, key, previouslyPersistedWireKey is not null || key == draft.IdempotencyKey ? "preserved" : RatelDeskReceiverKey.Algorithm,
-            exactBody, presentation is null ? fingerprint.Compute(body) : AutomationTrace.AutomationTraceValidation.Fingerprint(presentation), originalCreatedAtUtc,
+            exactBody, ReceiverFingerprint(body, presentation, queue, fingerprint), originalCreatedAtUtc,
             originalCreatedAtUtc.AddSeconds(replaySeconds), "")
-        { PresentationContract = presentation?.ContractVersion };
+        { PresentationContract = presentation?.ContractVersion, QueueCapability = queueCapability, AssignedSupportGroupId = queue };
         evidence = evidence with { EvidenceFingerprint = EvidenceHash(evidence) };
         if (!ReceiverPreparedBinding.Valid(evidence, action, draft, originalCreatedAtUtc, fingerprint))
             throw new InvalidOperationException("prepared-receiver-binding-invalid");
         return evidence;
     }
+    internal static string ExactBody(RatelDeskCreateIncidentDto body, AutomationIncidentCreate? presentation, string? queue)
+    {
+        if (presentation is null) return JsonSerializer.Serialize(body, Json);
+        var normalized = AutomationTraceValidation.Normalize(presentation);
+        return queue is null ? JsonSerializer.Serialize(normalized, Json) :
+            JsonSerializer.Serialize(new ReceiverWireValidation.QueuedIncident(ReceiverWireValidation.QueueContract, queue, normalized), Json);
+    }
+
+    internal static string ReceiverFingerprint(RatelDeskCreateIncidentDto body, AutomationIncidentCreate? presentation,
+        string? queue, IRatelDeskReceiverFingerprint receiverHash) => presentation is null ? receiverHash.Compute(body) :
+            queue is null ? AutomationTraceValidation.Fingerprint(presentation) : ReceiverWireValidation.QueueFingerprint(presentation, queue);
+
     public static string EvidenceHash(RatelDeskReceiverPreparationV2 evidence) =>
         Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             evidence with { EvidenceFingerprint = "" }, Json)));

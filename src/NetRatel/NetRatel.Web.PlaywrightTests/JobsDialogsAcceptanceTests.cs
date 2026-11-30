@@ -11,6 +11,47 @@ namespace NetRatel.Web.PlaywrightTests;
 [Trait("Category", "BrowserAcceptance")]
 public sealed class JobsDialogsAcceptanceTests(ClientsManagementBrowserFixture browserFixture) : IClassFixture<ClientsManagementBrowserFixture>
 {
+    [Theory]
+    [InlineData(390, 844, "dark")]
+    [InlineData(1366, 768, "light")]
+    public async Task Schedule_editor_keeps_custom_cron_when_switching_modes_and_shows_inline_validation(int width, int height, string theme)
+    {
+        const string custom = "0 8 13 * FRI";
+        await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            NewTaskWorkspaceFixture.AddServices(services);
+            new ScriptLibraryWorkspaceFixture().Register(services);
+            JobsWorkspaceFixture.Configure(services, schedule: new(true, "UTC", CronExpression: custom)
+            {
+                Revision = 1, Activation = JobScheduleActivation.PendingActivation
+            });
+        });
+        await using var context = await ContextAsync(width, height, theme);
+        var page = await context.NewPageAsync();
+        await OpenAsync(page, fixture, "/jobs", width);
+        await page.GetByRole(AriaRole.Button, new() { Name = "Edit Nightly backup", Exact = true }).ClickAsync();
+        var dialog = page.Locator(".jobs-edit-dialog");
+        await SelectJobSectionAsync(dialog, "Schedule");
+        var cron = dialog.GetByRole(AriaRole.Textbox, new() { Name = "Cron expression", Exact = true });
+        await Assertions.Expect(cron).ToHaveValueAsync(custom);
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Activate saved schedule" }).ClickAsync();
+        await Assertions.Expect(dialog.GetByText("Active", new() { Exact = true })).ToBeVisibleAsync();
+        await dialog.GetByText("Presets", new() { Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByText(custom, new() { Exact = true })).ToBeVisibleAsync();
+        await dialog.GetByText("Cron expression", new() { Exact = true }).ClickAsync();
+        await Assertions.Expect(cron).ToHaveValueAsync(custom);
+        await cron.FillAsync("0,59 * * * * *");
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Alert)).ToContainTextAsync("at least 30 seconds");
+        await cron.FillAsync(JobSchedulePresets.Every30Seconds);
+        await Assertions.Expect(dialog.GetByText("Every 30 seconds", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(dialog.Locator(".jobs-schedule-preview li")).ToHaveCountAsync(5);
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }))
+            .ToBeInViewportAsync(new() { Ratio = 1 });
+        await cron.FocusAsync();
+        await Assertions.Expect(cron).ToBeFocusedAsync();
+        await CaptureAsync(page, $"job-schedule-{width}x{height}-{theme}", viewportOnly: true);
+    }
+
     [Fact]
     public async Task Portrait_job_uses_saved_provider_defaults_and_submits_only_reference_metadata()
     {

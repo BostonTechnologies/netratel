@@ -35,10 +35,11 @@ public sealed partial class MonitoringStore
             MonitoringCanonicalFlowEvent.Create(intent) != input) return new(false, "monitoring-intent-mismatch");
         var configRow = await LockFlowAdmissionConfigurationSnapshotAsync(db, input.TenantId, ct).ConfigureAwait(false);
         var offline = MonitoringOfflinePresentation.IsSeries(intent.Series);
+        var synthetic = intent.Series.Sensor is not null;
         var client = new ClientKey(input.TenantId, intent.Series.AgentId);
         OwnerKey? ownerKey = null;
         MonitoringEvidenceFence? fence = null;
-        if (!offline)
+        if (!offline && !synthetic)
         {
             var observed = await db.MonitoringEvidenceStreams.AsNoTracking().SingleOrDefaultAsync(row =>
                 row.TenantId == client.TenantId && row.AgentId == client.AgentId, ct).ConfigureAwait(false);
@@ -67,18 +68,26 @@ public sealed partial class MonitoringStore
             JsonSerializer.Deserialize<FlowEventEnvelope>(run.EventJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) != input ||
             run.EventFingerprint != FlowContractValidation.Hash(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(input, new JsonSerializerOptions(JsonSerializerDefaults.Web)))))
             return new(false, "monitoring-run-mismatch");
-        if (!offline && !await db.Agents.AsNoTracking().AnyAsync(agent => agent.TenantId == client.TenantId && agent.Id == client.AgentId &&
+        if (!offline && !synthetic && !await db.Agents.AsNoTracking().AnyAsync(agent => agent.TenantId == client.TenantId && agent.Id == client.AgentId &&
             agent.IsEnabled && agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null && agent.DeletedAtUtc == null && agent.SupersededAtUtc == null, ct).ConfigureAwait(false))
             return new(false, "monitoring-target-unavailable");
         var configuration = await ReadFlowAdmissionConfigurationAsync(db, input.TenantId, configRow.Revision, clock, ct).ConfigureAwait(false);
-        var rule = configuration.Rules.SingleOrDefault(item => item.TenantId == input.TenantId && item.RuleId == intent.Series.RuleId);
-        if (rule is null || !(offline ? rule.Enabled && rule.AlertIfOffline : Applicable(rule, client.AgentId, configuration, [client.AgentId])))
+        var rule = synthetic ? await ReadSensorRuleAsync(db, intent.Series, ct).ConfigureAwait(false) :
+            configuration.Rules.SingleOrDefault(item => item.TenantId == input.TenantId && item.RuleId == intent.Series.RuleId);
+        if (rule is null || !(synthetic ? rule.Enabled : offline ? rule.Enabled && rule.AlertIfOffline : Applicable(rule, client.AgentId, configuration, [client.AgentId])))
             return new(false, "monitoring-target-removed");
         if (!await (from version in db.FlowVersions.AsNoTracking()
             join definition in db.FlowDefinitions.AsNoTracking() on new { version.TenantId, Id = version.FlowId } equals new { definition.TenantId, definition.Id }
             where version.TenantId == input.TenantId && version.Id == input.FlowVersionId && definition.DeletedAtUtc == null && definition.Enabled
             select version.Id).AnyAsync(ct).ConfigureAwait(false)) return new(false, "monitoring-published-flow-unavailable");
         var state = series is null ? null : ReadState(series);
+        if (intent.Series.Sensor is { } sensor)
+        {
+            var sensorNow = await EvidenceNowAsync(db, clock, ct).ConfigureAwait(false);
+            return state is not null && new MonitoringSeriesEvaluator(new AdmissionClock(sensorNow)).CanDispatch(
+                state, rule, intent, sensor.SensorId, configuration.Bypasses, configuration.Groups)
+                ? new(true, "monitoring-dispatch-admitted") : new(false, "sensor-evidence-or-occurrence-unavailable");
+        }
         if (offline)
         {
             if (state is null || !await CanDispatchOfflineAsync(db, state, rule, intent, configuration, clock, ct).ConfigureAwait(false))

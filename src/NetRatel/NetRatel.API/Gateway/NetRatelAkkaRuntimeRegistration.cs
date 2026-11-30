@@ -118,11 +118,23 @@ public static class NetRatelAkkaRuntimeRegistration
             .Validate(value => value.MaximumActiveNodes is >= 1 and <= 100, "Aggregate node capacity must be between 1 and 100.")
             .ValidateOnStart();
         services.TryAddScoped<JobAggregateOrchestrator>();
+        services.TryAddScoped<JobShellCompatibility>();
+        services.TryAddScoped<IJobShellCompatibility>(provider => provider.GetRequiredService<JobShellCompatibility>());
         services.TryAddScoped<JobProviderExecutionInputs>();
         services.TryAddScoped<NetRatel.API.Services.Secrets.ExecutionAccountService>();
         services.TryAddScoped<HaGroupWorkerSelector>();
         services.TryAddScoped<IJobAggregatePump>(provider => provider.GetRequiredService<JobAggregateOrchestrator>());
         services.AddHostedService<JobAggregateRecoveryWorker>();
+        services.AddOptions<JobScheduleSettings>().Bind(configuration.GetSection(JobScheduleSettings.SectionName))
+            .Validate(value => value.IsValid(), "Scheduler settings must be within their bounds and polling and leases must fit inside the admission window and cadence.")
+            .ValidateOnStart();
+        services.TryAddSingleton<JobScheduleCron>();
+        services.TryAddScoped<JobScheduleClock>();
+        services.TryAddScoped<JobScheduleConfiguration>();
+        services.TryAddScoped<JobScheduleMcpPolicy>();
+        services.TryAddScoped<JobScheduleStore>();
+        services.TryAddScoped<JobScheduleDispatcher>();
+        services.AddHostedService<JobScheduleWorker>();
         services.TryAddScoped<IKeyedScriptExecutionService, KeyedScriptExecutionService>();
         services.TryAddScoped<IFlowExecutionActionDispatcher, FlowExecutionActionDispatcher>();
         services.TryAddSingleton<AgentJobGatewaySessionRegistry>();
@@ -184,6 +196,7 @@ public static class NetRatelAkkaRuntimeRegistration
 
         endpoints.MapGrpcService<AgentGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentTelemetryGatewayV2Service>().RequireAuthorization("AgentGatewayAccess");
+        endpoints.MapGrpcService<AgentSensorGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentCommandGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentJobGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentControlGatewayService>().RequireAuthorization("AgentGatewayAccess");

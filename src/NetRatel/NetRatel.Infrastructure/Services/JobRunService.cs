@@ -385,7 +385,7 @@ public sealed class JobRunService(OrchestratorDbContext db, IDataProtectionProvi
             if (isNew && mcpSnapshot is null)
             {
                 var submittedDefaults = pinnedSnapshot is null ? await _defaults.CaptureAsync(row.JobId, ct) : pinnedSnapshot.SecretDefaults ?? [];
-                inputs = _defaults.Apply(row, inputs, submittedDefaults);
+                inputs = _defaults.Apply(row, inputs, submittedDefaults, metadata.Parameters);
             }
             _protection.Store(row, metadata,
                 inputs,
@@ -917,6 +917,8 @@ public sealed class JobRunService(OrchestratorDbContext db, IDataProtectionProvi
             IsAggregate = row.IsAggregate,
             ParentRunId = row.ParentRunId is { } parent ? checked((ulong)parent) : null,
             TargetPlanDigest = row.TargetPlanDigest,
+            Scheduling = row.ScheduleRevision is { } revision && row.ScheduledForUtc is { } scheduledFor
+                ? new(revision, scheduledFor, row.CreatedAtUtc, row.ScheduledExecutionStartedAtUtc) : null,
             DefinitionDigest = row.DefinitionDigest,
             TargetSource = plan?.Target.Source,
             ExecutionPolicy = plan?.ExecutionPolicy,

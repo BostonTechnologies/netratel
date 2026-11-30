@@ -11,6 +11,7 @@ public sealed class WorkspaceNavigation
     public static string? TabFor(string path) => path.Trim('/').ToLowerInvariant() switch
     {
         "monitoring" => "/monitoring",
+        "sensors" => "/sensors",
         "flows" or "flows/connectors" or "flows/rateldesk-connectors" => "/flows",
         "ai/chat" => "/ai/chat",
         "ai/ops" => "/ai/ops",

@@ -189,7 +189,7 @@ public sealed partial class PairingService
             config, null, 0, new(RatelDeskAuthenticationMode.PairedSystem, mapping.Id.ToString("D")), null);
         if (!await connectors.SaveAsync(state, existing?.RowVersion ?? 0, ct)) throw new PairingException(409, "connector-revision-conflict", "The Flow connector changed while this mapping was saved. Retry the same connection.");
     }
-    public async Task<PairingTestResult> ReceiveTestAsync(SystemPairRecord pair, Guid id, CancellationToken ct)
+    public async Task<PairingTestResult> ReceiveTestAsync(SystemPairRecord pair, Guid id, CancellationToken ct, bool includeQueueRouting = false)
     {
         var row = await db.Set<PairingConnectionRecord>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.PairId == pair.Id && x.Active && x.DeletedAtUtc == null, ct) ?? throw new PairingException(409, "connection-not-configured", "Save this connection's tenant mapping and capabilities first.");
         var mapping = Read<PairingMapping>(row.MappingJson); await authority.RequireMappingAsync(mapping, pair.AdministratorId, ct); await authority.RequireMappingAsync(mapping, row.AdministratorId, ct);
@@ -199,11 +199,13 @@ public sealed partial class PairingService
             var current = credential is null ? null : await principals.AuthenticateClientAsync(credential.ClientId, credential.ClientSecret, ct);
             if (current is null || !await principals.CanIssueScopesAsync(current, ServiceIdentityScopes.Business, ct)) throw new PairingException(403, "automation-binding-unavailable", "The saved automation credential has expired, was revoked, or is no longer authorized.");
         }
+        NetRatel.Shared.Contracts.RatelDesk.RatelDeskQueueReadiness? queueRouting = null;
         if (mapping.CreateIncidents)
         {
             var connector = await connectors.GetAsync(int.Parse(mapping.NetRatelTenantId, CultureInfo.InvariantCulture), id, ct);
             if (connector is null) throw new PairingException(409, "incident-connector-unavailable", "The saved incident connection is unavailable. Save this mapping again.");
-            var validation = await receiver.TestAsync(connector, ct);
+            var validation = await receiver.TestAsync(connector, ct, includeQueueRouting);
+            queueRouting = validation.QueueRouting;
             await RequireUnchangedAsync(pair, id, row.OperationId, row.Revision, ct);
             if (!validation.AutomaticDeliveryAvailable)
             {
@@ -215,7 +217,8 @@ public sealed partial class PairingService
             }
         }
         await RequireUnchangedAsync(pair, id, row.OperationId, row.Revision, ct);
-        return new(true, mapping.RunAutomation ? "Authenticated access and the saved mapping are current. NetRatel automation contract 2 supports target-aware catalogue, command authoring and aggregate invocation. Worker eligibility and required inputs are checked at invocation. No job was created or run." : "Authenticated access and the saved tenant mapping/capabilities are current.", clock.GetUtcNow());
+        return new(true, mapping.RunAutomation ? "Authenticated access and the saved mapping are current. NetRatel automation contract 2 supports target-aware catalogue, command authoring and aggregate invocation. Worker eligibility and required inputs are checked at invocation. No job was created or run." : "Authenticated access and the saved tenant mapping/capabilities are current.", clock.GetUtcNow())
+        { QueueRouting = queueRouting };
     }
     public async Task<PairingTestResult> TestAsync(string pairId, Guid id, ClaimsPrincipal actor, CancellationToken ct)
     {
@@ -224,9 +227,13 @@ public sealed partial class PairingService
         var peer = Read<PairingMetadata>(pair.PeerMetadataJson); var installed = await identities.GetAsync(ct); PairingTestResult current;
         try
         {
-            current = await ReceiveTestAsync(pair, id, ct);
-            if (current.Success) current = await transport.SendAsync<PairingTestResult>(peer.ApiOrigin, HttpMethod.Post, "/mappings/" + id.ToString("D") + "/test", null,
-                Unprotect(pair.Id + "/outbound", pair.ProtectedOutboundSecret!), installed.InstanceId.ToString("D"), ct, callerSecretHash: pair.InboundSecretHash);
+            current = await ReceiveTestAsync(pair, id, ct, includeQueueRouting: true);
+            if (current.Success)
+            {
+                var remote = await transport.SendAsync<PairingTestResult>(peer.ApiOrigin, HttpMethod.Post, "/mappings/" + id.ToString("D") + "/test", null,
+                    Unprotect(pair.Id + "/outbound", pair.ProtectedOutboundSecret!), installed.InstanceId.ToString("D"), ct, callerSecretHash: pair.InboundSecretHash);
+                current = remote with { QueueRouting = current.QueueRouting };
+            }
         }
         catch (PairingException error) { current = new(false, error.Diagnostic is { } diagnostic ? PairingReadinessDiagnostics.Describe(diagnostic) : error.Message,
             clock.GetUtcNow(), error.Diagnostic); }

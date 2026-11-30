@@ -32,6 +32,8 @@ the same form. Refresh reopens the existing unconfigured pairing.
 
 The list shows the connection name, peer address, mapped tenants, enabled
 directions, status and last test result/time. **View** opens its configuration.
+Each connection card shows its NetRatel tenant, RatelDesk organization, incident account, and capability directions. Use the toolbar to search, filter, or refresh the saved connections. The last-test panel shows a timestamp and diagnostic. A test becomes stale after 15 minutes or when the mapping needs setup again.
+
 **Test connection** checks authenticated access, the current mapping and
 selected capabilities without creating an incident or task. Testing is
 optional after Save.
@@ -42,6 +44,31 @@ between the same installations remain usable. Deleting the last mapping
 also removes the pair credentials. An unused pairing can be deleted. Any
 peer cleanup runs automatically; an offline peer has not acknowledged it.
 Existing incidents, receipts, Flow runs and task history remain intact.
+
+### Approve a saved execution account for a job
+
+In NetRatel, open **System connections** and select **Paired Run as** on the
+automation connection. Select the job and review its targets and effective
+credential profiles. An operator with tenant administration, integration
+management, job management, Run as and secret-use permissions for the mapped
+tenant can select **Approve saved accounts**. The pairing and connection
+owners must still have their retained authority for that mapping.
+
+Approval applies to the current connection revision, reviewed job and the
+displayed target and profile set. For a selector job, review requires a
+resolvable target set. A changed mapping, definition, membership or profile
+requires review again. **Revoke** removes that approval. An existing paired
+installation can use this workflow on its current mapping. Refresh
+**Execution readiness** on the RatelDesk binding after approval.
+
+Jobs using the agent service account need no saved-account approval. An
+inherited client default or an explicit job override needs approval when it
+uses a saved profile. An HTTP 422 `run_as_denied` means NetRatel rejected the
+attempt before creating an execution. If approval is required, revoked or
+stale, review and approve the current scope. If connection authority is
+unavailable, check the saved mapping, its owners' permissions and its
+credentials before reviewing the job again. Search the RatelDesk attempt
+reference in NetRatel operations to locate the matching rejection.
 
 ## Addresses and credentials
 
@@ -192,3 +219,29 @@ The existing local outbox projects associations in bounded transactions. Project
 For owner retesting after distribution verification: publish/select an internal template, submit a successful isolated request and confirm normal fulfillment, then submit a deliberately failing isolated multi-node directory check. Inspect the safe subject, **5 of 5 targets failed**, actual later activity/exit code, report and reciprocal request relation. Search both tracking references, open the exact job execution and flow, and confirm that source failure and successful incident delivery remain separate. Retry/restart the delivery without another incident, report or relation. Production deployment and owner acceptance remain separate from automated and distribution checks.
 
 See the mirrored [v2 contract](../contracts/rateldesk-incident-create.v2.md) for exact bounds and fingerprint semantics.
+
+## Route incidents to approved support groups
+
+The browser approval editor requires RatelDesk v0.1.4-beta.14 or a compatible
+later release. In RatelDesk, sign in as an instance administrator and open
+**Administration → Integrations → System Connections**. Find the saved
+NetRatel mapping with **Create incidents** enabled. Under **Approved incident
+queues**, choose **Manage queue routing**, select up to 100 eligible groups
+and choose **Save approvals**. A group must serve the mapped organization
+through ownership or enabled provider coverage.
+
+In NetRatel, open the [Flow action](../operations/FLOWS.md#route-an-incident-to-a-support-group)
+and select **Assign to support group / queue**. If there are no eligible
+approvals, **Manage approved queues in RatelDesk** opens that mapping's
+editor on the paired RatelDesk Web origin. After saving approvals, use
+**Refresh support groups** in the picker. Choose a group, save the draft,
+validate it and publish it. Each standalone or grouped action can choose its
+own destination on the same connector. Main Queue remains the choice when
+the action has no named group.
+
+**Test connection** under System Connections checks named queue discovery
+alongside ordinary incident readiness. Adding, revoking or restoring a group
+approval takes effect on refresh without pairing again. A new mapping needs
+its own approvals. A revoked or ineligible named group is rejected. Flow
+history shows the intended queue and the queue verified in the receiver's
+[acceptance receipt](../contracts/rateldesk-incident-create.v3.md).

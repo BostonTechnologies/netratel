@@ -16,6 +16,17 @@ public interface IApplicationPrincipalResolver
 /// </summary>
 public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) : IApplicationPrincipalResolver
 {
+    public static async Task<IntegrationCredentialOwner?> DescribeAsync(NetRatelIdentityDbContext db, string id, CancellationToken ct)
+    {
+        var local = await db.Users.AsNoTracking().Where(user => user.PrincipalId == id)
+            .Select(user => new IntegrationCredentialOwner(id, user.DisplayName, user.Email, null, null))
+            .SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        return local ?? await db.ApplicationPrincipals.AsNoTracking().Where(principal => principal.Id == id)
+            .Select(principal => new IntegrationCredentialOwner(principal.Id, principal.ExternalDisplayName,
+                principal.ExternalEmail, principal.ExternalIssuer, principal.ExternalSubject))
+            .SingleOrDefaultAsync(ct).ConfigureAwait(false);
+    }
+
     public async Task<string?> ResolveExternalAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
     {
         if (principal.HasClaim("token_use", "netratel_service") || principal.HasClaim("auth_mode", "service")) return null;
@@ -86,6 +97,11 @@ public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) :
             row.ExternalSubject != oidc.FindFirst("sub")?.Value?.Trim()) return;
         if (row.ExternalAuthorityIssuedAtUtc is null || issuedAt >= row.ExternalAuthorityIssuedAtUtc)
         {
+            if (issuedAt != row.ExternalAuthorityIssuedAtUtc || row.ExternalDisplayName is null && row.ExternalEmail is null)
+            {
+                row.ExternalDisplayName = ProfileClaim(oidc, 256, "name", ClaimTypes.Name, "preferred_username");
+                row.ExternalEmail = ProfileClaim(oidc, 320, "email", ClaimTypes.Email);
+            }
             if (issuedAt == row.ExternalAuthorityIssuedAtUtc && row.ExternalAuthorityClaimsJson is { } prior)
             {
                 var previous = JsonSerializer.Deserialize<ExternalAuthorityClaim[]>(prior) ?? [];
@@ -99,6 +115,10 @@ public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) :
         }
         if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
+
+    private static string? ProfileClaim(ClaimsIdentity oidc, int limit, params string[] types) => types
+        .Select(type => oidc.FindFirst(type)?.Value.Trim())
+        .FirstOrDefault(value => value is { Length: > 0 } && value.Length <= limit && !value.Any(char.IsControl));
 }
 
 public sealed record ExternalAuthorityClaim(string Type, string Value);

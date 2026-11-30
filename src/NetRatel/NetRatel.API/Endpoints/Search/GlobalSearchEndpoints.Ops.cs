@@ -125,7 +125,7 @@ public static partial class GlobalSearchEndpoints
     {
         if (!db.Database.IsNpgsql())
         {
-            var occurrences = db.MonitoringOccurrences.AsNoTracking();
+            var occurrences = db.MonitoringOccurrences.AsNoTracking().Where(row => !row.ResourceKey.StartsWith("sensor:"));
             if (ids is not null) occurrences = occurrences.Where(row => ids.Contains(row.TenantId));
             var query = from occurrence in occurrences join tenant in db.Tenants.AsNoTracking() on occurrence.TenantId equals tenant.Id
                         join agent in db.Agents.AsNoTracking() on new { occurrence.TenantId, Id = occurrence.AgentId } equals new { agent.TenantId, agent.Id } into clients
@@ -155,7 +155,7 @@ public static partial class GlobalSearchEndpoints
             FROM "MonitoringOccurrences" o JOIN "Tenants" t ON t."Id" = o."TenantId"
             LEFT JOIN "Agents" a ON a."TenantId" = o."TenantId" AND a."Id" = o."AgentId"
             LEFT JOIN "MonitoringSeries" s ON s."TenantId" = o."TenantId" AND s."RuleId" = o."RuleId" AND s."AgentId" = o."AgentId" AND s."ResourceKey" = o."ResourceKey" AND s."ActiveOccurrenceId" = o."OccurrenceId"
-            WHERE ({unrestricted} OR o."TenantId" = ANY({scope})) AND ({noTerm} OR
+            WHERE o."ResourceKey" NOT LIKE 'sensor:%' AND ({unrestricted} OR o."TenantId" = ANY({scope})) AND ({noTerm} OR
                 o."OccurrenceJson" -> 'PinnedRule' ->> 'Name' ILIKE {like} OR t."Name" ILIKE {like} OR o."ResourceKey" ILIKE {like} OR o."OccurrenceId"::text ILIKE {like} OR
                 a."FriendlyName" ILIKE {like} OR a."Name" ILIKE {like} OR
                 (CASE WHEN jsonb_typeof((CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) -> 'hostName') = 'string' THEN (CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) ->> 'hostName' END) ILIKE {like} OR
@@ -189,6 +189,8 @@ public static partial class GlobalSearchEndpoints
         if (!await access.AuthorizeAsync(principal, NetRatelPermissions.MonitoringRead, tenantId, ct)) return Results.Forbid();
         var occurrence = JsonSerializer.Deserialize<MonitoringOccurrenceDto>(row.OccurrenceJson);
         if (occurrence is null || occurrence.OccurrenceId != occurrenceId || occurrence.PinnedRule.TenantId != tenantId || occurrence.PinnedRule.RuleId != row.RuleId) return Results.NotFound();
+        if (occurrence.PinnedRule.Sensor is not null &&
+            !await access.AuthorizeAsync(principal, NetRatelPermissions.SensorRead, tenantId, ct)) return Results.Forbid();
         return Results.Ok(new MonitoringAlertDetailDto(tenantId, row.RuleId, row.AgentId, row.ResourceKey, occurrence));
     }
 

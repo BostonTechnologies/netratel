@@ -22,6 +22,66 @@ service AgentTelemetryGatewayV2 {
   rpc Connect(stream AgentTelemetryFrame) returns (stream GatewayTelemetryFrame);
 }
 
+// Isolated typed sensor work shares the committed presence fence without
+// consuming telemetry credits or entering the task and job transports.
+service AgentSensorGateway {
+  rpc Lease(SensorGatewayHello) returns (SensorGatewayOffer);
+  rpc Check(SensorGatewayPoll) returns (SensorGatewayAcknowledgement);
+  rpc Complete(SensorGatewayResult) returns (SensorGatewayAcknowledgement);
+}
+
+message SensorGatewayHello {
+  uint32 version = 1;
+  string connection_id = 2;
+  uint64 connection_epoch = 3;
+  uint32 supported_kinds = 4;
+  string client_version = 5;
+}
+
+message SensorGatewayPoll {
+  string connection_id = 1;
+  uint64 connection_epoch = 2;
+  string sensor_id = 3;
+  string poll_id = 4;
+  int64 revision = 5;
+  string lease_id = 6;
+  bool test_only = 7;
+  string scope_fingerprint = 8;
+}
+
+message SensorGatewayOffer {
+  uint32 version = 1;
+  uint32 retry_after_milliseconds = 2;
+  SensorGatewayPoll poll = 3;
+  google.protobuf.Timestamp deadline = 4;
+  bytes settings = 5;
+  bytes approval = 6;
+  repeated string protected_hosts = 7;
+  repeated string protected_networks = 8;
+  bytes credential = 9;
+}
+
+message SensorGatewayResult {
+  SensorGatewayPoll poll = 1;
+  google.protobuf.Timestamp observed_at = 2;
+  uint32 outcome = 3;
+  uint32 failure = 4;
+  optional double elapsed_milliseconds = 5;
+  optional int32 http_status = 6;
+  optional int32 response_bytes = 7;
+  optional double headers_milliseconds = 8;
+  optional double connect_milliseconds = 9;
+  optional int32 dns_answers = 10;
+  optional double round_trip_milliseconds = 11;
+  google.protobuf.Timestamp certificate_expiry = 12;
+  optional double certificate_days_remaining = 13;
+  bool response_truncated = 14;
+}
+
+message SensorGatewayAcknowledgement {
+  bool accepted = 1;
+}
+
 // Command observations remain isolated from presence and telemetry so shadow
 // pressure cannot delay heartbeats or change the authoritative command path.
 service AgentCommandShadowGateway {
@@ -562,6 +622,7 @@ message AgentJobFrame {
   oneof payload {
     AgentJobHello hello = 10;
     JobLifecycleUpdate lifecycle = 11;
+    JobShellInventory job_shell_inventory = 12;
   }
 }
 
@@ -582,9 +643,12 @@ message GatewayJobFrame {
 }
 
 message AgentJobHello { repeated string capabilities = 1; }
+message JobShellInventory { repeated string capabilities = 1; }
 message JobConnectAccepted {
   string job_authority = 1;
   repeated string capabilities = 2;
+  // An authenticated clock sample for checking protected dispatch expiry.
+  google.protobuf.Timestamp server_utc = 3;
 }
 
 // Emitted only after the authority commits the immutable lifecycle evidence.

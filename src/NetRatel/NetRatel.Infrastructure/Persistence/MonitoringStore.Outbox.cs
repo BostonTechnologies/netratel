@@ -32,6 +32,7 @@ public sealed partial class MonitoringStore
             if (claims.Count >= request.MaximumCount) break;
             var intent = Deserialize<MonitoringOutboxIntent>(candidate.IntentJson);
             var offline = MonitoringOfflinePresentation.IsSeries(intent.Series);
+            var synthetic = intent.Series.Sensor is not null;
             var client = new ClientKey(intent.Series.TenantId, intent.Series.AgentId);
             MonitoringEvidenceFence? fence = null;
             var evidenceValid = false;
@@ -39,10 +40,10 @@ public sealed partial class MonitoringStore
             if (candidate.FlowRunId is null)
             {
                 configuration ??= await ReadConfigurationAsync(db, request.TenantId, configRow.Revision, cancellationToken).ConfigureAwait(false);
-                if (!offline && await db.Agents.AsNoTracking().AnyAsync(agent => agent.TenantId == client.TenantId && agent.Id == client.AgentId &&
+                if (!offline && !synthetic && await db.Agents.AsNoTracking().AnyAsync(agent => agent.TenantId == client.TenantId && agent.Id == client.AgentId &&
                     agent.IsEnabled && agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null && agent.DeletedAtUtc == null && agent.SupersededAtUtc == null,
                     cancellationToken).ConfigureAwait(false)) eligible = [client.AgentId];
-                fence = offline ? null : await LockCurrentEvidenceAsync(db, client, cancellationToken).ConfigureAwait(false);
+                fence = offline || synthetic ? null : await LockCurrentEvidenceAsync(db, client, cancellationToken).ConfigureAwait(false);
                 evidenceValid = fence is not null;
             }
             var series = await LockSeriesAsync(db, intent.Series, cancellationToken).ConfigureAwait(false);
@@ -67,9 +68,12 @@ public sealed partial class MonitoringStore
                 claims.Add((row, intent, null));
                 continue;
             }
-            var currentRule = configuration!.Rules.SingleOrDefault(rule => rule.RuleId == intent.Series.RuleId);
+            var currentRule = synthetic
+                ? await ReadSensorRuleAsync(db, intent.Series, cancellationToken).ConfigureAwait(false)
+                : configuration!.Rules.SingleOrDefault(rule => rule.RuleId == intent.Series.RuleId);
             var state = series is null ? null : ReadState(series);
-            if (state is null || currentRule is null || !(offline ? currentRule.Enabled && currentRule.AlertIfOffline : Applicable(currentRule, client.AgentId, configuration, eligible)) ||
+            if (state is null || currentRule is null || !(synthetic ? currentRule.Enabled :
+                offline ? currentRule.Enabled && currentRule.AlertIfOffline : Applicable(currentRule, client.AgentId, configuration!, eligible)) ||
                 state.Occurrence?.OccurrenceId != intent.OccurrenceId || state.Occurrence.EndedAtUtc is not null)
             {
                 if (row.Attempts > 0)
@@ -88,14 +92,19 @@ public sealed partial class MonitoringStore
                 await FailUnstartedAsync(db, row, state, "published_flow_unavailable", configRow.Revision, row.Attempts > 0, cancellationToken).ConfigureAwait(false);
                 continue;
             }
-            if (offline)
+            if (synthetic)
             {
-                if (!await CanDispatchOfflineAsync(db, state, currentRule, intent, configuration, timeProvider, cancellationToken).ConfigureAwait(false)) continue;
+                if (!new MonitoringSeriesEvaluator(new AdmissionClock(now)).CanDispatch(state, currentRule, intent,
+                    intent.Series.Sensor!.SensorId, configuration!.Bypasses, configuration.Groups)) continue;
+            }
+            else if (offline)
+            {
+                if (!await CanDispatchOfflineAsync(db, state, currentRule, intent, configuration!, timeProvider, cancellationToken).ConfigureAwait(false)) continue;
             }
             else
             {
                 if (!evidenceValid || fence is null || state.Cursor?.ConnectionEpoch != fence.ConnectionEpoch ||
-                    !_evaluator.CanDispatch(state, currentRule, intent, fence.EvidenceStreamId, configuration.Bypasses, configuration.Groups)) continue;
+                    !_evaluator.CanDispatch(state, currentRule, intent, fence.EvidenceStreamId, configuration!.Bypasses, configuration.Groups)) continue;
                 if (!await CheckEpochAsync(db, fence, cancellationToken).ConfigureAwait(false)) continue;
             }
             row.Status = MonitoringOutboxStatus.Leased; row.WorkerId = request.WorkerId; row.LeaseId = Guid.NewGuid();

@@ -91,7 +91,6 @@ public interface IIntegrationCredentialReviewedLifecycle
 public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, TimeProvider? clock = null) : IIntegrationCredentialService, IIntegrationCredentialCurrentVerifier, IIntegrationCredentialReviewedLifecycle, IIntegrationCredentialPairingIssuer
 {
     public const string ApiTokenPrefix = "nrt_ic_";
-    private static readonly TimeSpan MaximumLifetime = TimeSpan.FromDays(365);
 
     public Task<IntegrationCredentialSecret> CreateAsync(string ownerPrincipalId, IntegrationCredentialCreateRequest request, CancellationToken cancellationToken = default) =>
         CreateCoreAsync(ownerPrincipalId, request, null, cancellationToken);
@@ -132,7 +131,7 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
             !Enum.IsDefined(request.Purpose) ||
             (request.Purpose == IntegrationCredentialPurpose.HttpMcp && !McpResourceUri.TryNormalize(resource, out _)) ||
             (request.Purpose == IntegrationCredentialPurpose.Api && !string.IsNullOrWhiteSpace(resource)) ||
-            request.ExpiresAtUtc <= now || request.ExpiresAtUtc > now.Add(MaximumLifetime) ||
+            !IntegrationCredentialLifetime.Includes(request.ExpiresAtUtc, now) ||
             suppliedGrants.Count != grants.Length || suppliedInstancePermissions.Count != instancePermissions.Length)
         {
             throw new ArgumentException("Credential name, bounded expiry, and at least one explicit permission grant are required.");
@@ -149,14 +148,14 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
         if (request.Purpose == IntegrationCredentialPurpose.HttpMcp)
             McpResourceUri.TryNormalize(resource, out resource);
 
-        var secret = ApiTokenPrefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var secret = GenerateSecret();
         var publicId = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
         var credential = new IntegrationCredential
         {
             Id = pairingRequestId is null ? Guid.NewGuid().ToString("N") : Hash("NetRatel.Pairing.Credential.v1:" + pairingRequestId)[..32].ToLowerInvariant(),
             PairingRequestId = pairingRequestId,
             PublicId = publicId,
-            TokenPrefix = secret[..Math.Min(secret.Length, ApiTokenPrefix.Length + 8)],
+            TokenPrefix = PublicPrefix(secret),
             SecretHash = Hash(secret),
             OwnerPrincipalId = ownerPrincipalId,
             Purpose = request.Purpose,
@@ -190,16 +189,24 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
             .OrderByDescending(credential => credential.CreatedAtUtc)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
-        return credentials.Select(credential => new IntegrationCredentialSummary(
-                credential.Id, credential.PublicId, credential.TokenPrefix, credential.Name, credential.Purpose,
-                credential.Resource, credential.CreatedAtUtc, credential.ExpiresAtUtc, credential.RevokedAtUtc,
-                credential.LastUsedAtUtc,
-                credential.Grants.OrderBy(grant => grant.TenantId).ThenBy(grant => grant.Permission)
-                    .Select(grant => new IntegrationCredentialGrantRequest(grant.TenantId, grant.Permission)).ToArray())
-            {
-                InstancePermissions = credential.InstanceGrants.Select(grant => grant.Permission).Order().ToArray()
-            })
-            .ToArray();
+        return credentials.Select(Summary).ToArray();
+    }
+
+    internal static IntegrationCredentialSummary Summary(IntegrationCredential credential)
+    {
+        var summary = new IntegrationCredentialSummary(credential.Id, credential.PublicId, credential.TokenPrefix,
+            credential.Name, credential.Purpose, credential.Resource, credential.CreatedAtUtc, credential.ExpiresAtUtc,
+            credential.RevokedAtUtc, credential.LastUsedAtUtc, credential.Grants.OrderBy(grant => grant.TenantId).ThenBy(grant => grant.Permission)
+                .Select(grant => new IntegrationCredentialGrantRequest(grant.TenantId, grant.Permission)).ToArray())
+        {
+            InstancePermissions = credential.InstanceGrants.Select(grant => grant.Permission).Order().ToArray(),
+            KeyGeneration = credential.KeyGeneration,
+            Rotation = credential.RotationRequestId is { } request && credential.RotationMode is { } mode &&
+                credential.RotationDeadlineUtc is { } deadline ? new(request, mode, credential.LatestKeyGeneration, deadline,
+                    credential.RotationAcknowledgedAtUtc, credential.RotationAcknowledgedAtUtc is null ? credential.RotationExpectedRevision : null) : null
+        };
+        return summary with { LifecycleRevision = Hash(FormattableString.Invariant(
+            $"{RevisionHash(summary)}:{credential.KeyGeneration}:{credential.LatestKeyGeneration}:{credential.RotationAcknowledgedAtUtc:O}")) };
     }
 
     public static string RevisionHash(IntegrationCredentialSummary credential) => Hash(System.Text.Json.JsonSerializer.Serialize(new
@@ -209,7 +216,7 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
         string approverPrincipalId, string expectedRevisionHash, CancellationToken cancellationToken = default)
     {
         var now = (clock ?? TimeProvider.System).GetUtcNow();
-        if (approved.ExpiresAtUtc <= now || approved.ExpiresAtUtc > now.Add(MaximumLifetime) ||
+        if (!IntegrationCredentialLifetime.Includes(approved.ExpiresAtUtc, now) ||
             string.IsNullOrWhiteSpace(approverPrincipalId))
             throw IntegrationCredentialGrantValidationException.Invalid("expiresAtUtc", "integration_expiry_invalid");
         if (db.Database.IsRelational())
@@ -260,7 +267,10 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
             var owned = db.IntegrationCredentials.Where(candidate => candidate.Id == credentialId && candidate.OwnerPrincipalId == ownerPrincipalId);
             var changed = await owned.Where(candidate => candidate.RevokedAtUtc == null)
                 .ExecuteUpdateAsync(update => update.SetProperty(candidate => candidate.RevokedAtUtc, now)
-                    .SetProperty(candidate => candidate.RevokedByPrincipalId, revokedByPrincipalId), cancellationToken).ConfigureAwait(false);
+                    .SetProperty(candidate => candidate.RevokedByPrincipalId, revokedByPrincipalId)
+                    .SetProperty(candidate => candidate.PendingSecretHash, (string?)null)
+                    .SetProperty(candidate => candidate.PendingTokenPrefix, (string?)null)
+                    .SetProperty(candidate => candidate.ProtectedRotationDelivery, (string?)null), cancellationToken).ConfigureAwait(false);
             if (changed > 0)
             {
                 db.IntegrationCredentialLifecycleEvents.Add(LifecycleEvent(credentialId, ownerPrincipalId, revokedByPrincipalId, now, "revoked"));
@@ -283,6 +293,7 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
             await ClearSetupHandoffsAsync(ownerPrincipalId, credentialId, cancellationToken).ConfigureAwait(false);
             credential.RevokedAtUtc = (clock ?? TimeProvider.System).GetUtcNow();
             credential.RevokedByPrincipalId = revokedByPrincipalId;
+            credential.PendingSecretHash = credential.PendingTokenPrefix = credential.ProtectedRotationDelivery = null;
             db.IntegrationCredentialLifecycleEvents.Add(LifecycleEvent(credential.Id, ownerPrincipalId, revokedByPrincipalId, credential.RevokedAtUtc.Value, "revoked"));
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -373,10 +384,10 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
         var credential = await db.IntegrationCredentials.AsNoTracking()
             .Include(candidate => candidate.Grants)
             .Include(candidate => candidate.InstanceGrants)
-            .SingleOrDefaultAsync(candidate => candidate.SecretHash == suppliedHash && candidate.Purpose == purpose, cancellationToken).ConfigureAwait(false);
+            .SingleOrDefaultAsync(candidate => (candidate.SecretHash == suppliedHash || candidate.PendingSecretHash == suppliedHash) && candidate.Purpose == purpose, cancellationToken).ConfigureAwait(false);
         // A database lookup is not proof for lifecycle disclosure. Verify the full
         // hash in constant time and bind the expected resource before classifying.
-        if (credential is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(credential.SecretHash), Encoding.ASCII.GetBytes(suppliedHash)) ||
+        if (credential is null || !MatchesCurrentHash(credential, suppliedHash, now) ||
             (expectedResource is not null && !McpResourceUri.Equivalent(credential.Resource, expectedResource)))
             return new(null, "local_credential_invalid");
         var discloseState = purpose == IntegrationCredentialPurpose.HttpMcp && expectedResource is not null;
@@ -396,7 +407,10 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
         {
             // Never attach and save the authentication snapshot: a concurrent lifecycle write
             // may already have revoked/deleted it, and authorization must then fail closed.
-            var updated = await db.IntegrationCredentials.Where(candidate => candidate.Id == credential.Id && candidate.RevokedAtUtc == null && candidate.ExpiresAtUtc > now)
+            var updated = await db.IntegrationCredentials.Where(candidate => candidate.Id == credential.Id && candidate.RevokedAtUtc == null && candidate.ExpiresAtUtc > now &&
+                (candidate.SecretHash == suppliedHash && (candidate.RotationMode != IntegrationKeyRotationMode.Compromise ||
+                    candidate.RotationAcknowledgedAtUtc != null || candidate.RotationDeadlineUtc > now) ||
+                 candidate.PendingSecretHash == suppliedHash && candidate.RotationDeadlineUtc > now))
                 .ExecuteUpdateAsync(update => update.SetProperty(candidate => candidate.LastUsedAtUtc, now), cancellationToken).ConfigureAwait(false);
             if (updated == 0)
             {
@@ -407,7 +421,7 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
         else
         {
             var tracked = await db.IntegrationCredentials.SingleOrDefaultAsync(candidate => candidate.Id == credential.Id, cancellationToken).ConfigureAwait(false);
-            if (tracked is null) return new(null, "local_credential_invalid");
+            if (tracked is null || !MatchesCurrentHash(tracked, suppliedHash, now)) return new(null, "local_credential_invalid");
             if (tracked.RevokedAtUtc is not null) return Denied("local_credential_revoked");
             if (tracked.ExpiresAtUtc <= now) return Denied("local_credential_expired");
             tracked.LastUsedAtUtc = now;
@@ -441,6 +455,7 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
         if (credential is null) return new(null, "delegated_identity_invalid");
         if (credential.RevokedAtUtc is not null) return new(null, "delegated_identity_revoked");
         if (credential.ExpiresAtUtc <= now) return new(null, "local_credential_expired");
+        if (AbandonedCompromise(credential, now)) return new(null, "delegated_identity_revoked");
         if (!await PairingDeliveryIsCurrentAsync(credential, now, cancellationToken).ConfigureAwait(false))
             return new(null, "delegated_identity_revoked");
 
@@ -463,6 +478,20 @@ public sealed class IntegrationCredentialService(NetRatelIdentityDbContext db, T
         return db.IntegrationPairingRequests.AsNoTracking().AnyAsync(request => request.Id == credential.PairingRequestId &&
             request.CredentialId == credential.Id && request.State == IntegrationPairingState.Issued && request.DeliveryExpiresAtUtc > now, ct);
     }
+
+    internal static bool AbandonedCompromise(IntegrationCredential credential, DateTimeOffset now) =>
+        credential.RotationMode == IntegrationKeyRotationMode.Compromise && credential.RotationAcknowledgedAtUtc is null &&
+        credential.RotationDeadlineUtc <= now;
+
+    private static bool MatchesCurrentHash(IntegrationCredential credential, string suppliedHash, DateTimeOffset now) =>
+        !AbandonedCompromise(credential, now) && FixedHash(credential.SecretHash, suppliedHash) ||
+        credential.RotationDeadlineUtc > now && FixedHash(credential.PendingSecretHash, suppliedHash);
+
+    private static bool FixedHash(string? stored, string supplied) => stored is not null &&
+        CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(stored), Encoding.ASCII.GetBytes(supplied));
+
+    internal static string GenerateSecret() => ApiTokenPrefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+    internal static string PublicPrefix(string secret) => secret[..(ApiTokenPrefix.Length + 8)];
 
     public static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
 }

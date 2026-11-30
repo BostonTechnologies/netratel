@@ -1,10 +1,11 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using NetRatel.Shared.Contracts.Services;
+using NetRatel.Shared.Contracts.Sensors;
 
 namespace NetRatel.Shared.Contracts.Monitoring;
 
-public enum MonitoringMetricKind { CpuUsagePercent, DiskFreePercent, DiskFreeSpace, ServiceExpectedState }
+public enum MonitoringMetricKind { CpuUsagePercent, DiskFreePercent, DiskFreeSpace, ServiceExpectedState, SyntheticSensor }
 public enum MonitoringNumericUnit { Percent, Bytes, KiB, MiB, GiB }
 public enum MonitoringTargetMode { AllEligible, Selected }
 public enum MonitoringSeverity { Information, Warning, Critical }
@@ -42,9 +43,23 @@ public sealed record MonitoringRuleDto(
     TimeSpan BreachHold, TimeSpan RecoveryHold, TimeSpan FreshnessBudget,
     Guid? PublishedFlowVersionId = null, string? ExecutionPrincipalId = null, string? ExecutionCredentialId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AlertIfOffline = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OfflineGraceSeconds = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OfflineGraceSeconds = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MonitoringSensorRule? Sensor { get; init; }
+}
 
-public sealed record MonitoringSeriesKey(int TenantId, Guid RuleId, Guid AgentId, string ResourceKey);
+public sealed record MonitoringSensorOrigin(Guid SensorId, Guid ConditionId, SensorSource Source);
+public sealed record MonitoringSensorRule(MonitoringSensorOrigin Origin, SensorKind Kind, string TargetLabel,
+    int IntervalSeconds, SensorCondition Condition);
+public sealed record MonitoringSensorEvidence(Guid PollId, DateTimeOffset SlotUtc, SensorOutcome Outcome, SensorFailure Failure,
+    SensorMeasurements Measurements, int ConsecutiveCount);
+
+public sealed record MonitoringSeriesKey(int TenantId, Guid RuleId, Guid AgentId, string ResourceKey)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MonitoringSensorOrigin? Sensor { get; init; }
+}
 
 /// <summary>Supplied only after the existing authenticated telemetry admission/sequence checks succeed.</summary>
 public sealed record MonitoringAcceptedCursor(long ConnectionEpoch, ulong Sequence);
@@ -70,7 +85,11 @@ public sealed record MonitoringEvidenceDto(
     string? UnknownReason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MonitoringDiskCollectionStamp? DiskCollection = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MonitoringOfflineSnapshotDto? OfflineSummary = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MonitoringDiskFactsDto? DiskFacts = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MonitoringDiskFactsDto? DiskFacts = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MonitoringSensorEvidence? Sensor { get; init; }
+}
 
 /// <summary>An immutable occurrence keeps its original condition/action version even after a rename or action edit.</summary>
 public sealed record MonitoringOccurrenceDto(
@@ -107,7 +126,11 @@ public sealed record MonitoringSeriesState(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MonitoringDiskCollectionStamp? LastDiskCollection = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? WindowStartedObservedAtUtc = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LastDiskTransportReceivedAtUtc = null, ulong OperatorRevision = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> OfflineAgentIds = default);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> OfflineAgentIds = default)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int SensorStreak { get; init; }
+}
 
 public sealed record MonitoringBypassDto(
     Guid BypassId, int TenantId, Guid? RuleId, Guid? AgentId, string? ResourceKey,

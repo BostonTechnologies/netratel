@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text;
 using NetRatel.Shared.Contracts.Netclaw;
+using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.Shared.Contracts.Flows;
 
@@ -9,6 +10,7 @@ public static class FlowGraphValidator
 {
     private static readonly HashSet<string> TemplateFields = new(StringComparer.Ordinal)
         { "ruleName", "clientName", "resource", "metric", "severity", "value", "serviceState", "occurredAt", "offlineSummary", "offlineCount", "offlineClients", "aiSummary", "aiEvidence", "aiRecommendations", "aiStatus", "aiObservedAt", "aiInvestigationId",
+            "source", "sensorId", "sensorType", "sensorCondition", "sensorTarget", "sensorLocation", "sensorStatus", "sensorFailure", "sensorLatency",
           "alertTitle", "alertDetails", "hostname", "tenantName", "clientUrl", "alertUrl", "formattedValue", "condition", "recoveryCondition", "raisedAt", "diskFree", "diskTotal" };
     public static FlowValidationResultDto ValidateDraft(FlowGraphDto? graph) => Validate(graph, false, false);
     public static FlowValidationResultDto ValidatePublished(FlowGraphDto? graph) => Validate(graph, true, true);
@@ -34,6 +36,8 @@ public static class FlowGraphValidator
             if (!IsBoundedText(node.Name, FlowLimits.MaximumNameLength) || node.Position is null || !ValidCoordinate(node.Position.X) || !ValidCoordinate(node.Position.Y)) Error("node-layout", node.Id);
             if (node.IncidentPresentation is { } presentation && (node.Kind != FlowNodeKind.CreateIncident || !ValidIncidentPresentation(presentation)))
                 Error("incident-presentation", node.Id);
+            if (node.SupportGroup is { } group && (node.Kind != FlowNodeKind.CreateIncident || node.ConnectorId is null || !group.IsValid()))
+                Error("incident-support-group", node.Id);
             if (node.ExecutionTrigger is not null || node.ExecutionAction is not null || node.Rerun is not null ||
                 node.Predicate is not null || node.Inputs is not null) Error("node-properties", node.Id);
             if (node.Kind != FlowNodeKind.Condition && node.Condition is not null || node.Kind != FlowNodeKind.MapIncident && node.Mapping is not null ||
@@ -80,13 +84,15 @@ public static class FlowGraphValidator
                     if (!Enum.IsDefined(action.Kind)) Error("action-kind", node.Id);
                     if (action.IncidentPresentation is { } actionPresentation && (action.Kind != FlowActionKind.RatelDeskIncident || !ValidIncidentPresentation(actionPresentation)))
                         Error("incident-presentation", action.Id);
+                    if (action.SupportGroup is { } actionGroup && (action.Kind != FlowActionKind.RatelDeskIncident || action.ConnectorId is null || !actionGroup.IsValid()))
+                        Error("incident-support-group", action.Id);
                     if (action.Name is not null && !IsBoundedText(action.Name, FlowLimits.MaximumNameLength)) Error("action-name", node.Id);
                     if (action.ConnectorId == Guid.Empty || action.ConnectorRevision is <= 0) Error("connector-reference", node.Id);
                     if (complete && action.ConnectorId is null) Error("connector-required", node.Id);
                     if (pinned && action.ConnectorRevision is null) Error("connector-revision-required", node.Id);
                 }
                 if ((node.Actions ?? []).Where(action => action?.ConnectorId is not null)
-                    .GroupBy(action => (action.Kind, action.ConnectorId)).Any(group => group.Count() > 1)) Error("duplicate-action-target", node.Id);
+                    .GroupBy(action => (action.Kind, action.ConnectorId, action.SupportGroup?.Id)).Any(group => group.Count() > 1)) Error("duplicate-action-target", node.Id);
             }
         }
         // Child IDs share the durable action namespace; they cannot alias any other graph node.
@@ -143,10 +149,10 @@ public static class FlowGraphValidator
 
     public static IReadOnlyList<FlowActionTargetDto> ActionTargets(FlowGraphDto graph) => graph.Nodes.SelectMany(node =>
         node.Kind is FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi
-            ? (IEnumerable<FlowActionTargetDto>)[new(node.Id, node.Kind == FlowNodeKind.InvestigateWithAi ? FlowActionKind.NetclawInvestigation : FlowActionKind.RatelDeskIncident, node.ConnectorId, node.ConnectorRevision) { IncidentPresentation = node.IncidentPresentation }]
+            ? (IEnumerable<FlowActionTargetDto>)[new(node.Id, node.Kind == FlowNodeKind.InvestigateWithAi ? FlowActionKind.NetclawInvestigation : FlowActionKind.RatelDeskIncident, node.ConnectorId, node.ConnectorRevision) { IncidentPresentation = node.IncidentPresentation, SupportGroup = node.SupportGroup }]
             : node.Kind == FlowNodeKind.ActionGroup ? node.Actions ?? [] : []).ToArray();
     public static bool ValidCondition(FlowConditionDto condition) => Enum.IsDefined(condition.Field) && Enum.IsDefined(condition.Comparison) &&
-        (condition.Field == FlowValueField.NumericValue
+        (condition.Field is FlowValueField.NumericValue or FlowValueField.SensorLatency
             ? condition.NumericValue is { } value && double.IsFinite(value) && condition.TextValue is null
             : condition.NumericValue is null && IsBoundedText(condition.TextValue, FlowLimits.MaximumEventTextLength) && condition.Comparison is FlowComparison.Equal or FlowComparison.NotEqual);
     public static bool ValidIncidentPresentation(AutomationTrace.Contracts.IncidentPresentationReference value) =>

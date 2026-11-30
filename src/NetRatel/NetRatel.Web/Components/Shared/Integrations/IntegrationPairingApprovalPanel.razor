@@ -60,9 +60,7 @@
             }
             else
             {
-                <MudTextField T="string" Label="Exact credential expiry (UTC, up to 6 fractional digits)" Value="_expiry" ValueChanged="ExpiryChanged" Placeholder="2030-04-01T10:11:12Z" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy" />
-                <p>30 days is 720 hours from @IntegrationCredentialExpiry.Format(_expiryReference). Exact stored expiry: @_expiry</p>
-                <MudButton OnClick="UseThirtyDays" Disabled="_busy" Size="Size.Small">Use 30 days from this reference</MudButton>
+                <CredentialExpiryField Options="_expiryOptions" Value="@_expiry" ValueChanged="ExpiryChanged" Disabled="_busy" />
                 @if (review.RequestedPermissions.Count > 0) { <details class="my-2"><summary>Client suggestions (@review.RequestedPermissions.Count)</summary><p>@string.Join(", ", review.RequestedPermissions). Select access explicitly below.</p></details> }
                 <IntegrationPermissionSelector Scopes="PermissionScopes" Grants="_grants" InstancePermissions="_instancePermissions" Changed="ChangePermissions" Disabled="_busy" TestIdPrefix="pairing" />
             }
@@ -85,7 +83,7 @@
     private PairingAuthority? _authority;
     private readonly HashSet<IntegrationPairingGrant> _grants = [];
     private readonly HashSet<string> _instancePermissions = new(StringComparer.Ordinal);
-    private DateTimeOffset _expiryReference = IntegrationCredentialExpiry.Reference(DateTimeOffset.UtcNow);
+    private IntegrationExpiryOptions _expiryOptions = IntegrationCredentialLifetime.Options(DateTimeOffset.UtcNow);
     private string _expiry = string.Empty;
     private bool _busy, _confirmed, _disposed, _verifierConsent, _restoreFocus;
     private MudButton? _opener;
@@ -131,14 +129,15 @@
             if (_disposed) return;
             if (review is null || authority is null) { _error = "Could not load the requested connection. Try again."; return; }
             _grants.Clear(); _instancePermissions.Clear(); _confirmed = _verifierConsent = false;
-            _review = review; _authority = authority; _expiryReference = IntegrationCredentialExpiry.Reference(DateTimeOffset.UtcNow); UseThirtyDays();
+            _review = review; _authority = authority;
+            _expiryOptions = authority.ExpiryOptions ?? IntegrationCredentialLifetime.Options(DateTimeOffset.UtcNow);
+            _expiry = IntegrationCredentialExpiry.Format(_expiryOptions.Presets[0].ExpiresAtUtc);
             if (review.Eligibility?.Failure is { } eligibilityFailure) ShowReviewFailure(eligibilityFailure.Code, eligibilityFailure.CorrelationId ?? review.CorrelationId);
         }
         catch (Exception exception) when (exception is HttpRequestException or System.IO.IOException or JsonException or OperationCanceledException)
         { if (!_disposed) _error = "Could not check the connection. Your code is preserved; try again."; }
         finally { if (!_disposed) _busy = false; }
     }
-    private void UseThirtyDays() { _expiry = IntegrationCredentialExpiry.Format(IntegrationCredentialExpiry.ThirtyDaysFrom(_expiryReference)); _confirmed = false; }
     private void ExpiryChanged(string value) { if (_busy) return; _expiry = value; _confirmed = false; }
     private void ChangePermissions(IntegrationPermissionChange change)
     {
@@ -158,8 +157,8 @@
         if (_busy || _disposed || _review is null || !_confirmed || !HasAccess || !CanApprove) return;
         var reviewed = _review.ReviewedAccess;
         var expiry = reviewed?.Proposal.ExpiresAtUtc ?? (_review.TemporaryVerifier ? VerifierExpiry : IntegrationCredentialExpiry.ParseUtcInstant(_expiry));
-        if (expiry is null || expiry <= DateTimeOffset.UtcNow || expiry > DateTimeOffset.UtcNow.AddDays(365))
-        { _error = "Choose an exact UTC expiry with up to six fractional digits, after the current instant and within one year."; return; }
+        if (expiry is null || !IntegrationCredentialLifetime.Includes(expiry.Value, DateTimeOffset.UtcNow))
+        { _error = "Choose an exact future UTC expiry with up to six fractional digits, within twelve calendar months."; return; }
         await DecideAsync("approve", new IntegrationPairingApprovalRequest(_review.UserCode, expiry.Value,
             reviewed?.Proposal.Grants ?? (_review.TemporaryVerifier ? [] : _grants.ToArray()), reviewed?.Proposal.InstancePermissions ?? (_review.TemporaryVerifier ? ["mcp.discovery.read"] : _instancePermissions.ToArray())) { VerifierConsent = _review.TemporaryVerifier && _verifierConsent, ReviewedProposalHash = reviewed?.ProposalHash });
     }
@@ -238,5 +237,6 @@
     private sealed record PairingValidationProblem(Dictionary<string, string[]>? Errors, string? Code = null, string? CorrelationId = null);
     private sealed record PairingPermission(string Id, string Label, string Description);
     private sealed record PairingTenant(int TenantId, string Name, IReadOnlyList<PairingPermission> Permissions);
-    private sealed record PairingAuthority(IReadOnlyList<PairingTenant> Tenants, IReadOnlyList<PairingPermission> InstancePermissions);
+    private sealed record PairingAuthority(IReadOnlyList<PairingTenant> Tenants, IReadOnlyList<PairingPermission> InstancePermissions,
+        IntegrationExpiryOptions? ExpiryOptions = null);
 }

@@ -19,7 +19,11 @@ public sealed record RotateRatelDeskConnectorCredentialRequest(long ExpectedCred
 public enum RatelDeskConnectionTestStatus { MappingValidated, AuthenticationRejected, MappingRejected, Unavailable }
 public sealed record RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus Status, string Code,
     bool AutomaticDeliveryAvailable = false, int? RetryAfterSeconds = null,
-    NetRatel.Shared.SystemPairing.PairingReadinessDiagnostic? Diagnostic = null);
+    NetRatel.Shared.SystemPairing.PairingReadinessDiagnostic? Diagnostic = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RatelDeskQueueReadiness? QueueRouting { get; init; }
+}
 
 /// <summary>Subset of the actual RatelDesk CreateIncidentDto; priority is the numeric TicketPriority (0..3).</summary>
 public sealed record RatelDeskCreateIncidentDto(string Title, string Description, int Priority,

@@ -20,10 +20,11 @@ internal static class JobsWorkspaceFixture
 {
     public static void Configure(IServiceCollection services, int parameterCount = 1, bool mixed = false, JobsRunFixtureStream? stream = null,
         IReadOnlyList<JobParamDto>? parameters = null, Action<RunJobRequest>? runAccepted = null, bool multiNode = false,
-        Action<ExecutionGroupWriteDto>? groupSaved = null, int nodeCount = 30, bool haGroup = false, bool secretVault = false)
+        Action<ExecutionGroupWriteDto>? groupSaved = null, int nodeCount = 30, bool haGroup = false, bool secretVault = false,
+        JobScheduleDto? schedule = null, JobRunDto? recordedRun = null)
     {
         services.AddSingleton<IHttpClientFactory>(provider => new JobsTransport(parameterCount, mixed, parameters, runAccepted,
-            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault));
+            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault, schedule, recordedRun));
         services.AddSingleton<IJobApiClient>(provider => new JobApiClient(provider.GetRequiredService<IHttpClientFactory>()));
         services.AddSingleton<ITenantApiService, JobsTenants>();
         services.AddSingleton<IJobRunStreamService>(stream ?? new JobsRunFixtureStream());
@@ -41,7 +42,8 @@ internal static class JobsWorkspaceFixture
     }
 
     private sealed class JobsTransport(int parameterCount, bool mixed, IReadOnlyList<JobParamDto>? parameters, Action<RunJobRequest>? runAccepted,
-        bool multiNode, ClientDirectoryFixtureData directory, Action<ExecutionGroupWriteDto>? groupSaved, int nodeCount, bool haGroup, bool secretVault) : HttpMessageHandler, IHttpClientFactory
+        bool multiNode, ClientDirectoryFixtureData directory, Action<ExecutionGroupWriteDto>? groupSaved, int nodeCount, bool haGroup, bool secretVault, JobScheduleDto? schedule,
+        JobRunDto? recordedRun) : HttpMessageHandler, IHttpClientFactory
     {
         private JobDto _job = new(42, "Nightly backup", "/Visual fixture/Backups/", "Back up the development database", 3, "gateway-agent-01", 0, 0,
             "Visual fixture", "gateway-agent-01", ClientEnvironment.Dev,
@@ -50,7 +52,7 @@ internal static class JobsWorkspaceFixture
         private List<JobStepDto> _steps = [new(1, 42, 1, JobStepTypeDto.RunCommand, "bash", "echo fixture backup", null, null, true)];
         private List<JobParamDto> _parameters = Enumerable.Range(1, parameterCount).Select(index =>
             new JobParamDto((ulong)index, 42, $"Input {index}", "string", true, $"value {index}", $"Short help for input {index}", null)).ToList();
-        private JobRunDto _run = JobsRunFixtureStream.Run;
+        private JobRunDto _run = recordedRun ?? JobsRunFixtureStream.Run;
         private IReadOnlyList<JobStepRunDto> _runSteps = JobsRunFixtureStream.Steps(1);
         private static readonly Guid GroupId = Guid.Parse("c186e933-9b40-4d99-9d12-dbb944b59001");
         private static readonly Guid VaultConnectionId = Guid.Parse("b59b9b79-2e0c-4d0b-950c-000000000003");
@@ -66,6 +68,7 @@ internal static class JobsWorkspaceFixture
         {
             if (_initialized) return;
             _initialized = true;
+            if (schedule is not null) _job = _job with { Schedule = schedule };
             if (mixed) _parameters = [
                 new(1, 42, "Title with a longer descriptive field label", "string", true, "Fixture", "A longer description that wraps naturally without pushing the label or inputs outside the dialog.", null),
                 new(2, 42, "Count", "int", true, "0", "Whole number", null),
@@ -107,6 +110,31 @@ internal static class JobsWorkspaceFixture
             }
             if (path.Contains("/job-targets/", StringComparison.Ordinal) || path.Contains("/execution-groups", StringComparison.Ordinal))
                 return await TargetsAsync(request, cancellationToken);
+            if (path == "/api/v1/jobs/schedule/preview")
+            {
+                var input = (await request.Content!.ReadFromJsonAsync<JobSchedulePreviewRequest>(cancellationToken))!;
+                if (input.Schedule.CronExpression == "0,59 * * * * *")
+                    return new(HttpStatusCode.BadRequest) { Content = JsonContent.Create(new
+                    {
+                        errors = new Dictionary<string, string[]> { ["schedule.cronExpression"] = ["The schedule must be at least 30 seconds apart."] }
+                    }) };
+                var expression = input.Schedule.CronExpression ?? "0 8 * * *";
+                var summary = JobSchedulePresets.Describe(expression) ?? $"Cron {expression}";
+                var previewTime = new DateTimeOffset(2026, 12, 1, 8, 0, 0, TimeSpan.Zero);
+                return Ok(new JobSchedulePreviewDto(expression, input.Schedule.TimeZoneId ?? "UTC", summary,
+                    Enumerable.Range(0, 5).Select(index => new JobSchedulePreviewTime(
+                        previewTime.AddMinutes(index), previewTime.AddMinutes(index))).ToArray(), 30));
+            }
+            if (path == "/api/v1/jobs/42/schedule/activate" && schedule is not null)
+            {
+                var input = (await request.Content!.ReadFromJsonAsync<JobScheduleActivationRequest>(cancellationToken))!;
+                if (input.ExpectedRevision != _job.Schedule!.Revision) return new(HttpStatusCode.Conflict);
+                _job = _job with { Schedule = _job.Schedule with
+                {
+                    Activation = JobScheduleActivation.Active, Revision = input.ExpectedRevision + 1
+                } };
+                return Ok(_job.Schedule);
+            }
             if (path == "/api/v1/jobruns/preview/42")
             {
                 var input = (await request.Content!.ReadFromJsonAsync<RunJobRequest>(cancellationToken))!;

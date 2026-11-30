@@ -625,3 +625,81 @@ The existing inline alternative is `--body '{"expectedRevision":4}'`. Both MCP t
 Omitted/false confirmation performs an authorized metadata-only preview with the exact flow UUID, expected/current revisions and deletion/retention semantics. The name appears only with current read authority. Unauthorized calls reveal no existence, name or graph. Confirmed execution rechecks the current actor, credential, policy, tenant, instance/environment/resource constraints and revision; preview is not durable permission and `confirm=true` grants no authority.
 
 AI clients must have explicit user deletion intent, discover the exact authorized target and revision, and explain that future processing stops while history follows existing retention. Never guess IDs, automatically clean up flows, or bulk delete. Deleted/already-deleted results describe persisted state. Permission/policy denial, stale revision and unfinished-work conflicts are structured failures. On transport uncertainty, reconcile the exact same intent through preview before retrying; never silently select a newer revision. See [Flows lifecycle and retention](../operations/FLOWS.md#delete-a-flow) for terminal unknown-delivery rules and retained historical routes.
+
+## Synthetic monitoring sensors
+
+Use the current sensor revision for changes. Read it with `sensors get` and
+inspect the exact tenant and resource before confirming a mutation.
+
+```sh
+netratel sensors list --tenant-id 7 --body '{"pageSize":20,"search":"health"}'
+netratel sensors get --tenant-id 7 --sensor-id "$SENSOR_ID"
+netratel sensors pause --tenant-id 7 --sensor-id "$SENSOR_ID" --body '{"expectedRevision":2}' --confirm
+```
+
+Both MCP transports use `netratel_sensors` with the same typed operation data.
+The equivalent list call uses `{"operation":"list","request":{"tenantId":7,"data":{"pageSize":20,"search":"health"}}}`.
+Use `test` to preview a redacted execution result and `run` to request a
+monitored poll. [Sensor configuration and sample interpretation](../operations/SENSORS.md)
+
+## Recurring job scheduling
+
+The `jobs schedule-preview`, `schedule-update`, `schedule-activate`, and
+`schedule-occurrences` commands share the job API contracts. HTTP and stdio MCP
+expose the corresponding operations on `netratel_jobs`. The
+[Jobs schedule guide](../operations/JOBS.md#recurring-schedules) covers CLI syntax,
+confirmed MCP writes, and the required application and tenant policy grants.
+
+## RatelDesk destinations and incident delivery recovery
+
+Install and configure the CLI in an operator terminal using the
+[CLI setup instructions](#explicit-setup-and-profiles). The examples use
+synthetic IDs.
+
+```sh
+netratel flows support-groups --tenant-id 7 \
+  --connector-id 11111111-1111-4111-8111-111111111111 \
+  --body '{"revision":4,"q":"application","take":25}'
+netratel flows incident-deliveries --tenant-id 7 \
+  --body '{"filter":"Outstanding","page":0,"pageSize":20}'
+```
+
+Use `flows set-support-group` with `--tenant-id`, `--flow-id` and a body containing
+`expectedRevision`, `actionId` and `supportGroupId`. Pass `null` for `supportGroupId`
+to use Main Queue. Confirm with `--confirm`. This updates one action in a saved
+monitoring or execution-event draft. Use `validate-draft-routes` to validate it or
+`preview-draft-routes` with one synthetic `alert` or execution `input` to simulate it.
+Use `publish` for schema-one monitoring drafts. Schema-two drafts use
+`clone-v2`, `publish-v2` and `set-enabled-v2`.
+
+Use `test-incident-connector --tenant-id 7 --connector-id <uuid>` to verify a
+connector under current Flow read, execution and secret-use permissions.
+An administrator can refresh persisted readiness using the connector's
+management page.
+Use `incident-delivery` with `{"runId":"…","actionId":"…"}` as its body to
+read one delivery and its audit. For a resolution, save a request in
+`delivery-review.json` using the action IDs in that response. Include a stable
+UUID `operationId`, a `decision` of `Retry`, `Discard` or `DiscardAndClear`,
+a `reason` and an `items` array of up to 20 entries. Each entry contains an
+`id` object with the run and action IDs. A retry entry can also pin a
+`correctedConnector` with an `id` and `revision`.
+
+```sh
+netratel flows incident-deliveries-resolve --tenant-id 7 --body-file delivery-review.json
+```
+
+Review the per-item response. Add the returned `previewToken` to each eligible
+entry in the file and retain the operation ID and reviewed arguments. To
+confirm, run the same command with `--confirm`. If the transport response is
+lost, send the same confirmed operation with the same tokens and ID. Read the
+delivery again to observe the final result of a queued retry.
+
+For stdio or HTTP MCP, use `netratel_flows` with the corresponding operation
+name using underscores. Pass the JSON body as `request.data`, the tenant as
+`request.tenantId`, and the connector ID for `support_groups` as
+`request.connectorId`. Preview with `confirm: false`. The authenticated
+confirmation uses `confirm: true` with the per-item tokens. The integration
+credential needs the underlying tenant and source permissions and an
+allowing policy for the chosen operation. See
+[Flows](../operations/FLOWS.md#recover-a-failed-incident-delivery) for recovery
+eligibility.
