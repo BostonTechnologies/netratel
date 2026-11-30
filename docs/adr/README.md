@@ -9,3 +9,4 @@ Architecture decisions document a specific choice and its context. Current deplo
 - [ADR 0005: effective branding and configuration precedence](0005-effective-branding-precedence.md)
 - [ADR 0006: immutable job target plans and durable node orchestration](0006-job-target-plans-and-node-orchestration.md)
 - [ADR 0007: sensor execution authority](0007-sensor-execution-authority.md)
+- [ADR 0008 — Attended Remote Support V3](0008-attended-remote-support.md)
