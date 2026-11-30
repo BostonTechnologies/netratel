@@ -93,6 +93,8 @@ public interface IRatelDeskOutboundBindingResolver
     Task VerifyCredentialAsync(RatelDeskConnectorState currentConnector, RatelDeskSemanticPeer capturedPeer,
         string requiredScope, CancellationToken cancellationToken) =>
         GetBearerAsync(currentConnector, capturedPeer, requiredScope, cancellationToken);
+    Task<string?> QueueAdministrationUrlAsync(RatelDeskSemanticPeer capturedPeer, CancellationToken cancellationToken) =>
+        Task.FromResult<string?>(null);
 }
 
 public interface IRatelDeskReceiverTransport

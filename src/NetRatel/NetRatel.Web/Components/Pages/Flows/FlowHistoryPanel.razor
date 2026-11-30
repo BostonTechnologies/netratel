@@ -76,6 +76,16 @@
                 <section class="history-card flow-run-action" aria-label="Action result" data-testid="flow-action-result">
                     <header><MudIcon Icon="@Icons.Material.Outlined.AccountTree" /><div><h4>@(action.Name ?? FlowActionGroupFields.KindLabel(action.Kind))</h4><p>@FlowActionGroupFields.KindLabel(action.Kind)</p></div></header>
                     <p>Status: @action.Status · Attempts: @action.Attempts</p>
+                    @if (action.Kind == FlowActionKind.RatelDeskIncident)
+                    {
+                        <dl class="history-facts">
+                            <div><dt>Intended queue</dt><dd data-testid="flow-intended-queue">@(action.IntendedSupportGroup?.Name ?? "Main Queue")</dd></div>
+                            @if ((action.IncidentRecovery?.Receipt ?? action.Receipt)?.AcceptedSupportGroupId is { } accepted)
+                            {
+                                <div><dt>Verified accepted queue</dt><dd data-testid="flow-accepted-queue">@(action.IntendedSupportGroup?.Id == accepted ? action.IntendedSupportGroup.Name : accepted)</dd></div>
+                            }
+                        </dl>
+                    }
                     @if (action.AiResult is { } ai)
                     {
                         <div class="history-ai-result" data-testid="flow-ai-result">

@@ -348,7 +348,7 @@
         {
             var result = await SendAsync<RatelDeskConnectionTestResult>(HttpMethod.Post,
                 $"/api/v2/tenants/{_tenant}/connectors/rateldesk/{id:D}/connection-test", null, _lifetime.Token);
-            _notice = $"Connector test · {result.Code}";
+            _notice = $"Connector test · {result.Code} {result.QueueRouting?.Description}".TrimEnd();
             await RefreshAsync();
         }
         catch (HttpRequestException) { _notice = "The connection test is unavailable. Check your connector management permission."; }

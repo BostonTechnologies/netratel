@@ -38,7 +38,18 @@
                     }
                     <div aria-live="polite">
                         @if (testing) { <MudText Typo="Typo.caption">Testing connection…</MudText> }
-                        else if (connection.LastTest is { } result) { <MudText Typo="Typo.caption" Color="@(result.Success ? Color.Success : Color.Error)" data-testid="connection-test-result">@result.Message · @result.TestedAtUtc.ToString("yyyy-MM-dd HH:mm") UTC</MudText> }
+                        else if (connection.LastTest is { } result)
+                        {
+                            <MudText Typo="Typo.caption" Color="@(result.Success ? Color.Success : Color.Error)" data-testid="connection-test-result">@result.Message · @result.TestedAtUtc.ToString("yyyy-MM-dd HH:mm") UTC</MudText>
+                            @if (result.QueueRouting is { } queueRouting)
+                            {
+                                <MudText Typo="Typo.caption" data-testid="connection-queue-readiness">@queueRouting.Description</MudText>
+                                @if (queueRouting.AdministrationUrl is { } url)
+                                {
+                                    <MudLink Typo="Typo.caption" Href="@url" Target="_blank" rel="noopener noreferrer">Manage approved queues in RatelDesk</MudLink>
+                                }
+                            }
+                        }
                         else { <MudText Typo="Typo.caption">Not tested</MudText> }
                     </div>
                     @if (_rowErrors.TryGetValue(Key(connection), out var rowError)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mt-1" data-testid="connection-error">@rowError</MudAlert> }

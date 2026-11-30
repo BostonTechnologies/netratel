@@ -31,8 +31,12 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         await page.GotoAsync(fixture.BaseAddress + "/flows?tenantId=17");
         await page.GetByTestId("flow-edit").First.ClickAsync();
         await page.Locator("[data-node-kind=CreateIncident] [data-testid=flow-node-settings]").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-properties").Locator(":scope > header")).ToBeFocusedAsync();
         await page.GetByTestId("flow-connector").SelectOptionAsync(connector.ToString("D"));
         var picker = page.GetByRole(AriaRole.Button, new() { Name = "Assign to support group or queue" });
+        await Assertions.Expect(picker).ToBeEnabledAsync();
+        await picker.FocusAsync();
+        await Assertions.Expect(picker).ToBeFocusedAsync();
         await picker.PressAsync("Enter");
         var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Assign to support group or queue" });
         var search = dialog.GetByLabel("Search approved groups");

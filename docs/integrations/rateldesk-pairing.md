@@ -220,17 +220,26 @@ See the mirrored [v2 contract](../contracts/rateldesk-incident-create.v2.md) for
 
 ## Route incidents to approved support groups
 
-Use RatelDesk v0.1.4-beta.12 or a later release that advertises the
-[queue-enabled receiver contract](../contracts/rateldesk-incident-create.v3.md).
-Approve **Create incidents** and receipt access for the paired NetRatel source.
-In RatelDesk, authorize each enabled group on the source namespace's queue
-allowlist. The group must serve the mapped organization through the approved
-support relationship. For custom incident templates, approve the existing
-template capability as well. RatelDesk v0.1.4-beta.13 allows 100 approved
-groups per source mapping.
+The browser approval editor requires RatelDesk v0.1.4-beta.14 or a compatible
+later release. In RatelDesk, sign in as an instance administrator and open
+**Administration → Integrations → System Connections**. Find the saved
+NetRatel mapping with **Create incidents** enabled. Under **Approved incident
+queues**, choose **Manage queue routing**, select up to 100 eligible groups
+and choose **Save approvals**. A group must serve the mapped organization
+through ownership or enabled provider coverage.
 
-Then select the group on each [NetRatel Flow action](../operations/FLOWS.md#route-an-incident-to-a-support-group).
-NetRatel requests authorized queue names and exact IDs from that connection.
-The receiver checks the queue again during creation and receipt lookup. The
-receipt records the group at acceptance, so later ticket transfers stay
-independent of delivery reconciliation.
+In NetRatel, open the [Flow action](../operations/FLOWS.md#route-an-incident-to-a-support-group)
+and select **Assign to support group / queue**. If there are no eligible
+approvals, **Manage approved queues in RatelDesk** opens that mapping's
+editor on the paired RatelDesk Web origin. After saving approvals, use
+**Refresh support groups** in the picker. Choose a group, save the draft,
+validate it and publish it. Each standalone or grouped action can choose its
+own destination on the same connector. Main Queue remains the choice when
+the action has no named group.
+
+**Test connection** under System Connections checks named queue discovery
+alongside ordinary incident readiness. Adding, revoking or restoring a group
+approval takes effect on refresh without pairing again. A new mapping needs
+its own approvals. A revoked or ineligible named group is rejected. Flow
+history shows the intended queue and the queue verified in the receiver's
+[acceptance receipt](../contracts/rateldesk-incident-create.v3.md).

@@ -28,6 +28,17 @@ public sealed class PairingRatelDeskBindingResolver(IRatelDeskConnectorStore con
     public Task VerifyCredentialAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct) =>
         ResolveBearerAsync(connector, captured, scope, ct, reuseReceiverToken: false);
 
+    public async Task<string?> QueueAdministrationUrlAsync(RatelDeskSemanticPeer captured, CancellationToken ct)
+    {
+        var profile = await profiles.ResolveAsync(captured.LocalTenantId, captured.LinkId!, RatelDeskSupportGroupService.CreateScope, ct);
+        if (profile.Revision != captured.LinkRevision || profile.AuthorityHash != captured.GrantHash ||
+            profile.MappingId != captured.SourceNamespaceId || profile.Credential.ClientId != captured.ClientId ||
+            profile.Peer.ApiOrigin != captured.ApiBaseUrl)
+            throw new UnauthorizedAccessException("captured-connection-no-longer-authorized");
+        var origin = PairingTransport.Origin(profile.Peer.WebOrigin);
+        return $"{origin}/admin/integration?tab=connections&queueMapping={profile.MappingId:D}";
+    }
+
     private async Task<string> ResolveBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured,
         string scope, CancellationToken ct, bool reuseReceiverToken)
     {
