@@ -1,5 +1,7 @@
 # Release history
 
+- [0.1.7-beta.12](0.1.7-beta.12.md) — scheduled inputs, MCP setup review and credential lifecycle controls.
+
 - [0.1.6](0.1.6.md) — monitoring history, operator workspace updates, Alpine client and authorization fixes.
 
 - [0.1.6-beta.8](0.1.6-beta.8.md) — viewer dependency provenance and the Alpine x86_64 client archive.
