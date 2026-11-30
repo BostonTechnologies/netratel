@@ -20,15 +20,15 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
     public async Task ReviewAsync(ClaimsPrincipal principal, IntegrationCredentialCreateRequest request,
         IReadOnlyList<McpIntegrationPolicy> approved, CancellationToken ct)
     {
+        if (principal.FindFirstValue("netratel_principal_id") is not { } owner ||
+            !await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
+            throw new UnauthorizedAccessException();
         if (request.Purpose != IntegrationCredentialPurpose.HttpMcp)
             throw IntegrationCredentialGrantValidationException.Invalid("purpose", "integration_purpose_invalid");
         if (!McpResourceUri.TryNormalize(request.Resource, out var resource) || request.Resource != resource)
             throw IntegrationCredentialGrantValidationException.Invalid("resource", "integration_resource_invalid");
         if (!ReviewedMcpAccessExpiry.IsSupported(request.ExpiresAtUtc))
             throw IntegrationCredentialGrantValidationException.Invalid("expiresAtUtc", "integration_expiry_invalid");
-        if (principal.FindFirstValue("netratel_principal_id") is not { } owner ||
-            !await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
-            throw new UnauthorizedAccessException();
         await validator.ValidateAsync(IntegrationCredentialGrantValidator.OwnerPrincipal(owner), request, ct).ConfigureAwait(false);
         var scopes = request.Grants.Select(g => g.TenantId).Concat((request.InstancePermissions?.Count ?? 0) > 0 ? [0] : []).Distinct().ToArray();
         ValidatePolicyScopes(scopes, approved);

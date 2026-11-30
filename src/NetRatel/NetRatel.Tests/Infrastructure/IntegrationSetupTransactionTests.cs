@@ -285,6 +285,8 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
             await failed.Identity.SaveChangesAsync();
             var ordinary = new ClaimsPrincipal(new ClaimsIdentity([new Claim("netratel_principal_id", ordinaryOwner)], "local"));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                failed.Setup.ReviewAsync(ordinary, request with { Purpose = IntegrationCredentialPurpose.Api }, valid, default));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
                 failed.Setup.CreateAsync(ordinary, id, request, valid, McpOperatorEnvironment.Production, default));
             Assert.Equal("integration_policy_invalid", (await Assert.ThrowsAsync<IntegrationCredentialGrantValidationException>(
                 () => failed.Setup.CreateAsync(Principal(), id, request, invalid, McpOperatorEnvironment.Production, default))).ReviewFailure!.Code);
