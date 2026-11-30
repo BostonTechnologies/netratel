@@ -5,6 +5,7 @@
 @implements IDisposable
 
 <div class="d-flex flex-wrap align-center gap-1" data-testid="rateldesk-support-group-picker">
+    <MudText Typo="Typo.caption">Assign to support group / queue</MudText>
     <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Search"
                Disabled="@(Disabled || ConnectorId is null)" OnClick="OpenAsync" aria-label="Assign to support group or queue">
         @(_selectedName ?? Value?.Name ?? "Main Queue")
@@ -22,7 +23,7 @@
     <DialogContent>
         <div class="d-flex align-center gap-2">
             <MudTextField T="string" Label="Search approved groups" Value="@_query" ValueChanged="SearchChangedAsync"
-                          Immediate="true" MaxLength="@RatelDeskSupportGroup.MaximumSearchLength" Variant="Variant.Outlined"
+                          Immediate="true" Clearable="true" MaxLength="@RatelDeskSupportGroup.MaximumSearchLength" Variant="Variant.Outlined"
                           Margin="Margin.Dense" InputType="InputType.Search" AutoFocus="true" />
             <MudTooltip Text="Refresh support groups">
                 <MudIconButton Icon="@Icons.Material.Outlined.Refresh" Size="Size.Small"
@@ -36,6 +37,15 @@
         @if (_message is not null)
         {
             <MudText Typo="Typo.body2" role="status" Class="my-2">@_message</MudText>
+        }
+        @if (_selectionMessage is not null)
+        {
+            <MudText Typo="Typo.body2" Color="Color.Warning" role="status" Class="my-2">@_selectionMessage</MudText>
+        }
+        @if (_administrationUrl is not null && (_configurationRequired || _selectionMessage is not null))
+        {
+            <MudLink Typo="Typo.body2" Href="@_administrationUrl" Target="_blank" rel="noopener noreferrer">Manage approved queues in RatelDesk</MudLink>
+            <MudText Typo="Typo.caption">A RatelDesk administrator can update approvals for this connection. Refresh here after saving.</MudText>
         }
         <div class="d-flex flex-column align-start overflow-y-auto" style="max-height: min(45vh, 22rem)">
             <MudButton Size="Size.Small" OnClick="ClearAsync">Main Queue</MudButton>
@@ -66,8 +76,8 @@
     private CancellationTokenSource? _request;
     private IReadOnlyList<RatelDeskSupportGroup> _groups = [];
     private string _query = "";
-    private string? _message, _selectedName;
-    private bool _open, _loading;
+    private string? _message, _selectedName, _selectionMessage, _administrationUrl;
+    private bool _open, _loading, _selectionChecked, _configurationRequired;
 
     protected override void OnParametersSet()
     {
@@ -76,6 +86,8 @@
         _scope = current;
         Close();
         _selectedName = null;
+        _selectionMessage = null;
+        _selectionChecked = false;
     }
 
     private Task OpenAsync()
@@ -104,32 +116,47 @@
         _loading = true;
         _groups = [];
         _message = null;
+        _administrationUrl = null;
         try
         {
             if (debounce) await Task.Delay(TimeSpan.FromMilliseconds(300), token);
             using var api = HttpClientFactory.CreateClient("FlowsApi");
             var path = $"api/v1/tenants/{scope.Tenant}/flows/connectors/{scope.Connector:D}/support-groups?";
             if (scope.Revision is { } revision) path += $"revision={revision}&";
+            var search = query.Length == 0 ? "" : $"&q={Uri.EscapeDataString(query)}";
+            var result = await api.GetFromJsonAsync<RatelDeskSupportGroupResult>(path + $"take={PageSize}" + search, token);
             RatelDeskSupportGroupResult? selected = null;
-            if (revalidate && scope.SelectedId is { } id)
+            if ((revalidate || !_selectionChecked) && scope.SelectedId is { } id && result?.Status == RatelDeskSupportGroupStatus.Available)
                 selected = await api.GetFromJsonAsync<RatelDeskSupportGroupResult>(path + $"take=1&id={Uri.EscapeDataString(id)}", token);
-            var result = await api.GetFromJsonAsync<RatelDeskSupportGroupResult>(path + $"take={PageSize}&q={Uri.EscapeDataString(query)}", token);
             if (token.IsCancellationRequested || scope != _scope) return;
             _groups = result?.Groups ?? [];
-            _selectedName = selected?.Groups.SingleOrDefault()?.Name ?? _groups.FirstOrDefault(group => group.Id == scope.SelectedId)?.Name ?? _selectedName;
+            _selectedName = selected?.Groups.SingleOrDefault(group => group.Id == scope.SelectedId)?.Name ??
+                _groups.FirstOrDefault(group => group.Id == scope.SelectedId)?.Name ?? _selectedName;
+            _configurationRequired = result is { Status: RatelDeskSupportGroupStatus.Available, Groups.Count: 0 } &&
+                (query.Length == 0 || result.Code == "queue-configuration-required");
+            _administrationUrl = result?.AdministrationUrl;
+            if (selected is not null)
+            {
+                _selectionChecked = true;
+                _selectionMessage = selected switch
+                {
+                    { Status: RatelDeskSupportGroupStatus.Available, Groups.Count: 0 } =>
+                        "The selected group is no longer eligible or approved. Review approval or choose another group.",
+                    { Status: RatelDeskSupportGroupStatus.Available } => null,
+                    { Code: "incident-presentation-peer-incompatible" } => "Verify the RatelDesk incident presentation capability and Web origin.",
+                    _ => "The selected group could not be verified. Refresh to check it again."
+                };
+            }
             _message = result?.Status switch
             {
-                RatelDeskSupportGroupStatus.Available when selected is { Status: RatelDeskSupportGroupStatus.Available, Groups.Count: 0 } =>
-                    "The selected group is no longer approved. Review the RatelDesk source allowlist or select another group.",
-                RatelDeskSupportGroupStatus.Available when selected?.Code == "incident-presentation-peer-incompatible" =>
-                    "Verify the RatelDesk incident presentation capability and HTTPS Web origin.",
                 RatelDeskSupportGroupStatus.Available when _groups.Count == PageSize => "Refine the search to find more groups.",
-                RatelDeskSupportGroupStatus.Available when _groups.Count == 0 =>
-                    query.Length == 0 ? "No support groups are approved for this connection." : "No approved groups match this search.",
+                RatelDeskSupportGroupStatus.Available when _configurationRequired => "No eligible support groups are approved for this connection.",
+                RatelDeskSupportGroupStatus.Available when _groups.Count == 0 => "No approved groups match this search.",
                 RatelDeskSupportGroupStatus.Available => null,
-                RatelDeskSupportGroupStatus.Unsupported => "This receiver does not advertise queue routing. Check its RatelDesk version.",
-                RatelDeskSupportGroupStatus.Denied => "Queue lookup was denied. Check the connection and the RatelDesk source allowlist.",
-                RatelDeskSupportGroupStatus.StaleConnector => "The connector revision changed. Review the updated connector to choose a group.",
+                RatelDeskSupportGroupStatus.Unsupported => "This RatelDesk receiver does not advertise queue routing. Check its version.",
+                RatelDeskSupportGroupStatus.Denied => "The receiver denied queue lookup. Check the current connection and its authorization.",
+                RatelDeskSupportGroupStatus.StaleConnector => "The connector or receiver binding changed. Review the current connection to choose a group.",
+                RatelDeskSupportGroupStatus.InvalidQuery => "Enter a valid support group name to search.",
                 _ => "Support group lookup is unavailable. Check the connector and refresh."
             };
         }

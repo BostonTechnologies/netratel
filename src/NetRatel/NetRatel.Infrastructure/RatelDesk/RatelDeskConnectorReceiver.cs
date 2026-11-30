@@ -24,13 +24,13 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
     public Task<(bool Available, string Code)> CurrentAsync(RatelDeskConnectorState state, CancellationToken ct) =>
         readiness.CurrentAsync(state, ct);
 
-    public Task<RatelDeskConnectionTestResult> TestAsync(RatelDeskConnectorState state, CancellationToken ct) =>
-        VerifyAsync(state, persistReadiness: true, ct);
+    public Task<RatelDeskConnectionTestResult> TestAsync(RatelDeskConnectorState state, CancellationToken ct, bool includeQueueRouting = true) =>
+        VerifyAsync(state, persistReadiness: true, includeQueueRouting, ct);
 
     public Task<RatelDeskConnectionTestResult> ProbeAsync(RatelDeskConnectorState state, CancellationToken ct) =>
-        VerifyAsync(state, persistReadiness: false, ct);
+        VerifyAsync(state, persistReadiness: false, includeQueueRouting: true, ct);
 
-    private async Task<RatelDeskConnectionTestResult> VerifyAsync(RatelDeskConnectorState state, bool persistReadiness, CancellationToken ct)
+    private async Task<RatelDeskConnectionTestResult> VerifyAsync(RatelDeskConnectorState state, bool persistReadiness, bool includeQueueRouting, CancellationToken ct)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(20), clock);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
@@ -93,12 +93,12 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
             if (!persistReadiness)
             {
                 var current = await readiness.CurrentAsync(after, token).ConfigureAwait(false);
-                return new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-mapping-verified", current.Available);
+                return await WithQueueRoutingAsync(new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-mapping-verified", current.Available), after, peer, includeQueueRouting, ct);
             }
             var observed = new RatelDeskReadinessObservation(state.Revision, peer, capability, clock.GetUtcNow());
             if (!await observations.SaveReadinessAsync(after, observed, token))
                 return await FailureAsync(Failure("connector-changed-during-readiness"));
-            return new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true);
+            return await WithQueueRoutingAsync(new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true), after, peer, includeQueueRouting, ct);
         }
         catch (RatelDeskReceiverReadException error)
         {
@@ -126,6 +126,12 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         { return Failure("receiver-readiness-timeout"); }
     }
+
+    private async Task<RatelDeskConnectionTestResult> WithQueueRoutingAsync(RatelDeskConnectionTestResult result,
+        RatelDeskConnectorState connector, RatelDeskSemanticPeer peer, bool include, CancellationToken ct) =>
+        include && transport is IRatelDeskQueueTransport queues
+            ? result with { QueueRouting = await RatelDeskSupportGroupService.ProbeAsync(queues, bindings, connector, peer, clock, ct) }
+            : result;
 
     private static (string Code, int? Status) Classify(Exception error)
     {

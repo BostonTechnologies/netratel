@@ -118,7 +118,11 @@ public sealed record FlowVersionDto(Guid Id, Guid FlowId, int TenantId, int Vers
 }
 public sealed record FlowRunSummaryDto(Guid Id, Guid FlowId, Guid FlowVersionId, Guid EventId, Guid OccurrenceId,
     FlowRunStatus Status, DateTimeOffset CreatedAtUtc, DateTimeOffset? CompletedAtUtc, string? Code = null);
-public sealed record FlowActionReceiptDto(string IncidentId, string? TrackingId = null, string? SafeLink = null);
+public sealed record FlowActionReceiptDto(string IncidentId, string? TrackingId = null, string? SafeLink = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AcceptedSupportGroupId { get; init; }
+}
 public sealed record FlowActionRecoveryDto(IncidentDeliveryResolution Status, string Code, int Attempts, FlowActionReceiptDto? Receipt);
 public sealed record FlowActionSummaryDto(Guid NodeId, string IdempotencyKey, FlowActionStatus Status, int Attempts,
     long? ConnectorRevision, string? Code, FlowActionReceiptDto? Receipt)
@@ -127,6 +131,8 @@ public sealed record FlowActionSummaryDto(Guid NodeId, string IdempotencyKey, Fl
     public string? Name { get; init; }
     public FlowAiResultDto? AiResult { get; init; }
     public FlowAiFailureBehavior? AiFailureBehavior { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RatelDeskSupportGroup? IntendedSupportGroup { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FlowActionRecoveryDto? IncidentRecovery { get; init; }
 }

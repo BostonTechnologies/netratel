@@ -204,10 +204,18 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
             .Where(entry => entry.TenantId == tenantId && entry.RunId == runId)
             .GroupBy(entry => entry.NodeId).Select(group => group.OrderByDescending(entry => entry.Id).First())
             .ToDictionaryAsync(entry => entry.NodeId, ct).ConfigureAwait(false);
+        var namedActions = targets.Values.Where(target => target.SupportGroup is not null).Select(target => target.Id).ToArray();
+        Dictionary<Guid, string?> accepted = namedActions.Length == 0 ? [] : await db.Set<FlowReceiverEvidenceRecord>().AsNoTracking()
+            .Where(evidence => evidence.TenantId == tenantId && evidence.RunId == runId &&
+                namedActions.Contains(evidence.NodeId) && evidence.FullReceiptJson != null)
+            .ToDictionaryAsync(evidence => evidence.NodeId,
+                evidence => Parse<RatelDeskVerifiedReceipt>(evidence.FullReceiptJson!).AssignedSupportGroupId, ct).ConfigureAwait(false);
         return new(Summary(row), original.Data, actions.Select(action => new FlowActionSummaryDto(action.NodeId, action.IdempotencyKey, action.Status, action.Attempts,
-            action.ConnectorRevision, action.Code, action.ReceiptJson is null ? null : Parse<FlowActionReceiptDto>(action.ReceiptJson))
+            action.ConnectorRevision, action.Code, action.ReceiptJson is null ? null : Parse<FlowActionReceiptDto>(action.ReceiptJson) with
+            { AcceptedSupportGroupId = accepted.GetValueOrDefault(action.NodeId) })
             { Kind = targets.GetValueOrDefault(action.NodeId)?.Kind ?? FlowActionKind.RatelDeskIncident,
                 Name = targets.GetValueOrDefault(action.NodeId)?.Name,
+                IntendedSupportGroup = targets.GetValueOrDefault(action.NodeId)?.SupportGroup,
                 IncidentRecovery = recovery.TryGetValue(action.NodeId, out var entry) ? RecoveryProjection(entry) : null,
                 AiResult = action.AiResultJson is null ? null : Parse<FlowAiResultDto>(action.AiResultJson),
                 AiFailureBehavior = targets.GetValueOrDefault(action.NodeId)?.Kind == FlowActionKind.NetclawInvestigation
@@ -222,7 +230,8 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
     {
         var receipt = entry.ReceiptJson is null ? null : Parse<RatelDeskVerifiedReceipt>(entry.ReceiptJson);
         return new(entry.Resolution, entry.Code, entry.PreviousAttempts + entry.PostAttempts,
-            receipt is null ? null : new(receipt.IncidentId, receipt.TrackingId, receipt.PresentationReceipt?.PublicLink));
+            receipt is null ? null : new(receipt.IncidentId, receipt.TrackingId, receipt.PresentationReceipt?.PublicLink)
+            { AcceptedSupportGroupId = receipt.AssignedSupportGroupId });
     }
 
     public Task<FlowIngressResult> EnqueueAsync(FlowEventEnvelope input, CancellationToken ct = default) => WithDb(async (db, _) =>

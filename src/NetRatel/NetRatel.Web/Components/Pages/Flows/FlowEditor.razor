@@ -240,7 +240,7 @@
                                         SourceContext="@(string.Join(",", IncidentSourceKinds))" Disabled="@(ReadOnly || !EditingAllowed || _busy)"
                                         Changed="group => UpdateNode(selected with { SupportGroup = group })" />
                                     <FlowIncidentTemplateFields TenantId="Definition.TenantId" ConnectorId="selected.ConnectorId"
-                                        Presentation="selected.IncidentPresentation" SourceKinds="IncidentSourceKinds"
+                                        Presentation="selected.IncidentPresentation" SupportGroup="selected.SupportGroup" SourceKinds="IncidentSourceKinds"
                                         Disabled="@(ReadOnly || !EditingAllowed || _busy)" Changed="reference => UpdateNode(selected with { IncidentPresentation = reference })" />
                                     <button type="button" @onclick="() => ConvertToGroup(selected)" data-testid="flow-convert-action-group">Add more actions</button>
                                 }

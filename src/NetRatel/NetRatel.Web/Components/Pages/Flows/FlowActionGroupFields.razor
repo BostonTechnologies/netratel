@@ -40,7 +40,7 @@
                     SourceContext="@(string.Join(",", IncidentSourceKinds))" Disabled="Disabled"
                     Changed="group => UpdateAsync(action with { SupportGroup = group })" />
                 <FlowIncidentTemplateFields TenantId="TenantId" ConnectorId="action.ConnectorId" Presentation="action.IncidentPresentation"
-                    SourceKinds="IncidentSourceKinds" Disabled="Disabled" Changed="reference => UpdateAsync(action with { IncidentPresentation = reference })" />
+                    SupportGroup="action.SupportGroup" SourceKinds="IncidentSourceKinds" Disabled="Disabled" Changed="reference => UpdateAsync(action with { IncidentPresentation = reference })" />
             }
             <button type="button" @onclick="() => RemoveAsync(action.Id)" data-testid="flow-action-remove">Remove action</button>
         </fieldset>

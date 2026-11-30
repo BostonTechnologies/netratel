@@ -27,7 +27,11 @@ public sealed record PairingSaveRequest(Guid OperationId, long Revision, Pairing
     PairingBusinessCredential? Credential);
 public sealed record PairingSaveResponse(PairingMapping Mapping, PairingBusinessCredential? Credential);
 public sealed record PairingTestResult(bool Success, string Message, DateTimeOffset TestedAtUtc,
-    PairingReadinessDiagnostic? Diagnostic = null);
+    PairingReadinessDiagnostic? Diagnostic = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NetRatel.Shared.Contracts.RatelDesk.RatelDeskQueueReadiness? QueueRouting { get; init; }
+}
 public sealed record PairingConnectRequest(string Address, string PairingCode, Guid OperationId);
 public sealed record PairingCodeResponse(string Code, DateTimeOffset ExpiresAtUtc);
 public sealed record PairingConnectionDto(string Id, string PairId, PairingMapping? Mapping,
