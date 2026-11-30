@@ -280,7 +280,7 @@ public sealed partial class SensorStore
     private Task<DateTimeOffset> ScheduleTimeAsync(CancellationToken ct) =>
         timeProvider == TimeProvider.System && db.Database.IsNpgsql() ?
             db.Database.SqlQuery<DateTimeOffset>($"""SELECT clock_timestamp() AS "Value" """).SingleAsync(ct) :
-            Task.FromResult(timeProvider.GetUtcNow());
+            Task.FromResult(new DateTimeOffset(timeProvider.GetUtcNow().UtcTicks / 10 * 10, TimeSpan.Zero));
 
     private static DateTimeOffset FirstSlot(Guid sensorId, SensorSettings settings, DateTimeOffset now)
     {

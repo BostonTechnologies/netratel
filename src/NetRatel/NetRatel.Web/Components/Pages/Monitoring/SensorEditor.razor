@@ -294,8 +294,11 @@
             _ => new TlsSensorTarget(_address.Trim(), _port)
         };
         return SensorValidation.Normalize(new(_name, new(_source, _source == SensorSourceKind.Client ? _clientId : null), target,
-            _enabled, _interval, _timeout, _freshness, Empty(_description), [.._tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)],
-            [.._conditions.Select(condition => condition.Build())]));
+            _enabled, _interval, _timeout, _freshness, Empty(_description))
+        {
+            Tags = [.._tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)],
+            Conditions = [.._conditions.Select(condition => condition.Build())]
+        });
     }
 
     private HttpSensorTarget BuildHttp()
@@ -314,8 +317,8 @@
         var assertion = _method != SensorHttpMethod.Head && _assertion is { } assertionKind
             ? new SensorHttpAssertion(assertionKind, _expected, assertionKind == SensorAssertionKind.JsonScalarEquals ? _jsonPointer : null) : null;
         var post = _method == SensorHttpMethod.Post;
-        return new(_address.Trim(), _method, _minimum, _maximum, headers.ToImmutable(), post ? _payload : null, post ? Empty(_contentType) : null,
-            post && _repeatSafe, assertion, auth, !post && _redirects);
+        return new(_address.Trim(), _method, _minimum, _maximum, post ? _payload : null, post ? Empty(_contentType) : null,
+            post && _repeatSafe, assertion, auth, !post && _redirects) { Headers = headers.ToImmutable() };
     }
 
     private async Task BeforeNavigate(LocationChangingContext context)

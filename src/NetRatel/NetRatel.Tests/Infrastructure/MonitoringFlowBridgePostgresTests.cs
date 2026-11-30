@@ -327,8 +327,10 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         await using var rig = await Rig.CreateAsync(postgres);
         var source = new SensorSource(SensorSourceKind.Server);
         var condition = new SensorCondition(Guid.NewGuid(), "Availability", PublishedFlowVersionId: rig.Version.Id);
-        var settings = new SensorSettings("Synthetic health", source, new HttpSensorTarget("https://health.example.test/"),
-            Conditions: [condition]);
+        var settings = new SensorSettings("Synthetic health", source, new HttpSensorTarget("https://health.example.test/"))
+        {
+            Conditions = [condition]
+        };
         var budget = new SensorPollBudget(4, 2, 1, 2, 4);
         SensorDefinition definition;
         await using (var scope = rig.Provider.CreateAsyncScope())

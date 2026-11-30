@@ -130,8 +130,10 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                         30, index is -5 or -4 ? 27 : 30, index == -5 ? 3 : 0, 25 + index * .25, 45 + index * .5)).ToArray();
                 else if (path.EndsWith("/" + SensorId.ToString("D"), StringComparison.Ordinal))
                     value = new SensorDefinition(17, SensorId, 2, 1,
-                        new("Storefront health", Server, new HttpSensorTarget("https://health.example.test/status", Headers: []),
-                            Tags: ["storefront"], Conditions: [new(new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a34"), "Availability")]),
+                        new("Storefront health", Server, new HttpSensorTarget("https://health.example.test/status"))
+                        {
+                            Tags = ["storefront"], Conditions = [new(new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a34"), "Availability")]
+                        },
                         Rows[0].TargetLabel, Time.AddDays(-2), Time.AddHours(-1));
                 else if (path.EndsWith("/sensors", StringComparison.Ordinal))
                 {

@@ -49,10 +49,13 @@ public sealed record SensorHttpAuthentication(SensorHttpAuthenticationKind Kind,
 public sealed record SensorHttpAssertion(SensorAssertionKind Kind, string Expected, string? JsonPointer = null);
 
 public sealed record HttpSensorTarget(
-    string Url, SensorHttpMethod Method = SensorHttpMethod.Get, int MinimumStatus = 200, int MaximumStatus = 299,
-    ImmutableArray<SensorHeader> Headers = default, string? Payload = null, string? ContentType = null,
+    [property: JsonRequired] string Url, SensorHttpMethod Method = SensorHttpMethod.Get, int MinimumStatus = 200, int MaximumStatus = 299,
+    string? Payload = null, string? ContentType = null,
     bool RepeatSafePost = false, SensorHttpAssertion? Assertion = null, SensorHttpAuthentication? Authentication = null,
-    bool AllowSameOriginRedirects = false) : SensorTarget;
+    bool AllowSameOriginRedirects = false) : SensorTarget
+{
+    public ImmutableArray<SensorHeader> Headers { get; init; } = [];
+}
 
 public sealed record TcpSensorTarget(string Host, int Port) : SensorTarget;
 public sealed record DnsSensorTarget(string Host, SensorDnsRecordType RecordType, string? ExpectedValue = null) : SensorTarget;
@@ -67,9 +70,15 @@ public sealed record SensorCondition(Guid ConditionId, string Name, int BreachCo
     Guid? PublishedFlowVersionId = null);
 
 public sealed record SensorSettings(
-    string Name, SensorSource Source, SensorTarget Target, bool Enabled = true,
+    [property: JsonRequired] string Name, [property: JsonRequired] SensorSource Source,
+    [property: JsonRequired] SensorTarget Target, bool Enabled = true,
     int PollIntervalSeconds = 60, int TimeoutSeconds = 10, int? FreshnessSeconds = null,
-    string? Description = null, ImmutableArray<string> Tags = default, ImmutableArray<SensorCondition> Conditions = default);
+    string? Description = null)
+{
+    public ImmutableArray<string> Tags { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<SensorCondition> Conditions { get; init; }
+}
 
 public sealed record SensorDefinition(int TenantId, Guid SensorId, long Revision, int SchemaVersion,
     SensorSettings Settings, string TargetLabel, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc);
@@ -98,9 +107,13 @@ public sealed record SensorStateCount(SensorState State, int Count);
 public sealed record SensorHttpSecretApproval(SecretReference Secret, SensorHttpAuthenticationKind Kind, string Path,
     string? HeaderName = null);
 
-public sealed record SensorTargetApproval(SensorSource Source, SensorProtocol Protocol, string Host, int Port,
-    ImmutableArray<string> PrivateNetworks = default, string? RepeatSafePostPath = null, string? DnsResolver = null,
-    ImmutableArray<SensorHttpSecretApproval> HttpSecrets = default);
+public sealed record SensorTargetApproval([property: JsonRequired] SensorSource Source, [property: JsonRequired] SensorProtocol Protocol,
+    [property: JsonRequired] string Host, [property: JsonRequired] int Port,
+    string? RepeatSafePostPath = null, string? DnsResolver = null)
+{
+    public ImmutableArray<string> PrivateNetworks { get; init; } = [];
+    public ImmutableArray<SensorHttpSecretApproval> HttpSecrets { get; init; } = [];
+}
 
 public sealed record SensorTargetPolicyDefinition(Guid PolicyId, long Revision, SensorTargetApproval Approval);
 public sealed record SensorTargetPolicyWrite(long ExpectedRevision, SensorTargetApproval Approval);

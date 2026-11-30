@@ -131,6 +131,7 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         var definition = await store.CreateAsync(11, settings, Operator, default);
         clock.Now = Assert.Single((await store.ListAsync(11, new(), default)).Items).NextPollUtc!.Value;
         Assert.Empty(await store.AdmitDueAsync(Budget, default));
+        Assert.Equal(Guid.Empty, (await db.SensorPolls.AsNoTracking().SingleAsync()).LeaseId);
         Assert.Null(await store.TakeClientPollAsync(12, client.AgentId, owner.Epoch, owner.ConnectionId, default));
         Assert.Null(await store.TakeClientPollAsync(11, client.AgentId, owner.Epoch + 1, owner.ConnectionId, default));
         var lease = Assert.IsType<SensorPollLease>(await store.TakeClientPollAsync(11, client.AgentId, owner.Epoch, owner.ConnectionId, default));

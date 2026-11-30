@@ -26,6 +26,20 @@ public sealed class SensorPolicyTests
         Assert.Equal((3, 2), (condition.BreachCount, condition.RecoveryCount));
     }
 
+    [Fact]
+    public void Minimal_definition_keeps_defaults_when_jsonb_reorders_the_discriminator()
+    {
+        var input = JsonSerializer.Deserialize("""
+            {"name":"Example","source":{"kind":1},"target":{"url":"https://health.example.test/","type":"http"}}
+            """, SensorJsonContext.Default.SensorSettings)!;
+        var settings = SensorValidation.Normalize(input);
+        var http = Assert.IsType<HttpSensorTarget>(settings.Target);
+        Assert.True(settings.Enabled);
+        Assert.Equal((60, 10), (settings.PollIntervalSeconds, settings.TimeoutSeconds));
+        Assert.Equal((200, 299), (http.MinimumStatus, http.MaximumStatus));
+        Assert.Equal("Availability", Assert.Single(settings.Conditions).Name);
+    }
+
     [Theory]
     [InlineData("127.0.0.1")]
     [InlineData("::1")]
@@ -55,8 +69,10 @@ public sealed class SensorPolicyTests
     public void Credential_and_post_approval_require_the_exact_source_origin_and_path()
     {
         var reference = new SecretReference(1, Guid.NewGuid(), "sensors/health", null, SecretVersionMode.LatestAtExecution, null);
-        var approval = SensorTargetPolicy.Normalize(new(Server, SensorProtocol.Https, "health.example.test", 443,
-            RepeatSafePostPath: "/health", HttpSecrets: [new(reference, SensorHttpAuthenticationKind.Bearer, "/health")]));
+        var approval = SensorTargetPolicy.Normalize(new(Server, SensorProtocol.Https, "health.example.test", 443, RepeatSafePostPath: "/health")
+        {
+            HttpSecrets = [new(reference, SensorHttpAuthenticationKind.Bearer, "/health")]
+        });
         var target = new HttpSensorTarget("https://health.example.test/health", SensorHttpMethod.Post, RepeatSafePost: true,
             Authentication: new(SensorHttpAuthenticationKind.Bearer, reference));
         Assert.True(SensorTargetPolicy.Grants(approval, Server, target));

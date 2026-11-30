@@ -20,9 +20,8 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         var foreign = $"/api/v2/tenants/{authority.ForeignTenantId}/sensors";
         var source = new SensorSource(SensorSourceKind.Server);
         var settings = new SensorSettings("Synthetic endpoint", source,
-            new HttpSensorTarget("https://health.example.test/status", Headers: []), Enabled: false, Tags: [], Conditions: []);
-        var policy = new SensorTargetPolicyWrite(0, new(source, SensorProtocol.Https,
-            "health.example.test", 443, PrivateNetworks: [], HttpSecrets: []));
+            new HttpSensorTarget("https://health.example.test/status"), Enabled: false) { Conditions = [] };
+        var policy = new SensorTargetPolicyWrite(0, new(source, SensorProtocol.Https, "health.example.test", 443));
         var policyId = Guid.NewGuid();
         var policyRoute = $"{route}/target-policies/{policyId:D}";
 
