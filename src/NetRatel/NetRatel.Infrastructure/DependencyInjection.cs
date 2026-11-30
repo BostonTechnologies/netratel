@@ -47,6 +47,7 @@ public static class DependencyInjection
         services.AddScoped<IApplicationPrincipalResolver, ApplicationPrincipalResolver>();
         services.AddScoped<IEffectiveAccessService, EffectiveAccessService>();
         services.AddScoped<IIntegrationCredentialService, IntegrationCredentialService>();
+        services.AddScoped<IntegrationCredentialLifecycle>();
         services.AddScoped<IIntegrationCredentialGrantValidator, IntegrationCredentialGrantValidator>();
         services.AddScoped<IntegrationPairingService>();
         services.AddScoped<IntegrationAllAccessReconciliation>();

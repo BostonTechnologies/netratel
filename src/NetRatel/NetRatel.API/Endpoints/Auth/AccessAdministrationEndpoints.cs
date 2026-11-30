@@ -291,7 +291,8 @@ public static class AccessAdministrationEndpoints
                     assignment.PrincipalId == principal.Id && assignment.TenantId == tenantId));
 
             return Results.Ok(await principals.OrderBy(principal => principal.ExternalIssuer).ThenBy(principal => principal.ExternalSubject)
-                .Select(principal => new ExternalPrincipalAccessResponse(principal.Id, principal.ExternalIssuer!, principal.ExternalSubject!))
+                .Select(principal => new ExternalPrincipalAccessResponse(principal.Id, principal.ExternalIssuer!, principal.ExternalSubject!,
+                    principal.ExternalDisplayName, principal.ExternalEmail))
                 .ToListAsync(ct).ConfigureAwait(false));
         });
 
@@ -354,5 +355,6 @@ public static class AccessAdministrationEndpoints
     public sealed record AccessRoleResponse(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions);
     public sealed record RoleAssignmentResponse(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
     public sealed record LocalUserAccessResponse(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator);
-    public sealed record ExternalPrincipalAccessResponse(string PrincipalId, string Issuer, string Subject);
+    public sealed record ExternalPrincipalAccessResponse(string PrincipalId, string Issuer, string Subject,
+        string? DisplayName = null, string? Email = null);
 }

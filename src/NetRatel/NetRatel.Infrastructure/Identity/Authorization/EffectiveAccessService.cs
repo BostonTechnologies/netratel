@@ -38,7 +38,7 @@ public interface IEffectiveAccessService
     Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default);
 }
 
-public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfiguration configuration) : IEffectiveAccessService
+public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfiguration configuration, TimeProvider? clock = null) : IEffectiveAccessService
 {
     private const string IntegrationCredentialIdClaimType = "netratel_integration_credential_id";
 
@@ -82,8 +82,10 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
                 (candidate.Purpose == IntegrationCredentialPurpose.Api || candidate.Purpose == IntegrationCredentialPurpose.HttpMcp) &&
                 candidate.RevokedAtUtc == null, cancellationToken)
             .ConfigureAwait(false);
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
         if (!string.IsNullOrWhiteSpace(credentialId) &&
-            (credential is null || credential.ExpiresAtUtc <= DateTimeOffset.UtcNow || credential.OwnerPrincipalId != principalId))
+            (credential is null || credential.ExpiresAtUtc <= now || credential.OwnerPrincipalId != principalId ||
+                IntegrationCredentialService.AbandonedCompromise(credential, now)))
         {
             return new(principalId, false, false, new HashSet<string>(StringComparer.Ordinal));
         }

@@ -18,6 +18,17 @@ public sealed class IntegrationCredential
     /// <summary>Hex-encoded SHA-256 verifier of the complete bearer secret.</summary>
     public string SecretHash { get; set; } = string.Empty;
 
+    public long KeyGeneration { get; set; } = 1;
+    public long LatestKeyGeneration { get; set; } = 1;
+    public Guid? RotationRequestId { get; set; }
+    public string? RotationExpectedRevision { get; set; }
+    public IntegrationKeyRotationMode? RotationMode { get; set; }
+    public DateTimeOffset? RotationDeadlineUtc { get; set; }
+    public DateTimeOffset? RotationAcknowledgedAtUtc { get; set; }
+    public string? PendingSecretHash { get; set; }
+    public string? PendingTokenPrefix { get; set; }
+    public string? ProtectedRotationDelivery { get; set; }
+
     public string OwnerPrincipalId { get; set; } = string.Empty;
 
     public IntegrationCredentialPurpose Purpose { get; set; }

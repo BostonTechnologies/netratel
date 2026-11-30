@@ -12,4 +12,5 @@ public sealed class IntegrationCredentialLifecycleEvent
     public string ActorPrincipalId { get; set; } = string.Empty;
     public string Action { get; set; } = string.Empty;
     public DateTimeOffset OccurredAtUtc { get; set; }
+    public string? DetailsJson { get; set; }
 }

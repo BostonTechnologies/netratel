@@ -36,7 +36,7 @@ public sealed partial class IntegrationPairingService
             proposal.Action == "create" && proposal.CredentialId is not null ||
             proposal.Action != "create" && string.IsNullOrWhiteSpace(proposal.CredentialId))
             throw new IntegrationPairingUnavailableException();
-        if (proposal.ExpiresAtUtc <= clock.GetUtcNow() || proposal.ExpiresAtUtc > clock.GetUtcNow().AddDays(365))
+        if (!IntegrationCredentialLifetime.Includes(proposal.ExpiresAtUtc, clock.GetUtcNow()))
             throw IntegrationCredentialGrantValidationException.Invalid("expiresAtUtc", "integration_expiry_invalid");
         IntegrationCredentialGrantValidator.ValidateGrantCounts(proposal.Grants.Count, proposal.InstancePermissions.Count);
         if (proposal.Grants.Any(grant => grant is null))

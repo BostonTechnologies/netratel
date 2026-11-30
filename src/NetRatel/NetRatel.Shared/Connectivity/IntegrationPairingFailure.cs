@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using NetRatel.Infrastructure.Identity;
 
 namespace NetRatel.Shared.Connectivity;
 
@@ -16,6 +17,8 @@ public sealed record IntegrationPairingFailure(string Code, string Stage, string
     public int? RequestedCount { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Limit { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<IntegrationCredentialBlockedScope>? BlockedScopes { get; init; }
 
     public static IntegrationPairingFailure ForCode(string code, string stage) => new(code, stage, code switch
     {
@@ -28,7 +31,7 @@ public sealed record IntegrationPairingFailure(string Code, string Stage, string
         "integration_policy_invalid" => "Review the base policy in the affected scope. Choose supported operation families and operations, and fill in any limits those operations require.",
         "integration_policies_required" => "Review and approve one base policy for every granted scope.",
         "integration_policy_expiry_invalid" => "Enter a future UTC policy expiry within the credential lifetime, with at most six fractional digits.",
-        "integration_expiry_invalid" => "Enter a future credential expiry within one year. HTTP MCP requires an exact UTC expiry with at most six fractional digits.",
+        "integration_expiry_invalid" => "Enter a future credential expiry within twelve calendar months. Use an exact UTC instant with at most six fractional digits.",
         "integration_name_invalid" => "Enter a credential name of up to 128 characters.",
         "integration_resource_invalid" => "Enter the canonical HTTPS MCP server URL ending in /mcp. API credentials do not use an MCP URL.",
         "integration_purpose_invalid" => "Select a supported connection type.",

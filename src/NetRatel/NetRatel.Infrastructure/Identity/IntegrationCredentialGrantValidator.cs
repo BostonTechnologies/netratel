@@ -30,6 +30,9 @@ public sealed class IntegrationCredentialGrantValidationException(string field, 
 public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContext identityDb,
     OrchestratorDbContext applicationDb, IEffectiveAccessService access, TimeProvider clock) : IIntegrationCredentialGrantValidator
 {
+    public static ClaimsPrincipal OwnerPrincipal(string owner) =>
+        new(new ClaimsIdentity([new Claim("netratel_principal_id", owner)], "IntegrationCredentialOwner"));
+
     public async Task ValidateAsync(ClaimsPrincipal principal, IntegrationCredentialCreateRequest request, CancellationToken cancellationToken = default)
     {
         var owner = principal.FindFirstValue("netratel_principal_id");
@@ -45,7 +48,7 @@ public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContex
         if (!Enum.IsDefined(request.Purpose))
             throw IntegrationCredentialGrantValidationException.Invalid("purpose", "integration_purpose_invalid");
         var now = clock.GetUtcNow();
-        if (request.ExpiresAtUtc <= now || request.ExpiresAtUtc > now.AddDays(365))
+        if (!IntegrationCredentialLifetime.Includes(request.ExpiresAtUtc, now))
             throw IntegrationCredentialGrantValidationException.Invalid("expiresAtUtc", "integration_expiry_invalid");
         if ((request.Purpose == IntegrationCredentialPurpose.HttpMcp && !McpResourceUri.TryNormalize(request.Resource, out _)) ||
             (request.Purpose == IntegrationCredentialPurpose.Api && !string.IsNullOrWhiteSpace(request.Resource)))
@@ -60,16 +63,27 @@ public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContex
             throw IntegrationCredentialGrantValidationException.Invalid("grants", "integration_tenant_unavailable");
         // One snapshot per scope retains the permission/tenant intersection without a
         // database round trip for every selected permission.
-        foreach (var scope in scopes)
-            await RequirePermissionsAsync(scope.Select(grant => grant.Permission), scope.Key, "grants").ConfigureAwait(false);
+        var durable = OwnerPrincipal(owner);
+        var blocked = new List<IntegrationCredentialBlockedScope>();
         if (instance.Count > 0)
-            await RequirePermissionsAsync(instance, null, "instancePermissions").ConfigureAwait(false);
-
-        async Task RequirePermissionsAsync(IEnumerable<string> permissions, int? tenantId, string field)
+            await CheckPermissionsAsync(instance, null).ConfigureAwait(false);
+        foreach (var scope in scopes.OrderBy(scope => scope.Key))
+            await CheckPermissionsAsync(scope.Select(grant => grant.Permission), scope.Key).ConfigureAwait(false);
+        if (blocked.Count > 0)
         {
-            var snapshot = await access.GetSnapshotAsync(principal, tenantId, cancellationToken).ConfigureAwait(false);
-            if (!snapshot.IsLegacyOperator && !snapshot.IsInstanceAdministrator && !permissions.All(snapshot.Permissions.Contains))
-                throw IntegrationCredentialGrantValidationException.Invalid(field, "review_owner_authority_missing", forbidden: true);
+            var failed = blocked[0];
+            var failure = IntegrationCredentialGrantValidationException.Invalid(failed.TenantId == 0 ? "instancePermissions" : "grants",
+                "review_owner_authority_missing", failed.TenantId, forbidden: true);
+            throw new IntegrationCredentialGrantValidationException(failure.Field, true)
+            { ReviewFailure = failure.ReviewFailure! with { BlockedScopes = blocked } };
+        }
+
+        async Task CheckPermissionsAsync(IEnumerable<string> permissions, int? tenantId)
+        {
+            var snapshot = await access.GetSnapshotAsync(durable, tenantId, cancellationToken).ConfigureAwait(false);
+            if (snapshot.IsInstanceAdministrator) return;
+            var missing = permissions.Where(permission => !snapshot.Permissions.Contains(permission)).Order(StringComparer.Ordinal).ToArray();
+            if (missing.Length > 0) blocked.Add(new(tenantId ?? 0, missing));
         }
     }
 

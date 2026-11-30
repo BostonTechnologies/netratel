@@ -13,8 +13,29 @@ namespace NetRatel.Infrastructure.Identity;
 /// <summary>Credential, exact approved base policies and retry handoff commit in the same database transaction.</summary>
 public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, OrchestratorDbContext application,
     IIntegrationCredentialService credentials, IIntegrationCredentialGrantValidator validator, IEffectiveAccessService access,
-    IMcpOperatorPolicyAdministration policies, IDataProtectionProvider protection)
+    IMcpOperatorPolicyAdministration policies, IDataProtectionProvider protection, TimeProvider? clock = null)
 {
+    private DateTimeOffset UtcNow => (clock ?? TimeProvider.System).GetUtcNow();
+
+    public async Task ReviewAsync(ClaimsPrincipal principal, IntegrationCredentialCreateRequest request,
+        IReadOnlyList<McpIntegrationPolicy> approved, CancellationToken ct)
+    {
+        if (request.Purpose != IntegrationCredentialPurpose.HttpMcp || !McpResourceUri.TryNormalize(request.Resource, out var resource) ||
+            request.Resource != resource || !ReviewedMcpAccessExpiry.IsSupported(request.ExpiresAtUtc))
+            throw IntegrationCredentialGrantValidationException.Invalid("credential", "integration_setup_invalid");
+        if (!await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
+            throw new UnauthorizedAccessException();
+        await validator.ValidateAsync(principal, request, ct).ConfigureAwait(false);
+        var scopes = request.Grants.Select(g => g.TenantId).Concat((request.InstancePermissions?.Count ?? 0) > 0 ? [0] : []).Distinct().ToArray();
+        ValidatePolicyScopes(scopes, approved);
+        foreach (var policy in approved)
+        {
+            if (policy.ExistingPolicyId is not null || policy.ExpectedVersion is not null)
+                throw IntegrationCredentialGrantValidationException.Invalid("policies", "integration_policy_invalid", policy.TenantId);
+            ResolvePolicyOperations(policy, Permissions(request, policy.TenantId), request.ExpiresAtUtc, UtcNow);
+        }
+    }
+
     public async Task<IntegrationCredentialSecret> CreateAsync(ClaimsPrincipal principal, string requestId,
         IntegrationCredentialCreateRequest request, IReadOnlyList<McpIntegrationPolicy> approved,
         McpOperatorEnvironment environment, CancellationToken ct)
@@ -25,39 +46,31 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
         if (!Guid.TryParse(requestId, out var id) || id == Guid.Empty || request.Purpose != IntegrationCredentialPurpose.HttpMcp ||
             !McpResourceUri.TryNormalize(request.Resource, out var resource) || request.Resource != resource || !Enum.IsDefined(environment))
             throw IntegrationCredentialGrantValidationException.Invalid("credential", "integration_setup_invalid");
-        if (!await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
-            throw new UnauthorizedAccessException();
-        await validator.ValidateAsync(principal, request, ct).ConfigureAwait(false);
-        var scopes = request.Grants.Select(g => g.TenantId).Concat((request.InstancePermissions?.Count ?? 0) > 0 ? [0] : []).Distinct().ToArray();
-        ValidatePolicyScopes(scopes, approved);
         var hash = IntegrationCredentialService.Hash(JsonSerializer.Serialize(new { request, approved, environment }));
         await using var transaction = await identity.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         await identity.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({"integration-setup:" + id.ToString("N")}, 0))", ct).ConfigureAwait(false);
+        // Use one transaction for authority, tenant availability, policies and the handoff.
+        application.Database.SetDbConnection(identity.Database.GetDbConnection(), contextOwnsConnection: false);
+        await using var enlistment = await application.Database.UseTransactionAsync(transaction.GetDbTransaction(), ct).ConfigureAwait(false);
+        await ReviewAsync(principal, request, approved, ct).ConfigureAwait(false);
         var existing = await identity.IntegrationSetupAttempts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id.ToString("N"), ct).ConfigureAwait(false);
         if (existing is not null)
         {
             if (existing.OwnerPrincipalId != owner || existing.RequestHash != hash) throw new InvalidOperationException("The setup request changed. Keep the approved draft or start a new setup.");
-            if (existing.Acknowledged || existing.ProtectedDelivery is null || existing.DeliveryExpiresAtUtc <= DateTimeOffset.UtcNow)
+            if (existing.Acknowledged || existing.ProtectedDelivery is null || existing.DeliveryExpiresAtUtc <= UtcNow)
                 throw new InvalidOperationException("This setup already completed or its secret handoff expired. Inspect the credential list; do not create a duplicate.");
             if (!await identity.IntegrationCredentials.AsNoTracking().AnyAsync(c => c.Id == existing.CredentialId && c.OwnerPrincipalId == owner &&
-                c.RevokedAtUtc == null && c.ExpiresAtUtc > DateTimeOffset.UtcNow, ct).ConfigureAwait(false))
+                c.RevokedAtUtc == null && c.ExpiresAtUtc > UtcNow, ct).ConfigureAwait(false))
                 throw new InvalidOperationException("The issued credential is no longer active.");
             var replay = JsonSerializer.Deserialize<IntegrationCredentialSecret>(Protector(existing.Id).Unprotect(existing.ProtectedDelivery))!;
             await transaction.CommitAsync(ct).ConfigureAwait(false);
             return replay;
         }
-        // Identity and application models share the application database. Enlist both
-        // contexts in the identity transaction rather than attempting compensating writes.
-        application.Database.SetDbConnection(identity.Database.GetDbConnection(), contextOwnsConnection: false);
-        await using var enlistment = await application.Database.UseTransactionAsync(transaction.GetDbTransaction(), ct).ConfigureAwait(false);
         var created = await credentials.CreateAsync(owner, request, ct).ConfigureAwait(false);
         foreach (var policy in approved)
         {
-            var permissions = policy.TenantId == 0 ? request.InstancePermissions ?? [] :
-                request.Grants.Where(g => g.TenantId == policy.TenantId).Select(g => g.Permission).ToArray();
-            if (policy.ExistingPolicyId is not null || policy.ExpectedVersion is not null)
-                throw IntegrationCredentialGrantValidationException.Invalid("policies", "integration_policy_invalid", policy.TenantId);
-            var selected = ResolvePolicyOperations(policy, permissions, request.ExpiresAtUtc, DateTimeOffset.UtcNow);
+            var permissions = Permissions(request, policy.TenantId);
+            var selected = ResolvePolicyOperations(policy, permissions, request.ExpiresAtUtc, UtcNow);
             try
             {
                 await policies.CreateAsync(new(policy.Name, environment, policy.Effect, 0,
@@ -78,12 +91,15 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
         {
             Id = id.ToString("N"), OwnerPrincipalId = owner, CredentialId = created.CredentialId, RequestHash = hash,
             ProtectedDelivery = Protector(id.ToString("N")).Protect(JsonSerializer.Serialize(created)),
-            DeliveryExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(5)
+            DeliveryExpiresAtUtc = UtcNow.AddMinutes(5)
         });
         await identity.SaveChangesAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
         return created;
     }
+
+    private static IReadOnlyList<string> Permissions(IntegrationCredentialCreateRequest request, int tenantId) =>
+        tenantId == 0 ? request.InstancePermissions ?? [] : request.Grants.Where(g => g.TenantId == tenantId).Select(g => g.Permission).ToArray();
 
     public async Task AcknowledgeAsync(string owner, string requestId, CancellationToken ct)
     {
@@ -91,7 +107,7 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
         await using var transaction = await identity.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         await identity.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({"integration-setup:" + id.ToString("N")}, 0))", ct).ConfigureAwait(false);
         var attempt = await identity.IntegrationSetupAttempts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id.ToString("N") && x.OwnerPrincipalId == owner, ct).ConfigureAwait(false);
-        if (attempt is { Acknowledged: false } && attempt.DeliveryExpiresAtUtc <= DateTimeOffset.UtcNow)
+        if (attempt is { Acknowledged: false } && attempt.DeliveryExpiresAtUtc <= UtcNow)
             throw new InvalidOperationException("The handoff expired. The unacknowledged credential will be revoked; create a new setup.");
         await identity.IntegrationSetupAttempts.Where(x => x.Id == id.ToString("N") && x.OwnerPrincipalId == owner)
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.ProtectedDelivery, (string?)null).SetProperty(x => x.Acknowledged, true), ct).ConfigureAwait(false);
@@ -100,7 +116,8 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
 
     public async Task CleanupAsync(CancellationToken ct)
     {
-        var expired = await identity.IntegrationSetupAttempts.AsNoTracking().Where(x => !x.Acknowledged && x.DeliveryExpiresAtUtc <= DateTimeOffset.UtcNow)
+        var now = UtcNow;
+        var expired = await identity.IntegrationSetupAttempts.AsNoTracking().Where(x => !x.Acknowledged && x.DeliveryExpiresAtUtc <= now)
             .Take(100).Select(x => x.Id).ToListAsync(ct).ConfigureAwait(false);
         foreach (var id in expired)
         {

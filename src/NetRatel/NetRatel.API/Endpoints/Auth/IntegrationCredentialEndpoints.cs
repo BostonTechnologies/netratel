@@ -19,6 +19,7 @@ public static partial class IntegrationCredentialEndpoints
             .RequireAuthorization("InteractiveAccount");
 
         MapAccessEditing(group);
+        MapLifecycle(group);
 
         group.MapGet("/tenant-scopes", async (
             ClaimsPrincipal principal,
@@ -65,16 +66,20 @@ public static partial class IntegrationCredentialEndpoints
             OrchestratorDbContext applicationDb,
             IEffectiveAccessService access,
             IConfiguration configuration,
+            [FromServices] TimeProvider clock,
+            HttpContext context,
             CancellationToken ct) =>
         {
             var owner = PrincipalId(principal);
             if (owner is null) return Results.Forbid();
+            context.Response.Headers.CacheControl = "no-store";
 
             var instance = await access.GetSnapshotAsync(principal, null, ct).ConfigureAwait(false);
-            int[] candidateIds = instance.IsInstanceAdministrator ? [] : await identityDb.PrincipalRoleAssignments.AsNoTracking()
+            var canSeeAll = AssignablePermissions(instance).Count > 0;
+            int[] candidateIds = canSeeAll ? [] : await identityDb.PrincipalRoleAssignments.AsNoTracking()
                 .Where(assignment => assignment.PrincipalId == owner && assignment.TenantId != null)
                 .Select(assignment => assignment.TenantId!.Value).Distinct().ToArrayAsync(ct).ConfigureAwait(false);
-            var candidates = instance.IsInstanceAdministrator
+            var candidates = canSeeAll
                 ? await applicationDb.Tenants.AsNoTracking().OrderBy(tenant => tenant.Name)
                     .Select(tenant => new CredentialTenantScopeResponse(tenant.Id, tenant.Name)).ToArrayAsync(ct).ConfigureAwait(false)
                 : await applicationDb.Tenants.AsNoTracking()
@@ -83,18 +88,56 @@ public static partial class IntegrationCredentialEndpoints
                     .Select(tenant => new CredentialTenantScopeResponse(tenant.Id, tenant.Name)).ToArrayAsync(ct).ConfigureAwait(false);
 
             var tenants = new List<CredentialTenantAuthorityResponse>();
+            var durableOwner = IntegrationCredentialGrantValidator.OwnerPrincipal(owner);
+            var durableInstance = await access.GetSnapshotAsync(durableOwner, null, ct).ConfigureAwait(false);
+            var blocked = new List<IntegrationCredentialBlockedScope>();
+            var instancePermissions = AssignablePermissions(instance);
+            await CheckOwnerAsync(0, instancePermissions);
             foreach (var candidate in candidates)
             {
                 var snapshot = await access.GetSnapshotAsync(principal, candidate.TenantId, ct).ConfigureAwait(false);
                 var permissions = AssignablePermissions(snapshot);
                 if (permissions.Count > 0)
+                {
                     tenants.Add(new(candidate.TenantId, candidate.Name, permissions));
+                    await CheckOwnerAsync(candidate.TenantId, permissions);
+                }
             }
 
             var configuredResource = configuration["Integration:HttpMcp:PublicResourceUri"];
             if (!McpResourceUri.TryNormalize(configuredResource, out var canonicalResource)) canonicalResource = string.Empty;
-            return Results.Ok(new CredentialAuthorityResponse(tenants, AssignablePermissions(instance), canonicalResource)
-            { Limits = IntegrationPermissionCatalog.Limits });
+            return Results.Ok(new CredentialAuthorityResponse(tenants, instancePermissions, canonicalResource)
+            {
+                Limits = IntegrationPermissionCatalog.Limits,
+                Owner = await ApplicationPrincipalResolver.DescribeAsync(identityDb, owner, ct).ConfigureAwait(false),
+                BlockedScopes = blocked,
+                CanOpenAccess = instance.IsInstanceAdministrator,
+                ExpiryOptions = IntegrationCredentialLifetime.Options(clock.GetUtcNow())
+            });
+
+            async Task CheckOwnerAsync(int tenantId, IReadOnlyList<IntegrationPermissionDescriptor> permissions)
+            {
+                if (permissions.Count == 0 || durableInstance.IsInstanceAdministrator) return;
+                var durable = tenantId == 0 ? durableInstance : await access.GetSnapshotAsync(durableOwner, tenantId, ct).ConfigureAwait(false);
+                if (durable.IsInstanceAdministrator) return;
+                var missing = permissions.Select(permission => permission.Id).Where(permission => !durable.Permissions.Contains(permission)).ToArray();
+                if (missing.Length > 0) blocked.Add(new(tenantId, missing));
+            }
+        });
+
+        group.MapPost("/setup/preflight", async (CreateIntegrationCredentialRequest request, ClaimsPrincipal principal,
+            [FromServices] IntegrationSetupService setup, HttpContext context, CancellationToken ct) =>
+        {
+            if (PrincipalId(principal) is null || !IsCookieMutationValidated(principal, context)) return Results.Forbid();
+            if (request.Policies is null) return Results.BadRequest();
+            context.Response.Headers.CacheControl = "no-store";
+            try
+            {
+                await setup.ReviewAsync(principal, ToCreateRequest(request), request.Policies, ct).ConfigureAwait(false);
+                return Results.NoContent();
+            }
+            catch (IntegrationCredentialGrantValidationException error) { return InvalidGrant(context, error); }
+            catch (UnauthorizedAccessException) { return PolicyAuthorityRequired(context); }
         });
 
         group.MapGet("/", async (ClaimsPrincipal principal, IIntegrationCredentialService credentials, HttpContext context, CancellationToken ct) =>
@@ -134,13 +177,9 @@ public static partial class IntegrationCredentialEndpoints
                     IntegrationPairingFailure.ForCode("review_owner_authority_missing", "connection") with { Field = "owner" }, StatusCodes.Status403Forbidden);
             }
 
-            var grants = request.Grants ?? [];
-            var instancePermissions = request.InstancePermissions ?? [];
-            var create = new IntegrationCredentialCreateRequest(request.Name, request.Purpose, request.ExpiresAtUtc,
-                grants, request.Resource, instancePermissions);
+            var create = ToCreateRequest(request);
             try
             {
-                await validator.ValidateAsync(principal, create, ct).ConfigureAwait(false);
                 IntegrationCredentialSecret created;
                 if (request.Purpose == IntegrationCredentialPurpose.HttpMcp)
                 {
@@ -151,30 +190,21 @@ public static partial class IntegrationCredentialEndpoints
                     created = await services.GetRequiredService<IntegrationSetupService>().CreateAsync(principal, request.SetupRequestId, create, request.Policies,
                         environment.IsProduction() ? McpOperatorEnvironment.Production : McpOperatorEnvironment.Development, ct).ConfigureAwait(false);
                 }
-                else created = await credentials.CreateAsync(owner, create, ct).ConfigureAwait(false);
+                else
+                {
+                    await validator.ValidateAsync(principal, create, ct).ConfigureAwait(false);
+                    created = await credentials.CreateAsync(owner, create, ct).ConfigureAwait(false);
+                }
                 context.Response.Headers.CacheControl = "no-store";
                 return Results.Created($"/api/v2/account/integration-credentials/{created.CredentialId}", created);
             }
-            catch (IntegrationCredentialGrantValidationException exception)
-            {
-                var stage = exception.Field switch
-                {
-                    "grants" => "tenant_access", "instancePermissions" => "server_access", "policies" => "policies", _ => "connection"
-                };
-                var failure = IntegrationPairingFailureResponses.Validation(exception, stage);
-                return IntegrationPairingFailureResponses.CredentialFailure(context, failure,
-                    IntegrationPairingFailureResponses.ValidationStatus(exception, failure));
-            }
+            catch (IntegrationCredentialGrantValidationException exception) { return InvalidGrant(context, exception); }
             catch (ArgumentException)
             {
                 return IntegrationPairingFailureResponses.CredentialFailure(context,
                     IntegrationPairingFailure.ForCode("integration_setup_invalid", "connection") with { Field = "credential" }, StatusCodes.Status400BadRequest);
             }
-            catch (UnauthorizedAccessException)
-            {
-                return IntegrationPairingFailureResponses.CredentialFailure(context,
-                    IntegrationPairingFailure.ForCode("review_approver_authority_missing", "policies") with { Field = "policies" }, StatusCodes.Status403Forbidden);
-            }
+            catch (UnauthorizedAccessException) { return PolicyAuthorityRequired(context); }
             catch (Exception exception) when (IntegrationPairingFailureResponses.IsTransient(exception))
             {
                 return IntegrationPairingFailureResponses.CredentialFailure(context,
@@ -257,6 +287,23 @@ public static partial class IntegrationCredentialEndpoints
 
     public sealed record CredentialAdmissionRequest(IReadOnlyList<ReviewedMcpAccessTarget> Targets);
 
+    private static IntegrationCredentialCreateRequest ToCreateRequest(CreateIntegrationCredentialRequest request) => new(
+        request.Name, request.Purpose, request.ExpiresAtUtc, request.Grants ?? [], request.Resource, request.InstancePermissions ?? []);
+
+    private static IResult InvalidGrant(HttpContext context, IntegrationCredentialGrantValidationException error)
+    {
+        var stage = error.Field switch
+        {
+            "grants" => "tenant_access", "instancePermissions" => "server_access", "policies" => "policies", _ => "connection"
+        };
+        var failure = IntegrationPairingFailureResponses.Validation(error, stage);
+        return IntegrationPairingFailureResponses.CredentialFailure(context, failure,
+            IntegrationPairingFailureResponses.ValidationStatus(error, failure));
+    }
+
+    private static IResult PolicyAuthorityRequired(HttpContext context) => IntegrationPairingFailureResponses.CredentialFailure(context,
+        IntegrationPairingFailure.ForCode("review_approver_authority_missing", "policies") with { Field = "policies" }, StatusCodes.Status403Forbidden);
+
     private static string? PrincipalId(ClaimsPrincipal principal) => principal.FindFirstValue("netratel_principal_id");
 
     private static bool IsCookieMutationValidated(ClaimsPrincipal principal, HttpContext context) =>
@@ -280,6 +327,10 @@ public static partial class IntegrationCredentialEndpoints
         IReadOnlyList<IntegrationPermissionDescriptor> InstancePermissions, string ConfiguredHttpMcpServerUrl)
     {
         public IntegrationCredentialLimits? Limits { get; init; }
+        public IntegrationCredentialOwner? Owner { get; init; }
+        public IReadOnlyList<IntegrationCredentialBlockedScope> BlockedScopes { get; init; } = [];
+        public bool CanOpenAccess { get; init; }
+        public IntegrationExpiryOptions? ExpiryOptions { get; init; }
     }
 
     private static IReadOnlyList<IntegrationPermissionDescriptor> AssignablePermissions(EffectiveAccessSnapshot snapshot) =>
