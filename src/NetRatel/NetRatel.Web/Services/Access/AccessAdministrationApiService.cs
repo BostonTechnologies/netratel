@@ -67,5 +67,9 @@ public sealed record AccessRoleDto(string Id, string Name, string? Description, 
 public sealed record EffectiveAccessSummaryDto(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions);
 public sealed record RoleAssignmentDto(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
 public sealed record LocalUserAccessDto(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator);
-public sealed record ExternalPrincipalAccessDto(string PrincipalId, string Issuer, string Subject);
+public sealed record ExternalPrincipalAccessDto(string PrincipalId, string Issuer, string Subject,
+    string? DisplayName = null, string? Email = null)
+{
+    public string Label => DisplayName ?? Email ?? Subject;
+}
 public sealed record LocalAccountActivationDto(string UserId, string Email, string ActivationToken);

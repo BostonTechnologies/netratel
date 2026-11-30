@@ -367,9 +367,15 @@ public sealed class IntegrationCredentialServiceTests(PostgreSqlPersistenceFixtu
             SecretHash = IntegrationCredentialService.Hash("old-secret"), ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(1),
             RevokedAtUtc = revokedAt, RevokedByPrincipalId = "original-actor"
         };
-        db.IntegrationCredentials.Add(credential);
-        await db.SaveChangesAsync();
+        // Seed the exact historical schema before applying the current model's columns.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "IntegrationCredentials" ("Id", "PublicId", "TokenPrefix", "SecretHash", "OwnerPrincipalId", "Purpose",
+                "Name", "CreatedAtUtc", "ExpiresAtUtc", "RevokedAtUtc", "RevokedByPrincipalId")
+            VALUES ({credential.Id}, {credential.PublicId}, {credential.TokenPrefix}, {credential.SecretHash}, {credential.OwnerPrincipalId},
+                {(int)credential.Purpose}, {credential.Name}, {credential.CreatedAtUtc}, {credential.ExpiresAtUtc}, {revokedAt}, {credential.RevokedByPrincipalId})
+            """);
         await migrator.MigrateAsync();
+        (await db.IntegrationCredentials.AsNoTracking().Select(row => row.KeyGeneration).SingleAsync()).Should().Be(1);
 
         await new IntegrationCredentialService(db).DeleteAsync("principal-a", credential.Id, "deleting-actor");
         var history = await db.IntegrationCredentialLifecycleEvents.AsNoTracking().OrderBy(record => record.OccurredAtUtc).ToArrayAsync();

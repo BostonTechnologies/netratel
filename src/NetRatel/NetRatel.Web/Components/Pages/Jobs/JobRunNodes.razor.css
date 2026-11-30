@@ -13,7 +13,8 @@
 ::deep .job-run-node-panel > .mud-expand-panel-header { min-height:34px; padding:2px 8px; }
 ::deep .job-run-node-panel > .mud-expand-panel-header .mud-expand-panel-icon { order:-1; margin:0 6px 0 0; font-size:18px; }
 ::deep .job-run-node-panel > .mud-expand-panel-header .mud-expand-panel-text { margin:0; min-width:0; }
-::deep .job-run-node-panel > .mud-expand-panel-content { padding:0 8px 6px 28px; }
+::deep .job-run-node-panel .mud-expand-panel-content:has(.job-run-node-children) { padding: 0 .375rem .375rem; }
+.job-run-node-children { min-width: 0; padding-inline-start: clamp(.75rem, 2vw, 1.25rem); }
 .job-run-node-heading ::deep .mud-icon-button { padding:3px; }
 @media(pointer:coarse) { ::deep .job-run-node-panel > .mud-expand-panel-header { min-height:44px; } .job-run-node-controls ::deep .mud-icon-button { min-height:44px; min-width:44px; } }
-@media(max-width:599px) { ::deep .job-run-node-panel > .mud-expand-panel-content { padding:0 6px 6px 12px; } .job-run-node-name { flex-basis:100px; } .job-run-node-heading { gap:4px 8px; } }
+@media(max-width:599px) { .job-run-node-name { flex-basis:100px; } .job-run-node-heading { gap:4px 8px; } }

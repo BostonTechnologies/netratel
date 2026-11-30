@@ -158,7 +158,7 @@ public sealed class AkkaJobAuthorityService(
                 .StartFreshAsync(jobId, request, cancellationToken);
         if (request.RuntimeTarget is not null)
             throw new InvalidOperationException("Runtime target values require a declared runtime target definition.");
-        return await StartCoreAsync(jobId, request, null, null, cancellationToken);
+        return await StartCoreAsync(jobId, request, null, null, cancellationToken, resolveInputs: true);
     }
 
     public Task<JobRunInfo> StartScheduledAsync(ulong jobId, string occurrenceId, CancellationToken cancellationToken)
@@ -409,7 +409,7 @@ public sealed class AkkaJobAuthorityService(
             : Task.FromResult(false);
 
     private async Task<JobRunInfo> StartCoreAsync(ulong jobId, RunJobRequest request, int? recordedRequestId, ClaimsPrincipal? principal, CancellationToken cancellationToken,
-        McpOperatorJobExecutionSnapshot? mcpSnapshot = null)
+        McpOperatorJobExecutionSnapshot? mcpSnapshot = null, bool resolveInputs = false)
     {
         var runId = ids.Next();
         if (db is not null && recordedRequestId is { } requestId)
@@ -419,14 +419,15 @@ public sealed class AkkaJobAuthorityService(
             if (executionId is not null && !ulong.TryParse(executionId, out runId))
                 throw new InvalidOperationException("The recorded run intent identifier is invalid.");
         }
-        return await OwnAsync(runId, ct => StartOwnedAsync(jobId, request, recordedRequestId, principal, runId, ct, mcpSnapshot), cancellationToken);
+        return await OwnAsync(runId, ct => StartOwnedAsync(jobId, request, recordedRequestId, principal, runId, ct, mcpSnapshot,
+            resolveInputs: resolveInputs), cancellationToken);
     }
 
     private async Task<JobRunInfo> StartOwnedAsync(ulong jobId, RunJobRequest request, int? recordedRequestId, ClaimsPrincipal? principal, ulong runId, CancellationToken cancellationToken,
         McpOperatorJobExecutionSnapshot? mcpSnapshot = null, PinnedJobExecutionSnapshot? pinnedSnapshot = null,
         NetRatel.Application.Flows.FlowRunLease? firstDispatchLease = null,
         RequestExecutionMaterial? sourceRequest = null, Action<JobRunInfo>? onSourceAccepted = null,
-        bool preparedNativeIntent = false)
+        bool preparedNativeIntent = false, bool resolveInputs = false)
     {
         if (JobTemplateHelper.ParseInputs(request.InputsJson).Keys.Any(key => key.StartsWith("node.", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("The node context is server-owned and cannot be supplied as a job parameter.");
@@ -444,6 +445,7 @@ public sealed class AkkaJobAuthorityService(
             pinnedSnapshot = await snapshotCapture.CaptureAsync(jobId, definition.Job.TenantId ?? 0, cancellationToken);
             definition = pinnedSnapshot.Definition;
         }
+        if (resolveInputs) request = JobInvocationInputs.Resolve(definition, request);
         if (!preparedNativeIntent && recordedRequestId is null && shellCompatibility is not null)
             await shellCompatibility.RequireDefinitionAsync(definition, cancellationToken);
         if (!preparedNativeIntent && JobProviderExecutionInputs.SelectBindings(definition, request).Length != 0)

@@ -1,11 +1,33 @@
-.pairing-toolbar { display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; margin-bottom:1rem; }
-.pairing-toolbar ::deep .pairing-search { flex:1 1 15rem; max-width:25rem; }
-.pairing-toolbar ::deep .pairing-filter { flex:0 1 12rem; min-width:10rem; }
-.pairing-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:.75rem; }
-.pairing-grid ::deep .pairing-card { padding:.75rem 1rem; min-width:0; overflow-wrap:anywhere; }
-.pairing-heading { min-width:0; flex:1 1 12rem; }
+.pairing-connections { container-type:inline-size; min-width:0; }
+.pairing-toolbar { display:flex; align-items:center; gap:.5rem .75rem; flex-wrap:wrap; margin-bottom:1rem; }
+.pairing-toolbar ::deep .pairing-search { flex:1 1 14rem; min-width:0; }
+.pairing-toolbar ::deep .pairing-filter { flex:0 1 11rem; min-width:9rem; }
+.pairing-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:1rem; }
+.pairing-grid ::deep .pairing-card { display:flex; flex-direction:column; gap:.7rem; padding:.875rem; min-width:0; overflow-wrap:anywhere; }
+.pairing-heading { display:flex; align-items:flex-start; flex-wrap:wrap; gap:.5rem; min-width:0; }
+.pairing-emblem { display:grid; place-items:center; flex:0 0 2rem; height:2rem; border-radius:.5rem; background:var(--mud-palette-background-gray); color:var(--mud-palette-primary); }
+.pairing-identity { flex:1 1 8rem; min-width:0; }
+.pairing-identity ::deep .mud-typography-caption { color:var(--mud-palette-text-secondary); }
+.pairing-heading ::deep .mud-chip { margin:0; }
+.pairing-mapping { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:.5rem; background:var(--mud-palette-background-gray); border-radius:.5rem; padding:.6rem .7rem; margin:0; }
+.pairing-mapping dl { min-width:0; margin:0; }
+.pairing-mapping dt, .pairing-account dt { color:var(--mud-palette-text-secondary); font-size:.75rem; }
+.pairing-mapping dd, .pairing-account dd { margin:0; font-size:.8125rem; font-weight:500; }
+.pairing-account { display:flex; align-items:baseline; flex-wrap:wrap; gap:.25rem .5rem; margin:0; }
+.pairing-mapping-empty { color:var(--mud-palette-text-secondary); font-size:.8125rem; margin:0; }
+.pairing-capabilities { display:flex; flex-wrap:wrap; gap:.35rem .55rem; margin:0; padding:0; list-style:none; }
+.pairing-capabilities li { display:flex; flex-wrap:wrap; gap:.2rem .45rem; border:1px solid var(--mud-palette-divider); border-radius:.375rem; padding:.2rem .45rem; font-size:.75rem; }
+.pairing-capabilities small { font-size:inherit; color:var(--mud-palette-text-secondary); }
+.pairing-test-state { display:grid; gap:.15rem; min-width:0; border-top:1px solid var(--mud-palette-divider); padding:.5rem 0 0; }
+.pairing-test-heading { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:baseline; gap:.2rem .5rem; }
+.pairing-test-heading ::deep .mud-typography { font-weight:600; }
+.pairing-test-heading time { color:var(--mud-palette-text-secondary); font-size:.75rem; }
+.pairing-card-actions { margin-top:auto; padding-top:.5rem; border-top:1px solid var(--mud-palette-divider); display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; }
+.pairing-remove { margin-inline-start:auto; }
+.pairing-remove ::deep .mud-icon-button:focus-visible, .pairing-toolbar ::deep .mud-icon-button:focus-visible { outline:2px solid var(--mud-palette-primary); outline-offset:2px; }
 .pairing-form { min-width:0; overflow-wrap:anywhere; }
 .pairing-tenant-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.75rem; }
 .pairing-form ::deep .pairing-short-code, .pairing-code ::deep .pairing-short-code { max-width:16rem; }
-@media (min-width:1400px) { .pairing-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@container (min-width:760px) { .pairing-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@container (max-width:420px) { .pairing-toolbar ::deep .pairing-search { flex-basis:100%; } }
 @media (max-width:600px) { .pairing-tenant-grid { grid-template-columns:minmax(0,1fr); } .pairing-toolbar ::deep .pairing-search { max-width:none; } }

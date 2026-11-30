@@ -539,6 +539,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
             services.AddScoped<JobScheduleDispatcher>();
             services.AddOptions<JobAggregateOptions>(); services.AddNetRatelJobObservationPersistence();
             services.AddScoped<IJobDefinitionService, JobDefinitionService>(); services.AddScoped<IJobRunService, JobRunService>();
+            services.AddScoped<JobSecretDefaultProtection>();
             services.AddScoped<IScriptService, NoScripts>(); services.AddScoped<IJobExecutionSnapshotCapture, PinnedJobExecutionSnapshotCapture>();
             services.AddScoped<IJobNodeDirectory, JobNodeDirectory>(); services.AddScoped<IJobTargetResolver, JobTargetResolver>();
             services.AddScoped<JobAggregateOrchestrator>(); services.AddScoped<IJobAggregatePump>(provider => provider.GetRequiredService<JobAggregateOrchestrator>());

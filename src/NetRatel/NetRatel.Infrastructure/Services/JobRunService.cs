@@ -385,7 +385,7 @@ public sealed class JobRunService(OrchestratorDbContext db, IDataProtectionProvi
             if (isNew && mcpSnapshot is null)
             {
                 var submittedDefaults = pinnedSnapshot is null ? await _defaults.CaptureAsync(row.JobId, ct) : pinnedSnapshot.SecretDefaults ?? [];
-                inputs = _defaults.Apply(row, inputs, submittedDefaults);
+                inputs = _defaults.Apply(row, inputs, submittedDefaults, metadata.Parameters);
             }
             _protection.Store(row, metadata,
                 inputs,

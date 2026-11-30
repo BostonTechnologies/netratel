@@ -32,6 +32,8 @@ the same form. Refresh reopens the existing unconfigured pairing.
 
 The list shows the connection name, peer address, mapped tenants, enabled
 directions, status and last test result/time. **View** opens its configuration.
+Each connection card shows its NetRatel tenant, RatelDesk organization, incident account, and capability directions. Use the toolbar to search, filter, or refresh the saved connections. The last-test panel shows a timestamp and diagnostic. A test becomes stale after 15 minutes or when the mapping needs setup again.
+
 **Test connection** checks authenticated access, the current mapping and
 selected capabilities without creating an incident or task. Testing is
 optional after Save.

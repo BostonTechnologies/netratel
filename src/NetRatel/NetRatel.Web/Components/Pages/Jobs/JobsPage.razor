@@ -223,7 +223,7 @@
                                                 }
                                                 else if (row.Reason is { } reason)
                                                 {
-                                                    <span> · @reason.Replace('_', ' ')</span>
+                                                    <span> · @OccurrenceReason(reason)</span>
                                                 }
                                             </td>
                                             <td>@(row.AdmittedAtUtc?.ToString("dd MMM HH:mm:ss.fff") ?? "—")</td>
@@ -435,6 +435,13 @@
         JobScheduleOutcome.AuthorityRejected => "Authority rejected",
         JobScheduleOutcome.ValidationRejected => "Validation rejected",
         _ => outcome.ToString()
+    };
+
+    private static string OccurrenceReason(string reason) => reason switch
+    {
+        "job_input_required" => "Set a saved default for each required job input.",
+        "job_input_invalid" => "Check the saved job input values against their configured types and options.",
+        _ => reason.Replace('_', ' ')
     };
 
     private static string RunDuration(long micros)

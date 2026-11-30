@@ -12,6 +12,12 @@ an authorization or linking key. Existing OIDC `Operator` group/role mappings
 remain an explicit instance-administrator compatibility path during migration.
 They are not copied into local accounts and do not create new assignments.
 
+In **Admin → Access → OIDC users**, find the principal by name or email and
+verify its issuer and subject before assigning a role. The assignment panel
+shows the selected identity and scope. Credential admission can link an
+authorized administrator directly to that principal. When profile claims are
+absent, Access shows the subject and issuer as the identity.
+
 ## Role catalog
 
 The protected built-ins are `InstanceAdministrator`, `TenantAdministrator`,

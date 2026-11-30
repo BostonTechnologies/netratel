@@ -58,6 +58,45 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
         dialogs.FindComponents<IntegrationBasePolicyEditor>().Select(editor => editor.Instance.Value.Name).Should().OnlyContain(name => name.StartsWith("Synthetic HTTP connection"));
     }
 
+    [Fact]
+    public async Task Setup_displays_owner_and_blocked_scope_and_rechecks_the_existing_draft()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        using var transport = new CredentialTransport
+        {
+            IncludeHttpMcpCredential = true,
+            Owner = new("principal-74", "Synthetic operator", "operator@example.test", "https://login.example.test", "oidc-subject"),
+            SetupFailure = IntegrationPairingFailure.ForCode("review_owner_authority_missing", "tenant_access") with
+            { BlockedScopes = [new(17, ["flow.read"])] }
+        };
+        Services.AddSingleton<IHttpClientFactory>(transport);
+        SetRendererInfo(new RendererInfo("Server", true));
+        var dialogs = Render<MudDialogProvider>();
+        var page = Render<IntegrationCredentials>();
+        page.WaitForAssertion(() => Field<object>(page.Instance, "_authority").Should().NotBeNull());
+        await page.InvokeAsync(() =>
+        {
+            Call(page.Instance, "OpenCreate");
+            Set(page.Instance, "_purpose", IntegrationCredentialPurpose.HttpMcp);
+            Set(page.Instance, "_step", 4);
+            Set(page.Instance, "_name", "Retained synthetic setup");
+            Field<HashSet<(int, string)>>(page.Instance, "_selectedGrants").Add((17, "flow.read"));
+        });
+        await page.InvokeAsync(() => CallAsync(page.Instance, "CheckSetupAsync"));
+        page.Render();
+        dialogs.WaitForAssertion(() => dialogs.Find("[data-testid='credential-preflight-blocked']").TextContent.Should().Contain("Tenant choice 17").And.Contain("Read flows"));
+        dialogs.Find("a[href='/admin/access?principalId=principal-74']").Should().NotBeNull();
+        dialogs.Find("[data-testid='create-credential']").HasAttribute("disabled").Should().BeTrue();
+        transport.PostRequested.Should().BeFalse();
+        var requestId = Field<string>(page.Instance, "_setupRequestId");
+        transport.SetupFailure = null;
+        await page.InvokeAsync(() => CallAsync(page.Instance, "CheckSetupAsync"));
+        Field<bool>(page.Instance, "_setupReady").Should().BeTrue();
+        Field<string>(page.Instance, "_setupRequestId").Should().Be(requestId);
+        Field<string>(page.Instance, "_name").Should().Be("Retained synthetic setup");
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -344,6 +383,7 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
         page.WaitForAssertion(() => Field<object>(page.Instance, "_authority").Should().NotBeNull());
         Call(page.Instance, "OpenCreate"); Set(page.Instance, "_purpose", IntegrationCredentialPurpose.HttpMcp);
         Set(page.Instance, "_name", "Synthetic handoff"); Set(page.Instance, "_step", 4); Set(page.Instance, "_createConfirmed", true);
+        Set(page.Instance, "_setupReady", true);
         transport.CompleteCreate("synthetic-one-time-secret");
         await CallAsync(page.Instance, "CreateAsync"); await CallAsync(page.Instance, "StoreSecretAsync");
         Field<bool>(page.Instance, "_handoffExpired").Should().BeTrue();
@@ -366,6 +406,7 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
         Set(page.Instance, "_purpose", IntegrationCredentialPurpose.HttpMcp);
         Set(page.Instance, "_name", "Bounded HTTP reader");
         Set(page.Instance, "_step", 4); Set(page.Instance, "_createConfirmed", true);
+        Set(page.Instance, "_setupReady", true);
         transport.CompleteCreate("synthetic-one-time-secret");
         await CallAsync(page.Instance, "CreateAsync");
         var configured = Field<CredentialMcpAdmission>(page.Instance, "_createdAdmission");
@@ -510,6 +551,8 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
         public IReadOnlyList<IntegrationPairingGrant> HttpGrants { get; set; } = [new(17, "flow.read")];
         public IReadOnlyList<string> HttpInstancePermissions { get; set; } = [];
         public CredentialMcpAdmission? Admission { get; set; }
+        public IntegrationPairingFailure? SetupFailure { get; set; }
+        public IntegrationCredentialOwner? Owner { get; set; }
         public string? FailDeleteId { get; set; }
         public List<string> DeletedIds { get; } = [];
         public List<string> RevokedIds { get; } = [];
@@ -539,6 +582,9 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
             lastUsedAtUtc = (DateTimeOffset?)null, grants = Array.Empty<object>(), instancePermissions = Array.Empty<string>() };
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/setup/preflight", StringComparison.Ordinal))
+                return Task.FromResult(SetupFailure is null ? new HttpResponseMessage(HttpStatusCode.NoContent) :
+                    new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = JsonContent.Create(SetupFailure) });
             if (request.RequestUri!.AbsolutePath.EndsWith("/base-policies", StringComparison.Ordinal)) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<NetRatel.Application.Operations.McpIntegrationPolicy>()) });
             if (request.RequestUri!.AbsolutePath.EndsWith("/access-requests", StringComparison.Ordinal))
             {
@@ -572,7 +618,7 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
             if (request.RequestUri!.AbsolutePath.EndsWith("/authority", StringComparison.Ordinal))
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = JsonContent.Create(new { tenants = IncludeHttpMcpCredential ? Enumerable.Range(17, 32).Select(id => new { tenantId = id, name = $"Tenant choice {id}", permissions = new[] { new { id = "flow.read", label = "Read flows", description = "Read flows" } } }).ToArray() : [], instancePermissions = HttpInstancePermissions.Select(id => new { id, label = id, description = id }).ToArray(), configuredHttpMcpServerUrl = "https://mcp.example.test/mcp" })
+                    Content = JsonContent.Create(new { tenants = IncludeHttpMcpCredential ? Enumerable.Range(17, 32).Select(id => new { tenantId = id, name = $"Tenant choice {id}", permissions = new[] { new { id = "flow.read", label = "Read flows", description = "Read flows" } } }).ToArray() : [], instancePermissions = HttpInstancePermissions.Select(id => new { id, label = id, description = id }).ToArray(), configuredHttpMcpServerUrl = "https://mcp.example.test/mcp", owner = Owner, canOpenAccess = Owner is not null })
                 });
             var now = DateTimeOffset.UtcNow;
             object[] credentials = IncludeHttpMcpCredential ? [new {

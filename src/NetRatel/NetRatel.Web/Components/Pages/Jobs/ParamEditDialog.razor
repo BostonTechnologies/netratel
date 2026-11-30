@@ -48,10 +48,10 @@
                     <MudSelectItem T="string" Value="@("false")">False</MudSelectItem>
                 </MudSelect>
             }
-            else if (_type == "select" && JobParameterInput.SelectOptions(_optionsJson).Count > 0)
+            else if (_type == "select" && JobParameterValue.SelectOptions(_optionsJson).Count > 0)
             {
                 <MudSelect T="string" @bind-Value="_default" Label="Default value" InputId="@FieldId("default-value")" UserAttributes="@JobParameterInput.OperationalAttributes(FieldId("default-value"))" Clearable="true" Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(DefaultError is not null)" ErrorText="@DefaultError" Disabled="_saving">
-                    @foreach (var option in JobParameterInput.SelectOptions(_optionsJson))
+                    @foreach (var option in JobParameterValue.SelectOptions(_optionsJson))
                     { <MudSelectItem T="string" Value="@option">@option</MudSelectItem> }
                 </MudSelect>
             }
@@ -102,12 +102,12 @@
         ? "Leave blank to keep the protected default. Enter a value to replace it." : "Optional. Used when no value is supplied.";
     private string? DefaultError => !_validated ? null : _type == "secret" && _useProvider
         ? (_defaultReference is null && ExistingParam?.HasProviderDefault != true && !_clearProtectedDefault ? "Choose a default secret reference." : null)
-        : JobParameterInput.Validate(_type, _default, false, _optionsJson);
+        : JobParameterValue.Validate(_type, _default, false, _optionsJson);
     private string? OptionsError
     {
         get
         {
-            if (_type == "select") return JobParameterInput.SelectOptions(_optionsJson).Count == 0 ? "Provide a JSON array of non-empty text options." : null;
+            if (_type == "select") return JobParameterValue.SelectOptions(_optionsJson).Count == 0 ? "Provide a JSON array of non-empty text options." : null;
             if (string.IsNullOrWhiteSpace(_optionsJson)) return null;
             try { using var document = JsonDocument.Parse(_optionsJson); return null; }
             catch (JsonException) { return "Enter valid options JSON."; }
@@ -119,8 +119,8 @@
         {
             _name = p.Name; _type = p.Type; _required = p.Required; _default = p.Default;
             _description = p.Description; _optionsJson = p.OptionsJson;
-            _optionsText = string.Join('\n', JobParameterInput.SelectOptions(_optionsJson));
-            _advanced = !string.IsNullOrWhiteSpace(_optionsJson) && (_type != "select" || JobParameterInput.SelectOptions(_optionsJson).Count == 0);
+            _optionsText = string.Join('\n', JobParameterValue.SelectOptions(_optionsJson));
+            _advanced = !string.IsNullOrWhiteSpace(_optionsJson) && (_type != "select" || JobParameterValue.SelectOptions(_optionsJson).Count == 0);
             (_useProvider, _defaultReference) = (p.HasProviderDefault, p.DefaultSecretReference);
         }
         await LoadProviderPermissionAsync();
@@ -157,7 +157,7 @@
     private void SetOptionsJson(string? value)
     {
         _optionsJson = value;
-        _optionsText = string.Join('\n', JobParameterInput.SelectOptions(value));
+        _optionsText = string.Join('\n', JobParameterValue.SelectOptions(value));
     }
     private async Task SaveAsync()
     {

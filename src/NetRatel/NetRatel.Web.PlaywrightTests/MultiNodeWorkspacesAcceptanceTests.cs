@@ -8,6 +8,73 @@ namespace NetRatel.Web.PlaywrightTests;
 public sealed class MultiNodeWorkspacesAcceptanceTests(ClientsManagementBrowserFixture browser) : IClassFixture<ClientsManagementBrowserFixture>
 {
     [Theory]
+    [InlineData(1366, 900, 0, false, 1)]
+    [InlineData(390, 844, 1, true, 1)]
+    [InlineData(1366, 900, 5, false, 2)]
+    [InlineData(1366, 900, 10, true, 1)]
+    public async Task Run_inputs_precede_and_node_output_nests_below_its_owner(int width, int height, int inputCount, bool scheduled, int zoom)
+    {
+        var due = DateTimeOffset.UnixEpoch.AddHours(1);
+        var run = JobsRunFixtureStream.Run with
+        {
+            StartedBy = scheduled ? "scheduler:cron" : "synthetic-operator",
+            Scheduling = scheduled ? new(3, due, due.AddSeconds(1), due.AddSeconds(2)) : null,
+            InputsJson = null,
+            Options = Enumerable.Range(1, inputCount).Select(index => new JobRunOptionDto($"arg-{index}",
+                index == 1 ? "[REDACTED]" : new string('x', 180), $"@option.arg-{index}@")).ToArray()
+        };
+        await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
+            JobsWorkspaceFixture.Configure(services, multiNode: true, recordedRun: run));
+        await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
+        var page = await context.NewPageAsync();
+        await OpenAsync(page, fixture, "/jobs/42/runs/9", width);
+        if (zoom == 2)
+        {
+            var cdp = await context.NewCDPSessionAsync(page);
+            await cdp.SendAsync("Emulation.setDeviceMetricsOverride", new()
+            { ["width"] = width / zoom, ["height"] = height / zoom, ["deviceScaleFactor"] = zoom, ["mobile"] = false });
+        }
+
+        await Assertions.Expect(page.Locator(".job-run-header + .job-run-overview")).ToBeVisibleAsync();
+        var details = page.GetByRole(AriaRole.Region, new() { Name = "Run details and inputs" });
+        var related = page.GetByRole(AriaRole.Region, new() { Name = "Related automation resources" });
+        var detailsBox = (await details.BoundingBoxAsync())!;
+        var relatedBox = (await related.BoundingBoxAsync())!;
+        if (width >= 1280 && zoom == 1) Assert.True(relatedBox.X >= detailsBox.X + detailsBox.Width);
+        else Assert.True(relatedBox.Y >= detailsBox.Y + detailsBox.Height);
+        var summary = details.Locator(".job-run-inputs > summary");
+        await summary.FocusAsync();
+        await summary.PressAsync("Enter");
+        await Assertions.Expect(summary.Locator("..")).ToHaveAttributeAsync("open", "");
+        await Assertions.Expect(details.Locator(".job-run-options tbody tr")).ToHaveCountAsync(inputCount);
+        if (inputCount > 0)
+            Assert.True(await details.GetByRole(AriaRole.Region, new() { Name = "Captured run inputs" })
+                .EvaluateAsync<bool>("e => e.clientHeight <= Math.min(innerHeight * 0.30, 224) + 1"));
+        if (scheduled) await Assertions.Expect(details.GetByText("Dispatch lag")).ToBeVisibleAsync();
+
+        var nodes = page.Locator(".job-run-node-panel");
+        await Assertions.Expect(nodes).ToHaveCountAsync(5);
+        for (var index = 0; index < 2; index++)
+        {
+            var node = nodes.Nth(index);
+            var header = node.Locator(":scope > .mud-expand-panel-header");
+            await header.FocusAsync();
+            await header.PressAsync("Enter");
+            var steps = node.Locator(".node-run-step");
+            await Assertions.Expect(steps).ToHaveCountAsync(2);
+            await Assertions.Expect(steps.Nth(0)).ToContainTextAsync("Ordered step 1");
+            await Assertions.Expect(steps.Nth(1)).ToContainTextAsync("Ordered step 2");
+            var output = node.Locator(".node-run-output").First;
+            await Assertions.Expect(output).ToBeVisibleAsync();
+            var headerBox = (await header.BoundingBoxAsync())!;
+            Assert.True((await steps.First.BoundingBoxAsync())!.X > headerBox.X);
+            Assert.True((await output.BoundingBoxAsync())!.X > headerBox.X);
+        }
+        Assert.False(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth > innerWidth + 1"));
+        await CaptureAsync(page, $"run-inputs-{inputCount}-{width}-zoom{zoom * 100}");
+    }
+
+    [Theory]
     [InlineData(1366, 900, "light", 1d)]
     [InlineData(1366, 900, "dark", 1d)]
     [InlineData(1920, 1080, "light", 1d)]

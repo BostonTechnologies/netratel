@@ -98,6 +98,10 @@ For a consumer that supports only stdio launch commands, obtain the versioned `N
 
 The five-step HTTP MCP wizard saves the credential and its reviewed server/tenant base policies atomically. **All access** stores explicit unrestricted policy intent and follows the complete supported operation catalog within the selected credential scope. It permits any accessible working directory and canonical filesystem location, including Linux `/`, home/application directories and Windows system and non-system drives. Supported shells and destructive operations, including active-tenant deletion, retain their normal confirmations. Eligible current and newly enrolled tenant clients need no target profile.
 
+Use **Select server and all eligible tenants** in Tenant access to include the server and every eligible tenant visible to this account. Review the exact scope list, grants and policies before approval. Add later tenants through **Edit access**. Setup checks the credential owner's durable application permissions for each scope. If review is blocked, check the owner's display name and exact principal in **Owner identity**. An Access administrator can use **Open this owner in Access** to review the role and scope. After an authorized assignment, use **Recheck setup access** in the retained draft.
+
+After storing the bearer in the native client's protected settings, reconnect and call `netratel_auth/status`. Then run `netratel_tenants/list` if granted and a permitted read such as `netratel_flows/list` in each selected tenant. Record transport authentication and each operation result separately. The admission panel shows the operation's current owner permission and policy decision.
+
 A credential supports up to 16 explicitly selected tenants and a separate server scope. Each scope can use the full current delegable permission catalog where the owner has authority. Older credentials can keep or reduce an existing selection of more than 16 tenants. To add a tenant to one of these credentials, first reduce the selection below 16. The account wizard and editor accept up to 256 KiB of grants and base policy JSON. Protected pairing and MCP review requests retain their 64 KiB limit. The admission screen samples up to 32 operations and can inspect a specific operation for any configured tenant.
 
 Original wizard presets are repaired during upgrade and API startup maintenance. Unchanged version-one policies must match frozen original operation/family/permission and limit fingerprints, the original preset label, and an acknowledged setup or pairing creation record. A label alone never authorizes repair. All selected server/tenant bases and stale full-catalog grants are updated while credential identity, secret, resource, exact expiry and history are preserved. Changed limits, custom operation selections, edited legacy versions and unrelated policies are retained. Later deliberate grant reductions stop full-catalog grant growth. Explicit Denies and the owner's current authority, account state, expiry and revocation remain effective on every request.
@@ -122,6 +126,16 @@ After creation, or under credential **Details**, expand **Check an exact operati
 
 Default rows are labelled samples: discovery candidates and monitoring for one eligible client in each selected tenant, configured flow reads, and selected server reads. A tenant with no eligible client cannot supply a client sample. Samples do not establish complete functional acceptance. Check an additional exact operation to inspect another client or tenant, then invoke the actual permitted read through the protected MCP client.
 
+### Rotate a key or extend credential expiry
+
+Open **Integrations → API & MCP credentials → Details → Rotate key** for the existing API or HTTP MCP credential. Choose **Planned cutover** for up to five minutes of overlap, copy the replacement to the client's protected settings, and reload the client's connection. Verify a permitted read with the replacement, then confirm **I stored and tested the key**. The original key retires at confirmation. An interrupted handoff can be resumed from the same credential while the deadline is open. An uncompleted planned handoff expires the replacement and leaves the original usable.
+
+Choose **Compromised key** to invalidate the current key when issuing its replacement. Acknowledge protected storage before the deadline. If that handoff expires, issue another compromise replacement. Record only non-secret IDs, generations and timestamps when diagnosing a rotation.
+
+At creation or under **Extend expiry**, choose 1, 3, 6 or 12 calendar months from the displayed UTC server reference, or enter an exact UTC instant with up to six fractional digits. Calendar arithmetic preserves the time of day and clamps the day to the target month's last day. For example, January 31 plus one month becomes February 28, or February 29 in a leap year. Twelve calendar months is the server's lifetime limit.
+
+Review an extension while the credential is active. An eligible setup-managed Allow policy whose deadline matches the credential follows the new expiry. Independent deadlines and review dates are listed in the review and continue to govern access. The change retains the credential ID and bearer, so the existing client can keep using its saved settings.
+
 ### Choose tenant and server access yourself
 
 **An authorized operator can select both tenant grants and server-level grants. An AI agent is optional.** These are separate scopes on the same client credential:
@@ -135,7 +149,7 @@ Default rows are labelled samples: discovery candidates and monitoring for one e
 
 Web sign-in mode and HTTP MCP ingress authentication are independent. To use a NetRatel `nrt_ic_…` credential, configure [Local credential MCP mode](local-credential-mode.md); a Hybrid Web login does not select that MCP mode automatically.
 
-In **Integrations → API & MCP credentials → Create credential**, choose **HTTP MCP gateway** and follow **Connection → Server access → Tenant access → Policies → Review & create**. Enter the verified `/mcp` URL and exact UTC expiry. Select instance permissions under **Server access**, then add named tenants and select their permissions separately. Either scope may be empty; choose at least one permission overall. Back/Next retains the draft.
+In **Integrations → API & MCP credentials → Create credential**, choose **HTTP MCP gateway** and follow **Connection → Server access → Tenant access → Policies → Review & create**. Enter the verified `/mcp` URL and select a calendar-month expiry or enter an exact UTC instant. Select instance permissions under **Server access** and add named tenants, or choose **Select server and all eligible tenants** to populate both scopes at once. Review each scope's permissions. Choose at least one permission overall. Moving between steps retains the draft.
 
 On **Policies**, inspect one named base policy for each selected tenant and a separate **Server access** base. **All access** includes every supported operation within the selected grants and removes discretionary policy limits. Inspect its scope before approval, or choose **Read only** or custom operation families and limits. Policy expiry cannot exceed credential expiry. Creating policies also requires current policy-administration authority.
 
@@ -143,7 +157,7 @@ The final review groups the connection, server scope, named tenants, selected gr
 
 For a first flow read, select **Read flows** (`flow.read`) under exactly the intended tenant and **Discover MCP capabilities** (`mcp.discovery.read`) under **Server-level access**. A credential with only server grants still lacks the tenant grant for that read, even if server-level `flow.read` is selected. The Policies step creates the matching explicitly approved base policies together with the credential. Customer credentials do not need every server permission or `mcp.policy.admin` for this workflow.
 
-A credential created with **Create credential** belongs to the signed-in account that creates it. Local and OIDC logins are separate principals, and their credential lists are owner-scoped. Its owner must have the current durable NetRatel permissions for the requested access. Selecting a grant or approving a policy does not create missing owner role assignments. **Admin → Access** currently lists local users; assignments for an OIDC principal require the authenticated [access-administration API](../operations/rbac.md).
+A credential created with **Create credential** belongs to the signed-in account that creates it. Local and OIDC logins are separate principals, and their credential lists are owner-scoped. Setup identifies the exact owner and any scopes that lack durable NetRatel permissions. An authorized administrator can open the owner in **Admin → Access**, verify an OIDC account's issuer and subject, and review any required [role assignment](../operations/rbac.md). After remediation, recheck the saved draft before issuing a key.
 
 ### Edit an existing credential's access in the browser
 

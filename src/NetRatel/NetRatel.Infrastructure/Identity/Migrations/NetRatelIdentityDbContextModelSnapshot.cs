@@ -17,7 +17,7 @@ namespace NetRatel.Infrastructure.Identity.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -172,6 +172,14 @@ namespace NetRatel.Infrastructure.Identity.Migrations
 
                     b.Property<DateTimeOffset?>("ExternalAuthorityIssuedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ExternalDisplayName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ExternalEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
 
                     b.Property<string>("ExternalIssuer")
                         .HasMaxLength(2048)
@@ -465,8 +473,18 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                     b.Property<DateTimeOffset>("ExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<long>("KeyGeneration")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
+
                     b.Property<DateTimeOffset?>("LastUsedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("LatestKeyGeneration")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -484,6 +502,17 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                     b.Property<string>("PairingRequestId")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("PendingSecretHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("PendingTokenPrefix")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ProtectedRotationDelivery")
+                        .HasColumnType("text");
 
                     b.Property<string>("PublicId")
                         .IsRequired()
@@ -503,6 +532,22 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                     b.Property<string>("RevokedByPrincipalId")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("RotationAcknowledgedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("RotationDeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RotationExpectedRevision")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int?>("RotationMode")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("RotationRequestId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("SecretHash")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -514,6 +559,9 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("PendingSecretHash")
+                        .IsUnique();
 
                     b.HasIndex("PublicId")
                         .IsUnique();
@@ -569,8 +617,8 @@ namespace NetRatel.Infrastructure.Identity.Migrations
 
                     b.Property<string>("Action")
                         .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
 
                     b.Property<string>("ActorPrincipalId")
                         .IsRequired()
@@ -581,6 +629,9 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("DetailsJson")
+                        .HasColumnType("text");
 
                     b.Property<DateTimeOffset>("OccurredAtUtc")
                         .HasColumnType("timestamp with time zone");
