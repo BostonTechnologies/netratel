@@ -19,6 +19,7 @@ public static class MonitoringHttpClientRegistration
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         .AddHttpMessageHandler<TokenAuthorizationHandler>()
         .RemoveAllResilienceHandlers();
+        services.AddScoped<SensorApiClient>();
         return services;
     }
 }

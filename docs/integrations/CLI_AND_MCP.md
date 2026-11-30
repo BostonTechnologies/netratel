@@ -4,6 +4,12 @@ The CLI, stdio MCP server, and HTTP MCP service are separate product
 interfaces. They use the API's authorization boundaries and should receive
 least-privilege credentials appropriate to their caller.
 
+Use `netratel sensors --help` for synthetic monitoring operations. In either
+MCP transport, inspect the `netratel_sensors` schemas and grant only the
+tenant operations needed by the caller. Read the current sensor revision
+before writes. Review the exact resource and input before confirmation.
+See [Sensor configuration and sample interpretation](../operations/SENSORS.md).
+
 The stdio MCP server is intended for a local MCP host process. HTTP MCP is an
 optional separately deployed service; it is not required for normal Web/API or
 native Client operation. Configure its explicit authentication mode, canonical resource, allowed operations and network policy before exposing HTTP MCP. See the [HTTP MCP operator guide](../mcp-http/README.md) and [Web/YARP single-origin routing](../deployment/web-gateway.md).

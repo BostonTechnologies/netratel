@@ -1,0 +1,31 @@
+.sensor-workspace { min-width: 0; padding-bottom: 1rem; }
+.sensor-summary, .sensor-toolbar, .sensor-actions, .sensor-paging, .sensor-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.sensor-summary, .sensor-toolbar, .sensor-paging, .sensor-meta { margin: .7rem 0; }
+.sensor-summary button, .sensor-toolbar select, .sensor-toolbar input, .sensor-paging select {
+    color: var(--mud-palette-text-primary); background: var(--mud-palette-surface);
+    border: 1px solid var(--mud-palette-divider); border-radius: .3rem; padding: .38rem .5rem;
+}
+.sensor-summary button { cursor: pointer; }
+.sensor-summary button[aria-pressed="true"] { border-color: var(--mud-palette-primary); color: var(--mud-palette-primary); }
+.sensor-toolbar label { display: grid; font-size: .83rem; gap: .15rem; min-width: 0; }
+.sensor-toolbar input { width: 10rem; max-width: 100%; }
+.sensor-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.sensor-table td, .sensor-table th { padding: .4rem .55rem; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--mud-palette-divider); }
+.sensor-table small { display: block; color: var(--mud-palette-text-secondary); font-weight: normal; overflow-wrap: anywhere; }
+.sensor-table a, .sensor-actions a, .sensor-workspace > a { color: var(--mud-palette-primary); }
+.sensor-table .sensor-actions { gap: 0; }
+.sensor-state { font-weight: 600; }
+.sensor-state[data-state="Up"] { color: var(--mud-palette-success); }
+.sensor-state[data-state="Down"] { color: var(--mud-palette-error); }
+.sensor-state[data-state="Degraded"] { color: var(--mud-palette-warning); }
+.sensor-paging { justify-content: end; }
+.sensor-rules { margin: .5rem 0; padding-inline-start: 1.2rem; }
+.sensor-rules span, .sensor-meta { color: var(--mud-palette-text-secondary); }
+@media (max-width: 760px) {
+    .sensor-table, .sensor-table tbody { display: block; }
+    .sensor-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .sensor-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--mud-palette-divider); }
+    .sensor-table th[scope="row"], .sensor-table td:last-child { grid-column: 1 / -1; }
+    .sensor-table td, .sensor-table th { border: none; overflow-wrap: anywhere; }
+    .sensor-table td::before { content: attr(data-label); display: block; color: var(--mud-palette-text-secondary); font-size: .8rem; }
+}

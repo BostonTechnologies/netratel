@@ -20,6 +20,7 @@ public partial class MonitoringPage
     [SupplyParameterFromQuery(Name = "alert")] public Guid? RequestedAlertId { get; set; }
     [SupplyParameterFromQuery(Name = "search")] public string? RequestedSearch { get; set; }
     [SupplyParameterFromQuery(Name = "severity")] public string? RequestedSeverity { get; set; }
+    [SupplyParameterFromQuery(Name = "source")] public string? RequestedSource { get; set; }
     [SupplyParameterFromQuery(Name = "from")] public string? RequestedFrom { get; set; }
     [SupplyParameterFromQuery(Name = "to")] public string? RequestedTo { get; set; }
     [SupplyParameterFromQuery(Name = "pageSize")] public int? RequestedPageSize { get; set; }
@@ -96,6 +97,7 @@ public partial class MonitoringPage
     private readonly MonitoringManagementWorkspace _managementWorkspace = new();
     private readonly NetRatel.Web.Services.Clients.ClientToolReadiness _clientToolReadiness = new();
     private string _tab = "Active", _search = "", _reason = "", _groupName = "", _deleteName = "", _deleteCollection = "";
+    private string? _sourceFilter;
     private bool _interactive, _busy, _formDirty;
     private MonitoringRuleDraft? _draft;
     private MonitoringGroupDto? _originalGroup;
@@ -119,11 +121,12 @@ public partial class MonitoringPage
     private IEnumerable<MonitoringSeriesState> ActiveRows => State.Snapshot?.Series.Items ?? [];
     private int HistoryCount => State.Snapshot is { } snapshot ? snapshot.History.Items.Length + (snapshot.History.Audits.IsDefault ? 0 : snapshot.History.Audits.Length) : 0;
     private int FilterCount => (State.ClientFilter is null ? 0 : 1) + (string.IsNullOrWhiteSpace(_search) ? 0 : 1) + (_severity is null ? 0 : 1) + (string.IsNullOrEmpty(_fromDate) ? 0 : 1) + (string.IsNullOrEmpty(_toDate) ? 0 : 1);
-    private string QuerySignature => string.Join("|", RequestedSeverity, RequestedFrom, RequestedTo, RequestedPageSize, RequestedView, RequestedTimeZone);
+    private string QuerySignature => string.Join("|", RequestedSeverity, RequestedSource, RequestedFrom, RequestedTo, RequestedPageSize, RequestedView, RequestedTimeZone);
     private void ReadQueryFields()
     {
         _stateFilter = NormalizeStateFilter(RequestedState); _search = RequestedSearch ?? "";
         _severity = Enum.TryParse<MonitoringSeverity>(RequestedSeverity, true, out var severity) && Enum.IsDefined(severity) ? severity.ToString() : null;
+        _sourceFilter = Enum.TryParse<MonitoringSource>(RequestedSource, true, out var source) && Enum.IsDefined(source) ? source.ToString() : null;
         _fromDate = RequestedFrom; _toDate = RequestedTo; _pageSize = RequestedPageSize is 20 or 50 or 100 ? RequestedPageSize.Value : 20;
         _tab = RequestedView?.ToUpperInvariant() switch { "HISTORY" => "History", "MANAGE" => "Manage", "METRICS" => "Metrics", _ => "Active" };
         if (!string.IsNullOrWhiteSpace(RequestedTimeZone))
@@ -134,7 +137,8 @@ public partial class MonitoringPage
     {
         var dates = MonitoringDateRange.ToUtc(_fromDate, _toDate, _timeZone);
         return new(tenant, _stateFilter switch { "all" => MonitoringView.Active, "pending" => MonitoringView.Pending, "unknown" => MonitoringView.Unknown, "suppressed" => MonitoringView.Suppressed, "offline" => MonitoringView.Offline, _ => MonitoringView.Firing },
-            State.ClientFilter, Enum.TryParse<MonitoringSeverity>(_severity, out var severity) ? severity : null, _search, dates.FromUtc, dates.ToExclusiveUtc, MonitoringSort.SeriesIdentity, _pageSize);
+            State.ClientFilter, Enum.TryParse<MonitoringSeverity>(_severity, out var severity) ? severity : null, _search, dates.FromUtc, dates.ToExclusiveUtc, MonitoringSort.SeriesIdentity, _pageSize)
+            { Source = Enum.TryParse<MonitoringSource>(_sourceFilter, out var source) ? source : null };
     }
     private string FilterUrl(bool includeAlert = false)
     {
@@ -142,6 +146,7 @@ public partial class MonitoringPage
         if (State.ClientFilter is { } client) pairs.Add(new("clientId", client.ToString("D")));
         if (!string.IsNullOrWhiteSpace(_search)) pairs.Add(new("search", _search));
         if (_severity is not null) pairs.Add(new("severity", _severity));
+        if (_sourceFilter is not null) pairs.Add(new("source", _sourceFilter));
         if (!string.IsNullOrEmpty(_fromDate)) pairs.Add(new("from", _fromDate));
         if (!string.IsNullOrEmpty(_toDate)) pairs.Add(new("to", _toDate));
         if (includeAlert && RequestedAlertId is { } alert) pairs.Add(new("alert", alert.ToString("D")));
@@ -155,6 +160,7 @@ public partial class MonitoringPage
     {
         RequestedTenantId = State.TenantId; RequestedClientId = State.ClientFilter; RequestedState = _stateFilter; RequestedSearch = _search;
         RequestedSeverity = _severity; RequestedFrom = _fromDate; RequestedTo = _toDate; RequestedPageSize = _pageSize; RequestedView = _tab.ToLowerInvariant(); RequestedTimeZone = _timeZone.Id;
+        RequestedSource = _sourceFilter;
         if (!includeAlert) RequestedAlertId = null;
         RememberQuery(); Navigation.NavigateTo(FilterUrl(includeAlert));
     }
@@ -170,11 +176,12 @@ public partial class MonitoringPage
     }
     private Task SearchChanged(ChangeEventArgs args) { _search = args.Value?.ToString() ?? ""; return ApplyFilters(); }
     private Task SeverityChanged(ChangeEventArgs args) { _severity = string.IsNullOrWhiteSpace(args.Value?.ToString()) ? null : args.Value!.ToString(); return ApplyFilters(); }
+    private Task SourceChanged(ChangeEventArgs args) { _sourceFilter = string.IsNullOrWhiteSpace(args.Value?.ToString()) ? null : args.Value!.ToString(); return ApplyFilters(); }
     private Task FromChanged(ChangeEventArgs args) { _fromDate = args.Value?.ToString(); return ApplyFilters(); }
     private Task ToChanged(ChangeEventArgs args) { _toDate = args.Value?.ToString(); return ApplyFilters(); }
     private Task ClientChanged(Guid? id) { State.ClientFilter = id; return ApplyFilters(); }
     private Task PageSizeChanged(ChangeEventArgs args) { _pageSize = int.TryParse(args.Value?.ToString(), out var size) && size is 20 or 50 or 100 ? size : 20; return ApplyFilters(); }
-    private Task ClearFilters() { _search = ""; _severity = _fromDate = _toDate = null; State.ClientFilter = null; _stateFilter = "firing"; return ApplyFilters(); }
+    private Task ClearFilters() { _search = ""; _severity = _sourceFilter = _fromDate = _toDate = null; State.ClientFilter = null; _stateFilter = "firing"; return ApplyFilters(); }
     private async Task ChangeTab(string tab)
     {
         if (_tab == tab) return;

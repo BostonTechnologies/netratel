@@ -1,0 +1,12 @@
+.sensor-history { margin: .85rem 0; }
+.sensor-history h3 { font-size: 1rem; font-weight: 600; margin: .7rem 0 .35rem; }
+.sensor-history p { color: var(--mud-palette-text-secondary); margin-top: .4rem; }
+.sensor-history table { width: 100%; border-collapse: collapse; font-size: .87rem; }
+.sensor-history th, .sensor-history td { text-align: left; border-bottom: 1px solid var(--mud-palette-divider); padding: .35rem .55rem; overflow-wrap: anywhere; }
+.sensor-history small { color: var(--mud-palette-text-secondary); }
+.sensor-bins, .sensor-latency { display: flex; gap: 2px; height: 1rem; }
+.sensor-bins span, .sensor-latency span { flex: 1; min-width: 0; background: var(--mud-palette-divider); border-radius: 2px; }
+.sensor-bins span[data-state="up"] { background: var(--mud-palette-success); }
+.sensor-bins span[data-state="down"] { background: var(--mud-palette-error); }
+.sensor-latency { height: 5rem; align-items: end; border-bottom: 1px solid var(--mud-palette-divider); }
+.sensor-latency span { height: var(--height); background: var(--mud-palette-primary); }
