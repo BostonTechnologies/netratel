@@ -157,6 +157,8 @@
                 RatelDeskSupportGroupStatus.Denied => "The receiver denied queue lookup. Check the current connection and its authorization.",
                 RatelDeskSupportGroupStatus.StaleConnector => "The connector or receiver binding changed. Review the current connection to choose a group.",
                 RatelDeskSupportGroupStatus.InvalidQuery => "Enter a valid support group name to search.",
+                RatelDeskSupportGroupStatus.Unavailable when result.Code is "connector-busy" or "receiver-rate-limited" =>
+                    "The connector is busy. Refresh support groups in a moment.",
                 _ => "Support group lookup is unavailable. Check the connector and refresh."
             };
         }

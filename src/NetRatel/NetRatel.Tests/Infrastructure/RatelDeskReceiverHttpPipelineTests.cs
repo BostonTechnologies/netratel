@@ -389,6 +389,28 @@ public sealed class RatelDeskReceiverHttpPipelineTests
         throw new InvalidOperationException("No connector slot was available below the documented capacity.");
     }
 
+    [Fact]
+    public async Task Queue_lookup_waits_for_the_active_connector_without_expanding_concurrency()
+    {
+        var limiter = new RatelDeskTransportLimiter();
+        var connector = RatelDeskReceiverFixture.Id(82);
+        using var active = await limiter.TryAcquireAsync(1, connector, CancellationToken.None);
+        Assert.NotNull(active);
+        using var cancellation = new CancellationTokenSource();
+        var canceled = limiter.TryAcquireQueueReadAsync(1, connector, cancellation.Token);
+        Assert.False(canceled.IsCompleted);
+        Assert.Null(await limiter.TryAcquireQueueReadAsync(1, connector, CancellationToken.None));
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
+
+        var waiting = limiter.TryAcquireQueueReadAsync(1, connector, CancellationToken.None);
+        Assert.False(waiting.IsCompleted);
+        active.Dispose();
+        using var read = await waiting;
+        Assert.NotNull(read);
+        Assert.Null(await limiter.TryAcquireAsync(1, connector, CancellationToken.None));
+    }
+
     private static Task<HttpResponseMessage> FaultReply(RatelDeskReceiverPreparationV2 prepared, string fault)
     {
         if (fault == "http-error") return Task.FromException<HttpResponseMessage>(new HttpRequestException("synthetic-network-failure"));
