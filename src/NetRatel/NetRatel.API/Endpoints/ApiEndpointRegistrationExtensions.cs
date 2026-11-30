@@ -8,6 +8,7 @@ using NetRatel.API.Realtime;
 using NetRatel.API.Realtime.Operations;
 using NetRatel.API.Endpoints.SystemPairing;
 using NetRatel.API.Endpoints.Notifications;
+using NetRatel.API.Endpoints.Monitoring;
 
 namespace NetRatel.API.Endpoints;
 
@@ -75,6 +76,7 @@ public static class ApiEndpointRegistrationExtensions
         app.MapClientMetadataEndpoints();
         app.MapClientOffboardingEndpoints();
         NetRatel.API.Endpoints.Monitoring.MonitoringEndpoints.MapMonitoringEndpoints(app);
+        app.MapSensorEndpoints();
         NetRatel.API.Endpoints.Monitoring.OperationsDashboardEndpoints.MapOperationsDashboardEndpoints(app);
         app.MapFlowEndpoints();
         app.MapFlowExecutionDefinitionEndpoints();

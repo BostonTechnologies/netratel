@@ -15,7 +15,7 @@ public enum SensorAssertionKind { TextEquals = 1, TextContains = 2, JsonScalarEq
 public enum SensorDnsRecordType { A = 1, Aaaa = 28, Cname = 5, Mx = 15, Txt = 16 }
 public enum SensorTrigger { Scheduled, Manual }
 public enum SensorOutcome { Unknown, Up, Down }
-public enum SensorState { Unknown, Up, Down, Paused }
+public enum SensorState { Unknown, Up, Down, Paused, Degraded }
 public enum SensorSort { Name, State, Kind, LastPoll }
 public enum SensorFailure
 {
@@ -130,6 +130,8 @@ public sealed record SensorSample(Guid PollId, long DefinitionRevision, SensorSo
     DateTimeOffset SlotUtc, DateTimeOffset ObservedAtUtc, DateTimeOffset ReceivedAtUtc, SensorProbeResult Result);
 
 public sealed record SensorHistoryPage(IReadOnlyList<SensorSample> Items, long? BeforeOrdinal);
+public sealed record SensorAlertLink(Guid OccurrenceId, string Condition, MonitoringPhase Phase, Guid? FlowRunId,
+    string? IncidentUrl);
 public sealed record SensorAvailabilityPoint(DateTimeOffset FromUtc, DateTimeOffset ToExclusiveUtc, long Expected,
     long Up, long Down, double? P50Milliseconds, double? P95Milliseconds)
 {

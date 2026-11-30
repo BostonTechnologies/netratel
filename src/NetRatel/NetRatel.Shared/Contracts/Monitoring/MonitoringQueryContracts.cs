@@ -2,6 +2,7 @@ namespace NetRatel.Shared.Contracts.Monitoring;
 
 public enum MonitoringView { All, Active, Firing, Pending, Unknown, Acknowledged, Suppressed, Offline }
 public enum MonitoringSort { SeriesIdentity, EventTimeDescending }
+public enum MonitoringSource { Infrastructure, Sensors }
 
 /// <summary>AND-combined selection over the full authorized result, before ordering and paging.
 /// Series dates are occurrence RaisedAtUtc; history dates are immutable event/audit AtUtc.
@@ -11,11 +12,14 @@ public sealed record MonitoringQueryDto(int TenantId, MonitoringView View = Moni
     DateTimeOffset? FromUtc = null, DateTimeOffset? ToExclusiveUtc = null,
     MonitoringSort? Sort = null, int MaximumCount = 50)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public MonitoringSource? Source { get; init; }
+
     public MonitoringQueryDto Normalize(bool history = false)
     {
         var expectedSort = history ? MonitoringSort.EventTimeDescending : MonitoringSort.SeriesIdentity;
         if (TenantId <= 0 || !Enum.IsDefined(View) || ClientId == Guid.Empty ||
-            Severity is { } severity && !Enum.IsDefined(severity) ||
+            Severity is { } severity && !Enum.IsDefined(severity) || Source is { } source && !Enum.IsDefined(source) ||
             Sort is { } sort && sort != expectedSort || MaximumCount is < 1 or > MonitoringLimits.MaximumRowsPerRead ||
             Text is { Length: > MonitoringQueryLimits.MaximumTextLength } || Text?.Any(char.IsControl) == true ||
             FromUtc is { } from && ToExclusiveUtc is { } to && from >= to)

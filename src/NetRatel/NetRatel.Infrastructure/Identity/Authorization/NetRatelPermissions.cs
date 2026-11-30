@@ -13,6 +13,10 @@ public static class NetRatelPermissions
     public const string MonitoringClear = "monitoring.clear";
     public const string MonitoringBypass = "monitoring.bypass";
     public const string MonitoringAllTargets = "monitoring.targets.all";
+    public const string SensorRead = "sensor.read";
+    public const string SensorManage = "sensor.manage";
+    public const string SensorRun = "sensor.run";
+    public const string SensorTargetPolicyManage = "sensor.target-policy.manage";
     public const string ScriptEdit = "script.edit";
     public const string ScriptExecute = "script.execute";
     public const string JobManagement = "job.manage";
@@ -49,6 +53,7 @@ public static class NetRatelPermissions
         TenantAdministration, UserRoleAdministration, ClientManagement,
         TelemetryRead, MonitoringRead, MonitoringManage, MonitoringAcknowledge,
         MonitoringClear, MonitoringBypass, MonitoringAllTargets,
+        SensorRead, SensorManage, SensorRun, SensorTargetPolicyManage,
         ScriptEdit, ScriptExecute, JobManagement, TerminalAccess,
         FileRead, FileWrite, FileDelete, RemoteSupport, ComputerUseView, ComputerUseControl,
         SecretBrowse, SecretUse, SecretReveal, SecretManage, SecretProviderAdministration, CredentialProfileManagement, RunAs,

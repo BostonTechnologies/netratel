@@ -1,0 +1,135 @@
+using System.Net;
+using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using NetRatel.API.Services.Jobs;
+using NetRatel.Application.Monitoring;
+using NetRatel.Application.Secrets;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Sensors;
+
+namespace NetRatel.API.Services.Sensors;
+
+public sealed class SensorAdmission(IEffectiveAccessService access, OrchestratorDbContext db,
+    SensorStore store, ITenantSecretService vault, IMonitoringPublishedFlowProvider publishedFlows,
+    IOptionsMonitor<SensorRuntimeOptions> options, SensorMcpPolicy delegatedPolicy)
+{
+    public Task<bool> AllowsAsync(ClaimsPrincipal actor, int tenantId, string permission, CancellationToken ct) =>
+        access.AuthorizeAsync(actor, permission, tenantId, ct);
+
+    public async Task RequireAsync(ClaimsPrincipal actor, int tenantId, string permission, CancellationToken ct)
+    {
+        if (tenantId <= 0 || !await access.AuthorizeAsync(actor, permission, tenantId, ct).ConfigureAwait(false) ||
+            !await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId, ct).ConfigureAwait(false))
+            throw new UnauthorizedAccessException("sensor_tenant_permission_required");
+    }
+
+    public SensorAuthority Identity(ClaimsPrincipal actor)
+    {
+        var principalId = actor.FindFirstValue("netratel_principal_id");
+        if (string.IsNullOrWhiteSpace(principalId)) throw new UnauthorizedAccessException("sensor_stable_identity_required");
+        return new(principalId, actor.FindFirstValue("netratel_integration_credential_id"), delegatedPolicy.Captured);
+    }
+
+    public static ClaimsPrincipal Principal(SensorAuthority authority) =>
+        JobScheduleAuthority.CreateSavedPrincipal(authority.PrincipalId, authority.IntegrationCredentialId);
+
+    public async Task RequireExecutionAsync(SensorAuthority authority, int tenantId, CancellationToken ct)
+    {
+        await RequireAsync(Principal(authority), tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
+        await delegatedPolicy.RequireCurrentAsync(authority, tenantId, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorSettings> AuthorizeDefinitionAsync(ClaimsPrincipal actor, int tenantId,
+        SensorSettings settings, CancellationToken ct)
+    {
+        settings = SensorValidation.Normalize(settings);
+        if (settings.PollIntervalSeconds < options.CurrentValue.MinimumIntervalSeconds)
+            throw new SensorValidationException("sensor_interval_below_deployment_minimum");
+        if (settings.Enabled) await RequireAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
+        await RequireClientAsync(tenantId, settings.Source, ct).ConfigureAwait(false);
+        if (settings.Source.AgentId is { } client &&
+            !await store.SupportsClientSensorAsync(tenantId, client, SensorValidation.Endpoint(settings.Target).Kind, ct).ConfigureAwait(false))
+            throw new SensorValidationException("sensor_client_capability_required");
+        await RequireApprovalAsync(tenantId, settings, ct).ConfigureAwait(false);
+        if (settings.Target is HttpSensorTarget { Authentication: { } authentication })
+        {
+            await RequireAsync(actor, tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
+            await vault.BindReferenceAsync(tenantId, authentication.Secret, ct).ConfigureAwait(false);
+        }
+
+        var flows = settings.Conditions.Select(condition => condition.PublishedFlowVersionId).OfType<Guid>().Distinct().ToArray();
+        if (flows.Length != 0)
+        {
+            await RequireAsync(actor, tenantId, NetRatelPermissions.FlowRead, ct).ConfigureAwait(false);
+            await RequireAsync(actor, tenantId, NetRatelPermissions.FlowExecute, ct).ConfigureAwait(false);
+            foreach (var version in flows)
+            {
+                if (!await publishedFlows.IsPublishedAsync(tenantId, version, ct).ConfigureAwait(false))
+                    throw new SensorValidationException("sensor_published_flow_unavailable");
+            }
+        }
+        return settings;
+    }
+
+    public async Task<SensorTargetApproval> AuthorizePolicyAsync(ClaimsPrincipal actor, int tenantId,
+        SensorTargetApproval input, CancellationToken ct)
+    {
+        var approval = SensorTargetPolicy.Normalize(input);
+        await RequireClientAsync(tenantId, approval.Source, ct).ConfigureAwait(false);
+        RequireAllowedAddressScope(approval);
+        if (!approval.HttpSecrets.IsDefaultOrEmpty)
+        {
+            await RequireAsync(actor, tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
+            foreach (var credential in approval.HttpSecrets)
+                await vault.BindReferenceAsync(tenantId, credential.Secret, ct).ConfigureAwait(false);
+        }
+        return approval;
+    }
+
+    public async Task<SensorTargetPolicyDefinition> RequireApprovalAsync(int tenantId, SensorSettings settings,
+        CancellationToken ct)
+    {
+        var approval = await store.FindApprovalAsync(tenantId, settings.Source, settings.Target, ct).ConfigureAwait(false);
+        if (approval is null) throw new UnauthorizedAccessException("sensor_target_policy_required");
+        RequireAllowedAddressScope(approval.Approval);
+        return approval;
+    }
+
+    public async Task<string?> ResolveSecretAsync(ClaimsPrincipal actor, int tenantId, SensorSettings settings,
+        CancellationToken ct)
+    {
+        if (settings.Target is not HttpSensorTarget { Authentication: { } authentication }) return null;
+        await RequireAsync(actor, tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
+        var resolved = await vault.ResolveForExecutionAsync(tenantId, [authentication.Secret], ct).ConfigureAwait(false);
+        return resolved.Single().Value;
+    }
+
+    public SensorAddressPolicy AddressScope(SensorTargetApproval approval)
+    {
+        var deployment = options.CurrentValue;
+        return new(approval.PrivateNetworks, deployment.ProtectedNetworks.Select(IPNetwork.Parse),
+            deployment.ProtectedHosts.Select(host => SensorValidation.NormalizeHost(host)));
+    }
+
+    public Task RequireClientAsync(int tenantId, SensorSource source, CancellationToken ct) =>
+        source.AgentId is { } agentId ? RequireActiveClientAsync(tenantId, agentId, ct) : Task.CompletedTask;
+
+    private async Task RequireActiveClientAsync(int tenantId, Guid agentId, CancellationToken ct)
+    {
+        if (!await db.Agents.AsNoTracking().AnyAsync(agent => agent.TenantId == tenantId && agent.Id == agentId && agent.IsEnabled &&
+            agent.RevokedAtUtc == null && agent.DeletedAtUtc == null && agent.SupersededAtUtc == null, ct).ConfigureAwait(false))
+            throw new UnauthorizedAccessException("sensor_client_unavailable");
+    }
+
+    private void RequireAllowedAddressScope(SensorTargetApproval approval)
+    {
+        var policy = AddressScope(approval);
+        if (!policy.AllowsHost(approval.Host) ||
+            IPAddress.TryParse(approval.Host, out var literal) && !policy.AllowsAddress(literal) ||
+            approval.DnsResolver is { } resolver && !policy.AllowsAddress(SensorTargetPolicy.ParseResolver(resolver)))
+            throw new UnauthorizedAccessException("sensor_destination_prohibited");
+    }
+}

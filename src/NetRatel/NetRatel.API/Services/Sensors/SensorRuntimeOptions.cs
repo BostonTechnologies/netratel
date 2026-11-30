@@ -1,0 +1,44 @@
+using System.Net;
+using Microsoft.Extensions.Options;
+using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Sensors;
+
+namespace NetRatel.API.Services.Sensors;
+
+public sealed class SensorRuntimeOptions
+{
+    public const string SectionName = "Sensors";
+    public int MinimumIntervalSeconds { get; init; } = SensorLimits.MinimumIntervalSeconds;
+    public int GlobalParallelism { get; init; } = 32;
+    public int TenantParallelism { get; init; } = 4;
+    public int TargetParallelism { get; init; } = 2;
+    public int ServerParallelism { get; init; } = 8;
+    public string[] ProtectedHosts { get; init; } = [];
+    public string[] ProtectedNetworks { get; init; } = [];
+    public Dictionary<int, int> TenantRetentionDays { get; init; } = [];
+}
+
+public sealed class SensorRuntimeOptionsValidator : IValidateOptions<SensorRuntimeOptions>
+{
+    public ValidateOptionsResult Validate(string? name, SensorRuntimeOptions options)
+    {
+        if (options.MinimumIntervalSeconds is < SensorLimits.MinimumIntervalSeconds or > SensorLimits.MaximumIntervalSeconds ||
+            options.GlobalParallelism is < 1 or > 128 || options.ServerParallelism < 1 ||
+            options.ServerParallelism > Math.Min(32, options.GlobalParallelism) || options.TenantParallelism < 1 ||
+            options.TenantParallelism > options.GlobalParallelism || options.TargetParallelism < 1 ||
+            options.TargetParallelism > options.TenantParallelism || options.ProtectedHosts.Length > 128 ||
+            options.ProtectedNetworks.Length > 128 || options.TenantRetentionDays.Count > 128 ||
+            options.TenantRetentionDays.Any(entry => entry.Key <= 0 || entry.Value is < 1 or > SensorLimits.RawRetentionDays))
+            return ValidateOptionsResult.Fail("Sensor runtime settings are outside the supported bounds.");
+        try
+        {
+            foreach (var host in options.ProtectedHosts) SensorValidation.NormalizeHost(host);
+            foreach (var network in options.ProtectedNetworks) IPNetwork.Parse(network);
+            return ValidateOptionsResult.Success;
+        }
+        catch (Exception error) when (error is SensorValidationException or FormatException or ArgumentNullException)
+        {
+            return ValidateOptionsResult.Fail("Sensor protected destinations must be valid hostnames and CIDRs.");
+        }
+    }
+}

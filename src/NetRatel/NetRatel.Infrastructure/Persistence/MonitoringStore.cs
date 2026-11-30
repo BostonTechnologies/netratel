@@ -34,7 +34,8 @@ public sealed partial class MonitoringStore(IServiceScopeFactory scopeFactory, T
         if (!client.IsValid) throw new ArgumentException("invalid_client");
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-        var rows = await db.MonitoringSeries.AsNoTracking().Where(row => row.TenantId == client.TenantId && row.AgentId == client.AgentId)
+        var rows = await db.MonitoringSeries.AsNoTracking().Where(row => row.TenantId == client.TenantId && row.AgentId == client.AgentId &&
+            !row.ResourceKey.StartsWith(SensorMonitoringRule.ResourcePrefix))
             .OrderBy(row => row.RuleId).ThenBy(row => row.ResourceKey).Take(MonitoringLimits.MaximumSeriesPerClient + 1)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         if (rows.Count > MonitoringLimits.MaximumSeriesPerClient) throw new InvalidOperationException("series_capacity_exceeded");
@@ -49,12 +50,16 @@ public sealed partial class MonitoringStore(IServiceScopeFactory scopeFactory, T
     public Task<MonitoringEventPageDto> ReadTenantEventsAsync(int tenantId, int maximumCount, string? cursor, CancellationToken cancellationToken) =>
         ReadTenantEventsAsync(new MonitoringQueryDto(tenantId, MaximumCount: maximumCount), cursor, cancellationToken);
 
-    public async Task<MonitoringSummaryDto> ReadTenantSummaryAsync(int tenantId, CancellationToken cancellationToken)
+    public Task<MonitoringSummaryDto> ReadTenantSummaryAsync(int tenantId, CancellationToken cancellationToken) =>
+        ReadTenantSummaryAsync(tenantId, true, cancellationToken);
+
+    public async Task<MonitoringSummaryDto> ReadTenantSummaryAsync(int tenantId, bool includeSensors, CancellationToken cancellationToken)
     {
         RequireTenant(tenantId);
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-        var query = db.MonitoringSeries.Where(row => row.TenantId == tenantId);
+        var query = db.MonitoringSeries.Where(row => row.TenantId == tenantId &&
+            (includeSensors || !row.ResourceKey.StartsWith(SensorMonitoringRule.ResourcePrefix)));
         var offlineClients = await db.Database.SqlQuery<long>($"""
             SELECT COUNT(DISTINCT member."ClientId")::bigint AS "Value" FROM "MonitoringSeries"
             CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE("StateJson" -> 'OfflineAgentIds', '[]'::jsonb)) AS member("ClientId")
@@ -124,7 +129,7 @@ public sealed partial class MonitoringStore(IServiceScopeFactory scopeFactory, T
     private static void RequireSeries(MonitoringSeriesKey key)
     {
         RequireTenant(key.TenantId);
-        if (key.RuleId == Guid.Empty || key.AgentId == Guid.Empty && !MonitoringOfflinePresentation.IsSeries(key) || string.IsNullOrWhiteSpace(key.ResourceKey) ||
+        if (key.RuleId == Guid.Empty || key.AgentId == Guid.Empty && !MonitoringOfflinePresentation.IsSeries(key) && key.Sensor is null || string.IsNullOrWhiteSpace(key.ResourceKey) ||
             key.ResourceKey.Length > MonitoringLimits.MaximumResourceKeyLength || key.ResourceKey.Any(char.IsControl)) throw new ArgumentException("invalid_series");
     }
     private static string? ReadHistoryDetail(string json, string property)

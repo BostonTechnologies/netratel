@@ -7850,6 +7850,456 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.ToTable("SecretVersions", (string)null);
                 });
 
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorAuditRecord", b =>
+                {
+                    b.Property<Guid>("AuditId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool?>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Operation")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("character varying(48)");
+
+                    b.Property<string>("PrincipalId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<Guid>("ResourceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("AuditId");
+
+                    b.HasIndex("OccurredAtUtc");
+
+                    b.HasIndex("TenantId", "OccurredAtUtc");
+
+                    b.HasIndex("TenantId", "ResourceId", "OccurredAtUtc");
+
+                    b.ToTable("SensorAudits", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorClientCapabilityRecord", b =>
+                {
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("AgentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AdvertisedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ClientVersion")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long>("ConnectionEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("ConnectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("SupportedKinds")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("TenantId", "AgentId");
+
+                    b.HasIndex("AdvertisedAtUtc");
+
+                    b.ToTable("SensorClientCapabilities", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorClientTestRecord", b =>
+                {
+                    b.Property<Guid>("TestId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AgentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("ConnectionEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("ConnectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PolicyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("PolicyRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ProtectedInput")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("TestId");
+
+                    b.HasIndex("ExpiresAtUtc");
+
+                    b.HasIndex("TenantId", "AgentId")
+                        .IsUnique();
+
+                    b.ToTable("SensorClientTests", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorDefinitionRecord", b =>
+                {
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("SensorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AgentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DelegatedPolicyJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("IntegrationCredentialId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LastManualAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ManualRequestedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset?>("NextSlotUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PrincipalId")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("RetiredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("SchemaVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SettingsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("SourceKind")
+                        .HasColumnType("integer");
+
+                    b.PrimitiveCollection<string[]>("Tags")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<string>("TargetLabel")
+                        .IsRequired()
+                        .HasMaxLength(288)
+                        .HasColumnType("character varying(288)");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("TenantId", "SensorId");
+
+                    b.HasIndex("ManualRequestedAtUtc")
+                        .HasFilter(" \"ManualRequestedAtUtc\" IS NOT NULL ");
+
+                    b.HasIndex("RetiredAtUtc")
+                        .HasFilter(" \"RetiredAtUtc\" IS NOT NULL ");
+
+                    b.HasIndex("NextSlotUtc", "TenantId", "SensorId")
+                        .HasFilter(" \"Enabled\" AND \"RetiredAtUtc\" IS NULL ");
+
+                    b.HasIndex("TenantId", "Name", "SensorId")
+                        .HasFilter(" \"RetiredAtUtc\" IS NULL ");
+
+                    b.ToTable("Sensors", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Sensors_Retirement", " \"RetiredAtUtc\" IS NULL OR NOT \"Enabled\" ");
+
+                            t.HasCheckConstraint("CK_Sensors_Revision", " \"Revision\" > 0 AND \"SchemaVersion\" > 0 ");
+
+                            t.HasCheckConstraint("CK_Sensors_Source", "(\"SourceKind\" = 1 AND \"AgentId\" IS NULL) OR\n(\"SourceKind\" = 2 AND \"AgentId\" IS NOT NULL AND \"AgentId\" <> '00000000-0000-0000-0000-000000000000')");
+                        });
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorLatestRecord", b =>
+                {
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("SensorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("DefinitionRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset>("FreshUntilUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastKnownAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("LastKnownOutcome")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("PollId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ResultJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("TenantId", "SensorId");
+
+                    b.ToTable("SensorLatest", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorPollRecord", b =>
+                {
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("SensorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("PollId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AdmittedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("AgentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("ClientConnectionEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("ClientConnectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ClientPolicyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("ClientPolicyRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("CompletedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("DeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("DefinitionRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("LeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ObservedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Ordinal")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Ordinal"));
+
+                    b.Property<int?>("Outcome")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("SlotUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("SourceKind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TargetLabel")
+                        .IsRequired()
+                        .HasMaxLength(288)
+                        .HasColumnType("character varying(288)");
+
+                    b.Property<double?>("TotalMilliseconds")
+                        .HasColumnType("double precision");
+
+                    b.Property<int>("Trigger")
+                        .HasColumnType("integer");
+
+                    b.HasKey("TenantId", "SensorId", "PollId");
+
+                    b.HasIndex("CompletedAtUtc")
+                        .HasFilter(" \"CompletedAtUtc\" IS NOT NULL ");
+
+                    b.HasIndex("DeadlineUtc")
+                        .HasFilter(" \"CompletedAtUtc\" IS NULL ");
+
+                    b.HasIndex("TenantId", "SensorId")
+                        .IsUnique()
+                        .HasFilter(" \"CompletedAtUtc\" IS NULL ");
+
+                    b.HasIndex("TenantId", "AgentId", "AdmittedAtUtc")
+                        .HasFilter(" \"CompletedAtUtc\" IS NULL AND \"SourceKind\" = 2 ");
+
+                    b.HasIndex("TenantId", "SensorId", "Ordinal")
+                        .HasFilter(" \"CompletedAtUtc\" IS NOT NULL ");
+
+                    b.HasIndex("TenantId", "SensorId", "SlotUtc")
+                        .HasFilter(" \"CompletedAtUtc\" IS NOT NULL ");
+
+                    b.HasIndex("TenantId", "SensorId", "Trigger", "SlotUtc")
+                        .IsUnique();
+
+                    b.ToTable("SensorPolls", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SensorPolls_Deadline", " \"DeadlineUtc\" > \"AdmittedAtUtc\" ");
+
+                            t.HasCheckConstraint("CK_SensorPolls_Result", "(\"CompletedAtUtc\" IS NULL AND \"ObservedAtUtc\" IS NULL AND \"Outcome\" IS NULL AND \"ResultJson\" IS NULL) OR\n(\"CompletedAtUtc\" IS NOT NULL AND \"ObservedAtUtc\" IS NOT NULL AND \"Outcome\" IS NOT NULL AND \"ResultJson\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_SensorPolls_Source", "(\"SourceKind\" = 1 AND \"AgentId\" IS NULL) OR\n(\"SourceKind\" = 2 AND \"AgentId\" IS NOT NULL AND \"AgentId\" <> '00000000-0000-0000-0000-000000000000')");
+                        });
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorScheduleGapRecord", b =>
+                {
+                    b.Property<Guid>("GapId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("FirstSlotUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("IntervalSeconds")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("LastSlotUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("SensorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("GapId");
+
+                    b.HasIndex("LastSlotUtc");
+
+                    b.HasIndex("TenantId", "SensorId", "LastSlotUtc");
+
+                    b.ToTable("SensorScheduleGaps", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SensorScheduleGaps_Interval", " \"IntervalSeconds\" > 0 AND \"FirstSlotUtc\" <= \"LastSlotUtc\" ");
+                        });
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorTargetPolicyRecord", b =>
+                {
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("PolicyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AgentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ApprovalJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Host")
+                        .IsRequired()
+                        .HasMaxLength(253)
+                        .HasColumnType("character varying(253)");
+
+                    b.Property<int>("Port")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Protocol")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("SourceKind")
+                        .HasColumnType("integer");
+
+                    b.HasKey("TenantId", "PolicyId");
+
+                    b.HasIndex("TenantId", "SourceKind", "AgentId", "Protocol", "Host", "Port")
+                        .IsUnique();
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "SourceKind", "AgentId", "Protocol", "Host", "Port"), false);
+
+                    b.ToTable("SensorTargetPolicies", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SensorTargetPolicies_Source", "(\"SourceKind\" = 1 AND \"AgentId\" IS NULL) OR\n(\"SourceKind\" = 2 AND \"AgentId\" IS NOT NULL AND \"AgentId\" <> '00000000-0000-0000-0000-000000000000')");
+                        });
+                });
+
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SoftwareInstallationRecord", b =>
                 {
                     b.Property<int>("TenantId")
@@ -9547,6 +9997,24 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("SecretId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorLatestRecord", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Persistence.SensorDefinitionRecord", null)
+                        .WithOne()
+                        .HasForeignKey("NetRatel.Infrastructure.Persistence.SensorLatestRecord", "TenantId", "SensorId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.SensorPollRecord", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Persistence.SensorDefinitionRecord", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "SensorId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

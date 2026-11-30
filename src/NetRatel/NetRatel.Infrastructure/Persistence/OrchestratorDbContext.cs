@@ -97,6 +97,14 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
     public DbSet<MonitoringEventRecord> MonitoringEvents => Set<MonitoringEventRecord>();
     public DbSet<MonitoringFlowOutboxRecord> MonitoringFlowOutbox => Set<MonitoringFlowOutboxRecord>();
     public DbSet<MonitoringAuditRecord> MonitoringAudits => Set<MonitoringAuditRecord>();
+    public DbSet<SensorDefinitionRecord> Sensors => Set<SensorDefinitionRecord>();
+    public DbSet<SensorTargetPolicyRecord> SensorTargetPolicies => Set<SensorTargetPolicyRecord>();
+    public DbSet<SensorPollRecord> SensorPolls => Set<SensorPollRecord>();
+    public DbSet<SensorLatestRecord> SensorLatest => Set<SensorLatestRecord>();
+    public DbSet<SensorScheduleGapRecord> SensorScheduleGaps => Set<SensorScheduleGapRecord>();
+    public DbSet<SensorClientCapabilityRecord> SensorClientCapabilities => Set<SensorClientCapabilityRecord>();
+    public DbSet<SensorClientTestRecord> SensorClientTests => Set<SensorClientTestRecord>();
+    public DbSet<SensorAuditRecord> SensorAudits => Set<SensorAuditRecord>();
     public DbSet<FlowDefinitionRecord> FlowDefinitions => Set<FlowDefinitionRecord>();
     public DbSet<FlowVersionRecord> FlowVersions => Set<FlowVersionRecord>();
     public DbSet<FlowRunRecord> FlowRuns => Set<FlowRunRecord>();
@@ -200,6 +208,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         AiInvestigationContextRecord.Configure(modelBuilder);
         AiPromptPersistenceModel.Configure(modelBuilder);
         MonitoringPersistenceModel.Configure(modelBuilder);
+        SensorPersistenceModel.Configure(modelBuilder);
         MetricPersistenceModel.Configure(modelBuilder);
         FlowPersistenceModel.Configure(modelBuilder);
         FlowReceiverEvidenceModel.Configure(modelBuilder);

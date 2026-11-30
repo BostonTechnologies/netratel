@@ -44,7 +44,7 @@ public sealed class SensorPolicyTests
     [Fact]
     public void Exact_private_network_and_deployment_denials_apply_after_normalization()
     {
-        var policy = new SensorAddressPolicy(["10.20.0.0/16"], [IPNetwork.Parse("10.20.7.0/24")], ["control.example.test"]);
+        var policy = SensorAddressPolicy.FromConfiguration(["10.20.0.0/16"], ["10.20.7.0/24"], ["control.example.test"]);
         Assert.True(policy.AllowsAddress(IPAddress.Parse("::ffff:10.20.8.22")));
         Assert.False(policy.AllowsAddress(IPAddress.Parse("10.20.7.22")));
         Assert.False(policy.AllowsAddress(IPAddress.Parse("10.21.8.22")));

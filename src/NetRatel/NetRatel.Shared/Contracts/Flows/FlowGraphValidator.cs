@@ -10,6 +10,7 @@ public static class FlowGraphValidator
 {
     private static readonly HashSet<string> TemplateFields = new(StringComparer.Ordinal)
         { "ruleName", "clientName", "resource", "metric", "severity", "value", "serviceState", "occurredAt", "offlineSummary", "offlineCount", "offlineClients", "aiSummary", "aiEvidence", "aiRecommendations", "aiStatus", "aiObservedAt", "aiInvestigationId",
+            "source", "sensorId", "sensorType", "sensorCondition", "sensorTarget", "sensorLocation", "sensorStatus", "sensorFailure", "sensorLatency",
           "alertTitle", "alertDetails", "hostname", "tenantName", "clientUrl", "alertUrl", "formattedValue", "condition", "recoveryCondition", "raisedAt", "diskFree", "diskTotal" };
     public static FlowValidationResultDto ValidateDraft(FlowGraphDto? graph) => Validate(graph, false, false);
     public static FlowValidationResultDto ValidatePublished(FlowGraphDto? graph) => Validate(graph, true, true);
@@ -151,7 +152,7 @@ public static class FlowGraphValidator
             ? (IEnumerable<FlowActionTargetDto>)[new(node.Id, node.Kind == FlowNodeKind.InvestigateWithAi ? FlowActionKind.NetclawInvestigation : FlowActionKind.RatelDeskIncident, node.ConnectorId, node.ConnectorRevision) { IncidentPresentation = node.IncidentPresentation, SupportGroup = node.SupportGroup }]
             : node.Kind == FlowNodeKind.ActionGroup ? node.Actions ?? [] : []).ToArray();
     public static bool ValidCondition(FlowConditionDto condition) => Enum.IsDefined(condition.Field) && Enum.IsDefined(condition.Comparison) &&
-        (condition.Field == FlowValueField.NumericValue
+        (condition.Field is FlowValueField.NumericValue or FlowValueField.SensorLatency
             ? condition.NumericValue is { } value && double.IsFinite(value) && condition.TextValue is null
             : condition.NumericValue is null && IsBoundedText(condition.TextValue, FlowLimits.MaximumEventTextLength) && condition.Comparison is FlowComparison.Equal or FlowComparison.NotEqual);
     public static bool ValidIncidentPresentation(AutomationTrace.Contracts.IncidentPresentationReference value) =>

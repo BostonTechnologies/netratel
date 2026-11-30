@@ -24,6 +24,7 @@ using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Netclaw;
 using NetRatel.Tests.Netclaw;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Tests.Flows;
 using Xunit;
 
@@ -318,6 +319,49 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         state.Occurrence.FlowOutcome.OccurredAtUtc.Should().BeAfter(completed.CompletedAtUtc!.Value);
         (await restarted.GetRequiredService<FlowRunProcessor>().ProcessOneAsync()).Should().BeFalse();
         await rig.AssertOneEffectAsync();
+    }
+
+    [Fact]
+    public async Task Sensor_occurrence_executes_published_flow_and_reconciles_its_existing_receipt()
+    {
+        await using var rig = await Rig.CreateAsync(postgres);
+        var source = new SensorSource(SensorSourceKind.Server);
+        var condition = new SensorCondition(Guid.NewGuid(), "Availability", PublishedFlowVersionId: rig.Version.Id);
+        var settings = new SensorSettings("Synthetic health", source, new HttpSensorTarget("https://health.example.test/"),
+            Conditions: [condition]);
+        var budget = new SensorPollBudget(4, 2, 1, 2, 4);
+        SensorDefinition definition;
+        await using (var scope = rig.Provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var sensors = new SensorStore(db, rig.Clock, rig.Provider.GetRequiredService<MonitoringStore>());
+            definition = await sensors.CreateAsync(rig.Client.TenantId, settings,
+                new(rig.Authority.PrincipalId, rig.Authority.IntegrationCredentialId), default);
+            var next = Assert.Single((await sensors.ListAsync(definition.TenantId, new(), default)).Items).NextPollUtc!.Value;
+            rig.Clock.Advance(next - rig.Clock.GetUtcNow());
+        }
+        for (var observation = 0; observation < 4; observation++)
+        {
+            await using var scope = rig.Provider.CreateAsyncScope();
+            var sensors = new SensorStore(scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(), rig.Clock,
+                rig.Provider.GetRequiredService<MonitoringStore>());
+            var due = Assert.Single(await sensors.AdmitDueAsync(budget, default));
+            Assert.True(await sensors.CompleteAsync(due,
+                new(SensorOutcome.Down, SensorFailure.UnexpectedStatus, new(TotalMilliseconds: 12, HttpStatus: 503)), rig.Clock.GetUtcNow(), default));
+            rig.Clock.Advance(TimeSpan.FromMinutes(1));
+        }
+        var lease = await rig.ClaimAsync();
+        Assert.True(await rig.Bridge.ProcessLeaseAsync(lease, default));
+        Assert.True(await rig.Provider.GetRequiredService<FlowRunProcessor>().ProcessOneAsync());
+        rig.Clock.Advance(TimeSpan.FromSeconds(5));
+        var receipt = Assert.Single(await rig.Store.ListUnsettledFlowRunsAsync(definition.TenantId, 4, default));
+        Assert.True(await rig.Bridge.ReconcileReceiptAsync(receipt, default));
+        await rig.AssertOneEffectAsync();
+        var key = SensorMonitoringRule.Key(definition.TenantId, new(definition.SensorId, condition.ConditionId, source));
+        var occurrence = (await rig.Store.LoadSeriesAsync(key, default))!.Occurrence!;
+        Assert.Equal("bridge-incident", occurrence.FlowOutcome?.Receipt?.IncidentId);
+        Assert.Equal(definition.SensorId, rig.Dispatcher.LastRequest?.Event.Data?.Sensor?.Origin.SensorId);
+        Assert.Null(rig.Dispatcher.LastRequest?.Event.Data?.Sensor?.Origin.Source.AgentId);
     }
 
     [Theory]

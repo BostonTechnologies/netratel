@@ -9,6 +9,7 @@ using NetRatel.Shared.Contracts.Netclaw;
 using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Shared.Contracts.Services;
 using NetRatel.Shared.Contracts.Secrets;
+using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Shared.Contracts.SoftwareInventory;
 
 namespace NetRatel.Shared.Operations;
@@ -24,6 +25,8 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         "monitoring.manage" when Operation == "metrics_settings" => McpOperationAccessScope.Observe,
         "client.manage" => Mutation ? McpOperationAccessScope.Execute : McpOperationAccessScope.Observe,
         "flow.execute" => McpOperationAccessScope.Execute,
+        "sensor.run" => McpOperationAccessScope.Execute,
+        "sensor.manage" or "sensor.target-policy.manage" => McpOperationAccessScope.Write,
         "job.manage" when Tool == "netratel_jobs" && Mutation => McpOperationAccessScope.Execute,
         "tenant.admin" => McpOperationAccessScope.Admin,
         "flow.delete" or "flow.edit" or "flow.publish" or "monitoring.manage" or "monitoring.ack" or
@@ -115,6 +118,26 @@ public static class ManagedOperationCatalog
         new("netratel_services", "control", "client.manage", true, true, typeof(ClientServiceControlRequest)),
         new("netratel_services", "operation", "client.manage", false, true, IdProperty: "operationId"),
         new("netratel_monitoring", "permissions", "monitoring.read", false, false),
+        new("netratel_sensors", "permissions", "sensor.read", false, false),
+        new("netratel_sensors", "list", "sensor.read", false, false, typeof(SensorListQuery)),
+        new("netratel_sensors", "get", "sensor.read", false, false, IdProperty: "sensorId"),
+        new("netratel_sensors", "summary", "sensor.read", false, false),
+        new("netratel_sensors", "clients", "sensor.read", false, false, Searchable: true),
+        new("netratel_sensors", "published_flows", "sensor.manage", false, false),
+        new("netratel_sensors", "history", "sensor.read", false, false, typeof(SensorRangeQuery), "sensorId"),
+        new("netratel_sensors", "alerts", "sensor.read", false, false, IdProperty: "sensorId"),
+        new("netratel_sensors", "availability", "sensor.read", false, false, typeof(SensorRangeQuery), "sensorId"),
+        new("netratel_sensors", "create", "sensor.manage", true, false, typeof(SensorSettings)),
+        new("netratel_sensors", "update", "sensor.manage", true, false, typeof(SensorWrite), "sensorId"),
+        new("netratel_sensors", "test", "sensor.run", true, false, typeof(SensorSettings)),
+        new("netratel_sensors", "run", "sensor.run", true, false, typeof(SensorRevision), "sensorId"),
+        new("netratel_sensors", "pause", "sensor.manage", true, false, typeof(SensorRevision), "sensorId"),
+        new("netratel_sensors", "resume", "sensor.manage", true, false, typeof(SensorRevision), "sensorId"),
+        new("netratel_sensors", "clone", "sensor.manage", true, false, typeof(SensorRevision), "sensorId"),
+        new("netratel_sensors", "delete", "sensor.manage", true, false, typeof(SensorRevision), "sensorId"),
+        new("netratel_sensors", "target_policies", "sensor.target-policy.manage", false, false, OffsetPaged: true),
+        new("netratel_sensors", "save_target_policy", "sensor.target-policy.manage", true, false, typeof(SensorTargetPolicyWrite), "policyId"),
+        new("netratel_sensors", "delete_target_policy", "sensor.target-policy.manage", true, false, typeof(SensorRevision), "policyId"),
         new("netratel_monitoring", "configuration", "monitoring.read", false, false),
         new("netratel_monitoring", "summary", "monitoring.read", false, false),
         new("netratel_monitoring", "series", "monitoring.read", false, false, Paged: true),

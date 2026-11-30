@@ -43,6 +43,7 @@ public sealed partial class MonitoringStore
             SELECT s.* FROM "MonitoringSeries" s
             LEFT JOIN "MonitoringRules" r ON r."TenantId"=s."TenantId" AND r."RuleId"=s."RuleId"
             LEFT JOIN "Agents" a ON a."TenantId"=s."TenantId" AND a."Id"=s."AgentId"
+            LEFT JOIN "SensorLatest" sl ON sl."TenantId"=s."TenantId" AND sl."SensorId"=s."RuleId" AND s."ResourceKey" LIKE 'sensor:%'
             CROSS JOIN LATERAL (SELECT
                 s."EvidenceQuality"={(short)MonitoringEvidenceQuality.Unknown}
                 OR COALESCE((s."StateJson" #>> ARRAY['LatestEvidence','Classification'])::integer,0)={(int)MonitoringClassification.Unknown}
@@ -52,12 +53,15 @@ public sealed partial class MonitoringStore
                 OR (s."StateJson" #>> ARRAY['LatestEvidence','ReceivedAtUtc'])::timestamptz > {nowText}::timestamptz
                 OR {nowText}::timestamptz - (s."StateJson" #>> ARRAY['LatestEvidence','ObservedAtUtc'])::timestamptz >
                     CASE WHEN s."AgentId"={Guid.Empty} AND s."ResourceKey"={MonitoringOfflinePresentation.ResourceKey}
-                    THEN {MonitoringOfflinePresentation.SnapshotFreshness} ELSE COALESCE((r."DefinitionJson" ->> 'FreshnessBudget')::interval, interval '0') END
+                    THEN {MonitoringOfflinePresentation.SnapshotFreshness}
+                    ELSE COALESCE(sl."FreshUntilUtc" - sl."ReceivedAtUtc", (r."DefinitionJson" ->> 'FreshnessBudget')::interval, interval '0') END
                 OR {nowText}::timestamptz - (s."StateJson" #>> ARRAY['LatestEvidence','ReceivedAtUtc'])::timestamptz >
                     CASE WHEN s."AgentId"={Guid.Empty} AND s."ResourceKey"={MonitoringOfflinePresentation.ResourceKey}
-                    THEN {MonitoringOfflinePresentation.SnapshotFreshness} ELSE COALESCE((r."DefinitionJson" ->> 'FreshnessBudget')::interval, interval '0') END
+                    THEN {MonitoringOfflinePresentation.SnapshotFreshness}
+                    ELSE COALESCE(sl."FreshUntilUtc" - sl."ReceivedAtUtc", (r."DefinitionJson" ->> 'FreshnessBudget')::interval, interval '0') END
                 AS unknown) evidence
             WHERE s."TenantId"={query.TenantId}
+                AND ({query.Source == null} OR (s."ResourceKey" LIKE 'sensor:%') = {query.Source == MonitoringSource.Sensors})
                 AND ({query.ClientId == null} OR s."AgentId"={client}
                     OR COALESCE(s."StateJson" -> 'OfflineAgentIds','[]'::jsonb) @> jsonb_build_array({client.ToString("D")}::text))
                 AND ({severity}=-1 OR COALESCE((s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Severity'])::integer,
@@ -66,6 +70,7 @@ public sealed partial class MonitoringStore
                 AND ({query.ToExclusiveUtc == null} OR (s."StateJson" #>> ARRAY['Occurrence','RaisedAtUtc'])::timestamptz < {query.ToExclusiveUtc ?? DateTimeOffset.MaxValue})
                 AND ({text}='' OR strpos(lower(concat_ws(' ', r."DefinitionJson" ->> 'Name',
                     s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Name'], a."FriendlyName", a."Name", a."DeviceInfoJson",
+                    s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Sensor','Condition','Name'],
                     s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','DisplayName'], s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','Hostname'],
                     s."ResourceKey", s."StateJson" #>> ARRAY['LatestEvidence','OfflineSummary','ClientNames'])), {text}) > 0)
                 AND ({view}={(int)MonitoringView.All} OR (
@@ -122,6 +127,7 @@ public sealed partial class MonitoringStore
                 SELECT e."AtUtc", e."EventId" AS "ItemId", FALSE AS "IsAudit" FROM "MonitoringEvents" e
                 JOIN "MonitoringOccurrences" o ON o."TenantId"=e."TenantId" AND o."OccurrenceId"=e."OccurrenceId"
                 WHERE e."TenantId"={query.TenantId}
+                    AND ({query.Source == null} OR (o."ResourceKey" LIKE 'sensor:%') = {query.Source == MonitoringSource.Sensors})
                     AND ({query.ClientId == null} OR o."AgentId"={client}
                         OR COALESCE(e."EventJson" -> 'OfflineAgentIds','[]'::jsonb) @> jsonb_build_array({client.ToString("D")}::text))
                     AND ({severity}=-1 OR (e."EventJson" #>> ARRAY['PinnedRule','Severity'])::integer={severity})
@@ -130,7 +136,7 @@ public sealed partial class MonitoringStore
                         e."EventJson" #>> ARRAY['Evidence','OfflineSummary','ClientNames'])), {text})>0)
                 UNION ALL
                 SELECT a."AtUtc", a."AuditId" AS "ItemId", TRUE AS "IsAudit" FROM "MonitoringAudits" a
-                WHERE a."TenantId"={query.TenantId} AND a."EntityKind"<>'series'
+                WHERE a."TenantId"={query.TenantId} AND a."EntityKind"<>'series' AND {query.Source != MonitoringSource.Sensors}
                     AND {query.ClientId == null} AND {query.Severity == null}
                     AND ({text}='' OR strpos(lower(concat_ws(' ', a."Operation", a."Reason", a."DetailsJson" ->> 'EntityName',
                         a."DetailsJson" ->> 'OperatorDisplayName')), {text})>0)

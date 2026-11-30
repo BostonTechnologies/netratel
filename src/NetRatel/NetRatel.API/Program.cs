@@ -3,6 +3,8 @@ using NetRatel.API.Endpoints.Auth;
 ﻿using NetRatel.API.Endpoints.Client;
 using NetRatel.Infrastructure.Netclaw;
 using NetRatel.API.Services.Monitoring;
+using NetRatel.API.Services.Sensors;
+using NetRatel.API.Endpoints.Monitoring;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -506,6 +508,7 @@ ManagedOperationAuthorization.AddAuthentication(builder.Services.AddAuthenticati
 builder.Services.AddAuthorization(options =>
 {
     MonitoringAuthorization.AddPolicies(options);
+    SensorEndpoints.AddSensorPolicies(options);
     ManagedOperationAuthorization.AddPolicies(options);
     MonitoringFlowPermissionAuthorization.AddDiscoveryPolicy(options, JobEndpoints.ScheduleAccessPolicy, NetRatelPermissions.JobManagement);
     McpOperatorFileAuthorization.AddPolicies(options);
@@ -914,6 +917,17 @@ builder.Services.AddNetRatelApplication();
 builder.Services.AddNetRatelInfrastructure(builder.Configuration);
 builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryService>();
 builder.Services.AddMonitoringFlowBridge();
+builder.Services.AddOptions<SensorRuntimeOptions>().BindConfiguration(SensorRuntimeOptions.SectionName).ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<SensorRuntimeOptions>, SensorRuntimeOptionsValidator>();
+builder.Services.AddScoped<SensorStore>();
+builder.Services.AddScoped<SensorAdmission>();
+builder.Services.AddScoped<SensorMcpPolicy>();
+builder.Services.AddScoped<SensorApiService>();
+builder.Services.AddScoped<SensorExecutor>();
+builder.Services.AddScoped<SensorClientTestTransport>();
+builder.Services.AddSingleton<SensorTestQueue>();
+builder.Services.AddSingleton<NetRatel.Shared.Sensors.SensorProbeRunner>();
+builder.Services.AddHostedService<SensorWorker>();
 builder.Services.AddScoped<NetRatel.Infrastructure.Metrics.MetricHistoryStore>();
 builder.Services.AddSingleton<NetRatel.Infrastructure.Metrics.MetricHistoryWorker>();
 builder.Services.AddSingleton<NetRatel.Application.Metrics.IMetricHistoryIngestion>(provider =>

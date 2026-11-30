@@ -1,0 +1,182 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using NetRatel.Application.Monitoring;
+using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Sensors;
+
+namespace NetRatel.Infrastructure.Persistence;
+
+public sealed partial class SensorStore
+{
+    public async Task<SensorListPage> ListAsync(int tenantId, SensorListQuery request, CancellationToken ct)
+    {
+        RequireTenant(tenantId);
+        if (request.Offset is < 0 or > SensorLimits.MaximumSensorsPerTenant ||
+            request.PageSize is < 1 or > SensorLimits.MaximumListSize ||
+            request.Search?.Length > 128 || request.Tag?.Length > 40 || !Enum.IsDefined(request.Sort) ||
+            request.Kind is { } kind && !Enum.IsDefined(kind) ||
+            request.State is { } state && !Enum.IsDefined(state) ||
+            request.Source is { } source && !Enum.IsDefined(source))
+            throw new SensorValidationException("sensor_invalid_query");
+
+        var query = ListRows(tenantId);
+        if (!string.IsNullOrWhiteSpace(request.Search))
+        {
+            var pattern = "%" + EscapeLike(request.Search.Trim()) + "%";
+            query = query.Where(row => EF.Functions.ILike(row.Name, pattern, "\\") ||
+                EF.Functions.ILike(row.TargetLabel, pattern, "\\"));
+        }
+        if (request.Kind is { } selectedKind) query = query.Where(row => row.Kind == selectedKind);
+        if (request.State is { } selectedState) query = query.Where(row => row.State == selectedState);
+        if (request.Source is { } selectedSource) query = query.Where(row => row.SourceKind == selectedSource);
+        if (!string.IsNullOrWhiteSpace(request.Tag)) query = query.Where(row => row.Tags.Contains(request.Tag));
+        var total = await query.CountAsync(ct).ConfigureAwait(false);
+        var ordered = (request.Sort, request.Descending) switch
+        {
+            (SensorSort.Name, true) => query.OrderByDescending(row => row.Name),
+            (SensorSort.Kind, false) => query.OrderBy(row => row.Kind),
+            (SensorSort.Kind, true) => query.OrderByDescending(row => row.Kind),
+            (SensorSort.State, false) => query.OrderBy(row => row.State),
+            (SensorSort.State, true) => query.OrderByDescending(row => row.State),
+            (SensorSort.LastPoll, false) => query.OrderBy(row => row.LastPollUtc),
+            (SensorSort.LastPoll, true) => query.OrderByDescending(row => row.LastPollUtc),
+            _ => query.OrderBy(row => row.Name)
+        };
+        var rows = await ordered.ThenBy(row => row.SensorId).Skip(request.Offset).Take(request.PageSize)
+            .ToArrayAsync(ct).ConfigureAwait(false);
+        var ids = rows.Select(row => row.SensorId).ToArray();
+        var after = timeProvider.GetUtcNow().AddHours(-24);
+        var availability = await db.SensorPolls.AsNoTracking().Where(row => row.TenantId == tenantId && ids.Contains(row.SensorId) &&
+            row.Trigger == SensorTrigger.Scheduled && row.SlotUtc >= after && (row.Outcome == SensorOutcome.Up || row.Outcome == SensorOutcome.Down))
+            .GroupBy(row => row.SensorId).Select(group => new { Id = group.Key, Up = group.Count(row => row.Outcome == SensorOutcome.Up),
+                Known = group.Count() }).ToDictionaryAsync(row => row.Id, row => (double?)row.Up * 100 / row.Known, ct).ConfigureAwait(false);
+        var agents = rows.Select(row => row.AgentId).OfType<Guid>().Distinct().ToArray();
+        var names = await db.Agents.AsNoTracking().Where(row => row.TenantId == tenantId && agents.Contains(row.Id))
+            .ToDictionaryAsync(row => row.Id, row => row.FriendlyName ?? row.Name, ct).ConfigureAwait(false);
+        var items = rows.Select(row => new SensorListItem(row.SensorId, row.Revision, row.Name, row.Kind,
+            new(row.SourceKind, row.AgentId), row.TargetLabel, row.State, row.Tags.ToImmutableArray(), row.LastPollUtc,
+            ReadResult(row.ResultJson), row.NextSlotUtc, row.LastKnownOutcome, row.LastKnownAtUtc,
+            row.AgentId is { } agent ? names.GetValueOrDefault(agent) : null, availability.GetValueOrDefault(row.SensorId))).ToArray();
+        return new(items, total, request.Offset, request.PageSize);
+    }
+
+    public async Task<SensorStateCount[]> CountStatesAsync(int tenantId, CancellationToken ct)
+    {
+        RequireTenant(tenantId);
+        return await ListRows(tenantId).GroupBy(row => row.State)
+            .Select(group => new SensorStateCount(group.Key, group.Count())).ToArrayAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<SensorAlertLink[]> ActiveAlertsAsync(int tenantId, Guid sensorId, bool includeFlow, CancellationToken ct)
+    {
+        await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false);
+        var rows = await db.MonitoringSeries.AsNoTracking().Where(row => row.TenantId == tenantId && row.RuleId == sensorId &&
+            row.ResourceKey.StartsWith(SensorMonitoringRule.ResourcePrefix) && row.ActiveOccurrenceId != null)
+            .OrderBy(row => row.ResourceKey).Select(row => row.StateJson).Take(8).ToArrayAsync(ct).ConfigureAwait(false);
+        return rows.Select(json => JsonSerializer.Deserialize<MonitoringSeriesState>(json))
+            .Where(state => state?.Occurrence?.PinnedRule.Sensor is not null)
+            .Select(state =>
+            {
+                var occurrence = state!.Occurrence!;
+                var receipt = includeFlow ? occurrence.FlowOutcome?.Receipt : null;
+                return new SensorAlertLink(occurrence.OccurrenceId, occurrence.PinnedRule.Sensor!.Condition.Name,
+                    state.Phase, includeFlow ? occurrence.FlowOutcome?.FlowRunId : null,
+                    receipt is not null && MonitoringContractValidator.TryValidateIncidentReceipt(receipt, out _) ? receipt.IncidentUrl : null);
+            }).ToArray();
+    }
+
+    public async Task<SensorHistoryPage> HistoryAsync(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
+        DateTimeOffset toExclusiveUtc, long? beforeOrdinal, int limit, CancellationToken ct)
+    {
+        RequireHistoryRange(fromUtc, toExclusiveUtc);
+        if (limit is < 1 or > SensorLimits.MaximumHistorySize || beforeOrdinal <= 0)
+            throw new SensorValidationException("sensor_invalid_history_page");
+        await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false);
+        var query = HistoryRows(tenantId, sensorId, fromUtc.ToUniversalTime(), toExclusiveUtc.ToUniversalTime());
+        if (beforeOrdinal is { } before) query = query.Where(row => row.Ordinal < before);
+        var rows = await query.OrderByDescending(row => row.Ordinal).Take(limit + 1).ToArrayAsync(ct).ConfigureAwait(false);
+        return new(rows.Take(limit).Select(ToSample).ToArray(), rows.Length > limit ? rows[limit - 1].Ordinal : null);
+    }
+
+    public async Task<SensorAvailabilityPoint[]> AvailabilityAsync(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
+        DateTimeOffset toExclusiveUtc, int points, CancellationToken ct)
+    {
+        RequireHistoryRange(fromUtc, toExclusiveUtc);
+        if (points is < 1 or > 120) throw new SensorValidationException("sensor_invalid_point_budget");
+        await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false);
+        var from = fromUtc.ToUniversalTime();
+        var until = toExclusiveUtc.ToUniversalTime();
+        var bin = TimeSpan.FromSeconds(Math.Ceiling((until - from).TotalSeconds / points));
+        return await db.Database.SqlQuery<SensorAvailabilityPoint>($"""
+            WITH bins AS (
+              SELECT {from} + point * {bin} AS "FromUtc",
+                least({until}, {from} + (point + 1) * {bin}) AS "ToExclusiveUtc"
+              FROM generate_series(0, {points - 1}) AS point
+              WHERE {from} + point * {bin} < {until}
+            )
+            SELECT bins."FromUtc", bins."ToExclusiveUtc", observed.total + gaps.skipped AS "Expected",
+              observed.up AS "Up", observed.down AS "Down", observed.p50 AS "P50Milliseconds", observed.p95 AS "P95Milliseconds"
+            FROM bins
+            CROSS JOIN LATERAL (
+              SELECT count(*) AS total, count(*) FILTER (WHERE "Outcome" = 1) AS up,
+                count(*) FILTER (WHERE "Outcome" = 2) AS down,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY "TotalMilliseconds") FILTER (WHERE "Outcome" = 1) AS p50,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY "TotalMilliseconds") FILTER (WHERE "Outcome" = 1) AS p95
+              FROM "SensorPolls" WHERE "TenantId" = {tenantId} AND "SensorId" = {sensorId} AND "Trigger" = 0
+                AND "SlotUtc" >= bins."FromUtc" AND "SlotUtc" < bins."ToExclusiveUtc" AND "CompletedAtUtc" IS NOT NULL
+            ) AS observed
+            CROSS JOIN LATERAL (
+              SELECT coalesce(sum(greatest(0,
+                  floor(extract(epoch FROM (least("LastSlotUtc", bins."ToExclusiveUtc" - interval '1 microsecond') - "FirstSlotUtc")) / "IntervalSeconds")
+                  - ceil(extract(epoch FROM (greatest("FirstSlotUtc", bins."FromUtc") - "FirstSlotUtc")) / "IntervalSeconds") + 1)), 0)::bigint AS skipped
+              FROM "SensorScheduleGaps" WHERE "TenantId" = {tenantId} AND "SensorId" = {sensorId}
+                AND "LastSlotUtc" >= bins."FromUtc" AND "FirstSlotUtc" < bins."ToExclusiveUtc"
+            ) AS gaps
+            ORDER BY bins."FromUtc"
+            """).ToArrayAsync(ct).ConfigureAwait(false);
+    }
+
+    private IQueryable<SensorPollRecord> HistoryRows(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
+        DateTimeOffset toExclusiveUtc) => db.SensorPolls.AsNoTracking().Where(row => row.TenantId == tenantId &&
+            row.SensorId == sensorId && row.SlotUtc >= fromUtc && row.SlotUtc < toExclusiveUtc && row.CompletedAtUtc != null);
+
+    private static SensorSample ToSample(SensorPollRecord row) => new(row.PollId, row.DefinitionRevision,
+        new(row.SourceKind, row.AgentId), row.Trigger, row.SlotUtc, row.ObservedAtUtc!.Value,
+        row.CompletedAtUtc!.Value, ReadResult(row.ResultJson) ?? throw new InvalidDataException("sensor_sample_empty"));
+
+    private static void RequireHistoryRange(DateTimeOffset fromUtc, DateTimeOffset toExclusiveUtc)
+    {
+        if (fromUtc >= toExclusiveUtc || toExclusiveUtc - fromUtc > TimeSpan.FromDays(SensorLimits.RawRetentionDays))
+            throw new SensorValidationException("sensor_invalid_history_range");
+    }
+
+    private IQueryable<ListRow> ListRows(int tenantId)
+    {
+        var now = timeProvider.GetUtcNow();
+        return from sensor in ActiveDefinitions(tenantId).AsNoTracking()
+            join current in db.SensorLatest.AsNoTracking() on
+                new { sensor.TenantId, sensor.SensorId, DefinitionRevision = sensor.Revision }
+                equals new { current.TenantId, current.SensorId, current.DefinitionRevision } into results
+            from latest in results.DefaultIfEmpty()
+            select new ListRow(sensor.SensorId, sensor.Revision, sensor.Name, sensor.Kind, sensor.SourceKind,
+                sensor.AgentId, sensor.TargetLabel, sensor.Tags, !sensor.Enabled ? SensorState.Paused :
+                    latest == null || latest.FreshUntilUtc < now ? SensorState.Unknown :
+                    latest.Outcome == SensorOutcome.Up ?
+                        (db.MonitoringSeries.Any(series => series.TenantId == tenantId && series.RuleId == sensor.SensorId &&
+                            series.ResourceKey.StartsWith(SensorMonitoringRule.ResourcePrefix) &&
+                            (series.ActiveOccurrenceId != null || series.Phase == MonitoringPhase.Pending))
+                            ? SensorState.Degraded : SensorState.Up) :
+                    latest.Outcome == SensorOutcome.Down ? SensorState.Down : SensorState.Unknown,
+                latest == null ? null : latest.ReceivedAtUtc, latest == null ? null : latest.ResultJson, sensor.NextSlotUtc,
+                latest == null ? null : latest.LastKnownOutcome, latest == null ? null : latest.LastKnownAtUtc);
+    }
+
+    private static string EscapeLike(string input) => input.Replace("\\", "\\\\", StringComparison.Ordinal)
+        .Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
+
+    private sealed record ListRow(Guid SensorId, long Revision, string Name, SensorKind Kind, SensorSourceKind SourceKind,
+        Guid? AgentId, string TargetLabel, string[] Tags, SensorState State, DateTimeOffset? LastPollUtc, string? ResultJson,
+        DateTimeOffset? NextSlotUtc, SensorOutcome? LastKnownOutcome, DateTimeOffset? LastKnownAtUtc);
+}
