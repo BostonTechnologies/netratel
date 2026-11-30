@@ -1592,10 +1592,17 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             entity.Property(x => x.RequestedCapabilitiesJson).IsRequired();
             entity.Property(x => x.GrantedCapabilitiesJson).IsRequired();
             entity.Property(x => x.State).HasMaxLength(64).IsRequired();
-            entity.Property(x => x.LifecycleRevision).HasPrecision(20, 0);
+            entity.Property(x => x.LifecycleRevision).HasPrecision(20, 0).IsConcurrencyToken();
             entity.Property(x => x.TargetInventorySequence).HasPrecision(20, 0);
             entity.Property(x => x.TerminalReasonCode).HasMaxLength(128);
+            entity.Property(x => x.V3OperatorLoginSession).HasMaxLength(256);
+            entity.Property(x => x.V3LogonFingerprint).HasMaxLength(64);
+            entity.Property(x => x.V3RequestReason).HasMaxLength(256);
             entity.HasIndex(x => new { x.TenantId, x.AgentId, x.OpenRequestId }).IsUnique();
+            entity.HasIndex(x => new { x.TenantId, x.AgentId, x.TargetWindowsSessionId })
+                .HasDatabaseName("UX_RemoteSupportV3_ActiveTarget")
+                .IsUnique()
+                .HasFilter("\"ContractVersion\" = 3 AND \"TerminalAtUtc\" IS NULL");
             entity.HasIndex(x => new { x.TenantId, x.AgentId, x.CreatedAtUtc });
             entity.HasIndex(x => new { x.TenantId, x.InitiatingOperatorId, x.UpdatedAtUtc });
             entity.HasIndex(x => x.ExpiresAtUtc);

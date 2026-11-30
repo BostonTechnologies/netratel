@@ -1,0 +1,152 @@
+using Akka.Actor;
+using Akka.Configuration;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NetRatel.Akka.RemoteSupport;
+using NetRatel.Application.RemoteSupport;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.RemoteSupport;
+using Xunit;
+
+namespace NetRatel.Tests.Infrastructure;
+
+[Collection(PostgreSqlPersistenceCollection.Name)]
+public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceFixture fixture)
+{
+    [Fact]
+    public async Task Exact_consent_current_owner_and_render_are_required_before_viewing()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var services = await CreateStoreAsync(token);
+        var store = services.GetRequiredService<RemoteSupportLifecycleStore>();
+        // Use the remoting serializer in a local ActorSystem to check the sharding message contracts.
+        var system = ActorSystem.Create("remote-support-v3-test",
+            ConfigurationFactory.ParseString("akka.actor.serialize-messages = on"));
+        try
+        {
+            var open = Request();
+            var key = Key(open);
+            var policy = new RemoteSupportV3Policy();
+            var props = RemoteSupportSessionActor.V3Props(store, store, () => policy, TimeSpan.FromSeconds(5), clustered: false);
+            var authority = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(store, null, props));
+            var start = new OpenRemoteSupportV3ByKey(key, open);
+            Task<RemoteSupportV3Result> Ask(RemoteSupportV3Envelope message) =>
+                authority.Ask<RemoteSupportV3Result>(message, TimeSpan.FromSeconds(8), token);
+
+            Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(start)).Disposition);
+            policy = CanaryPolicy(open.TenantId);
+            Assert.Equal(RemoteSupportV3State.AwaitingConsent, (await Ask(start)).Session?.State);
+            Assert.Equal(RemoteSupportV3Disposition.Duplicate, (await Ask(start)).Disposition);
+            Assert.Null((await Ask(new GetRemoteSupportV3(key with { TenantId = key.TenantId + 1 }, open.Operator))).Session);
+            Assert.Null((await Ask(new GetRemoteSupportV3(key, open.Operator with { LoginSession = "different-login" }))).Session);
+            Assert.Null(await ((IRemoteSupportLifecycleStore)store).LoadAsync(key, token));
+
+            var owner = Guid.NewGuid();
+            var acquire = new RemoteSupportV3RelayChange(key, Guid.NewGuid(), owner, 0, RemoteSupportV3RelayAction.Acquire);
+            Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(new ChangeRemoteSupportV3(acquire))).Disposition);
+            var approve = new RemoteSupportV3AgentChange(key, Guid.NewGuid(), open.Agent, open.Target, RemoteSupportV3AgentAction.AllowView);
+            var wrongTarget = approve with { Target = open.Target with { InventoryGeneration = open.Target.InventoryGeneration + 1 } };
+            var wrongAgent = approve with { Agent = open.Agent with { ConnectionEpoch = open.Agent.ConnectionEpoch - 1 } };
+            Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(new ChangeRemoteSupportV3(wrongTarget))).Disposition);
+            Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(new ChangeRemoteSupportV3(wrongAgent))).Disposition);
+            Assert.Equal(RemoteSupportV3State.Preparing, (await Ask(new ChangeRemoteSupportV3(approve))).Session?.State);
+            var ready = approve with { RequestId = Guid.NewGuid(), Action = RemoteSupportV3AgentAction.Ready };
+            Assert.Equal(RemoteSupportV3State.AwaitingFirstFrame, (await Ask(new ChangeRemoteSupportV3(ready))).Session?.State);
+            var acquired = Assert.IsType<RemoteSupportV3Session>((await Ask(new ChangeRemoteSupportV3(acquire))).Session);
+            Assert.Equal(RemoteSupportV3State.AwaitingFirstFrame, acquired.State);
+            Assert.Equal(1, acquired.RouteEpoch);
+
+            var rendered = acquire with { RequestId = Guid.NewGuid(), Epoch = acquired.RouteEpoch, Action = RemoteSupportV3RelayAction.FirstRender };
+            Assert.Equal(RemoteSupportV3Disposition.Rejected,
+                (await Ask(new ChangeRemoteSupportV3(rendered with { Owner = Guid.NewGuid() }))).Disposition);
+            Assert.Equal(RemoteSupportV3State.Viewing, (await Ask(new ChangeRemoteSupportV3(rendered))).Session?.State);
+            var disconnect = rendered with { RequestId = Guid.NewGuid(), Action = RemoteSupportV3RelayAction.Disconnect };
+            Assert.Equal(RemoteSupportV3State.Suspended, (await Ask(new ChangeRemoteSupportV3(disconnect))).Session?.State);
+            var reconnect = ready with
+            {
+                RequestId = Guid.NewGuid(), Action = RemoteSupportV3AgentAction.Reconnect,
+                Agent = new(Guid.NewGuid(), open.Agent.ConnectionEpoch + 1)
+            };
+            Assert.Equal(RemoteSupportV3State.AwaitingFirstFrame, (await Ask(new ChangeRemoteSupportV3(reconnect))).Session?.State);
+            var replacement = acquire with { Owner = Guid.NewGuid(), RequestId = Guid.NewGuid(), Epoch = acquired.RouteEpoch };
+            Assert.Equal(2, (await Ask(new ChangeRemoteSupportV3(replacement))).Session?.RouteEpoch);
+            Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(new ChangeRemoteSupportV3(rendered))).Disposition);
+            var stop = reconnect with { RequestId = Guid.NewGuid(), Action = RemoteSupportV3AgentAction.Stop };
+            var ended = Assert.IsType<RemoteSupportV3Session>((await Ask(new ChangeRemoteSupportV3(stop))).Session);
+            Assert.Equal(RemoteSupportV3State.Ended, ended.State);
+            Assert.Equal("local_stop", ended.FailureCode);
+            Assert.Null(ended.Route);
+            Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(new ChangeRemoteSupportV3(replacement))).Disposition);
+
+            await using var scope = services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var audit = await db.RemoteSupportAuditEvents.OrderBy(row => row.AuditSequence)
+                .Select(row => row.EventType).ToArrayAsync(token);
+            Assert.Equal(["requested", "awaiting_consent", "view_consent_granted", "target_ready", "route_acquired",
+                "first_render", "suspended", "reconnecting", "route_acquired", "ended"], audit);
+        }
+        finally
+        {
+            await system.Terminate();
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_reservation_and_lifecycle_commit_each_have_one_winner()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var services = await CreateStoreAsync(token);
+        var store = services.GetRequiredService<IRemoteSupportV3LifecycleStore>();
+        var request = Request();
+        var now = await store.GetTimeAsync(token);
+        var policy = CanaryPolicy(request.TenantId);
+        var first = Candidate(request, now, policy);
+        var second = Candidate(request with { RequestId = Guid.NewGuid() }, now, policy);
+        var opened = await Task.WhenAll(store.OpenAsync(first, token), store.OpenAsync(second, token));
+        Assert.Single(opened, result => result.Disposition == RemoteSupportV3Disposition.TargetBusy);
+        var winner = Assert.IsType<RemoteSupportV3Session>(
+            Assert.Single(opened, result => result.Disposition == RemoteSupportV3Disposition.Applied).Session);
+
+        var consent = new RemoteSupportV3AgentChange(winner.Key, Guid.NewGuid(), winner.Agent, winner.Target, RemoteSupportV3AgentAction.AllowView);
+        var accepted = Assert.IsType<RemoteSupportV3Commit>(RemoteSupportV3Transitions.Apply(winner, consent, now, policy));
+        var denied = Assert.IsType<RemoteSupportV3Commit>(RemoteSupportV3Transitions.Apply(winner,
+            consent with { RequestId = Guid.NewGuid(), Action = RemoteSupportV3AgentAction.DenyView }, now, policy));
+        Assert.Equal(RemoteSupportV3Disposition.Conflict,
+            (await store.CommitAsync(accepted with { ApplyBeforeUtc = now }, token)).Disposition);
+        var commits = await Task.WhenAll(store.CommitAsync(accepted, token), store.CommitAsync(denied, token));
+        var resulting = Assert.IsType<RemoteSupportV3Session>(
+            Assert.Single(commits, result => result.Disposition == RemoteSupportV3Disposition.Applied).Session);
+        Assert.Single(commits, result => result.Disposition == RemoteSupportV3Disposition.Conflict);
+        Assert.Equal(resulting.Revision, (await store.GetAsync(resulting.Key, token))?.Revision);
+        var expiry = Assert.IsType<RemoteSupportV3Commit>(RemoteSupportV3Transitions.Expire(
+            winner, winner.ConsentDeadlineUtc, policy));
+        Assert.Equal(RemoteSupportV3State.Expired, expiry.After.State);
+        Assert.Null(expiry.After.Route);
+
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        Assert.Equal(3, await db.RemoteSupportAuditEvents.CountAsync(token));
+    }
+
+    private async Task<ServiceProvider> CreateStoreAsync(CancellationToken token)
+    {
+        var connection = await fixture.CreateOrchestratorDatabaseAsync(token);
+        return new ServiceCollection()
+            .AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection))
+            .AddNetRatelRemoteSupportLifecycle()
+            .BuildServiceProvider();
+    }
+
+    private static OpenRemoteSupportV3 Request() =>
+        new(41, Guid.NewGuid(), Guid.NewGuid(), new("operator-a", "login-a"),
+            new(Guid.NewGuid(), 7), new(3, new string('A', 64), 4), "Display test");
+
+    private static RemoteSupportV3Policy CanaryPolicy(int tenant) => new() { Enabled = true, EnabledTenantIds = [tenant] };
+
+    private static RemoteSupportSessionKey Key(OpenRemoteSupportV3 request) =>
+        new(request.TenantId, request.AgentId, AkkaRemoteSupportV3Authority.SessionId(request));
+
+    private static RemoteSupportV3Session Candidate(OpenRemoteSupportV3 request, DateTimeOffset now, RemoteSupportV3Policy policy) =>
+        new(Key(request), request.RequestId, request.Operator, request.Agent, request.Target, request.Reason,
+            RemoteSupportV3State.AwaitingConsent, 2, now, now, now + policy.Lifetime, now + policy.ConsentTimeout);
+}

@@ -7387,6 +7387,7 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(256)");
 
                     b.Property<decimal>("LifecycleRevision")
+                        .IsConcurrencyToken()
                         .HasPrecision(20)
                         .HasColumnType("numeric(20,0)");
 
@@ -7431,6 +7432,39 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<long?>("V3AgentConnectionEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("V3AgentConnectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("V3ConsentDeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("V3LogonFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("V3OperatorLoginSession")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("V3ReconnectDeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("V3RequestReason")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<long?>("V3RouteEpoch")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTimeOffset?>("V3RouteExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("V3RouteOwner")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ExpiresAtUtc");
@@ -7439,6 +7473,11 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "AgentId", "OpenRequestId")
                         .IsUnique();
+
+                    b.HasIndex("TenantId", "AgentId", "TargetWindowsSessionId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_RemoteSupportV3_ActiveTarget")
+                        .HasFilter("\"ContractVersion\" = 3 AND \"TerminalAtUtc\" IS NULL");
 
                     b.HasIndex("TenantId", "InitiatingOperatorId", "UpdatedAtUtc");
 

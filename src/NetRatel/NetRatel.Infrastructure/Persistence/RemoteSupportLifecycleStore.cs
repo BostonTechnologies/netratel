@@ -11,8 +11,8 @@ namespace NetRatel.Infrastructure.Persistence;
 /// It is intentionally registered only behind the actor-facing application
 /// contract; HTTP and gRPC adapters do not receive this type.
 /// </summary>
-public sealed class RemoteSupportLifecycleStore(
-    IServiceScopeFactory scopeFactory) : IRemoteSupportLifecycleStore
+public sealed partial class RemoteSupportLifecycleStore(
+    IServiceScopeFactory scopeFactory) : IRemoteSupportLifecycleStore, IRemoteSupportV3LifecycleStore
 {
     private const string OpenRequestConstraint = "IX_RemoteSupportSessions_TenantId_AgentId_OpenRequestId";
 
@@ -33,7 +33,8 @@ public sealed class RemoteSupportLifecycleStore(
             .SingleOrDefaultAsync(record =>
                 record.TenantId == command.TenantId &&
                 record.AgentId == command.AgentId &&
-                record.OpenRequestId == command.RequestId,
+                record.OpenRequestId == command.RequestId &&
+                record.ContractVersion != RemoteSupportV3Session.ContractVersion,
                 cancellationToken)
             .ConfigureAwait(false);
         if (existing is not null)
@@ -88,7 +89,8 @@ public sealed class RemoteSupportLifecycleStore(
                 .SingleAsync(item =>
                     item.TenantId == command.TenantId &&
                     item.AgentId == command.AgentId &&
-                    item.OpenRequestId == command.RequestId,
+                    item.OpenRequestId == command.RequestId &&
+                    item.ContractVersion != RemoteSupportV3Session.ContractVersion,
                     cancellationToken)
                 .ConfigureAwait(false);
             return await ExistingOpenAsync(db, raced, command, cancellationToken).ConfigureAwait(false);
@@ -114,7 +116,8 @@ public sealed class RemoteSupportLifecycleStore(
         var record = await db.RemoteSupportSessions.SingleOrDefaultAsync(item =>
                 item.Id == transition.Session.RemoteSupportSessionId &&
                 item.TenantId == transition.Session.TenantId &&
-                item.AgentId == transition.Session.AgentId,
+                item.AgentId == transition.Session.AgentId &&
+                item.ContractVersion != RemoteSupportV3Session.ContractVersion,
                 cancellationToken)
             .ConfigureAwait(false);
         if (record is null)
@@ -180,7 +183,8 @@ public sealed class RemoteSupportLifecycleStore(
             .AsNoTracking()
             .Where(item => item.RemoteSupportSessionId == session.RemoteSupportSessionId &&
                 item.TenantId == session.TenantId && item.AgentId == session.AgentId &&
-                item.AuditSequence > afterAuditSequence)
+                item.AuditSequence > afterAuditSequence &&
+                item.ContractVersion != RemoteSupportV3Session.ContractVersion)
             .OrderBy(item => item.AuditSequence)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -222,7 +226,8 @@ public sealed class RemoteSupportLifecycleStore(
         db.RemoteSupportSessions.AsNoTracking().SingleOrDefaultAsync(item =>
             item.Id == session.RemoteSupportSessionId &&
             item.TenantId == session.TenantId &&
-            item.AgentId == session.AgentId,
+            item.AgentId == session.AgentId &&
+            item.ContractVersion != RemoteSupportV3Session.ContractVersion,
             cancellationToken);
 
     private static RemoteSupportAuditEventRecord NewAudit(
