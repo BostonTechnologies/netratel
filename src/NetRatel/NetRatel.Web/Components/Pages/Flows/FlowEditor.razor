@@ -134,7 +134,7 @@
             @if (_showProperties)
             {
                 <aside class="flow-properties @(_propertiesPinned ? "docked" : "overlay")" aria-label="Node properties" data-testid="flow-properties">
-                    <header @ref="_propertiesHeader" tabindex="-1"><h3>@(SelectedDefinition?.Name ?? "Node properties")</h3><div class="flow-editor-actions">
+                    <header id="@_propertiesHeaderId" tabindex="-1"><h3>@(SelectedDefinition?.Name ?? "Node properties")</h3><div class="flow-editor-actions">
                         <MudTooltip Text="@(_propertiesPinned ? "Overlay properties" : "Dock properties")"><MudIconButton Icon="@Icons.Material.Filled.PushPin" Color="@(_propertiesPinned ? Color.Primary : Color.Default)" Size="MudBlazor.Size.Small" OnClick="() => _propertiesPinned = !_propertiesPinned" aria-label="@(_propertiesPinned ? "Overlay properties" : "Dock properties")" aria-pressed="@(_propertiesPinned ? "true" : "false")" data-testid="flow-properties-pin" /></MudTooltip>
                         <MudTooltip Text="Close properties"><MudIconButton Icon="@Icons.Material.Filled.Close" Size="MudBlazor.Size.Small" OnClick="ClosePropertiesAsync" aria-label="Close properties" data-testid="flow-properties-close" /></MudTooltip>
                     </div></header>
@@ -320,6 +320,7 @@
     private DotNetObjectReference<FlowEditor>? _shellReference;
     private readonly string _shellId = "flow-editor-" + Guid.NewGuid().ToString("N");
     private string _previewId => _shellId + "-preview";
+    private string _propertiesHeaderId => _shellId + "-properties-header";
     private bool _paletteCollapsed;
     private string _paletteQuery = "";
     private IEnumerable<FlowNodeKind> PaletteKinds => (_adapter?.SchemaVersion == FlowGraphV2Limits.SchemaVersion ? FlowNodeCatalogue.Nodes.Select(node => node.Kind) : _nodeKinds).Where(kind => string.IsNullOrWhiteSpace(_paletteQuery) ||
@@ -339,7 +340,6 @@
     private int _generation;
     private MudIconButton? _closeButton;
     private MudDialog? _leaveDialog, _deleteDialog;
-    private ElementReference _propertiesHeader;
     private string _sampleRule = "Disk capacity", _sampleClient = "Sample client", _sampleResource = "/", _sampleMetric = "disk.used.percent", _sampleSeverity = "warning", _sampleService = "";
     private double? _sampleValue = 95;
     private readonly Guid _sampleAgentId = Guid.NewGuid(), _sampleRuleId = Guid.NewGuid();
@@ -391,7 +391,12 @@
         }
         if (_showDryRun && _module is not null) await _module.InvokeVoidAsync("showPreview", _shellId, _previewId);
         if (_historyFocusPending && _canvas?.IsReady == true) { _historyFocusPending = false; await _canvas.FocusAsync(); }
-        else if (_propertiesFocusPending && _showProperties) { _propertiesFocusPending = false; _focusPending = false; await _propertiesHeader.FocusAsync(); }
+        else if (_propertiesFocusPending && _showProperties && _module is not null)
+        {
+            _propertiesFocusPending = false;
+            _focusPending = false;
+            await _module.InvokeVoidAsync("focus", _propertiesHeaderId);
+        }
         else if (_focusPending && !_loading && _closeButton is not null) { _focusPending = false; await _closeButton.FocusAsync(); }
     }
     private async Task ToggleFocusAsync()
