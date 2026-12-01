@@ -649,6 +649,8 @@ public sealed class AkkaJobAuthorityServiceTests
         public Task<JobRunInfo?> GetAsync(ulong id, CancellationToken ct = default) => Task.FromResult(Run?.Id == id ? Run : null);
         public Task<JobRunDetails?> GetDetailsAsync(ulong id, CancellationToken ct = default) => Task.FromResult<JobRunDetails?>(Run?.Id == id && Step is not null ? new(Run, Steps.ToArray(), Activity is null ? [] : [Activity]) : Run?.Id == id ? new(Run, [], []) : null);
         public Task<IReadOnlyList<JobRunInfo>> ListAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<JobRunInfo>>(Run is null ? [] : [Run]);
+        public Task<IReadOnlyList<JobRunInfo>> ListHistoryPageAsync(long[] runIds, int?[] authorizedTenants, CancellationToken ct = default)
+            => throw new NotSupportedException();
         public Task DeleteAsync(ulong id, CancellationToken ct = default) => Task.CompletedTask;
         public Task<JobTaskActivityInfo?> GetActivityByIdAsync(ulong id, CancellationToken ct = default) => Task.FromResult(Activity);
         public Task<JobTaskActivityInfo?> GetActivityByRequestIdAsync(string id, CancellationToken ct = default) => Task.FromResult(Activity);

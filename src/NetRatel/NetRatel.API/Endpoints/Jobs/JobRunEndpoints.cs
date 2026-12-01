@@ -63,13 +63,9 @@ public static partial class JobRunEndpoints
             if (!await CanManageAsync(http, access, run.TenantId, ct)) return Results.Forbid();
             return Results.Ok(await MapCurrentAsync(run, runs, tenants, db, ct));
         });
-        group.MapGet("/query", async (HttpContext http, [FromServices] IEffectiveAccessService access, IJobRunService runs, IJobDefinitionService jobs, ITenantService tenants, [FromServices] OrchestratorDbContext db, [FromQuery] ulong? jobId, [FromQuery] int? tenantId, [FromQuery] Guid? agentId, [FromQuery] string? search, [FromQuery] JobRunStatusDto? status, [FromQuery] int page = 0, [FromQuery] int pageSize = 20, CancellationToken ct = default) =>
-        {
-            var all = await FilterAuthorizedAsync(await BuildAsync(runs, jobs, tenants, db, ct), http.User, access, ct);
-            var q = all.Where(x => (!jobId.HasValue || x.JobId == jobId) && (!tenantId.HasValue || x.TenantId == tenantId) && (!agentId.HasValue || x.AgentId == agentId) && (!status.HasValue || x.Status == status));
-            if (!string.IsNullOrWhiteSpace(search)) q = q.Where(x => $"{x.JobName} {x.TenantDisplayName} {x.ClientDisplayName} {x.Id}".Contains(search, StringComparison.OrdinalIgnoreCase));
-            var total = q.Count(); return Results.Ok(new PagedJobRunsDto(q.OrderByDescending(x => x.CreatedAtMicros).Skip(Math.Max(0, page) * Math.Clamp(pageSize, 1, 100)).Take(Math.Clamp(pageSize, 1, 100)).ToList(), total));
-        });
+        group.MapGet("/query", QueryHistoryAsync)
+            .WithSummary("Query job run history")
+            .WithDescription("Returns a zero-based page of top-level runs and the filtered total. Requires job management access to each run's scope. Supports job, tenant, agent, status, environment, folder and literal text filters. Runs sort newest first with run ID as the tie-breaker. Page size is limited to 100.");
         group.MapGet("/{id:long}/steps", async (ulong id, HttpContext http, [FromServices] IEffectiveAccessService access, IJobRunService runs, [FromServices] OrchestratorDbContext db, CancellationToken ct) =>
         {
             var detail = await runs.GetDetailsAsync(id, ct); if (detail is null) return Results.NotFound();

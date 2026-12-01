@@ -115,10 +115,27 @@ public sealed class JobRunService(OrchestratorDbContext db, IDataProtectionProvi
     {
         await ProtectLegacyAsync(null, ct);
         var rows = await _db.JobRuns.AsNoTracking().Where(x => x.ParentRunId == null).OrderByDescending(x => x.CreatedAtUtc).ToListAsync(ct);
+        return await ProjectHistoryAsync(rows, ct);
+    }
+
+    public async Task<IReadOnlyList<JobRunInfo>> ListHistoryPageAsync(
+        long[] runIds, int?[] authorizedTenants, CancellationToken ct = default)
+    {
+        if (runIds.Length == 0) return [];
+        var page = _db.JobRuns.Where(row => row.ParentRunId == null &&
+            runIds.Contains(row.Id) && authorizedTenants.Contains(row.TenantId));
+        await ProtectLegacyRowsAsync(page, ct);
+        return await ProjectHistoryAsync(await page.AsNoTracking().ToListAsync(ct), ct);
+    }
+
+    private async Task<IReadOnlyList<JobRunInfo>> ProjectHistoryAsync(List<JobRunRecord> rows, CancellationToken ct)
+    {
         var aggregateIds = rows.Where(row => row.IsAggregate).Select(row => row.Id).ToArray();
+        if (aggregateIds.Length == 0) return rows.Select(Map).ToList();
         var counts = await _db.Set<JobRunNodeRecord>().AsNoTracking().Where(node => aggregateIds.Contains(node.ParentRunId))
             .GroupBy(node => new { node.ParentRunId, node.State }).Select(group => new { group.Key.ParentRunId, group.Key.State, Count = group.Count() }).ToArrayAsync(ct);
-        return rows.Select(row => row.IsAggregate ? Map(row) with { NodeCounts = Counts(counts.Where(count => count.ParentRunId == row.Id)
+        var byRun = counts.ToLookup(count => count.ParentRunId);
+        return rows.Select(row => row.IsAggregate ? Map(row) with { NodeCounts = Counts(byRun[row.Id]
             .ToDictionary(count => count.State, count => count.Count)) } : Map(row)).ToList();
     }
 
@@ -720,11 +737,12 @@ public sealed class JobRunService(OrchestratorDbContext db, IDataProtectionProvi
         }
     }
 
-    private async Task ProtectLegacyAsync(long? runId, CancellationToken ct)
+    private Task ProtectLegacyAsync(long? runId, CancellationToken ct) =>
+        ProtectLegacyRowsAsync(runId is { } id ? _db.JobRuns.Where(row => row.Id == id) : _db.JobRuns, ct);
+
+    private async Task ProtectLegacyRowsAsync(IQueryable<JobRunRecord> runs, CancellationToken ct)
     {
-        var query = _db.JobRuns.Where(x => x.ProtectedExecutionJson == null);
-        if (runId.HasValue) query = query.Where(x => x.Id == runId.Value);
-        var rows = await query.ToListAsync(ct);
+        var rows = await runs.Where(row => row.ProtectedExecutionJson == null).ToListAsync(ct);
         if (rows.Count == 0) return;
         // Archival saves and terminal-hash rebinding form one migration unit.
         // A crash must not commit masked task rows against the old proven hash.
