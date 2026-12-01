@@ -10,7 +10,7 @@ namespace NetRatel.Akka.RemoteSupport;
 /// ordering and fencing; the durable PostgreSQL projection is its recovery and
 /// audit boundary. It deliberately has no signalling or media payload surface.
 /// </summary>
-public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
+public sealed partial class RemoteSupportSessionActor : ReceiveActor, IWithTimers
 {
     private static readonly object ExpiryTimerKey = new();
     private static readonly object TransitionTimerKey = new();
@@ -42,10 +42,23 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
 
     /// <summary>Cluster-sharded constructor. The first routed envelope fences the entity identity.</summary>
     public RemoteSupportSessionActor(IRemoteSupportLifecycleStore store)
+        : this(store, null, null, default, false)
+    {
+    }
+
+    public RemoteSupportSessionActor(
+        IRemoteSupportLifecycleStore store, IRemoteSupportV3LifecycleStore? v3Store,
+        Func<RemoteSupportV3Policy>? v3Policy, TimeSpan operationTimeout, bool clustered)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        Timers = null!;
 
+        if (v3Store is not null && v3Policy is not null)
+        {
+            RegisterV3(v3Store, v3Policy, operationTimeout, clustered);
+            return;
+        }
+
+        Timers = null!;
         ReceiveAsync<GetRemoteSupportSession>(async message =>
         {
             var replyTo = Sender;
@@ -413,7 +426,7 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
         });
     }
 
-    public ITimerScheduler Timers { get; set; }
+    public ITimerScheduler Timers { get; set; } = null!;
 
     public static Props Props(RemoteSupportSessionKey session, IRemoteSupportLifecycleStore store) =>
         global::Akka.Actor.Props.Create(() => new RemoteSupportSessionActor(session, store));

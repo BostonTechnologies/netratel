@@ -17,9 +17,20 @@ public sealed class RemoteSupportSessionRouterActor : ReceiveActor
     private readonly IActorRef? _shardRegion;
 
     public RemoteSupportSessionRouterActor(IRemoteSupportLifecycleStore store, IActorRef? shardRegion = null)
+        : this(store, shardRegion, null)
+    {
+    }
+
+    public RemoteSupportSessionRouterActor(IRemoteSupportLifecycleStore store, IActorRef? shardRegion, Props? v3Entity)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _shardRegion = shardRegion;
+        if (v3Entity is not null)
+        {
+            Receive<RemoteSupportV3Envelope>(message => RouteV3(message, v3Entity));
+            return;
+        }
+
         ReceiveAsync<OpenRemoteSupportSession>(async message =>
         {
             var replyTo = Sender;
@@ -154,6 +165,24 @@ public sealed class RemoteSupportSessionRouterActor : ReceiveActor
 
     public static Props Props(IRemoteSupportLifecycleStore store, IActorRef shardRegion) =>
         global::Akka.Actor.Props.Create(() => new RemoteSupportSessionRouterActor(store, shardRegion));
+
+    internal static Props V3Props(IRemoteSupportLifecycleStore store, IActorRef? shardRegion, Props entity) =>
+        global::Akka.Actor.Props.Create(() => new RemoteSupportSessionRouterActor(store, shardRegion, entity));
+
+    private void RouteV3(RemoteSupportV3Envelope message, Props entity)
+    {
+        if (_shardRegion is not null)
+        {
+            _shardRegion.Forward(message);
+            return;
+        }
+
+        var name = CreateActorName(message.Session);
+        var child = Context.Child(name);
+        if (child.IsNobody())
+            child = Context.ActorOf(entity, name);
+        child.Forward(message);
+    }
 
     private IActorRef GetOrCreate(RemoteSupportSessionKey session)
     {

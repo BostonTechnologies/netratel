@@ -9,7 +9,9 @@ public static class RemoteSupportLifecycleRegistration
     public static IServiceCollection AddNetRatelRemoteSupportLifecycle(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.TryAddSingleton<IRemoteSupportLifecycleStore, RemoteSupportLifecycleStore>();
+        services.TryAddSingleton<RemoteSupportLifecycleStore>();
+        services.TryAddSingleton<IRemoteSupportLifecycleStore>(provider => provider.GetRequiredService<RemoteSupportLifecycleStore>());
+        services.TryAddSingleton<IRemoteSupportV3LifecycleStore>(provider => provider.GetRequiredService<RemoteSupportLifecycleStore>());
         return services;
     }
 }

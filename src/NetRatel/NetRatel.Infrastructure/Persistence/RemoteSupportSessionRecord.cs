@@ -25,4 +25,14 @@ public sealed class RemoteSupportSessionRecord
     public DateTimeOffset? ExpiresAtUtc { get; set; }
     public DateTimeOffset? TerminalAtUtc { get; set; }
     public string? TerminalReasonCode { get; set; }
+    public string? V3OperatorLoginSession { get; set; }
+    public string? V3LogonFingerprint { get; set; }
+    public string? V3RequestReason { get; set; }
+    public Guid? V3AgentConnectionId { get; set; }
+    public long? V3AgentConnectionEpoch { get; set; }
+    public DateTimeOffset? V3ConsentDeadlineUtc { get; set; }
+    public long? V3RouteEpoch { get; set; }
+    public Guid? V3RouteOwner { get; set; }
+    public DateTimeOffset? V3RouteExpiresAtUtc { get; set; }
+    public DateTimeOffset? V3ReconnectDeadlineUtc { get; set; }
 }

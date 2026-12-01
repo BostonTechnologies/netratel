@@ -18,6 +18,7 @@ using NetRatel.Akka.Hosting;
 using NetRatel.Akka.Observability;
 using NetRatel.Application.Commands;
 using NetRatel.Application.Presence;
+using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Application.Services;
 using NetRatel.Shared.Contracts.ComputerUse;
@@ -51,6 +52,10 @@ public static class NetRatelAkkaRuntimeRegistration
                 options.HeartbeatTimeout, options.AskTimeout).Validate();
         });
         services.AddNetRatelClientServicesPersistence();
+        services.AddOptions<RemoteSupportV3Policy>()
+            .Bind(configuration.GetSection(RemoteSupportV3Policy.SectionName))
+            .Validate(policy => policy.IsValid, "Remote Support V3 deadlines are outside the supported bounds.")
+            .ValidateOnStart();
         services.AddNetRatelAkkaActors(
             configuration[$"{NetRatelAkkaOptions.SectionName}:ActorSystemName"] ?? "NetRatel");
         services.AddGrpc();

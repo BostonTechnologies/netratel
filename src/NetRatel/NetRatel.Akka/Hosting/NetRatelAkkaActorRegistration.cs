@@ -7,6 +7,7 @@ using Akka.Hosting;
 using Akka.Remote.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using NetRatel.Akka.Commands;
 using NetRatel.Akka.Configuration;
 using NetRatel.Akka.Jobs;
@@ -69,6 +70,8 @@ public static class NetRatelAkkaActorRegistration
             var commandPersistence = serviceProvider.GetRequiredService<ICommandPersistenceStore>();
             var jobObservations = serviceProvider.GetRequiredService<IJobObservationStore>();
             var remoteSupportLifecycle = serviceProvider.GetRequiredService<IRemoteSupportLifecycleStore>();
+            var remoteSupportV3Store = serviceProvider.GetService<IRemoteSupportV3LifecycleStore>();
+            var remoteSupportV3Policy = serviceProvider.GetService<IOptionsMonitor<RemoteSupportV3Policy>>();
             var servicesStore = serviceProvider.GetRequiredService<IClientServicesStore>();
             var monitoringStore = serviceProvider.GetRequiredService<IMonitoringStore>();
             var monitoringConfiguration = serviceProvider.GetRequiredService<IMonitoringConfigurationStore>();
@@ -140,6 +143,18 @@ public static class NetRatelAkkaActorRegistration
                             : RemoteSupportSessionRouterActor.Props(remoteSupportLifecycle, remoteSupportShardRegion),
                         "remote-support-v2-lifecycle");
                     registry.Register<RemoteSupportSessionAuthorityRegion>(remoteSupportRegion);
+
+                    if (remoteSupportV3Store is not null && remoteSupportV3Policy is not null)
+                    {
+                        var props = RemoteSupportSessionActor.V3Props(remoteSupportLifecycle, remoteSupportV3Store,
+                            () => remoteSupportV3Policy.CurrentValue, options.AskTimeout, options.Cluster.IsClustered);
+                        var shard = options.Cluster.IsClustered
+                            ? ClusterSharding.Get(system).Start(RemoteSupportV3MessageExtractor.RegionName,
+                                props, ClusterShardingSettings.Create(system), new RemoteSupportV3MessageExtractor())
+                            : null;
+                        registry.Register<RemoteSupportV3Region>(system.ActorOf(
+                            RemoteSupportSessionRouterActor.V3Props(remoteSupportLifecycle, shard, props), "remote-support-v3-lifecycle"));
+                    }
                 });
         });
 
@@ -173,6 +188,12 @@ public static class NetRatelAkkaActorRegistration
         services.AddSingleton<IRemoteSupportLifecycleRouter>(serviceProvider =>
             new AkkaRemoteSupportLifecycleRouter(
                 serviceProvider.GetRequiredService<IRequiredActor<RemoteSupportSessionAuthorityRegion>>(),
+                serviceProvider.GetRequiredService<NetRatelAkkaOptions>().AskTimeout));
+        services.AddSingleton<IRemoteSupportV3Authority>(serviceProvider =>
+            new AkkaRemoteSupportV3Authority(
+                serviceProvider.GetRequiredService<IRequiredActor<RemoteSupportV3Region>>(),
+                serviceProvider.GetRequiredService<IRemoteSupportV3LifecycleStore>(),
+                serviceProvider.GetRequiredService<IOptionsMonitor<RemoteSupportV3Policy>>(),
                 serviceProvider.GetRequiredService<NetRatelAkkaOptions>().AskTimeout));
 
         services.AddSingleton<IMonitoringRuntime>(serviceProvider =>

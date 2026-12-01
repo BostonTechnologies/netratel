@@ -1,0 +1,149 @@
+using Akka.Actor;
+using Akka.Cluster.Sharding;
+using NetRatel.Application.RemoteSupport;
+using NetRatel.Shared.Contracts.RemoteSupport;
+
+namespace NetRatel.Akka.RemoteSupport;
+
+public sealed partial class RemoteSupportSessionActor
+{
+    private static readonly object V3TimerKey = new();
+    private bool _v3HasReservation;
+
+    internal static Props V3Props(
+        IRemoteSupportLifecycleStore legacyStore, IRemoteSupportV3LifecycleStore store, Func<RemoteSupportV3Policy> policy,
+        TimeSpan operationTimeout, bool clustered) =>
+        global::Akka.Actor.Props.Create(() => new RemoteSupportSessionActor(legacyStore, store, policy, operationTimeout, clustered));
+
+    private void RegisterV3(IRemoteSupportV3LifecycleStore store, Func<RemoteSupportV3Policy> policy,
+        TimeSpan operationTimeout, bool clustered)
+    {
+        Context.SetReceiveTimeout(TimeSpan.FromMinutes(2));
+        ReceiveAsync<RemoteSupportV3Envelope>(async message =>
+        {
+            var replyTo = Sender;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+            deadline.CancelAfter(operationTimeout);
+            try
+            {
+                replyTo.Tell(await HandleV3Async(message, store, policy(), deadline.Token));
+            }
+            catch (Exception exception)
+            {
+                replyTo.Tell(new Status.Failure(exception));
+            }
+        });
+        ReceiveAsync<V3Deadline>(async message =>
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+            deadline.CancelAfter(operationTimeout);
+            await HandleV3Async(new ExpireRemoteSupportV3(message.Session), store, policy(), deadline.Token);
+        });
+        Receive<ReceiveTimeout>(_ =>
+        {
+            if (_v3HasReservation)
+                return;
+            if (clustered)
+                Context.Parent.Tell(new Passivate(PoisonPill.Instance));
+            else
+                Context.Stop(Self);
+        });
+    }
+
+    private async Task<RemoteSupportV3Result> HandleV3Async(
+        RemoteSupportV3Envelope message, IRemoteSupportV3LifecycleStore store,
+        RemoteSupportV3Policy policy, CancellationToken cancellationToken)
+    {
+        if (!TryBindSession(message.Session))
+            return new(RemoteSupportV3Disposition.Rejected);
+
+        if (message is OpenRemoteSupportV3ByKey open)
+            return await OpenV3Async(open, store, policy, cancellationToken);
+
+        var snapshot = await store.GetAsync(message.Session, cancellationToken);
+        if (snapshot is null || message is GetRemoteSupportV3 get && get.Operator != snapshot.Operator)
+            return new(RemoteSupportV3Disposition.Missing);
+
+        var now = await store.GetTimeAsync(cancellationToken);
+        if (message is ChangeRemoteSupportV3
+            { Change: StopRemoteSupportV3 or RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } } stop &&
+            RemoteSupportV3Transitions.Apply(snapshot, stop.Change, now, policy) is { } localOrOperatorStop)
+        {
+            var stopped = await store.CommitAsync(localOrOperatorStop, cancellationToken);
+            ScheduleV3(stopped.Session ?? snapshot, now);
+            return stopped;
+        }
+
+        var expiry = RemoteSupportV3Transitions.Expire(snapshot, now, policy);
+        if (expiry is not null)
+        {
+            var expired = await store.CommitAsync(expiry, cancellationToken);
+            ScheduleV3(expired.Session ?? snapshot, now);
+            return message is ChangeRemoteSupportV3
+                ? new(RemoteSupportV3Disposition.Rejected)
+                : expired;
+        }
+
+        ScheduleV3(snapshot, now);
+        if (message is not ChangeRemoteSupportV3 update)
+            return new(RemoteSupportV3Disposition.Applied, snapshot);
+
+        var commit = RemoteSupportV3Transitions.Apply(snapshot, update.Change, now, policy);
+        if (commit is null)
+            return new(RemoteSupportV3Disposition.Rejected);
+
+        var result = await store.CommitAsync(commit, cancellationToken);
+        ScheduleV3(result.Session ?? snapshot, now);
+        return result;
+    }
+
+    private async Task<RemoteSupportV3Result> OpenV3Async(
+        OpenRemoteSupportV3ByKey open, IRemoteSupportV3LifecycleStore store, RemoteSupportV3Policy policy,
+        CancellationToken cancellationToken)
+    {
+        var request = open.Request;
+        if (!policy.Allows(request.TenantId) || !RemoteSupportV3Transitions.IsValid(request) ||
+            open.Session.TenantId != request.TenantId || open.Session.AgentId != request.AgentId)
+        {
+            return new(RemoteSupportV3Disposition.Rejected);
+        }
+
+        var now = await store.GetTimeAsync(cancellationToken);
+        var candidate = new RemoteSupportV3Session(open.Session, request.RequestId, request.Operator, request.Agent,
+            request.Target, request.Reason, RemoteSupportV3State.AwaitingConsent, 2,
+            now, now, now + policy.Lifetime, now + policy.ConsentTimeout);
+        var result = await store.OpenAsync(candidate, cancellationToken);
+        if (result is { Disposition: RemoteSupportV3Disposition.Duplicate, Session: { } replay })
+        {
+            var expiry = RemoteSupportV3Transitions.Expire(replay, now, policy);
+            if (expiry is not null)
+            {
+                var expired = await store.CommitAsync(expiry, cancellationToken);
+                result = expired.Session is { } latest
+                    ? new(RemoteSupportV3Disposition.Duplicate, latest)
+                    : expired;
+            }
+        }
+
+        if (result.Session is { } session)
+            ScheduleV3(session, now);
+        return result;
+    }
+
+    private void ScheduleV3(RemoteSupportV3Session session, DateTimeOffset now)
+    {
+        var next = RemoteSupportV3Transitions.NextDeadline(session);
+        _v3HasReservation = next.HasValue;
+        if (next is not { } deadline)
+        {
+            Timers.Cancel(V3TimerKey);
+            return;
+        }
+
+        var delay = deadline - now;
+        Timers.StartSingleTimer(V3TimerKey, new V3Deadline(session.Key),
+            delay > TimeSpan.Zero ? delay : TimeSpan.FromSeconds(1));
+    }
+
+    private sealed record V3Deadline(RemoteSupportSessionKey Session) : INotInfluenceReceiveTimeout;
+}
