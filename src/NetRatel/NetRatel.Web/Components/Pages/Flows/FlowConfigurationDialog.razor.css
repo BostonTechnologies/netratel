@@ -3,6 +3,7 @@
     max-width: none;
     max-height: calc(100dvh - 1.5rem);
     box-sizing: border-box;
+    margin: auto;
     padding: 0;
     overflow: hidden;
     border: 1px solid var(--mud-palette-divider);

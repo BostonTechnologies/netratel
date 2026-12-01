@@ -26,9 +26,9 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
             services.AddSingleton<IPromptLibraryApiService>(new OperatorWorkspacesResponsiveTests.PromptWorkspaceFixture(17, tenantName));
             services.AddSingleton<ISoftwareInventoryApiService, OperatorWorkspacesResponsiveTests.InventoryWorkspaceFixture>();
         });
-        await using var context = await browserFixture.Browser.NewContextAsync(new()
-        { ViewportSize = new() { Width = width, Height = height }, DeviceScaleFactor = scale });
-        var page = await context.NewPageAsync();
+        await using var context = scale == 2 ? await browserFixture.OpenAt200PercentZoomAsync() :
+            await browserFixture.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
+        var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync();
         var evidence = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? "TestResults/playwright";
         Directory.CreateDirectory(evidence);
         await VerifyAsync("ai-ops", "/ai/chat?tenantId=17", ["Chat", "Investigations", "Prompts"]);
@@ -37,6 +37,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         async Task VerifyAsync(string area, string path, string[] tabs)
         {
             await page.GotoAsync(host.BaseAddress + path);
+            Assert.Equal(scale, await page.EvaluateAsync<double>("window.devicePixelRatio"));
             var strip = page.GetByTestId(area + "-workspace-tabs");
             async Task<float[]> GeometryAsync()
             {
@@ -103,6 +104,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         await page.ReloadAsync();
         await Assertions.Expect(composer).ToHaveValueAsync(draft);
         await page.GetByRole(AriaRole.Button, new() { Name = "Discard draft", Exact = true }).ClickAsync();
+        await Assertions.Expect(composer).ToHaveValueAsync("");
         await page.ReloadAsync();
         await Assertions.Expect(composer).ToBeEnabledAsync();
         await Assertions.Expect(composer).ToHaveValueAsync("");

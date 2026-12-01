@@ -233,6 +233,49 @@ public sealed class FlowAuthoringFieldsTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Trigger_dialogs_keep_the_existing_128_selection_limits_and_saved_choices()
+    {
+        var definitions = Enumerable.Range(1, 128)
+            .Select(index => new FlowExecutionDefinitionReferenceDto(FlowExecutionSourceKind.Job, $"{index}"))
+            .ToArray();
+        var endpoints = Enumerable.Range(1, 128).Select(_ => Guid.NewGuid()).ToArray();
+        var node = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.ExecutionEvent, "Synthetic job events", new(0, 0))
+        {
+            ExecutionTrigger = new([FlowExecutionSourceKind.Job], [FlowExecutionOutcome.Failed], FlowExecutionScope.SelectedDefinitions)
+            { DefinitionReferences = definitions, AgentIds = endpoints }
+        };
+        _api.DefinitionSearch = (_, family, _, _, _, _) => Task.FromResult(new FlowExecutionDefinitionsPageDto(
+            [new(family, new("129", "Another synthetic job"))]));
+        _api.TargetSearch = (_, _, _, _, _, _) => Task.FromResult(new FlowExecutionTargetsPageDto(
+            [new(Guid.NewGuid(), "Another synthetic endpoint")]));
+        _api.TargetSelections = (_, _, ids, _) =>
+        {
+            Assert.Equal(endpoints, ids);
+            return Task.FromResult<IReadOnlyList<FlowExecutionTargetSelectionDto>>(
+                ids.Select(id => new FlowExecutionTargetSelectionDto(new(id, "Synthetic saved endpoint"), false)).ToArray());
+        };
+        var edits = 0;
+        var cut = Render<FlowExecutionTriggerFields>(p => p.Add(component => component.TenantId, 17)
+            .Add(component => component.Node, node).Add(component => component.Changed, _ => edits++));
+
+        await cut.Find("[data-testid=flow-trigger-manage-definitions]").ClickAsync();
+        await cut.Find("[data-testid=flow-definition-choice]").ClickAsync();
+        Assert.Contains("selection limit was reached", cut.Find("[role=alert]").TextContent, StringComparison.Ordinal);
+        await cut.Find("[data-testid=flow-definitions-selected-only]").ChangeAsync(new() { Value = true });
+        Assert.Equal(128, cut.FindAll("[data-testid=flow-trigger-definition]").Count);
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+
+        await cut.Find("[data-testid=flow-trigger-manage-endpoints]").ClickAsync();
+        await cut.Find("[data-testid=flow-target-choice]").ClickAsync();
+        Assert.Contains("selection limit was reached", cut.Find("[role=alert]").TextContent, StringComparison.Ordinal);
+        await cut.Find("[data-testid=flow-endpoints-selected-only]").ChangeAsync(new() { Value = true });
+        Assert.Contains("128 unavailable", cut.Markup, StringComparison.Ordinal);
+        Assert.Equal(128, cut.FindAll("[data-testid=flow-trigger-target]").Count);
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+        Assert.Equal(0, edits);
+    }
+
+    [Fact]
     public async Task Job_Action_Shows_Its_Bound_Target_And_Does_Not_Offer_Event_Target_Substitution()
     {
         var target = new FlowExecutionTargetDto(Guid.NewGuid(), "Synthetic bound job endpoint");

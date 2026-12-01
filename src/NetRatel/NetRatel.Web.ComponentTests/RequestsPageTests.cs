@@ -165,6 +165,25 @@ public class RequestsPageTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task RequestsPage_RecoversMissedRowsOnReconnectWithoutAnUpsert()
+    {
+        var stream = RenderRequestsWith(SampleRequestsJson());
+        var cut = RenderRequestsPage();
+        cut.WaitForAssertion(() => stream.HistoryReads.Should().BeGreaterThanOrEqualTo(2));
+        var missed = JsonSerializer.Deserialize<RequestDto>(
+            SampleRequestJson(24, "New", "Missed while disconnected", updated: "2026-05-13T13:30:00Z"),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+        await cut.InvokeAsync(() => stream.ReconnectWithoutEvent(missed));
+
+        cut.WaitForAssertion(() =>
+        {
+            cut.FindAll(".request-row").Should().HaveCount(2);
+            cut.Markup.Should().Contain("#24 - Missed while disconnected").And.Contain(">1 live<");
+        });
+    }
+
+    [Fact]
     public async Task RequestsPage_KeepsTheSameRequestExpandedWhenLiveUpdatesReorderRows()
     {
         var stream = RenderRequestsWith(JsonSerializer.Serialize(new[]
@@ -282,13 +301,17 @@ public class RequestsPageTests : AsyncBunitContext
             (JsonSerializer.Deserialize<RequestDto[]>(responseJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [])
                 .ToDictionary(row => row.Id));
 
-        public HttpClient CreateClient(string name) => new(new StubHandler(_rows)) { BaseAddress = new Uri("https://netratel.test") };
+        private int _historyReads;
+        public int HistoryReads => Volatile.Read(ref _historyReads);
+
+        public HttpClient CreateClient(string name) => new(new StubHandler(_rows, () => Interlocked.Increment(ref _historyReads)))
+        { BaseAddress = new Uri("https://netratel.test") };
 
         public void Upsert(RequestDto request) => _rows.AddOrUpdate(request.Id, request,
             (_, stored) => stored.Updated > request.Updated ? stored : request);
     }
 
-    private sealed class StubHandler(ConcurrentDictionary<int, RequestDto> rows) : HttpMessageHandler
+    private sealed class StubHandler(ConcurrentDictionary<int, RequestDto> rows, Action historyRead) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -302,6 +325,7 @@ public class RequestsPageTests : AsyncBunitContext
                 var selected = history.Skip((page - 1) * size).Take(size).Select(row => new RequestHistoryRow(
                     row.Id, row.SourceSystem, row.TargetClientIdentity ?? "", row.JobDefinitionId, row.ExecutionId, row.Status, row.Updated,
                     row.TargetTenantId, row.JobRunId, row.JobId, row.JobName, row.Logs.LastOrDefault())).ToArray();
+                historyRead();
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RequestHistoryPage(
                     selected, page, size, history.Length, new(history.Length, history.Count(row => row.Status is "New" or "Processing"),
                         history.Count(row => row.Status == "Success"), 0))) });
@@ -318,6 +342,7 @@ public class RequestsPageTests : AsyncBunitContext
         private Func<RequestDto, Task>? _handler;
 
         public bool IsConnected { get; private set; }
+        public int HistoryReads => history.HistoryReads;
         public event Action<bool>? ConnectionChanged;
 
         public async Task StartAsync(Func<RequestDto, Task> handler, CancellationToken ct = default)
@@ -340,6 +365,15 @@ public class RequestsPageTests : AsyncBunitContext
         {
             history.Upsert(request);
             return _handler?.Invoke(request) ?? throw new InvalidOperationException("Stream has not started.");
+        }
+
+        public void ReconnectWithoutEvent(RequestDto missed)
+        {
+            IsConnected = false;
+            ConnectionChanged?.Invoke(false);
+            history.Upsert(missed);
+            IsConnected = true;
+            ConnectionChanged?.Invoke(true);
         }
 
         public Task StopAsync()

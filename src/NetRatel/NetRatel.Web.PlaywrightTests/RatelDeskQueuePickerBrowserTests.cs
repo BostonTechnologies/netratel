@@ -61,9 +61,10 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
     }
 
     [Theory]
-    [InlineData(1366, 768, false)]
-    [InlineData(390, 844, true)]
-    public async Task Synthetic_report_opens_in_native_top_layer_and_restores_focus(int width, int height, bool fullscreen)
+    [InlineData(1366, 768, 1, false)]
+    [InlineData(390, 844, 1, true)]
+    [InlineData(640, 400, 2, true)]
+    public async Task Synthetic_report_opens_in_native_top_layer_and_restores_focus(int width, int height, int scale, bool fullscreen)
     {
         await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
         {
@@ -79,10 +80,11 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         var incident = saved.Draft.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
         var saves = fixture.FlowsData.SaveCalls;
 
-        await using var context = await browserFixture.Browser.NewContextAsync(new()
-        { ViewportSize = new() { Width = width, Height = height } });
-        var page = await context.NewPageAsync();
+        await using var context = scale == 2 ? await browserFixture.OpenAt200PercentZoomAsync() :
+            await browserFixture.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
+        var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync();
         await page.GotoAsync($"{fixture.BaseAddress}/flows?tenantId=17&draftId={saved.Id:D}&nodeId={incident.Id:D}");
+        Assert.Equal(scale, await page.EvaluateAsync<double>("window.devicePixelRatio"));
         if (fullscreen)
         {
             await page.GetByTestId("flow-focus").ClickAsync();
@@ -97,6 +99,10 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(report.Locator("iframe")).ToHaveAttributeAsync("sandbox", "");
         await Assertions.Expect(report.FrameLocator("iframe").GetByText("Synthetic incident evidence")).ToBeVisibleAsync();
         await Assertions.Expect(report.Locator("[data-flow-dialog-title]")).ToBeFocusedAsync();
+        var nodes = await page.GetByTestId("flow-node-title").CountAsync();
+        await page.Keyboard.PressAsync("Delete");
+        await page.Keyboard.PressAsync("Control+z");
+        await Assertions.Expect(page.GetByTestId("flow-node-title")).ToHaveCountAsync(nodes);
         for (var index = 0; index < 5; index++)
         {
             await page.Keyboard.PressAsync("Tab");
@@ -104,7 +110,8 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         }
         var bounds = (await report.BoundingBoxAsync())!;
         Assert.InRange(bounds.Width, Math.Min(width - 40, 900), width);
-        Assert.InRange(bounds.Height, 1, height);
+        Assert.InRange(bounds.Height, 1, await page.EvaluateAsync<float>("window.innerHeight"));
+        Assert.InRange(bounds.X, 1, width - bounds.Width);
         var directory = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? "TestResults/playwright";
         Directory.CreateDirectory(directory);
         await page.ScreenshotAsync(new() { Path = System.IO.Path.Combine(directory, $"flow-report-{width}x{height}.png") });
