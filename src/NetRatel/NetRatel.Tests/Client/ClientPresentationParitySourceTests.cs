@@ -8,7 +8,7 @@ namespace NetRatel.Tests.Client;
 public sealed class ClientPresentationParitySourceTests
 {
     [Fact]
-    public void ClientCards_PreserveHistoricalHierarchy_ThroughAkkaV2Actions()
+    public void ClientCards_PreserveHistoricalHierarchy_ThroughGatewayActions()
     {
         var source = ReadRepositoryFile("NetRatel.Web", "Components", "Pages", "Clients", "ClientCardGrid.razor");
         var launcher = ReadRepositoryFile("NetRatel.Web", "Services", "Clients", "ClientToolDialogLauncher.cs");
@@ -29,7 +29,7 @@ public sealed class ClientPresentationParitySourceTests
             "ClientToolDialogLauncher.TelemetryAsync",
             "ClientToolDialogLauncher.TerminalAsync",
             "ClientToolDialogLauncher.FilesAsync",
-            "GatewayRemoteSupportDialog",
+            "RemoteSupportV3Dialog",
             "telemetry-split-grid",
             ">Disk<");
         source.Should().NotContain("/api/v1/clients");

@@ -26,15 +26,16 @@ public sealed class RemoteSupportLegacyRetirementSourceTests
     }
 
     [Fact]
-    public void Current_clients_ui_uses_the_canonical_gateway_remote_support_dialog()
+    public void Current_clients_ui_uses_the_attended_remote_support_dialog()
     {
         var cardGrid = Read("src/NetRatel/NetRatel.Web/Components/Pages/Clients/ClientCardGrid.razor");
         var gridView = Read("src/NetRatel/NetRatel.Web/Components/Pages/Clients/ClientGridView.razor");
         var apiMap = Read("src/NetRatel/NetRatel.API/Endpoints/ApiEndpointRegistrationExtensions.cs");
 
-        cardGrid.Should().Contain("GatewayRemoteSupportDialog");
-        gridView.Should().Contain("GatewayRemoteSupportDialog");
+        cardGrid.Should().Contain("RemoteSupportV3Dialog").And.NotContain("GatewayRemoteSupportDialog");
+        gridView.Should().Contain("RemoteSupportV3Dialog").And.NotContain("GatewayRemoteSupportDialog");
         apiMap.Should().Contain("app.MapAgentRemoteSupportV2Endpoints();");
+        apiMap.Should().Contain("app.MapAgentRemoteSupportV3Endpoints();");
         apiMap.Should().NotContain("app.MapRemoteSupportEndpoints();");
 
         var gatewayEndpoints = Read("src/NetRatel/NetRatel.API/Endpoints/RemoteAccess/AgentRemoteSupportGatewayEndpoints.cs");

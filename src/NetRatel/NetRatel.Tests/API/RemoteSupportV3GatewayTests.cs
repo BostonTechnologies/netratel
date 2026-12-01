@@ -84,8 +84,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var ws = app.GetTestServer().CreateWebSocketClient();
             ws.ConfigureRequest = request =>
             {
-                request.Headers.Add("Origin", Origin);
-                request.Headers.Add("X-Test-Login", OperatorSession);
+                request.Headers.Origin = Origin;
+                request.Headers["X-Test-Login"] = OperatorSession;
             };
             using var viewer = await ws.ConnectAsync(new Uri($"ws://localhost{sessionPath}/viewer"), ct);
             await viewer.SendAsync(WebEncoders.Base64UrlDecode(ticket.Ticket).AsMemory(), WebSocketMessageType.Binary, true, ct);
