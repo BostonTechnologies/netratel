@@ -27,8 +27,15 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
         await using var h = await Harness.CreateAsync(postgres);
         await using (var scope = h.Provider.CreateAsyncScope())
             scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>().Database.HasPendingModelChanges().Should().BeFalse();
-        var published = await h.PublishAsync();
+        var originalDraft = FlowTestData.Graph();
+        var unpinned = originalDraft with { Nodes = originalDraft.Nodes.Select(node =>
+            node.Kind == FlowNodeKind.CreateIncident ? node with { ConnectorRevision = null } : node).ToArray() };
+        var published = await h.PublishAsync(unpinned);
         var current = (await h.Definitions.GetAsync(17, published.FlowId))!;
+        current.DraftMatchesPublishedVersion.Should().BeTrue();
+        published.SourceDraftRevision.Should().NotBeNull();
+        published.SourceDraftIdentity.Should().Be(FlowGraphSerialization.DraftIdentity(current.Name, current.Draft));
+        published.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident).ConnectorRevision.Should().Be(1);
         var edit = current.Draft with { Nodes = current.Draft.Nodes.Select(node => node.Kind == FlowNodeKind.MapIncident ? node with { Mapping = new("changed", "draft only") } : node).ToArray() };
         var writes = await Task.WhenAll(Enumerable.Range(0, 8).Select(index => h.Definitions.SaveDraftAsync(17, current.Id, new(current.Revision, $"edit-{index}", edit), "editor")));
         writes.Count(write => write.Disposition == FlowWriteDisposition.Stored).Should().Be(1);
@@ -39,6 +46,27 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
         (await h.Definitions.GetVersionAsync(17, published.Id))!.FlowId.Should().Be(current.Id);
         (await h.Definitions.GetVersionAsync(18, published.Id)).Should().BeNull();
         (await h.Definitions.SaveDraftAsync(18, current.Id, new(current.Revision, "foreign", edit), "editor")).Disposition.Should().Be(FlowWriteDisposition.NotFound);
+        var newer = writes.Single(write => write.Disposition == FlowWriteDisposition.Stored).Definition!;
+        newer.DraftMatchesPublishedVersion.Should().BeFalse();
+        (await h.Definitions.PublishAsync(17, current.Id, new(current.Revision), FlowTestData.Authority))
+            .Disposition.Should().Be(FlowWriteDisposition.Conflict);
+        var disabled = (await h.Definitions.SetEnabledAsync(17, current.Id, new(newer.Revision, false), "editor")).Definition!;
+        var second = (await h.Definitions.PublishAsync(17, current.Id, new(disabled.Revision), FlowTestData.Authority)).Version!;
+        var exact = (await h.Definitions.GetVersionAsync(17, second.Id))!;
+        exact.VersionNumber.Should().Be(2);
+        exact.SourceDraftRevision.Should().Be(disabled.Revision);
+        exact.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.MapIncident).Mapping!.TitleTemplate.Should().Be("changed");
+        exact.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident).ConnectorRevision.Should().Be(1);
+        (await h.Definitions.GetVersionAsync(17, published.Id))!.Graph.Should().BeEquivalentTo(published.Graph);
+        var latest = (await h.Definitions.GetAsync(17, current.Id))!;
+        latest.Enabled.Should().BeFalse();
+        latest.DraftMatchesPublishedVersion.Should().BeTrue();
+        await using (var scope = h.Provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            (await db.FlowRuns.CountAsync()).Should().Be(0);
+            (await db.FlowActions.CountAsync()).Should().Be(0);
+        }
         await using var connection = new NpgsqlConnection(h.Connection);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand("UPDATE \"FlowVersions\" SET \"ConfigurationHash\" = repeat('0',64) WHERE \"Id\" = @id", connection);

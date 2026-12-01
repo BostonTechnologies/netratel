@@ -15,4 +15,8 @@ public static class FlowGraphSerialization
         ? FlowJsonCanonical.Serialize(graph) : JsonSerializer.Serialize(graph, Json);
     public static string Hash(FlowGraphDto graph) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Serialize(graph))));
+
+    /// <summary>Identifies the authored draft before publication resolves and pins bindings.</summary>
+    public static string DraftIdentity(string name, FlowGraphDto graph) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FlowJsonCanonical.Serialize(new { Name = name.Trim(), Graph = graph }))));
 }

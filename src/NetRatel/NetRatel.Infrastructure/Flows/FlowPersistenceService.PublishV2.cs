@@ -13,7 +13,7 @@ namespace NetRatel.Infrastructure.Flows;
 public sealed partial class FlowPersistenceService
 {
     private async Task<FlowPublishResult> PublishSchemaTwoAsync(OrchestratorDbContext db, IServiceProvider services,
-        FlowDefinitionRecord row, FlowGraphDto graph, FlowExecutionAuthorityDto authority, IDbContextTransaction? transaction, CancellationToken ct)
+        FlowDefinitionRecord row, FlowGraphDto graph, string sourceDraftIdentity, FlowExecutionAuthorityDto authority, IDbContextTransaction? transaction, CancellationToken ct)
     {
         if (!FlowSchemaCapabilities.Current.ExecutableSchemas.Contains(FlowGraphV2Limits.SchemaVersion))
             return new(FlowWriteDisposition.Invalid, Code: "flow-runtime-schema-unavailable");
@@ -87,10 +87,10 @@ public sealed partial class FlowPersistenceService
         var version = new FlowVersionRecord { Id = versionId, FlowId = row.Id, TenantId = row.TenantId,
             VersionNumber = row.PublishedVersionNumber + 1, GraphJson = json,
             ConfigurationHash = FlowGraphSerialization.Hash(graph), PublishedBy = authority.PrincipalId,
+            SourceDraftRevision = row.Revision, SourceDraftIdentity = sourceDraftIdentity,
             PublishedAtUtc = await ActivationNowAsync(db, ct).ConfigureAwait(false), ProtectedExecutionPinsJson = capture.ProtectedPinsJson, ExecutionAuthorityJson = Serialize(authority) };
         db.FlowVersions.Add(version);
-        row.PublishedVersionId = version.Id; row.PublishedVersionNumber = version.VersionNumber; row.Revision++;
-        row.UpdatedAtUtc = version.PublishedAtUtc;
+        SetPublishedVersion(row, version);
         if (row.Enabled && row.EnabledSinceUtc is null) row.EnabledSinceUtc = version.PublishedAtUtc;
         Audit(db, row, authority.PrincipalId, "version-published");
         await db.SaveChangesAsync(ct).ConfigureAwait(false);

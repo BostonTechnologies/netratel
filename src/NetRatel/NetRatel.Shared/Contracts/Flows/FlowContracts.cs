@@ -118,10 +118,18 @@ public sealed record FlowEnabledRequest(long ExpectedRevision, bool Enabled);
 
 public sealed record FlowDefinitionDto(Guid Id, int TenantId, string Name, long Revision, bool Enabled,
     FlowGraphDto Draft, Guid? PublishedVersionId, int PublishedVersionNumber, DateTimeOffset UpdatedAtUtc,
-    FlowRunSummaryDto? LatestRun = null);
+    FlowRunSummaryDto? LatestRun = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DraftMatchesPublishedVersion { get; init; }
+}
 public sealed record FlowVersionDto(Guid Id, Guid FlowId, int TenantId, int VersionNumber, FlowGraphDto Graph,
     string ConfigurationHash, string PublishedBy, DateTimeOffset PublishedAtUtc)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SourceDraftRevision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceDraftIdentity { get; init; }
     public DateTimeOffset? FlowDeletedAtUtc { get; init; }
 }
 public sealed record FlowRunSummaryDto(Guid Id, Guid FlowId, Guid FlowVersionId, Guid EventId, Guid OccurrenceId,

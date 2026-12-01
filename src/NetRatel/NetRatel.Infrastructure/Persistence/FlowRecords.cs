@@ -16,6 +16,7 @@ public sealed class FlowDefinitionRecord
     public string DraftJson { get; set; } = "";
     public Guid? PublishedVersionId { get; set; }
     public int PublishedVersionNumber { get; set; }
+    public string? PublishedDraftIdentity { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
 }
@@ -29,6 +30,8 @@ public sealed class FlowVersionRecord
     public int VersionNumber { get; init; }
     public string GraphJson { get; init; } = "";
     public string ConfigurationHash { get; init; } = "";
+    public long? SourceDraftRevision { get; init; }
+    public string? SourceDraftIdentity { get; init; }
     public string PublishedBy { get; init; } = "";
     public DateTimeOffset PublishedAtUtc { get; init; }
 }
