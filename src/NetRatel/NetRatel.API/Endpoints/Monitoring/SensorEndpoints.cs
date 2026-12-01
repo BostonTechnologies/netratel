@@ -83,6 +83,10 @@ public static class SensorEndpoints
         Document<SensorProbeResult>(group.MapPost("/test", (int tenantId, SensorSettings body, HttpContext http,
             SensorApiService service, CancellationToken ct) => ExecuteAsync(() => service.TestAsync(tenantId, body, http.User, ct))),
             Run, "Test a sensor configuration", "Runs one approved probe with a redacted result. Test results are excluded from history and alert evaluation.");
+        Document<SensorTargetReview>(group.MapPost("/target-approval", (int tenantId, SensorSettings body, HttpContext http,
+            SensorApiService service, CancellationToken ct) => ExecuteAsync(() => service.ReviewTargetAsync(tenantId, body, http.User, ct))),
+            Manage, "Review sensor target approval",
+            "Checks the exact tenant, execution location, host and port without contacting the destination. Returns a public HTTP approval suggestion only to callers who can manage target policies.");
         Document<SensorHistoryPage>(group.MapGet("/{sensorId:guid}/history", (int tenantId, Guid sensorId, DateTimeOffset fromUtc,
             DateTimeOffset toExclusiveUtc, long? beforeOrdinal, int? limit, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.HistoryAsync(tenantId, sensorId, fromUtc, toExclusiveUtc, beforeOrdinal, limit ?? 50, http.User, ct))),
@@ -116,6 +120,11 @@ public static class SensorEndpoints
     {
         try { return Results.Ok(await execute().ConfigureAwait(false)); }
         catch (SensorValidationException error) { return Results.Problem(statusCode: 400, title: error.Code); }
+        catch (SensorAdmissionException error)
+        {
+            return Results.Problem(statusCode: 403, title: "sensor_authority_or_policy_denied",
+                extensions: new Dictionary<string, object?> { ["code"] = error.Code });
+        }
         catch (UnauthorizedAccessException) { return Results.Problem(statusCode: 403, title: "sensor_authority_or_policy_denied"); }
         catch (SecretProviderException) { return Results.Problem(statusCode: 422, title: "sensor_credential_unavailable"); }
         catch (SensorStoreException error)

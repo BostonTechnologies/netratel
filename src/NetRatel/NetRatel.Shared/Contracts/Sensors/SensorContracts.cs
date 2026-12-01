@@ -90,7 +90,11 @@ public sealed record SensorRangeQuery(DateTimeOffset FromUtc, DateTimeOffset ToE
 public sealed record SensorTenant(int TenantId, string Name);
 public sealed record SensorPermissions(bool CanManage, bool CanRun, bool CanApproveTargets);
 public sealed record SensorClientOption(Guid AgentId, string Name, string? Version, DateTimeOffset? LastSeenUtc,
-    bool Available, uint SupportedKinds);
+    bool Available, uint SupportedKinds)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HostName { get; init; }
+}
 
 public sealed record SensorListQuery(string? Search = null, SensorKind? Kind = null, SensorState? State = null,
     SensorSourceKind? Source = null, string? Tag = null, SensorSort Sort = SensorSort.Name, bool Descending = false,
@@ -117,6 +121,7 @@ public sealed record SensorTargetApproval([property: JsonRequired] SensorSource 
 
 public sealed record SensorTargetPolicyDefinition(Guid PolicyId, long Revision, SensorTargetApproval Approval);
 public sealed record SensorTargetPolicyWrite(long ExpectedRevision, SensorTargetApproval Approval);
+public sealed record SensorTargetReview(bool Approved, SensorTargetApproval? SuggestedApproval = null);
 
 public sealed record SensorMeasurements(double? TotalMilliseconds = null, int? HttpStatus = null,
     int? ResponseBytes = null, double? HeadersMilliseconds = null, double? ConnectMilliseconds = null,

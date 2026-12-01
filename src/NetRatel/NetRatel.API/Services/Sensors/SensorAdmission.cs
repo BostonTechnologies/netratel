@@ -27,13 +27,13 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
     {
         if (tenantId <= 0 || !await access.AuthorizeAsync(actor, permission, tenantId, ct).ConfigureAwait(false) ||
             !await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId, ct).ConfigureAwait(false))
-            throw new UnauthorizedAccessException("sensor_tenant_permission_required");
+            throw new SensorAdmissionException("sensor_tenant_permission_required");
     }
 
     public SensorAuthority Identity(ClaimsPrincipal actor)
     {
         var principalId = actor.FindFirstValue("netratel_principal_id");
-        if (string.IsNullOrWhiteSpace(principalId)) throw new UnauthorizedAccessException("sensor_stable_identity_required");
+        if (string.IsNullOrWhiteSpace(principalId)) throw new SensorAdmissionException("sensor_stable_identity_required");
         return new(principalId, actor.FindFirstValue("netratel_integration_credential_id"), delegatedPolicy.Captured);
     }
 
@@ -97,9 +97,37 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
         CancellationToken ct, SensorEgressRestrictions? restrictions = null)
     {
         var approval = await store.FindApprovalAsync(tenantId, settings.Source, settings.Target, ct).ConfigureAwait(false);
-        if (approval is null) throw new UnauthorizedAccessException("sensor_target_policy_required");
+        if (approval is null) throw new SensorAdmissionException("sensor_target_policy_required");
         RequireAllowedAddressScope(approval.Approval, restrictions ?? await RestrictionsAsync(ct).ConfigureAwait(false));
         return approval;
+    }
+
+    public async Task<SensorTargetReview> ReviewTargetAsync(ClaimsPrincipal actor, int tenantId, SensorSettings settings,
+        CancellationToken ct)
+    {
+        settings = SensorValidation.Normalize(settings);
+        await RequireClientAsync(tenantId, settings.Source, ct).ConfigureAwait(false);
+        var existing = await store.FindApprovalAsync(tenantId, settings.Source, settings.Target, ct).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            RequireAllowedAddressScope(existing.Approval, await RestrictionsAsync(ct).ConfigureAwait(false));
+            return new(true);
+        }
+
+        if (settings.Target is not HttpSensorTarget { Method: SensorHttpMethod.Get or SensorHttpMethod.Head, Authentication: null } http ||
+            !http.Headers.IsDefaultOrEmpty ||
+            !await AllowsAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false))
+            return new(false);
+
+        var endpoint = SensorValidation.Endpoint(http);
+        var suggestion = new SensorTargetApproval(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port);
+        var restrictions = await RestrictionsAsync(ct).ConfigureAwait(false);
+        var addresses = restrictions.AddressScope(suggestion);
+        if (!addresses.AllowsHost(suggestion.Host))
+            throw new SensorAdmissionException("sensor_destination_prohibited");
+        if (IPAddress.TryParse(suggestion.Host, out var literal) && !addresses.AllowsAddress(literal))
+            return new(false);
+        return new(false, suggestion);
     }
 
     public async Task<string?> ResolveSecretAsync(ClaimsPrincipal actor, int tenantId, SensorSettings settings,
@@ -132,7 +160,7 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
     {
         if (!await db.Agents.AsNoTracking().AnyAsync(agent => agent.TenantId == tenantId && agent.Id == agentId && agent.IsEnabled &&
             agent.RevokedAtUtc == null && agent.DeletedAtUtc == null && agent.SupersededAtUtc == null, ct).ConfigureAwait(false))
-            throw new UnauthorizedAccessException("sensor_client_unavailable");
+            throw new SensorAdmissionException("sensor_client_unavailable");
     }
 
     private static string? OriginHost(string? endpoint) => Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) &&
@@ -145,8 +173,13 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
         if (!policy.AllowsHost(approval.Host) ||
             IPAddress.TryParse(approval.Host, out var literal) && !policy.AllowsAddress(literal) ||
             approval.DnsResolver is { } resolver && !policy.AllowsAddress(SensorTargetPolicy.ParseResolver(resolver)))
-            throw new UnauthorizedAccessException("sensor_destination_prohibited");
+            throw new SensorAdmissionException("sensor_destination_prohibited");
     }
+}
+
+internal sealed class SensorAdmissionException(string code) : UnauthorizedAccessException(code)
+{
+    public string Code { get; } = code;
 }
 
 public sealed record SensorEgressRestrictions(string[] Hosts, string[] Networks)

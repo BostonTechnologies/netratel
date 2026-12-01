@@ -48,35 +48,56 @@ public sealed partial class SensorStore
         var now = await ScheduleTimeAsync(ct).ConfigureAwait(false);
         var agents = db.Agents.AsNoTracking().Where(agent => agent.TenantId == tenantId && agent.DeletedAtUtc == null &&
             agent.RevokedAtUtc == null && agent.IsEnabled && agent.SupersededAtUtc == null);
-        if (!string.IsNullOrWhiteSpace(search))
+        var names = db.Database.SqlQuery<SensorClientName>($"""
+            SELECT a."Id" AS "AgentId", NULLIF(btrim(a."FriendlyName"), '') AS "FriendlyName",
+                   NULLIF(NULLIF(btrim(a."Name"), ''), a."Id"::text) AS "Name",
+                   CASE WHEN jsonb_typeof(device.info -> 'hostName') = 'string'
+                        THEN NULLIF(left(btrim(device.info ->> 'hostName'), 160), '') END AS "HostName"
+            FROM "Agents" a
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb END AS info
+            ) device
+            WHERE a."TenantId" = {tenantId}
+            """);
+        var directory = from agent in agents
+                        join name in names on agent.Id equals name.AgentId
+                        select new { Agent = agent, Identity = name };
+        if (Guid.TryParse(search, out var selected))
+            directory = directory.Where(row => row.Agent.Id == selected);
+        else if (!string.IsNullOrWhiteSpace(search))
         {
             var pattern = "%" + EscapeLike(search.Trim()) + "%";
-            agents = agents.Where(agent => agent.Name != null && EF.Functions.ILike(agent.Name, pattern, "\\") ||
-                agent.FriendlyName != null && EF.Functions.ILike(agent.FriendlyName, pattern, "\\"));
+            directory = directory.Where(row =>
+                row.Identity.FriendlyName != null && EF.Functions.ILike(row.Identity.FriendlyName, pattern, "\\") ||
+                row.Identity.Name != null && EF.Functions.ILike(row.Identity.Name, pattern, "\\") ||
+                row.Identity.HostName != null && EF.Functions.ILike(row.Identity.HostName, pattern, "\\"));
         }
 
-        var options = from agent in agents
+        var options = from client in directory
+            let agent = client.Agent
             join capabilities in db.SensorClientCapabilities.AsNoTracking() on new { agent.TenantId, AgentId = agent.Id }
                 equals new { capabilities.TenantId, capabilities.AgentId } into known
             from capability in known.DefaultIfEmpty()
             join connections in db.ClientConnectionOwners.AsNoTracking() on new { agent.TenantId, AgentId = agent.Id }
                 equals new { connections.TenantId, connections.AgentId } into connected
             from connection in connected.DefaultIfEmpty()
-            let available = capability != null && connection != null && connection.Active && connection.PresenceExpiresAtUtc > now &&
+            let available = capability != null && connection != null && connection.Active && connection.AcceptanceGuardAtUtc != null && connection.PresenceExpiresAtUtc > now &&
                 connection.AuthenticationExpiresAtUtc > now && connection.ConnectionEpoch == capability.ConnectionEpoch &&
                 connection.ConnectionId == capability.ConnectionId
-            let name = agent.FriendlyName ?? agent.Name ?? ""
+            let name = client.Identity.FriendlyName ?? client.Identity.Name ?? client.Identity.HostName
             orderby available descending, name, agent.Id
             select new
             {
-                agent.Id, Name = name, agent.LastSeenUtc, Available = available,
+                agent.Id, Name = name, client.Identity.HostName, agent.LastSeenUtc, Available = available,
                 Version = capability == null ? null : capability.ClientVersion,
                 Supported = capability == null ? 0L : capability.SupportedKinds
             };
         var rows = await options.Take(limit).ToArrayAsync(ct).ConfigureAwait(false);
-        return rows.Select(row => new SensorClientOption(row.Id, row.Name.Length == 0 ? row.Id.ToString("D") : row.Name,
-            row.Version, row.LastSeenUtc, row.Available, checked((uint)row.Supported))).ToArray();
+        return rows.Select(row => new SensorClientOption(row.Id, row.Name ?? "Client " + row.Id.ToString("N")[..8],
+            row.Version, row.LastSeenUtc, row.Available, checked((uint)row.Supported)) { HostName = row.HostName }).ToArray();
     }
+
+    private sealed record SensorClientName(Guid AgentId, string? FriendlyName, string? Name, string? HostName);
 
     public async Task<bool> BindClientPolicyAsync(SensorPollLease lease, SensorTargetPolicyDefinition policy, CancellationToken ct)
     {
