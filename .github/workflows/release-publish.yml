@@ -9,6 +9,10 @@ on:
         description: Existing published release tag
         required: true
         type: string
+      recover_run_id:
+        description: Original publication run ID to finish using verified existing images
+        required: false
+        type: string
 
 concurrency:
   group: release-publish-${{ github.event.release.tag_name || inputs.tag }}
@@ -17,6 +21,7 @@ concurrency:
 env:
   GH_TOKEN: ${{ github.token }}
   RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  PUBLICATION_RECOVERY_RUN_ID: ${{ inputs.recover_run_id }}
 
 jobs:
   verify:
@@ -128,8 +133,14 @@ jobs:
           [[ -n "$run_id" ]] || \
             fail_verification "No successful tag-triggered Release build for '$tag' and commit '$revision' appeared within ${wait_seconds}s. Push the canonical tag and rerun publication."
 
-          python3 "$GITHUB_WORKSPACE/tooling/tools/ci/promote-release.py" registry-check \
-            --version "$version"
+          if [[ -n "$PUBLICATION_RECOVERY_RUN_ID" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main &&
+                "$PUBLICATION_RECOVERY_RUN_ID" =~ ^[1-9][0-9]*$ ]] || \
+              fail_verification "Publication recovery requires a numeric original run ID and dispatch from main."
+          else
+            python3 "$GITHUB_WORKSPACE/tooling/tools/ci/promote-release.py" registry-check \
+              --version "$version"
+          fi
           printf 'tag=%s\nversion=%s\nrevision=%s\nrun_id=%s\n' \
             "$tag" "$version" "$revision" "$run_id" >> "$GITHUB_OUTPUT"
       - name: Authenticate workflow artifact inputs before image publication
@@ -155,6 +166,7 @@ jobs:
   image:
     name: Publish ${{ matrix.component }}
     needs: verify
+    if: ${{ !inputs.recover_run_id }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -269,6 +281,7 @@ jobs:
   finish:
     name: Verify digests and publish release assets
     needs: [verify, image]
+    if: ${{ always() && needs.verify.result == 'success' && (needs.image.result == 'success' || (inputs.recover_run_id && needs.image.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -294,6 +307,7 @@ jobs:
         with:
           global-json-file: source/global.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.recover_run_id }}
         with:
           pattern: promoted-*-digest
           path: ${{ runner.temp }}/digests
@@ -308,6 +322,14 @@ jobs:
             --inputs "$RUNNER_TEMP/review-inputs" \
             --output "$RUNNER_TEMP/release-receipt.json" \
             --run-id "$RELEASE_RUN_ID"
+          if [[ -n "$PUBLICATION_RECOVERY_RUN_ID" ]]; then
+            python3 "$GITHUB_WORKSPACE/tooling/tools/ci/promote-release.py" recover-images \
+              --publication-run-id "$PUBLICATION_RECOVERY_RUN_ID" \
+              --inputs "$RUNNER_TEMP/review-inputs" \
+              --receipt "$RUNNER_TEMP/release-receipt.json" \
+              --state "$RUNNER_TEMP/promotion-state.json"
+            exit 0
+          fi
           python3 - <<'PY'
           import json
           import os
@@ -337,6 +359,7 @@ jobs:
           cd "$NETRATEL_RELEASE_SOURCE_ROOT"
           python3 "$GITHUB_WORKSPACE/tooling/tools/ci/promote-release.py" promote \
             --approve "${VERSION}@${REVISION}" \
+            --existing-images-only \
             --inputs "$RUNNER_TEMP/review-inputs" \
             --receipt "$RUNNER_TEMP/release-receipt.json" \
             --output "$RUNNER_TEMP/promoted-release" \

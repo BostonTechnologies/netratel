@@ -4198,7 +4198,9 @@ class DistributionTests(unittest.TestCase):
 
     def test_public_registry_guard_rejects_existing_release_tag(self):
         with patch.object(self.promotion, "public_registry_token", return_value=("bostontechnologies/netratel-api", "token")):
-            with patch.object(self.promotion.urllib.request, "urlopen"):
+            response = io.BytesIO()
+            response.headers = {"Docker-Content-Digest": "sha256:" + "a" * 64}
+            with patch.object(self.promotion.urllib.request, "urlopen", return_value=response):
                 with self.assertRaisesRegex(ValueError, "already exists"):
                     self.promotion.require_unused_release_tag("api", "0.1.0-rc.7")
             missing = HTTPError("https://ghcr.io", 404, "Not Found", {}, None)
@@ -4212,6 +4214,33 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid/unresolved"):
             self.promotion.validate_digests({name: "ghcr.io/example/image@sha256:REPLACE_AFTER_APPROVED_PUBLIC_RELEASE"
                                             for name in self.promotion.COMPONENTS})
+
+    def test_artifact_zip_uses_bounded_gateway_retries_and_reuses_the_same_bytes_on_the_runner(self):
+        zipped = b"synthetic artifact bytes"
+        first = self.root / "first.zip"
+        second = self.root / "second.zip"
+        failure = subprocess.CalledProcessError(1, ["gh", "api"], stderr=b"gh: HTTP 503")
+
+        unavailable = True
+
+        def retrieve(*_, stdout, **__):
+            nonlocal unavailable
+            if unavailable:
+                unavailable = False
+                raise failure
+            stdout.write(zipped)
+
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_TEMP": str(self.root)}),
+            patch.object(self.promotion.subprocess, "run", side_effect=retrieve) as fetch,
+            patch.object(self.promotion.time, "sleep") as sleep,
+        ):
+            self.promotion.download_artifact(431, first)
+            self.promotion.download_artifact(431, second)
+        self.assertEqual(fetch.call_count, 2)
+        sleep.assert_called_once_with(1)
+        self.assertEqual(first.read_bytes(), zipped)
+        self.assertEqual(second.read_bytes(), zipped)
 
     def test_promotion_uses_outputs_and_embeds_instructions_without_source_checkout(self):
         version = "0.1.0-rc.3"
@@ -5144,8 +5173,78 @@ class PublicationImageJournalTests(unittest.TestCase):
             with patch.object(self.promotion.urllib.request, "urlopen", side_effect=absent):
                 self.promotion.require_unused_release_tag("api", self.version)
             absent.close()
-            with patch.object(self.promotion.urllib.request, "urlopen", return_value=io.BytesIO(b"malformed manifest")), self.assertRaisesRegex(ValueError, "already exists"):
+            response = io.BytesIO(b"malformed manifest")
+            response.headers = {}
+            with patch.object(self.promotion.urllib.request, "urlopen", return_value=response), self.assertRaisesRegex(ValueError, "invalid manifest digest"):
                 self.promotion.require_unused_release_tag("api", self.version)
+
+    def test_recovery_requires_a_matching_scanned_immutable_tag_for_every_component(self):
+        artifacts = []
+        jobs = {1: [], 2: []}
+        tag = f"v{self.version}"
+        workflow = ".github/workflows/release-publish.yml"
+        run_path = f"repos/{self.promotion.REPOSITORY}/actions/runs/2020"
+        digests = {}
+        for index, component in enumerate(self.promotion.COMPONENTS):
+            attempt = 2 if component == "api" else 1
+            jobs[attempt].append({"name": f"Publish {component}", "steps": [
+                {"name": "Build, scan, and journal approved image before push", "conclusion": "success"},
+                {"name": "Preserve authenticated prepared image journal before registry write", "conclusion": "success"},
+                {"name": "Push approved image and journal exact published digest", "conclusion": "failure"},
+            ]})
+            digests[component] = f"sha256:{index:064x}"
+            repository = self.promotion.IMAGE_REPOSITORIES[component]
+            journal = {
+                "schema": "netratel.publication-image-journal.v1", "phase": "prepared", "imageDigest": None,
+                "component": component, "imageRepository": repository, "imageVersionTag": f"{repository}:{self.version}",
+                "repository": self.promotion.REPOSITORY, "tag": tag, "version": self.version, "revision": self.revision,
+                "inputReceipt": self.receipt, "resumeAuthority": False, "scannedLocalImageConfig": digests[component],
+                "publication": {"runId": 2020, "attempt": attempt, "workflow": workflow, "workflowSourceSha": self.revision,
+                                "workflowRef": f"{self.promotion.REPOSITORY}/{workflow}@refs/tags/{tag}", "event": "release"},
+            }
+            archive = self.root / f"{component}-prepared.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("prepared.json", json.dumps(journal))
+                output.writestr("original-input-receipt.json", json.dumps(self.receipt))
+            self.archives[300 + index] = archive
+            artifacts.append({"id": 300 + index, "name": f"publication-image-{component}-prepared-attempt-{attempt}",
+                              "digest": "sha256:" + self.promotion.sha256(archive), "expired": False})
+
+        def metadata(*command, env=None):
+            if command[:2] == ("gh", "api"):
+                endpoint = command[2]
+                if endpoint == run_path:
+                    return json.dumps({"id": 2020, "path": workflow, "event": "release", "status": "completed",
+                                       "head_branch": tag, "head_sha": self.revision, "run_attempt": 2})
+                if endpoint == run_path + "/artifacts?per_page=100":
+                    return json.dumps(artifacts)
+                for attempt, attempt_jobs in jobs.items():
+                    if endpoint == f"{run_path}/attempts/{attempt}/jobs?per_page=100":
+                        return json.dumps({"jobs": attempt_jobs})
+            return self.command(*command, env=env)
+
+        state = self.root / "recovery-state.json"
+        args = SimpleNamespace(inputs=self.inputs, receipt=self.receipt_path, state=state, publication_run_id=2020)
+        with (
+            patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}),
+            patch.object(self.promotion, "run", side_effect=metadata),
+            patch.object(self.promotion, "tagged_registry_digest", side_effect=lambda component, _: digests[component]),
+        ):
+            self.promotion.recover_publication_images(args)
+            recorded = json.loads(state.read_text())
+            self.assertEqual(recorded["images"], {name: f"{self.promotion.IMAGE_REPOSITORIES[name]}@{digest}"
+                                                  for name, digest in digests.items()})
+            state.unlink()
+            original_web_digest = digests["web"]
+            digests["web"] = "sha256:" + "f" * 64
+            with self.assertRaisesRegex(ValueError, "differs from the scanned immutable image"):
+                self.promotion.recover_publication_images(args)
+            self.assertFalse(state.exists())
+            digests["web"] = original_web_digest
+            jobs[1][0]["steps"][0]["conclusion"] = "failure"
+            with self.assertRaisesRegex(ValueError, "scan or prepared journal did not pass"):
+                self.promotion.recover_publication_images(args)
+            self.assertFalse(state.exists())
 
     def test_existing_public_assets_are_reused_and_only_missing_exact_bytes_are_uploaded(self):
         directory = self.root / "complete"; directory.mkdir()
