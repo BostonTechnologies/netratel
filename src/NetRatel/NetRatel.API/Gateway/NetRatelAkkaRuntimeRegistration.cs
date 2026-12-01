@@ -13,6 +13,7 @@ using NetRatel.Application.Scripts;
 using NetRatel.Application.Jobs;
 using NetRatel.Application.Flows;
 using NetRatel.API.Services.Terminal;
+using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Akka.Configuration;
 using NetRatel.Akka.Hosting;
 using NetRatel.Akka.Observability;
@@ -22,6 +23,7 @@ using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Application.Services;
 using NetRatel.Shared.Contracts.ComputerUse;
+using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Gateway;
 
@@ -56,9 +58,22 @@ public static class NetRatelAkkaRuntimeRegistration
             .Bind(configuration.GetSection(RemoteSupportV3Policy.SectionName))
             .Validate(policy => policy.IsValid, "Remote Support V3 deadlines are outside the supported bounds.")
             .ValidateOnStart();
+        services.TryAddSingleton<RemoteSupportV3Admission>();
+        services.TryAddSingleton<RemoteSupportV3Runtime>();
+        services.TryAddSingleton<RemoteSupportV3Relay>();
         services.AddNetRatelAkkaActors(
             configuration[$"{NetRatelAkkaOptions.SectionName}:ActorSystemName"] ?? "NetRatel");
         services.AddGrpc();
+        services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3ControlGatewayService>>().Configure(grpc =>
+        {
+            grpc.MaxReceiveMessageSize = RemoteSupportV3Protocol.MaximumControlBytes;
+            grpc.MaxSendMessageSize = RemoteSupportV3Protocol.MaximumControlBytes;
+        });
+        services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3MediaGatewayService>>().Configure(grpc =>
+        {
+            grpc.MaxReceiveMessageSize = RemoteSupportV3Protocol.MaximumMediaMessageBytes;
+            grpc.MaxSendMessageSize = 1024;
+        });
         // CUA screenshots are bounded transient replies on the control stream.
         // Preserve the smaller global limits for presence and other RPCs.
         services.AddOptions<GrpcServiceOptions<AgentControlGatewayService>>().Configure(grpc =>
@@ -211,6 +226,8 @@ public static class NetRatelAkkaRuntimeRegistration
         // RPCs together with compatible protocol frames used by existing agents.
         endpoints.MapGrpcService<AgentRemoteSupportGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentRemoteSupportPreparationGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        endpoints.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        endpoints.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentTerminalGatewayService>().RequireAuthorization("AgentGatewayAccess");
 
         return endpoints;

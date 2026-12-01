@@ -86,7 +86,7 @@
                     </MudMenu>
                 </MudTooltip>
                 <MudTooltip Text="@context.FilesystemUnavailableReason"><MudIconButton Icon="@Icons.Material.Filled.FolderOpen" Size="Size.Small" Disabled="@(!context.CanUseFilesystem)" OnClick="@(() => OpenFilesAsync(context))" aria-label="Open file browser" /></MudTooltip>
-                <MudTooltip Text="Remote support"><MudIconButton Icon="@Icons.Material.Filled.SupportAgent" Size="Size.Small" Disabled="@(!context.CanUseRemoteSupport)" OnClick="@(() => OpenRemoteSupportAsync(context))" aria-label="Open remote support" /></MudTooltip>
+                <MudTooltip Text="@(context.CanOpenRemoteSupport ? "Open remote support" : "Remote support requires an online Windows Client")"><MudIconButton Icon="@Icons.Material.Filled.SupportAgent" Size="Size.Small" Disabled="@(!context.CanOpenRemoteSupport)" OnClick="@(() => OpenRemoteSupportAsync(context))" aria-label="Open remote support" /></MudTooltip>
                 <ClientServicesLauncher @key="(context.TenantId, context.AgentId)" TenantId="@context.TenantId" AgentId="@context.AgentId"
                                         HostLabel="@context.HostName" TenantLabel="@context.TenantName" />
                 @if (context.CanManage)
@@ -157,7 +157,7 @@
 
     private async Task OpenRemoteSupportAsync(ClientPresentationModel client)
     {
-        await DialogService.ShowAsync<GatewayRemoteSupportDialog>("Remote Support",
+        await DialogService.ShowAsync<RemoteSupportV3Dialog>("Remote Support",
             RemoteSupportDialogLauncher.CreateParameters(client), RemoteSupportDialogLauncher.CreateOptions());
     }
 

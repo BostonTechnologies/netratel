@@ -1,0 +1,118 @@
+using System.Globalization;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using NetRatel.API.Security.Local;
+using NetRatel.Application.Presence;
+using NetRatel.Application.RemoteSupport;
+using NetRatel.Infrastructure.Identity;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.RemoteSupport;
+
+namespace NetRatel.API.Services.RemoteSupport;
+
+internal sealed record RemoteSupportV3Login(RemoteSupportV3Operator Operator, ClaimsPrincipal Principal, DateTimeOffset ExpiresAtUtc)
+{
+    public override string ToString() => nameof(RemoteSupportV3Login);
+}
+
+internal sealed class RemoteSupportV3Admission(
+    IOptionsMonitor<RemoteSupportV3Policy> policy,
+    IServiceScopeFactory scopeFactory,
+    IClientPresenceRouter presence,
+    IConfiguration configuration,
+    TimeProvider clock)
+{
+    public bool Allows(int tenantId)
+    {
+        var current = policy.CurrentValue;
+        return current.SingleReplicaViewOnly && current.Allows(tenantId) &&
+            RemoteSupportV3Protocol.ParseHttpsOrigin(current.ViewerOrigin) is not null;
+    }
+
+    public bool AllowsOrigin(string origin) =>
+        RemoteSupportV3Protocol.ParseHttpsOrigin(origin) is { } candidate &&
+        candidate.Equals(RemoteSupportV3Protocol.ParseHttpsOrigin(policy.CurrentValue.ViewerOrigin));
+
+    public Task<ClientPresenceSnapshot> GetPresenceAsync(ClientKey client, CancellationToken ct) =>
+        presence.GetSnapshotAsync(client, ct);
+
+    public static bool Matches(ClientPresenceSnapshot snapshot, RemoteSupportV3Agent agent) =>
+        snapshot.IsAuthoritative && snapshot.Status == ClientPresenceStatus.Online &&
+        snapshot.ConnectionId == agent.ConnectionId && snapshot.ConnectionEpoch == agent.ConnectionEpoch &&
+        snapshot.Capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal);
+
+    public async Task<RemoteSupportV3Login?> ReadLoginAsync(HttpContext http)
+    {
+        var principal = http.User;
+        if (principal.Identity?.IsAuthenticated != true)
+            return null;
+
+        if (principal.HasClaim("auth_mode", "local") &&
+            principal.FindFirstValue(ClaimTypes.NameIdentifier) is { Length: > 0 } localSubject)
+        {
+            var local = await http.AuthenticateAsync(LocalAuthenticationOptions.Scheme).ConfigureAwait(false);
+            var cookieName = LocalAuthenticationOptions.FromConfiguration(configuration).CookieName;
+            if (!local.Succeeded || local.Properties?.ExpiresUtc is not { } expiration ||
+                expiration <= clock.GetUtcNow() || !http.Request.Cookies.TryGetValue(cookieName, out var cookie) ||
+                string.IsNullOrWhiteSpace(cookie))
+                return null;
+
+            // Store a digest of the authenticated session binding. This also binds
+            // existing local login tickets issued before the V3 routes shipped.
+            var loginSession = Hash(localSubject, cookie);
+            return new(new(localSubject, loginSession), principal, expiration);
+        }
+
+        var oidc = principal.Identities.FirstOrDefault(identity => identity.IsAuthenticated && identity.AuthenticationType == "Oidc");
+        var subject = oidc?.FindFirst("sub")?.Value ?? oidc?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        var issuer = oidc?.FindFirst("iss")?.Value;
+        var sessionId = oidc?.FindFirst("sid")?.Value ?? oidc?.FindFirst("jti")?.Value;
+        if (oidc is null || string.IsNullOrWhiteSpace(subject) || string.IsNullOrWhiteSpace(issuer) ||
+            string.IsNullOrWhiteSpace(sessionId) ||
+            !long.TryParse(oidc.FindFirst("exp")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ||
+            seconds <= clock.GetUtcNow().ToUnixTimeSeconds() || seconds > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            return null;
+
+        return new(new(Hash(issuer, subject), Hash(issuer, sessionId)), principal, DateTimeOffset.FromUnixTimeSeconds(seconds));
+    }
+
+    public async Task<string?> GetAuthorizedOrganizationAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
+    {
+        if (!client.IsValid || login.ExpiresAtUtc <= clock.GetUtcNow())
+            return null;
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        if (login.Principal.HasClaim("auth_mode", "local"))
+        {
+            var users = services.GetRequiredService<UserManager<LocalUser>>();
+            var user = await users.FindByIdAsync(login.Operator.Subject).ConfigureAwait(false);
+            if (user is null || !LocalSessionValidator.IsValid(login.Principal, user)) return null;
+        }
+
+        var access = services.GetRequiredService<IEffectiveAccessService>();
+        if (!await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupport, client.TenantId, ct).ConfigureAwait(false))
+            return null;
+
+        var db = services.GetRequiredService<OrchestratorDbContext>();
+        return await (
+            from agent in db.Agents.AsNoTracking()
+            join tenant in db.Tenants.AsNoTracking() on agent.TenantId equals tenant.Id
+            where agent.Id == client.AgentId && agent.TenantId == client.TenantId && agent.IsEnabled &&
+                agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null && agent.DeletedAtUtc == null &&
+                agent.SupersededByAgentId == null && tenant.DeletedAtUtc == null
+            select tenant.Name).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+    }
+
+    public static string Label(string? display, string fallback) =>
+        RemoteSupportV3Protocol.ValidText(display, RemoteSupportV3Protocol.MaximumLabelLength) ? display! : fallback;
+
+    private static string Hash(string authority, string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{authority.Length}:{authority}:{value}")));
+}

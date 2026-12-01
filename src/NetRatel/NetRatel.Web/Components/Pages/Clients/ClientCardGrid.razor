@@ -141,10 +141,10 @@
                                                        OnClick="@(() => OpenLogExplorerAsync(client))"
                                                        aria-label="Open client logs" />
                                     </MudTooltip>
-                                    <MudTooltip Text="Open remote support">
+                                    <MudTooltip Text="@(client.CanOpenRemoteSupport ? "Open remote support" : "Remote support requires an online Windows Client")">
                                         <MudIconButton Icon="@Icons.Material.Filled.SupportAgent" Color="Color.Secondary"
                                                        Size="Size.Small"
-                                                       Disabled="@(!client.CanUseRemoteSupport)"
+                                                       Disabled="@(!client.CanOpenRemoteSupport)"
                                                        OnClick="@(() => OpenRemoteSupportAsync(client))"
                                                        aria-label="Open remote support" />
                                     </MudTooltip>
@@ -282,7 +282,7 @@
 
     private async Task OpenRemoteSupportAsync(ClientPresentationModel client)
     {
-        await DialogService.ShowAsync<GatewayRemoteSupportDialog>("Remote Support",
+        await DialogService.ShowAsync<RemoteSupportV3Dialog>("Remote Support",
             RemoteSupportDialogLauncher.CreateParameters(client), RemoteSupportDialogLauncher.CreateOptions());
     }
 }

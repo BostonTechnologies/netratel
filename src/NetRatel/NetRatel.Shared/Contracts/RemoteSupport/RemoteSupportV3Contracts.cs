@@ -1,0 +1,54 @@
+namespace NetRatel.Shared.Contracts.RemoteSupport;
+
+public static class RemoteSupportV3Protocol
+{
+    public const int Version = 3;
+    public const string ViewCapability = "remote-support-v3-view";
+    public const int MaximumTargets = 32;
+    public const int MaximumLabelLength = 120;
+    public const int MaximumReasonLength = 256;
+    public const int MaximumControlBytes = 16 * 1024;
+    public const int MaximumFrameBytes = 4 * 1024 * 1024;
+    public const int MaximumMediaMessageBytes = MaximumFrameBytes + 1024;
+    public const int MaximumDimension = 1920;
+    public const int MaximumPixels = 1920 * 1080;
+    public const int GrantBytes = 32;
+    public const int FrameHeaderBytes = 52;
+    public const int AckBytes = 28;
+
+    public static bool ValidDimensions(uint width, uint height) =>
+        width is > 0 and <= MaximumDimension && height is > 0 and <= MaximumDimension &&
+        width * height <= MaximumPixels;
+
+    public static bool ValidText(string? value, int maximum) =>
+        value is { Length: > 0 } && value.Length <= maximum &&
+        !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl);
+
+    public static bool ValidFingerprint(string? value) =>
+        value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+
+    public static string AgentPath(int tenantId, Guid agentId) =>
+        $"/api/v2/agents/{tenantId}/{agentId:D}/remote-support/v3";
+
+    public static Uri? ParseHttpsOrigin(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+        uri.AbsolutePath == "/" && uri.Query.Length == 0 && uri.Fragment.Length == 0 && uri.UserInfo.Length == 0
+            ? uri : null;
+}
+
+public sealed record RemoteSupportV3InventoryResponse(
+    bool Available, string? UnavailableReason, long Generation, IReadOnlyList<RemoteSupportV3TargetChoice> Targets);
+
+public sealed record RemoteSupportV3Availability(bool Available, string? UnavailableReason);
+
+public sealed record RemoteSupportV3TargetChoice(int WindowsSessionId, string Label);
+
+public sealed record RemoteSupportV3OpenRequest(Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason);
+
+public sealed record RemoteSupportV3SessionView(
+    Guid Id, string State, string? ReasonCode, DateTimeOffset ExpiresAtUtc, DateTimeOffset ConsentDeadlineUtc);
+
+public sealed record RemoteSupportV3ViewerTicket(string Ticket)
+{
+    public override string ToString() => nameof(RemoteSupportV3ViewerTicket);
+}

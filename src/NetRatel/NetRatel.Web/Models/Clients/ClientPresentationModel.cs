@@ -1,4 +1,5 @@
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Web.Services.Telemetry;
 
 namespace NetRatel.Web.Models.Clients;
@@ -65,6 +66,10 @@ public sealed record ClientPresentationModel(
             : string.Empty;
 
     public bool CanUseRemoteSupport => Online && Capabilities.Contains("remote-support-gateway", StringComparer.OrdinalIgnoreCase);
+
+    public bool CanOpenRemoteSupport => Online && Enabled &&
+        (OperatingSystem?.StartsWith("Win", StringComparison.OrdinalIgnoreCase) == true ||
+         Capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal));
 
     public IReadOnlyList<string> AvailableShells => Terminal?.AvailableShells
         .Distinct(StringComparer.OrdinalIgnoreCase)

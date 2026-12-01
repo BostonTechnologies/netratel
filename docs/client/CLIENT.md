@@ -226,6 +226,44 @@ V2 follows the enrolled Client's advertised capabilities and platform; provider
 handover remains governed by the `RemoteSupport:Handover` policy. Terminal
 support depends on the Client host's available shell/PTY capabilities.
 
+### Attended Windows support canary
+
+The V3 canary uses the installed LocalSystem service and launches a view-only
+helper in the exact approved Windows logon. The helper uses the verified
+publisher signature of the installed Client executable. A connected user
+must consent; the Windows sharing indicator can end capture locally.
+
+For a signed build, open Windows PowerShell on the Client and set the path
+to the installed version. Verify the publisher against the approved signing
+certificate before using its SHA-256 pin.
+
+```powershell
+$clientPath = Join-Path $env:ProgramFiles 'NetRatel\Client\versions\<version>\NetRatel.Client.exe'
+$signature = Get-AuthenticodeSignature -LiteralPath $clientPath
+if ($signature.Status -ne 'Valid') { throw 'The Client publisher signature is invalid.' }
+$signature.SignerCertificate | Format-List Subject, Issuer, Thumbprint
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+try { $pin = [BitConverter]::ToString($sha256.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '') }
+finally { $sha256.Dispose() }
+$pin
+```
+
+Set the following deployment overrides for the Windows service and restart it.
+Use the pin from the approved signer and leave `NETRATEL_REMOTE_DESKTOP_POC_ENABLED`
+unset.
+
+```text
+NetRatelCLIENT__RemoteSupport__V3__Enabled=true
+NetRatelCLIENT__RemoteSupport__V3__PublisherCertificateSha256=<approved signer SHA-256>
+```
+
+The V3 control connection uses the existing enrolled HTTPS gateway. Availability
+requires the server's [tenant canary configuration](../deployment/CONFIGURATION.md#attended-windows-remote-support-v3-canary).
+Reopening the Client card's support dialog after a restart refreshes the current
+Windows session choices.
+
+### Shared HTTPS gateway routing
+
 For a shared public host, route the gateway's protobuf service namespace to the
 API's private h2c gateway listener. The connection path is:
 

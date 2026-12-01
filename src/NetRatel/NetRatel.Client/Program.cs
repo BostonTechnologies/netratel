@@ -12,6 +12,7 @@ using NetRatel.Client.Service.Logging;
 using NetRatel.Client.Service.Offboarding;
 using NetRatel.Client.Service.RemoteDesktop;
 using NetRatel.Client.Service.RemoteSupport;
+using NetRatel.Client.Service.RemoteSupport.V3;
 using NetRatel.Client.Service.Tasks;
 using NetRatel.Client.Service.Terminal;
 using NetRatel.Client.Service.Updates;
@@ -52,6 +53,12 @@ async Task RunClientAsync(CancellationToken nativeStopping)
     var runtimeBaseDir = AppContext.BaseDirectory ?? Environment.CurrentDirectory;
     var appBaseDir = ResolveExecutableDirectory(runtimeBaseDir);
     var cliArgs = Environment.GetCommandLineArgs().Skip(1).ToArray();
+    if (OperatingSystem.IsWindows() && cliArgs.Length == 2 && cliArgs[0] == WindowsSupportViewPipe.Command)
+    {
+        Environment.ExitCode = await WindowsSupportViewHelper.RunAsync(cliArgs[1], nativeStopping).ConfigureAwait(false);
+        return;
+    }
+
     var remoteDesktopPocEnabled = OperatingSystem.IsWindows() && RemoteDesktopPocFeature.IsEnabled(
         Environment.GetEnvironmentVariable(RemoteDesktopPocFeature.EnvironmentVariable));
 
@@ -445,6 +452,11 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         ? new AgentRemoteSupportGatewayClient(gatewayOptions,
             message => LogManager.WriteLog($"[Gateway] {message}"))
         : null;
+    var viewOnlyGateway = OperatingSystem.IsWindows() && IsWindowsServiceMode(cliArgs) && !remoteDesktopPocEnabled &&
+        configuration.GetValue<bool>("RemoteSupport:V3:Enabled")
+        ? RemoteSupportV3Client.Create(gatewayOptions.Endpoint, configuration["RemoteSupport:V3:PublisherCertificateSha256"],
+            message => LogManager.WriteLog($"[Gateway] {message}"))
+        : null;
     var computerUseOptions = configuration.GetSection("ComputerUse").Get<ComputerUseOptions>() ?? new();
     if (string.IsNullOrWhiteSpace(configuration["ComputerUse:CuaDriverPath"]))
         computerUseOptions = computerUseOptions with
@@ -505,6 +517,9 @@ async Task RunClientAsync(CancellationToken nativeStopping)
                     new GatewayPresenceExtension("remote-support", remoteSupportGateway!.RunForPresenceSessionAsync)
                 }
                 : Array.Empty<GatewayPresenceExtension>()).Concat(
+                OperatingSystem.IsWindows() && viewOnlyGateway is not null
+                    ? [new GatewayPresenceExtension("remote-support-v3-view", viewOnlyGateway.RunForPresenceSessionAsync)]
+                    : Array.Empty<GatewayPresenceExtension>()).Concat(
             [
                 new GatewayPresenceExtension("telemetry", telemetryPublisher.RunForPresenceSessionAsync),
                 new GatewayPresenceExtension("sensors", sensorGateway.RunForPresenceSessionAsync),
@@ -532,7 +547,8 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         },
         pendingUpdateAttemptId: updateCoordinator.ReadPendingActivation(DateTimeOffset.UtcNow)?.AttemptId,
         supportsUninstall: offboarding is not null,
-        remoteDesktopPocEnabled: remoteDesktopPocEnabled);
+        remoteDesktopPocEnabled: remoteDesktopPocEnabled,
+        remoteSupportV3ViewEnabled: viewOnlyGateway is not null);
     await gatewayClient.RunAsync(applicationStopping.Token).ConfigureAwait(false);
     return;
 }

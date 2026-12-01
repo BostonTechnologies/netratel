@@ -23,7 +23,8 @@ internal static class RemoteSupportV3Transitions
         var commit = change switch
         {
             StopRemoteSupportV3 stop when stop.Operator == session.Operator =>
-                Commit(session, End(session, RemoteSupportV3State.Ended, "operator_stop"), now,
+                Commit(session, End(session, RemoteSupportV3State.Ended,
+                    stop.ReasonCode == "viewer_disconnected" ? stop.ReasonCode : "operator_stop"), now,
                     stop.RequestId, "ended", "operator", stop.Operator.Subject),
             RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } agent =>
                 ApplyAgent(session, agent, now, policy),
@@ -103,7 +104,9 @@ internal static class RemoteSupportV3Transitions
             (RemoteSupportV3State.AwaitingFirstFrame or RemoteSupportV3State.Viewing, RemoteSupportV3AgentAction.Suspend) =>
                 (Suspend(session, now, policy, "target_suspended"), "suspended"),
             (_, RemoteSupportV3AgentAction.Stop) => (End(session, RemoteSupportV3State.Ended, "local_stop"), "ended"),
-            (_, RemoteSupportV3AgentAction.Fail) => (End(session, RemoteSupportV3State.Failed, "target_failed"), "failed"),
+            (_, RemoteSupportV3AgentAction.Fail) =>
+                (End(session, RemoteSupportV3State.Failed, change.FailureCode is "target_unavailable" or "capture_failed"
+                    ? change.FailureCode : "target_failed"), "failed"),
             _ => (null, null)
         };
 

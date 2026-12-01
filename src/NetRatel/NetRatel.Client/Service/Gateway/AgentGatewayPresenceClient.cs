@@ -7,6 +7,7 @@ using NetRatel.Application.Events;
 using NetRatel.Client.Service.Updates;
 using NetRatel.Client.Service.Auth;
 using NetRatel.Client.Service.Offboarding;
+using NetRatel.Shared.Contracts.RemoteSupport;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -46,7 +47,8 @@ public sealed class AgentGatewayPresenceClient(
     Guid? pendingUpdateAttemptId = null,
     bool supportsUninstall = false,
     Func<Action, IDisposable>? subscribeRecoveryNotifications = null,
-    bool remoteDesktopPocEnabled = false)
+    bool remoteDesktopPocEnabled = false,
+    bool remoteSupportV3ViewEnabled = false)
 {
     private static readonly TimeSpan DefaultExtensionShutdownTimeout = TimeSpan.FromSeconds(5);
     private readonly TimeSpan _extensionShutdownTimeout = ResolveExtensionShutdownTimeout(extensionShutdownTimeout);
@@ -288,6 +290,7 @@ public sealed class AgentGatewayPresenceClient(
             hello.Capabilities.Add("telemetry-shadow");
             hello.Capabilities.Add("file-gateway");
             hello.Capabilities.Add("log-gateway");
+            if (remoteSupportV3ViewEnabled) hello.Capabilities.Add(RemoteSupportV3Protocol.ViewCapability);
             if (remoteDesktopPocEnabled)
             {
                 hello.Capabilities.Add("remote-support-gateway");

@@ -1026,6 +1026,7 @@ var storageInit = app.Services.GetRequiredService<StorageInitializer>();
 storageInit.EnsureCreated();
 
 app.UseForwardedHeaders();
+app.UseWebSockets();
 app.UseResponseCompression();
 
 app.UseMiddleware<NetRatel.API.Middleware.CorrelationIdMiddleware>();

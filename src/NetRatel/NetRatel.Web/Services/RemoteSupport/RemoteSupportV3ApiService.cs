@@ -1,0 +1,84 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using NetRatel.Shared.Contracts.RemoteSupport;
+
+namespace NetRatel.Web.Services.RemoteSupport;
+
+public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory)
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly HttpClient _http = factory.CreateClient("OrchestratorApi");
+    private readonly HttpClient _stream = factory.CreateClient("OrchestratorApiStreaming");
+
+    public async Task<RemoteSupportV3InventoryResponse> GetInventoryAsync(int tenant, Guid agent, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync($"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/inventory", ct);
+        return await ReadAsync<RemoteSupportV3InventoryResponse>(response, ct);
+    }
+
+    public async Task<RemoteSupportV3SessionView> OpenAsync(int tenant, Guid agent,
+        RemoteSupportV3OpenRequest request, CancellationToken ct)
+    {
+        using var response = await _http.PostAsJsonAsync($"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/sessions", request, ct);
+        return await ReadAsync<RemoteSupportV3SessionView>(response, ct);
+    }
+
+    public async Task<RemoteSupportV3ViewerTicket> IssueTicketAsync(int tenant, Guid agent, Guid session, CancellationToken ct)
+    {
+        using var response = await _http.PostAsync($"{SessionPath(tenant, agent, session)}/viewer-ticket", null, ct);
+        return await ReadAsync<RemoteSupportV3ViewerTicket>(response, ct);
+    }
+
+    public async IAsyncEnumerable<RemoteSupportV3SessionView> WatchAsync(int tenant, Guid agent, Guid session,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        using var response = await _stream.GetAsync($"{SessionPath(tenant, agent, session)}/events", HttpCompletionOption.ResponseHeadersRead, ct);
+        await RequireSuccessAsync(response, ct);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (line.StartsWith("data: ", StringComparison.Ordinal) &&
+                JsonSerializer.Deserialize<RemoteSupportV3SessionView>(line.AsSpan(6), Json) is { } status)
+                yield return status;
+        }
+    }
+
+    public async Task StopAsync(int tenant, Guid agent, Guid session, CancellationToken ct)
+    {
+        using var response = await _http.PostAsync($"{SessionPath(tenant, agent, session)}/stop", null, ct);
+        if (response.StatusCode != HttpStatusCode.NotFound) await RequireSuccessAsync(response, ct);
+    }
+
+    public static string SessionPath(int tenant, Guid agent, Guid session) =>
+        $"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/sessions/{session:D}";
+
+    private static async Task<T> ReadAsync<T>(HttpResponseMessage response, CancellationToken ct) where T : class
+    {
+        await RequireSuccessAsync(response, ct);
+        return await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct)
+            ?? throw new RemoteSupportV3ApiException("invalid_response");
+    }
+
+    private static async Task RequireSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.IsSuccessStatusCode) return;
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw new RemoteSupportV3ApiException("operator_unauthorized");
+        if (response.Content.Headers.ContentType?.MediaType == "application/problem+json")
+        {
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+            if (problem.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)
+                throw new RemoteSupportV3ApiException(code.GetString() ?? "connection_error");
+        }
+
+        throw new RemoteSupportV3ApiException(response.StatusCode == HttpStatusCode.NotFound
+            ? "session_unavailable" : "connection_error");
+    }
+}
+
+internal sealed class RemoteSupportV3ApiException(string code) : Exception("The Remote Support V3 request failed.")
+{
+    public string Code { get; } = code;
+}

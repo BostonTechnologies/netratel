@@ -165,6 +165,46 @@ Explorer from the folder menu to see the allowed directories available on a
 client. A disk shortcut or manually entered path must fall inside an allowed
 directory.
 
+### Attended Windows Remote Support V3 canary
+
+Use matching API, Web and signed Windows Client builds that contain the V3 viewer.
+The first canary supports one API replica, one viewer per session and the chosen
+Windows user's primary display. It requires an unlocked, connected Windows
+desktop. Use the designated test tenant with an operator who has
+`remote-support.access` on the Client. V3 defaults to off.
+
+Set these API environment variables in the isolated canary. Replace the example
+tenant ID and origin with the test tenant ID and the public Web HTTPS origin.
+
+```text
+RemoteSupport__V3__Enabled=true
+RemoteSupport__V3__SingleReplicaViewOnly=true
+RemoteSupport__V3__EnabledTenantIds__0=42
+RemoteSupport__V3__ViewerOrigin=https://netratel.example.com
+```
+
+Use the existing enrolled gRPC HTTPS route under `/netratel.gateway.v1.` and
+allow WebSocket upgrades to NetRatel.Web. Apply the existing
+[forwarded-header trust settings](#reverse-proxy-trust) on Web. The API validates
+the viewer's exact configured origin and one-use ticket. Keep the API backends
+and their h2c listener on the private proxy network.
+
+Follow the [Windows Client canary setup](../client/CLIENT.md#attended-windows-support-canary).
+Open the headset icon on the online Client card or grid row, select the Windows
+session, enter a reason and choose **Request view**. On the selected Windows
+desktop, choose **Yes**. The browser changes from waiting for consent to waiting
+for the first frame and then to **Viewing primary display**. Verify the desktop
+against the local display. Choose **OK** in the Windows sharing indicator to
+stop locally. Verify the browser clears the image and reports that sharing
+ended. Repeat with **No** and verify that the browser shows the denial.
+
+The canary closes the viewer when its tab is hidden or the approved display
+changes. Start a new session with fresh consent after disconnection. The
+multireplica relay, keyboard and mouse control, monitor selection and native
+acceptance matrix remain tracked in the
+[Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902).
+Disable the canary by setting `RemoteSupport__V3__Enabled=false` on the API.
+
 ## RatelDesk connections
 
 Use [RatelDesk pairing](../integrations/rateldesk-pairing.md) to generate a code,

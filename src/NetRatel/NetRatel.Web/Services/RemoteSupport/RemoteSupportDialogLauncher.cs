@@ -4,10 +4,10 @@ using NetRatel.Web.Models.Clients;
 
 namespace NetRatel.Web.Services.RemoteSupport;
 
-/// <summary>Single operator entry point for Remote Support V2 from client cards and grids.</summary>
+/// <summary>Operator entry point for the attended Remote Support viewer.</summary>
 public static class RemoteSupportDialogLauncher
 {
-    public static DialogParameters<GatewayRemoteSupportDialog> CreateParameters(ClientPresentationModel client) =>
+    public static DialogParameters<RemoteSupportV3Dialog> CreateParameters(ClientPresentationModel client) =>
         new()
         {
             { dialog => dialog.TenantId, client.TenantId },
@@ -17,8 +17,9 @@ public static class RemoteSupportDialogLauncher
 
     public static DialogOptions CreateOptions() => new()
     {
-        MaxWidth = MaxWidth.False,
+        MaxWidth = MaxWidth.ExtraExtraLarge,
         FullWidth = true,
-        CloseOnEscapeKey = false
+        CloseOnEscapeKey = true,
+        BackdropClick = false
     };
 }

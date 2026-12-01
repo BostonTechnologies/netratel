@@ -158,6 +158,7 @@ builder.Services.AddScoped<SseClient>(sp =>
 builder.Services.AddScoped<ITerminalService, TerminalService>();
 builder.Services.AddScoped<AkkaAuthorityFanoutClient>();
 builder.Services.AddScoped<GatewayRemoteSupportApiService>();
+builder.Services.AddScoped<RemoteSupportV3ApiService>();
 
 // Register authentication services and token handlers
 builder.Services.AddHttpContextAccessor();
@@ -531,6 +532,7 @@ app.Use(async (ctx, next) =>
 });
 
 app.UseAuthorization();
+app.UseRemoteSupportViewerProxy(gatewayOptions.PublicOrigin);
 
 // Browser requests reach the API through YARP rather than the typed HttpClients
 // that already attach the OIDC access token. Preserve an explicit Authorization
