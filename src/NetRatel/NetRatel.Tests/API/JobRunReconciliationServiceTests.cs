@@ -77,6 +77,9 @@ public sealed class JobRunReconciliationServiceTests
         public Task<IReadOnlyList<JobRunInfo>> ListAsync(CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<JobRunInfo>>(Run is null ? [] : [Run]);
 
+        public Task<IReadOnlyList<JobRunInfo>> ListHistoryPageAsync(long[] runIds, int?[] authorizedTenants, CancellationToken ct = default)
+            => throw new NotSupportedException();
+
         public Task<JobRunInfo?> GetAsync(ulong runId, CancellationToken ct = default)
             => Task.FromResult(Run?.Id == runId ? Run : null);
 

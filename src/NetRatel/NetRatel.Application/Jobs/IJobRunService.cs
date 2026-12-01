@@ -261,6 +261,8 @@ public interface IJobRunService
     Task<string?> GetExecutionInputsAsync(ulong runId, CancellationToken ct = default)
         => throw new NotSupportedException("Protected execution input retrieval is unavailable.");
     Task<IReadOnlyList<JobRunInfo>> ListAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<JobRunInfo>> ListHistoryPageAsync(
+        long[] runIds, int?[] authorizedTenants, CancellationToken ct = default);
     Task<JobRunInfo?> GetAsync(ulong runId, CancellationToken ct = default);
     Task<JobRunDetails?> GetDetailsAsync(ulong runId, CancellationToken ct = default);
     /// <summary>Authorized callers use the same redaction boundary with failed-first bounded evidence.</summary>

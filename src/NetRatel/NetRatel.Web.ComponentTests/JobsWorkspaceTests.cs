@@ -47,6 +47,39 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Definitions_load_and_refresh_without_history_and_can_reopen_while_history_is_pending()
+    {
+        _transport.PendingHistory = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = Render<JobsPage>();
+        page.WaitForElement("button[aria-label='Run Nightly backup']");
+        Assert.Equal(0, _transport.HistoryReads);
+
+        page.Find("button[aria-label='Refresh current Jobs tab']").Click();
+        page.WaitForAssertion(() => Assert.Equal(2, _transport.DefinitionReads));
+        Assert.Equal(0, _transport.HistoryReads);
+
+        var openingHistory = page.InvokeAsync(() => JobsTab("Recent Runs").ClickAsync(new MouseEventArgs()));
+        try
+        {
+            page.WaitForAssertion(() => Assert.Equal(1, _transport.HistoryReads));
+            page.WaitForAssertion(() => Assert.Contains("Loading runs", page.Markup));
+            await page.InvokeAsync(() => JobsTab("Definitions").ClickAsync(new MouseEventArgs()));
+            page.WaitForAssertion(() => Assert.Equal("Definitions", page.Find(".jobs-workspace .mud-tab-active").TextContent.Trim()));
+            Assert.Equal(1, _transport.HistoryReads);
+        }
+        finally
+        {
+            _transport.PendingHistory.TrySetResult(HttpStatusCode.ServiceUnavailable);
+            await openingHistory;
+        }
+
+        await page.InvokeAsync(() => JobsTab("Recent Runs").ClickAsync(new MouseEventArgs()));
+        page.WaitForAssertion(() => Assert.Contains("Runs could not be refreshed", page.Markup));
+        Assert.Equal(2, _transport.HistoryReads);
+        IElement JobsTab(string title) => page.FindAll(".jobs-workspace .mud-tab").Single(tab => tab.TextContent.Trim() == title);
+    }
+
+    [Fact]
     public async Task Inline_run_opens_correct_parameter_flow_once_and_cancel_does_not_execute()
     {
         var page = Render<JobsPage>();
@@ -452,6 +485,8 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
         public int DeleteCalls { get; private set; }
         public int RunCalls { get; private set; }
         public int ParamReads { get; private set; }
+        public int DefinitionReads { get; private set; }
+        public int HistoryReads { get; private set; }
         public int StepUpdates { get; private set; }
         public ulong? UpdatedJobId { get; private set; }
         public ulong? StepJobId { get; private set; }
@@ -465,6 +500,7 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
         public bool FailCloneParamCopy { get; set; }
         public bool FailCloneDetailsLoad { get; set; }
         public TaskCompletionSource<HttpResponseMessage>? PendingRun { get; set; }
+        public TaskCompletionSource<HttpStatusCode>? PendingHistory { get; set; }
         public TaskCompletionSource<HttpResponseMessage>? PendingCreate { get; set; }
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { BaseAddress = new("https://jobs.example.test") };
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -472,8 +508,16 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Get)
             {
-                if (path == "/api/v1/jobs") return Ok(new[] { Job });
-                if (path == "/api/v1/jobruns/query") return Ok(new PagedJobRunsDto([], 0));
+                if (path == "/api/v1/jobs")
+                {
+                    DefinitionReads++;
+                    return Ok(new[] { Job });
+                }
+                if (path == "/api/v1/jobruns/query")
+                {
+                    HistoryReads++;
+                    return PendingHistory is null ? Ok(new PagedJobRunsDto([], 0)) : new(await PendingHistory.Task.WaitAsync(cancellationToken));
+                }
                 if (path.EndsWith("/params")) { ParamReads++; return FailParams || FailCloneDetailsLoad && path == "/api/v1/jobs/43/params" ? new(HttpStatusCode.ServiceUnavailable) : Ok(_parameters); }
                 if (path.EndsWith("/steps")) return Ok(_steps);
                 if (path.EndsWith("/details")) return Ok(new JobWithDetailsDto(Job, _steps, _parameters));

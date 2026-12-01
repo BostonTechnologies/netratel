@@ -23,13 +23,13 @@
             <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
                        StartIcon="@Icons.Material.Filled.Add" Disabled="@_definitionActionBusy"
                        OnClick="@(() => RunDefinitionActionAsync(CreateJobAsync))">New Job</MudButton>
-            <MudTooltip Text="Refresh jobs and runs">
-                <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" aria-label="Refresh jobs and runs"
-                               Disabled="@_isLoading" OnClick="ReloadAsync" />
+            <MudTooltip Text="Refresh current tab">
+                <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" aria-label="Refresh current Jobs tab"
+                               Disabled="@(_workspaceTab == RunsTab ? _runsLoading : _isLoading)" OnClick="RefreshWorkspaceAsync" />
             </MudTooltip>
         </MudStack>
         <MudText Typo="Typo.caption" Color="Color.Secondary" role="status">@DefinitionsSummary</MudText>
-        <MudTabs @bind-ActivePanelIndex="_workspaceTab" KeepPanelsAlive="true" Elevation="0" Color="Color.Default" Class="jobs-workspace">
+        <MudTabs ActivePanelIndex="_workspaceTab" ActivePanelIndexChanged="SelectWorkspaceTab" KeepPanelsAlive="true" Elevation="0" Color="Color.Default" Class="jobs-workspace">
         <MudTabPanel Text="Definitions">
         <MudPaper Class="jobs-panel pa-3" Elevation="0">
             <MudStack Spacing="2">
@@ -245,6 +245,8 @@
 
         </MudTabPanel>
         <MudTabPanel Text="Recent Runs">
+        @if (_workspaceTab == RunsTab)
+        {
         <MudPaper Class="jobs-panel pa-3" Elevation="0">
             <MudStack Spacing="2">
                 <MudText Typo="Typo.caption" Color="Color.Secondary" role="status">@RunsSummary</MudText>
@@ -372,9 +374,16 @@
                     <PagerContent>
                         <MudTablePager PageSizeOptions="new int[] { 10, 20, 50 }" />
                     </PagerContent>
+                    <NoRecordsContent>
+                        @if (!_runsLoadFailed)
+                        {
+                            <MudText>No runs match the current filters.</MudText>
+                        }
+                    </NoRecordsContent>
                 </MudTable>
             </MudStack>
         </MudPaper>
+        }
         </MudTabPanel>
         </MudTabs>
     </MudStack>
@@ -470,10 +479,12 @@
     private ClientEnvironment? _runEnvironment;
     private int _jobsTableKey;
     private int _runsTableTotal;
+    private const int RunsTab = 1;
     private int _workspaceTab;
     private bool _definitionActionBusy;
     private bool _definitionsLoadFailed;
     private bool _runsLoadFailed;
+    private bool _runsLoading;
     private int _definitionsGeneration;
     private int _runsGeneration;
     private int _runPage;
@@ -491,7 +502,9 @@
             ? $"{_jobs.Count} matching definitions · {_folders.Count} folders in this scope · refreshed {Freshness(_definitionsLoadedAt)}"
             : "Loading definitions…";
 
-    private string RunsSummary => _runsLoadFailed
+    private string RunsSummary => _runsLoading
+        ? "Loading runs…"
+        : _runsLoadFailed
         ? "Runs could not be refreshed. " + (_runsLoadedAt.HasValue ? $"Showing the previous snapshot from {Freshness(_runsLoadedAt)}; it may predate these filters." : "No snapshot available.")
         : _runsLoadedAt.HasValue
             ? $"{_loadedRuns.Count} shown of {_runsTableTotal} runs · {_runSummaryRunning} running · {_runSummarySucceeded} succeeded · {_runSummaryFailed} failed or timed out on this page"
@@ -517,6 +530,23 @@
         await ReloadAsync();
     }
 
+    private void SelectWorkspaceTab(int tab)
+    {
+        if (_workspaceTab == RunsTab && tab != RunsTab)
+        {
+            _runsGeneration++;
+            _runsLoading = false;
+            _runsTable = null;
+        }
+        _workspaceTab = tab;
+    }
+
+    private Task RefreshWorkspaceAsync() => _workspaceTab == RunsTab ? RefreshRunsAsync() : ReloadAsync();
+
+    private Task RefreshRunsAsync() => _workspaceTab == RunsTab && _runsTable is not null
+        ? _runsTable.ReloadServerData()
+        : Task.CompletedTask;
+
     private async Task ReloadAsync()
     {
         var generation = ++_definitionsGeneration;
@@ -538,10 +568,6 @@
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
 
-            if (_runsTable is not null)
-            {
-                await _runsTable.ReloadServerData();
-            }
         }
         catch (Exception ex)
         {
@@ -679,8 +705,7 @@
         if (args.Item is null) return;
         _selectedJobId = args.Item.Id;
         _selectedJobName = args.Item.Name;
-        _workspaceTab = 1;
-        _ = _runsTable?.ReloadServerData();
+        SelectWorkspaceTab(RunsTab);
     }
 
     private async Task OnJobSearchChanged(string? value)
@@ -705,7 +730,7 @@
     {
         _selectedJobId = null;
         _selectedJobName = string.Empty;
-        return _runsTable is null ? Task.CompletedTask : _runsTable.ReloadServerData();
+        return RefreshRunsAsync();
     }
 
     private async Task OpenRunDialogAsync(JobDto job)
@@ -729,16 +754,14 @@
         if (result is not null && !result.Canceled && result.Data is JobRunDto run)
         {
             NavManager.NavigateTo($"/jobs/{run.JobId}/runs/{run.Id}");
-            if (_runsTable is not null)
-            {
-                await _runsTable.ReloadServerData();
-            }
         }
     }
 
     private async Task<TableData<JobRunDto>> ReloadRunsAsync(TableState state, CancellationToken cancellationToken)
     {
         var generation = ++_runsGeneration;
+        _runsLoading = true;
+        StateHasChanged();
         try
         {
             var paged = await JobApi.QueryJobRunsAsync(
@@ -781,47 +804,46 @@
             }
             return LastRunsPage();
         }
+        finally
+        {
+            if (generation == _runsGeneration)
+            {
+                _runsLoading = false;
+                StateHasChanged();
+            }
+        }
     }
 
     private TableData<JobRunDto> LastRunsPage() => new() { Items = _loadedRuns, TotalItems = _runsTableTotal };
 
-    private async Task OnRunSearchChanged(string? value)
+    private Task OnRunSearchChanged(string? value)
     {
         _runSearch = value;
-        if (_runsTable is not null)
-        {
-            await _runsTable.ReloadServerData();
-        }
+        return RefreshRunsAsync();
     }
 
-    private async Task OnRunStatusChanged(JobRunStatusDto? status)
+    private Task OnRunStatusChanged(JobRunStatusDto? status)
     {
         _runStatus = status;
-        if (_runsTable is not null)
-        {
-            await _runsTable.ReloadServerData();
-        }
+        return RefreshRunsAsync();
     }
 
-    private async Task OnRunEnvironmentChanged(ClientEnvironment? environment)
+    private Task OnRunEnvironmentChanged(ClientEnvironment? environment)
     {
         _runEnvironment = environment;
-        if (_runsTable is not null)
-        {
-            await _runsTable.ReloadServerData();
-        }
+        return RefreshRunsAsync();
     }
 
     private Task ClearRunStatusFilter()
     {
         _runStatus = null;
-        return _runsTable is null ? Task.CompletedTask : _runsTable.ReloadServerData();
+        return RefreshRunsAsync();
     }
 
     private Task ClearRunEnvironmentFilter()
     {
         _runEnvironment = null;
-        return _runsTable is null ? Task.CompletedTask : _runsTable.ReloadServerData();
+        return RefreshRunsAsync();
     }
 
     private string RunRowStyle(JobRunDto _, int __) => "cursor:pointer";
@@ -850,10 +872,7 @@
         {
             await JobApi.DeleteJobRunAsync(run.Id);
             Snackbar.Add($"Run #{run.Id} deleted.", Severity.Success);
-            if (_runsTable is not null)
-            {
-                await _runsTable.ReloadServerData();
-            }
+            await RefreshRunsAsync();
         }
         catch (Exception ex)
         {
