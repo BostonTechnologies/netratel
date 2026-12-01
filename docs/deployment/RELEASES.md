@@ -165,6 +165,25 @@ New publication records retain legacy `verification.state=complete` with
 Older publication records remain readable. A complete distribution record does
 not claim product startup, browser, native-client or reciprocal-link acceptance.
 
+If an image job failed while recording its digest after a successful push,
+retain the original publication run and its prepared scan journals. If a
+component failed before any push and its tag is still unused, rerun that
+individual job in the original run. After all five image tags exist, resume
+asset publication from the repository checkout on the release operator's
+workstation with GitHub CLI authenticated:
+
+```sh
+gh workflow run release-publish.yml --ref main -f tag="$tag" -f recover_run_id="$original_publication_run_id"
+```
+
+Set `original_publication_run_id` to the ID of the completed, release-triggered
+**Publish release** run. Recovery compares the public digests with the scanned
+image identities in the authenticated prepared artifacts and checks the scan and
+archive receipt for each image. The finish job again pulls and scans all five
+images by digest, verifies the derived bundle, and attaches the verified assets.
+Recovery requires a matching journal and tag for every image and uses registry
+read permissions.
+
 The CLI tool is distributed as the downloadable NuGet package; this path does
 not push to NuGet.org. Do not move an earlier release tag or replace its assets.
 Keep the release issue open until the public downloads and registry digests are

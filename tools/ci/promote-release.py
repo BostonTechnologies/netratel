@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +30,11 @@ IMAGE_REPOSITORIES = {
     name: f"ghcr.io/bostontechnologies/{package_name}"
     for name, package_name in PACKAGE_NAMES.items()
 }
+PUBLICATION_WORKFLOW = ".github/workflows/release-publish.yml"
+REGISTRY_ACCEPT = (
+    "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, "
+    "application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
+)
 
 
 def release_image_tag(component, version):
@@ -219,15 +225,34 @@ def validate_input_receipt_identity(receipt, version, revision):
 
 def download_artifact(artifact_id, destination):
     """Download an immutable Actions artifact ZIP without name-based selection."""
-    with destination.open("wb") as output:
+    if not isinstance(artifact_id, int) or artifact_id <= 0:
+        raise ValueError("Artifact download requires a positive immutable artifact ID")
+    runner_temp = os.environ.get("RUNNER_TEMP") if os.environ.get("GITHUB_ACTIONS") == "true" else None
+    cache = Path(runner_temp) / "netratel-release-zips" / f"{artifact_id}.zip" if runner_temp else None
+    if cache is not None and cache.is_file() and not cache.is_symlink():
+        # Every consumer rechecks these bytes against the authenticated ZIP digest.
+        shutil.copyfile(cache, destination)
+        return
+    for attempt in range(3):
         try:
-            subprocess.run(
-                ("gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip"),
-                cwd=ROOT, stdout=output, stderr=subprocess.PIPE, check=True)
+            with destination.open("wb") as output:
+                subprocess.run(
+                    ("gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip"),
+                    cwd=ROOT, stdout=output, stderr=subprocess.PIPE, check=True)
         except subprocess.CalledProcessError as error:
             detail = (error.stderr or b"").decode(errors="replace").strip()[-1600:]
-            detail = re.sub(r"(?i)(password|secret|token|authorization)([=:]\s*)\S+", r"\1\2[redacted]", detail)
-            raise ValueError(f"Artifact ZIP download failed ({artifact_id}): {detail or 'no captured diagnostics'}") from error
+            if attempt == 2 or not re.search(r"\bHTTP (502|503|504)\b", detail):
+                detail = re.sub(r"https?://\S+\?\S+", "[download URL]", detail)
+                detail = re.sub(r"(?i)(password|secret|token|authorization)([=:]\s*)\S+", r"\1\2[redacted]", detail)
+                raise ValueError(f"Artifact ZIP download failed ({artifact_id}): {detail or 'no captured diagnostics'}") from error
+        else:
+            if cache is not None:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as cached, destination.open("rb") as source:
+                    shutil.copyfileobj(source, cached)
+                os.replace(cached.name, cache)
+            return
+        time.sleep(2 ** attempt)
 
 
 def extract_artifact(zip_path, destination):
@@ -522,24 +547,125 @@ def public_registry_tags(component):
     return listing["tags"]
 
 
-def require_unused_release_tag(component, version):
+def tagged_registry_digest(component, version):
+    """Resolve the immutable manifest behind a version tag without registry credentials."""
     repository, token = public_registry_token(component)
     request = urllib.request.Request(
         f"https://ghcr.io/v2/{repository}/manifests/{urllib.parse.quote(version, safe='')}",
         method="HEAD",
-        headers={"Authorization": f"Bearer {token}",
-                 "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, "
-                           "application/vnd.docker.distribution.manifest.list.v2+json, "
-                           "application/vnd.docker.distribution.manifest.v2+json"},
+        headers={"Authorization": f"Bearer {token}", "Accept": REGISTRY_ACCEPT},
     )
     try:
-        with urllib.request.urlopen(request, timeout=20):
-            raise ValueError(f"Approved image tag already exists: {release_image_tag(component, version)}")
+        with urllib.request.urlopen(request, timeout=20) as response:
+            digest = response.headers.get("Docker-Content-Digest", "")
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                raise ValueError(f"Registry returned an invalid manifest digest: {release_image_tag(component, version)}")
+            return digest
     except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise ValueError(f"Cannot verify unused release tag: {release_image_tag(component, version)}") from error
+        if error.code == 404:
+            return None
+        raise ValueError(f"Cannot verify release registry tag: {release_image_tag(component, version)}") from error
     except urllib.error.URLError as error:
-        raise ValueError(f"Cannot verify unused release tag: {release_image_tag(component, version)}") from error
+        raise ValueError(f"Cannot verify release registry tag: {release_image_tag(component, version)}") from error
+
+
+def require_unused_release_tag(component, version):
+    if tagged_registry_digest(component, version) is not None:
+        raise ValueError(f"Approved image tag already exists: {release_image_tag(component, version)}")
+
+
+def read_prepared_recovery_journal(artifact, identity, receipt):
+    with tempfile.TemporaryDirectory(prefix="netratel-recovery-journal-") as temporary:
+        path = Path(temporary) / "journal.zip"
+        download_artifact(artifact["id"], path)
+        if path.stat().st_size > 256 * 1024 or "sha256:" + sha256(path) != artifact.get("digest"):
+            raise ValueError("Prepared journal ZIP does not match GitHub's artifact digest")
+        with zipfile.ZipFile(path) as archive:
+            if sorted(archive.namelist()) != ["original-input-receipt.json", "prepared.json"] or \
+                    any(member.file_size > 256 * 1024 for member in archive.infolist()):
+                raise ValueError("Unexpected prepared image journal archive contents")
+            journal = json.loads(archive.read("prepared.json"))
+            original_receipt = json.loads(archive.read("original-input-receipt.json"))
+
+    if not isinstance(journal, dict) or any(journal.get(key) != value for key, value in identity.items()) or \
+            journal.get("inputReceipt") != receipt or original_receipt != receipt or journal.get("resumeAuthority") is not False:
+        raise ValueError("Prepared image journal does not match the authenticated release identity or receipt")
+    publication = journal.get("publication")
+    if not isinstance(publication, dict):
+        raise ValueError("Prepared image journal lacks its publication identity")
+    return journal
+
+
+def recover_publication_images(args):
+    """Derive a finish-only state from the original scan journals and public tags."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REPOSITORY") != REPOSITORY or \
+            os.environ.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{PUBLICATION_WORKFLOW}@refs/heads/main" or \
+            os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        raise ValueError("Publication recovery requires a manual dispatch of the main publication workflow")
+
+    version = product_version()
+    revision = run("git", "rev-parse", "HEAD")
+    tag = f"v{version}"
+    if os.environ.get("RELEASE_TAG") != tag or run("git", "rev-list", "-n", "1", tag) != revision:
+        raise ValueError("Recovery does not match the tagged release checkout")
+    receipt = verified_input_receipt(args.inputs, args.receipt, version, revision)
+    run_path = f"repos/{REPOSITORY}/actions/runs/{args.publication_run_id}"
+    original = json.loads(run("gh", "api", run_path))
+    if (original.get("id"), original.get("path"), original.get("event"), original.get("status"),
+            original.get("head_branch"), original.get("head_sha")) != (
+            args.publication_run_id, PUBLICATION_WORKFLOW, "release", "completed", tag, revision):
+        raise ValueError("Recovery requires the completed original release-triggered publication for this tag")
+
+    artifacts = [item for page in json_pages(run("gh", "api", f"{run_path}/artifacts?per_page=100",
+                                                "--paginate", "--jq", ".artifacts")) for item in page]
+    images = {}
+    attempts = {}
+    for component in COMPONENTS:
+        matches = [(int(found.group(1)), artifact) for artifact in artifacts
+                   if (found := re.fullmatch(f"publication-image-{component}-prepared-attempt-([1-9][0-9]*)",
+                                              artifact.get("name", "")))]
+        if not matches:
+            raise ValueError(f"No authenticated prepared journal for {component}")
+        attempt = max(attempt for attempt, _ in matches)
+        records = [artifact for number, artifact in matches if number == attempt]
+        if len(records) != 1 or records[0].get("expired") is not False or \
+                not isinstance(records[0].get("id"), int) or records[0]["id"] <= 0 or \
+                attempt > original["run_attempt"]:
+            raise ValueError(f"Invalid prepared image artifact identity for {component}")
+        if attempt not in attempts:
+            attempts[attempt] = json.loads(run("gh", "api", f"{run_path}/attempts/{attempt}/jobs?per_page=100"))["jobs"]
+        jobs = [job for job in attempts[attempt] if job.get("name") == f"Publish {component}"]
+        if len(jobs) != 1 or not prepared_job_passed(jobs[0]):
+            raise ValueError(f"Publication scan or prepared journal did not pass for {component}")
+
+        repository = IMAGE_REPOSITORIES[component]
+        journal = read_prepared_recovery_journal(records[0], {
+            "schema": "netratel.publication-image-journal.v1", "phase": "prepared", "imageDigest": None,
+            "repository": REPOSITORY, "tag": tag, "version": version, "revision": revision,
+            "component": component, "imageRepository": repository, "imageVersionTag": release_image_tag(component, version),
+        }, receipt)
+        publication = journal["publication"]
+        if (publication.get("runId"), publication.get("attempt"), publication.get("workflow"),
+                publication.get("workflowRef"), publication.get("workflowSourceSha"), publication.get("event")) != (
+                args.publication_run_id, attempt, PUBLICATION_WORKFLOW, f"{REPOSITORY}/{PUBLICATION_WORKFLOW}@refs/tags/{tag}",
+                revision, "release"):
+            raise ValueError(f"Prepared journal came from a different publication attempt for {component}")
+        digest = tagged_registry_digest(component, version)
+        if digest is None or digest != journal.get("scannedLocalImageConfig"):
+            raise ValueError(f"Public tag is missing or differs from the scanned immutable image for {component}")
+        images[component] = f"{repository}@{digest}"
+        print(f"Verified published {component} against its prepared journal from attempt {attempt}: {digest}")
+
+    validate_digests(images)
+    atomic_json(args.state, {"version": version, "revision": revision, "packageNames": PACKAGE_NAMES,
+                            "inputReceipt": receipt, "images": images})
+
+
+def prepared_job_passed(job):
+    steps = {step["name"]: step.get("conclusion") for step in job["steps"]}
+    return (steps.get("Build, scan, and journal approved image before push") == "success" and
+            steps.get("Preserve authenticated prepared image journal before registry write") == "success" and
+            steps.get("Push approved image and journal exact published digest") in {"success", "failure"})
 
 
 def validate_digests(images):
@@ -650,6 +776,11 @@ def promote(args):
     for component in COMPONENTS:
         public_registry_tags(component)
     state = resume_state(args.state, version, revision, input_receipt)
+    if getattr(args, "existing_images_only", False):
+        validate_digests(state["images"])
+        for component, reference in state["images"].items():
+            if tagged_registry_digest(component, version) != reference.split("@", 1)[1]:
+                raise ValueError(f"Published release tag differs from the approved digest for {component}")
     if not args.output.exists():
         stage(args.inputs, args.output, version)
     elif not args.state.exists():
@@ -788,6 +919,12 @@ if __name__ == "__main__":
                            help="Trusted release-workflow receipt; verified against GitHub before writes")
     promotion.add_argument("--output", required=True, type=Path)
     promotion.add_argument("--state", required=True, type=Path)
+    promotion.add_argument("--existing-images-only", action="store_true")
+    recovery = commands.add_parser("recover-images", help="Verify every published image against its original workflow journal")
+    recovery.add_argument("--publication-run-id", required=True, type=int)
+    recovery.add_argument("--inputs", required=True, type=Path)
+    recovery.add_argument("--receipt", required=True, type=Path)
+    recovery.add_argument("--state", required=True, type=Path)
     registry_check = commands.add_parser("registry-check", help="Verify public GHCR packages and unused release tags")
     registry_check.add_argument("--version", required=True)
     registry_check.add_argument("--component", choices=COMPONENTS)
@@ -816,6 +953,8 @@ if __name__ == "__main__":
             preflight(args)
         elif args.command == "publish":
             publish_assets(args.directory, args.tag)
+        elif args.command == "recover-images":
+            recover_publication_images(args)
         elif args.command == "registry-check":
             if args.version != product_version():
                 raise ValueError("Registry check version differs from Directory.Build.props")
