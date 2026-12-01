@@ -902,10 +902,14 @@ class MtpCiRunnerSelectionTests(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:|\Z)", public.split("\njobs:\n", 1)[1]))
         self.assertIn("run-fast-regressions.sh TestResults/fast core-components", jobs["dotnet"])
         self.assertIn("run-fast-regressions.sh TestResults/fast api", jobs["api"])
-        self.assertIn("dotnet restore src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj", jobs["api"])
-        self.assertIn("dotnet build src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj --configuration Release --no-restore", jobs["api"])
-        self.assertIn("dotnet restore src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj", jobs["api"])
-        self.assertIn("dotnet build src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj --configuration Release --no-restore", jobs["api"])
+        self.assertIn("dotnet restore tools/ci/api-fast-tests.slnf", jobs["api"])
+        self.assertIn("dotnet build tools/ci/api-fast-tests.slnf --configuration Release --no-restore", jobs["api"])
+        solution_filter = json.loads((ROOT / "tools/ci/api-fast-tests.slnf").read_text())["solution"]
+        self.assertEqual("../../NetRatel.sln", solution_filter["path"])
+        self.assertCountEqual(solution_filter["projects"], [
+            "src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj",
+            "src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj",
+        ])
         self.assertIn("needs: [disclosure, contracts, dotnet, api]", jobs["pr-validation"])
         self.assertIn("API_RESULT: ${{ needs.api.result }}", jobs["pr-validation"])
         self.assertIn('[[ "$API_RESULT" == success ]]', jobs["pr-validation"])

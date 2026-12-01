@@ -1,0 +1,9 @@
+{
+  "solution": {
+    "path": "../../NetRatel.sln",
+    "projects": [
+      "src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj",
+      "src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj"
+    ]
+  }
+}
