@@ -343,6 +343,7 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         await page.GetByTestId("flow-mapping-add-binding").ClickAsync();
         await MapEventInputAsync(page, "event.reason");
         await page.GetByTestId("flow-configuration-apply").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-mapping-fields")).ToContainTextAsync("1 configured values");
         await page.GetByTestId("flow-mapping-title").FillAsync("Synthetic {input.failureReason}");
         await page.GetByTestId("flow-mapping-title").PressAsync("Tab");
         await page.GetByTestId("flow-mapping-description").FillAsync("Original definition: {definitionName}");

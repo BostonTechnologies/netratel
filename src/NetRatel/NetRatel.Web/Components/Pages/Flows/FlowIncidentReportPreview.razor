@@ -97,7 +97,7 @@
             await DisposeBindingAsync(_binding);
             if (_module is not null) await _module.DisposeAsync();
         }
-        catch (JSDisconnectedException error)
+        catch (Exception error) when (error is JSDisconnectedException or OperationCanceledException)
         {
             Logger.LogDebug(error, "Report preview disposed after its browser circuit disconnected.");
         }

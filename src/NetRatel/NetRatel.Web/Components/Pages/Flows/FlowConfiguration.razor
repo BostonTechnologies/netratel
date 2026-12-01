@@ -8,7 +8,7 @@
 @if (_editing is { } draft)
 {
     <FlowConfigurationDialog @ref="_dialog" Title="@Title" Description="@Description" TestId="@DialogId"
-                             Closed="Cancel" DismissText="@(ReadOnly ? "Close" : "Cancel")">
+                             Closed="Cancel" DismissDisabled="_applying" DismissText="@(ReadOnly ? "Close" : "Cancel")">
         <ChildContent>@ChildContent(draft)</ChildContent>
         <Actions>
             @if (!ReadOnly)
@@ -73,10 +73,10 @@
         _applying = true;
         try
         {
-            if (_dialog is not null) await _dialog.CloseNativeAsync();
-            if (_editing != staged || ReadOnly || !IsCurrent()) return;
-            Cancel();
             if (_baseline != JsonSerializer.Serialize(staged.Value)) await Changed.InvokeAsync(staged.Value);
+            if (_editing != staged) return;
+            if (_dialog is not null) await _dialog.CloseNativeAsync();
+            if (_editing == staged) Cancel();
         }
         finally { _applying = false; }
     }
