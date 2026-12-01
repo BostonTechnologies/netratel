@@ -1,3 +1,4 @@
+@using System.Net
 @using System.Globalization
 @using System.Text.Json
 @using MudBlazor.Extensions
@@ -26,7 +27,19 @@
         <div class="flow-toolbar">
             <label class="flow-name">Flow name<input @bind="_name" @bind:event="oninput" @bind:after="NameEdited" @onfocus="BeginNameEdit" @onblur="EndNameEdit" maxlength="@FlowLimits.MaximumNameLength" disabled="@(ReadOnly || _busy || !EditingAllowed)" data-testid="flow-name" /></label>
             <span class="flow-context">@TenantName</span>
-            <span role="status" data-testid="flow-dirty">@(ReadOnly ? $"Immutable version {VersionNumber}" : _busy ? OperationLabel : _dirty ? "Unsaved changes" : $"Saved draft · revision {_current.Revision}")</span>
+            <span role="status" data-testid="flow-dirty" title="@($"Definition revision {_current.Revision}")">@DraftStatus</span>
+            @if (!ReadOnly)
+            {
+                <span class="flow-context">@(_current.Enabled ? "Execution enabled" : "Execution disabled")</span>
+                @if (VisiblePublicationId is { } published)
+                {
+                    <a href="@($"/flows?tenantId={_current.TenantId}&version={published:D}")" data-testid="flow-published-version">View v@VisiblePublicationNumber</a>
+                }
+                @if (PublicationPending)
+                {
+                    <MudButton Size="MudBlazor.Size.Small" Disabled="_busy" OnClick="RefreshPublicationAsync" data-testid="flow-refresh-publication">Refresh publication status</MudButton>
+                }
+            }
             <div class="flow-editor-actions">
             @if (!ReadOnly)
             {
@@ -34,10 +47,11 @@
                 { <MudTooltip Text="Upgrade this draft to named outcomes; published versions stay immutable"><MudIconButton Icon="@Icons.Material.Filled.Upgrade" Size="MudBlazor.Size.Small" OnClick="UpgradeDraftAsync" Disabled="@_busy" aria-label="Upgrade draft to named outcomes" data-testid="flow-upgrade-draft" /></MudTooltip> }
                 <MudTooltip Text="Undo last graph edit · Ctrl+Z"><MudIconButton Icon="@Icons.Material.Filled.Undo" Size="MudBlazor.Size.Small" OnClick="UndoAsync" Disabled="@(_busy || !EditingAllowed || !_history.CanUndo)" aria-label="Undo graph edit" data-testid="flow-undo" /></MudTooltip>
                 <MudTooltip Text="Redo graph edit · Ctrl+Shift+Z"><MudIconButton Icon="@Icons.Material.Filled.Redo" Size="MudBlazor.Size.Small" OnClick="RedoAsync" Disabled="@(_busy || !EditingAllowed || !_history.CanRedo)" aria-label="Redo graph edit" data-testid="flow-redo" /></MudTooltip>
-                <MudTooltip Text="@SaveHint"><MudIconButton Icon="@Icons.Material.Filled.Save" Size="MudBlazor.Size.Small" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(_busy || !EditingAllowed || !_dirty)" aria-label="Save draft" data-testid="flow-save" /></MudTooltip>
+                <MudTooltip Text="@SaveHint"><MudIconButton Icon="@Icons.Material.Filled.Save" Size="MudBlazor.Size.Small" Color="Color.Primary" OnClick="SaveAsync" Disabled="@(_busy || !EditingAllowed || !_dirty || PublicationPending || _serverDraftChanged)" aria-label="Save draft" data-testid="flow-save" /></MudTooltip>
                 <MudTooltip Text="Validate draft"><MudIconButton Icon="@Icons.Material.Filled.FactCheck" Size="MudBlazor.Size.Small" OnClick="ValidateAsync" Disabled="@_busy" aria-label="Validate draft" data-testid="flow-validate" /></MudTooltip>
                 <MudTooltip Text="Dry run · preview only"><MudIconButton Icon="@Icons.Material.Filled.Science" Size="MudBlazor.Size.Small" OnClick="TogglePreviewAsync" Disabled="@_busy" aria-expanded="@(_showDryRun ? "true" : "false")" aria-label="Dry run" data-testid="flow-dry-run-toggle" /></MudTooltip>
-                <MudTooltip Text="@PublishHint"><MudIconButton Icon="@Icons.Material.Filled.Publish" Size="MudBlazor.Size.Small" OnClick="PublishAsync" Disabled="@(_busy || _dirty || !PublishingAllowed)" aria-label="Publish version" data-testid="flow-publish" /></MudTooltip>
+                <MudTooltip Text="@PublishHint"><MudButton StartIcon="@Icons.Material.Filled.Publish" Size="MudBlazor.Size.Small"
+                    OnClick="PublishAsync" Disabled="@(!CanSubmitPublication)" data-testid="flow-publish">@(_dirty ? "Save and publish" : "Publish version")</MudButton></MudTooltip>
                 <MudTooltip Text="Reload saved draft"><MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="MudBlazor.Size.Small" OnClick="ReloadAsync" Disabled="@_busy" aria-label="Reload saved draft" data-testid="flow-reload" /></MudTooltip>
             }
             <MudTooltip Text="@(_paletteCollapsed ? "Show node library" : "Hide node library")"><MudIconButton Icon="@Icons.Material.Filled.AccountTree" Size="MudBlazor.Size.Small" OnClick="() => _paletteCollapsed = !_paletteCollapsed" aria-label="@(_paletteCollapsed ? "Show node library" : "Hide node library")" aria-expanded="@(!_paletteCollapsed ? "true" : "false")" data-testid="flow-palette-toggle" /></MudTooltip>
@@ -141,11 +155,14 @@
                     <div class="flow-properties-body" @key="_generation">
                     @if (SelectedDefinition is { } selected)
                     {
-                        <fieldset disabled="@(ReadOnly || !EditingAllowed || _busy)">
+                        <CascadingValue Value="@ConfigurationContext(selected)">
+                        <fieldset>
                             <legend>@KindLabel(selected.Kind)</legend>
+                            <fieldset disabled="@NodeReadOnly" class="flow-node-basics">
                             <label>Node name<input value="@selected.Name" @onchange="e => UpdateNode(selected with { Name = e.Value?.ToString() ?? string.Empty })" maxlength="@FlowLimits.MaximumNameLength" data-testid="flow-node-name" /></label>
                             <div class="flow-coordinates"><label>X<input type="number" value="@Number(selected.Position.X)" @onchange="e => MoveNodeAsync(selected, true, e)" data-testid="flow-node-x" /></label>
                             <label>Y<input type="number" value="@Number(selected.Position.Y)" @onchange="e => MoveNodeAsync(selected, false, e)" data-testid="flow-node-y" /></label></div>
+                            </fieldset>
                             @if (_adapter.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
                             {
                                 @if (selected.Kind == FlowNodeKind.ExecutionEvent)
@@ -160,27 +177,27 @@
                             @if (selected.Kind == FlowNodeKind.Condition && _adapter.SchemaVersion == FlowLimits.SchemaVersion)
                             {
                                 var condition = selected.Condition ?? new(FlowValueField.NumericValue, FlowComparison.GreaterThan, 90);
-                                <label>Field<select value="@((int)condition.Field)" @onchange="e => UpdateConditionField(selected, e)" data-testid="flow-condition-field">@foreach (var field in Enum.GetValues<FlowValueField>()) { <option value="@((int)field)">@field</option> }</select></label>
-                                <label>Comparison<select value="@((int)condition.Comparison)" @onchange="e => UpdateConditionComparison(selected, e)">@foreach (var comparison in Enum.GetValues<FlowComparison>()) { <option value="@((int)comparison)">@comparison</option> }</select></label>
+                                <label>Field<select value="@((int)condition.Field)" @onchange="e => UpdateConditionField(selected, e)" disabled="@NodeReadOnly" data-testid="flow-condition-field">@foreach (var field in Enum.GetValues<FlowValueField>()) { <option value="@((int)field)">@field</option> }</select></label>
+                                <label>Comparison<select disabled="@NodeReadOnly" value="@((int)condition.Comparison)" @onchange="e => UpdateConditionComparison(selected, e)">@foreach (var comparison in Enum.GetValues<FlowComparison>()) { <option value="@((int)comparison)">@comparison</option> }</select></label>
                                 @if (condition.Field == FlowValueField.NumericValue)
-                                { <label>Value<input type="number" step="any" value="@condition.NumericValue" @onchange="e => UpdateConditionNumber(selected, e)" data-testid="flow-condition-value" /></label> }
+                                { <label>Value<input type="number" step="any" value="@condition.NumericValue" @onchange="e => UpdateConditionNumber(selected, e)" disabled="@NodeReadOnly" data-testid="flow-condition-value" /></label> }
                                 else
-                                { <label>Value<input value="@condition.TextValue" @onchange="e => UpdateNode(selected with { Condition = condition with { TextValue = e.Value?.ToString(), NumericValue = null } })" /></label> }
+                                { <label>Value<input disabled="@NodeReadOnly" value="@condition.TextValue" @onchange="e => UpdateNode(selected with { Condition = condition with { TextValue = e.Value?.ToString(), NumericValue = null } })" /></label> }
                             }
                             @if (selected.Kind == FlowNodeKind.MapIncident && _adapter.SchemaVersion == FlowLimits.SchemaVersion)
                             {
                                 var mapping = selected.Mapping ?? new("{ruleName}: {resource}", "{clientName} — {metric}: {value}");
-                                <label>Message / incident title<input value="@mapping.TitleTemplate" maxlength="@FlowLimits.MaximumTitleLength" @onchange="e => UpdateNode(selected with { Mapping = mapping with { TitleTemplate = e.Value?.ToString() ?? string.Empty } })" data-testid="flow-mapping-title" /></label>
-                                <label>Description<textarea maxlength="@FlowLimits.MaximumTemplateLength" @onchange="e => UpdateNode(selected with { Mapping = mapping with { DescriptionTemplate = e.Value?.ToString() ?? string.Empty } })">@mapping.DescriptionTemplate</textarea></label>
-                                <label>Priority<select value="@(mapping.Priority?.ToString() ?? "")" @onchange="e => UpdatePriority(selected, e)"><option value="">Connector default</option><option value="0">Low</option><option value="1">Normal</option><option value="2">High</option><option value="3">Urgent</option></select></label>
+                                <label>Message / incident title<input value="@mapping.TitleTemplate" maxlength="@FlowLimits.MaximumTitleLength" @onchange="e => UpdateNode(selected with { Mapping = mapping with { TitleTemplate = e.Value?.ToString() ?? string.Empty } })" disabled="@NodeReadOnly" data-testid="flow-mapping-title" /></label>
+                                <label>Description<textarea disabled="@NodeReadOnly" maxlength="@FlowLimits.MaximumTemplateLength" @onchange="e => UpdateNode(selected with { Mapping = mapping with { DescriptionTemplate = e.Value?.ToString() ?? string.Empty } })">@mapping.DescriptionTemplate</textarea></label>
+                                <label>Priority<select disabled="@NodeReadOnly" value="@(mapping.Priority?.ToString() ?? "")" @onchange="e => UpdatePriority(selected, e)"><option value="">Connector default</option><option value="0">Low</option><option value="1">Normal</option><option value="2">High</option><option value="3">Urgent</option></select></label>
                                 <p class="flow-help">The title and description feed every action. Priority applies to incident actions.</p>
                                 <p class="flow-help">Fields: {alertTitle}, {alertDetails}, {hostname}, {tenantName}, {clientUrl}, {alertUrl}, {formattedValue}, {condition}, {recoveryCondition}, {raisedAt}, {diskFree}, {diskTotal}, {ruleName}, {clientName}, {resource}, {metric}, {severity}, {value}, {serviceState}, {occurredAt}, {offlineSummary}, {offlineCount}, {offlineClients}, {aiSummary}, {aiEvidence}, {aiRecommendations}, {aiStatus}, {aiObservedAt}, {aiInvestigationId}. AI findings are also appended separately to the incident.</p>
                             }
                             @if (selected.Kind is FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi)
                             {
-                                <label>@(selected.Kind == FlowNodeKind.InvestigateWithAi ? "Netclaw connection" : "RatelDesk connector")<select value="@(selected.ConnectorId?.ToString() ?? "")" @onchange="e => SelectConnector(selected, e)" data-testid="flow-connector"><option value="">Choose an available reference</option>
-                                    @foreach (var connector in Connectors.Where(c => c.TenantId == Definition.TenantId && c.Kind == TargetKind(selected))) { <option value="@connector.Id">@connector.Name @(connector.CanExecute && connector.Enabled ? "" : "(unavailable)")</option> }
-                                </select></label>
+                                <FlowConnectorSelection TenantId="Definition.TenantId" Kind="TargetKind(selected)" Targets="Connectors"
+                                    SelectedId="selected.ConnectorId" Revision="selected.ConnectorRevision" ReadOnly="NodeReadOnly"
+                                    LauncherId="flow-connector" Changed="id => SelectConnector(selected, id)" />
                                 @if (selected.ConnectorId is { } pinnedConnector)
                                 {
                                     <p class="flow-help" data-testid="flow-connector-pin">Pinned connector <code>@pinnedConnector</code> · revision @(selected.ConnectorRevision?.ToString() ?? "unavailable")</p>
@@ -195,7 +212,7 @@
                                     @if (reference.Enabled && reference.CanExecute && selected.ConnectorRevision is { } revision && revision != reference.Revision)
                                     {
                                         <p role="status" data-testid="flow-connector-status">Target configuration changed. Use the updated target before publishing.</p>
-                                        <button type="button" @onclick="() => UpdateNode(selected with { ConnectorRevision = reference.Revision })" data-testid="flow-connector-use-updated-target">Use updated target</button>
+                                        <button type="button" @onclick="() => UpdateNode(selected with { ConnectorRevision = reference.Revision })" disabled="@NodeReadOnly" data-testid="flow-connector-use-updated-target">Use updated target</button>
                                     }
                                     else
                                     { <p role="status" data-testid="flow-connector-status">@(reference.Enabled && reference.CanExecute ? "Available for authorized server execution" : !reference.Enabled ? "Connector disabled. Select the reviewed replacement for a future flow version." :
@@ -213,24 +230,40 @@
                                     {
                                     <p class="flow-help">The output waits for this automated turn's committed result. It preserves the original alert and adds labelled AI findings to the downstream incident. Follow approval requests in AI Ops.</p>
                                     }
-                                    <label>Investigation deadline (minutes)<input type="number" min="1" max="60" value="@ai.DeadlineMinutes" @onchange="e => UpdateAiDeadline(selected, e)" data-testid="flow-ai-deadline" /></label>
+                                    <label>Investigation deadline (minutes)<input type="number" min="1" max="60" value="@ai.DeadlineMinutes" @onchange="e => UpdateAiDeadline(selected, e)" disabled="@NodeReadOnly" data-testid="flow-ai-deadline" /></label>
                                     @if (_adapter.SchemaVersion == FlowLimits.SchemaVersion)
                                     {
-                                    <label>If the investigation is unsuccessful<select value="@((int)ai.FailureBehavior)" @onchange="e => UpdateAiFailureBehavior(selected, e)" data-testid="flow-ai-failure-behavior">
+                                    <label>If the investigation is unsuccessful<select value="@((int)ai.FailureBehavior)" @onchange="e => UpdateAiFailureBehavior(selected, e)" disabled="@NodeReadOnly" data-testid="flow-ai-failure-behavior">
                                         <option value="@((int)FlowAiFailureBehavior.ContinueWithAlert)">Continue with original alert and labelled AI outcome</option>
                                         <option value="@((int)FlowAiFailureBehavior.StopFlow)">Stop and flag the flow</option>
                                     </select></label>
                                     }
                                     <p class="flow-help">Approval pauses until the deadline. Failed, timed-out or unconfirmed results never become successful findings.</p>
                                     @if (_adapter.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
-                                    { <FlowNamedInputFields @key="(selected.Id, nameof(FlowNamedInputFields))" Node="selected" Graph="_adapter.Capture()" Disabled="@(ReadOnly || !EditingAllowed || _busy)" Changed="UpdateNode" /> }
-                                    <PromptPicker @key="selected.Id" TenantId="Definition.TenantId" Selected="@(ai.OptionalPrompts ?? [])" SelectedChanged="references => UpdateAiPrompts(selected, references)"
-                                        PinnedPrompts="ai.PinnedPrompts" Disabled="@(ReadOnly || !EditingAllowed || _busy)" />
+                                    {
+                                        <FlowConfiguration TValue="FlowNodeDto" Value="selected" Changed="UpdateNode" ReadOnly="NodeReadOnly"
+                                                           Summary="@($"{selected.Inputs?.Count ?? 0} configured inputs")" Label="Manage inputs"
+                                                           Title="Investigation input mappings" LauncherId="flow-manage-investigation-inputs">
+                                            <ChildContent Context="draft">
+                                                <FlowNamedInputFields Node="draft.Value" Graph="_adapter.Capture()" Disabled="NodeReadOnly" Changed="draft.Stage" />
+                                            </ChildContent>
+                                        </FlowConfiguration>
+                                    }
+                                    <FlowConfiguration TValue="IReadOnlyList<AiPromptReference>" Value="@(ai.OptionalPrompts ?? [])" ReadOnly="NodeReadOnly"
+                                                       Changed="references => UpdateAiPrompts(selected, references)"
+                                                       Summary="@($"{ai.OptionalPrompts?.Count ?? 0} optional prompts")" Label="Manage prompts"
+                                                       Title="Investigation prompts" LauncherId="flow-manage-prompts"
+                                                       Description="Review tenant guidance, optional prompts and their saved revision order.">
+                                        <ChildContent Context="draft">
+                                            <PromptPicker TenantId="Definition.TenantId" Selected="draft.Value" SelectedChanged="draft.Stage"
+                                                PinnedPrompts="ai.PinnedPrompts" Disabled="NodeReadOnly" AllowRetry="true" />
+                                        </ChildContent>
+                                    </FlowConfiguration>
                                     <a href="@($"/account/integration-credentials?tab=netclaw&tenantId={Definition.TenantId}")">Configure Netclaw</a>
                                 }
                                 else
                                 {
-                                    <MudButton Variant="Variant.Outlined" Size="MudBlazor.Size.Small" StartIcon="@Icons.Material.Filled.Link" OnClick="ConnectRatelDeskAsync" Disabled="@_busy" data-testid="flow-connect-rateldesk">Connect RatelDesk</MudButton>
+                                    <MudButton Variant="Variant.Outlined" Size="MudBlazor.Size.Small" StartIcon="@Icons.Material.Filled.Link" OnClick="ConnectRatelDeskAsync" Disabled="NodeReadOnly" data-testid="flow-connect-rateldesk">Connect RatelDesk</MudButton>
                                     <a href="@($"/flows/connectors?tenantId={Definition.TenantId}")">Manage RatelDesk connectors</a>
                                 }
                                 @if (selected.Kind == FlowNodeKind.CreateIncident)
@@ -242,17 +275,25 @@
                                     <FlowIncidentTemplateFields TenantId="Definition.TenantId" ConnectorId="selected.ConnectorId"
                                         Presentation="selected.IncidentPresentation" SupportGroup="selected.SupportGroup" SourceKinds="IncidentSourceKinds"
                                         Disabled="@(ReadOnly || !EditingAllowed || _busy)" Changed="reference => UpdateNode(selected with { IncidentPresentation = reference })" />
-                                    <button type="button" @onclick="() => ConvertToGroup(selected)" data-testid="flow-convert-action-group">Add more actions</button>
+                                    <button type="button" @onclick="() => ConvertToGroup(selected)" disabled="@NodeReadOnly" data-testid="flow-convert-action-group">Add more actions</button>
                                 }
                             }
                             @if (selected.Kind == FlowNodeKind.ActionGroup)
                             {
-                                <FlowActionGroupFields Node="selected" Targets="Connectors" TenantId="Definition.TenantId"
-                                    IncidentSourceKinds="IncidentSourceKinds"
-                                    Disabled="@(ReadOnly || !EditingAllowed || _busy)" Changed="UpdateNode" ManageTargetsRequested="ManageNotificationTargetsAsync" />
+                                <FlowConfiguration TValue="FlowNodeDto" Value="selected" Changed="UpdateNode" ReadOnly="NodeReadOnly"
+                                                   Summary="@ActionGroupSummary(selected)" Title="Manage actions" Label="Manage actions"
+                                                   LauncherId="flow-manage-action-group" Description="Configure each action and its destination. Actions retain their own retry state.">
+                                    <ChildContent Context="draft">
+                                        <FlowActionGroupFields Node="draft.Value" Targets="Connectors" TenantId="Definition.TenantId"
+                                            IncidentSourceKinds="IncidentSourceKinds" Disabled="NodeReadOnly" Changed="draft.Stage" />
+                                    </ChildContent>
+                                </FlowConfiguration>
+                                <MudButton Size="MudBlazor.Size.Small" Disabled="NodeReadOnly" OnClick="ManageNotificationTargetsAsync"
+                                           data-testid="flow-manage-notifications">Manage notification targets</MudButton>
                             }
-                            <button type="button" @onclick="() => RequestRemoveAsync(selected.Id)" data-testid="flow-remove-node">Remove node</button>
+                            <button type="button" @onclick="() => RequestRemoveAsync(selected.Id)" disabled="@NodeReadOnly" data-testid="flow-remove-node">Remove node</button>
                         </fieldset>
+                        </CascadingValue>
                     }
                     else { <p>Select a node on the canvas or in the node list.</p> }
            </div>
@@ -330,7 +371,27 @@
     private static readonly DialogOptions _deleteOptions = _leaveOptions with { CloseOnEscapeKey = true };
     private string OperationLabel => _operation switch { "save" => "Saving draft…", "validate" => "Validating…", "publish" => "Publishing version…", "preview" => "Previewing sample…", _ => "Updating draft…" };
     private string SaveHint => _busy ? "Wait for the current operation" : !CanEdit ? "Editing permission required" : !EditingAllowed ? "This server does not save this draft schema yet" : !_dirty ? "Draft already saved" : "Save draft";
-    private string PublishHint => _busy ? "Wait for the current operation" : !CanPublish ? "Publishing permission required" : !PublishingAllowed ? "This server does not execute this draft schema yet" : _dirty ? "Save your draft before publishing" : "Publish version";
+    private bool PublicationPending => _publicationExpectedRevision is not null;
+    private bool CanSubmitPublication => !_busy && !ReadOnly && PublishingAllowed && (!_dirty || EditingAllowed) &&
+        !PublicationPending && !_serverDraftChanged;
+    private string PublishHint => _busy ? "Wait for the current operation" : !PublishingAllowed ? "Publishing permission and executable schema required" :
+        PublicationPending ? "Refresh publication status first" : _serverDraftChanged ? "Reload the current draft before publishing" :
+        _dirty ? "Save the current edits and publish the confirmed draft" : "Publish the saved draft";
+    private Guid? VisiblePublicationId => _confirmedPublication?.Id ?? _current?.PublishedVersionId;
+    private int VisiblePublicationNumber => _confirmedPublication?.VersionNumber ?? _current?.PublishedVersionNumber ?? 0;
+    private string DraftStatus => ReadOnly ? $"Immutable version {VersionNumber}" : _busy ? OperationLabel :
+        PublicationPending ? _confirmedPublication is { } receipt ? $"Published v{receipt.VersionNumber} · metadata refresh pending" : "Publication outcome unknown · refresh required" :
+        _dirty ? VisiblePublicationId is null ? "Never published · Unsaved changes" : $"Published v{VisiblePublicationNumber} · Unsaved changes" :
+        VisiblePublicationId is null ? $"Saved draft · Never published" :
+        _current?.DraftMatchesPublishedVersion switch
+        {
+            true => $"Current draft published as v{VisiblePublicationNumber}",
+            false => $"Published v{VisiblePublicationNumber} · Saved draft has unpublished changes",
+            _ => $"Published v{VisiblePublicationNumber} · Saved draft provenance unavailable"
+        };
+    private long? _publicationExpectedRevision;
+    private FlowVersionDto? _confirmedPublication;
+    private bool _serverDraftChanged;
     private string? _error, _message, _operation, _reviewedFingerprint;
     private IReadOnlyList<FlowValidationIssueDto> _issues = [];
     private FlowDryRunResultDto? _preview;
@@ -343,6 +404,21 @@
     private string _sampleRule = "Disk capacity", _sampleClient = "Sample client", _sampleResource = "/", _sampleMetric = "disk.used.percent", _sampleSeverity = "warning", _sampleService = "";
     private double? _sampleValue = 95;
     private readonly Guid _sampleAgentId = Guid.NewGuid(), _sampleRuleId = Guid.NewGuid();
+    private bool NodeReadOnly => ReadOnly || !EditingAllowed || _busy;
+    private FlowConfigurationScope ConfigurationContext(FlowNodeDto node) => new(
+        Definition.TenantId, Definition.Id, node.Id, _current?.Revision ?? Definition.Revision, _generation, NodeReadOnly,
+        string.Join("|", Connectors.Where(item => item.TenantId == Definition.TenantId).OrderBy(item => item.Id)
+            .Select(item => $"{item.Id:N}:{item.Revision}:{item.Enabled}:{item.CanExecute}")));
+
+    private string ActionGroupSummary(FlowNodeDto node)
+    {
+        var actions = node.Actions ?? [];
+        var ready = actions.Count(action => Connectors.Any(target => target.Id == action.ConnectorId && target.TenantId == Definition.TenantId &&
+            target.Kind == action.Kind && target.Enabled && target.CanExecute &&
+            (action.ConnectorRevision is null || action.ConnectorRevision == target.Revision)));
+        return $"{actions.Count} actions · {ready} ready · {actions.Count - ready} to review";
+    }
+
     private FlowNodeDto? SelectedDefinition => _adapter?.Capture().Nodes.FirstOrDefault(n => n.Id == _selected);
     protected override async Task OnParametersSetAsync()
     {
@@ -354,6 +430,7 @@
             // A failed replacement must never display the previous tenant's graph in the new context.
             var stale = _adapter; _adapter = null; _canvas = null; _current = null; _selected = null;
             _history.Clear(); _historyGroup = null; _dirty = false;
+            _confirmedPublication = null; _publicationExpectedRevision = null; _serverDraftChanged = false;
             if (stale is not null) await stale.DisposeAsync();
             await DirtyChanged.InvokeAsync(false);
             if (!Current(generation, Definition.TenantId, Definition.Id)) return;
@@ -542,19 +619,39 @@
         finally { _restoringHistory = false; if (!_disposed && Definition.TenantId == tenant && Definition.Id == id) { _busy = false; _operation = null; } }
     }
     private async Task<FlowGraphDto> CaptureAsync() => _canvas is not null ? await _canvas.CaptureAsync() : _adapter!.Capture(_initialViewport.ScrollX, _initialViewport.ScrollY);
-    private Task SaveAsync() => !EditingAllowed || ReadOnly ? Task.CompletedTask : CommandAsync("save", async (tenant, id, token) =>
+    private Task SaveAsync() => !EditingAllowed || ReadOnly || PublicationPending || _serverDraftChanged
+        ? Task.CompletedTask : CommandAsync("save", async (tenant, id, token) => { await SaveCapturedDraftAsync(tenant, id, _generation, token); });
+
+    private async Task<FlowDefinitionDto?> SaveCapturedDraftAsync(int tenant, Guid id, int generation, CancellationToken token)
     {
-        var generation = _generation; var nameAtSubmit = _name; var graph = await CaptureAsync();
+        var expected = _current?.Revision;
+        var nameAtSubmit = _name;
+        var graph = await CaptureAsync();
+        if (!Current(generation, tenant, id) || expected is null || _current?.Revision != expected || !EditingAllowed) return null;
         var result = graph.SchemaVersion == FlowGraphV2Limits.SchemaVersion ? FlowGraphV2Validator.ValidateDraft(graph) : FlowGraphValidator.ValidateDraft(graph);
-        if (!result.Valid) { _issues = result.Issues; _message = "The draft has unsafe or invalid fields. Correct these before saving."; return; }
-        var saved = await Api.SaveAsync(tenant, id, new(_current!.Revision, nameAtSubmit, graph), token);
-        if (!Current(generation, tenant, id) || saved.TenantId != tenant || saved.Id != id || saved.Revision <= _current.Revision) return;
+        if (!result.Valid)
+        {
+            _issues = result.Issues; _message = "The draft has unsafe or invalid fields. Correct these before saving.";
+            return null;
+        }
+
+        var saved = await Api.SaveAsync(tenant, id, new(expected.Value, nameAtSubmit, graph), token);
+        if (!Current(generation, tenant, id)) return null;
+        if (saved.TenantId != tenant || saved.Id != id || saved.Revision <= expected)
+            throw new HttpRequestException("The saved draft could not be confirmed.");
         _history.BreakGroup();
-        _current = saved; if (_name == nameAtSubmit) _name = saved.Name; _baseline = Fingerprint(saved.Name, saved.Draft);
-        _dirty = Fingerprint(_name, _canvas?.CaptureCurrent() ?? _adapter!.Capture(_initialViewport.ScrollX, _initialViewport.ScrollY)) != _baseline;
+        _current = saved;
+        if (_name == nameAtSubmit) _name = saved.Name;
+        _baseline = Fingerprint(saved.Name, saved.Draft);
+        _dirty = CurrentFingerprint() != _baseline;
         _message = _dirty ? "Submitted draft saved. Newer canvas changes remain unsaved. No action ran." : "Draft saved. No action ran.";
-        await DirtyChanged.InvokeAsync(_dirty); await Saved.InvokeAsync(saved);
-    });
+        await DirtyChanged.InvokeAsync(_dirty);
+        await Saved.InvokeAsync(saved);
+        return saved;
+    }
+
+    private string CurrentFingerprint() => Fingerprint(_name,
+        _canvas?.CaptureCurrent() ?? _adapter!.Capture(_initialViewport.ScrollX, _initialViewport.ScrollY));
     private Task ValidateAsync() => CommandAsync("validate", async (tenant, id, token) =>
     {
         var generation = _generation; var graph = await CaptureAsync(); var reviewed = Fingerprint(_name, graph);
@@ -592,20 +689,114 @@
         await CheckDirty();
         if (_preview?.Trace is { Steps.Count: > 0 }) await ClosePreviewAsync();
     });
-    private Task PublishAsync() => ReadOnly || !PublishingAllowed || _dirty ? Task.CompletedTask : CommandAsync("publish", async (tenant, id, token) =>
+    private Task PublishAsync() => !CanSubmitPublication ? Task.CompletedTask : CommandAsync("publish", async (tenant, id, token) =>
     {
-        var generation = _generation; var version = await Api.PublishAsync(tenant, id, new(_current!.Revision), token);
-        if (!Current(generation, tenant, id) || version.TenantId != tenant || version.FlowId != id) return;
-        var saved = await Api.GetAsync(tenant, id, token);
-        if (!Current(generation, tenant, id) || saved.TenantId != tenant || saved.Id != id || saved.Revision <= _current.Revision) return;
-        _current = saved; _message = $"Published immutable version {version.VersionNumber}. No action ran."; await Saved.InvokeAsync(saved);
+        var generation = _generation;
+        // Capture even if a queued canvas or text event has not yet marked the editor dirty.
+        var edited = _dirty || CurrentFingerprint() != _baseline;
+        var saved = edited && EditingAllowed ? await SaveCapturedDraftAsync(tenant, id, generation, token) : _current;
+        if (saved is null || !Current(generation, tenant, id)) return;
+        var reviewed = Fingerprint(saved.Name, saved.Draft);
+        if (CurrentFingerprint() != reviewed || !PublishingAllowed)
+        {
+            _message = "The local draft changed. Review the current edits before publishing.";
+            return;
+        }
+
+        var validation = await Api.ValidateAsync(tenant, saved.Draft, token);
+        if (!Current(generation, tenant, id)) return;
+        _issues = validation.Issues;
+        if (!validation.Valid)
+        {
+            _message = "Correct the publication validation issues and review the saved draft.";
+            return;
+        }
+        if (_current?.Revision != saved.Revision || CurrentFingerprint() != reviewed || !PublishingAllowed)
+        {
+            _message = "The draft or publication authority changed during review. Review the current draft.";
+            return;
+        }
+
+        FlowVersionDto receipt;
+        try
+        {
+            receipt = await Api.PublishAsync(tenant, id, new(saved.Revision), token);
+        }
+        catch (HttpRequestException error) when (error.StatusCode is null or HttpStatusCode.RequestTimeout || (int)error.StatusCode >= 500)
+        {
+            if (!Current(generation, tenant, id)) return;
+            _publicationExpectedRevision = saved.Revision;
+            _error = "The publication receipt was unavailable. Refresh publication status before submitting another version.";
+            return;
+        }
+        if (!Current(generation, tenant, id)) return;
+        _publicationExpectedRevision = saved.Revision;
+        if (receipt.TenantId != tenant || receipt.FlowId != id || receipt.Id == Guid.Empty || receipt.VersionNumber <= 0 ||
+            receipt.SourceDraftRevision is { } source && source != saved.Revision ||
+            receipt.SourceDraftIdentity is { } identity && identity != FlowGraphSerialization.DraftIdentity(saved.Name, saved.Draft))
+        {
+            _error = "Publication returned an unexpected receipt. Refresh publication status before continuing.";
+            return;
+        }
+        _confirmedPublication = receipt;
+        _message = $"Published immutable version {receipt.VersionNumber}. No action ran.";
+        await ReconcilePublicationAsync(tenant, id, generation, token);
     });
-    private Task ReloadAsync() => RequestLeaveAsync(ReloadConfirmedAsync);
+
+    private Task RefreshPublicationAsync() => CommandAsync("refresh-publication", (tenant, id, token) =>
+        ReconcilePublicationAsync(tenant, id, _generation, token));
+
+    private async Task ReconcilePublicationAsync(int tenant, Guid id, int generation, CancellationToken token)
+    {
+        FlowDefinitionDto authoritative;
+        try { authoritative = await Api.GetAsync(tenant, id, token); }
+        catch (HttpRequestException)
+        {
+            if (Current(generation, tenant, id)) _error = "Publication metadata could not be refreshed. Refresh publication status to reconcile.";
+            return;
+        }
+        if (!Current(generation, tenant, id) || authoritative.TenantId != tenant || authoritative.Id != id) return;
+        if (_confirmedPublication is { } receipt && authoritative.PublishedVersionNumber < receipt.VersionNumber)
+        {
+            _error = "Publication is confirmed. The server has not returned its current metadata yet.";
+            return;
+        }
+        if (_confirmedPublication is null && authoritative.Revision == _publicationExpectedRevision)
+        {
+            // An in-flight request may still commit. The expected revision on a later
+            // deliberate submission prevents a duplicate if that publication wins.
+            _message = $"No newer publication was visible at definition revision {authoritative.Revision}. Review before submitting again.";
+        }
+        else if (_confirmedPublication is null && authoritative.PublishedVersionId is not null)
+            _message = $"The server reports published version {authoritative.PublishedVersionNumber}. Inspect that immutable version to verify its contents.";
+        else if (_confirmedPublication is { } confirmed)
+            _message = $"Published immutable version {confirmed.VersionNumber}. No action ran.";
+
+        _publicationExpectedRevision = null;
+        _confirmedPublication = null;
+        if (Fingerprint(authoritative.Name, authoritative.Draft) != _baseline)
+        {
+            if (CurrentFingerprint() != _baseline)
+            {
+                _serverDraftChanged = true;
+                if (_current is { } current)
+                    _current = current with { Enabled = authoritative.Enabled, PublishedVersionId = authoritative.PublishedVersionId,
+                        PublishedVersionNumber = authoritative.PublishedVersionNumber, DraftMatchesPublishedVersion = null };
+                _error = "The saved draft changed on the server. Local edits are preserved. Reload before saving or publishing again.";
+                return;
+            }
+            await ReplaceAsync(authoritative, generation, token);
+        }
+        else _current = authoritative;
+        await Saved.InvokeAsync(authoritative);
+    }
+
+    private Task ReloadAsync() => PublicationPending ? RefreshPublicationAsync() : RequestLeaveAsync(ReloadConfirmedAsync);
     private Task ReloadConfirmedAsync() => CommandAsync("reload", async (tenant, id, token) =>
     {
         var generation = _generation; var saved = await Api.GetAsync(tenant, id, token);
         if (!Current(generation, tenant, id) || saved.Id != id || saved.TenantId != tenant || saved.Revision < _current!.Revision) return;
-        await ReplaceAsync(saved, generation, token); _message = "Saved draft reloaded.";
+        await ReplaceAsync(saved, generation, token); _serverDraftChanged = false; _message = "Saved draft reloaded.";
     });
     public async Task RequestLeaveAsync(Func<Task> destination)
     {
@@ -716,7 +907,7 @@
         graph.Nodes.Any(node => node.Id == edge.TargetNodeId && FlowGraphValidator.IsTerminal(node.Kind))) : null;
     private string InsertHint(FlowNodeKind kind) => _adapter?.SchemaVersion == FlowLimits.SchemaVersion && kind == FlowNodeKind.InvestigateWithAi && AiInsertionEdge is not null
         ? "Insert AI before the existing final action" : $"Insert {KindLabel(kind)} at canvas center";
-    private void UpdateNode(FlowNodeDto node) { if (ReadOnly || !EditingAllowed || _busy || _adapter is null) return; _historyGroup = null; _adapter.Update(node); _ = CheckDirty(); }
+    private void UpdateNode(FlowNodeDto node) { if (NodeReadOnly || _adapter is null || _selected != node.Id) return; _historyGroup = null; _adapter.Update(node); _ = CheckDirty(); }
     private Task MoveNodeAsync(FlowNodeDto definition, bool x, ChangeEventArgs args) => CommandAsync("move", async (tenant, id, token) =>
     {
         if (ReadOnly || !EditingAllowed || _adapter is null || !double.TryParse(args.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value) || Math.Abs(value) > 20000) { _error = "Coordinates must be finite numbers within the canvas bounds."; return; }
@@ -818,9 +1009,9 @@
         UpdateNode(node with { Condition = (node.Condition ?? new(FlowValueField.NumericValue, FlowComparison.GreaterThan)) with { NumericValue = value, TextValue = null } });
     }
     private void UpdatePriority(FlowNodeDto node, ChangeEventArgs e) => UpdateNode(node with { Mapping = (node.Mapping ?? new("{ruleName}", "")) with { Priority = int.TryParse(e.Value?.ToString(), out var priority) ? priority : null } });
-    private void SelectConnector(FlowNodeDto node, ChangeEventArgs e)
+    private void SelectConnector(FlowNodeDto node, Guid? id)
     {
-        var reference = Guid.TryParse(e.Value?.ToString(), out var id) ? Connectors.FirstOrDefault(c => c.Id == id && c.TenantId == Definition.TenantId && c.Kind == TargetKind(node)) : null;
+        var reference = id is not null ? Connectors.FirstOrDefault(c => c.Id == id && c.TenantId == Definition.TenantId && c.Kind == TargetKind(node) && c.Enabled && c.CanExecute) : null;
         UpdateNode(node with { ConnectorId = reference?.Id, ConnectorRevision = reference is { Revision: > 0 } ? reference.Revision : null,
             IncidentPresentation = node.ConnectorId == reference?.Id ? node.IncidentPresentation : null,
             SupportGroup = node.ConnectorId == reference?.Id ? node.SupportGroup : null });

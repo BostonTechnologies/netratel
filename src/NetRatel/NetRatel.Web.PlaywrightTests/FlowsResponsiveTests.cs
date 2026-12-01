@@ -202,7 +202,7 @@ public sealed class FlowsResponsiveTests(ClientsManagementBrowserFixture browser
         await OpenPageAsync(page, fixture);
         var captureBaseline = await page.EvaluateAsync<int>("() => window.flowMoveCaptureCount()");
         await page.GetByTestId("flows-new").ClickAsync(); await page.GetByTestId("flow-create-name").FillAsync("Native canvas roundtrip");
-        await page.GetByTestId("flow-create-blank").ClickAsync();
+        await page.GetByTestId("flow-create-confirm").ClickAsync();
         await page.GetByTestId("flow-editor").WaitForAsync();
         foreach (var kind in new[] { "AlertRaised", "MapIncident", "CreateIncident" })
         {

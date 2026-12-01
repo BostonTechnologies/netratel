@@ -1,0 +1,8 @@
+.report-subject { margin: 0 0 .65rem; font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
+.report-frame {
+    display: block;
+    width: 100%;
+    height: clamp(16rem, 60dvh, 48rem);
+    border: 1px solid var(--mud-palette-divider);
+    border-radius: var(--mud-default-borderradius, 6px);
+}

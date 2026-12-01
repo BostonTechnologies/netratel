@@ -247,6 +247,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Lists eligible execution definitions by source kind. Use an afterId cursor and a limit of up to 50."),
                 new("GET", "/{sourceKind}/{definitionId}", "Read a native definition for a Flow",
                     "Returns current revision, input metadata and target reference under Flow and source permissions."),
+                new("GET", "/selected", "Inspect selected execution definitions",
+                    "Returns catalogue metadata for up to 128 selected definitions under the requested source family and tenant authority. Missing or unavailable IDs are omitted."),
                 new("GET", "/targets", "Search native Flow targets",
                     "Returns eligible targets for the chosen source kind. Continue with the returned Client identifier cursor."),
                 new("GET", "/targets/selected", "Resolve selected native Flow targets",

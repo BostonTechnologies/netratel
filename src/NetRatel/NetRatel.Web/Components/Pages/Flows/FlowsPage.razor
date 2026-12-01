@@ -42,16 +42,24 @@
             </select></label>
             <MudButton OnClick="ClearQueryAsync" Disabled="@_busy">Clear all</MudButton>
             <MudTooltip Text="Refresh flows"><MudIconButton Icon="@Icons.Material.Outlined.Refresh" OnClick="ReloadAsync" Disabled="@_busy" aria-label="Refresh flows" data-testid="flows-refresh" /></MudTooltip>
-            @if (Access?.CanEdit == true) { <MudButton OnClick="() => _showCreate = !_showCreate" Disabled="@_busy" Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.Add" data-testid="flows-new">New flow</MudButton> }
+            @if (Access?.CanEdit == true) { <MudButton OnClick="OpenTemplateLibrary" Disabled="@_busy" Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.Add" data-testid="flows-new">New flow</MudButton> }
         </div>
-        @if (_showCreate)
+        @if (_showCreate && Access?.CanEdit == true)
         {
-            <fieldset class="flow-create" disabled="@_busy"><legend>New flow</legend><label>Name<input @bind="_createName" maxlength="@FlowLimits.MaximumNameLength" data-testid="flow-create-name" /></label>
-                <button type="button" @onclick="() => CreateAsync(true)" data-testid="flow-create-template">Create incident from alert template</button>
-                <button type="button" @onclick="() => CreateAsync(false)" data-testid="flow-create-blank">Create blank draft</button>
-                <button type="button" @onclick="() => _showCreate = false">Cancel</button>
-                <FlowTemplatePicker @key="_tenantId" TenantId="_tenantId" Disabled="@(_busy || Access?.CanEdit != true)" Selected="CreateFromTemplateAsync" />
-            </fieldset>
+            <FlowConfigurationDialog @ref="_templateLibrary" Title="New flow"
+                Description="Choose a starter for a disabled, unpublished draft." DismissText="Cancel"
+                DismissDisabled="_busy" Closed="CloseTemplateLibrary" TestId="flow-template-library">
+                <ChildContent>
+                    <MudTextField T="string" Label="Draft name" @bind-Value="_createName" Immediate="true"
+                                  MaxLength="@FlowLimits.MaximumNameLength" Disabled="_busy" data-testid="flow-create-name" />
+                    @if (_error is not null) { <MudAlert Severity="Severity.Error" role="alert">@_error</MudAlert> }
+                    <FlowTemplatePicker @key="_tenantId" TenantId="_tenantId" Disabled="_busy" Value="_templateChoice" Selected="ChooseTemplate" />
+                </ChildContent>
+                <Actions>
+                    <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_busy || string.IsNullOrWhiteSpace(_createName))"
+                               OnClick="CreateFromTemplateAsync" data-testid="flow-create-confirm">@(_busy ? "Creating draft…" : "Create draft")</MudButton>
+                </Actions>
+            </FlowConfigurationDialog>
         }
         @if (_clone is not null)
         {
@@ -171,6 +179,9 @@
     private FlowRunDetailDto? _runDetail, _recordedRun;
     private int _tenantId, _generation, _historyGeneration;
     private string _search = "", _createName = "Incident from alert", _cloneName = "";
+    private FlowConfigurationDialog? _templateLibrary;
+    private FlowTemplateDescriptorDto _templateChoice = FlowOverhaulTemplates.BlankFlow;
+    private FlowCreateFromTemplateRequest? _templateAttempt;
     private bool _loadingTenants = true, _busy, _disposed, _dirty, _showCreate;
     private string? _error, _restoreFocus, _historyError, _historyFocusTarget;
     private bool _historyOpen, _historyLoading, _runLoading, _restoreHistoryFocus;
@@ -318,7 +329,7 @@
         _scope.Cancel(); _scope.Dispose(); _scope = new(); ++_generation;
         _readScope?.Cancel(); ++_readIdentity; _delete = null;
         _connectors = []; _editorDefinition = null; _version = null; _recordedRun = null; _history = null; _clone = null; _versions = []; _runs = []; _runDetail = null; _dirty = false;
-        _editor = null; _busy = false; _error = null; _showCreate = false;
+        _editor = null; _busy = false; _error = null; _showCreate = false; _templateAttempt = null;
         _historyError = null; _historyOpen = _historyLoading = _runLoading = _restoreHistoryFocus = false; ++_historyGeneration;
     }
     private async Task ChangeTenantAsync(int tenant, bool fromRoute = false)
@@ -334,21 +345,44 @@
         }
         await ReloadAsync();
     }
-    private Task CreateAsync(bool template) => ScopeCommandAsync(async (tenant, generation, token) =>
+    private void OpenTemplateLibrary()
     {
-        if (Access?.CanEdit != true || string.IsNullOrWhiteSpace(_createName)) return;
-        var flow = await Api.CreateAsync(tenant, new(_createName.Trim(), template), token);
-        if (!Current(generation, tenant) || flow.TenantId != tenant) return;
-        await ReloadAsync(); _showCreate = false; await OpenEditorCoreAsync(flow, generation, token);
-    });
-    private Task CreateFromTemplateAsync(FlowTemplateDescriptorDto template) => ScopeCommandAsync(async (tenant, generation, token) =>
+        if (Access?.CanEdit != true) return;
+        _error = null;
+        _templateChoice = FlowOverhaulTemplates.BlankFlow;
+        _showCreate = true;
+    }
+
+    private void CloseTemplateLibrary()
     {
-        if (Access?.CanEdit != true || string.IsNullOrWhiteSpace(_createName)) return;
-        var flow = await Api.CreateFromTemplateAsync(tenant, new(_createName.Trim(), template.Id), token);
+        _showCreate = false;
+        _error = null;
+    }
+
+    private void ChooseTemplate(FlowTemplateDescriptorDto template) => _templateChoice = template;
+
+    private Task CreateFromTemplateAsync() => ScopeCommandAsync(async (tenant, generation, token) =>
+    {
+        if (Access?.CanEdit != true || !_showCreate || string.IsNullOrWhiteSpace(_createName)) return;
+        var name = _createName.Trim();
+        var template = _templateChoice;
+        var attempt = _templateAttempt is { } previous && previous.Name == name && previous.TemplateId == template.Id
+            ? previous : new(name, template.Id) { CreationId = Guid.NewGuid() };
+        _templateAttempt = attempt;
+        var flow = await Api.CreateFromTemplateAsync(tenant, attempt, token);
         if (!Current(generation, tenant) || flow.TenantId != tenant) return;
-        if (flow.Enabled || flow.PublishedVersionId is not null || flow.PublishedVersionNumber != 0 || flow.Id == Guid.Empty || flow.Draft.SchemaVersion != template.SchemaVersion)
-        { _error = "The template response was not a disabled unpublished draft. Refresh the list before continuing."; return; }
-        await ReloadAsync(); _showCreate = false; await OpenEditorCoreAsync(flow, generation, token);
+        if (flow.Enabled || flow.PublishedVersionId is not null || flow.PublishedVersionNumber != 0 || flow.Id == Guid.Empty ||
+            flow.Draft.SchemaVersion != template.SchemaVersion || flow.Name != name)
+        {
+            _error = "The template response could not be confirmed as the requested disabled draft. Refresh the list before continuing.";
+            return;
+        }
+        await OpenEditorCoreAsync(flow, generation, token);
+        if (!Current(generation, tenant) || _editorDefinition?.Id != flow.Id) return;
+        if (_templateLibrary is not null) await _templateLibrary.CloseNativeAsync();
+        _showCreate = false;
+        _templateAttempt = null;
+        _createName = "New flow";
     });
     private Task OpenEditorAsync(FlowSummaryDto flow) => ScopeCommandAsync(async (_, generation, token) =>
     {

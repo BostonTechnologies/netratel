@@ -92,7 +92,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
         _api.SavePending.SetResult(Definition() with { Name = "Late old response", Revision = 8 });
         await save;
         cut.Find("[data-testid=flow-name]").GetAttribute("value").Should().Be("Tenant 23");
-        cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("revision 1");
+        cut.Find("[data-testid=flow-dirty]").GetAttribute("title").Should().Contain("revision 1");
     }
 
     [Fact]
@@ -130,7 +130,8 @@ public sealed class FlowEditorTests : AsyncBunitContext
         var action = Definition().Draft.Nodes.Single(n => n.Kind == FlowNodeKind.CreateIncident);
         await cut.InvokeAsync(() => cut.Find($"[data-node-id='{action.Id}'] [data-testid=flow-node-settings]").ClickAsync(new()));
         cut.Find("[data-testid=flow-connector-status]").TextContent.Should().Contain("No owned connector");
-        cut.Find("[data-testid=flow-connector]").Children.Should().ContainSingle();
+        await cut.Find("[data-testid=flow-connector]").ClickAsync();
+        cut.FindAll("[data-testid=flow-connector-choice]").Should().BeEmpty();
         _api.SaveCalls.Should().Be(0); _api.PublishCalls.Should().Be(0); _api.ValidateCalls.Should().Be(1); _api.DryRunCalls.Should().Be(1);
     }
 
@@ -332,6 +333,78 @@ public sealed class FlowEditorTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Save_and_publish_keeps_the_returned_version_when_refresh_fails_then_reconciles()
+    {
+        var definition = Definition();
+        var connectorId = Guid.NewGuid();
+        definition = definition with
+        {
+            Enabled = false,
+            Draft = definition.Draft with { Nodes = definition.Draft.Nodes.Select(node =>
+                node.Kind == FlowNodeKind.CreateIncident ? node with { ConnectorId = connectorId } : node).ToArray() }
+        };
+        var immutableId = Guid.NewGuid();
+        FlowDefinitionDto? refreshed = null;
+        _api.GetDefinition = (_, _, _) => refreshed is { } current ? Task.FromResult(current) :
+            Task.FromException<FlowDefinitionDto>(new HttpRequestException("Synthetic metadata failure."));
+        FlowRevisionRequest? submitted = null;
+        _api.PublishAttempt = (tenant, id, request, _) =>
+        {
+            submitted = request;
+            var saved = _api.LastSave!;
+            return Task.FromResult(new FlowVersionDto(immutableId, id, tenant, 1, saved.Graph, "synthetic", "tester", DateTimeOffset.UtcNow)
+            {
+                SourceDraftRevision = request.ExpectedRevision,
+                SourceDraftIdentity = FlowGraphSerialization.DraftIdentity(saved.Name, saved.Graph)
+            });
+        };
+        var cut = RenderEditor(definition: definition);
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
+        await cut.Find("[data-testid=flow-name]").InputAsync("Synthetic pending publication");
+        cut.Find("[data-testid=flow-publish]").TextContent.Should().Contain("Save and publish");
+        await cut.Find("[data-testid=flow-publish]").ClickAsync();
+        _api.SaveCalls.Should().Be(1);
+        _api.PublishCalls.Should().Be(1);
+        submitted!.ExpectedRevision.Should().Be(definition.Revision + 1);
+        cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Published v1").And.Contain("metadata refresh pending");
+        cut.Find("[data-testid=flow-published-version]").GetAttribute("href").Should().Contain(immutableId.ToString("D"));
+        cut.Find("[data-testid=flow-publish]").HasAttribute("disabled").Should().BeTrue();
+
+        refreshed = definition with { Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph, Revision = 5,
+            PublishedVersionId = immutableId, PublishedVersionNumber = 1, DraftMatchesPublishedVersion = true };
+        await cut.Find("[data-testid=flow-refresh-publication]").ClickAsync();
+        cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Current draft published as v1");
+        cut.Markup.Should().Contain("Execution disabled");
+        _api.PublishCalls.Should().Be(1);
+        cut.FindComponent<FlowCanvas>().Instance.Adapter.ExecutionCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Save_and_publish_stops_when_a_newer_local_change_arrives_during_save()
+    {
+        var definition = Definition();
+        _api.SavePending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cut = RenderEditor(definition: definition);
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
+        await cut.Find("[data-testid=flow-name]").InputAsync("Submitted review");
+        var publish = cut.Find("[data-testid=flow-publish]").ClickAsync();
+        await cut.WaitForAssertionAsync(() => _api.SaveCalls.Should().Be(1));
+        await cut.Find("[data-testid=flow-name]").InputAsync("Later local edit");
+        _api.SavePending.SetResult(definition with { Revision = 8, Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph });
+        await publish;
+        _api.PublishCalls.Should().Be(0);
+        cut.Find("[data-testid=flow-name]").GetAttribute("value").Should().Be("Later local edit");
+        cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Unsaved changes");
+    }
+
+    private static async Task SelectConnectorAsync(IRenderedComponent<FlowEditor> cut, Guid id)
+    {
+        await cut.Find("[data-testid=flow-connector]").ClickAsync();
+        await cut.Find($"[data-connector-id='{id:D}']").ClickAsync();
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+    }
+
+    [Fact]
     public async Task Inserted_Ai_Preserves_Final_Incident_And_Ordered_Guidance_Settings_Through_Save_Reload()
     {
         var prompts = _prompts;
@@ -341,7 +414,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
         await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-add-InvestigateWithAi]").HasAttribute("disabled").Should().BeFalse());
         var oldIncident = Definition().Draft.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
         await cut.InvokeAsync(() => cut.Find($"[data-node-id='{oldIncident.Id}'] [data-testid=flow-node-settings]").ClickAsync(new()));
-        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-connector]").ChangeAsync(new() { Value = incident.Id.ToString() }));
+        await SelectConnectorAsync(cut, incident.Id);
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-add-InvestigateWithAi]").ClickAsync(new()));
         var adapter = cut.FindComponent<FlowCanvas>().Instance.Adapter;
         var graph = adapter.Capture();
@@ -350,14 +423,16 @@ public sealed class FlowEditorTests : AsyncBunitContext
         graph.Edges.Should().Contain(edge => edge.SourceNodeId == ai.Id && edge.TargetNodeId == oldIncident.Id);
         cut.FindAll($"[data-port-node='{ai.Id}'][data-port-direction=output]").Should().ContainSingle();
         await cut.InvokeAsync(() => cut.Find($"[data-node-id='{ai.Id}'] [data-testid=flow-node-settings]").ClickAsync(new()));
-        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-connector]").ChangeAsync(new() { Value = netclaw.Id.ToString() }));
+        await SelectConnectorAsync(cut, netclaw.Id);
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-ai-deadline]").ChangeAsync(new() { Value = "11" }));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-ai-failure-behavior]").ChangeAsync(new() { Value = ((int)FlowAiFailureBehavior.StopFlow).ToString() }));
+        await cut.Find("[data-testid=flow-manage-prompts]").ClickAsync();
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=prompt-add]").Should().HaveCount(2));
         await cut.InvokeAsync(() => cut.Find($"[data-prompt-id='{prompts.Storage.Id}']").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find($"[data-prompt-id='{prompts.Windows.Id}']").ClickAsync(new()));
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=prompt-selected]").Should().HaveCount(2));
         await cut.InvokeAsync(() => cut.FindAll("[data-testid=prompt-move-up]")[1].ClickAsync(new()));
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         var saved = _api.LastSave!.Graph;
         var settings = saved.Nodes.Single(node => node.Id == ai.Id).AiSettings!;
@@ -382,20 +457,27 @@ public sealed class FlowEditorTests : AsyncBunitContext
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Count.Should().Be(1));
         var original = Definition().Draft.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
         await cut.InvokeAsync(() => cut.Find($"[data-node-id='{original.Id}'] [data-testid=flow-node-settings]").ClickAsync(new()));
-        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-connector]").ChangeAsync(new() { Value = incident.Id.ToString() }));
+        await SelectConnectorAsync(cut, incident.Id);
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-convert-action-group]").ClickAsync(new()));
+        await cut.Find("[data-testid=flow-manage-action-group]").ClickAsync();
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-action-add]").ClickAsync(new()));
+        await cut.Find("[data-testid=flow-action-target]").ClickAsync();
+        cut.FindAll("[data-testid=flow-connector-choice]").Select(option => option.TextContent).Should()
+            .NotContain(text => text.Contains("Other tenant", StringComparison.Ordinal) || text.Contains("Disabled Discord", StringComparison.Ordinal));
+        await cut.FindAll("dialog").Last().QuerySelectorAll("button").Single(button => button.TextContent.Trim() == "Cancel").ClickAsync();
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         var graph = cut.FindComponent<FlowCanvas>().Instance.Adapter.Capture();
         var group = graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup);
         group.Actions.Should().HaveCount(2);
         group.Actions!.Single(action => action.Kind == FlowActionKind.RatelDeskIncident).ConnectorId.Should().Be(incident.Id);
         group.Actions.Single(action => action.Kind == FlowActionKind.Discord).ConnectorId.Should().Be(discord.Id);
-        cut.FindAll("[data-testid=flow-action-target] option").Select(option => option.TextContent).Should()
-            .NotContain(text => text.Contains("Other tenant", StringComparison.Ordinal) || text.Contains("Disabled Discord", StringComparison.Ordinal));
         cut.Render(p => p.Add(e => e.Connectors, new[] { incident, discord with { Revision = 4 }, foreign, disabled }));
+        await cut.Find("[data-testid=flow-manage-action-group]").ClickAsync();
+        await cut.FindAll(".flow-dialog-option").Single(button => button.TextContent.Contains("Discord notification", StringComparison.Ordinal)).ClickAsync();
         cut.Find("[data-testid=flow-action-group]").TextContent.Should().Contain("Target configuration changed");
         group.Actions.Single(action => action.Kind == FlowActionKind.Discord).ConnectorRevision.Should().Be(3);
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-action-use-updated-target]").ClickAsync(new()));
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         graph = cut.FindComponent<FlowCanvas>().Instance.Adapter.Capture();
         group = graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup);
         group.Actions!.Single(action => action.Kind == FlowActionKind.Discord).ConnectorRevision.Should().Be(4);
@@ -670,14 +752,20 @@ internal sealed class FakeFlowApi : IFlowApiService
     { TemplateCreates++; return TemplateCreate?.Invoke(tenantId, request, token) ?? throw new NotSupportedException(); }
     public Task<IReadOnlyList<FlowTenantAccessDto>> GetTenantsAsync(CancellationToken token = default) => Task.FromResult<IReadOnlyList<FlowTenantAccessDto>>(TenantAccess ?? [new(17, "Tenant 17", true, true, true) { CanDelete = true }]);
     public Task<IReadOnlyList<FlowDefinitionDto>> ListAsync(int tenantId, CancellationToken token = default) => Task.FromResult<IReadOnlyList<FlowDefinitionDto>>([FlowEditorTests.Definition()]);
-    public Task<FlowDefinitionDto> GetAsync(int tenantId, Guid flowId, CancellationToken token = default) => Task.FromResult(ReloadDefinition ?? FlowEditorTests.Definition());
+    public Task<FlowDefinitionDto> GetAsync(int tenantId, Guid flowId, CancellationToken token = default) => GetDefinition?.Invoke(tenantId, flowId, token) ?? Task.FromResult(ReloadDefinition ?? FlowEditorTests.Definition());
     public Task<FlowDefinitionDto> CreateAsync(int tenantId, FlowCreateRequest request, CancellationToken token = default) => throw new NotSupportedException();
     public Task<FlowDefinitionDto> SaveAsync(int tenantId, Guid flowId, FlowSaveDraftRequest request, CancellationToken token = default)
     { SaveCalls++; LastSave = request; return SavePending?.Task ?? Task.FromResult(FlowEditorTests.Definition() with { Revision = request.ExpectedRevision + 1, Name = request.Name, Draft = request.Graph }); }
     public Task<FlowDefinitionDto> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, CancellationToken token = default) => throw new NotSupportedException();
     public Task<FlowDefinitionDto> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, CancellationToken token = default)
     { EnabledCalls++; return EnabledLookup?.Invoke(tenantId, flowId, request, token) ?? throw new NotSupportedException(); }
-    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default) { PublishCalls++; throw new NotSupportedException(); }
+    public Func<int, Guid, FlowRevisionRequest, CancellationToken, Task<FlowVersionDto>>? PublishAttempt;
+    public Func<int, Guid, CancellationToken, Task<FlowDefinitionDto>>? GetDefinition;
+    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default)
+    {
+        PublishCalls++;
+        return PublishAttempt?.Invoke(tenantId, flowId, request, token) ?? throw new NotSupportedException();
+    }
     public Task<FlowValidationResultDto> ValidateAsync(int tenantId, FlowGraphDto graph, CancellationToken token = default) { ValidateCalls++; return Task.FromResult(graph.SchemaVersion == FlowGraphV2Limits.SchemaVersion ? FlowGraphV2Validator.ValidateComplete(graph) : FlowGraphValidator.ValidateComplete(graph)); }
     public Task<FlowDryRunResultDto> DryRunAsync(int tenantId, FlowDryRunRequest request, CancellationToken token = default) { DryRunCalls++; return Preview?.Invoke(request) ?? Task.FromResult(new FlowDryRunResultDto(false, false, "connector-required", null, [], [new("connector-required")])); }
     public Task<FlowDryRunResultDto> DryRunExecutionAsync(int tenantId, FlowExecutionDryRunRequest request, CancellationToken token = default)

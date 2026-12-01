@@ -1,0 +1,29 @@
+@using AutomationTrace.Contracts
+@using NetRatel.Shared.Contracts.RatelDesk
+
+<MudTextField T="string" Label="Search report templates" @bind-Value="_search" Immediate="true" MaxLength="128"
+              Variant="Variant.Outlined" Margin="Margin.Dense" />
+@if (!Matches.Any())
+{
+    <p role="status">No matching published revisions.</p>
+}
+<div class="flow-dialog-options">
+    @foreach (var item in Matches)
+    {
+        <button type="button" class="flow-dialog-option" aria-pressed="@(Value == item.Presentation ? "true" : "false")"
+                disabled="@Disabled" data-testid="incident-template-choice" @onclick="() => ValueChanged.InvokeAsync(item.Presentation)">
+            <strong>@item.Name</strong>
+            <small>Revision @item.Presentation.Revision</small>
+        </button>
+    }
+</div>
+
+@code {
+    [Parameter] public IReadOnlyList<IncidentTemplateCatalogueItem> Items { get; set; } = [];
+    [Parameter, EditorRequired] public IncidentPresentationReference Value { get; set; } = default!;
+    [Parameter] public EventCallback<IncidentPresentationReference> ValueChanged { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    private string _search = "";
+    private IEnumerable<IncidentTemplateCatalogueItem> Matches => Items.Where(item =>
+        item.Name.Contains(_search, StringComparison.OrdinalIgnoreCase) || item.Presentation.Revision.Contains(_search, StringComparison.OrdinalIgnoreCase));
+}

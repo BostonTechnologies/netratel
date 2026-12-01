@@ -1,4 +1,3 @@
-@using System.Text.Json
 @using NetRatel.Shared.Contracts.Flows
 @using NetRatel.Web.Services.Flows
 
@@ -14,25 +13,13 @@
             <button type="button" @onclick="() => InsertToken(false)" disabled="@(Disabled || string.IsNullOrEmpty(_token))">Add to description</button></div>
     </fieldset>
     <p class="flow-mapping-help">Original failure facts remain distinct from AI findings. Final incident enrichment includes later investigation and actual recovery outcomes even when this mapping runs earlier.</p>
-    <h4>Typed values from the event or earlier outputs</h4>
-    @foreach (var pair in Node.Inputs ?? new Dictionary<string, FlowInputBindingDto>())
-    {
-        var key = pair.Key;
-        <FlowInputBindingField @key="@(Node.Id.ToString() + ":" + key)" NodeId="Node.Id" Label="@(key + " · {input." + key + "}")" DataType="pair.Value.DataType"
-            Value="pair.Value" ValueChanged="binding => SetInput(key, binding)" EventFields="_fields" Producers="_producers" Disabled="Disabled" AllowUnmapped="false" />
-        <button type="button" @onclick="() => RemoveInput(key)" disabled="@Disabled">Remove @key</button>
-    }
-    @if (!Disabled)
-    {
-        <fieldset>
-            <label>Value name<input @bind="_alias" maxlength="64" placeholder="failureSummary" data-testid="flow-mapping-alias" /></label>
-            <label>Value type<select @bind="_aliasType" data-testid="flow-mapping-alias-type">
-                @foreach (var type in new[] { FlowDataType.Text, FlowDataType.Number, FlowDataType.Boolean, FlowDataType.Json }) { <option value="@type">@type</option> }
-            </select></label>
-            <button type="button" @onclick="AddInput" disabled="@(Disabled || string.IsNullOrWhiteSpace(_alias))" data-testid="flow-mapping-add-binding">Add typed value</button>
-        </fieldset>
-    }
-    @if (_error is not null) { <p role="alert">@_error</p> }
+    <FlowConfiguration TValue="FlowNodeDto" Value="Node" Changed="Changed" ReadOnly="Disabled" ContextKey="Node.Id"
+                       Summary="@($"{Node.Inputs?.Count ?? 0} configured values")" Label="Manage typed values" Title="Incident mapping values"
+                       Description="Configure values from the event or guaranteed earlier outputs." LauncherId="flow-manage-mapping-values">
+        <ChildContent Context="draft">
+            <FlowMappingBindings Node="draft.Value" Graph="Graph" Mapping="Mapping" Disabled="Disabled" Changed="draft.Stage" />
+        </ChildContent>
+    </FlowConfiguration>
 </section>
 
 @code {
@@ -56,12 +43,9 @@
     [("aiSummary", "AI findings summary"), ("aiEvidence", "AI evidence"), ("aiRecommendations", "AI recommendations"), ("aiStatus", "AI outcome")];
     private IEnumerable<(string Value, string Name)> Tokens => (ExecutionSource ? ExecutionTokens : AlertTokens).Concat(AiTokens)
         .Concat((Node.Inputs?.Keys ?? []).Select(key => ("input." + key, "Typed value: " + key)));
-    private string _alias = "", _token = ""; private string? _error; private FlowDataType _aliasType = FlowDataType.Text; private Guid _node;
-    private IReadOnlyList<FlowBindingFieldDto> _fields = []; private IReadOnlyList<FlowNodeDto> _producers = [];
+    private string _token = "";
     protected override void OnParametersSet()
     {
-        if (_node != Node.Id) { _node = Node.Id; _alias = ""; _error = null; }
-        _fields = FlowAuthoringContext.EventFields(Graph); _producers = FlowAuthoringContext.AvailableProducers(Graph, Node.Id);
         if (!Tokens.Any(token => token.Value == _token)) _token = Tokens.First().Value;
     }
     private Task SetMapping(FlowIncidentMappingDto mapping) => Disabled ? Task.CompletedTask : Changed.InvokeAsync(Node with { Mapping = mapping });
@@ -71,36 +55,5 @@
         if (Disabled || !Tokens.Any(token => token.Value == _token)) return Task.CompletedTask;
         var value = "{" + _token + "}";
         return SetMapping(title ? Mapping with { TitleTemplate = Mapping.TitleTemplate + value } : Mapping with { DescriptionTemplate = Mapping.DescriptionTemplate + value });
-    }
-    private Task SetInput(string key, FlowInputBindingDto? binding)
-    {
-        if (Disabled) return Task.CompletedTask;
-        if (binding is null) { _error = "Choose a replacement value or remove this named mapping explicitly."; return Task.CompletedTask; }
-        var inputs = Node.Inputs?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? [];
-        inputs[key] = binding; _error = null; return Changed.InvokeAsync(Node with { Inputs = inputs });
-    }
-    private Task RemoveInput(string key)
-    {
-        if (Disabled) return Task.CompletedTask;
-        var token = "{input." + key + "}";
-        if (Mapping.TitleTemplate.Contains(token, StringComparison.Ordinal) || Mapping.DescriptionTemplate.Contains(token, StringComparison.Ordinal))
-        { _error = "Remove this value's template tokens before removing its mapping."; return Task.CompletedTask; }
-        var inputs = Node.Inputs?.Where(pair => pair.Key != key).ToDictionary(pair => pair.Key, pair => pair.Value);
-        return Changed.InvokeAsync(Node with { Inputs = inputs is { Count: > 0 } ? inputs : null });
-    }
-    private Task AddInput()
-    {
-        var alias = _alias.Trim();
-        if (Disabled) return Task.CompletedTask;
-        if (alias.Length is < 1 or > 64 || !alias.All(character => char.IsAsciiLetterOrDigit(character) || character == '_'))
-        { _error = "Use a unique value name containing letters, digits or underscore."; return Task.CompletedTask; }
-        var inputs = Node.Inputs?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? [];
-        if (inputs.ContainsKey(alias)) { _error = "This value name is already mapped."; return Task.CompletedTask; }
-        if (inputs.Count >= FlowGraphV2Limits.MaximumBindings) { _error = "The typed value limit was reached."; return Task.CompletedTask; }
-        var literal = _aliasType switch
-        { FlowDataType.Number => JsonSerializer.SerializeToElement(0), FlowDataType.Boolean => JsonSerializer.SerializeToElement(false),
-          FlowDataType.Json => JsonSerializer.SerializeToElement<object?>(null), _ => JsonSerializer.SerializeToElement("") };
-        inputs.Add(alias, new(FlowInputSource.Literal, _aliasType, Literal: literal)); _alias = ""; _error = null;
-        return Changed.InvokeAsync(Node with { Inputs = inputs });
     }
 }

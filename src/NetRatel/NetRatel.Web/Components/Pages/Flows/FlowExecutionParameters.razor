@@ -1,0 +1,56 @@
+@using NetRatel.Shared.Contracts.Flows
+
+<section class="flow-dialog-bindings">
+    @if (Node.ExecutionAction is { } action)
+    {
+        @if (action.Parameters is { Count: > 0 } parameters)
+        {
+            <h4>Inputs</h4>
+            @foreach (var parameter in parameters)
+            {
+                var key = parameter.Name;
+                <FlowInputBindingField @key="@(Node.Id.ToString() + ":" + key)" NodeId="Node.Id" Label="@(parameter.Name + (parameter.Required ? " · required" : ""))" DataType="parameter.DataType"
+                    Value="@(Node.Inputs?.GetValueOrDefault(key))" ValueChanged="binding => SetInput(key, binding)"
+                    EventFields="EventFields" Producers="Producers" Disabled="Disabled" />
+            }
+        }
+        else if (action.Parameters is null)
+        {
+            <p class="flow-execution-help">The input schema is unavailable. Choose the current authorized definition to review its parameters.</p>
+            @if (Node.Inputs is { Count: > 0 } stored)
+            {
+                <details><summary>Stored mappings</summary>
+                @foreach (var pair in stored)
+                {
+                    <FlowInputBindingField @key="@(Node.Id.ToString() + ":" + pair.Key)" NodeId="Node.Id" Label="@pair.Key" DataType="pair.Value.DataType"
+                        Value="pair.Value" EventFields="EventFields" Producers="Producers" Disabled="true" />
+                }
+                </details>
+            }
+        }
+        else { <p class="flow-execution-help">The selected definition has an empty input schema.</p> }
+        @if (UnknownInputs.Count > 0)
+        {
+            <p role="alert">These stored mappings are absent from the selected parameter schema. Review them before publishing.</p>
+            @foreach (var key in UnknownInputs) { <p>@key <button type="button" @onclick="() => SetInput(key, null)" disabled="@Disabled">Remove mapping</button></p> }
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public FlowNodeDto Node { get; set; } = default!;
+    [Parameter] public IReadOnlyList<FlowBindingFieldDto> EventFields { get; set; } = [];
+    [Parameter] public IReadOnlyList<FlowNodeDto> Producers { get; set; } = [];
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<FlowNodeDto> Changed { get; set; }
+
+    private IReadOnlyList<string> UnknownInputs => Node.ExecutionAction?.Parameters is { } parameters
+        ? Node.Inputs?.Keys.Where(key => !parameters.Any(parameter => parameter.Name == key)).ToArray() ?? [] : [];
+    private Task SetInput(string key, FlowInputBindingDto? binding)
+    {
+        if (Disabled) return Task.CompletedTask;
+        var inputs = Node.Inputs?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? [];
+        if (binding is null) inputs.Remove(key); else inputs[key] = binding;
+        return Changed.InvokeAsync(Node with { Inputs = inputs.Count == 0 ? null : inputs });
+    }
+}

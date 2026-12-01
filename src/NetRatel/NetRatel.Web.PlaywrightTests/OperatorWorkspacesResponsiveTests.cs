@@ -367,12 +367,12 @@ public sealed class OperatorWorkspacesResponsiveTests(ClientsManagementBrowserFi
         public Task RetryAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class PromptWorkspaceFixture : IPromptLibraryApiService
+    internal sealed class PromptWorkspaceFixture(int tenantId = 7, string tenantName = "Visual fixture") : IPromptLibraryApiService
     {
         private static readonly Guid Id = Guid.Parse("b56d22a5-2a52-407d-943e-8933c054b01a");
         private static AiPromptDetailDto Detail => new(new(Id, "Offline client investigation", "Check current evidence before escalation", 3, false, false,
             DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow, "fixture-operator", "fixture-operator"), "# Offline client\nReview connectivity and the most recent telemetry.");
-        public Task<IReadOnlyList<AiPromptTenantDto>> TenantsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<AiPromptTenantDto>>([new(7, "Visual fixture", true)]);
+        public Task<IReadOnlyList<AiPromptTenantDto>> TenantsAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<AiPromptTenantDto>>([new(tenantId, tenantName, true)]);
         public Task<AiPromptListDto> ListAsync(int tenantId, string? search = null, bool includeArchived = false, CancellationToken ct = default) => Task.FromResult(new AiPromptListDto([Detail.Summary], new(0, null), false));
         public Task<AiPromptDetailDto> GetAsync(int tenantId, Guid id, long? revision = null, CancellationToken ct = default) => Task.FromResult(Detail);
         public Task<AiPromptDetailDto> CreateAsync(int tenantId, AiPromptSaveRequest request, CancellationToken ct = default) => Task.FromResult(Detail with { Body = request.Body, Summary = Detail.Summary with { Name = request.Name } });

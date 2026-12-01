@@ -1,11 +1,9 @@
 @using AutomationTrace.Contracts
 @using NetRatel.Shared.Contracts.RatelDesk
 @inject IHttpClientFactory HttpClientFactory
-@inject IJSRuntime JS
-@inject ILogger<FlowIncidentTemplateFields> Logger
-@implements IAsyncDisposable
+@implements IDisposable
 
-<fieldset disabled="@Disabled" class="flow-incident-presentation" data-testid="flow-incident-presentation" aria-busy="@(loading || previewing)">
+<fieldset class="flow-incident-presentation" data-testid="flow-incident-presentation" aria-busy="@loading">
     <legend>Incident presentation</legend>
     @if (loading) { <p class="presentation-help" role="status">Loading report options…</p> }
     @if (error is not null)
@@ -25,39 +23,35 @@
             { <p class="presentation-help" role="status">Enable “Browse and preview internal incident templates” on the saved connection to use a custom report.</p> }
             @if (custom)
             {
-                <div class="presentation-picker">
-                    <label>Find template<input type="search" @bind="filter" @bind:event="oninput" maxlength="128" /></label>
-                    <label>Published template revision<select value="@SelectionKey" @onchange="SelectAsync">
-                        <option value="">Choose a compatible published revision</option>
-                        @foreach (var item in Eligible)
-                        { <option value="@Key(item.Presentation)">@item.Name · revision @item.Presentation.Revision</option> }
-                    </select></label>
-                </div>
+                <FlowConfiguration TValue="IncidentPresentationReference" Value="Presentation" Changed="ChangeTemplateAsync"
+                                   ContextKey="@((TenantId, ConnectorId))" ReadOnly="Disabled" Label="Select template" Title="Published report templates"
+                                   Description="Select a compatible published revision for this RatelDesk connector." Summary="@TemplateSummary"
+                                   LauncherId="incident-template-picker">
+                    <ChildContent Context="draft">
+                        <FlowIncidentTemplateSelection Items="Eligible" Value="draft.Value" ValueChanged="draft.Stage" Disabled="Disabled" />
+                    </ChildContent>
+                </FlowConfiguration>
                 @if (Presentation.Mode == "template" && !Eligible.Any(x => x.Presentation == Presentation))
                 { <p class="presentation-error" role="alert">Choose an available published revision before publishing this flow.</p> }
             }
             <div class="presentation-actions">
-                <span class="presentation-selection">@(Presentation.Mode == "template" ? string.IsNullOrEmpty(Presentation.TemplateId)
-                    ? "Choose a published revision" : $"Template revision {Presentation.Revision}" : "Built-in human summary")</span>
                 <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Visibility"
-                           Class="presentation-preview-button" Disabled="@(Disabled || previewing || string.IsNullOrEmpty(Presentation.TemplateId))"
-                           OnClick="PreviewAsync" data-testid="incident-report-preview">@(previewing ? "Loading preview…" : "Preview report")</MudButton>
+                           Class="presentation-preview-button" Disabled="@(string.IsNullOrEmpty(Presentation.TemplateId))"
+                           OnClick="OpenPreview" data-testid="incident-report-preview">Preview report</MudButton>
             </div>
             <p class="presentation-help">Priority follows the connector. @(SupportGroup is null ? "Incidents use Main Queue." : $"Incidents are assigned to {SupportGroup.Name}.")</p>
         }
     }
     else if (!loading && error is null && ConnectorId is null) { <p class="presentation-help">Choose a saved RatelDesk connector.</p> }
-    @if (preview is not null)
-    {
-        <section class="presentation-preview" aria-label="Synthetic report preview">
-            <span class="presentation-preview-caption">Synthetic preview</span>
-            <p class="presentation-preview-subject">@preview.Subject</p>
-            <iframe @ref="previewFrame" title="Read-only internal incident report preview" sandbox="" srcdoc="@preview.Html"></iframe>
-        </section>
-    }
 </fieldset>
+@if (preview is { } report)
+{
+    <FlowIncidentReportPreview Path="@report.Path" Presentation="report.Presentation" SourceKind="@report.Source"
+                               Closed="ClosePreview" />
+}
 
 @code {
+    [CascadingParameter] public FlowConfigurationScope? ConfigurationScope { get; set; }
     [Parameter] public int TenantId { get; set; }
     [Parameter] public Guid? ConnectorId { get; set; }
     [Parameter] public IncidentPresentationReference? Presentation { get; set; }
@@ -65,116 +59,79 @@
     [Parameter] public EventCallback<IncidentPresentationReference?> Changed { get; set; }
     [Parameter] public IReadOnlyList<string> SourceKinds { get; set; } = ["monitoring"];
     [Parameter] public bool Disabled { get; set; }
-    private HttpClient Api => HttpClientFactory.CreateClient("FlowsApi");
     private RatelDeskIncidentPresentationCatalogue? catalogue;
-    private IncidentTemplatePreview? preview;
-    private IncidentTemplatePreview? boundPreview;
-    private ElementReference previewFrame;
-    private IJSObjectReference? previewModule, previewBinding;
-    private bool disposed;
+    private PreviewContext? preview;
+    private CancellationTokenSource? lookup;
     private string? error, scope;
-    private string filter = "";
-    private bool loading, custom, previewing;
-    private int generation;
-    private string SelectionKey => Presentation is { Mode: "template" } selected ? Key(selected) : "";
-    private IEnumerable<IncidentTemplateCatalogueItem> Eligible => (catalogue?.Templates ?? []).Where(x => x.Presentation.Mode == "template" &&
-        SourceKinds.All(source => x.SourceKinds.Contains(source)) && x.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.Name).ThenBy(x => x.Id);
+    private bool loading, custom;
+    private string TemplateSummary => Eligible.FirstOrDefault(item => item.Presentation == Presentation) is { } selected
+        ? $"{selected.Name} · revision {selected.Presentation.Revision}"
+        : string.IsNullOrEmpty(Presentation?.TemplateId) ? "Choose a published revision" : $"Unavailable revision {Presentation.Revision}";
+    private IncidentTemplateCatalogueItem[] Eligible => (catalogue?.Templates ?? []).Where(x => x.Presentation.Mode == "template" &&
+        SourceKinds.All(source => x.SourceKinds.Contains(source))).OrderBy(x => x.Name).ThenBy(x => x.Id).ToArray();
     private string Path => $"api/v2/tenants/{TenantId}/connectors/rateldesk/{ConnectorId:D}/incident-templates";
+    private PreviewContext? CurrentPreview => Presentation is { Mode: "template" } presentation && ConnectorId is not null
+        ? new(Path + "/preview", presentation, SourceKinds.FirstOrDefault() ?? "monitoring", ConfigurationScope, SupportGroup)
+        : null;
+
     protected override async Task OnParametersSetAsync()
     {
+        if (preview != CurrentPreview) preview = null;
+        custom = Presentation?.Mode == "template";
         var next = $"{TenantId}:{ConnectorId}";
         if (scope == next) return;
-        scope = next; generation++; loading = false; previewing = false; error = null; custom = Presentation?.Mode == "template"; preview = null; catalogue = null;
+        scope = next;
+        lookup?.Cancel();
+        loading = false;
+        error = null;
+        catalogue = null;
         if (ConnectorId is not null) await ReloadAsync();
     }
+
     private async Task ReloadAsync()
     {
-        var current = ++generation; var currentScope = scope;
-        loading = true; error = null;
+        lookup?.Cancel();
+        using var read = new CancellationTokenSource();
+        lookup = read;
+        loading = true;
+        error = null;
         try
         {
-            var response = await Api.GetFromJsonAsync<RatelDeskIncidentPresentationCatalogue>(Path);
-            if (current != generation || currentScope != scope) return;
-            catalogue = response;
+            using var client = HttpClientFactory.CreateClient("FlowsApi");
+            var response = await client.GetFromJsonAsync<RatelDeskIncidentPresentationCatalogue>(Path, read.Token);
+            if (lookup == read && !read.IsCancellationRequested) catalogue = response;
         }
-        catch (HttpRequestException) { if (current == generation) error = "Presentation lookup is unavailable or denied. Check peer compatibility, the selected connector and its approval."; }
-        finally { if (current == generation) loading = false; }
-    }
-    private async Task ToggleHumanAsync(bool enabled)
-    {
-        preview = null; custom = false;
-        await Changed.InvokeAsync(enabled ? catalogue?.Capability.Standard : null);
-    }
-    private async Task ToggleCustomAsync(bool enabled)
-    {
-        custom = enabled; preview = null;
-        if (!custom) await Changed.InvokeAsync(catalogue?.Capability.Standard);
-        else if (catalogue is { } available)
-            await Changed.InvokeAsync(available.Capability.Standard with
-            { Mode = "template", TemplateId = "", Revision = "", ContentDigest = "", LayoutDigest = "" });
-    }
-    private Task SelectAsync(ChangeEventArgs args)
-    {
-        var item = Eligible.SingleOrDefault(x => Key(x.Presentation) == args.Value?.ToString());
-        preview = null;
-        return item is null ? Task.CompletedTask : Changed.InvokeAsync(item.Presentation);
-    }
-    private async Task PreviewAsync()
-    {
-        if (Presentation is null || ConnectorId is null) return;
-        var current = generation; var selected = Presentation; previewing = true;
-        try
+        catch (OperationCanceledException) when (read.IsCancellationRequested) { return; }
+        catch (Exception exception) when (exception is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
         {
-            using var response = await Api.PostAsJsonAsync(Path + "/preview", new RatelDeskIncidentPreviewRequest(selected, SourceKinds.FirstOrDefault() ?? "monitoring"));
-            if (current != generation || selected != Presentation) return;
-            if (!response.IsSuccessStatusCode) { error = "The pinned presentation could not be previewed. Check revision compatibility and current connector authority."; return; }
-            var candidate = await response.Content.ReadFromJsonAsync<IncidentTemplatePreview>();
-            if (current != generation || selected != Presentation) return;
-            preview = candidate;
+            if (lookup == read && !read.IsCancellationRequested)
+                error = "Presentation lookup is unavailable or denied. Check peer compatibility, the selected connector and its approval.";
         }
-        catch (HttpRequestException) { if (current == generation && selected == Presentation) error = "Preview is unavailable. No incident or execution was created."; }
-        finally { if (current == generation) previewing = false; }
+        finally
+        {
+            if (lookup == read) { lookup = null; loading = false; }
+        }
     }
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+
+    private Task ToggleHumanAsync(bool enabled) => Changed.InvokeAsync(enabled ? catalogue?.Capability.Standard : null);
+
+    private Task ToggleCustomAsync(bool enabled) => !enabled
+        ? Changed.InvokeAsync(catalogue?.Capability.Standard)
+        : catalogue is { } available
+            ? Changed.InvokeAsync(available.Capability.Standard with
+                { Mode = "template", TemplateId = "", Revision = "", ContentDigest = "", LayoutDigest = "" })
+            : Task.CompletedTask;
+
+    private Task ChangeTemplateAsync(IncidentPresentationReference reference) =>
+        Disabled || !Eligible.Any(item => item.Presentation == reference) ? Task.CompletedTask : Changed.InvokeAsync(reference);
+    private void OpenPreview() => preview = CurrentPreview;
+    private void ClosePreview() => preview = null;
+
+    public void Dispose()
     {
-        if (disposed || ReferenceEquals(preview, boundPreview)) return;
-        var candidate = preview;
-        boundPreview = candidate;
-        try
-        {
-            var previousBinding = previewBinding;
-            previewBinding = null;
-            await DisposeBindingAsync(previousBinding);
-            if (candidate is null) return;
-            previewModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/automationPreview.js");
-            if (disposed || !ReferenceEquals(candidate, preview) || previewModule is null) return;
-            var binding = await previewModule.InvokeAsync<IJSObjectReference>("bindReport", previewFrame, candidate.Html);
-            if (disposed || !ReferenceEquals(candidate, preview)) await DisposeBindingAsync(binding);
-            else previewBinding = binding;
-        }
-        catch (JSException exception)
-        {
-            Logger.LogDebug(exception, "Incident preview theme binding is unavailable; using the original script-disabled preview.");
-        }
+        lookup?.Cancel();
     }
-    private static async ValueTask DisposeBindingAsync(IJSObjectReference? binding)
-    {
-        if (binding is null) return;
-        try { await binding.InvokeVoidAsync("dispose"); }
-        finally { await binding.DisposeAsync(); }
-    }
-    public async ValueTask DisposeAsync()
-    {
-        disposed = true;
-        try
-        {
-            await DisposeBindingAsync(previewBinding);
-            if (previewModule is not null) await previewModule.DisposeAsync();
-        }
-        catch (JSDisconnectedException exception)
-        {
-            Logger.LogDebug(exception, "Incident preview was disposed after its browser circuit disconnected.");
-        }
-    }
-    private static string Key(IncidentPresentationReference value) => value.TemplateId + ":" + value.Revision + ":" + value.ContentDigest;
+
+    private sealed record PreviewContext(string Path, IncidentPresentationReference Presentation, string Source,
+        FlowConfigurationScope? Scope, RatelDeskSupportGroup? Routing);
 }

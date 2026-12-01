@@ -1,0 +1,69 @@
+@using NetRatel.Shared.Contracts.Flows
+
+<MudTextField T="string" Label="Search source systems" @bind-Value="_search" Immediate="true" MaxLength="256" />
+<p role="status">@Kinds.Count / @FlowGraphV2Limits.MaximumRequestSourceSystems source systems</p>
+<div class="flow-dialog-options">
+    @foreach (var item in Kinds.Where(kind => kind.Contains(_search, StringComparison.OrdinalIgnoreCase)))
+    {
+        <div class="flow-dialog-option" @key="item">
+            <span>@item</span>
+            @if (!ReadOnly)
+            {
+                <div class="flow-dialog-toolbar">
+                    <MudButton Size="Size.Small" OnClick="() => BeginEdit(item)">Edit</MudButton>
+                    <MudButton Size="Size.Small" OnClick="() => RemoveAsync(item)">Remove</MudButton>
+                </div>
+            }
+        </div>
+    }
+</div>
+@if (!ReadOnly)
+{
+    <label>@(_editing is null ? "New source system" : "Edit source system")
+        <input value="@_value" @oninput="e => _value = e.Value?.ToString() ?? string.Empty" maxlength="256" data-testid="flow-trigger-request-system" />
+    </label>
+    <MudButton OnClick="CommitAsync" Disabled="@string.IsNullOrWhiteSpace(_value)" data-testid="flow-trigger-request-system-add">
+        @(_editing is null ? "Add source system" : "Update source system")
+    </MudButton>
+    @if (_editing is not null) { <MudButton OnClick="Clear">Cancel edit</MudButton> }
+}
+@if (_error is not null) { <p role="alert">@_error</p> }
+
+@code {
+    [Parameter, EditorRequired] public FlowExecutionTriggerSettingsDto Value { get; set; } = default!;
+    [Parameter] public EventCallback<FlowExecutionTriggerSettingsDto> Changed { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    private IReadOnlyList<string> Kinds => Value.RequestKinds ?? [];
+    private string? _editing, _error;
+    private string _search = "", _value = "";
+    private void BeginEdit(string item) { _editing = _value = item; _error = null; }
+    private void Clear() { _editing = null; _value = ""; _error = null; }
+    private Task RemoveAsync(string item)
+    {
+        if (item == _editing) Clear();
+        return Changed.InvokeAsync(Value with { RequestKinds = Kinds.Where(kind => kind != item).ToArray() });
+    }
+    private Task CommitAsync()
+    {
+        var value = _value;
+        if (ReadOnly) return Task.CompletedTask;
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 256 || value.Any(char.IsControl))
+        {
+            _error = "Enter an exact source system value of up to 256 characters.";
+            return Task.CompletedTask;
+        }
+        if (Kinds.Any(kind => kind == value && kind != _editing))
+        {
+            _error = "This source system is already selected.";
+            return Task.CompletedTask;
+        }
+        if (_editing is null && Kinds.Count >= FlowGraphV2Limits.MaximumRequestSourceSystems)
+        {
+            _error = $"Choose up to {FlowGraphV2Limits.MaximumRequestSourceSystems} source systems.";
+            return Task.CompletedTask;
+        }
+        var kinds = _editing is { } old ? Kinds.Select(kind => kind == old ? value : kind).ToArray() : [.. Kinds, value];
+        Clear();
+        return Changed.InvokeAsync(Value with { RequestKinds = kinds });
+    }
+}

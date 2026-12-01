@@ -1,0 +1,74 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+@inject ILogger<FlowConfigurationDialog> Logger
+
+<dialog @ref="_element" class="flow-configuration-dialog" data-testid="@TestId"
+        data-dismiss-disabled="@(DismissDisabled ? "true" : null)" aria-labelledby="@_titleId" aria-describedby="@(Description is null ? null : _descriptionId)"
+        @onkeydown:stopPropagation>
+    <header class="configuration-header">
+        <h2 id="@_titleId" tabindex="-1" data-flow-dialog-title>@Title</h2>
+        @if (Description is not null)
+        {
+            <p id="@_descriptionId">@Description</p>
+        }
+    </header>
+    <div class="configuration-body">@ChildContent</div>
+    <footer class="configuration-actions">
+        @Actions
+        <MudButton Variant="Variant.Outlined" OnClick="DismissAsync" Disabled="DismissDisabled">@(DismissText ?? "Close")</MudButton>
+    </footer>
+</dialog>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string? Description { get; set; }
+    [Parameter] public string? TestId { get; set; }
+    [Parameter] public bool DismissDisabled { get; set; }
+    [Parameter] public string? DismissText { get; set; }
+    [Parameter] public EventCallback Closed { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public RenderFragment? Actions { get; set; }
+
+    private readonly string _titleId = $"flow-dialog-title-{Guid.NewGuid():N}";
+    private readonly string _descriptionId = $"flow-dialog-description-{Guid.NewGuid():N}";
+    private ElementReference _element;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<FlowConfigurationDialog>? _reference;
+    private bool _disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/flows-editor.js");
+        if (_disposed || _module is null) return;
+        _reference = DotNetObjectReference.Create(this);
+        await _module.InvokeVoidAsync("openConfigurationDialog", _element, _reference);
+    }
+
+    public async Task CloseNativeAsync()
+    {
+        if (!_disposed && _module is not null)
+            await _module.InvokeVoidAsync("closeConfigurationDialog", _element);
+    }
+
+    private async Task DismissAsync()
+    {
+        await CloseNativeAsync();
+        if (!_disposed) await Closed.InvokeAsync();
+    }
+
+    [JSInvokable]
+    public Task ConfigurationDialogDismissed() => _disposed ? Task.CompletedTask : InvokeAsync(() => Closed.InvokeAsync());
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        _reference?.Dispose();
+        if (_module is null) return;
+        try { await _module.DisposeAsync(); }
+        catch (JSDisconnectedException exception)
+        {
+            Logger.LogDebug(exception, "Configuration dialog disposed after its browser circuit disconnected.");
+        }
+    }
+}

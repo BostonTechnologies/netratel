@@ -6,7 +6,11 @@
 <section class="ai-prompt-picker" data-testid="ai-prompt-picker">
     <h4>Add prompts to LLM context <span>(optional)</span></h4>
     <p class="prompt-help">Guidance is included in the displayed order. Permissions and approvals still apply.</p>
-    @if (_error is not null) { <p role="alert" data-testid="prompt-picker-error">@_error</p> }
+    @if (_error is not null)
+    {
+        <p role="alert" data-testid="prompt-picker-error">@_error</p>
+        @if (AllowRetry) { <button type="button" disabled="@_loading" @onclick="RetryAsync">Retry guidance</button> }
+    }
     @if (_loading) { <p role="status">Loading tenant guidance…</p> }
     <div class="prompt-default" data-testid="prompt-default">
         @if (EffectiveDefault is { } automatic)
@@ -71,6 +75,7 @@
     [Parameter] public int TenantId { get; set; }
     [Parameter] public IReadOnlyList<AiPromptReference> Selected { get; set; } = [];
     [Parameter] public EventCallback<IReadOnlyList<AiPromptReference>> SelectedChanged { get; set; }
+    [Parameter] public bool AllowRetry { get; set; }
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public IReadOnlyList<AiPromptSnapshot>? PinnedPrompts { get; set; }
     [Parameter] public bool UseDefaultSnapshot { get; set; }
@@ -98,28 +103,47 @@
         if (!changedTenant && key == _selectionKey) return;
         _selectionKey = key;
         if (TenantId <= 0) return;
+        await LoadGuidanceAsync(changedTenant);
+    }
+
+    private Task RetryAsync() => LoadGuidanceAsync(loadCatalogue: true);
+
+    private async Task LoadGuidanceAsync(bool loadCatalogue)
+    {
         var generation = _generation; var tenant = TenantId; var token = _scope.Token;
         _loading = true;
         try
         {
-            if (changedTenant) await LoadCatalogAsync(tenant, generation, token);
+            if (loadCatalogue) await LoadCatalogAsync(tenant, generation, token);
+            var unavailable = false;
             foreach (var reference in Selected.ToArray())
             {
-                if (_snapshots.ContainsKey(reference)) continue;
-                var detail = await Api.GetAsync(tenant, reference.PromptId, reference.Revision, token);
-                if (!Current(tenant, generation)) return;
-                if (detail.Summary.Id != reference.PromptId || detail.Summary.Revision != reference.Revision) throw new InvalidOperationException("The requested prompt revision was not returned.");
-                _snapshots[reference] = new(reference.PromptId, reference.Revision, detail.Summary.Name, detail.Summary.Description, detail.Body);
-                if (!_current.ContainsKey(reference.PromptId))
+                try
                 {
-                    var latest = await Api.GetAsync(tenant, reference.PromptId, ct: token);
-                    if (!Current(tenant, generation)) return;
-                    if (latest.Summary.Id == reference.PromptId) _current[reference.PromptId] = latest.Summary;
+                    if (!_snapshots.ContainsKey(reference))
+                    {
+                        var detail = await Api.GetAsync(tenant, reference.PromptId, reference.Revision, token);
+                        if (!Current(tenant, generation)) return;
+                        if (detail.Summary.Id != reference.PromptId || detail.Summary.Revision != reference.Revision)
+                            throw new InvalidOperationException("The requested prompt revision was not returned.");
+                        _snapshots[reference] = new(reference.PromptId, reference.Revision, detail.Summary.Name, detail.Summary.Description, detail.Body);
+                    }
+                    if (!_current.ContainsKey(reference.PromptId))
+                    {
+                        var latest = await Api.GetAsync(tenant, reference.PromptId, ct: token);
+                        if (!Current(tenant, generation)) return;
+                        if (latest.Summary.Id == reference.PromptId) _current[reference.PromptId] = latest.Summary;
+                    }
+                }
+                catch (Exception error) when (error is HttpRequestException or InvalidOperationException)
+                {
+                    unavailable = true;
                 }
             }
-            if (Current(tenant, generation)) _error = null;
+            if (Current(tenant, generation)) _error = unavailable
+                ? "Some saved guidance could not be checked. The selected revisions are preserved." : null;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (Exception) { if (Current(tenant, generation)) _error = "Tenant guidance could not be loaded. Your selected revisions are preserved; retry the search or reload before publishing."; }
         finally { if (Current(tenant, generation)) _loading = false; }
     }
@@ -140,7 +164,7 @@
         var generation = _generation; var tenant = TenantId; var token = _scope.Token;
         _loading = true;
         try { await LoadCatalogAsync(tenant, generation, token); if (Current(tenant, generation)) _error = null; }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (Exception) { if (Current(tenant, generation)) _error = "Tenant prompt search failed. Your selected revisions are preserved."; }
         finally { if (Current(tenant, generation)) _loading = false; }
     }

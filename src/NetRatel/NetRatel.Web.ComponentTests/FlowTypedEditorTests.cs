@@ -68,12 +68,16 @@ public sealed class FlowTypedEditorTests : AsyncBunitContext
         var cut = Editor(definition, true);
         await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-add-RunJob]").HasAttribute("disabled").Should().BeFalse());
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-add-RunJob]").ClickAsync(new()));
+        await cut.Find("[data-testid=flow-change-execution-definition]").ClickAsync();
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-definition-choice]").Should().ContainSingle());
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-definition-choice]").ClickAsync(new()));
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-job-bound-target]").TextContent.Should().Contain("Synthetic job endpoint"));
         cut.FindAll("[data-testid=flow-script-target-mode]").Should().BeEmpty();
+        await cut.Find("[data-testid=flow-manage-execution-inputs]").ClickAsync();
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-binding-source]").ChangeAsync(new() { Value = nameof(FlowInputSource.Event) }));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-binding-event]").ChangeAsync(new() { Value = "event.exitCode" }));
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         var saved = _api.LastSave!.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.RunJob);
         saved.ExecutionAction!.Definition.Id.Should().Be("9007199254740993");
@@ -105,8 +109,10 @@ public sealed class FlowTypedEditorTests : AsyncBunitContext
         var cut = Render<FlowsPage>();
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flows-new]").Should().ContainSingle());
         await cut.InvokeAsync(() => cut.Find("[data-testid=flows-new]").ClickAsync(new()));
-        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-template-create]").Count.Should().Be(5));
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-template-choice]").Count.Should().Be(FlowOverhaulTemplates.Descriptors.Count - 1));
         await cut.InvokeAsync(() => cut.Find("[data-template-id=script-recovery]").ClickAsync(new()));
+        _api.TemplateCreates.Should().Be(0);
+        await cut.Find("[data-testid=flow-create-confirm]").ClickAsync();
         await cut.WaitForAssertionAsync(() => cut.FindComponent<FlowCanvas>().Instance.Adapter.SchemaVersion.Should().Be(2));
         _api.TemplateCreates.Should().Be(1); _api.CapabilityReads.Should().BeGreaterThan(0);
         _api.SaveCalls.Should().Be(0); _api.PublishCalls.Should().Be(0); _api.DryRunCalls.Should().Be(0);
@@ -127,17 +133,66 @@ public sealed class FlowTypedEditorTests : AsyncBunitContext
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-select-node]").Should().ContainSingle());
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-select-node]").ChangeAsync(new() { Value = ai.Id.ToString() }));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-properties-toggle]").ClickAsync(new()));
+        await cut.Find("[data-testid=flow-manage-investigation-inputs]").ClickAsync();
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-investigation-input-name]").Should().ContainSingle());
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-investigation-input-name]").ChangeAsync(new() { Value = "diagnosticSummary" }));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-investigation-add-input]").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-binding-source]").ChangeAsync(new() { Value = nameof(FlowInputSource.NodeOutput) }));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-binding-node]").ChangeAsync(new() { Value = diagnostic.Id.ToString() }));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-binding-output]").ChangeAsync(new() { Value = "summary" }));
+        cut.FindAll("[data-testid=flow-investigation-inputs] option").Select(option => option.GetAttribute("value")).Should().NotContain(nameof(FlowInputSource.SecretReference));
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         var savedInput = cut.FindComponent<FlowCanvas>().Instance.Adapter.Capture().Nodes.Single(node => node.Id == ai.Id).Inputs!["diagnosticSummary"];
         savedInput.Should().Be(new FlowInputBindingDto(FlowInputSource.NodeOutput, FlowDataType.Text, "summary", diagnostic.Id));
-        cut.FindAll("[data-testid=flow-investigation-inputs] option").Select(option => option.GetAttribute("value")).Should().NotContain(nameof(FlowInputSource.SecretReference));
         cut.FindComponent<FlowCanvas>().Instance.Adapter.ExecutionCalls.Should().Be(0);
         _api.SaveCalls.Should().Be(0); _api.DryRunCalls.Should().Be(0); _api.PublishCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Trigger_dialog_retains_selection_across_pages_and_applies_one_undoable_edit()
+    {
+        var node = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.ExecutionEvent, "Job-backed requests", new(0, 0))
+        {
+            ExecutionTrigger = new([FlowExecutionSourceKind.Request], [FlowExecutionOutcome.Failed], FlowExecutionScope.SelectedDefinitions)
+            { DefinitionReferences = [] }
+        };
+        _api.DefinitionSearch = (_, family, _, cursor, _, _) =>
+        {
+            family.Should().Be(FlowExecutionSourceKind.Job);
+            var id = cursor is null ? "42" : "43";
+            return Task.FromResult(new FlowExecutionDefinitionsPageDto([new(family, new(id, $"Synthetic job {id}"))],
+                cursor is null ? "42" : null));
+        };
+        var cut = Editor(FlowEditorTests.Definition() with { Draft = new(2, [node], [], new()) }, true);
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
+        await cut.Find("[data-testid=flow-properties-toggle]").ClickAsync();
+        await cut.Find("[data-testid=flow-trigger-manage-definitions]").ClickAsync();
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+        cut.Find("[data-testid=flow-save]").HasAttribute("disabled").Should().BeTrue();
+
+        await cut.Find("[data-testid=flow-trigger-manage-definitions]").ClickAsync();
+        await cut.Find("[data-definition-id='42']").ClickAsync();
+        await cut.FindAll("button").Single(button => button.TextContent.Trim() == "Cancel").ClickAsync();
+        References().Should().BeEmpty();
+
+        await cut.Find("[data-testid=flow-trigger-manage-definitions]").ClickAsync();
+        await cut.Find("[data-definition-id='42']").ClickAsync();
+        await cut.Find("[data-testid=flow-definition-next]").ClickAsync();
+        await cut.Find("[data-definition-id='43']").ClickAsync();
+        await cut.Find("[data-testid=flow-definitions-selected-only]").ChangeAsync(new() { Value = true });
+        cut.FindAll("[data-testid=flow-trigger-definition]").Should().HaveCount(2);
+        References().Should().BeEmpty();
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+        References().Select(item => item.Id).Should().Equal("42", "43");
+        await cut.Find("[data-testid=flow-undo]").ClickAsync();
+        References().Should().BeEmpty();
+        await cut.Find("[data-testid=flow-redo]").ClickAsync();
+        References().Select(item => item.Id).Should().Equal("42", "43");
+        _api.SaveCalls.Should().Be(0);
+        _api.PublishCalls.Should().Be(0);
+
+        IReadOnlyList<FlowExecutionDefinitionReferenceDto> References() => cut.FindComponent<FlowCanvas>().Instance.Adapter.Capture()
+            .Nodes.Single(item => item.Id == node.Id).ExecutionTrigger!.DefinitionReferences ?? [];
     }
 
     [Fact]

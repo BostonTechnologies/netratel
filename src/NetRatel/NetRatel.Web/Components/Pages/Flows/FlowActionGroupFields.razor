@@ -2,27 +2,32 @@
 
 <div class="flow-action-group" data-testid="flow-action-group">
     <p class="flow-help">Each alert runs every selected action. Completed actions keep their results while another target retries.</p>
-    @foreach (var action in Node.Actions ?? [])
+    <div class="flow-dialog-options" aria-label="Configured actions">
+        @foreach (var item in Node.Actions ?? [])
+        {
+            var target = SelectedTarget(item);
+            <button @key="item.Id" type="button" class="flow-dialog-option" @onclick="() => _active = item.Id"
+                    aria-pressed="@(ActiveAction?.Id == item.Id ? "true" : "false")">
+                <strong>@KindLabel(item.Kind)</strong>
+                <small>@(target?.Name ?? item.Name ?? "No available connector")</small>
+            </button>
+        }
+    </div>
+    @if (ActiveAction is { } action)
     {
-        <fieldset @key="action.Id" class="flow-group-target" disabled="@Disabled" data-testid="flow-group-target">
+        <fieldset @key="action.Id" class="flow-group-target" data-testid="flow-group-target">
             <legend>@KindLabel(action.Kind)</legend>
-            <label>Action type<select value="@((int)action.Kind)" @onchange="e => ChangeKindAsync(action, e)" data-testid="flow-action-kind">
+            <label>Action type<select disabled="@Disabled" value="@((int)action.Kind)" @onchange="e => ChangeKindAsync(action, e)" data-testid="flow-action-kind">
                 @foreach (var kind in Enum.GetValues<FlowActionKind>()) { <option value="@((int)kind)">@KindLabel(kind)</option> }
             </select></label>
-            <label>Action target<select value="@(action.ConnectorId?.ToString() ?? "")" @onchange="e => SelectTargetAsync(action, e)" data-testid="flow-action-target">
-                <option value="">Choose an enabled target</option>
-                @foreach (var target in Targets.Where(target => target.TenantId == TenantId && target.Kind == action.Kind &&
-                    (target.Enabled && target.CanExecute || target.Id == action.ConnectorId)))
-                {
-                    <option value="@target.Id" disabled="@(!target.Enabled || !target.CanExecute)">@target.Name @(!target.Enabled || !target.CanExecute ? "(unavailable)" : "")</option>
-                }
-            </select></label>
+            <FlowConnectorSelection TenantId="TenantId" Kind="action.Kind" SelectedId="action.ConnectorId" Revision="action.ConnectorRevision"
+                                    Targets="@(Targets.Where(item => item.Enabled && item.CanExecute || item.Id == action.ConnectorId).ToArray())" ReadOnly="Disabled" LauncherId="flow-action-target" Changed="id => SelectTargetAsync(action, id)" />
             @if (SelectedTarget(action) is { } selected)
             {
                 @if (selected.Enabled && selected.CanExecute && action.ConnectorRevision is { } revision && revision != selected.Revision)
                 {
                     <p role="status">Target configuration changed. Use the updated target before publishing.</p>
-                    <button type="button" @onclick="() => UpdateTargetAsync(action, selected)" data-testid="flow-action-use-updated-target">Use updated target</button>
+                    <button type="button" @onclick="() => UpdateTargetAsync(action, selected)" disabled="@Disabled" data-testid="flow-action-use-updated-target">Use updated target</button>
                 }
                 else
                 {
@@ -42,13 +47,11 @@
                 <FlowIncidentTemplateFields TenantId="TenantId" ConnectorId="action.ConnectorId" Presentation="action.IncidentPresentation"
                     SupportGroup="action.SupportGroup" SourceKinds="IncidentSourceKinds" Disabled="Disabled" Changed="reference => UpdateAsync(action with { IncidentPresentation = reference })" />
             }
-            <button type="button" @onclick="() => RemoveAsync(action.Id)" data-testid="flow-action-remove">Remove action</button>
+            <button type="button" @onclick="() => RemoveAsync(action.Id)" disabled="@Disabled" data-testid="flow-action-remove">Remove action</button>
         </fieldset>
     }
     <button type="button" disabled="@(Disabled || (Node.Actions?.Count ?? 0) >= FlowLimits.MaximumActionsPerGroup)" @onclick="AddAsync" data-testid="flow-action-add">Add action</button>
     <p class="flow-help">@(Node.Actions?.Count ?? 0) / @FlowLimits.MaximumActionsPerGroup actions</p>
-    <button type="button" disabled="@Disabled" @onclick="ManageTargetsRequested" data-testid="flow-manage-notifications">Manage notification targets</button>
-    <a href="@($"/account/integration-credentials?tab=netclaw&tenantId={TenantId}")">Configure Netclaw</a>
 </div>
 
 @code {
@@ -58,7 +61,8 @@
     [Parameter] public IReadOnlyList<string> IncidentSourceKinds { get; set; } = ["monitoring"];
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<FlowNodeDto> Changed { get; set; }
-    [Parameter] public EventCallback ManageTargetsRequested { get; set; }
+    private Guid? _active;
+    private FlowActionTargetDto? ActiveAction => Node.Actions?.FirstOrDefault(action => action.Id == _active) ?? Node.Actions?.FirstOrDefault();
 
     public static string KindLabel(FlowActionKind kind) => kind switch
     { FlowActionKind.RatelDeskIncident => "RatelDesk incident", FlowActionKind.Discord => "Discord notification", FlowActionKind.Slack => "Slack notification", FlowActionKind.NetclawInvestigation => "AI investigation", _ => "Unsupported action" };
@@ -70,9 +74,9 @@
         Enum.TryParse<FlowActionKind>(args.Value?.ToString(), out var kind) && Enum.IsDefined(kind)
             ? UpdateAsync(action with { Kind = kind, ConnectorId = null, ConnectorRevision = null, Name = null, IncidentPresentation = null, SupportGroup = null }) : Task.CompletedTask;
 
-    private Task SelectTargetAsync(FlowActionTargetDto action, ChangeEventArgs args)
+    private Task SelectTargetAsync(FlowActionTargetDto action, Guid? id)
     {
-        var target = Guid.TryParse(args.Value?.ToString(), out var id) ? Targets.FirstOrDefault(target => target.Id == id &&
+        var target = id.HasValue ? Targets.FirstOrDefault(target => target.Id == id &&
             target.TenantId == TenantId && target.Kind == action.Kind && target.Enabled && target.CanExecute) : null;
         return UpdateTargetAsync(action, target);
     }
@@ -92,6 +96,7 @@
             (Node.Actions ?? []).All(action => action.ConnectorId != target.Id));
         var action = new FlowActionTargetDto(Guid.NewGuid(), target?.Kind ?? FlowActionKind.Discord,
             target?.Id, target is { Revision: > 0 } ? target.Revision : null) { Name = target?.Name };
+        _active = action.Id;
         return Changed.InvokeAsync(Node with { Actions = [.. (Node.Actions ?? []), action] });
     }
 

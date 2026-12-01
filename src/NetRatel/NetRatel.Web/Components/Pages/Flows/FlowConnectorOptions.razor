@@ -1,0 +1,32 @@
+@using NetRatel.Shared.Contracts.Flows
+
+<MudTextField T="string" Label="Search connectors" @bind-Value="_search" Immediate="true" MaxLength="128"
+              Variant="Variant.Outlined" Margin="Margin.Dense" />
+@if (SelectedId is { } retained && !Items.Any(item => item.Id == retained))
+{
+    <p role="status">The saved connector is unavailable in this catalogue. Its ID is @retained.</p>
+}
+<div class="flow-dialog-options">
+    <button type="button" class="flow-dialog-option" disabled="@ReadOnly" aria-pressed="@(SelectedId is null ? "true" : "false")"
+            @onclick="() => Changed.InvokeAsync(null)">Clear selection</button>
+    @foreach (var item in Matches)
+    {
+        <button @key="item.Id" type="button" class="flow-dialog-option" aria-pressed="@(SelectedId == item.Id ? "true" : "false")"
+                disabled="@(ReadOnly || !item.Enabled || !item.CanExecute)" @onclick="() => Changed.InvokeAsync(item.Id)"
+                data-testid="flow-connector-choice" data-connector-id="@item.Id">
+            <strong>@item.Name</strong>
+            <small>Revision @item.Revision · @(item.Enabled && item.CanExecute ? "Available" : item.UnavailableReason ?? "Unavailable")</small>
+            @if (item.Receiver is { } receiver) { <small>@receiver.Origin · @receiver.OrganizationId</small> }
+        </button>
+    }
+</div>
+@if (!Matches.Any()) { <p role="status">No matching connectors.</p> }
+
+@code {
+    [Parameter] public IReadOnlyList<FlowConnectorReferenceDto> Items { get; set; } = [];
+    [Parameter] public Guid? SelectedId { get; set; }
+    [Parameter] public EventCallback<Guid?> Changed { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    private string _search = "";
+    private IEnumerable<FlowConnectorReferenceDto> Matches => Items.Where(item => item.Name.Contains(_search, StringComparison.OrdinalIgnoreCase));
+}

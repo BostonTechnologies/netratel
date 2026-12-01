@@ -1,0 +1,83 @@
+@using System.Text.Json
+@typeparam TValue
+
+<div class="configuration-summary">
+    @if (Summary is not null) { <span>@Summary</span> }
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="Open" data-testid="@LauncherId">@Label</MudButton>
+</div>
+@if (_editing is { } draft)
+{
+    <FlowConfigurationDialog @ref="_dialog" Title="@Title" Description="@Description" TestId="@DialogId"
+                             Closed="Cancel" DismissText="@(ReadOnly ? "Close" : "Cancel")">
+        <ChildContent>@ChildContent(draft)</ChildContent>
+        <Actions>
+            @if (!ReadOnly)
+            {
+                <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="ApplyAsync"
+                           Disabled="@(_applying || (CanApply is not null && !CanApply(draft.Value)))" data-testid="flow-configuration-apply">Apply</MudButton>
+            }
+        </Actions>
+    </FlowConfigurationDialog>
+}
+
+@code {
+    [CascadingParameter] public FlowConfigurationScope? Scope { get; set; }
+    [Parameter] public object? ContextKey { get; set; }
+    [Parameter, EditorRequired] public TValue Value { get; set; } = default!;
+    [Parameter, EditorRequired] public RenderFragment<Draft> ChildContent { get; set; } = default!;
+    [Parameter] public EventCallback<TValue> Changed { get; set; }
+    [Parameter] public Func<TValue, bool>? CanApply { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public string? Summary { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter] public string? Description { get; set; }
+    [Parameter] public string? LauncherId { get; set; }
+    [Parameter] public string? DialogId { get; set; }
+
+    public sealed class Draft(TValue value)
+    {
+        public TValue Value { get; private set; } = value;
+        public void Stage(TValue value) => Value = value;
+    }
+
+    private FlowConfigurationDialog? _dialog;
+    private FlowConfigurationScope? _scope;
+    private object? _context;
+    private Draft? _editing;
+    private string? _baseline;
+    private bool _wasReadOnly, _applying;
+
+    private void Open()
+    {
+        _scope = Scope;
+        _context = ContextKey;
+        _wasReadOnly = ReadOnly;
+        _baseline = JsonSerializer.Serialize(Value);
+        _editing = new(Value);
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (_editing is not null && !IsCurrent()) Cancel();
+    }
+
+    private bool IsCurrent() => _scope == Scope && Equals(_context, ContextKey) && _wasReadOnly == ReadOnly &&
+        _baseline == JsonSerializer.Serialize(Value);
+
+    private void Cancel() => _editing = null;
+
+    private async Task ApplyAsync()
+    {
+        if (_applying || _editing is not { } staged || ReadOnly || !IsCurrent() || (CanApply is not null && !CanApply(staged.Value))) return;
+        _applying = true;
+        try
+        {
+            if (_dialog is not null) await _dialog.CloseNativeAsync();
+            if (_editing != staged || ReadOnly || !IsCurrent()) return;
+            Cancel();
+            if (_baseline != JsonSerializer.Serialize(staged.Value)) await Changed.InvokeAsync(staged.Value);
+        }
+        finally { _applying = false; }
+    }
+}
