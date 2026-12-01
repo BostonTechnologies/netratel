@@ -1,27 +1,70 @@
 using System;
+using System.Runtime.Versioning;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using NetRatel.Client.Service.Gateway;
+using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 internal static class RemoteSupportV3Host
 {
     internal const string HelperCommand = "--remote-support-v3-helper";
+    internal const string PackageProbeCommand = "--check-remote-support-v3-package";
+
+    public static string CheckPackage() =>
+        OperatingSystem.IsWindows() ? CheckWindowsPackage() : RemoteSupportV3Readiness.UnsupportedOs;
+
+    [SupportedOSPlatform("windows")]
+    private static string CheckWindowsPackage()
+    {
+        using var image = WindowsSupportPackage.OpenVerified(Environment.ProcessPath, out var readiness);
+        return readiness;
+    }
 
     public static Task<int> RunHelperAsync(string name, CancellationToken token) => OperatingSystem.IsWindows()
         ? WindowsSupportViewHelper.RunAsync(name, token)
         : Task.FromResult(2);
 
-    public static GatewayPresenceExtension? CreateExtension(GatewayClientOptions options, IConfiguration configuration,
+    public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options, IConfiguration configuration,
         bool serviceMode, bool legacyMode, Action<string> log)
     {
-        if (!OperatingSystem.IsWindows() || !serviceMode || legacyMode ||
-            !configuration.GetValue<bool>("RemoteSupport:V3:Enabled"))
-            return null;
+        if (!OperatingSystem.IsWindows()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
-        var client = RemoteSupportV3Client.Create(options.Endpoint, configuration["RemoteSupport:V3:PublisherCertificateSha256"], log);
-        return client is null ? null : new("remote-support-v3-view", client.RunForPresenceSessionAsync);
+        var result = CreateWindowsExtension(options, configuration[ClientConfigurationLoader.RemoteSupportV3Enabled],
+            serviceMode, legacyMode, log);
+        log($"Remote Support V3 readiness={result.Readiness}.");
+        return result;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static (GatewayPresenceExtension? Gateway, string Readiness) CreateWindowsExtension(
+        GatewayClientOptions options, string? setting, bool serviceMode, bool legacyMode, Action<string> log)
+    {
+        var readiness = ReadConfiguration(setting);
+        if (readiness != RemoteSupportV3Readiness.Ready) return (null, readiness);
+
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!serviceMode || legacyMode || !identity.IsSystem ||
+            RemoteSupportV3Protocol.ParseHttpsOrigin(options.Endpoint) is not { } endpoint)
+            return (null, RemoteSupportV3Readiness.InvalidClientConfiguration);
+
+        var executable = Environment.ProcessPath;
+        using var image = WindowsSupportPackage.OpenVerified(executable, out readiness);
+        if (image is null) return (null, readiness);
+        if (!WindowsSupportPackage.AllowDesktopExecution(image))
+            return (null, RemoteSupportV3Readiness.UnsafeInstall);
+
+        var client = new RemoteSupportV3Client(endpoint, executable!, log);
+        return (new(RemoteSupportV3Protocol.ViewCapability, client.RunForPresenceSessionAsync), readiness);
+    }
+
+    internal static string ReadConfiguration(string? value)
+    {
+        if (value is null) return RemoteSupportV3Readiness.ClientDisabled;
+        if (!bool.TryParse(value, out var enabled)) return RemoteSupportV3Readiness.InvalidClientConfiguration;
+        return enabled ? RemoteSupportV3Readiness.Ready : RemoteSupportV3Readiness.ClientDisabled;
     }
 }

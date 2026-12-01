@@ -52,7 +52,7 @@ public sealed class MonitoringWorkspaceAcceptanceTests(ClientsManagementBrowserF
         await page.EvaluateAsync("() => Blazor.navigateTo('/flows?tenantId=1')");
         await page.GetByTestId("flows-refresh").ClickAsync();
         await page.EvaluateAsync("() => Blazor.navigateTo('/monitoring?tenantId=1')");
-        await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveValueAsync("1");
+        await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveAttributeAsync("data-tenant-id", "1");
         Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
         Assert.Empty(errors); Assert.Equal(0, monitoring.Writes);
         Assert.DoesNotContain(host.StartupServerDiagnostics, message => message.Contains("not a function", StringComparison.Ordinal));
@@ -78,7 +78,7 @@ public sealed class MonitoringWorkspaceAcceptanceTests(ClientsManagementBrowserF
         await page.GotoAsync(host.BaseAddress + "/flows?tenantId=1");
         await page.GetByTestId("flows-refresh").ClickAsync();
         await page.EvaluateAsync("() => Blazor.navigateTo('/monitoring?tenantId=1')");
-        await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveValueAsync("1");
+        await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveAttributeAsync("data-tenant-id", "1");
         await page.GetByTestId("monitoring-refresh").ClickAsync();
         Assert.Equal(1, await page.EvaluateAsync<int>("() => window.__viewportCleanup"));
         Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());

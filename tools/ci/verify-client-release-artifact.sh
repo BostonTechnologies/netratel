@@ -133,6 +133,16 @@ if [[ "$runtime" == win-* ]]; then
   python3 "$(dirname "${BASH_SOURCE[0]}")/prepare-windows-client-repair.py" \
     --distribution "$extract_dir/netratel-client-${runtime}" --check
 fi
+if [[ "$runtime" == win-x64 ]]; then
+  jq -er '.executableSha256 | select(test("^[a-fA-F0-9]{64}$"))' <<<"$manifest_json" |
+    python3 -c '
+import hashlib, sys
+with open(sys.argv[1], "rb") as image:
+    actual = hashlib.file_digest(image, "sha256").hexdigest()
+if actual != sys.stdin.read().strip().lower():
+    raise SystemExit("The Windows Client executable does not match its packaged SHA-256.")
+' "$extract_dir/netratel-client-${runtime}/NetRatel.Client.exe"
+fi
 if grep -rI -q -E -- '-----BEGIN ([A-Z ]*PRIVATE KEY|CERTIFICATE)|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}' "$extract_dir"; then
   echo "Client archive contains potential key material." >&2
   exit 1

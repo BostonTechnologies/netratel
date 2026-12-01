@@ -2,11 +2,12 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Web.Services.RemoteSupport;
 
-public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory)
+public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, NavigationManager navigation)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly HttpClient _http = factory.CreateClient("OrchestratorApi");
@@ -14,7 +15,8 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory)
 
     public async Task<RemoteSupportV3InventoryResponse> GetInventoryAsync(int tenant, Guid agent, CancellationToken ct)
     {
-        using var response = await _http.GetAsync($"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/inventory", ct);
+        using var request = ViewerRequest(HttpMethod.Get, $"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/inventory");
+        using var response = await _http.SendAsync(request, ct);
         return await ReadAsync<RemoteSupportV3InventoryResponse>(response, ct);
     }
 
@@ -27,7 +29,8 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory)
 
     public async Task<RemoteSupportV3ViewerTicket> IssueTicketAsync(int tenant, Guid agent, Guid session, CancellationToken ct)
     {
-        using var response = await _http.PostAsync($"{SessionPath(tenant, agent, session)}/viewer-ticket", null, ct);
+        using var request = ViewerRequest(HttpMethod.Post, $"{SessionPath(tenant, agent, session)}/viewer-ticket");
+        using var response = await _http.SendAsync(request, ct);
         return await ReadAsync<RemoteSupportV3ViewerTicket>(response, ct);
     }
 
@@ -53,6 +56,13 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory)
 
     public static string SessionPath(int tenant, Guid agent, Guid session) =>
         $"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/sessions/{session:D}";
+
+    private HttpRequestMessage ViewerRequest(HttpMethod method, string path)
+    {
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.Add("Origin", new Uri(navigation.BaseUri).GetLeftPart(UriPartial.Authority));
+        return request;
+    }
 
     private static async Task<T> ReadAsync<T>(HttpResponseMessage response, CancellationToken ct) where T : class
     {

@@ -1,4 +1,4 @@
-.monitoring-page { min-width:0; max-width:100%; padding:1rem; }
+.monitoring-page { min-width:0; max-width:100%; padding:.5rem .75rem; }
 .monitoring-toolbar,.monitoring-counts,.monitoring-tabs,.monitoring-section-heading,.monitoring-definition,.monitoring-pager { display:flex; align-items:center; flex-wrap:wrap; gap:.75rem; }
 .monitoring-section-heading { justify-content:space-between; }
 .monitoring-toolbar { align-items:end; }
@@ -37,7 +37,8 @@
 .monitoring-check input { flex:none; }
 .monitoring-visually-hidden { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 @media(max-width:1000px) { .monitoring-manage { grid-template-columns:1fr; } }
-@media(max-width:650px) { .monitoring-page { padding:.5rem; } .monitoring-toolbar { width:100%; gap:.5rem; } .monitoring-toolbar > label { flex:1 1 8rem; } .monitoring-editor-shell { width:100vw; } }
+@media(max-width:760px) { .monitoring-page { padding:.5rem; } }
+@media(max-width:650px) { .monitoring-toolbar { width:100%; gap:.5rem; } .monitoring-toolbar > label { flex:1 1 8rem; } .monitoring-editor-shell { width:100vw; } }
 .monitoring-counts { margin:.75rem 0 .25rem; gap:.5rem; }
 .monitoring-counts ::deep strong { margin-left:.4rem; }
 .monitoring-counts ::deep [aria-pressed=true] { box-shadow:var(--mud-elevation-2); }

@@ -1,9 +1,16 @@
-<label class="workspace-tenant">Tenant
-    <select @bind:get="Value" @bind:set="ChooseAsync" disabled="@(Disabled || Options.Count == 0)" data-testid="@TestId">
-        @if (Value == 0) { <option value="0" disabled>Choose an authorized tenant</option> }
-        @foreach (var (id, name) in Options) { <option value="@id">@name</option> }
-    </select>
-</label>
+<div class="workspace-tenant" data-testid="@TestId" data-tenant-id="@Value">
+    <MudSelect T="int" Label="Tenant" Value="Value" ValueChanged="ChooseAsync"
+               Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="@(Disabled || Options.Count == 0)">
+        @if (Value == 0)
+        {
+            <MudSelectItem T="int" Value="0" Disabled="true">Choose an authorized tenant</MudSelectItem>
+        }
+        @foreach (var (id, name) in Options)
+        {
+            <MudSelectItem T="int" Value="id">@name</MudSelectItem>
+        }
+    </MudSelect>
+</div>
 
 @code {
     [Parameter] public int Value { get; set; }

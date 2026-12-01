@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -67,12 +68,13 @@ internal static class WindowsSupportViewHelper
         WindowsSupportCapture.EnterPhysicalPixelCoordinates();
         using var session = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         session.CancelAfter(TimeSpan.FromSeconds(10));
-        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous,
+            TokenImpersonationLevel.Identification);
         var stoppedLocally = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
             await pipe.ConnectAsync(session.Token).ConfigureAwait(false);
-            if (!ComputerUsePipeSecurity.IsVerifiedService(pipe))
+            if (!ComputerUsePipeSecurity.IsVerifiedSupportService(pipe))
                 return WindowsSupportViewPipe.TargetUnavailableExitCode;
 
             var request = await WindowsSupportViewPipe.ReadRequestAsync(pipe, session.Token).ConfigureAwait(false);

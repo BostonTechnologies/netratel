@@ -115,7 +115,7 @@ public sealed partial class FlowsPageTests
         var cut = Render<FlowsPage>();
         await cut.WaitForAssertionAsync(() => oldToken.CanBeCanceled.Should().BeTrue());
         if (sameTenant) await cut.InvokeAsync(() => Services.GetRequiredService<NavigationManager>().NavigateTo("/flows?tenantId=17&search=current"));
-        else await cut.Find("[data-testid=flow-tenant]").ChangeAsync(new() { Value = "23" });
+        else await cut.InvokeAsync(() => cut.FindComponents<MudSelect<int>>().Single(select => select.Instance.Label == "Tenant").Instance.ValueChanged.InvokeAsync(23));
         await cut.WaitForAssertionAsync(() => cut.Markup.Should().Contain("New current result"));
         oldToken.IsCancellationRequested.Should().BeTrue();
         await cut.InvokeAsync(() => old.SetResult(new([flow with { Name = "Late old result" }], 1, 0, 20)));

@@ -124,13 +124,9 @@ jobs:
         with:
           global-json-file: global.json
       - name: Restore API regression project
-        run: |
-          dotnet restore src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj
-          dotnet restore src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj
+        run: dotnet restore tools/ci/api-fast-tests.slnf
       - name: Build Release API regression project
-        run: |
-          dotnet build src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj --configuration Release --no-restore
-          dotnet build src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj --configuration Release --no-restore
+        run: dotnet build tools/ci/api-fast-tests.slnf --configuration Release --no-restore
       - name: Prepare fast regression containers
         run: bash tools/ci/prepare-fast-test-containers.sh
       - name: Run fast regressions (API)

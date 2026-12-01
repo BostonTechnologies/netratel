@@ -396,11 +396,15 @@ public sealed class FlowsResponsiveTests(ClientsManagementBrowserFixture browser
         await page.GetByTestId("flow-unsaved").WaitForAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Keep editing", Exact = true }).ClickAsync();
         Assert.Contains("/flows", page.Url);
-        await page.GetByTestId("flow-tenant").SelectOptionAsync("23"); await page.GetByTestId("flow-unsaved").WaitForAsync();
-        await Assertions.Expect(page.GetByTestId("flow-tenant")).ToHaveValueAsync("17");
+        await page.GetByTestId("flow-tenant").GetByRole(AriaRole.Combobox).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Tenant 23", Exact = true }).ClickAsync();
+        await page.GetByTestId("flow-unsaved").WaitForAsync();
+        await Assertions.Expect(page.GetByTestId("flow-tenant")).ToHaveAttributeAsync("data-tenant-id", "17");
         await Assertions.Expect(page.GetByTestId("flow-name")).ToHaveValueAsync("My preserved changes");
         await page.GetByTestId("flow-discard").ClickAsync(); await Assertions.Expect(page.GetByTestId("flows-empty")).ToContainTextAsync("No flows");
-        await page.GetByTestId("flow-tenant").SelectOptionAsync("17"); await page.GetByTestId("flow-edit").First.ClickAsync();
+        await page.GetByTestId("flow-tenant").GetByRole(AriaRole.Combobox).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Tenant 17", Exact = true }).ClickAsync();
+        await page.GetByTestId("flow-edit").First.ClickAsync();
         await CloseEditorAsync(page);
         await Assertions.Expect(opener).ToBeFocusedAsync();
     }

@@ -200,7 +200,13 @@
       <ClientManifestSelfContained>$([System.String]::Copy('$(SelfContained)').ToLowerInvariant())</ClientManifestSelfContained>
       <ClientManifestSingleFile>$([System.String]::Copy('$(PublishSingleFile)').ToLowerInvariant())</ClientManifestSingleFile>
     </PropertyGroup>
-    <WriteLinesToFile File="$(PublishDir)netratel-client-manifest.json" Lines="{&quot;schema&quot;:&quot;netratel.client.manifest.v1&quot;,&quot;product&quot;:&quot;NetRatel.Client&quot;,&quot;version&quot;:&quot;$(Version)&quot;,&quot;runtimeId&quot;:&quot;$(RuntimeIdentifier)&quot;,&quot;commitSha&quot;:&quot;$(ClientManifestCommit)&quot;,&quot;executable&quot;:&quot;$(ClientManifestExecutable)&quot;,&quot;selfContained&quot;:$(ClientManifestSelfContained),&quot;singleFile&quot;:$(ClientManifestSingleFile)}" Overwrite="true" Encoding="UTF-8" />
+    <GetFileHash Files="$(PublishDir)NetRatel.Client.exe" Algorithm="SHA256" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+      <Output TaskParameter="Hash" PropertyName="ClientExecutableSha256" />
+    </GetFileHash>
+    <PropertyGroup Condition="'$(ClientExecutableSha256)' != ''">
+      <ClientManifestIntegrity>,&quot;executableSha256&quot;:&quot;$(ClientExecutableSha256)&quot;</ClientManifestIntegrity>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(PublishDir)netratel-client-manifest.json" Lines="{&quot;schema&quot;:&quot;netratel.client.manifest.v1&quot;,&quot;product&quot;:&quot;NetRatel.Client&quot;,&quot;version&quot;:&quot;$(Version)&quot;,&quot;runtimeId&quot;:&quot;$(RuntimeIdentifier)&quot;,&quot;commitSha&quot;:&quot;$(ClientManifestCommit)&quot;,&quot;executable&quot;:&quot;$(ClientManifestExecutable)&quot;,&quot;selfContained&quot;:$(ClientManifestSelfContained),&quot;singleFile&quot;:$(ClientManifestSingleFile)$(ClientManifestIntegrity)}" Overwrite="true" Encoding="UTF-8" />
   </Target>
 
   <Target Name="CreateClientArtifactPackage" AfterTargets="GenerateClientUpdateManifest" Condition="'$(CreateClientArtifactPackage)' == 'true'">

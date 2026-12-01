@@ -22,8 +22,11 @@ internal static class RemoteSupportV3GatewayAdmission
             throw new RpcException(new(StatusCode.InvalidArgument, "Invalid Remote Support presence envelope."));
 
         var client = new ClientKey(identity.TenantId, identity.AgentId);
-        if (!admission.Allows(client.TenantId))
-            throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support V3 is disabled for this tenant."));
+        if (admission.PolicyBlocker(client.TenantId) is { } blocker)
+        {
+            admission.LogBlocker(client, blocker);
+            throw new RpcException(new(StatusCode.PermissionDenied, blocker));
+        }
 
         var agent = new RemoteSupportV3Agent(connection, (long)hello.ConnectionEpoch);
         if (!RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, context.CancellationToken).ConfigureAwait(false), agent))

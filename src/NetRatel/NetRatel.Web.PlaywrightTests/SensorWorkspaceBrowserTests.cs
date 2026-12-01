@@ -79,7 +79,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
             "href", new System.Text.RegularExpressions.Regex("tenantId=17&source=Sensors"));
         await AssertFitsAsync(page);
         await CaptureAsync(page, "detail");
-        await page.GetByTestId("sensor-tenant").SelectOptionAsync("18");
+        await page.GetByTestId("sensor-tenant").GetByRole(AriaRole.Combobox).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Example warehouse", Exact = true }).ClickAsync();
         await Assertions.Expect(page).ToHaveURLAsync(fixture.BaseAddress + "/sensors?tenantId=18");
         await Assertions.Expect(page.GetByText("Storefront health", new() { Exact = true })).ToHaveCountAsync(0);
         await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=18&sensorId=" + SensorFixtureFactory.SensorId, new()
@@ -174,7 +175,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     private static async Task AssertFitsAsync(IPage page) =>
         Assert.False(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth > innerWidth + 1"));
 
-    private sealed class SensorFixtureFactory : IHttpClientFactory
+    internal sealed class SensorFixtureFactory : IHttpClientFactory
     {
         internal static readonly Guid SensorId = new("71d574fa-949f-46ce-bbda-52953336ddb1");
         internal static readonly Guid FlowId = new("bbaf3f2c-e570-4a91-a252-01d07d87be57");

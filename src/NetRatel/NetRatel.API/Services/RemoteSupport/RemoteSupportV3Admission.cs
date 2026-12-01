@@ -2,11 +2,14 @@ using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using Akka.Actor;
+using Akka.Cluster;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Security.Local;
+using NetRatel.Akka.Configuration;
 using NetRatel.Application.Presence;
 using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Identity;
@@ -26,14 +29,28 @@ internal sealed class RemoteSupportV3Admission(
     IServiceScopeFactory scopeFactory,
     IClientPresenceRouter presence,
     IConfiguration configuration,
-    TimeProvider clock)
+    TimeProvider clock,
+    ILogger<RemoteSupportV3Admission> logger,
+    NetRatelAkkaOptions? akkaOptions = null,
+    ActorSystem? actorSystem = null)
 {
-    public bool Allows(int tenantId)
+    public bool Allows(int tenantId) => PolicyBlocker(tenantId) is null;
+
+    public string? PolicyBlocker(int tenantId)
     {
         var current = policy.CurrentValue;
-        return current.SingleReplicaViewOnly && current.Allows(tenantId) &&
-            RemoteSupportV3Protocol.ParseHttpsOrigin(current.ViewerOrigin) is not null;
+        if (!current.Enabled) return "server_disabled";
+        if (!current.Allows(tenantId)) return "tenant_disabled";
+        if (!current.SingleReplicaViewOnly ||
+            (akkaOptions?.Cluster.IsClustered == true &&
+             (actorSystem is null || Cluster.Get(actorSystem).State.Members.Count > 1)))
+            return "unsupported_topology";
+        return RemoteSupportV3Protocol.ParseHttpsOrigin(current.ViewerOrigin) is null ? "invalid_viewer_origin" : null;
     }
+
+    public void LogBlocker(ClientKey client, string reason) =>
+        logger.LogDebug("Remote Support V3 readiness blocked for tenant {TenantId}, agent {AgentId}. Reason={ReadinessCode}",
+            client.TenantId, client.AgentId, reason);
 
     public bool AllowsOrigin(string origin) =>
         RemoteSupportV3Protocol.ParseHttpsOrigin(origin) is { } candidate &&
@@ -45,7 +62,7 @@ internal sealed class RemoteSupportV3Admission(
     public static bool Matches(ClientPresenceSnapshot snapshot, RemoteSupportV3Agent agent) =>
         snapshot.IsAuthoritative && snapshot.Status == ClientPresenceStatus.Online &&
         snapshot.ConnectionId == agent.ConnectionId && snapshot.ConnectionEpoch == agent.ConnectionEpoch &&
-        snapshot.Capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal);
+        RemoteSupportV3Readiness.ClientBlocker(snapshot.Capabilities) is null;
 
     public async Task<RemoteSupportV3Login?> ReadLoginAsync(HttpContext http)
     {

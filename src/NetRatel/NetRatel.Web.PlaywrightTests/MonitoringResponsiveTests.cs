@@ -135,20 +135,34 @@ public sealed class MonitoringResponsiveTests(ClientsManagementBrowserFixture br
         testOutputHelper.WriteLine($"Monitoring view strip at {width} px: {top:F1} px. Card and canvas dimensions: {dimensions}.");
 
         var tabs = page.GetByTestId("signals-workspace-tabs");
-        for (var attempt = 0; attempt < 3; attempt++)
+        Task<double[]> MeasureTabsAsync() => tabs.Locator("a").EvaluateAllAsync<double[]>("""
+            links => links.flatMap(link => {
+                const { x, y, width, height } = link.getBoundingClientRect();
+                return [x + window.scrollX, y + window.scrollY, width, height, Number(getComputedStyle(link).fontWeight)];
+            })
+            """);
+        var initial = await MeasureTabsAsync();
+        Assert.Equal(15, initial.Length);
+        Assert.InRange(Math.Abs(initial[2] - initial[7]), 0, .1);
+        Assert.InRange(Math.Abs(initial[2] - initial[12]), 0, .1);
+        foreach (var tab in new[] { "Flows", "Sensors", "Monitoring" })
         {
-            await tabs.GetByRole(AriaRole.Link, new() { Name = "Flows", Exact = true }).ClickAsync();
-            await Assertions.Expect(page.GetByTestId("flow-tenant")).ToBeVisibleAsync();
-            await Assertions.Expect(tabs.GetByRole(AriaRole.Link, new() { Name = "Flows", Exact = true })).ToHaveAttributeAsync("aria-current", "page");
-            await tabs.GetByRole(AriaRole.Link, new() { Name = "Monitoring", Exact = true }).ClickAsync();
-            await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveValueAsync("1");
-            await Assertions.Expect(page.GetByTestId("monitoring-tab-metrics")).ToHaveAttributeAsync("aria-selected", "true");
+            await tabs.GetByRole(AriaRole.Link, new() { Name = tab, Exact = true }).ClickAsync();
+            await Assertions.Expect(tabs.Locator("[aria-current=page]")).ToHaveTextAsync(tab);
+            await Assertions.Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "Tenant", Exact = true })).ToBeVisibleAsync();
+            var current = await MeasureTabsAsync();
+            Assert.Equal(initial.Length, current.Length);
+            for (var index = 0; index < current.Length; index++)
+                Assert.InRange(Math.Abs(current[index] - initial[index]), 0, .75);
         }
-        await page.GetByTestId("monitoring-tenant").SelectOptionAsync("2");
+        await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveAttributeAsync("data-tenant-id", "1");
+        await Assertions.Expect(page.GetByTestId("monitoring-tab-metrics")).ToHaveAttributeAsync("aria-selected", "true");
+        await page.GetByTestId("monitoring-tenant").GetByRole(AriaRole.Combobox).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Other tenant", Exact = true }).ClickAsync();
         await tabs.GetByRole(AriaRole.Link, new() { Name = "Flows", Exact = true }).ClickAsync();
         await Assertions.Expect(page.GetByTestId("flows-no-access")).ToContainTextAsync("Choose an authorized tenant");
         Assert.Contains("tenantId=2", page.Url);
-        await Assertions.Expect(page.GetByTestId("flow-tenant")).ToHaveValueAsync("0");
+        await Assertions.Expect(page.GetByTestId("flow-tenant")).ToHaveAttributeAsync("data-tenant-id", "0");
         Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
     }
 
@@ -165,7 +179,7 @@ public sealed class MonitoringResponsiveTests(ClientsManagementBrowserFixture br
         var entry = menu.GetByRole(AriaRole.Link, new() { Name = "Monitoring", Exact = true });
         await Assertions.Expect(entry).ToHaveAttributeAsync("href", "/flows");
         await entry.ClickAsync();
-        await Assertions.Expect(page.GetByTestId("flow-tenant")).ToHaveValueAsync("1");
+        await Assertions.Expect(page.GetByTestId("flow-tenant")).ToHaveAttributeAsync("data-tenant-id", "1");
         await Assertions.Expect(menu.Locator("a.active")).ToHaveTextAsync("Monitoring");
     }
 
@@ -436,11 +450,12 @@ public sealed class MonitoringResponsiveTests(ClientsManagementBrowserFixture br
         {
             await page.GotoAsync(_host!.BaseAddress + "/monitoring");
             await page.GetByTestId("monitoring-tenant").WaitForAsync();
-            await page.GetByTestId("monitoring-tenant").SelectOptionAsync("2");
+            await page.GetByTestId("monitoring-tenant").GetByRole(AriaRole.Combobox).ClickAsync();
+            await page.GetByRole(AriaRole.Option, new() { Name = "Other tenant", Exact = true }).ClickAsync();
             await page.GetByTestId("monitoring-empty").WaitForAsync();
             Assert.True(_api.DelayedReadToken.IsCancellationRequested);
             delayed.SetResult(_api.Configuration(1));
-            await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveValueAsync("2");
+            await Assertions.Expect(page.GetByTestId("monitoring-tenant")).ToHaveAttributeAsync("data-tenant-id", "2");
             await Assertions.Expect(page.GetByTestId("monitoring-series-row")).ToHaveCountAsync(0);
             Assert.Equal(0, _api.Writes);
         }
@@ -567,6 +582,7 @@ public sealed class MonitoringResponsiveTests(ClientsManagementBrowserFixture br
         services.AddSingleton(_api);
         services.AddSingleton<IMonitoringApiService>(_api);
         services.AddSingleton<NetRatel.Web.Services.Flows.IFlowApiService>(new FixtureFlowApiService(tenantId: 1));
+        services.AddScoped(_ => new SensorApiClient(new SensorWorkspaceBrowserTests.SensorFixtureFactory()));
     });
     public async ValueTask DisposeAsync() { if (_host is not null) await _host.DisposeAsync(); }
 }

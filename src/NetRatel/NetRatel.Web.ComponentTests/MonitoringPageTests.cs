@@ -1,5 +1,6 @@
 using Bunit;
 using Microsoft.Extensions.DependencyInjection;
+using MudBlazor;
 using MudBlazor.Services;
 using NetRatel.Shared.Contracts.Services;
 using NetRatel.Shared.Contracts.Monitoring;
@@ -28,7 +29,7 @@ public sealed class MonitoringPageTests : AsyncBunitContext
     [Theory]
     [InlineData("/monitoring")]
     [InlineData("/monitoring?tenantId=2")]
-    public void Active_alerts_default_to_firing_and_keep_other_states_explicit(string url)
+    public async Task Active_alerts_default_to_firing_and_keep_other_states_explicit(string url)
     {
         ConfigureMixedAlertStates();
         Services.GetRequiredService<NavigationManager>().NavigateTo(url);
@@ -50,7 +51,7 @@ public sealed class MonitoringPageTests : AsyncBunitContext
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=monitoring-series-row]")));
 
         cut.Find("[data-testid=monitoring-state-unknown]").Click();
-        cut.Find("[data-testid=monitoring-tenant]").Change(url.Contains("tenantId=2", StringComparison.Ordinal) ? "1" : "2");
+        await cut.InvokeAsync(() => cut.FindComponent<MudSelect<int>>().Instance.ValueChanged.InvokeAsync(url.Contains("tenantId=2", StringComparison.Ordinal) ? 1 : 2));
         cut.WaitForAssertion(() => Assert.Equal("true", cut.Find("[data-testid=monitoring-state-firing]").GetAttribute("aria-pressed")));
         Assert.Contains("Firing", Assert.Single(cut.FindAll("[data-testid=monitoring-series-row]")).TextContent);
     }
@@ -89,7 +90,7 @@ public sealed class MonitoringPageTests : AsyncBunitContext
         Assert.Empty(cut.FindAll("[data-testid=monitoring-detail-row]"));
         Assert.Equal("false", cut.Find("[data-testid=monitoring-alert-details]").GetAttribute("aria-expanded"));
         cut.Find("[data-testid=monitoring-alert-details]").Click();
-        await cut.Find("[data-testid=monitoring-tenant]").ChangeAsync(new() { Value = "2" });
+        await cut.InvokeAsync(() => cut.FindComponent<MudSelect<int>>().Instance.ValueChanged.InvokeAsync(2));
         Assert.Empty(cut.FindAll("[data-testid=monitoring-detail-row]"));
     }
     [Fact]
@@ -128,7 +129,7 @@ public sealed class MonitoringPageTests : AsyncBunitContext
         await cut.InvokeAsync(() => nav.NavigateTo("/monitoring?tenantId=2&from=2026-11-08&to=2026-11-07"));
         await cut.WaitForAssertionAsync(() => Assert.Contains("From must", cut.Find("[data-testid=monitoring-filter-error]").TextContent));
         Assert.Empty(cut.FindAll("[data-testid=monitoring-series-row]")); Assert.Equal(before, calls);
-        Assert.Equal("2", cut.Find("[data-testid=monitoring-tenant]").GetAttribute("value"));
+        Assert.Equal("2", cut.Find("[data-testid=monitoring-tenant]").GetAttribute("data-tenant-id"));
         await cut.Find("[data-testid=monitoring-refresh]").ClickAsync(new());
         Assert.Equal(before, calls); Assert.Empty(cut.FindAll("[data-testid=monitoring-series-row]"));
         var invalidInitial = Render<MonitoringPage>();
@@ -362,7 +363,7 @@ public sealed class MonitoringPageTests : AsyncBunitContext
         cut.Find("[data-testid='monitoring-reason']").Input("configure CPU");
         var first = cut.Find("[data-testid='monitoring-save']").ClickAsync(new());
         cut.WaitForAssertion(() => Assert.True(cut.Find("[data-testid='monitoring-save']").HasAttribute("disabled")));
-        Assert.True(cut.Find("[data-testid='monitoring-tenant']").HasAttribute("disabled"));
+        Assert.True(cut.FindComponent<MudSelect<int>>().Instance.Disabled);
         await cut.Find("[data-testid='monitoring-save']").ClickAsync(new());
         Assert.Contains("Saving", cut.Find("[data-testid='monitoring-saving']").TextContent);
         Assert.Equal(1, calls);
@@ -378,7 +379,7 @@ public sealed class MonitoringPageTests : AsyncBunitContext
         Assert.DoesNotContain("green", cut.Markup, StringComparison.OrdinalIgnoreCase);
     }
     [Fact]
-    public void PendingAtSaveNoticeSurvivesDefaultGetAndRefreshButClearsOnTenantChange()
+    public async Task PendingAtSaveNoticeSurvivesDefaultGetAndRefreshButClearsOnTenantChange()
     {
         var calls = 0;
         _api.RuleSave = (tenant, request, _) =>
@@ -400,7 +401,7 @@ public sealed class MonitoringPageTests : AsyncBunitContext
         Assert.Empty(cut.FindAll("[data-testid='monitoring-refresh']"));
         cut.Find("button[aria-label='Refresh configuration']").Click();
         cut.WaitForAssertion(() => Assert.Contains("revision 2", cut.Find("[data-testid='monitoring-watch-pending-at-save']").TextContent));
-        cut.Find("[data-testid='monitoring-tenant']").Change("2");
+        await cut.InvokeAsync(() => cut.FindComponent<MudSelect<int>>().Instance.ValueChanged.InvokeAsync(2));
         cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid='monitoring-watch-pending-at-save']")));
         Assert.Equal(1, calls);
     }

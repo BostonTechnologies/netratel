@@ -32,7 +32,7 @@ internal static class ProtectedUpdateState
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    public static bool IsProtectedFile(string path)
+    public static bool IsProtectedFile(string path, bool protectContainingDirectory = false)
     {
         if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) return false;
         for (FileSystemInfo? entry = new FileInfo(path); entry is not null; entry = entry is FileInfo file ? file.Directory : ((DirectoryInfo)entry).Parent)
@@ -46,6 +46,12 @@ internal static class ProtectedUpdateState
                 if (!Trusted(acl.GetOwner(typeof(SecurityIdentifier))?.Value)) return false;
                 var writes = FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
                     FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+                if (protectContainingDirectory)
+                {
+                    if (new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl is null)
+                        return false;
+                    if (entry.FullName == Path.GetDirectoryName(path)) writes |= FileSystemRights.Write;
+                }
                 if (entry is FileInfo) writes |= FileSystemRights.Write;
                 foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
                     if (rule.AccessControlType == AccessControlType.Allow &&

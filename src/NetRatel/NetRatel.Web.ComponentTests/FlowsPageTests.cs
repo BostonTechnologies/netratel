@@ -68,7 +68,7 @@ public sealed partial class FlowsPageTests : AsyncBunitContext
         await cut.InvokeAsync(() => navigation.NavigateTo($"/flows?tenantId=91&version={version.Id:D}"));
         await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flows-error]").TextContent.Should().Contain("does not grant Flows access"));
         cut.FindAll("[data-testid=flow-editor]").Should().BeEmpty();
-        cut.Find("[data-testid=flow-tenant]").GetAttribute("value").Should().Be("0");
+        cut.Find("[data-testid=flow-tenant]").GetAttribute("data-tenant-id").Should().Be("0");
         lookups.Should().Be(1);
     }
 

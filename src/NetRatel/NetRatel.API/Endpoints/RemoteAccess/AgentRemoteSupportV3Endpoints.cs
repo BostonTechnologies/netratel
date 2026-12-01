@@ -39,7 +39,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
 
-        var (edge, unavailable) = await FindReadyEdgeAsync(client, admission, runtime, ct).ConfigureAwait(false);
+        var (edge, unavailable) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         return Results.Ok(new RemoteSupportV3Availability(edge is not null, unavailable));
     }
 
@@ -51,7 +51,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
 
-        var (edge, reason) = await FindReadyEdgeAsync(client, admission, runtime, ct).ConfigureAwait(false);
+        var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         if (edge is null)
             return Results.Ok(new RemoteSupportV3InventoryResponse(false, reason, 0, []));
 
@@ -76,7 +76,7 @@ internal static class AgentRemoteSupportV3Endpoints
             !RemoteSupportV3Protocol.ValidText(request.Reason, RemoteSupportV3Protocol.MaximumReasonLength))
             return Failure("invalid_request", StatusCodes.Status400BadRequest);
 
-        var (edge, reason) = await FindReadyEdgeAsync(client, admission, runtime, ct).ConfigureAwait(false);
+        var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         if (edge is null) return Failure(reason!, StatusCodes.Status409Conflict);
 
         var opened = await runtime.OpenAsync(edge, login, request, organization, ct).ConfigureAwait(false);
@@ -147,6 +147,8 @@ internal static class AgentRemoteSupportV3Endpoints
         var client = new ClientKey(tenantId, agentId);
         var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
+        if (OriginMismatch(http, admission))
+            return Failure("viewer_origin_mismatch", StatusCodes.Status409Conflict);
         var view = runtime.FindView(new(tenantId, agentId, sessionId));
         if (!admission.Allows(tenantId) || view is null ||
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
@@ -209,18 +211,28 @@ internal static class AgentRemoteSupportV3Endpoints
             ? login : null;
     }
 
-    private static async Task<(RemoteSupportV3ControlEdge? Edge, string? Reason)> FindReadyEdgeAsync(ClientKey client,
+    private static async Task<(RemoteSupportV3ControlEdge? Edge, string? Reason)> FindReadyEdgeAsync(ClientKey client, HttpContext http,
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
     {
-        if (!admission.Allows(client.TenantId)) return (null, "server_disabled");
+        (RemoteSupportV3ControlEdge?, string) Blocked(string code)
+        {
+            admission.LogBlocker(client, code);
+            return (null, code);
+        }
+
+        if (admission.PolicyBlocker(client.TenantId) is { } policy) return Blocked(policy);
+        if (OriginMismatch(http, admission)) return Blocked("viewer_origin_mismatch");
         var presence = await admission.GetPresenceAsync(client, ct).ConfigureAwait(false);
-        if (!presence.IsAuthoritative || presence.Status != ClientPresenceStatus.Online) return (null, "client_offline");
-        if (!presence.Capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal))
-            return (null, "client_not_enabled");
+        if (!presence.IsAuthoritative || presence.Status != ClientPresenceStatus.Online) return Blocked("client_offline");
+        if (RemoteSupportV3Readiness.ClientBlocker(presence.Capabilities) is { } clientBlocker)
+            return Blocked(clientBlocker);
         var edge = runtime.FindAgent(client);
         return edge is not null && RemoteSupportV3Admission.Matches(presence, edge.Agent)
-            ? (edge, null) : (null, "client_gateway_unavailable");
+            ? (edge, null) : Blocked("client_gateway_unavailable");
     }
+
+    private static bool OriginMismatch(HttpContext http, RemoteSupportV3Admission admission) =>
+        http.Request.Headers.Origin.ToString() is { Length: > 0 } origin && !admission.AllowsOrigin(origin);
 
     private static RemoteSupportV3SessionView ToStatus(RemoteSupportV3Session snapshot) => new(
         snapshot.Key.RemoteSupportSessionId, snapshot.State.ToString(), snapshot.FailureCode,

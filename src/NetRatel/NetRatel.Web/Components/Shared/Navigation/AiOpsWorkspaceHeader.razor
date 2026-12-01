@@ -1,19 +1,6 @@
 <WorkspaceHeader Area="WorkspaceArea.AiOps" TenantId="TenantId" RequestedTenantId="RequestedTenantId">
     <TenantContext>
-        <div class="ai-ops-tenant">
-            <MudSelect T="int" Label="Tenant" Value="TenantId" ValueChanged="ChooseAsync"
-                       Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined"
-                       Disabled="@(Disabled || Tenants.Count == 0)" data-testid="@TestId">
-                @if (TenantId == 0)
-                {
-                    <MudSelectItem T="int" Value="0" Disabled="true">Choose an authorized tenant</MudSelectItem>
-                }
-                @foreach (var (id, name) in Tenants)
-                {
-                    <MudSelectItem T="int" Value="id">@name</MudSelectItem>
-                }
-            </MudSelect>
-        </div>
+        <WorkspaceTenantPicker Value="TenantId" ValueChanged="TenantChanged" Disabled="Disabled" Options="Tenants" TestId="@TestId" />
     </TenantContext>
 </WorkspaceHeader>
 
@@ -24,8 +11,4 @@
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public string? TestId { get; set; }
     [Parameter] public IReadOnlyList<(int Id, string Name)> Tenants { get; set; } = [];
-
-    private Task ChooseAsync(int id) => Tenants.Any(tenant => tenant.Id == id)
-        ? TenantChanged.InvokeAsync(id)
-        : Task.CompletedTask;
 }

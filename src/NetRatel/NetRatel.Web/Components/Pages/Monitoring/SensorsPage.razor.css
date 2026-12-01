@@ -1,4 +1,5 @@
-.sensor-workspace { min-width: 0; padding-bottom: 1rem; }
+.sensor-workspace { min-width:0; padding:.5rem .75rem; }
+@media (max-width:760px) { .sensor-workspace { padding:.5rem; } }
 .sensor-summary, .sensor-toolbar, .sensor-actions, .sensor-paging, .sensor-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
 .sensor-summary, .sensor-toolbar, .sensor-paging, .sensor-meta { margin: .7rem 0; }
 .sensor-summary button, .sensor-toolbar select, .sensor-toolbar input, .sensor-paging select {
