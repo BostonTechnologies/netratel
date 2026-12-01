@@ -22,15 +22,14 @@ def forbidden_package(name, windows_client):
     return FORBIDDEN_PACKAGES.match(name) and not (windows_client and name.lower() in WINDOWS_STREAM_PACKAGES)
 
 
-def verify(document, graph=None, inputs=()):
-    runtime = graph["runtimeTarget"]["name"] if graph else ""
-    windows_client = runtime.rpartition("/")[2] == "win-x64" and "/" in runtime
+def verify(document, graph=None, inputs=(), runtime_id=None):
+    windows_client = runtime_id == "win-x64"
     for package in document["packages"]:
         if forbidden_package(package["name"], windows_client):
             raise ValueError("Client runtime graph includes removed dependency: " + package["name"])
     paths = [entry["fileName"] for entry in document["files"]]
     if graph:
-        target = graph["targets"][runtime]
+        target = graph["targets"][graph["runtimeTarget"]["name"]]
         for identity, entry in target.items():
             name = identity.rsplit("/", 1)[0]
             if forbidden_package(name, windows_client):
@@ -51,6 +50,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sbom", type=Path, required=True)
     parser.add_argument("--runtime-graph", type=Path)
+    parser.add_argument("--runtime", choices=("win-x64", "linux-x64", "linux-musl-x64", "osx-arm64"))
     parser.add_argument("--publish-inputs", type=Path)
     parser.add_argument("--distribution", type=Path, help="Also scan extracted files, including files omitted from the SBOM")
     args = parser.parse_args()
@@ -63,7 +63,7 @@ if __name__ == "__main__":
                 inputs.extend((source, relative))
         if args.distribution:
             inputs.extend(path.relative_to(args.distribution).as_posix() for path in args.distribution.rglob("*") if path.is_file())
-        verify(json.loads(args.sbom.read_text(encoding="utf-8-sig")), graph, inputs)
+        verify(json.loads(args.sbom.read_text(encoding="utf-8-sig")), graph, inputs, args.runtime)
     except (ValueError, OSError, KeyError, IndexError) as error:
         parser.exit(1, f"Invalid client runtime content: {error}\n")
     print("Verified absence of embedded PowerShell and server-only client runtime content.")

@@ -350,7 +350,7 @@ def verify_existing(args, source, sha, state, evidence):
             raise ValueError("Original ZIP contents differ from the measured distribution inventory")
         if args.verify_content:
             run_stage(receipt, evidence, "verify-content", [sys.executable, TOOLS / "verify-client-runtime-content.py",
-                      "--sbom", validation / sbom.name, "--runtime-graph",
+                      "--sbom", validation / sbom.name, "--runtime", args.runtime, "--runtime-graph",
                       original_directory / "publish.deps.json", "--publish-inputs", original_directory / "publish-inputs.txt",
                       "--distribution", distribution], source)
         launch_env = os.environ.copy()
@@ -540,7 +540,7 @@ def main():
             print("CLIENT_RUNTIME_PACKAGE=" + json.dumps(item, separators=(",", ":")), flush=True)
         run("verify", artifact_verifier_command(source, packages, version, args.runtime))
         if args.verify_content:
-            run("verify-content", [sys.executable, TOOLS / "verify-client-runtime-content.py", "--sbom", sbom,
+            run("verify-content", [sys.executable, TOOLS / "verify-client-runtime-content.py", "--sbom", sbom, "--runtime", args.runtime,
                                    "--runtime-graph", graph, "--publish-inputs", evidence / "publish-inputs.txt",
                                    "--distribution", distribution])
         run_packaged_version_probes(metrics, evidence, state, archive, distribution.name, args.runtime, version)

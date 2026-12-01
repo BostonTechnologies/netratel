@@ -3451,19 +3451,21 @@ class ClientRuntimeContentTests(unittest.TestCase):
     def test_only_the_windows_client_may_include_the_two_local_stream_assemblies(self):
         document = {"packages": [{"name": "Akka"}, {"name": "Akka.Streams"}],
                     "files": [{"fileName": "runtime/Akka.Streams.dll"}]}
+        target = ".NETCoreApp,Version=v10.0"
+        graph = {"runtimeTarget": {"name": target},
+                 "targets": {target: {"Akka/1.5.75": {}, "Akka.Streams/1.5.75": {}}}}
+        with self.assertRaisesRegex(ValueError, "removed dependency"):
+            self.content.verify(document, graph)
         for rid in ("win-x64", "linux-x64", "linux-musl-x64", "osx-arm64"):
-            runtime = f".NETCoreApp,Version=v10.0/{rid}"
-            graph = {"runtimeTarget": {"name": runtime},
-                     "targets": {runtime: {"Akka/1.5.75": {}, "Akka.Streams/1.5.75": {}}}}
             if rid == "win-x64":
-                self.content.verify(document, graph)
+                self.content.verify(document, graph, runtime_id=rid)
                 with self.assertRaisesRegex(ValueError, "removed engine/server content"):
-                    self.content.verify(document, graph, inputs=["runtime/Akka.Cluster.dll"])
+                    self.content.verify(document, graph, inputs=["runtime/Akka.Cluster.dll"], runtime_id=rid)
                 with self.assertRaisesRegex(ValueError, "removed dependency"):
-                    self.content.verify({**document, "packages": [{"name": "NetRatel.Akka"}]}, graph)
+                    self.content.verify({**document, "packages": [{"name": "NetRatel.Akka"}]}, graph, runtime_id=rid)
             else:
                 with self.subTest(runtime=rid), self.assertRaisesRegex(ValueError, "removed dependency"):
-                    self.content.verify(document, graph)
+                    self.content.verify(document, graph, runtime_id=rid)
 
 
 class StackImageReceiptTests(unittest.TestCase):
