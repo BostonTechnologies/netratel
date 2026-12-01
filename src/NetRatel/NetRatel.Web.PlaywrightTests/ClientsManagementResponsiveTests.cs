@@ -1543,6 +1543,29 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
         }
     }
 
+    public static async Task CaptureViewportAsync(IPage page, string path, bool nativeZoom)
+    {
+        if (!nativeZoom)
+        {
+            await page.ScreenshotAsync(new() { Path = path });
+            return;
+        }
+
+        // Capture the full browser surface. Playwright's viewport-sized screenshot
+        // uses CSS dimensions and clips the visible surface at native page zoom.
+        var session = await page.Context.NewCDPSessionAsync(page);
+        try
+        {
+            var capture = await session.SendAsync("Page.captureScreenshot", new Dictionary<string, object> { ["format"] = "png" });
+            var data = capture?.GetProperty("data").GetString() ?? throw new InvalidOperationException("Chromium returned no screenshot.");
+            await File.WriteAllBytesAsync(path, Convert.FromBase64String(data));
+        }
+        finally
+        {
+            await session.DetachAsync();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         try

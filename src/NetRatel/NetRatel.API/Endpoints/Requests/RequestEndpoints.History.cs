@@ -21,20 +21,13 @@ public static partial class RequestEndpoints
         if (!Enum.IsDefined(status))
             return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["status"] = ["Choose All, Live, Succeeded or Failed."] });
 
-        var candidates = db.Requests.AsNoTracking();
-        if (tenantId is { } tenant) candidates = candidates.Where(request => request.TargetTenantId == tenant);
-
-        // A credential's server permission does not grant access to tenant rows.
-        // Resolve the same point authority as the legacy endpoint once per distinct scope.
-        var scopes = tenantId.HasValue ? [tenantId] : await candidates.Select(request => request.TargetTenantId).Distinct().ToArrayAsync(ct);
-        var allowed = new List<int?>(scopes.Length);
-        foreach (var scope in scopes)
-            if (await CanManageAsync(http, access, scope, ct)) allowed.Add(scope);
-        if (allowed.Count == 0)
+        var authorizedTenants = await ResolveHistoryAuthorityAsync(http, access, tenantId, ct);
+        if (authorizedTenants is { Length: 0 })
             return TypedResults.Ok(new RequestHistoryPage([], 1, pageSize, 0, new(0, 0, 0, 0)));
 
-        var authorizedScopes = allowed.ToArray();
-        var visible = candidates.Where(request => authorizedScopes.Contains(request.TargetTenantId));
+        var visible = db.Requests.AsNoTracking();
+        if (authorizedTenants is not null)
+            visible = visible.Where(request => request.TargetTenantId.HasValue && authorizedTenants.Contains(request.TargetTenantId.Value));
         var classified = visible.Select(request => new
         {
             Request = request,
@@ -102,6 +95,24 @@ public static partial class RequestEndpoints
                 label.JobName, row.LatestEvent));
         }
         return TypedResults.Ok(new RequestHistoryPage(rows, page, pageSize, total, counts));
+    }
+
+    private static async Task<int[]?> ResolveHistoryAuthorityAsync(HttpContext http, IEffectiveAccessService access,
+        int? requestedTenant, CancellationToken ct)
+    {
+        if (requestedTenant is { } tenant)
+            return await CanManageAsync(http, access, tenant, ct) ? [tenant] : [];
+
+        // The Requests group admits interactive principals through the default policy.
+        // A null discovery result grants instance-wide access for those principals.
+        var assigned = await access.GetAuthorizedTenantIdsAsync(http.User, NetRatelPermissions.JobManagement, ct);
+        if (assigned is null) return null;
+
+        // Check discovered assignments against the same current authority as detail reads.
+        var allowed = new List<int>(assigned.Length);
+        foreach (var scope in assigned)
+            if (await CanManageAsync(http, access, scope, ct)) allowed.Add(scope);
+        return allowed.ToArray();
     }
 
     private sealed class RequestHistoryLink

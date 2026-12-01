@@ -73,7 +73,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
                 await Assertions.Expect(page.Locator(".ai-ops-tenant input").First).ToHaveValueAsync("17");
                 await Assertions.Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "Tenant", Exact = true })).ToContainTextAsync(tenantName);
             }
-            await page.ScreenshotAsync(new() { Path = Path.Combine(evidence, $"workspace-{area}-{width}x{height}.png") });
+            await ClientsManagementBrowserFixture.CaptureViewportAsync(page, Path.Combine(evidence, $"workspace-{area}-{width}x{height}.png"), nativeZoom: scale == 2);
         }
     }
 

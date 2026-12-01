@@ -114,7 +114,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         Assert.InRange(bounds.X, 1, width - bounds.Width);
         var directory = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? "TestResults/playwright";
         Directory.CreateDirectory(directory);
-        await page.ScreenshotAsync(new() { Path = System.IO.Path.Combine(directory, $"flow-report-{width}x{height}.png") });
+        await ClientsManagementBrowserFixture.CaptureViewportAsync(page, Path.Combine(directory, $"flow-report-{width}x{height}.png"), nativeZoom: scale == 2);
         await page.Keyboard.PressAsync("Escape");
         await Assertions.Expect(report).ToBeHiddenAsync();
         await Assertions.Expect(launcher).ToBeFocusedAsync();

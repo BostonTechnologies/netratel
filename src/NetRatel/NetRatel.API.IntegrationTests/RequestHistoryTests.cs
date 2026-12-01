@@ -21,7 +21,7 @@ public sealed class RequestHistoryTests(ApiFactory factory, ITestOutputHelper ou
             [NetRatelPermissions.JobManagement], [NetRatelPermissions.JobManagement], ct: ct);
         var tenantId = authority.TenantId;
         var now = DateTimeOffset.UtcNow;
-        int oldestId, unreadId, unauthorizedId;
+        int oldestId, unreadId, unauthorizedId, serverId;
         long oldRunId;
         await using (var seed = authority.Host.Services.CreateAsyncScope())
         {
@@ -41,12 +41,15 @@ public sealed class RequestHistoryTests(ApiFactory factory, ITestOutputHelper ou
             unread.JobInputs = "{\"input\":{\"example\":\"synthetic-legacy-value\"}}";
             unread.ResultMessage = "Synthetic diagnostic awaiting legacy redaction";
             var unauthorized = MakeRequest(authority.ForeignTenantId, now.AddDays(1));
-            db.Requests.AddRange(oldest, unread, unauthorized);
+            var server = MakeRequest(null, now.AddDays(1));
+            server.TargetClientIdentity = "server-history-fixture";
+            db.Requests.AddRange(oldest, unread, unauthorized, server);
             db.Requests.AddRange(Enumerable.Range(0, 620).Select(_ => MakeRequest(tenantId, now)));
             await db.SaveChangesAsync(ct);
             oldestId = oldest.Id;
             unreadId = unread.Id;
             unauthorizedId = unauthorized.Id;
+            serverId = server.Id;
             db.Set<ExternalResourceReferenceRecord>().AddRange(
                 new ExternalResourceReferenceRecord { Id = Guid.NewGuid(), TenantId = tenantId, ResourceKind = "request", NativeRequestId = oldestId, Reference = "INC_SYNTH-072" },
                 new ExternalResourceReferenceRecord { Id = Guid.NewGuid(), TenantId = authority.ForeignTenantId, ResourceKind = "request", NativeRequestId = oldestId, Reference = "foreign-reference" });
@@ -84,6 +87,10 @@ public sealed class RequestHistoryTests(ApiFactory factory, ITestOutputHelper ou
             Assert.Equal(622, match.Counts.Total);
         }
         Assert.Empty((await ReadAsync("/api/v1/requests/history?search=foreign-reference")).Items);
+        Assert.Empty((await ReadAsync($"/api/v1/requests/history?tenantId={authority.ForeignTenantId}")).Items);
+        using var integration = authority.CredentialClient();
+        using var rejectedCredential = await integration.GetAsync("/api/v1/requests/history", ct);
+        Assert.Equal(HttpStatusCode.Forbidden, rejectedCredential.StatusCode);
         using var forbidden = await client.GetAsync($"/api/v1/requests/{unauthorizedId}", ct);
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         using var badSize = await client.GetAsync("/api/v1/requests/history?pageSize=75", ct);
@@ -106,11 +113,15 @@ public sealed class RequestHistoryTests(ApiFactory factory, ITestOutputHelper ou
         Assert.True(pageBytes.Length < legacyBytes.Length);
         output.WriteLine($"Synthetic HTTP history on 622 authorized rows. Array {legacyBytes.Length} bytes, {legacyMs:F0} ms. Page {pageBytes.Length} bytes, {pageMs:F0} ms for {first.Items.Count} rows.");
 
+        using var administrator = await authority.Host.CreateLocalAdministratorClientAsync();
+        var serverHistory = await administrator.GetFromJsonAsync<RequestHistoryPage>("/api/v1/requests/history?search=server-history-fixture", ct);
+        Assert.Equal(serverId, Assert.Single(Assert.IsType<RequestHistoryPage>(serverHistory).Items).Id);
+
         async Task<RequestHistoryPage> ReadAsync(string path) =>
             Assert.IsType<RequestHistoryPage>(await client.GetFromJsonAsync<RequestHistoryPage>(path, ct));
     }
 
-    private static RequestRecord MakeRequest(int tenant, DateTimeOffset date, string status = "Pending") =>
+    private static RequestRecord MakeRequest(int? tenant, DateTimeOffset date, string status = "Pending") =>
         new() { SourceSystem = "synthetic-intake", TargetClientIdentity = "synthetic-host", TargetTenantId = tenant,
             JobDefinitionId = "", Status = status, CreatedAtUtc = date, UpdatedAtUtc = date };
 }
