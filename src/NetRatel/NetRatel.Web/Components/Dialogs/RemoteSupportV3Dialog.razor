@@ -1,0 +1,291 @@
+@using NetRatel.Shared.Contracts.RemoteSupport
+@using NetRatel.Web.Services.RemoteSupport
+@using NetRatel.Web.Services.Authentication
+@implements IAsyncDisposable
+@inject RemoteSupportV3ApiService Api
+@inject IJSRuntime Browser
+@inject ILogger<RemoteSupportV3Dialog> Logger
+
+<MudDialog>
+    <DialogContent>
+        <MudStack Spacing="3">
+            <MudText Typo="Typo.h6">@HostLabel</MudText>
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Warning" aria-live="polite">@Explain(_error)</MudAlert>
+            }
+            @if (_session is null)
+            {
+                @if (_loading)
+                {
+                    <MudProgressLinear Indeterminate="true" aria-label="Checking remote support availability" />
+                }
+                else if (_inventory is { Available: true } inventory)
+                {
+                    <MudSelect T="int" Label="Windows session" @bind-Value="_selectedSession" Disabled="@_busy" data-test="support-target">
+                        @foreach (var target in inventory.Targets)
+                        {
+                            <MudSelectItem Value="@target.WindowsSessionId">@target.Label · Session @target.WindowsSessionId</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudTextField T="string" Label="Reason for viewing" @bind-Value="_reason" Immediate="true"
+                                  MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength" Disabled="@_busy" data-test="support-reason" />
+                    <MudText Typo="Typo.body2">The person in the selected Windows session must allow viewing of their primary display.</MudText>
+                }
+                else if (_inventory?.UnavailableReason is { } unavailable)
+                {
+                    <MudAlert Severity="Severity.Info" aria-live="polite">@Explain(unavailable)</MudAlert>
+                }
+            }
+            else
+            {
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                    <MudText Typo="Typo.body1" aria-live="polite" data-test="support-state">@SessionStatus</MudText>
+                    <button type="button" @ref="_fullscreen" class="support-fullscreen"
+                            disabled="@(_session.State != "Viewing" || _viewerClosed)">Full screen</button>
+                </MudStack>
+                <canvas @ref="_canvas" class="support-screen" width="1" height="1" aria-label="Shared primary display"
+                        hidden="@(_viewerClosed || IsTerminal(_session.State) || _session.State == "Suspended")" data-test="support-canvas"></canvas>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        @if (_session is not null && !IsTerminal(_session.State))
+        {
+            <MudButton Color="Color.Error" OnClick="StopAsync" Disabled="@_busy">Stop viewing</MudButton>
+        }
+        else if (_session is null && _inventory is { Available: true })
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync"
+                       Disabled="@(!CanRequest)" data-test="request-support-view">Request view</MudButton>
+        }
+        @if (_session is null && !_loading)
+        {
+            <MudButton OnClick="RefreshAsync" Disabled="@_busy">Refresh</MudButton>
+        }
+        <MudButton OnClick="CloseAsync">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    [Parameter, EditorRequired] public int TenantId { get; set; }
+    [Parameter, EditorRequired] public Guid AgentId { get; set; }
+    [Parameter, EditorRequired] public string HostLabel { get; set; } = string.Empty;
+
+    private readonly CancellationTokenSource _closing = new();
+    private RemoteSupportV3InventoryResponse? _inventory;
+    private RemoteSupportV3SessionView? _session;
+    private RemoteSupportV3ViewerTicket? _pendingTicket;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<RemoteSupportV3Dialog>? _reference;
+    private Task? _events;
+    private ElementReference _canvas;
+    private ElementReference _fullscreen;
+    private int _selectedSession;
+    private string _reason = "";
+    private string? _error;
+    private bool _loading = true;
+    private bool _busy;
+    private bool _viewerClosed;
+    private bool _stopped;
+    private bool _disposed;
+
+    private bool CanRequest => !_busy && _selectedSession > 0 &&
+        RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
+
+    private string SessionStatus => _session?.State switch
+    {
+        "AwaitingConsent" => "Waiting for the Windows user to allow viewing",
+        "Preparing" => "Preparing the approved display",
+        "AwaitingFirstFrame" => "Waiting for the first frame",
+        "Viewing" when !_viewerClosed => "Viewing primary display · View only",
+        "Viewing" or "Suspended" => "Viewing paused",
+        "Denied" => "The Windows user denied the request",
+        "Expired" => _session.ReasonCode == "consent_timeout" ? "The consent request expired" : "The session expired",
+        "Failed" => Explain(_session.ReasonCode ?? "target_unavailable"),
+        "Ended" => _session.ReasonCode == "local_stop" ? "The Windows user stopped sharing" : "The session ended",
+        _ => "Requesting access"
+    };
+
+    protected override Task OnInitializedAsync() => RefreshAsync();
+
+    private async Task RefreshAsync()
+    {
+        _loading = true;
+        _error = null;
+        _selectedSession = 0;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        try { _inventory = await Api.GetInventoryAsync(TenantId, AgentId, deadline.Token); }
+        catch (Exception error) when (IsRequestFailure(error))
+        {
+            _inventory = null;
+            if (!_closing.IsCancellationRequested) _error = Code(error);
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task RequestAsync()
+    {
+        if (!CanRequest || _inventory is not { Available: true } inventory) return;
+        _busy = true;
+        _error = null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            _session = await Api.OpenAsync(TenantId, AgentId,
+                new(Guid.NewGuid(), _selectedSession, inventory.Generation, _reason.Trim()), deadline.Token);
+            _events = WatchAsync(_session.Id, _closing.Token);
+            if (!_stopped && !IsTerminal(_session.State))
+                _pendingTicket = await Api.IssueTicketAsync(TenantId, AgentId, _session.Id, deadline.Token);
+        }
+        catch (Exception error) when (IsRequestFailure(error))
+        {
+            if (!_closing.IsCancellationRequested) _error = Code(error);
+        }
+        finally { _busy = false; }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed || _stopped || _pendingTicket is not { } pending || _session is not { } session ||
+            IsTerminal(session.State)) return;
+        _pendingTicket = null;
+        try
+        {
+            _module ??= await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token,
+                $"./{Assets["js/remote-support-v3-viewer.js"]}");
+            _reference ??= DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("open", _closing.Token, _canvas, _fullscreen,
+                $"{RemoteSupportV3ApiService.SessionPath(TenantId, AgentId, session.Id).TrimStart('/')}/viewer",
+                pending.Ticket, _reference);
+        }
+        catch (Exception error) when (error is JSException or OperationCanceledException)
+        {
+            if (!_closing.IsCancellationRequested)
+            {
+                _error = "viewer_disconnected";
+                _viewerClosed = true;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task WatchAsync(Guid id, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var status in Api.WatchAsync(TenantId, AgentId, id, ct))
+            {
+                await InvokeAsync(async () =>
+                {
+                    if (_disposed) return;
+                    _session = status;
+                    if (IsTerminal(status.State) || status.State == "Suspended")
+                        await CloseCanvasAsync();
+                    StateHasChanged();
+                });
+            }
+            if (!ct.IsCancellationRequested && _session is { } observed && !IsTerminal(observed.State))
+                await ViewerClosedAsync("viewer_disconnected");
+        }
+        catch (Exception error) when (IsRequestFailure(error))
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                await ViewerClosedAsync(Code(error));
+                await CloseCanvasAsync();
+            }
+        }
+    }
+
+    [JSInvokable]
+    public Task ViewerClosedAsync(string reason) => InvokeAsync(() =>
+    {
+        if (_disposed || _stopped || _session is not { } session || IsTerminal(session.State)) return;
+        _viewerClosed = true;
+        _error = reason is "viewer_hidden" or "viewer_protocol_error" or "viewer_decode_failed" or "operator_unauthorized"
+            ? reason : "viewer_disconnected";
+        StateHasChanged();
+    });
+
+    private async Task CloseCanvasAsync()
+    {
+        _viewerClosed = true;
+        if (_module is null) return;
+        try { await _module.InvokeVoidAsync("close", _canvas); }
+        catch (JSDisconnectedException) { return; }
+    }
+
+    private async Task StopAsync()
+    {
+        _pendingTicket = null;
+        _viewerClosed = true;
+        if (_stopped || _session is not { } session || IsTerminal(session.State)) return;
+        _stopped = true;
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        try
+        {
+            await Api.StopAsync(TenantId, AgentId, session.Id, budget.Token);
+            _session = session with { State = "Ended", ReasonCode = "operator_stop" };
+        }
+        catch (Exception error) when (IsRequestFailure(error))
+        {
+            _error = Code(error);
+            Logger.LogDebug("Remote Support V3 stop request ended ({FailureType}).", error.GetType().Name);
+        }
+        finally { await CloseCanvasAsync(); }
+    }
+
+    private async Task CloseAsync()
+    {
+        await StopAsync();
+        Dialog.Close();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        await _closing.CancelAsync();
+        await StopAsync();
+        if (_events is not null) await _events;
+        _reference?.Dispose();
+        if (_module is not null)
+        {
+            try { await _module.DisposeAsync(); }
+            catch (JSDisconnectedException) { Logger.LogDebug("Remote Support viewer circuit closed."); }
+        }
+        _closing.Dispose();
+    }
+
+    private static bool IsTerminal(string state) => state is "Denied" or "Expired" or "Failed" or "Ended";
+
+    private static bool IsRequestFailure(Exception error) => error is RemoteSupportV3ApiException or HttpRequestException or
+        OperationCanceledException or System.Text.Json.JsonException or ReauthRequiredException;
+
+    private static string Code(Exception error) =>
+        error is RemoteSupportV3ApiException problem ? problem.Code :
+        error is ReauthRequiredException ? "operator_unauthorized" : "connection_error";
+
+    private static string Explain(string code) => code switch
+    {
+        "server_disabled" => "Attended Remote Support V3 is disabled for this tenant.",
+        "client_offline" => "The Client is offline.",
+        "client_not_enabled" => "Install the V3-capable Windows Client and enable its signed helper for this test.",
+        "client_gateway_unavailable" => "The Windows Client has advertised V3. Check its signed helper and gateway connection, then refresh.",
+        "no_active_windows_session" => "Sign in to the Windows desktop you want to view, then refresh.",
+        "operator_unauthorized" => "Sign in with a human operator session that has Remote Support access to this Client.",
+        "target_changed" => "That Windows session changed. Refresh and select the current session.",
+        "target_busy" => "A Remote Support request is already active, or the canary has reached its session limit.",
+        "target_unavailable" => "The signed helper could not open the selected Windows desktop. Check that the selected user is still signed in and unlocked.",
+        "capture_failed" => "The Client could not stream the approved display. Check that the desktop is unlocked and its display is still connected.",
+        "session_unavailable" => "This session is unavailable. Close the dialog and request a new view.",
+        "viewer_hidden" => "The viewer closed when this tab became hidden. Open a new view to resume.",
+        "viewer_protocol_error" or "viewer_decode_failed" => "The browser could not render the snapshot. The viewer closed.",
+        "viewer_disconnected" => "The browser viewer disconnected. Close the dialog and request a new view.",
+        _ => "Remote Support could not reach the gateway. Try refreshing the Client's availability."
+    };
+}

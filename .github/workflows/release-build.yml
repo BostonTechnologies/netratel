@@ -206,6 +206,14 @@ jobs:
           fi
           dotnet restore src/NetRatel/NetRatel.Client/NetRatel.Client.csproj --runtime "${{ matrix.runtime }}"
           dotnet publish src/NetRatel/NetRatel.Client/NetRatel.Client.csproj --configuration Release --no-restore --runtime "${{ matrix.runtime }}" --self-contained true --output "artifacts/netratel-client-${{ matrix.runtime }}" -p:SourceRevisionId="$GITHUB_SHA" "${publish_properties[@]}"
+      - name: Sign Windows Client with the configured publisher
+        if: matrix.runtime == 'win-x64' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          NETRATEL_WINDOWS_AUTHENTICODE_PFX: ${{ secrets.NETRATEL_WINDOWS_AUTHENTICODE_PFX }}
+          NETRATEL_WINDOWS_AUTHENTICODE_PASSWORD: ${{ secrets.NETRATEL_WINDOWS_AUTHENTICODE_PASSWORD }}
+          NETRATEL_WINDOWS_AUTHENTICODE_TIMESTAMP_URL: ${{ vars.NETRATEL_WINDOWS_AUTHENTICODE_TIMESTAMP_URL }}
+        run: ./tools/ci/sign-windows-client.ps1 -Executable artifacts/netratel-client-win-x64/NetRatel.Client.exe
       - name: Verify macOS client binaries target ARM64
         if: matrix.runtime == 'osx-arm64'
         shell: bash

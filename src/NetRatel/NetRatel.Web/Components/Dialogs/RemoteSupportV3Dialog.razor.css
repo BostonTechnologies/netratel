@@ -1,0 +1,31 @@
+.support-screen {
+    display: block;
+    width: 100%;
+    max-height: 70vh;
+    background: #101418;
+    object-fit: contain;
+}
+
+.support-screen[hidden] {
+    display: none;
+}
+
+.support-screen:fullscreen {
+    max-height: none;
+    width: 100vw;
+    height: 100vh;
+}
+
+.support-fullscreen {
+    align-self: center;
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--mud-default-borderradius);
+    color: var(--mud-palette-text-primary);
+    background: var(--mud-palette-surface);
+}
+
+.support-fullscreen:disabled {
+    color: var(--mud-palette-text-disabled);
+}

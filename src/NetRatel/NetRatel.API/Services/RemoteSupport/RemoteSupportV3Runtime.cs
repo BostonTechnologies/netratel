@@ -1,0 +1,386 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Threading.Channels;
+using Microsoft.AspNetCore.WebUtilities;
+using NetRatel.AgentGateway.Contracts.V1;
+using NetRatel.Application.Presence;
+using NetRatel.Application.RemoteSupport;
+using NetRatel.Shared.Contracts.RemoteSupport;
+
+namespace NetRatel.API.Services.RemoteSupport;
+
+internal sealed class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority, IRemoteSupportV3LifecycleStore store,
+    RemoteSupportV3Admission admission, TimeProvider clock, ILogger<RemoteSupportV3Runtime> logger)
+{
+    // The single-replica canary keeps admission deliberately small until
+    // throughput, Windows and multi-replica ownership measurements exist.
+    private const int MaximumViews = 8;
+    private const int MaximumTenantViews = 2;
+    private const int MaximumAgentEdges = 128;
+
+    private readonly ConcurrentDictionary<ClientKey, RemoteSupportV3ControlEdge> _agents = new();
+    private readonly ConcurrentDictionary<RemoteSupportSessionKey, RemoteSupportV3LocalView> _views = new();
+    private readonly object _registry = new();
+    private readonly Guid _ownerId = Guid.NewGuid();
+
+    public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct)
+    {
+        lock (_registry)
+        {
+            if (_agents.TryGetValue(client, out var previous))
+            {
+                if (!previous.Token.IsCancellationRequested && previous.Agent.ConnectionEpoch >= agent.ConnectionEpoch)
+                    return null;
+                previous.Cancel();
+            }
+            else if (_agents.Count >= MaximumAgentEdges) return null;
+
+            var edge = new RemoteSupportV3ControlEdge(client, agent, ct);
+            _agents[client] = edge;
+            return edge;
+        }
+    }
+
+    public void UnregisterAgent(RemoteSupportV3ControlEdge edge)
+    {
+        _agents.TryRemove(new KeyValuePair<ClientKey, RemoteSupportV3ControlEdge>(edge.Client, edge));
+        edge.Cancel();
+    }
+
+    public RemoteSupportV3ControlEdge? FindAgent(ClientKey client) =>
+        _agents.TryGetValue(client, out var edge) && !edge.Token.IsCancellationRequested ? edge : null;
+
+    public RemoteSupportV3LocalView? FindView(RemoteSupportSessionKey key) =>
+        _views.TryGetValue(key, out var view) && !view.Token.IsCancellationRequested ? view : null;
+
+    public async Task<RemoteSupportV3Result> OpenAsync(RemoteSupportV3ControlEdge edge,
+        RemoteSupportV3Login login, RemoteSupportV3OpenRequest request, string organization, CancellationToken ct)
+    {
+        await edge.OpenLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var inventory = edge.Inventory;
+            var target = inventory?.Targets.SingleOrDefault(item => item.SessionId == request.WindowsSessionId);
+            if (edge.Token.IsCancellationRequested || !admission.Allows(edge.Client.TenantId) ||
+                inventory is null || !inventory.IsFresh(clock.GetTimestamp(), clock) ||
+                request.InventoryGeneration != inventory.Generation || target is null)
+                return new(RemoteSupportV3Disposition.Rejected);
+
+            if (_views.Values.FirstOrDefault(view => view.Edge == edge) is { } current)
+            {
+                var session = current.Session;
+                return session.OpenRequestId == request.RequestId && session.Operator == login.Operator &&
+                    session.Target.WindowsSessionId == request.WindowsSessionId && session.Reason == request.Reason
+                    ? new(RemoteSupportV3Disposition.Duplicate, await authority.GetAsync(session.Key, login.Operator, ct).ConfigureAwait(false))
+                    : new(RemoteSupportV3Disposition.TargetBusy);
+            }
+
+            if (!CanAdmit(edge.Client.TenantId)) return new(RemoteSupportV3Disposition.TargetBusy);
+            var result = await authority.OpenAsync(new(edge.Client.TenantId, edge.Client.AgentId, request.RequestId, login.Operator,
+                edge.Agent, new(target.SessionId, target.LogonFingerprint, inventory.Generation), request.Reason), ct).ConfigureAwait(false);
+            if (result is not { Disposition: RemoteSupportV3Disposition.Applied, Session: { } opened })
+                return result;
+
+            var consent = new RemoteSupportV3ConsentRequest
+            {
+                SessionId = opened.Key.RemoteSupportSessionId.ToString("D"),
+                Target = target,
+                InventoryGeneration = inventory.Generation,
+                OperatorName = RemoteSupportV3Admission.Label(login.Principal.Identity?.Name, "NetRatel operator"),
+                Organization = RemoteSupportV3Admission.Label(organization, "NetRatel tenant"),
+                Reason = request.Reason
+            };
+            var view = new RemoteSupportV3LocalView(opened, edge, consent, clock);
+            lock (_registry)
+            {
+                if (!edge.Token.IsCancellationRequested && CanAdmit(edge.Client.TenantId) && _views.TryAdd(opened.Key, view))
+                    view.Token.Register(() => Forget(view));
+                else
+                    view.Cancel();
+            }
+            if (!view.Token.IsCancellationRequested)
+                return result;
+
+            view.Cancel();
+            await authority.ChangeAsync(new StopRemoteSupportV3(opened.Key, Guid.NewGuid(), opened.Operator), ct).ConfigureAwait(false);
+            return new(RemoteSupportV3Disposition.TargetBusy);
+        }
+        finally { edge.OpenLock.Release(); }
+    }
+
+    public async Task ApplyAgentStatusAsync(RemoteSupportV3ControlEdge edge, RemoteSupportV3AgentStatus update, CancellationToken ct)
+    {
+        if (!Guid.TryParseExact(update.SessionId, "D", out var id) || id == Guid.Empty) return;
+
+        var key = new RemoteSupportSessionKey(edge.Client.TenantId, edge.Client.AgentId, id);
+        var view = FindView(key);
+        // A local Stop can arrive just after the media call closes. Preserve
+        // the exact current agent's ability to record the terminal action.
+        var session = view?.Session;
+        if (session is null && update.Stage == RemoteSupportV3AgentStage.Stop)
+            session = await store.GetAsync(key, ct).ConfigureAwait(false);
+        if (session?.Agent != edge.Agent) return;
+
+        var action = update.Stage switch
+        {
+            RemoteSupportV3AgentStage.AllowView => RemoteSupportV3AgentAction.AllowView,
+            RemoteSupportV3AgentStage.DenyView => RemoteSupportV3AgentAction.DenyView,
+            RemoteSupportV3AgentStage.Ready => RemoteSupportV3AgentAction.Ready,
+            RemoteSupportV3AgentStage.Stop => RemoteSupportV3AgentAction.Stop,
+            RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed => RemoteSupportV3AgentAction.Fail,
+            _ => (RemoteSupportV3AgentAction?)null
+        };
+        if (action is null) return;
+        var failure = update.Stage switch
+        {
+            RemoteSupportV3AgentStage.TargetUnavailable => "target_unavailable",
+            RemoteSupportV3AgentStage.CaptureFailed => "capture_failed",
+            _ => null
+        };
+        var result = await authority.ChangeAsync(new RemoteSupportV3AgentChange(key, Guid.NewGuid(),
+            edge.Agent, session.Target, action.Value, failure), ct).ConfigureAwait(false);
+        if (result.Session is { IsTerminal: true }) view?.Cancel();
+        if (action == RemoteSupportV3AgentAction.Ready && result.Session is { State: RemoteSupportV3State.AwaitingFirstFrame } ready)
+            view?.MarkReady(ready);
+    }
+
+    public async Task<RemoteSupportV3Session?> AcquireAsync(RemoteSupportV3LocalView view, RemoteSupportV3Session ready, CancellationToken ct)
+    {
+        var result = await RouteAsync(view, ready.RouteEpoch, RemoteSupportV3RelayAction.Acquire, ct).ConfigureAwait(false);
+        if (result.Session is not { Route: { } route } updated || route.Epoch != ready.RouteEpoch + 1) return null;
+
+        view.SetRoute(updated);
+        var grant = view.IssueAgentGrant(route.Epoch);
+        if (!view.Edge.TrySend(new() { Media = grant })) return null;
+
+        return updated;
+    }
+
+    public Task<RemoteSupportV3Result> RouteAsync(RemoteSupportV3LocalView view, long epoch, RemoteSupportV3RelayAction action, CancellationToken ct) =>
+        authority.ChangeAsync(new RemoteSupportV3RelayChange(view.Session.Key, Guid.NewGuid(), _ownerId, epoch, action), ct);
+
+    public async Task DisconnectAsync(RemoteSupportV3LocalView view)
+    {
+        view.Cancel();
+        if (view.OperatorStopping) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            if (view.RouteEpoch > 0)
+                await RouteAsync(view, view.RouteEpoch, RemoteSupportV3RelayAction.Disconnect, timeout.Token).ConfigureAwait(false);
+            else
+                await authority.ChangeAsync(new StopRemoteSupportV3(view.Session.Key, Guid.NewGuid(),
+                    view.Session.Operator, "viewer_disconnected"), timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning("Remote Support V3 could not record route disconnect ({FailureType}). The owner lease will expire.",
+                exception.GetType().Name);
+        }
+    }
+
+    private bool CanAdmit(int tenantId) =>
+        _views.Count < MaximumViews && _views.Keys.Count(key => key.TenantId == tenantId) < MaximumTenantViews;
+
+    private void Forget(RemoteSupportV3LocalView view)
+    {
+        if (_views.TryRemove(new KeyValuePair<RemoteSupportSessionKey, RemoteSupportV3LocalView>(view.Session.Key, view)))
+        {
+            _ = view.Edge.TrySend(new() { StopSessionId = view.Session.Key.RemoteSupportSessionId.ToString("D") });
+        }
+    }
+}
+
+internal sealed class RemoteSupportV3ControlEdge
+{
+    private readonly CancellationTokenSource _stopping;
+    private readonly Channel<RemoteSupportV3GatewayControl> _messages = Channel.CreateBounded<RemoteSupportV3GatewayControl>(4);
+    private RemoteSupportV3Inventory? _inventory;
+
+    public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct)
+    {
+        Client = client;
+        Agent = agent;
+        _stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Token = _stopping.Token;
+    }
+
+    public ClientKey Client { get; }
+    public RemoteSupportV3Agent Agent { get; }
+    public CancellationToken Token { get; }
+    public SemaphoreSlim OpenLock { get; } = new(1);
+    public RemoteSupportV3Inventory? Inventory => Volatile.Read(ref _inventory);
+    public ChannelReader<RemoteSupportV3GatewayControl> Commands => _messages.Reader;
+
+    public void Cancel()
+    {
+        _stopping.Cancel();
+        _messages.Writer.TryComplete();
+    }
+
+    public bool TrySend(RemoteSupportV3GatewayControl command)
+    {
+        if (Token.IsCancellationRequested) return false;
+        if (_messages.Writer.TryWrite(command)) return true;
+        // A dead control edge cannot carry Stop. End the stream, which cancels
+        // its local helper and all of the media connections it owns.
+        Cancel();
+        return false;
+    }
+
+    public bool SetInventory(RemoteSupportV3WindowsInventory received, long now)
+    {
+        if (received.Generation <= 0 || received.Targets.Count > RemoteSupportV3Protocol.MaximumTargets ||
+            received.Targets.Any(target => target.SessionId <= 0 ||
+                !RemoteSupportV3Protocol.ValidFingerprint(target.LogonFingerprint) ||
+                !RemoteSupportV3Protocol.ValidText(target.Label, RemoteSupportV3Protocol.MaximumLabelLength)) ||
+            received.Targets.Select(target => target.SessionId).Distinct().Count() != received.Targets.Count)
+            return false;
+
+        var current = Inventory;
+        if (current is not null && (received.Generation < current.Generation ||
+            received.Generation == current.Generation && !received.Targets.SequenceEqual(current.Targets)))
+            return false;
+
+        Volatile.Write(ref _inventory, new(received.Generation, received.Targets.ToArray(), now));
+        return true;
+    }
+}
+
+internal sealed record RemoteSupportV3Inventory(long Generation, RemoteSupportV3WindowsTarget[] Targets, long Updated)
+{
+    public bool IsFresh(long now, TimeProvider clock) => clock.GetElapsedTime(Updated, now) <= TimeSpan.FromSeconds(15);
+}
+
+internal sealed class RemoteSupportV3LocalView
+{
+    private readonly object _gate = new();
+    private readonly CancellationTokenSource _lifetime;
+    private readonly TimeProvider _clock;
+    private readonly long _started;
+    private readonly TaskCompletionSource<RemoteSupportV3Session> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<RemoteSupportV3AgentMediaConnection> _media = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private AttachGrant? _viewerGrant;
+    private AttachGrant? _agentGrant;
+    private bool _viewerAttached;
+    private long _routeEpoch;
+    private int _operatorStopping;
+
+    public RemoteSupportV3LocalView(RemoteSupportV3Session session, RemoteSupportV3ControlEdge edge,
+        RemoteSupportV3ConsentRequest consent, TimeProvider clock)
+    {
+        Session = session;
+        Edge = edge;
+        Consent = consent;
+        _clock = clock;
+        _started = clock.GetTimestamp();
+        _lifetime = new CancellationTokenSource();
+        Token = _lifetime.Token;
+        var edgeRegistration = edge.Token.Register(Cancel);
+        Token.Register(() => edgeRegistration.Unregister());
+        _lifetime.CancelAfter(session.ConsentDeadlineUtc - session.CreatedAtUtc + TimeSpan.FromSeconds(15));
+    }
+
+    public RemoteSupportV3Session Session { get; }
+    public RemoteSupportV3ControlEdge Edge { get; }
+    private RemoteSupportV3ConsentRequest Consent { get; }
+    public long RouteEpoch => Interlocked.Read(ref _routeEpoch);
+    public bool OperatorStopping => Volatile.Read(ref _operatorStopping) != 0;
+    public CancellationToken Token { get; }
+    public Task<RemoteSupportV3Session> Ready => _ready.Task;
+    public Task<RemoteSupportV3AgentMediaConnection> Media => _media.Task;
+
+    public void Cancel()
+    {
+        lock (_gate) _lifetime.Cancel();
+    }
+    public void StopFromOperator()
+    {
+        Volatile.Write(ref _operatorStopping, 1);
+        Cancel();
+    }
+    public void MarkReady(RemoteSupportV3Session session) => _ready.TrySetResult(session);
+
+    public bool RequestConsent()
+    {
+        lock (_gate)
+        {
+            var elapsed = _clock.GetElapsedTime(_started);
+            var consent = Session.ConsentDeadlineUtc - Session.CreatedAtUtc - elapsed;
+            var lifetime = Session.ExpiresAtUtc - Session.CreatedAtUtc - elapsed;
+            if (Token.IsCancellationRequested || consent.TotalSeconds < 1 || lifetime.TotalSeconds < 1) return false;
+            var request = Consent.Clone();
+            request.ConsentTimeoutSeconds = (uint)consent.TotalSeconds;
+            request.LifetimeSeconds = (uint)lifetime.TotalSeconds;
+            return Edge.TrySend(new() { Request = request });
+        }
+    }
+
+    public RemoteSupportV3ViewerTicket? IssueViewerTicket(RemoteSupportV3Operator login)
+    {
+        lock (_gate)
+        {
+            if (Token.IsCancellationRequested || login != Session.Operator || _viewerAttached) return null;
+            _viewerGrant = AttachGrant.Create(_clock, Session.RouteEpoch + 1);
+            return new(WebEncoders.Base64UrlEncode(_viewerGrant.Bytes));
+        }
+    }
+
+    public bool AttachViewer(RemoteSupportV3Operator login, byte[] grant)
+    {
+        lock (_gate)
+        {
+            if (Token.IsCancellationRequested || login != Session.Operator || _viewerAttached ||
+                _viewerGrant?.Matches(grant, _clock, Session.RouteEpoch + 1) != true)
+                return false;
+
+            _viewerGrant = null;
+            _viewerAttached = true;
+            return true;
+        }
+    }
+
+    public void SetRoute(RemoteSupportV3Session snapshot)
+    {
+        Interlocked.Exchange(ref _routeEpoch, snapshot.RouteEpoch);
+        var remaining = Session.ExpiresAtUtc - Session.CreatedAtUtc - _clock.GetElapsedTime(_started);
+        _lifetime.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+    }
+
+    public RemoteSupportV3MediaGrant IssueAgentGrant(long epoch)
+    {
+        lock (_gate)
+        {
+            _agentGrant = AttachGrant.Create(_clock, epoch);
+            return new()
+            {
+                SessionId = Session.Key.RemoteSupportSessionId.ToString("D"),
+                RouteEpoch = epoch,
+                Grant = Google.Protobuf.ByteString.CopyFrom(_agentGrant.Bytes)
+            };
+        }
+    }
+
+    public bool AttachMedia(RemoteSupportV3Agent agent, RemoteSupportV3MediaGrant routing, RemoteSupportV3AgentMediaConnection media)
+    {
+        lock (_gate)
+        {
+            if (Token.IsCancellationRequested || agent != Session.Agent || routing.RouteEpoch != RouteEpoch ||
+                _agentGrant?.Matches(routing.Grant.Span, _clock, routing.RouteEpoch) != true)
+                return false;
+
+            _agentGrant = null;
+            return _media.TrySetResult(media);
+        }
+    }
+
+    private sealed record AttachGrant(byte[] Bytes, long IssuedAt, long Epoch)
+    {
+        public static AttachGrant Create(TimeProvider clock, long epoch) =>
+            new(RandomNumberGenerator.GetBytes(RemoteSupportV3Protocol.GrantBytes), clock.GetTimestamp(), epoch);
+
+        public bool Matches(ReadOnlySpan<byte> supplied, TimeProvider clock, long epoch) => Epoch == epoch &&
+            clock.GetElapsedTime(IssuedAt) < TimeSpan.FromSeconds(15) &&
+            CryptographicOperations.FixedTimeEquals(Bytes, supplied);
+    }
+}

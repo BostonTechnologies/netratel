@@ -6,11 +6,12 @@ namespace NetRatel.Tests.Client;
 public sealed class PrimaryCardGatewayRemoteSupportCutoverSourceTests
 {
     [Fact]
-    public void ClientGridView_Routes_AgentId_Records_To_The_Gateway_RemoteSupportDialog()
+    public void ClientGridView_Routes_AgentId_Records_To_The_Attended_RemoteSupportDialog()
     {
         var source = ReadRepositoryFile("NetRatel.Web", "Components", "Pages", "Clients", "ClientGridView.razor");
 
-        source.Should().Contain("GatewayRemoteSupportDialog");
+        source.Should().Contain("RemoteSupportV3Dialog");
+        source.Should().Contain("CanOpenRemoteSupport");
         source.Should().Contain("OpenRemoteSupportAsync");
         source.Should().Contain("client.AgentId");
     }

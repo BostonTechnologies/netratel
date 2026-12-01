@@ -142,7 +142,8 @@ else
 fi
 
 python3 "$(dirname "${BASH_SOURCE[0]}")/verify-runtime-sbom.py" --sbom "$artifacts/$sbom" --root "$extract_dir"
-python3 "$(dirname "${BASH_SOURCE[0]}")/verify-client-runtime-content.py" --sbom "$artifacts/$sbom" --distribution "$extract_dir"
+python3 "$(dirname "${BASH_SOURCE[0]}")/verify-client-runtime-content.py" \
+  --sbom "$artifacts/$sbom" --runtime "$runtime" --distribution "$extract_dir"
 
 if [[ "$runtime" == linux-x64 || "$runtime" == linux-musl-x64 ]]; then
   client="$extract_dir/netratel-client-${runtime}/NetRatel.Client"

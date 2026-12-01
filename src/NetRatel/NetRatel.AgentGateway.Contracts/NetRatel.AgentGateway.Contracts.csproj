@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <Protobuf Include="Protos\agent_gateway.proto" GrpcServices="Both" />
+    <Protobuf Include="Protos\remote_support_v3.proto" GrpcServices="Both" />
   </ItemGroup>
 
   <ItemGroup>

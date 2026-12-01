@@ -70,6 +70,23 @@ public sealed class ClientCardGridTests : AsyncBunitContext
         cut.Find("button[aria-label='Open client services']").HasAttribute("disabled").Should().BeFalse();
     }
 
+    [Fact]
+    public void OnlineWindowsCardOpensTheAttendedSupportDialogWithoutLegacyCapability()
+    {
+        ComponentFactories.AddStub<RemoteSupportV3Dialog>();
+        var provider = Render<MudDialogProvider>();
+        var cut = RenderGrid(true, [], new GatewayTerminalCapabilityDto(false, [], false, null, DateTimeOffset.UtcNow), "Win32NT");
+        var support = cut.Find("button[aria-label='Open remote support']");
+        support.HasAttribute("disabled").Should().BeFalse();
+        support.Click();
+        provider.WaitForAssertion(() =>
+        {
+            var parameters = provider.FindComponent<Stub<RemoteSupportV3Dialog>>().Instance.Parameters;
+            parameters.Get(dialog => dialog.TenantId).Should().Be(3);
+            parameters.Get(dialog => dialog.AgentId).Should().Be(AgentId);
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -189,10 +206,11 @@ public sealed class ClientCardGridTests : AsyncBunitContext
         cut.Find("[data-testid='client-ip-address']").TextContent.Should().Be("2001:db8::17");
     }
 
-    private IRenderedComponent<ClientCardGrid> RenderGrid(bool online, IReadOnlyList<string> capabilities, GatewayTerminalCapabilityDto terminal) =>
+    private IRenderedComponent<ClientCardGrid> RenderGrid(bool online, IReadOnlyList<string> capabilities, GatewayTerminalCapabilityDto terminal,
+        string operatingSystem = "Linux") =>
         Render<ClientCardGrid>(parameters => parameters
             .Add(component => component.Clients,
-            [new ClientPresentationModel(3, AgentId, "gateway-agent-01", "gateway-agent-01", "NetRatel", "Linux", "x64", online, true,
+            [new ClientPresentationModel(3, AgentId, "gateway-agent-01", "gateway-agent-01", "NetRatel", operatingSystem, "x64", online, true,
                 DateTimeOffset.UtcNow, "0.4.101", capabilities, terminal,
                 new GatewayTelemetrySummary(3, AgentId, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
                     new GatewayTelemetryCpu(37.5, null, null), new GatewayTelemetryMemory(100, 61, 39, 61),

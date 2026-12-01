@@ -10,7 +10,7 @@ public sealed class RemoteSupportDbFirstMenuSourceTests
     {
         var cardGrid = ReadRepoFile("NetRatel.Web", "Components", "Pages", "Clients", "ClientGridView.razor");
 
-        cardGrid.Should().Contain("GatewayRemoteSupportDialog");
+        cardGrid.Should().Contain("RemoteSupportV3Dialog");
         cardGrid.Should().NotContain("LoadCachedWindowsSessionsAsync");
         cardGrid.Should().NotContain("RemoteSupportApi.GetWindowsSessionsAsync");
         cardGrid.Should().NotContain("Login to console");

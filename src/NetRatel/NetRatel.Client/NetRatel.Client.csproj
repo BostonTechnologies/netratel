@@ -28,6 +28,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Akka.Streams" Version="1.5.75" Condition="'$(RuntimeIdentifier)' == '' Or '$(RuntimeIdentifier)' == 'win-x64'" />
     <PackageReference Include="Google.Protobuf" Version="3.36.2" />
     <PackageReference Include="Grpc.Net.Client" Version="2.85.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.0" />
@@ -52,6 +53,15 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="NetRatel.Tests" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' Or '$(RuntimeIdentifier)' == 'win-x64'">
+    <Compile Remove="Service/RemoteSupport/V3/RemoteSupportV3Host.Unavailable.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != '' And '$(RuntimeIdentifier)' != 'win-x64'">
+    <Compile Remove="Service/RemoteSupport/V3/**/*.cs" />
+    <Compile Include="Service/RemoteSupport/V3/RemoteSupportV3Host.Unavailable.cs" />
   </ItemGroup>
 
   <ItemGroup>

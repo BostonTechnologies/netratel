@@ -1,0 +1,231 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+using NetRatel.API.Security;
+using NetRatel.API.Services.RemoteSupport;
+using NetRatel.Application.Presence;
+using NetRatel.Application.RemoteSupport;
+using NetRatel.Shared.Contracts.RemoteSupport;
+
+namespace NetRatel.API.Endpoints;
+
+internal static class AgentRemoteSupportV3Endpoints
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static IEndpointRouteBuilder MapAgentRemoteSupportV3Endpoints(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3")
+            .WithTags("Gateway Remote Support")
+            .RequireAuthorization("RemoteSupportOperator");
+        group.AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
+        group.MapGet("/capabilities", GetCapabilitiesAsync)
+            .Produces<RemoteSupportV3Availability>();
+        group.MapGet("/inventory", GetInventoryAsync);
+        group.MapPost("/sessions", OpenAsync).WithMetadata(new RequestSizeLimitAttribute(4096));
+        group.MapGet("/sessions/{sessionId:guid}", GetAsync);
+        group.MapGet("/sessions/{sessionId:guid}/events", WatchAsync);
+        group.MapPost("/sessions/{sessionId:guid}/viewer-ticket", IssueViewerTicketAsync);
+        group.MapPost("/sessions/{sessionId:guid}/stop", StopAsync);
+        // The binary media subprotocol is private to the same-origin viewer.
+        group.MapMethods("/sessions/{sessionId:guid}/viewer", ["GET", "CONNECT"], ViewAsync).ExcludeFromDescription();
+        return app;
+    }
+
+    private static async Task<IResult> GetCapabilitiesAsync(int tenantId, Guid agentId, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var client = new ClientKey(tenantId, agentId);
+        var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
+        if (login is null) return Results.Forbid();
+
+        var (edge, unavailable) = await FindReadyEdgeAsync(client, admission, runtime, ct).ConfigureAwait(false);
+        return Results.Ok(new RemoteSupportV3Availability(edge is not null, unavailable));
+    }
+
+    private static async Task<IResult> GetInventoryAsync(int tenantId, Guid agentId, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, TimeProvider clock, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var client = new ClientKey(tenantId, agentId);
+        var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
+        if (login is null) return Results.Forbid();
+
+        var (edge, reason) = await FindReadyEdgeAsync(client, admission, runtime, ct).ConfigureAwait(false);
+        if (edge is null)
+            return Results.Ok(new RemoteSupportV3InventoryResponse(false, reason, 0, []));
+
+        var inventory = edge.Inventory;
+        return inventory is null || !inventory.IsFresh(clock.GetTimestamp(), clock) || inventory.Targets.Length == 0
+            ? Results.Ok(new RemoteSupportV3InventoryResponse(false, "no_active_windows_session", 0, []))
+            : Results.Ok(new RemoteSupportV3InventoryResponse(true, null, inventory.Generation,
+                inventory.Targets.Select(target => new RemoteSupportV3TargetChoice(target.SessionId, target.Label)).ToArray()));
+    }
+
+    private static async Task<IResult> OpenAsync(int tenantId, Guid agentId, RemoteSupportV3OpenRequest request, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var client = new ClientKey(tenantId, agentId);
+        var login = await admission.ReadLoginAsync(http).ConfigureAwait(false);
+        if (login is null) return Results.Forbid();
+        var organization = await admission.GetAuthorizedOrganizationAsync(login, client, ct).ConfigureAwait(false);
+        if (organization is null) return Results.Forbid();
+
+        if (request.RequestId == Guid.Empty || request.WindowsSessionId <= 0 || request.InventoryGeneration <= 0 ||
+            !RemoteSupportV3Protocol.ValidText(request.Reason, RemoteSupportV3Protocol.MaximumReasonLength))
+            return Failure("invalid_request", StatusCodes.Status400BadRequest);
+
+        var (edge, reason) = await FindReadyEdgeAsync(client, admission, runtime, ct).ConfigureAwait(false);
+        if (edge is null) return Failure(reason!, StatusCodes.Status409Conflict);
+
+        var opened = await runtime.OpenAsync(edge, login, request, organization, ct).ConfigureAwait(false);
+        if (opened is { Disposition: RemoteSupportV3Disposition.Applied or RemoteSupportV3Disposition.Duplicate, Session: { } session })
+            return Results.Accepted($"{RemoteSupportV3Protocol.AgentPath(tenantId, agentId)}/sessions/{session.Key.RemoteSupportSessionId:D}",
+                ToStatus(session));
+
+        return Failure(opened.Disposition == RemoteSupportV3Disposition.TargetBusy ? "target_busy" : "target_changed",
+            StatusCodes.Status409Conflict);
+    }
+
+    private static async Task<IResult> GetAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
+        RemoteSupportV3Admission admission, IRemoteSupportV3Authority authority, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var login = await ReadAuthorizedAsync(http, new(tenantId, agentId), admission, ct).ConfigureAwait(false);
+        if (login is null) return Results.Forbid();
+
+        var session = await authority.GetAsync(new(tenantId, agentId, sessionId), login.Operator, ct).ConfigureAwait(false);
+        return session is null ? Results.NotFound() : Results.Ok(ToStatus(session));
+    }
+
+    private static async Task WatchAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
+        RemoteSupportV3Admission admission, IRemoteSupportV3Authority authority, TimeProvider clock, CancellationToken ct)
+    {
+        var client = new ClientKey(tenantId, agentId);
+        var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
+        if (login is null)
+        {
+            http.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        var key = new RemoteSupportSessionKey(tenantId, agentId, sessionId);
+        var snapshot = await authority.GetAsync(key, login.Operator, ct).ConfigureAwait(false);
+        if (snapshot is null)
+        {
+            http.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        http.Response.ContentType = "text/event-stream";
+        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers["X-Accel-Buffering"] = "no";
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
+        RemoteSupportV3SessionView? sent = null;
+        while (snapshot is not null)
+        {
+            var current = ToStatus(snapshot);
+            if (current != sent)
+            {
+                await http.Response.WriteAsync($"data: {JsonSerializer.Serialize(current, Json)}\n\n", ct).ConfigureAwait(false);
+                await http.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+                sent = current;
+            }
+            if (snapshot.IsTerminal || !await timer.WaitForNextTickAsync(ct).ConfigureAwait(false) ||
+                await admission.GetAuthorizedOrganizationAsync(login, client, ct).ConfigureAwait(false) is null)
+                return;
+
+            snapshot = await authority.GetAsync(key, login.Operator, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<IResult> IssueViewerTicketAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var client = new ClientKey(tenantId, agentId);
+        var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
+        if (login is null) return Results.Forbid();
+        var view = runtime.FindView(new(tenantId, agentId, sessionId));
+        if (!admission.Allows(tenantId) || view is null ||
+            !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
+            return Results.NotFound();
+
+        var ticket = view.IssueViewerTicket(login.Operator);
+        return ticket is null ? Results.NotFound() : Results.Ok(ticket);
+    }
+
+    private static async Task<IResult> StopAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, IRemoteSupportV3Authority authority, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var login = await ReadAuthorizedAsync(http, new(tenantId, agentId), admission, ct).ConfigureAwait(false);
+        if (login is null) return Results.Forbid();
+
+        var key = new RemoteSupportSessionKey(tenantId, agentId, sessionId);
+        var view = runtime.FindView(key);
+        if (view?.Session.Operator == login.Operator) view.StopFromOperator();
+        var result = await authority.ChangeAsync(new StopRemoteSupportV3(key, Guid.NewGuid(), login.Operator), ct).ConfigureAwait(false);
+        if (result.Disposition == RemoteSupportV3Disposition.Applied) return Results.NoContent();
+
+        var existing = await authority.GetAsync(key, login.Operator, ct).ConfigureAwait(false);
+        return existing is { IsTerminal: true } ? Results.NoContent() : Results.NotFound();
+    }
+
+    private static async Task ViewAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, RemoteSupportV3Relay relay, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!http.WebSockets.IsWebSocketRequest || !admission.AllowsOrigin(http.Request.Headers.Origin.ToString()))
+        {
+            http.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+        var client = new ClientKey(tenantId, agentId);
+        var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
+        if (login is null)
+        {
+            http.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+        var view = runtime.FindView(new(tenantId, agentId, sessionId));
+        if (!admission.Allows(tenantId) || view?.Session.Operator != login.Operator ||
+            !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
+        {
+            http.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        using var socket = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        await relay.RunAsync(socket, view, login, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<RemoteSupportV3Login?> ReadAuthorizedAsync(HttpContext http, ClientKey client,
+        RemoteSupportV3Admission admission, CancellationToken ct)
+    {
+        var login = await admission.ReadLoginAsync(http).ConfigureAwait(false);
+        return login is not null && await admission.GetAuthorizedOrganizationAsync(login, client, ct).ConfigureAwait(false) is not null
+            ? login : null;
+    }
+
+    private static async Task<(RemoteSupportV3ControlEdge? Edge, string? Reason)> FindReadyEdgeAsync(ClientKey client,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
+    {
+        if (!admission.Allows(client.TenantId)) return (null, "server_disabled");
+        var presence = await admission.GetPresenceAsync(client, ct).ConfigureAwait(false);
+        if (!presence.IsAuthoritative || presence.Status != ClientPresenceStatus.Online) return (null, "client_offline");
+        if (!presence.Capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal))
+            return (null, "client_not_enabled");
+        var edge = runtime.FindAgent(client);
+        return edge is not null && RemoteSupportV3Admission.Matches(presence, edge.Agent)
+            ? (edge, null) : (null, "client_gateway_unavailable");
+    }
+
+    private static RemoteSupportV3SessionView ToStatus(RemoteSupportV3Session snapshot) => new(
+        snapshot.Key.RemoteSupportSessionId, snapshot.State.ToString(), snapshot.FailureCode,
+        snapshot.ExpiresAtUtc, snapshot.ConsentDeadlineUtc);
+
+    private static IResult Failure(string code, int status) => Results.Problem(statusCode: status,
+        extensions: new Dictionary<string, object?> { ["code"] = code });
+}

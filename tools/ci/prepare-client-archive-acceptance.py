@@ -196,7 +196,7 @@ def main():
             measurement.run_stage(receipt, evidence, name, command, source)
 
         stage("verify", measurement.artifact_verifier_command(source, original / "artifacts", version, "linux-x64"))
-        stage("verify-content", [sys.executable, TOOLS / "verify-client-runtime-content.py", "--sbom", sbom,
+        stage("verify-content", [sys.executable, TOOLS / "verify-client-runtime-content.py", "--sbom", sbom, "--runtime", "linux-x64",
               "--runtime-graph", original / "publish.deps.json", "--publish-inputs", original / "publish-inputs.txt", "--distribution", distribution])
         context = work / "context"
         context.mkdir()

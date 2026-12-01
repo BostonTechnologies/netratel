@@ -1,0 +1,108 @@
+syntax = "proto3";
+
+package netratel.gateway.v1;
+
+option csharp_namespace = "NetRatel.AgentGateway.Contracts.V1";
+
+// Control carries inventory, local consent and termination. It never carries frames.
+service AgentRemoteSupportV3ControlGateway {
+  rpc Connect(stream RemoteSupportV3AgentControl) returns (stream RemoteSupportV3GatewayControl);
+}
+
+// One full, independent JPEG is admitted per render credit.
+service AgentRemoteSupportV3MediaGateway {
+  rpc Connect(stream RemoteSupportV3AgentMedia) returns (stream RemoteSupportV3RenderCredit);
+}
+
+message RemoteSupportV3Presence {
+  uint32 version = 1;
+  string connection_id = 2;
+  uint64 connection_epoch = 3;
+}
+
+message RemoteSupportV3AgentControl {
+  oneof payload {
+    RemoteSupportV3Presence hello = 1;
+    RemoteSupportV3WindowsInventory inventory = 2;
+    RemoteSupportV3AgentStatus status = 3;
+  }
+}
+
+message RemoteSupportV3WindowsInventory {
+  int64 generation = 1;
+  repeated RemoteSupportV3WindowsTarget targets = 2;
+}
+
+message RemoteSupportV3WindowsTarget {
+  int32 session_id = 1;
+  string logon_fingerprint = 2;
+  string label = 3;
+}
+
+enum RemoteSupportV3AgentStage {
+  REMOTE_SUPPORT_V3_AGENT_STAGE_UNSPECIFIED = 0;
+  REMOTE_SUPPORT_V3_AGENT_STAGE_ALLOW_VIEW = 1;
+  REMOTE_SUPPORT_V3_AGENT_STAGE_DENY_VIEW = 2;
+  REMOTE_SUPPORT_V3_AGENT_STAGE_READY = 3;
+  REMOTE_SUPPORT_V3_AGENT_STAGE_STOP = 4;
+  REMOTE_SUPPORT_V3_AGENT_STAGE_TARGET_UNAVAILABLE = 5;
+  REMOTE_SUPPORT_V3_AGENT_STAGE_CAPTURE_FAILED = 6;
+}
+
+message RemoteSupportV3AgentStatus {
+  string session_id = 1;
+  RemoteSupportV3AgentStage stage = 2;
+}
+
+message RemoteSupportV3GatewayControl {
+  oneof payload {
+    RemoteSupportV3ConsentRequest request = 1;
+    RemoteSupportV3MediaGrant media = 2;
+    string stop_session_id = 3;
+    bool accepted = 4;
+  }
+}
+
+message RemoteSupportV3ConsentRequest {
+  string session_id = 1;
+  RemoteSupportV3WindowsTarget target = 2;
+  int64 inventory_generation = 3;
+  string operator_name = 4;
+  string organization = 5;
+  string reason = 6;
+  uint32 consent_timeout_seconds = 7;
+  uint32 lifetime_seconds = 8;
+}
+
+message RemoteSupportV3MediaGrant {
+  string session_id = 1;
+  int64 route_epoch = 2;
+  bytes grant = 3;
+}
+
+message RemoteSupportV3AgentMedia {
+  oneof payload {
+    RemoteSupportV3MediaHello hello = 1;
+    RemoteSupportV3Jpeg frame = 2;
+  }
+}
+
+message RemoteSupportV3MediaHello {
+  RemoteSupportV3Presence presence = 1;
+  RemoteSupportV3MediaGrant route = 2;
+}
+
+message RemoteSupportV3Jpeg {
+  int64 route_epoch = 1;
+  int64 sequence = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  int64 captured_unix_ms = 5;
+  bytes jpeg = 6;
+  int64 display_generation = 7;
+}
+
+message RemoteSupportV3RenderCredit {
+  int64 route_epoch = 1;
+  int64 sequence = 2;
+}

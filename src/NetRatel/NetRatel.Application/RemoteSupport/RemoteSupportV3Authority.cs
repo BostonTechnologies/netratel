@@ -61,6 +61,8 @@ public sealed record RemoteSupportV3Policy
     public const string SectionName = "RemoteSupport:V3";
 
     public bool Enabled { get; init; }
+    public bool SingleReplicaViewOnly { get; init; }
+    public string? ViewerOrigin { get; init; }
     public int[] EnabledTenantIds { get; init; } = [];
     public TimeSpan Lifetime { get; init; } = TimeSpan.FromMinutes(30);
     public TimeSpan ConsentTimeout { get; init; } = TimeSpan.FromMinutes(1);
@@ -111,7 +113,7 @@ public abstract record RemoteSupportV3Change(RemoteSupportSessionKey Session, Gu
 
 public sealed record RemoteSupportV3AgentChange(
     RemoteSupportSessionKey Session, Guid RequestId, RemoteSupportV3Agent Agent,
-    RemoteSupportV3Target Target, RemoteSupportV3AgentAction Action) : RemoteSupportV3Change(Session, RequestId);
+    RemoteSupportV3Target Target, RemoteSupportV3AgentAction Action, string? FailureCode = null) : RemoteSupportV3Change(Session, RequestId);
 
 // FirstRender is accepted from the owning relay after it verifies the browser's acknowledgement of a delivered frame.
 public sealed record RemoteSupportV3RelayChange(
@@ -119,7 +121,7 @@ public sealed record RemoteSupportV3RelayChange(
     : RemoteSupportV3Change(Session, RequestId);
 
 public sealed record StopRemoteSupportV3(
-    RemoteSupportSessionKey Session, Guid RequestId, RemoteSupportV3Operator Operator)
+    RemoteSupportSessionKey Session, Guid RequestId, RemoteSupportV3Operator Operator, string? ReasonCode = null)
     : RemoteSupportV3Change(Session, RequestId);
 
 public enum RemoteSupportV3Disposition

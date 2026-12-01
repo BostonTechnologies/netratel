@@ -1,0 +1,96 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.Runtime.Versioning;
+using System.Threading;
+using System.Threading.Tasks;
+using Akka.Actor;
+using Akka.Streams;
+using Akka.Streams.Dsl;
+using Akka.Util;
+using Google.Protobuf;
+using Grpc.Core;
+using Grpc.Net.Client;
+using NetRatel.AgentGateway.Contracts.V1;
+using NetRatel.Client.Service.Gateway;
+using NetRatel.Shared.Contracts.RemoteSupport;
+
+namespace NetRatel.Client.Service.RemoteSupport.V3;
+
+[SupportedOSPlatform("windows")]
+internal static class RemoteSupportV3MediaClient
+{
+    public static async Task RunAsync(Uri endpoint, GatewayPresenceSession presence, string accessToken,
+        RemoteSupportV3MediaGrant grant, Stream capture, Func<bool> targetIsCurrent, CancellationToken ct)
+    {
+        if (grant.RouteEpoch <= 0 || grant.Grant.Length != RemoteSupportV3Protocol.GrantBytes)
+            throw new IOException("Invalid Remote Support route grant.");
+        using var channel = GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
+        {
+            MaxReceiveMessageSize = 1024,
+            MaxSendMessageSize = RemoteSupportV3Protocol.MaximumMediaMessageBytes
+        });
+        var client = new AgentRemoteSupportV3MediaGateway.AgentRemoteSupportV3MediaGatewayClient(channel);
+        using var call = client.Connect(RemoteSupportV3Client.RpcHeaders(presence, accessToken), cancellationToken: ct);
+        await call.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia
+        {
+            Hello = new() { Presence = RemoteSupportV3Client.ToHello(presence), Route = grant }
+        }, ct).ConfigureAwait(false);
+
+        var system = ActorSystem.Create("NetRatelSupportView");
+        try
+        {
+            using var materializer = ActorMaterializer.Create(system, ActorMaterializerSettings.Create(system).WithInputBuffer(1, 1));
+            // The server issues the first credit after consent and one new credit
+            // only after the preceding snapshot was rendered. The helper has no queue.
+            var (kill, completion) = Source.UnfoldAsync<long, RemoteSupportV3Jpeg>(0, async previous =>
+                {
+                    if (!await call.ResponseStream.MoveNext(ct).ConfigureAwait(false))
+                        return Option<(long, RemoteSupportV3Jpeg)>.None;
+                    var credit = call.ResponseStream.Current;
+                    if (credit.RouteEpoch != grant.RouteEpoch || credit.Sequence != previous + 1 || !targetIsCurrent())
+                        throw new IOException("The capture credit or exact target is no longer valid.");
+
+                    var frame = await CaptureAsync(capture, credit, ct).ConfigureAwait(false);
+                    if (!targetIsCurrent()) throw new IOException("The exact target changed during capture.");
+                    return (credit.Sequence, frame);
+                })
+                .ViaMaterialized(KillSwitches.Single<RemoteSupportV3Jpeg>(), Keep.Right)
+                .SelectAsync(1, async frame =>
+                {
+                    await call.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia { Frame = frame }, ct).ConfigureAwait(false);
+                    return frame.Sequence;
+                })
+                .ToMaterialized(Sink.Ignore<long>(), Keep.Both)
+                .Run(materializer);
+            using var cancel = ct.Register(() => kill.Abort(new OperationCanceledException(ct)));
+            await completion.ConfigureAwait(false);
+        }
+        finally { await system.Terminate().ConfigureAwait(false); }
+    }
+
+    private static async Task<RemoteSupportV3Jpeg> CaptureAsync(Stream pipe, RemoteSupportV3RenderCredit credit, CancellationToken ct)
+    {
+        var header = new byte[WindowsSupportViewPipe.FrameHeaderBytes];
+        await pipe.WriteAsync(new[] { WindowsSupportViewPipe.Capture }, ct).ConfigureAwait(false);
+        await pipe.ReadExactlyAsync(header, ct).ConfigureAwait(false);
+        var length = BinaryPrimitives.ReadInt32LittleEndian(header);
+        var width = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4));
+        var height = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(8));
+        if (length is <= 0 or > RemoteSupportV3Protocol.MaximumFrameBytes || !RemoteSupportV3Protocol.ValidDimensions(width, height))
+            throw new IOException("The snapshot exceeds its negotiated bounds.");
+
+        var jpeg = new byte[length];
+        await pipe.ReadExactlyAsync(jpeg, ct).ConfigureAwait(false);
+        return new()
+        {
+            RouteEpoch = credit.RouteEpoch,
+            Sequence = credit.Sequence,
+            Width = width,
+            Height = height,
+            CapturedUnixMs = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(12)),
+            DisplayGeneration = 1,
+            Jpeg = UnsafeByteOperations.UnsafeWrap(jpeg)
+        };
+    }
+}
