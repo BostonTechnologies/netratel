@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using NetRatel.Shared.Contracts.Netclaw;
 using NetRatel.Web.Services;
+using NetRatel.Web.Services.SoftwareInventory;
 
 namespace NetRatel.Web.PlaywrightTests;
 
@@ -23,6 +24,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         {
             services.AddSingleton<INetclawApiService>(netclaw);
             services.AddSingleton<IPromptLibraryApiService>(new OperatorWorkspacesResponsiveTests.PromptWorkspaceFixture(17, tenantName));
+            services.AddSingleton<ISoftwareInventoryApiService, OperatorWorkspacesResponsiveTests.InventoryWorkspaceFixture>();
         });
         await using var context = await browserFixture.Browser.NewContextAsync(new()
         { ViewportSize = new() { Width = width, Height = height }, DeviceScaleFactor = scale });
@@ -66,7 +68,10 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
             await page.ReloadAsync();
             await Assertions.Expect(strip.Locator("[aria-current=page]")).ToHaveTextAsync(tabs[0]);
             if (area == "ai-ops")
-                await Assertions.Expect(page.Locator(".ai-ops-tenant input").First).ToHaveValueAsync(tenantName);
+            {
+                await Assertions.Expect(page.Locator(".ai-ops-tenant input").First).ToHaveValueAsync("17");
+                await Assertions.Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "Tenant", Exact = true })).ToContainTextAsync(tenantName);
+            }
             await page.ScreenshotAsync(new() { Path = Path.Combine(evidence, $"workspace-{area}-{width}x{height}.png") });
         }
     }
@@ -88,7 +93,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
 
         var tabs = page.GetByTestId("ai-ops-workspace-tabs");
         await tabs.GetByRole(AriaRole.Link, new() { Name = "Investigations", Exact = true }).ClickAsync();
-        await Assertions.Expect(page.GetByTestId("investigation-tenant").Locator("input")).ToHaveValueAsync("Operations");
+        await Assertions.Expect(page.Locator(".ai-ops-tenant input").First).ToHaveValueAsync("17");
         await tabs.GetByRole(AriaRole.Link, new() { Name = "Chat", Exact = true }).ClickAsync();
         await Assertions.Expect(composer).ToHaveValueAsync(draft);
 
@@ -207,7 +212,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         await AssertHealthyAsync(page);
         await page.ScreenshotAsync(new() { Path = Path.Combine(artifacts, $"chat-transcript-{theme}-{width}x{height}.png"), FullPage = true, Animations = ScreenshotAnimations.Disabled });
 
-        await page.GetByTestId("chat-tenant").Locator("input").ClickAsync();
+        await page.GetByRole(AriaRole.Combobox, new() { Name = "Tenant", Exact = true }).ClickAsync();
         await page.GetByText("Service desk", new() { Exact = true }).ClickAsync();
         var setup = page.GetByRole(AriaRole.Link, new() { Name = "Set up Netclaw", Exact = false });
         await Assertions.Expect(setup).ToBeVisibleAsync();

@@ -29,7 +29,7 @@ public sealed class RequestHistoryTests(ApiFactory factory, ITestOutputHelper ou
             var job = new JobDefinition { Name = "Historical Fabric Synchronization", TenantId = tenantId, CreatedAtUtc = now, UpdatedAtUtc = now };
             db.Jobs.Add(job);
             await db.SaveChangesAsync(ct);
-            var run = new JobRunRecord { TenantId = tenantId, JobId = job.Id, CreatedAtUtc = now };
+            var run = new JobRunRecord { Id = 68910237, TenantId = tenantId, JobId = job.Id, CreatedAtUtc = now };
             db.JobRuns.Add(run);
             await db.SaveChangesAsync(ct);
             oldRunId = run.Id;

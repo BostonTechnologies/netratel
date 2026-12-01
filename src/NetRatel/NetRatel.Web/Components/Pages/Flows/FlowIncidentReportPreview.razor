@@ -14,7 +14,11 @@
     else if (_report is { } report)
     {
         <p class="report-subject">@report.Subject</p>
-        <iframe @ref="_frame" class="report-frame" title="Read-only internal incident report preview" sandbox="" srcdoc="@report.Html"></iframe>
+        <iframe @ref="_frame" class="report-frame" title="Read-only internal incident report preview" sandbox="" tabindex="-1" srcdoc="@report.Html"></iframe>
+        <details class="report-text">
+            <summary>View text version</summary>
+            <pre tabindex="0">@report.PlainText</pre>
+        </details>
     }
     else
     {

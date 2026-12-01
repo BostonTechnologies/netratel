@@ -324,7 +324,7 @@ public sealed class OperatorWorkspacesResponsiveTests(ClientsManagementBrowserFi
     });
     public async ValueTask DisposeAsync() { if (_fixture is not null) await _fixture.DisposeAsync(); }
 
-    private sealed class InventoryWorkspaceFixture : ISoftwareInventoryApiService
+    internal sealed class InventoryWorkspaceFixture : ISoftwareInventoryApiService
     {
         private static readonly SoftwareInventoryTenant[] Tenants =
             [.. Enumerable.Range(1, 40).Select(id => new SoftwareInventoryTenant(id, $"Fixture tenant {id:D2}")), new(97, "Zebra Operations")];

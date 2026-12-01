@@ -6,3 +6,6 @@
     border: 1px solid var(--mud-palette-divider);
     border-radius: var(--mud-default-borderradius, 6px);
 }
+
+.report-text { margin-top: .6rem; }
+.report-text pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: .5rem; }

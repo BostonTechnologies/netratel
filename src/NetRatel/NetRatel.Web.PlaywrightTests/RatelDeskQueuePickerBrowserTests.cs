@@ -82,7 +82,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         await using var context = await browserFixture.Browser.NewContextAsync(new()
         { ViewportSize = new() { Width = width, Height = height } });
         var page = await context.NewPageAsync();
-        await page.GotoAsync($"{fixture.BaseAddress}/flows?tenantId=17&draft={saved.Id:D}&node={incident.Id:D}");
+        await page.GotoAsync($"{fixture.BaseAddress}/flows?tenantId=17&draftId={saved.Id:D}&nodeId={incident.Id:D}");
         if (fullscreen)
         {
             await page.GetByTestId("flow-focus").ClickAsync();
