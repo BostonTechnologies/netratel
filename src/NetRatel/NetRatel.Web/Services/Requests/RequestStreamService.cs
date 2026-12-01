@@ -109,6 +109,10 @@ public sealed class RequestStreamService : IRequestStreamService
             }
             catch
             {
+                delayMs = Math.Max(1000, delayMs);
+            }
+            finally
+            {
                 SetConnected(false);
             }
 

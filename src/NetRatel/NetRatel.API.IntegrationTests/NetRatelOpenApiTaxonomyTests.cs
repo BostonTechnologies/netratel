@@ -195,6 +195,7 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
             ("get", "/api/v1/tenants/{tenantId}/secret-vault/execution-accounts", "Execution Accounts"),
             ("get", "/api/v1/jobruns/{id}/steps/{ordinal}/logs", "Job Runs"),
             ("get", "/api/v2/tasks/{id}/logs", "Tasks"),
+            ("get", "/api/v1/requests/history", "Requests"),
             ("delete", "/api/v2/agents/{tenantId}/{agentId}/filesystem/directory", "Files"),
             ("post", "/api/v2/mcp/operator/agents/{tenantId}/{agentId}/files/delete/confirm", "Operator Remote Operations"),
             ("post", "/api/v2/gateway-terminal/{sessionId}/close", "Terminal Sessions"),

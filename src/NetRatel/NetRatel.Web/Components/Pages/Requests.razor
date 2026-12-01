@@ -3,6 +3,9 @@
 @implements IAsyncDisposable
 
 @using System.Globalization
+@using System.Net
+@using System.Threading.Channels
+@using NetRatel.Shared.Contracts.Requests
 @using System.Text.RegularExpressions
 @using NetRatel.Web.Models.Requests
 @using NetRatel.Web.Components.RequestsUi
@@ -10,7 +13,7 @@
 
 @inject RequestApiService RequestApi
 @inject IRequestStreamService RequestStream
-@inject ISnackbar Snackbar
+@inject ILogger<Requests> Logger
 
 <PageTitle>Requests</PageTitle>
 
@@ -45,7 +48,7 @@
             <MudItem xs="6" md="3">
                 <MudPaper Class="request-metric request-metric-total pa-3" Elevation="0">
                     <MudText Typo="Typo.caption" Class="metric-label">Total</MudText>
-                    <MudText Typo="Typo.h4">@_requests.Count</MudText>
+                    <MudText Typo="Typo.h4">@_history.Counts.Total</MudText>
                     <MudText Typo="Typo.caption" Color="Color.Secondary">Requests captured</MudText>
                 </MudPaper>
             </MudItem>
@@ -77,7 +80,10 @@
                 <MudGrid Spacing="2" Class="request-filter-grid">
                     <MudItem xs="12" md="7">
                         <MudTextField T="string"
-                                      @bind-Value="_search"
+                                      Value="_search"
+                                      ValueChanged="ChangeSearchAsync"
+                                      DebounceInterval="300"
+                                      aria-label="Search requests"
                                       Placeholder="Search request, source reference, incident reference, client, job or run"
                                       Adornment="Adornment.Start"
                                       AdornmentIcon="@Icons.Material.Filled.Search"
@@ -87,41 +93,51 @@
                                       Margin="Margin.Dense" />
                     </MudItem>
                     <MudItem xs="12" sm="6" md="3">
-                        <MudSelect T="string"
-                                   @bind-Value="_statusFilter"
+                        <MudSelect T="RequestHistoryStatus"
+                                   Value="_statusFilter"
+                                   ValueChanged="ChangeStatusAsync"
                                    Variant="Variant.Outlined"
                                    Margin="Margin.Dense"
                                    Label="Status">
-                            @foreach (var option in StatusFilters)
+                            @foreach (var option in Enum.GetValues<RequestHistoryStatus>())
                             {
-                                <MudSelectItem T="string" Value="@option">@option</MudSelectItem>
+                                <MudSelectItem T="RequestHistoryStatus" Value="option">@option</MudSelectItem>
                             }
                         </MudSelect>
                     </MudItem>
                     <MudItem xs="12" sm="6" md="2">
-                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="request-count-chip">
-                            @FilteredRequests.Count() visible
-                        </MudChip>
+                        <MudSelect T="int" Label="Rows per page" Value="_pageSize" ValueChanged="ChangePageSizeAsync"
+                                   Variant="Variant.Outlined" Margin="Margin.Dense">
+                            <MudSelectItem T="int" Value="20">20</MudSelectItem>
+                            <MudSelectItem T="int" Value="50">50</MudSelectItem>
+                            <MudSelectItem T="int" Value="100">100</MudSelectItem>
+                        </MudSelect>
                     </MudItem>
                 </MudGrid>
 
+                @if (_loadError is not null)
+                {
+                    <MudAlert Severity="Severity.Error" role="alert">
+                        @_loadError <MudButton OnClick="LoadRequestsAsync" Disabled="_isLoading">Retry</MudButton>
+                    </MudAlert>
+                }
                 @if (_isLoading)
                 {
                     <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="my-4" />
                 }
-                else if (!FilteredRequests.Any())
+                else if (_history.Items.Count == 0 && _loadError is null)
                 {
                     <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No matching requests.</MudAlert>
                 }
                 else
                 {
                     <MudExpansionPanels MultiExpansion="true" Elevation="0" Class="request-list">
-                        @foreach (var request in FilteredRequests)
+                        @foreach (var request in _history.Items)
                         {
                             <MudExpansionPanel @key="request.Id"
                                                Class="@($"request-row {StatusClass(request.Status)}")"
                                                Expanded="_expandedRequests.Contains(request.Id)"
-                                               ExpandedChanged="@(expanded => SetExpanded(request.Id, expanded))">
+                                               ExpandedChanged="@(expanded => SetExpandedAsync(request, expanded))">
                                 <TitleContent>
                                     <MudGrid Spacing="2" Class="request-row-title">
                                         <MudItem xs="12" md="4">
@@ -167,7 +183,7 @@
                                     </MudGrid>
                                 </TitleContent>
                                 <ChildContent>
-                                    @if (_expandedRequests.Contains(request.Id))
+                                    @if (_details.GetValueOrDefault(request.Id)?.Response is { } details)
                                     {
                                         <div class="request-details">
                                             @if (request.TargetTenantId is { } tenant)
@@ -179,15 +195,15 @@
                                             </div>
                                             <div class="request-details-grid">
                                                 <section class="request-detail-card" aria-label="Event stream">
-                                                    <h3><MudIcon Icon="@Icons.Material.Outlined.Timeline" Size="Size.Small" />Event stream <span class="request-event-count">@request.Logs.Count events</span></h3>
-                                                    @if (request.Logs.Count == 0)
+                                                    <h3><MudIcon Icon="@Icons.Material.Outlined.Timeline" Size="Size.Small" />Event stream <span class="request-event-count">@details.Logs.Count events</span></h3>
+                                                    @if (details.Logs.Count == 0)
                                                     {
                                                         <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">No request log entries recorded.</MudAlert>
                                                     }
                                                     else
                                                     {
                                                         <ol class="request-log-timeline" tabindex="0" aria-label="Request events">
-                                                            @foreach (var entry in ParseLogs(request))
+                                                            @foreach (var entry in ParseLogs(details))
                                                             {
                                                                 <li class="request-log-entry">
                                                                     <span class="request-log-dot" aria-hidden="true"></span>
@@ -228,29 +244,49 @@
                                                         </div>
                                                         <div><dt>Source</dt><dd>@request.SourceSystem</dd></div>
                                                         <div><dt>Target client</dt><dd>@(string.IsNullOrWhiteSpace(request.TargetClientIdentity) ? "No client target" : request.TargetClientIdentity)</dd></div>
-                                                        <div><dt>Created (UTC)</dt><dd><time datetime="@request.Created.ToString("O")">@FormatDateTime(request.Created)</time></dd></div>
+                                                        <div><dt>Created (UTC)</dt><dd><time datetime="@details.Created.ToString("O")">@FormatDateTime(details.Created)</time></dd></div>
                                                         <div><dt>Updated (UTC)</dt><dd><time datetime="@request.Updated.ToString("O")">@FormatDateTime(request.Updated)</time></dd></div>
                                                     </dl>
                                                 </section>
                                             </div>
                                             <div class="request-payload-grid">
-                                                <RequestJsonPanel Title="Inputs" Json="@request.JobInputs" Icon="@Icons.Material.Outlined.Input" />
-                                                <RequestJsonPanel Title="Output" Json="@request.ResultData" Icon="@Icons.Material.Outlined.Output" />
+                                                <RequestJsonPanel Title="Inputs" Json="@details.JobInputs" Icon="@Icons.Material.Outlined.Input" />
+                                                <RequestJsonPanel Title="Output" Json="@details.ResultData" Icon="@Icons.Material.Outlined.Output" />
                                             </div>
-                                            @if (!string.IsNullOrWhiteSpace(request.ResultMessage))
+                                            @if (!string.IsNullOrWhiteSpace(details.ResultMessage))
                                             {
                                                 <div class="request-result">
                                                     <MudIcon Icon="@Icons.Material.Outlined.Info" Size="Size.Small" />
-                                                    <div><h3>Result</h3><p>@request.ResultMessage</p></div>
+                                                    <div><h3>Result</h3><p>@details.ResultMessage</p></div>
                                                 </div>
                                             }
                                         </div>
+                                    }
+                                    else if (_expandedRequests.Contains(request.Id))
+                                    {
+                                        @if (_details.GetValueOrDefault(request.Id)?.Failed == true)
+                                        {
+                                            <MudAlert Severity="Severity.Error">
+                                                Request details could not be loaded.
+                                                <MudButton OnClick="@(() => LoadDetailAsync(request, retry: true))">Retry</MudButton>
+                                            </MudAlert>
+                                        }
+                                        else
+                                        {
+                                            <MudProgressLinear Indeterminate="true" aria-label="Loading request details" />
+                                        }
                                     }
                                 </ChildContent>
                             </MudExpansionPanel>
                         }
                     </MudExpansionPanels>
                 }
+                <nav class="request-pagination" aria-label="Request pages">
+                    <span role="status">@RowRange</span>
+                    <MudButton Disabled="@(_isLoading || _currentPage <= 1)" OnClick="@(() => GoToPageAsync(_currentPage - 1))">Previous</MudButton>
+                    <MudButton Disabled="@(_isLoading || (long)_currentPage * _pageSize >= _history.TotalMatches)"
+                               OnClick="@(() => GoToPageAsync(_currentPage + 1))">Next</MudButton>
+                </nav>
             </MudStack>
         </MudPaper>
     </MudStack>
@@ -258,129 +294,191 @@
 </div>
 
 @code {
-    [SupplyParameterFromQuery(Name = "search")]
-    public string? Search { get; set; }
+    [SupplyParameterFromQuery(Name = "search")] public string? Search { get; set; }
+    [SupplyParameterFromQuery(Name = "tenantId")] public int? TenantId { get; set; }
 
-    private static readonly string[] StatusFilters = ["All", "Live", "Succeeded", "Failed"];
     private static readonly Regex LogLineRegex = new(@"^\[(?<timestamp>[^\]]+)\]\s*(?<message>.*)$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly TimeSpan ReconcileInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan StreamCoalesceInterval = TimeSpan.FromMilliseconds(200);
 
-    private List<RequestDto> _requests = new();
     private readonly HashSet<int> _expandedRequests = [];
-    private readonly SemaphoreSlim _refreshGate = new(1, 1);
-    private CancellationTokenSource? _reconcileCts;
+    private readonly Dictionary<int, DetailState> _details = [];
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Channel<bool> _invalidations = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+        { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+    private CancellationTokenSource? _pageRequest;
     private Task? _reconcileTask;
+    private Task? _streamTask;
+    private bool _refreshPending;
     private bool _isLoading = true;
     private bool _streamConnected;
-    private bool _hasStreamConnectedOnce;
+    private bool _started;
+    private string? _loadError;
+    private string? _routeSearch;
+    private int? _tenantId;
     private string _search = string.Empty;
-    private string _statusFilter = "All";
+    private RequestHistoryStatus _statusFilter;
+    private int _pageSize = 20;
+    private int _currentPage = 1;
+    private RequestHistoryPage _history = new([], 1, 20, 0, new(0, 0, 0, 0));
 
-    private IEnumerable<RequestDto> FilteredRequests => _requests
-        .Where(MatchesStatus)
-        .Where(MatchesSearch)
-        .OrderByDescending(x => x.Updated);
+    private int RunningCount => _history.Counts.Live;
+    private int SuccessCount => _history.Counts.Succeeded;
+    private int FailedCount => _history.Counts.Failed;
+    private string RowRange => _history.Items.Count == 0 ? "0 rows" :
+        $"{(_history.Page - 1) * _history.PageSize + 1}–{(_history.Page - 1) * _history.PageSize + _history.Items.Count} of {_history.TotalMatches}";
 
-    private int RunningCount => _requests.Count(x => IsLive(x.Status));
-    private int SuccessCount => _requests.Count(x => IsSuccess(x.Status));
-    private int FailedCount => _requests.Count(x => IsFailed(x.Status));
-
-    private void SetExpanded(int requestId, bool expanded)
+    protected override async Task OnParametersSetAsync()
     {
-        if (expanded)
+        if (!_started || Search != _routeSearch || TenantId != _tenantId)
         {
-            _expandedRequests.Add(requestId);
+            if (_tenantId != TenantId)
+            {
+                _expandedRequests.Clear();
+                _history = _history with { Counts = new(0, 0, 0, 0) };
+            }
+            _tenantId = TenantId;
+            _routeSearch = Search;
+            _search = Search ?? string.Empty;
+            await GoToPageAsync(1);
         }
-        else
+        if (!_started && !_lifetime.IsCancellationRequested)
         {
-            _expandedRequests.Remove(requestId);
+            _started = true;
+            _reconcileTask = ReconcileLoopAsync(_lifetime.Token);
+            _streamTask = ReconcileStreamAsync(_lifetime.Token);
+            RequestStream.ConnectionChanged += OnRequestStreamConnectionChanged;
+            await RequestStream.StartAsync(_ =>
+            {
+                _invalidations.Writer.TryWrite(true);
+                return Task.CompletedTask;
+            }, _lifetime.Token);
         }
     }
 
-    protected override async Task OnInitializedAsync()
+    private Task ChangeSearchAsync(string? search)
     {
-        _search = Search ?? string.Empty;
-        await LoadRequestsAsync();
-        RequestStream.ConnectionChanged += OnRequestStreamConnectionChanged;
-        await RequestStream.StartAsync(HandleRequestUpsertAsync);
-        StartReconcileLoop();
+        _search = search ?? string.Empty;
+        return GoToPageAsync(1);
     }
 
-    private async Task LoadRequestsAsync()
-        => await LoadRequestsAsync(showErrors: true);
-
-    private async Task LoadRequestsAsync(bool showErrors)
-        => await RefreshRequestsAsync(showSpinner: true, showErrors);
-
-    private async Task RefreshRequestsAsync(bool showSpinner, bool showErrors)
+    private Task ChangeStatusAsync(RequestHistoryStatus status)
     {
-        if (!await _refreshGate.WaitAsync(0))
+        _statusFilter = status;
+        return GoToPageAsync(1);
+    }
+
+    private Task ChangePageSizeAsync(int pageSize)
+    {
+        _pageSize = pageSize;
+        return GoToPageAsync(1);
+    }
+
+    private Task GoToPageAsync(int page)
+    {
+        _currentPage = page;
+        _history = _history with { Items = [], TotalMatches = 0 };
+        _details.Clear();
+        return LoadRequestsAsync();
+    }
+
+    private Task LoadRequestsAsync() => RefreshRequestsAsync(interactive: true);
+
+    private async Task RefreshRequestsAsync(bool interactive)
+    {
+        if (_lifetime.IsCancellationRequested) return;
+        if (!interactive && _pageRequest is not null)
         {
+            _refreshPending = true;
             return;
+        }
+
+        _pageRequest?.Cancel();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _pageRequest = request;
+        if (interactive)
+        {
+            _isLoading = true;
+            _loadError = null;
+            StateHasChanged();
         }
 
         try
         {
-            if (showSpinner)
-            {
-                _isLoading = true;
-                StateHasChanged();
-            }
-
-            var latest = (await RequestApi.GetRequestsAsync()).ToList();
-            ReplaceRequests(latest);
+            var latest = await RequestApi.GetHistoryAsync(_currentPage, _pageSize, _search, _statusFilter, _tenantId, request.Token);
+            if (request.IsCancellationRequested || _pageRequest != request) return;
+            _history = latest;
+            _currentPage = latest.Page;
+            _loadError = null;
+            foreach (var id in _details.Keys.Except(latest.Items.Select(row => row.Id)).ToArray())
+                _details.Remove(id);
+            foreach (var row in latest.Items.Where(row => _expandedRequests.Contains(row.Id)))
+                _ = LoadDetailAsync(row);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
-            if (showErrors)
+            Logger.LogDebug("Request history query superseded or closed.");
+        }
+        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            if (request.IsCancellationRequested || _pageRequest != request) return;
+            Logger.LogWarning(error, "Could not load bounded request history.");
+            if (error is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
             {
-                Snackbar.Add($"Failed to load requests: {ex.Message}", Severity.Error);
+                _history = new([], 1, _pageSize, 0, new(0, 0, 0, 0));
+                _details.Clear();
             }
+            if (interactive || _history.Items.Count == 0) _loadError = "Request history could not be loaded.";
         }
         finally
         {
-            if (showSpinner)
+            if (_pageRequest == request)
             {
+                _pageRequest = null;
                 _isLoading = false;
+                if (!_lifetime.IsCancellationRequested) StateHasChanged();
+                if (_refreshPending)
+                {
+                    _refreshPending = false;
+                    _invalidations.Writer.TryWrite(true);
+                }
             }
-
-            _refreshGate.Release();
         }
     }
 
-    private void ReplaceRequests(IReadOnlyList<RequestDto> latest)
+    private Task SetExpandedAsync(RequestHistoryRow row, bool expanded)
     {
-        _requests = latest.ToList();
+        if (expanded)
+        {
+            _expandedRequests.Add(row.Id);
+            return LoadDetailAsync(row);
+        }
+        _expandedRequests.Remove(row.Id);
+        _details.Remove(row.Id);
+        return Task.CompletedTask;
     }
 
-    private Task HandleRequestUpsertAsync(RequestDto request)
-        => InvokeAsync(() =>
-        {
-            UpsertRequest(request);
-            StateHasChanged();
-        });
-
-    private void UpsertRequest(RequestDto incoming)
+    private async Task LoadDetailAsync(RequestHistoryRow row, bool retry = false)
     {
-        var index = _requests.FindIndex(x => x.Id == incoming.Id);
-        if (index < 0)
+        if (!retry && _details.GetValueOrDefault(row.Id)?.Updated == row.Updated) return;
+        var state = new DetailState(row.Updated);
+        _details[row.Id] = state;
+        try
         {
-            _requests.Add(incoming);
-            return;
+            var response = await RequestApi.GetRequestAsync(row.Id, _lifetime.Token);
+            if (response.TargetTenantId == row.TargetTenantId) state.Response = response;
+            else state.Failed = true;
         }
-
-        if (incoming.Updated < _requests[index].Updated)
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
-            return;
+            Logger.LogDebug("Request detail read closed with the page.");
         }
-
-        _requests[index] = incoming with { ExternalReferences = incoming.ExternalReferences.Count > 0 ? incoming.ExternalReferences : _requests[index].ExternalReferences };
-    }
-
-    private void StartReconcileLoop()
-    {
-        _reconcileCts = new CancellationTokenSource();
-        _reconcileTask = ReconcileLoopAsync(_reconcileCts.Token);
+        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException or InvalidOperationException or OperationCanceledException)
+        {
+            state.Failed = true;
+            Logger.LogWarning(error, "Could not load details for request {RequestId}.", row.Id);
+        }
+        if (!_lifetime.IsCancellationRequested && _details.GetValueOrDefault(row.Id) == state) StateHasChanged();
     }
 
     private async Task ReconcileLoopAsync(CancellationToken ct)
@@ -388,80 +486,53 @@
         using var timer = new PeriodicTimer(ReconcileInterval);
         try
         {
-            while (await timer.WaitForNextTickAsync(ct))
+            while (await timer.WaitForNextTickAsync(ct)) _invalidations.Writer.TryWrite(true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            Logger.LogDebug("Request reconciliation stopped.");
+        }
+    }
+
+    private async Task ReconcileStreamAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (await _invalidations.Reader.WaitToReadAsync(ct))
             {
-                await InvokeAsync(async () =>
-                {
-                    await RefreshRequestsAsync(showSpinner: false, showErrors: false);
-                    StateHasChanged();
-                });
+                await Task.Delay(StreamCoalesceInterval, ct);
+                _invalidations.Reader.TryRead(out _);
+                await InvokeAsync(() => RefreshRequestsAsync(interactive: false));
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            Logger.LogDebug("Request invalidations stopped.");
         }
     }
 
     private void OnRequestStreamConnectionChanged(bool connected)
     {
-        _ = InvokeAsync(async () =>
+        _ = InvokeAsync(() =>
         {
+            if (_lifetime.IsCancellationRequested) return;
             _streamConnected = connected;
-            if (connected && _hasStreamConnectedOnce)
-            {
-                await LoadRequestsAsync(showErrors: false);
-            }
-
-            if (connected)
-            {
-                _hasStreamConnectedOnce = true;
-            }
-
+            if (connected) _invalidations.Writer.TryWrite(true);
             StateHasChanged();
         });
     }
 
-    private bool MatchesStatus(RequestDto request)
-        => _statusFilter switch
-        {
-            "Live" => IsLive(request.Status),
-            "Succeeded" => IsSuccess(request.Status),
-            "Failed" => IsFailed(request.Status),
-            _ => true
-        };
+    private static bool HasRunLink(RequestHistoryRow request) => request.JobId.HasValue && request.JobRunId.HasValue;
 
-    private bool MatchesSearch(RequestDto request)
-    {
-        if (string.IsNullOrWhiteSpace(_search))
-        {
-            return true;
-        }
+    private static string BuildRunHref(RequestHistoryRow request) => $"/jobs/{request.JobId}/runs/{request.JobRunId}";
 
-        var haystack = string.Join(' ',
-            request.Id.ToString(CultureInfo.InvariantCulture),
-            request.SourceSystem,
-            request.TargetClientIdentity,
-            request.JobDefinitionId,
-            request.ExecutionId,
-            request.JobRunId?.ToString(CultureInfo.InvariantCulture),
-            request.JobName,
-            request.Status,
-            string.Join(' ', request.ExternalReferences));
-
-        return haystack.Contains(_search, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool HasRunLink(RequestDto request) => request.JobId.HasValue && request.JobRunId.HasValue;
-
-    private static string BuildRunHref(RequestDto request) => $"/jobs/{request.JobId}/runs/{request.JobRunId}";
-
-    private static string DisplayJob(RequestDto request)
+    private static string DisplayJob(RequestHistoryRow request)
         => !string.IsNullOrWhiteSpace(request.JobName) ? request.JobName! : request.JobDefinitionId ?? "No job assigned";
 
-    private static string DisplayClient(RequestDto request)
+    private static string DisplayClient(RequestHistoryRow request)
         => string.IsNullOrWhiteSpace(request.TargetClientIdentity) ? "No client target" : Shorten(request.TargetClientIdentity!, 28);
 
-    private static string DisplayExecution(RequestDto request)
+    private static string DisplayExecution(RequestHistoryRow request)
     {
         if (request.JobRunId.HasValue)
         {
@@ -471,12 +542,12 @@
         return string.IsNullOrWhiteSpace(request.ExecutionId) ? "No run linked" : $"External {request.ExecutionId}";
     }
 
-    private static string LatestEvent(RequestDto request)
+    private static string LatestEvent(RequestHistoryRow request)
     {
-        var latest = request.Logs.LastOrDefault();
+        var latest = request.LatestEvent;
         if (string.IsNullOrWhiteSpace(latest))
         {
-            return request.ResultMessage ?? "Request created";
+            return "No event summary";
         }
 
         var match = LogLineRegex.Match(latest);
@@ -565,21 +636,21 @@
 
     private sealed record RequestLogEntry(string Timestamp, string Message);
 
+    private sealed class DetailState(DateTimeOffset updated)
+    {
+        public DateTimeOffset Updated { get; } = updated;
+        public RequestDto? Response { get; set; }
+        public bool Failed { get; set; }
+    }
+
     public async ValueTask DisposeAsync()
     {
-        if (_reconcileCts is not null)
-        {
-            await _reconcileCts.CancelAsync();
-        }
-
-        if (_reconcileTask is not null)
-        {
-            try { await _reconcileTask; } catch (OperationCanceledException) { }
-        }
-
-        _reconcileCts?.Dispose();
-        _refreshGate.Dispose();
         RequestStream.ConnectionChanged -= OnRequestStreamConnectionChanged;
+        await _lifetime.CancelAsync();
+        _invalidations.Writer.TryComplete();
+        if (_reconcileTask is not null) await _reconcileTask;
+        if (_streamTask is not null) await _streamTask;
         await RequestStream.DisposeAsync();
+        _lifetime.Dispose();
     }
 }

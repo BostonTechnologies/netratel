@@ -1,5 +1,9 @@
 using System.Net;
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.WebUtilities;
+using NetRatel.Shared.Contracts.Requests;
 using System.Text.Json;
 using Bunit;
 using AwesomeAssertions;
@@ -198,8 +202,9 @@ public class RequestsPageTests : AsyncBunitContext
 
     private StubRequestStreamService RenderRequestsWith(string json, string? stream = null)
     {
-        Services.AddSingleton<IHttpClientFactory>(new StubHttpClientFactory(json, stream ?? ": connected\n\n"));
-        var service = new StubRequestStreamService(stream);
+        var http = new StubHttpClientFactory(json);
+        Services.AddSingleton<IHttpClientFactory>(http);
+        var service = new StubRequestStreamService(stream, http);
         Services.AddSingleton<IRequestStreamService>(service);
         return service;
     }
@@ -271,31 +276,43 @@ public class RequestsPageTests : AsyncBunitContext
     private static string StreamRequestUpsertJson(string requestJson)
         => $"event: request-upsert\ndata: {requestJson}\n\n";
 
-    private sealed class StubHttpClientFactory(string responseJson, string streamResponse) : IHttpClientFactory
+    private sealed class StubHttpClientFactory(string responseJson) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name)
-            => new(new StubHandler(responseJson, streamResponse))
-            {
-                BaseAddress = new Uri("https://netratel.test")
-            };
+        private readonly ConcurrentDictionary<int, RequestDto> _rows = new(
+            (JsonSerializer.Deserialize<RequestDto[]>(responseJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [])
+                .ToDictionary(row => row.Id));
+
+        public HttpClient CreateClient(string name) => new(new StubHandler(_rows)) { BaseAddress = new Uri("https://netratel.test") };
+
+        public void Upsert(RequestDto request) => _rows.AddOrUpdate(request.Id, request,
+            (_, stored) => stored.Updated > request.Updated ? stored : request);
     }
 
-    private sealed class StubHandler(string responseJson, string streamResponse) : HttpMessageHandler
+    private sealed class StubHandler(ConcurrentDictionary<int, RequestDto> rows) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var content = request.RequestUri?.AbsolutePath == "/api/v1/requests/stream"
-                ? streamResponse
-                : responseJson;
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            var uri = request.RequestUri ?? throw new InvalidOperationException("Expected a request URI.");
+            if (uri.AbsolutePath == "/api/v1/requests/history")
             {
-                Content = new StringContent(content)
-            });
+                var query = QueryHelpers.ParseQuery(uri.Query);
+                var size = int.Parse(query["pageSize"].ToString(), CultureInfo.InvariantCulture);
+                var page = int.Parse(query["page"].ToString(), CultureInfo.InvariantCulture);
+                var history = rows.Values.OrderByDescending(row => row.Updated).ThenByDescending(row => row.Id).ToArray();
+                var selected = history.Skip((page - 1) * size).Take(size).Select(row => new RequestHistoryRow(
+                    row.Id, row.SourceSystem, row.TargetClientIdentity ?? "", row.JobDefinitionId, row.ExecutionId, row.Status, row.Updated,
+                    row.TargetTenantId, row.JobRunId, row.JobId, row.JobName, row.Logs.LastOrDefault())).ToArray();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new RequestHistoryPage(
+                    selected, page, size, history.Length, new(history.Length, history.Count(row => row.Status is "New" or "Processing"),
+                        history.Count(row => row.Status == "Success"), 0))) });
+            }
+            if (int.TryParse(uri.Segments[^1], out var id) && rows.TryGetValue(id, out var detail))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(detail) });
+            throw new InvalidOperationException($"Unexpected request to {uri.AbsolutePath}.");
         }
     }
 
-    private sealed class StubRequestStreamService(string? streamResponse) : IRequestStreamService
+    private sealed class StubRequestStreamService(string? streamResponse, StubHttpClientFactory history) : IRequestStreamService
     {
         private readonly List<string> _events = ParseStreamEvents(streamResponse);
         private Func<RequestDto, Task>? _handler;
@@ -314,13 +331,16 @@ public class RequestsPageTests : AsyncBunitContext
                 var request = JsonSerializer.Deserialize<RequestDto>(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 if (request is not null)
                 {
-                    await handler(request);
+                    await UpsertAsync(request);
                 }
             }
         }
 
         public Task UpsertAsync(RequestDto request)
-            => _handler?.Invoke(request) ?? throw new InvalidOperationException("Stream has not started.");
+        {
+            history.Upsert(request);
+            return _handler?.Invoke(request) ?? throw new InvalidOperationException("Stream has not started.");
+        }
 
         public Task StopAsync()
         {
