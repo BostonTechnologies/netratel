@@ -16,7 +16,7 @@ using NetRatel.Infrastructure.Identity.Authorization;
 
 namespace NetRatel.API.Endpoints;
 
-public static class RequestEndpoints
+public static partial class RequestEndpoints
 {
     private static readonly JsonSerializerOptions SseJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -51,6 +51,8 @@ public static class RequestEndpoints
                 .Select(x => x.Reference).Distinct().Order().Take(32).ToArray() }));
         });
 
+        group.MapGet("/history", ReadHistoryAsync);
+
         group.MapGet("/{id:int}", async (
             int id,
             HttpContext http,
@@ -58,8 +60,13 @@ public static class RequestEndpoints
             IRequestService requests,
             IJobRunService jobRuns,
             IJobDefinitionService jobs,
+            OrchestratorDbContext db,
             CancellationToken ct) =>
         {
+            var scope = await db.Requests.AsNoTracking().Where(request => request.Id == id)
+                .Select(request => new { request.TargetTenantId }).SingleOrDefaultAsync(ct);
+            if (scope is null) return Results.NotFound();
+            if (!await CanManageAsync(http, access, scope.TargetTenantId, ct)) return Results.Forbid();
             var request = await requests.GetAsync(id, ct);
             if (request is null)
             {
@@ -388,7 +395,7 @@ public static class RequestEndpoints
         foreach (var runId in RequestJobRunLinkResolver.EnumerateCandidateRunIds(request))
         {
             var run = await jobRuns.GetAsync(runId, ct);
-            if (run is not null)
+            if (run is not null && run.TenantId == request.TargetTenantId)
             {
                 return run;
             }
@@ -425,7 +432,7 @@ public static class RequestEndpoints
             request.UpdatedAtUtc,
             run?.Id,
             run?.JobId,
-            job?.Name,
+            job?.TenantId == request.TargetTenantId ? job?.Name : null,
             request.TargetTenantId,
             request.TargetAgentId
         );

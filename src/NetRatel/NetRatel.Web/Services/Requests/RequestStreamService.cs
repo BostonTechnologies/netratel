@@ -101,6 +101,7 @@ public sealed class RequestStreamService : IRequestStreamService
             try
             {
                 await ConnectAndStreamAsync(handler, ct);
+                SetConnected(false);
                 delayMs = 1000;
             }
             catch (OperationCanceledException)

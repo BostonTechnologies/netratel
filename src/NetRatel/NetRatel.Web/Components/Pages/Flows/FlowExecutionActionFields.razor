@@ -25,7 +25,6 @@ else
             <details><summary>Definition details</summary><p>Definition ID: @action.Definition.Id</p>
                 <p>Content hash: @(action.Definition.ContentHash ?? "Unavailable")</p></details>
         </div>
-        @if (!Disabled) { <button type="button" @onclick="() => _choosing = !_choosing" data-testid="flow-change-execution-definition">@(_choosing ? "Keep selection" : "Choose or update definition")</button> }
         <fieldset disabled="@Disabled">
             <label>Maximum wait (minutes)<input type="number" min="1" max="@FlowGraphV2Limits.MaximumOperationMinutes" value="@action.TimeoutMinutes" @onchange="SetTimeout" data-testid="flow-execution-timeout" /></label>
             @if (Node.Kind == FlowNodeKind.RunJob)
@@ -65,52 +64,48 @@ else
             else
             {
                 <label>Endpoint<select value="@(action.Target is null ? "event" : "fixed")" @onchange="SetTargetMode" data-testid="flow-script-target-mode"><option value="event">Source event endpoint</option><option value="fixed">Fixed endpoint</option></select></label>
-                @if (action.Target is not null)
-                {
-                    <p>Selected endpoint: @TargetName(action.Target)</p>
-                    @if (!Disabled) { <FlowExecutionTargetPicker TenantId="TenantId" NodeId="Node.Id" SourceKind="FlowExecutionSourceKind.Script" Disabled="Disabled" Selected="SelectTarget" /> }
-                }
                 <label>Execution environment<select value="@((int)action.Environment)" @onchange="SetEnvironment"><option value="0">None specified</option><option value="1">Development</option><option value="2">Production</option><option value="3">Development and production</option></select></label>
                 <label>Working directory (optional)<input value="@action.WorkingDirectory" maxlength="1024" @onchange="SetDirectory" /></label>
             }
         </fieldset>
-        @if (action.Parameters is { Count: > 0 } parameters)
+        @if (Node.Kind == FlowNodeKind.RunLibraryScript && action.Target is { } target)
         {
-            <h4>Inputs</h4>
-            @foreach (var parameter in parameters)
-            {
-                var key = parameter.Name;
-                <FlowInputBindingField @key="@(Node.Id.ToString() + ":" + key)" NodeId="Node.Id" Label="@(parameter.Name + (parameter.Required ? " · required" : ""))" DataType="parameter.DataType"
-                    Value="@(Node.Inputs?.GetValueOrDefault(key))" ValueChanged="binding => SetInput(key, binding)"
-                    EventFields="_eventFields" Producers="_producers" Disabled="Disabled" />
-            }
+            <FlowConfiguration TValue="FlowNodeDto" Value="Node" Changed="Changed" ReadOnly="Disabled" ContextKey="@((TenantId, Node.Id))"
+                               Summary="@TargetName(target)" Label="Select fixed endpoint" Title="Fixed library script endpoint"
+                               LauncherId="flow-select-fixed-endpoint" Description="Choose a catalogue-eligible endpoint under Script authority.">
+                <ChildContent Context="draft">
+                    <p>Selected endpoint: @TargetName(draft.Value.ExecutionAction?.Target)</p>
+                    <FlowExecutionTargetPicker TenantId="TenantId" NodeId="Node.Id" SourceKind="FlowExecutionSourceKind.Script"
+                        Active="@(draft.Value.ExecutionAction?.Target?.AgentId is { } id ? new[] { id } : [])"
+                        SelectionDisabled="Disabled" Selected="choice => draft.Stage(WithTarget(draft.Value, choice))" />
+                </ChildContent>
+            </FlowConfiguration>
         }
-        else if (action.Parameters is null)
+        @if (action.Parameters is not { Count: 0 } || Node.Inputs is { Count: > 0 })
         {
-            <p class="flow-execution-help">The input schema is unavailable. Choose the current authorized definition to review its parameters.</p>
-            @if (Node.Inputs is { Count: > 0 } stored)
-            {
-                <details><summary>Stored mappings</summary>
-                @foreach (var pair in stored)
-                {
-                    <FlowInputBindingField @key="@(Node.Id.ToString() + ":" + pair.Key)" NodeId="Node.Id" Label="@pair.Key" DataType="pair.Value.DataType"
-                        Value="pair.Value" EventFields="_eventFields" Producers="_producers" Disabled="true" />
-                }
-                </details>
-            }
+            <FlowConfiguration TValue="FlowNodeDto" Value="Node" Changed="Changed" ReadOnly="Disabled" ContextKey="@((TenantId, Node.Id))"
+                               Summary="@InputSummary(action)" Label="Manage inputs" Title="Execution parameters" LauncherId="flow-manage-execution-inputs"
+                               Description="Review typed inputs and required parameter bindings for the selected revision.">
+                <ChildContent Context="draft">
+                    <FlowExecutionParameters Node="draft.Value" EventFields="_eventFields" Producers="_producers" Disabled="Disabled" Changed="draft.Stage" />
+                </ChildContent>
+            </FlowConfiguration>
         }
         else { <p class="flow-execution-help">The selected definition has an empty input schema.</p> }
-        @if (UnknownInputs.Count > 0)
-        {
-            <p role="alert">These stored mappings are absent from the selected parameter schema. Review them before publishing.</p>
-            @foreach (var key in UnknownInputs) { <p>@key <button type="button" @onclick="() => SetInput(key, null)" disabled="@Disabled">Remove mapping</button></p> }
-        }
     }
-    else { <p>Select an authorized @(Node.Kind == FlowNodeKind.RunJob ? "job" : "library script") definition.</p> }
-    @if (!Disabled && (Node.ExecutionAction is null || _choosing))
-    {
-        <FlowExecutionDefinitionPicker @key="Node.Id" TenantId="TenantId" NodeId="Node.Id" SourceKind="Source" Disabled="Disabled" Selected="SelectDefinition" />
-    }
+    <FlowConfiguration TValue="FlowNodeDto" Value="Node" Changed="Changed" ReadOnly="Disabled" ContextKey="@((TenantId, Node.Id, Source))"
+                       Summary="@(Node.ExecutionAction is null ? "No definition selected" : null)" Label="Choose or update definition"
+                       Title="Execution action definition" LauncherId="flow-change-execution-definition"
+                       Description="Choose an authorized definition. The version used for execution is pinned on publish.">
+        <ChildContent Context="draft">
+            <p>Selected: @(draft.Value.ExecutionAction?.Definition.Name ?? "No definition selected")
+                @if (draft.Value.ExecutionAction?.Definition.Revision is { } revision) { <span> · Revision @revision</span> }
+            </p>
+            <FlowExecutionDefinitionPicker TenantId="TenantId" NodeId="Node.Id" SourceKind="Source" SelectionDisabled="Disabled"
+                Active="@(draft.Value.ExecutionAction?.Definition.Id is { } id ? new[] { new FlowExecutionDefinitionReferenceDto(Source, id) } : [])"
+                Selected="definition => draft.Stage(WithDefinition(draft.Value, definition))" />
+        </ChildContent>
+    </FlowConfiguration>
 }
 @if (_error is not null) { <p role="alert">@_error</p> }
 </section>
@@ -121,23 +116,21 @@ else
     [Parameter] public int TenantId { get; set; }
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<FlowNodeDto> Changed { get; set; }
-    private Guid _node; private bool _choosing; private string? _error;
+    private Guid _node; private string? _error;
     private IReadOnlyList<FlowNodeDto> _producers = [];
     private IReadOnlyList<FlowBindingFieldDto> _eventFields = [];
     private FlowExecutionSourceKind Source => Node.Kind == FlowNodeKind.RunJob ? FlowExecutionSourceKind.Job : FlowExecutionSourceKind.Script;
-    private IReadOnlyList<string> UnknownInputs => Node.ExecutionAction?.Parameters is { } parameters
-        ? Node.Inputs?.Keys.Where(key => !parameters.Any(parameter => parameter.Name == key)).ToArray() ?? [] : [];
     protected override void OnParametersSet()
     {
-        if (_node != Node.Id) { _node = Node.Id; _choosing = false; _error = null; }
+        if (_node != Node.Id) { _node = Node.Id; _error = null; }
         _producers = FlowAuthoringContext.AvailableProducers(Graph, Node.Id); _eventFields = FlowAuthoringContext.EventFields(Graph);
     }
     private static string TargetName(FlowExecutionTargetDto? target) => target is null ? "Source event endpoint" :
         target.AgentId is null ? "Choose a fixed endpoint" : target.DisplayName ?? target.HostName ?? "Endpoint metadata unavailable";
-    private async Task SelectDefinition(FlowExecutionActionSettingsDto selected)
+    private FlowNodeDto WithDefinition(FlowNodeDto node, FlowExecutionActionSettingsDto selected)
     {
-        if (Disabled || selected.SourceKind != Source) return;
-        var previous = Node.ExecutionAction;
+        if (Disabled || selected.SourceKind != Source) return node;
+        var previous = node.ExecutionAction;
         if (previous is not null) selected = selected with
         {
             TimeoutMinutes = previous.TimeoutMinutes, Environment = previous.Environment, WorkingDirectory = previous.WorkingDirectory,
@@ -151,8 +144,21 @@ else
                         ? "alert.agentId" : "event.target.agentId"), runtime.AllOf) : null;
             selected = selected with { TargetBinding = binding };
         }
-        _choosing = false; _error = null;
-        await Changed.InvokeAsync(Node with { ExecutionAction = selected with { PinnedSnapshotReference = null } });
+        return node with { ExecutionAction = selected with { PinnedSnapshotReference = null } };
+    }
+
+    private static FlowNodeDto WithTarget(FlowNodeDto node, FlowExecutionTargetDto target) =>
+        node.ExecutionAction is { } action ? node with { ExecutionAction = action with { Target = target, PinnedSnapshotReference = null } } : node;
+
+    private string InputSummary(FlowExecutionActionSettingsDto action)
+    {
+        var configured = Node.Inputs?.Count ?? 0;
+        if (action.Parameters is null) return $"{configured} stored · schema unavailable";
+        var required = action.Parameters.Where(parameter => parameter.Required).ToArray();
+        var missing = required.Count(parameter => Node.Inputs?.ContainsKey(parameter.Name) != true);
+        var invalid = (Node.Inputs ?? new Dictionary<string, FlowInputBindingDto>()).Count(pair =>
+            !action.Parameters.Any(parameter => parameter.Name == pair.Key && parameter.DataType == pair.Value.DataType));
+        return $"{configured} configured · {required.Length} required · {missing} missing · {invalid} invalid";
     }
     private static string TargetPolicyName(JobTargetDefinition target) => target.Source switch
     {
@@ -193,7 +199,6 @@ else
         Changed.InvokeAsync(Node with { ExecutionAction = action with { PinnedSnapshotReference = null } });
     private Task SetTargetMode(ChangeEventArgs args) => Node.ExecutionAction is { } action
         ? SetAction(action with { Target = args.Value?.ToString() == "fixed" ? action.Target ?? new(null) : null }) : Task.CompletedTask;
-    private Task SelectTarget(FlowExecutionTargetDto target) => Node.ExecutionAction is { } action ? SetAction(action with { Target = target }) : Task.CompletedTask;
     private Task SetEnvironment(ChangeEventArgs args) => Node.ExecutionAction is { } action && int.TryParse(args.Value?.ToString(), out var value) && Enum.IsDefined((ClientEnvironment)value)
         ? SetAction(action with { Environment = (ClientEnvironment)value }) : Task.CompletedTask;
     private Task SetDirectory(ChangeEventArgs args) => Node.ExecutionAction is { } action
@@ -202,13 +207,6 @@ else
     {
         if (Node.ExecutionAction is not { } action || !Minutes(args, out var minutes)) return Task.CompletedTask;
         return SetAction(action with { TimeoutMinutes = minutes });
-    }
-    private Task SetInput(string key, FlowInputBindingDto? binding)
-    {
-        if (Disabled) return Task.CompletedTask;
-        var inputs = Node.Inputs?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? [];
-        if (binding is null) inputs.Remove(key); else inputs[key] = binding;
-        return Changed.InvokeAsync(Node with { Inputs = inputs.Count == 0 ? null : inputs });
     }
     private bool Minutes(ChangeEventArgs args, out int minutes)
     {

@@ -56,11 +56,6 @@
     border-top: 2px solid color-mix(in srgb, var(--mud-palette-error) 64%, var(--mud-palette-divider));
 }
 
-.requests-workbench ::deep .request-count-chip {
-    min-width: 100%;
-    justify-content: center;
-}
-
 .requests-workbench ::deep .request-filter-grid {
     align-items: center;
 }
@@ -324,4 +319,12 @@
 
     .requests-workbench ::deep .request-row .mud-expand-panel-content { padding: 0 .5rem .75rem; }
     .request-routing-grid > div { grid-template-columns: minmax(0, 1fr); gap: .125rem; }
+}
+
+.request-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: .5rem;
 }

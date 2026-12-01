@@ -23,6 +23,10 @@ the PR. See the [tooling guide](docs/integrations/dotnet-skills.md).
 
 The upstream specialist agents are assistant-specific and are not installed as part of this Codex skill copy.
 
+## Flow Editor configuration
+
+- Keep node settings sidebars to compact summaries and simple fields. Use responsive, searchable, fullscreen-compatible management dialogs for large catalogues, multi-select sets and repeated complex forms. Stage changes locally with explicit Apply and Cancel.
+
 ## Product version
 
 - `Directory.Build.props` is the only file to edit to change the product version. Derive release tags, archive names, container tags, and the distributed manifest from its evaluated version.

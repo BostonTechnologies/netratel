@@ -7,20 +7,17 @@
 <div class="d-flex flex-wrap align-center gap-1" data-testid="rateldesk-support-group-picker">
     <MudText Typo="Typo.caption">Assign to support group / queue</MudText>
     <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Search"
-               Disabled="@(Disabled || ConnectorId is null)" OnClick="OpenAsync" aria-label="Assign to support group or queue">
+               Disabled="@(ConnectorId is null)" OnClick="OpenAsync" aria-label="Assign to support group or queue">
         @(_selectedName ?? Value?.Name ?? "Main Queue")
     </MudButton>
-    @if (Value is not null && !Disabled)
-    {
-        <MudTooltip Text="Clear selection to use Main Queue">
-            <MudIconButton Icon="@Icons.Material.Outlined.Clear" Size="Size.Small" OnClick="ClearAsync" aria-label="Use Main Queue" />
-        </MudTooltip>
-    }
 </div>
 
-<MudDialog Visible="@_open" VisibleChanged="VisibilityChanged" Options="DialogOptions" AriaLabel="Assign to support group or queue">
-    <TitleContent><MudText Typo="Typo.h6">Assign to support group / queue</MudText></TitleContent>
-    <DialogContent>
+@if (_open)
+{
+<FlowConfigurationDialog @ref="_dialog" Title="Assign to support group or queue" Closed="Close"
+                         Description="Browse approved support groups for the selected RatelDesk connector."
+                         DismissText="@(Disabled ? "Close" : "Cancel")" TestId="rateldesk-support-group-dialog">
+    <ChildContent>
         <div class="d-flex align-center gap-2">
             <MudTextField T="string" Label="Search approved groups" Value="@_query" ValueChanged="SearchChangedAsync"
                           Immediate="true" Clearable="true" MaxLength="@RatelDeskSupportGroup.MaximumSearchLength" Variant="Variant.Outlined"
@@ -47,21 +44,28 @@
             <MudLink Typo="Typo.body2" Href="@_administrationUrl" Target="_blank" rel="noopener noreferrer">Manage approved queues in RatelDesk</MudLink>
             <MudText Typo="Typo.caption">A RatelDesk administrator can update approvals for this connection. Refresh here after saving.</MudText>
         }
-        <div class="d-flex flex-column align-start overflow-y-auto" style="max-height: min(45vh, 22rem)">
-            <MudButton Size="Size.Small" OnClick="ClearAsync">Main Queue</MudButton>
+        <div class="flow-dialog-options">
+            <MudButton Size="Size.Small" Disabled="Disabled" OnClick="() => Stage(null)" Color="@(_staged is null ? Color.Primary : Color.Default)">Main Queue</MudButton>
             @foreach (var group in _groups)
             {
-                <MudButton @key="group.Id" Size="Size.Small" OnClick="() => ChooseAsync(group)"
-                           Color="@(Value?.Id == group.Id ? Color.Primary : Color.Default)" Class="text-start">
+                <MudButton @key="group.Id" Size="Size.Small" OnClick="() => Stage(group)" Disabled="Disabled"
+                           Color="@(_staged?.Id == group.Id ? Color.Primary : Color.Default)" Class="text-start">
                     @group.Name
                 </MudButton>
             }
         </div>
-    </DialogContent>
-    <DialogActions><MudButton Size="Size.Small" OnClick="Close">Close</MudButton></DialogActions>
-</MudDialog>
+    </ChildContent>
+    <Actions>
+        @if (!Disabled)
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="ApplyAsync" data-testid="flow-configuration-apply">Apply</MudButton>
+        }
+    </Actions>
+</FlowConfigurationDialog>
+}
 
 @code {
+    [CascadingParameter] public FlowConfigurationScope? ConfigurationScope { get; set; }
     [Parameter] public int TenantId { get; set; }
     [Parameter] public Guid? ConnectorId { get; set; }
     [Parameter] public long? ConnectorRevision { get; set; }
@@ -71,8 +75,9 @@
     [Parameter] public EventCallback<RatelDeskSupportGroup?> Changed { get; set; }
 
     private const int PageSize = 50;
-    private static readonly DialogOptions DialogOptions = new() { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true };
-    private (int Tenant, Guid? Connector, long? Revision, string? Source, string? SelectedId) _scope;
+    private (int Tenant, Guid? Connector, long? Revision, string? Source, string? SelectedId, bool ReadOnly, FlowConfigurationScope? Editor) _scope;
+    private FlowConfigurationDialog? _dialog;
+    private RatelDeskSupportGroup? _staged;
     private CancellationTokenSource? _request;
     private IReadOnlyList<RatelDeskSupportGroup> _groups = [];
     private string _query = "";
@@ -81,8 +86,8 @@
 
     protected override void OnParametersSet()
     {
-        var current = (TenantId, ConnectorId, ConnectorRevision, SourceContext, Value?.Id);
-        if (_scope == current && !Disabled) return;
+        var current = (TenantId, ConnectorId, ConnectorRevision, SourceContext, Value?.Id, Disabled, ConfigurationScope);
+        if (_scope == current) return;
         _scope = current;
         Close();
         _selectedName = null;
@@ -93,6 +98,7 @@
     private Task OpenAsync()
     {
         _open = true;
+        _staged = Value;
         _query = "";
         return SearchAsync(revalidate: true);
     }
@@ -180,8 +186,6 @@
         }
     }
 
-    private void VisibilityChanged(bool visible) { if (!visible) Close(); }
-
     private void Close()
     {
         _open = false;
@@ -190,13 +194,20 @@
         _loading = false;
     }
 
-    private async Task ChooseAsync(RatelDeskSupportGroup? group)
+    private void Stage(RatelDeskSupportGroup? group)
     {
-        if (Disabled || group is not null && (!_open || !_groups.Contains(group))) return;
-        Close();
-        await Changed.InvokeAsync(group);
+        if (!Disabled && _open && (group is null || _groups.Contains(group))) _staged = group;
     }
 
-    private Task ClearAsync() => ChooseAsync(null);
+    private async Task ApplyAsync()
+    {
+        if (!_open || Disabled) return;
+        var initial = _scope;
+        var chosen = _staged;
+        if (_dialog is not null) await _dialog.CloseNativeAsync();
+        if (!_open || Disabled || initial != _scope) return;
+        Close();
+        if (chosen?.Id != Value?.Id) await Changed.InvokeAsync(chosen);
+    }
     public void Dispose() => Close();
 }

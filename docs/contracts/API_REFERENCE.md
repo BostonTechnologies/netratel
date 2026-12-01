@@ -59,6 +59,12 @@ convention described on each operation. Repeat cursor queries with the same
 filters and sort. Check the HTTP status and use the response's error code or
 correlation reference when supplied.
 
+## Request history
+
+In **Automation & Execution → Requests**, use \`GET /api/v1/requests/history\` for an authorized page of Request summaries. Pages are one-based and default to 20 rows. Select 20, 50 or 100 using \`pageSize\`. Use \`search\`, \`status\` and optional \`tenantId\` to refine the query. The response includes the matching total and global status counts for the same authorized scope. Results sort by update time and then ID, both descending.
+
+Use \`GET /api/v1/requests/{id}\` for protected inputs and detailed diagnostics. Existing integrations can continue to use the array returned by \`GET /api/v1/requests\`.
+
 ## Maintain the catalog
 
 [NetRatelOpenApiCatalog](../../src/NetRatel/NetRatel.API/OpenApi/NetRatelOpenApiCatalog.cs)

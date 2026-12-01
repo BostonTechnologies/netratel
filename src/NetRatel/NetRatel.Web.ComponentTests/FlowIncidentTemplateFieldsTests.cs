@@ -38,11 +38,16 @@ public sealed class FlowIncidentTemplateFieldsTests : AsyncBunitContext
         Assert.Equal("template", selected!.Mode); Assert.Empty(selected.TemplateId); Assert.Empty(selected.Revision);
         cut.Render(p => p.Add(x => x.Presentation, selected));
         Assert.Contains("Choose a published revision", cut.Markup);
-        cut.Find("select").Change(custom.TemplateId + ":" + custom.Revision + ":" + custom.ContentDigest);
+        await cut.Find("[data-testid=incident-template-picker]").ClickAsync();
+        await cut.Find("[data-testid=incident-template-choice]").ClickAsync();
+        Assert.Empty(selected!.TemplateId);
+        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         Assert.Equal(custom, selected);
         cut.Render(p => p.Add(x => x.Presentation, selected));
         cut.Find("button[data-testid=incident-report-preview]").Click();
         await cut.WaitForAssertionAsync(() => Assert.Equal("<p>Read-only preview</p>", cut.Find("iframe").GetAttribute("srcdoc")));
+        Assert.True(cut.Find("[data-testid=incident-report-dialog] iframe").HasAttribute("sandbox"));
+        Assert.Empty(cut.Find("iframe").GetAttribute("sandbox")!);
         Assert.Equal(new[] { "GET", "POST" }, handler.Requests.Select(x => x.Method));
         Assert.EndsWith("/incident-templates/preview", handler.Requests[1].Path);
     }

@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using NetRatel.Shared.Contracts.Netclaw;
 using NetRatel.Web.Services;
+using NetRatel.Web.Services.SoftwareInventory;
 
 namespace NetRatel.Web.PlaywrightTests;
 
@@ -12,6 +13,70 @@ namespace NetRatel.Web.PlaywrightTests;
 public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture browserFixture)
     : IClassFixture<ClientsManagementBrowserFixture>
 {
+    [Theory]
+    [InlineData(1366, 768, 1)]
+    [InlineData(640, 400, 2)]
+    public async Task Workspace_headers_keep_geometry_through_tabs_and_history(int width, int height, int scale)
+    {
+        const string tenantName = "Synthetic operations and monitoring tenant with a deliberately long name";
+        var netclaw = new ChatFixture(allowInvestigationDirectory: true) { PrimaryTenantName = tenantName };
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<INetclawApiService>(netclaw);
+            services.AddSingleton<IPromptLibraryApiService>(new OperatorWorkspacesResponsiveTests.PromptWorkspaceFixture(17, tenantName));
+            services.AddSingleton<ISoftwareInventoryApiService, OperatorWorkspacesResponsiveTests.InventoryWorkspaceFixture>();
+        });
+        await using var context = scale == 2 ? await browserFixture.OpenAt200PercentZoomAsync() :
+            await browserFixture.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
+        var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync();
+        var evidence = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? "TestResults/playwright";
+        Directory.CreateDirectory(evidence);
+        await VerifyAsync("ai-ops", "/ai/chat?tenantId=17", ["Chat", "Investigations", "Prompts"]);
+        await VerifyAsync("fleet", "/clients", ["Clients", "Tenants", "Install & Update", "Installed Software"]);
+
+        async Task VerifyAsync(string area, string path, string[] tabs)
+        {
+            await page.GotoAsync(host.BaseAddress + path);
+            Assert.Equal(scale, await page.EvaluateAsync<double>("window.devicePixelRatio"));
+            var strip = page.GetByTestId(area + "-workspace-tabs");
+            async Task<float[]> GeometryAsync()
+            {
+                await Assertions.Expect(strip).ToBeVisibleAsync();
+                return await strip.EvaluateAsync<float[]>("""
+                    nav => Array.from([nav, nav.parentElement.querySelector('h1'), ...nav.querySelectorAll('a'),
+                        ...nav.parentElement.querySelectorAll('.ai-ops-tenant')]).flatMap(node => {
+                        const { x, y, width, height } = node.getBoundingClientRect();
+                        return [x, y, width, height];
+                    })
+                    """);
+            }
+            var original = await GeometryAsync();
+            foreach (var tab in tabs.Skip(1).Concat(tabs.Reverse().Skip(1)))
+            {
+                var link = strip.GetByRole(AriaRole.Link, new() { Name = tab, Exact = true });
+                await link.FocusAsync();
+                await link.PressAsync("Enter");
+                await Assertions.Expect(strip.Locator("[aria-current=page]")).ToHaveTextAsync(tab);
+                var current = await GeometryAsync();
+                Assert.Equal(original.Length, current.Length);
+                for (var index = 0; index < current.Length; index++)
+                    Assert.InRange(Math.Abs(current[index] - original[index]), 0, .75f);
+            }
+            await page.GoBackAsync();
+            await Assertions.Expect(strip.Locator("[aria-current=page]")).ToHaveTextAsync(tabs[1]);
+            await page.GoForwardAsync();
+            await Assertions.Expect(strip.Locator("[aria-current=page]")).ToHaveTextAsync(tabs[0]);
+            await page.ReloadAsync();
+            await Assertions.Expect(strip.Locator("[aria-current=page]")).ToHaveTextAsync(tabs[0]);
+            if (area == "ai-ops")
+            {
+                await Assertions.Expect(page.Locator(".ai-ops-tenant input").First).ToHaveValueAsync("17");
+                await Assertions.Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "Tenant", Exact = true })).ToContainTextAsync(tenantName);
+            }
+            await ClientsManagementBrowserFixture.CaptureViewportAsync(page, Path.Combine(evidence, $"workspace-{area}-{width}x{height}.png"), nativeZoom: scale == 2);
+        }
+    }
+
     [Fact]
     public async Task Unsent_multiline_chat_draft_survives_back_and_reload_without_sending()
     {
@@ -29,7 +94,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
 
         var tabs = page.GetByTestId("ai-ops-workspace-tabs");
         await tabs.GetByRole(AriaRole.Link, new() { Name = "Investigations", Exact = true }).ClickAsync();
-        await Assertions.Expect(page.GetByTestId("investigation-tenant")).ToHaveValueAsync("17");
+        await Assertions.Expect(page.Locator(".ai-ops-tenant input").First).ToHaveValueAsync("17");
         await tabs.GetByRole(AriaRole.Link, new() { Name = "Chat", Exact = true }).ClickAsync();
         await Assertions.Expect(composer).ToHaveValueAsync(draft);
 
@@ -39,6 +104,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         await page.ReloadAsync();
         await Assertions.Expect(composer).ToHaveValueAsync(draft);
         await page.GetByRole(AriaRole.Button, new() { Name = "Discard draft", Exact = true }).ClickAsync();
+        await Assertions.Expect(composer).ToHaveValueAsync("");
         await page.ReloadAsync();
         await Assertions.Expect(composer).ToBeEnabledAsync();
         await Assertions.Expect(composer).ToHaveValueAsync("");
@@ -148,7 +214,8 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         await AssertHealthyAsync(page);
         await page.ScreenshotAsync(new() { Path = Path.Combine(artifacts, $"chat-transcript-{theme}-{width}x{height}.png"), FullPage = true, Animations = ScreenshotAnimations.Disabled });
 
-        await page.GetByTestId("chat-tenant").SelectOptionAsync("18");
+        await page.GetByRole(AriaRole.Combobox, new() { Name = "Tenant", Exact = true }).ClickAsync();
+        await page.GetByText("Service desk", new() { Exact = true }).ClickAsync();
         var setup = page.GetByRole(AriaRole.Link, new() { Name = "Set up Netclaw", Exact = false });
         await Assertions.Expect(setup).ToBeVisibleAsync();
         await Assertions.Expect(setup).ToHaveAttributeAsync("href", "/account/integration-credentials?tab=netclaw&tenantId=18");
@@ -439,6 +506,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
 
     private sealed class ChatFixture : INetclawApiService
     {
+        public string PrimaryTenantName { get; init; } = "Operations";
         public const string FirstDraft = "First fragment.";
         public const string SecondDraft = "First fragment. The next fragment arrives.";
         public const string DiskTable = "| Host | Total | Used | Free | Used % | Sample time (UTC) |\n| :--- | ---: | ---: | ---: | ---: | :---: |\n| node-01 | 39.2 GiB | 21.4 GiB | **17.8 GiB** | 54.7% | `16:40:36` |";
@@ -469,7 +537,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         public int Creates => Volatile.Read(ref _creates);
         public int Sends => Volatile.Read(ref _sends);
         public Task<IReadOnlyList<NetclawTenantDto>> TenantsAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<NetclawTenantDto>>([new(17, "Operations", true, true), new(18, "Service desk", true, true)]);
+            Task.FromResult<IReadOnlyList<NetclawTenantDto>>([new(17, PrimaryTenantName, true, true), new(18, "Service desk", true, true)]);
         public Task<NetclawConnectionDto> ConnectionAsync(int tenantId, CancellationToken ct = default) => Task.FromResult(
             new NetclawConnectionDto(_id, tenantId, 1, tenantId == 17, "https://netclaw.example.test", tenantId == 17, DateTimeOffset.UtcNow, true, null));
         public Task<IReadOnlyList<InvestigationSummaryDto>> ListChatsAsync(int tenantId, CancellationToken ct = default) =>

@@ -13,16 +13,10 @@
 
 <PageTitle>AI Ops · Prompts</PageTitle>
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="BeforeNavigationAsync" />
-<main class="prompt-library" data-testid="prompt-library">
-    <WorkspaceHeader Area="WorkspaceArea.AiOps" TenantId="_tenant" RequestedTenantId="RequestedTenant">
-        <TenantContext>
-            <div class="prompt-tenant-field">
-                <MudSelect T="int" Label="Tenant" Value="_tenant" ValueChanged="ChooseTenant" Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="@(_tenants.Count == 0)" data-testid="prompt-tenant">
-                    @foreach (var tenant in _tenants) { <MudSelectItem T="int" Value="tenant.TenantId">@tenant.TenantName</MudSelectItem> }
-                </MudSelect>
-            </div>
-        </TenantContext>
-    </WorkspaceHeader>
+<main class="prompt-library ai-ops-workspace" data-testid="prompt-library">
+    <AiOpsWorkspaceHeader TenantId="_tenant" RequestedTenantId="RequestedTenant" TenantChanged="ChooseTenant"
+                          TestId="prompt-tenant"
+                          Tenants="@_tenants.Select(tenant => (tenant.TenantId, tenant.TenantName)).ToArray()" />
     <div class="prompt-toolbar" aria-label="Prompt actions">
         <div class="prompt-search-field">
             <MudTextField T="string" Label="Search prompts" @bind-Value="_search" Immediate="true" MaxLength="128" Margin="Margin.Dense" Variant="Variant.Outlined" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" OnKeyDown="SearchKeyDownAsync" />

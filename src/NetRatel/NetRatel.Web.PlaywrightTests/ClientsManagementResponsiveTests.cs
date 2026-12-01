@@ -1517,6 +1517,55 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
         });
     }
 
+    public async Task<IBrowserContext> OpenAt200PercentZoomAsync()
+    {
+        var playwright = _playwright ?? throw new InvalidOperationException("Playwright was not initialized.");
+        var context = await playwright.Chromium.LaunchPersistentContextAsync("", new()
+        {
+            Channel = "chromium",
+            Headless = true,
+            ExecutablePath = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_CHROMIUM_PATH"),
+            Locale = "en-US",
+            ViewportSize = ViewportSize.NoViewport,
+            Args = ["--window-size=1280,888"]
+        });
+        try
+        {
+            var settings = context.Pages.Single();
+            await settings.GotoAsync("chrome://settings/appearance");
+            await settings.GetByRole(AriaRole.Combobox, new() { Name = "Page zoom" }).SelectOptionAsync(new SelectOptionValue { Label = "200%" });
+            return context;
+        }
+        catch
+        {
+            await context.DisposeAsync();
+            throw;
+        }
+    }
+
+    public static async Task CaptureViewportAsync(IPage page, string path, bool nativeZoom)
+    {
+        if (!nativeZoom)
+        {
+            await page.ScreenshotAsync(new() { Path = path });
+            return;
+        }
+
+        // Capture the full browser surface. Playwright's viewport-sized screenshot
+        // uses CSS dimensions and clips the visible surface at native page zoom.
+        var session = await page.Context.NewCDPSessionAsync(page);
+        try
+        {
+            var capture = await session.SendAsync("Page.captureScreenshot", new Dictionary<string, object> { ["format"] = "png" });
+            var data = capture?.GetProperty("data").GetString() ?? throw new InvalidOperationException("Chromium returned no screenshot.");
+            await File.WriteAllBytesAsync(path, Convert.FromBase64String(data));
+        }
+        finally
+        {
+            await session.DetachAsync();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         try
@@ -1536,6 +1585,7 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
 [Route("/clients/mgmt")]
 [Route("/tenants")]
 [Route("/clients")]
+[Route("/software-inventory")]
 [Route("/flows")]
 [Route("/monitoring")]
 [Route("/sensors")]
@@ -1547,6 +1597,7 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
 [Route("/tasks/new")]
 [Route("/notifications")]
 [Route("/jobs")]
+[Route("/requests")]
 [Route("/jobs/42/runs/9")]
 [Route("/account/integration-credentials")]
 [Route("/admin/operator-policies")]

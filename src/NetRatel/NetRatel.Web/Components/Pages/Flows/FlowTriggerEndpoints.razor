@@ -1,0 +1,112 @@
+@using NetRatel.Shared.Contracts.Flows
+@using NetRatel.Web.Services.Flows
+@implements IDisposable
+@inject IFlowApiService Api
+
+<div class="flow-dialog-toolbar">
+    <label>Endpoint authority
+        <select @bind="_family" @bind:after="CheckAvailabilityAsync" data-testid="flow-trigger-target-family">
+            <option value="@FlowExecutionSourceKind.Job">Job authority</option>
+            <option value="@FlowExecutionSourceKind.Script">Script authority</option>
+        </select>
+    </label>
+    <label><input type="checkbox" @bind="_selectedOnly" data-testid="flow-endpoints-selected-only" /> Selected only</label>
+    <span role="status">@Ids.Count / @FlowGraphV2Limits.MaximumSelectedDefinitions selected
+        @if (_availability.Values.Count(item => !item.Eligible) is > 0 and var unavailable) { <span> · @unavailable unavailable</span> }
+    </span>
+</div>
+@if (_error is not null) { <p role="alert">@_error</p> }
+@if (_availabilityError) { <p role="status">Endpoint availability could not be checked. Your selections are retained.</p><MudButton Size="Size.Small" OnClick="CheckAvailabilityAsync">Retry availability</MudButton> }
+@if (_selectedOnly)
+{
+    @if (_checking) { <p role="status">Checking selected endpoints…</p> }
+    @if (Ids.Count == 0) { <p>No endpoints selected. The subscription uses all authorized endpoints.</p> }
+    <div class="flow-dialog-options">
+        @foreach (var id in Ids)
+        {
+            var item = _availability.GetValueOrDefault(id);
+            <div class="flow-dialog-option" @key="id" data-testid="flow-trigger-target">
+                <strong>@(item?.Target.DisplayName ?? item?.Target.HostName ?? "Endpoint name unavailable")</strong>
+                <small>@(item is null ? "Availability unverified" : item.Eligible ? "Catalogue eligible" : "Unavailable for this authority")</small>
+                <details><summary>Endpoint ID</summary>@id</details>
+                @if (!ReadOnly) { <button type="button" @onclick="() => Remove(id)">Remove</button> }
+            </div>
+        }
+    </div>
+}
+else
+{
+    <FlowExecutionTargetPicker @key="_family" TenantId="TenantId" NodeId="NodeId" SourceKind="_family"
+                               SelectionDisabled="ReadOnly" Active="Ids" Selected="ToggleAsync" />
+}
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public Guid NodeId { get; set; }
+    [Parameter, EditorRequired] public FlowExecutionTriggerSettingsDto Value { get; set; } = default!;
+    [Parameter] public EventCallback<FlowExecutionTriggerSettingsDto> Changed { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    private IReadOnlyList<Guid> Ids => Value.AgentIds ?? [];
+    private FlowExecutionSourceKind _family;
+    private bool _selectedOnly, _availabilityError, _checking;
+    private string? _error;
+    private CancellationTokenSource? _lookup;
+    private Dictionary<Guid, FlowExecutionTargetSelectionDto> _availability = [];
+
+    protected override Task OnInitializedAsync()
+    {
+        _family = Value.Sources.Contains(FlowExecutionSourceKind.Script) && !Value.Sources.Contains(FlowExecutionSourceKind.Job)
+            ? FlowExecutionSourceKind.Script : FlowExecutionSourceKind.Job;
+        _selectedOnly = ReadOnly;
+        return CheckAvailabilityAsync();
+    }
+
+    private async Task CheckAvailabilityAsync()
+    {
+        _lookup?.Cancel();
+        _availability.Clear();
+        _availabilityError = false;
+        var ids = Ids.ToArray();
+        if (ids.Length == 0) return;
+        using var lookup = new CancellationTokenSource();
+        _lookup = lookup;
+        _checking = true;
+        try
+        {
+            var selected = await Api.GetSelectedExecutionTargetsAsync(TenantId, _family, ids, lookup.Token);
+            if (lookup.IsCancellationRequested || _lookup != lookup) return;
+            foreach (var entry in selected)
+                if (entry.Target.AgentId is { } id && Ids.Contains(id))
+                    _availability[id] = entry;
+        }
+        catch (OperationCanceledException) when (lookup.IsCancellationRequested) { return; }
+        catch (Exception error) when (error is HttpRequestException or NotSupportedException)
+        {
+            if (_lookup == lookup && !lookup.IsCancellationRequested) _availabilityError = true;
+        }
+        finally
+        {
+            if (_lookup == lookup) { _lookup = null; _checking = false; }
+        }
+    }
+    private Task ToggleAsync(FlowExecutionTargetDto target)
+    {
+        if (ReadOnly || target.AgentId is not { } id || id == Guid.Empty) return Task.CompletedTask;
+        if (Ids.Contains(id)) return Remove(id);
+        if (Ids.Count >= FlowGraphV2Limits.MaximumSelectedDefinitions)
+        {
+            _error = "The endpoint selection limit was reached.";
+            return Task.CompletedTask;
+        }
+        _error = null;
+        _availability[id] = new(target, true);
+        return Changed.InvokeAsync(Value with { AgentIds = [.. Ids, id] });
+    }
+    private Task Remove(Guid id)
+    {
+        _error = null;
+        _availability.Remove(id);
+        return Changed.InvokeAsync(Value with { AgentIds = Ids.Where(item => item != id).ToArray() });
+    }
+    public void Dispose() => _lookup?.Cancel();
+}

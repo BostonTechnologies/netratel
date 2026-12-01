@@ -12,6 +12,7 @@ public static class FlowPersistenceModel
             entity.HasAlternateKey(row => new { row.TenantId, row.Id });
             entity.Property(row => row.Name).HasMaxLength(128).IsRequired();
             entity.Property(row => row.DeletedBy).HasMaxLength(256);
+            entity.Property(row => row.PublishedDraftIdentity).HasMaxLength(64);
             entity.Property(row => row.DraftJson).HasColumnType("jsonb").IsRequired();
             entity.Property(row => row.Revision).IsConcurrencyToken(); entity.HasIndex(row => new { row.TenantId, row.UpdatedAtUtc });
         });
@@ -20,6 +21,7 @@ public static class FlowPersistenceModel
             entity.ToTable("FlowVersions"); entity.HasKey(row => row.Id); entity.HasAlternateKey(row => new { row.TenantId, row.Id });
             entity.Property(row => row.GraphJson).HasColumnType("jsonb").IsRequired();
             entity.Property(row => row.ConfigurationHash).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.SourceDraftIdentity).HasMaxLength(64);
             entity.Property(row => row.PublishedBy).HasMaxLength(256).IsRequired();
             entity.HasIndex(row => new { row.TenantId, row.FlowId, row.VersionNumber }).IsUnique();
             entity.HasOne<FlowDefinitionRecord>().WithMany().HasForeignKey(row => new { row.TenantId, row.FlowId }).HasPrincipalKey(row => new { row.TenantId, row.Id }).OnDelete(DeleteBehavior.Restrict);

@@ -2,6 +2,15 @@
 
 Flows connect monitoring alerts and execution outcomes to typed decisions, investigation, permitted library scripts or jobs, and incidents or notifications. Automatic RatelDesk delivery requires an authorized connector with verified atomic idempotency. Discord and Slack use separately configured incoming webhooks; see [notification connectors](../integrations/NOTIFICATION-CONNECTORS.md).
 
+## Configure and publish a flow
+
+**New flow** opens a template library with search, category and AI requirements. Blank flow and every starter create disabled, unpublished drafts. Review the listed tenant prerequisites before publishing.
+
+Node settings show configuration summaries and validation cues. Open **Manage** or **Select** to browse choices or edit collections. **Apply** commits the selection as one undoable edit. **Cancel** and Escape discard staged edits. The editor hosts these dialogs in fullscreen and restores focus to the launching control when available. Immutable versions support authorized inspection. A RatelDesk report preview uses synthetic data and a script-disabled report frame.
+
+Use **Save draft** to keep edits in the draft. **Save and publish** saves the editor snapshot, validates the confirmed draft and publishes that exact revision. The status shows which immutable version is current, whether the draft has newer changes, and the execution enabled state. Open **View vN** to inspect the stored graph and resolved bindings. If a publication receipt or metadata refresh is interrupted, use **Refresh publication status** to reconcile it before another publication. Legacy versions may lack draft provenance. Publication preserves the execution enabled setting.
+
+
 ## Find and manage flows
 
 The management table queries the selected authorized tenant on the server. Name search is trimmed, case insensitive and literal (including `%`, `_` and backslash), with a 128-character bound. Enabled and publication filters are independent: published means an immutable published version exists, regardless of enablement, later draft edits or run outcome. Sort by name, updated time or latest-run time; each order has a stable flow-ID tie-break. Latest run means run creation time descending, then run ID descending; flows without runs sort last in either direction.

@@ -1,0 +1,11 @@
+<div class="fleet-workspace" @attributes="Attributes">
+    <WorkspaceHeader Area="WorkspaceArea.Fleet" />
+    <div class="fleet-workspace-content">
+        @ChildContent
+    </div>
+</div>
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? Attributes { get; set; }
+}

@@ -23,11 +23,49 @@ public sealed class FlowOverhaulTemplateTests
         Assert.All(graph.Nodes.Where(node => node.Kind is FlowNodeKind.RunJob or FlowNodeKind.RunLibraryScript),
             node => Assert.Null(node.ExecutionAction));
 
+        if (templateId == FlowOverhaulTemplates.Blank)
+        {
+            Assert.Empty(graph.Nodes);
+            Assert.Empty(graph.Edges);
+            return;
+        }
         var configured = ConfigureSynthetic(graph);
         var complete = configured.SchemaVersion == 1 ? FlowGraphValidator.ValidatePublished(configured) : FlowGraphV2Validator.ValidatePublished(configured);
         Assert.True(complete.Valid, string.Join(", ", complete.Issues.Select(issue => issue.Code)));
         var bytes = JsonSerializer.Serialize(configured);
         Assert.Equal(bytes, JsonSerializer.Serialize(JsonSerializer.Deserialize<FlowGraphDto>(bytes)));
+    }
+
+    [Theory]
+    [InlineData(FlowOverhaulTemplates.JobFailureNotification, FlowExecutionSourceKind.Job)]
+    [InlineData(FlowOverhaulTemplates.RequestFailureNotification, FlowExecutionSourceKind.Request)]
+    [InlineData(FlowOverhaulTemplates.RequestFailureIncident, FlowExecutionSourceKind.Request)]
+    [InlineData(FlowOverhaulTemplates.JobFailureInvestigation, FlowExecutionSourceKind.Job)]
+    [InlineData(FlowOverhaulTemplates.AlertInvestigation, null)]
+    public void Failure_starters_preview_original_evidence_and_keep_unavailable_investigations_explicit(
+        string templateId, FlowExecutionSourceKind? family)
+    {
+        var graph = ConfigureSynthetic(FlowOverhaulTemplates.CreateDraft(templateId));
+        var now = DateTimeOffset.UtcNow;
+        var input = family is { } source ? new FlowExecutionEventDto(Guid.NewGuid(), Guid.NewGuid(), 17, source,
+            new("91", "Synthetic definition"), "117", "attempt-1", new(null, "Synthetic endpoint"),
+            FlowExecutionOutcome.Failed, "Failed", now, now) : null;
+        var ai = graph.Nodes.SingleOrDefault(node => node.Kind == FlowNodeKind.InvestigateWithAi);
+        var fixtures = ai is null ? Array.Empty<FlowPreviewFixtureDto>() :
+            new[] { new FlowPreviewFixtureDto(ai.Id, FlowNodeCatalogue.Unsupported) };
+        var result = FlowExecutionPreview.DryRun(new(graph, input,
+            family is null ? FlowTestData.EventData("Synthetic alert", 91) : null, fixtures), 17);
+        Assert.True(result.Valid, result.Code);
+        Assert.False(result.Skipped);
+        Assert.NotNull(result.Incident);
+        Assert.Contains(result.Trace!.Steps, step =>
+            graph.Nodes.Any(node => node.Id == step.NodeId && (node.Kind is FlowNodeKind.CreateIncident or FlowNodeKind.ActionGroup)));
+        if (ai is not null)
+        {
+            Assert.Contains("No confirmed investigation findings", result.Incident.Description, StringComparison.Ordinal);
+            Assert.DoesNotContain("Findings:", result.Incident.Description, StringComparison.Ordinal);
+            Assert.Equal(FlowNodeCatalogue.Unsupported, result.Trace.Steps.Single(step => step.NodeId == ai.Id).SelectedPort);
+        }
     }
 
     [Fact]
@@ -107,7 +145,7 @@ public sealed class FlowOverhaulTemplateTests
                     { PinnedSnapshotReference = "synthetic-test-pin", Parameters = [] } };
             if (node.ExecutionTrigger?.Scope == FlowExecutionScope.SelectedDefinitions)
                 node = node with { ExecutionTrigger = node.ExecutionTrigger with
-                    { DefinitionReferences = [new(FlowExecutionSourceKind.Script, "91")] } };
+                    { DefinitionReferences = [new(node.ExecutionTrigger.Sources.Single(), "91")] } };
             return node;
         }).ToArray()
     };

@@ -41,6 +41,26 @@ public sealed class FlowExecutionDefinitionCatalog(OrchestratorDbContext db, IFl
             rows.Length > limit ? rows[limit - 1].Id.ToString(CultureInfo.InvariantCulture) : null);
     }
 
+    public async Task<IReadOnlyList<FlowExecutionDefinitionOptionDto>> GetSelectedAsync(int tenantId,
+        FlowExecutionAuthorityDto authority, FlowExecutionSourceKind sourceKind, IReadOnlyList<string> ids,
+        CancellationToken cancellationToken = default)
+    {
+        await RequireAsync(tenantId, authority, sourceKind, cancellationToken);
+        if (ids.Count is < 1 or > FlowGraphV2Limits.MaximumSelectedDefinitions)
+            throw new ArgumentException("Selected definition identifiers exceed their bound.");
+        var selected = new Dictionary<long, string>();
+        foreach (var id in ids)
+            if (Parse(id, out var parsed)) selected.TryAdd(parsed, id);
+        var keys = selected.Keys.ToArray();
+        var rows = sourceKind == FlowExecutionSourceKind.Job
+            ? await db.Jobs.AsNoTracking().Where(job => job.TenantId == tenantId && keys.Contains(job.Id))
+                .Select(job => new Row(job.Id, job.Name, null, null)).ToArrayAsync(cancellationToken)
+            : await db.Scripts.AsNoTracking().Where(script => keys.Contains(script.Id))
+                .Select(script => new Row(script.Id, script.Name, null, script.SourceRevision)).ToArrayAsync(cancellationToken);
+        return rows.Select(row => new FlowExecutionDefinitionOptionDto(sourceKind,
+            new(selected[row.Id], row.Name, row.Revision?.ToString(CultureInfo.InvariantCulture)))).ToArray();
+    }
+
     public async Task<FlowExecutionActionSettingsDto?> GetAsync(int tenantId, FlowExecutionAuthorityDto authority,
         FlowExecutionSourceKind sourceKind, string definitionId, CancellationToken cancellationToken = default)
     {

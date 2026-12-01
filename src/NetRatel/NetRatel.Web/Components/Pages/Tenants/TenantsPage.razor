@@ -24,8 +24,7 @@
 
 <PageTitle>Tenants · Fleet</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.False" Class="mt-4">
-    <div class="mb-3"><WorkspaceHeader Area="WorkspaceArea.Fleet" /></div>
+<FleetWorkspace>
     @if (IsScopedEntry || _profileListUnavailable)
     {
         <MudPaper Class="pa-3">
@@ -205,7 +204,7 @@
         </MudPaper>
     </MudStack>
     }
-</MudContainer>
+</FleetWorkspace>
 
 <style>
     .tenants-search {

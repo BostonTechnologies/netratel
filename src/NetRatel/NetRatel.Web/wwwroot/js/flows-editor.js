@@ -204,6 +204,10 @@ export function attachShell(id, reference) {
     };
     const editingSpace = event => {
         if (state.disposed || !root.isConnected || event.code !== 'Space' || !root.querySelector('.flow-canvas-panel')) return;
+        if (root.querySelector('dialog[open]')) {
+            event.stopImmediatePropagation();
+            return;
+        }
         const title = event.target.closest?.('.flow-node-title');
         if (title && root.contains(title)) {
             event.preventDefault(); event.stopImmediatePropagation();
@@ -281,4 +285,60 @@ export function closePreview(shellId, previewId) {
     const state = shells.get(shellId);
     document.getElementById(previewId)?.close();
     state?.root.querySelector('[data-testid="flow-dry-run-toggle"]')?.focus({ preventScroll: true });
+}
+
+const configurationDialogs = new WeakMap();
+
+export function openConfigurationDialog(dialog, reference) {
+    if (!dialog?.isConnected || dialog.open) return;
+    const launcher = document.activeElement;
+    const restoreFocus = () => {
+        if (launcher instanceof HTMLElement && launcher.isConnected && !launcher.matches(':disabled')) {
+            launcher.focus({ preventScroll: true });
+        }
+    };
+    const cleanup = () => {
+        observer.disconnect();
+        dialog.removeEventListener('close', dismissed);
+        dialog.removeEventListener('cancel', cancel);
+        dialog.removeEventListener('keydown', trapTab);
+        configurationDialogs.delete(dialog);
+    };
+    const dismissed = () => {
+        cleanup();
+        restoreFocus();
+        reference.invokeMethodAsync('ConfigurationDialogDismissed').catch(() => {});
+    };
+    const cancel = event => { if (dialog.dataset.dismissDisabled === 'true') event.preventDefault(); };
+    const trapTab = event => {
+        if (event.key !== 'Tab' || event.target.closest('dialog[open]') !== dialog) return;
+        const items = [...dialog.querySelectorAll('button, input, select, textarea, a[href], summary, iframe, [tabindex]')]
+            .filter(item => item.tabIndex >= 0 && !item.matches(':disabled') && item.getClientRects().length &&
+                item.closest('dialog[open]') === dialog);
+        const boundary = event.shiftKey ? items[0] : items.at(-1);
+        if (document.activeElement === boundary || !items.includes(document.activeElement)) {
+            event.preventDefault();
+            (event.shiftKey ? items.at(-1) : items[0])?.focus();
+        }
+    };
+    const observer = new MutationObserver(() => {
+        if (!dialog.isConnected) {
+            cleanup();
+            restoreFocus();
+        }
+    });
+    dialog.addEventListener('close', dismissed);
+    dialog.addEventListener('cancel', cancel);
+    dialog.addEventListener('keydown', trapTab);
+    observer.observe(document.body, { childList: true, subtree: true });
+    configurationDialogs.set(dialog, { cleanup, restoreFocus });
+    dialog.showModal();
+    dialog.querySelector('[data-flow-dialog-title]')?.focus({ preventScroll: true });
+}
+
+export function closeConfigurationDialog(dialog) {
+    const state = configurationDialogs.get(dialog);
+    state?.cleanup();
+    dialog?.close();
+    state?.restoreFocus();
 }

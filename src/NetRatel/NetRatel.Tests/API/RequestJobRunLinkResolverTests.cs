@@ -74,6 +74,18 @@ public sealed class RequestJobRunLinkResolverTests
             .Equal(4124, 4000, 5000);
     }
 
+    [Fact]
+    public void Resolve_Uses_Only_Links_Within_The_Request_Tenant()
+    {
+        var request = CreateRequest(rundeckExecutionId: "4124", logs: ["Callback for JobRun 4000."]);
+        var foreign = CreateRun(4124, 4) with { TenantId = 2 };
+        var local = CreateRun(4000, 3);
+        RequestJobRunLinkResolver.Resolve(request, new Dictionary<ulong, JobRunInfo>
+        {
+            [foreign.Id] = foreign, [local.Id] = local
+        }).Should().Be(local);
+    }
+
     private static RequestInfo CreateRequest(
         string? rundeckExecutionId = null,
         IReadOnlyList<string>? logs = null,
@@ -90,7 +102,8 @@ public sealed class RequestJobRunLinkResolverTests
             "{}",
             logs ?? Array.Empty<string>(),
             DateTimeOffset.UtcNow.AddMinutes(-2),
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            TargetTenantId: 1);
 
     private static JobRunInfo CreateRun(ulong runId, ulong jobId)
         => new(

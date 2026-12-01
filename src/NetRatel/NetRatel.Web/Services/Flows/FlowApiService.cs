@@ -33,6 +33,9 @@ public interface IFlowApiService
         Task.FromException<IReadOnlyList<FlowTemplateDescriptorDto>>(new NotSupportedException("Flow templates are unavailable."));
     Task<FlowDefinitionDto> CreateFromTemplateAsync(int tenantId, FlowCreateFromTemplateRequest request, CancellationToken token = default) =>
         Task.FromException<FlowDefinitionDto>(new NotSupportedException("Flow templates are unavailable."));
+    Task<IReadOnlyList<FlowExecutionDefinitionOptionDto>> GetSelectedExecutionDefinitionsAsync(int tenantId, FlowExecutionSourceKind sourceKind,
+        IReadOnlyList<string> ids, CancellationToken token = default) =>
+        Task.FromException<IReadOnlyList<FlowExecutionDefinitionOptionDto>>(new NotSupportedException("Selected definition metadata is unavailable."));
     Task<IReadOnlyList<FlowExecutionTargetSelectionDto>> GetSelectedExecutionTargetsAsync(int tenantId, FlowExecutionSourceKind sourceKind,
         IReadOnlyList<Guid> ids, CancellationToken token = default) =>
         Task.FromException<IReadOnlyList<FlowExecutionTargetSelectionDto>>(new NotSupportedException("Selected endpoint metadata is unavailable."));
@@ -146,6 +149,14 @@ public sealed class FlowApiService(IHttpClientFactory factory) : IFlowApiService
         if (!string.IsNullOrEmpty(afterId)) path += "&afterId=" + Uri.EscapeDataString(afterId);
         return SendAsync<FlowExecutionTargetsPageDto>(HttpMethod.Get, path, null, token);
     }
+    public Task<IReadOnlyList<FlowExecutionDefinitionOptionDto>> GetSelectedExecutionDefinitionsAsync(int tenantId,
+        FlowExecutionSourceKind sourceKind, IReadOnlyList<string> ids, CancellationToken token = default)
+    {
+        var path = $"{Root(tenantId)}/execution-definitions/selected?sourceKind={Uri.EscapeDataString(sourceKind.ToString())}" +
+            string.Concat(ids.Select(id => "&ids=" + Uri.EscapeDataString(id)));
+        return SendAsync<IReadOnlyList<FlowExecutionDefinitionOptionDto>>(HttpMethod.Get, path, null, token);
+    }
+
     public async Task<FlowExecutionActionSettingsDto> GetExecutionDefinitionAsync(int tenantId, FlowExecutionSourceKind sourceKind,
         string definitionId, CancellationToken token = default)
     {

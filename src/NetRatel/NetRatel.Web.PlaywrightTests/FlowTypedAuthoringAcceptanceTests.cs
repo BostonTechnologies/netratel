@@ -293,7 +293,7 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         await OpenAsync(page, fixture);
         await page.GetByTestId("flows-new").ClickAsync();
         await page.GetByTestId("flow-create-name").FillAsync("Synthetic typed authoring");
-        await page.GetByTestId("flow-create-blank").ClickAsync();
+        await page.GetByTestId("flow-create-confirm").ClickAsync();
         await page.GetByTestId("flow-upgrade-draft").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-palette-RerunOriginalExecution")).ToBeVisibleAsync();
         await Assertions.Expect(page.GetByTestId("flow-palette-InvestigateWithAi")).ToContainTextAsync("Investigate failure");
@@ -306,30 +306,44 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         await PositionSelectedAsync(page, FlowNodeKind.ExecutionEvent, 40, 90);
         await page.GetByTestId("flow-trigger-preset").SelectOptionAsync(nameof(FlowExecutionSourceKind.Job));
         await page.GetByTestId("flow-trigger-scope").SelectOptionAsync("2");
+        await page.GetByTestId("flow-trigger-manage-definitions").ClickAsync();
         await ChooseDefinitionAsync(page, "source", metadata.SourceJob.Definition.Id, metadata.SourceJob.Definition.Name!);
+        await page.GetByTestId("flow-definitions-selected-only").CheckAsync();
         await Assertions.Expect(page.GetByTestId("flow-trigger-definition")).ToContainTextAsync("Synthetic source job");
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
 
         await page.GetByTestId("flow-add-RunJob").ClickAsync();
         await PositionSelectedAsync(page, FlowNodeKind.RunJob, 410, 90);
+        await page.GetByTestId("flow-change-execution-definition").ClickAsync();
         await ChooseDefinitionAsync(page, "maintenance", metadata.Job.Definition.Id, metadata.Job.Definition.Name!);
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-job-bound-target")).ToContainTextAsync("Bound synthetic repair endpoint");
         await Assertions.Expect(page.GetByTestId("flow-script-target-mode")).ToHaveCountAsync(0);
+        await page.GetByTestId("flow-manage-execution-inputs").ClickAsync();
         await MapEventInputAsync(page, "event.definition.name");
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
         var evidence = EvidenceRoot(); Directory.CreateDirectory(evidence);
         await page.ScreenshotAsync(new() { Path = Path.Combine(evidence, "flows-v2-job-bound-target.png"), FullPage = true, Animations = ScreenshotAnimations.Disabled });
 
         await page.GetByTestId("flow-add-RunLibraryScript").ClickAsync();
         await PositionSelectedAsync(page, FlowNodeKind.RunLibraryScript, 780, 90);
+        await page.GetByTestId("flow-change-execution-definition").ClickAsync();
         await ChooseDefinitionAsync(page, "diagnostic", metadata.Script.Definition.Id, metadata.Script.Definition.Name!);
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-script-target-mode")).ToHaveValueAsync("event");
+        await page.GetByTestId("flow-manage-execution-inputs").ClickAsync();
         await MapEventInputAsync(page, "event.reason");
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
 
         await page.GetByTestId("flow-add-MapIncident").ClickAsync();
         await PositionSelectedAsync(page, FlowNodeKind.MapIncident, 410, 500);
+        await page.GetByTestId("flow-manage-mapping-values").ClickAsync();
         await page.GetByTestId("flow-mapping-alias").FillAsync("failureReason");
         await page.GetByTestId("flow-mapping-alias").PressAsync("Tab");
         await page.GetByTestId("flow-mapping-add-binding").ClickAsync();
         await MapEventInputAsync(page, "event.reason");
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-mapping-fields")).ToContainTextAsync("1 configured values");
         await page.GetByTestId("flow-mapping-title").FillAsync("Synthetic {input.failureReason}");
         await page.GetByTestId("flow-mapping-title").PressAsync("Tab");
         await page.GetByTestId("flow-mapping-description").FillAsync("Original definition: {definitionName}");
@@ -372,6 +386,7 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         Assert.Equal("9007199254740995", script.ExecutionAction!.Definition.Id); Assert.Null(script.ExecutionAction.Target);
         Assert.Equal("event.reason", mapping.Inputs!["failureReason"].Path);
         Assert.Equal("Synthetic {input.failureReason}", mapping.Mapping!.TitleTemplate);
+        Assert.Equal("Original definition: {definitionName}", mapping.Mapping.DescriptionTemplate);
         Assert.Equal(1, saved.Draft.Nodes.Single(node => node.Kind == FlowNodeKind.RerunOriginalExecution).Rerun!.MaximumAttempts);
 
         await page.GetByTestId("flow-close").ClickAsync();
@@ -384,10 +399,14 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         await page.GetByTestId("flow-select-node").SelectOptionAsync(job.Id.ToString());
         await page.GetByTestId("flow-properties-toggle").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-job-bound-target")).ToContainTextAsync("Bound synthetic repair endpoint");
+        await page.GetByTestId("flow-manage-execution-inputs").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-binding-event")).ToHaveValueAsync("event.definition.name");
+        await page.Keyboard.PressAsync("Escape");
         await page.GetByTestId("flow-select-node").SelectOptionAsync(mapping.Id.ToString());
         await Assertions.Expect(page.GetByTestId("flow-mapping-title")).ToHaveValueAsync("Synthetic {input.failureReason}");
+        await page.GetByTestId("flow-manage-mapping-values").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-binding-event")).ToHaveValueAsync("event.reason");
+        await page.Keyboard.PressAsync("Escape");
         Assert.True(fixture.FlowsData.CapabilityReads >= 2);
         Assert.Contains(fixture.FlowsData.ExecutionSearches, request => request.Source == FlowExecutionSourceKind.Job && request.Search == "maintenance");
         Assert.Contains(fixture.FlowsData.ExecutionSearches, request => request.Source == FlowExecutionSourceKind.Script && request.Search == "diagnostic");

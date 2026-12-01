@@ -1,0 +1,25 @@
+@using NetRatel.Shared.Contracts.Flows
+
+<FlowConfiguration TValue="Guid?" Value="SelectedId" Changed="Changed" ReadOnly="ReadOnly"
+                   ContextKey="@((TenantId, Kind, Revision))" Summary="@Summary" Label="Select connector"
+                   Title="@FlowActionGroupFields.KindLabel(Kind)" LauncherId="@LauncherId"
+                   Description="Choose an authorized destination for this tenant.">
+    <ChildContent Context="draft">
+        <FlowConnectorOptions Items="Available" SelectedId="draft.Value" Changed="draft.Stage" ReadOnly="ReadOnly" />
+    </ChildContent>
+</FlowConfiguration>
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public FlowActionKind Kind { get; set; }
+    [Parameter] public Guid? SelectedId { get; set; }
+    [Parameter] public long? Revision { get; set; }
+    [Parameter] public IReadOnlyList<FlowConnectorReferenceDto> Targets { get; set; } = [];
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public string? LauncherId { get; set; }
+    [Parameter] public EventCallback<Guid?> Changed { get; set; }
+    private FlowConnectorReferenceDto[] Available => Targets.Where(target => target.TenantId == TenantId && target.Kind == Kind).OrderBy(target => target.Name).ToArray();
+    private string Summary => Available.FirstOrDefault(target => target.Id == SelectedId) is { } target
+        ? $"{target.Name} · revision {Revision?.ToString() ?? "unavailable"}"
+        : SelectedId is null ? "No connector selected" : "Saved connector unavailable";
+}

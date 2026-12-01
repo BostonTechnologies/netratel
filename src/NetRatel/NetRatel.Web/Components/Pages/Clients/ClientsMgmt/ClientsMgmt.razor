@@ -18,8 +18,7 @@
 }
 <NavigationLock OnBeforeInternalNavigation="GuardAutomationNavigationAsync" ConfirmExternalNavigation="@_automationDirty" />
 <PageTitle>Install &amp; Update · Fleet</PageTitle>
-<div class="client-mgmt-workspace" data-testid="client-management-workspace">
-<WorkspaceHeader Area="WorkspaceArea.Fleet" />
+<FleetWorkspace data-testid="client-management-workspace">
 <header class="client-mgmt-header" data-testid="client-management-header">
     <MudStack Row="true" Class="flex-wrap client-mgmt-header-actions" Spacing="1">
         <MudButton @ref="_automationOpener" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Tune" OnClick="OpenAutomationDrawer" data-testid="automation-settings-button">Automation @if (_automationDirty) { <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="ml-1">Unsaved</MudChip> }</MudButton>
@@ -249,7 +248,7 @@
         </MudTabPanel>
     </MudTabs>
 </MudPaper>
-</div>
+</FleetWorkspace>
 
 <MudDrawer Anchor="Anchor.Right" Variant="DrawerVariant.Temporary" Width="min(560px, 100vw)"
            Open="_automationDrawerOpen" OpenChanged="OnAutomationDrawerChanged" OverlayAutoClose="false">
@@ -1274,7 +1273,6 @@
 }
 
 <style>
-    .client-mgmt-workspace { width: 100%; max-width: 1600px; margin: 0 auto; min-width: 0; }
     .client-mgmt-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; padding: .25rem .25rem .5rem; }
     .client-mgmt-identity { min-width: 0; }
     .client-mgmt-surface { border: 1px solid var(--mud-palette-divider); border-radius: var(--netratel-radius-surface, 7px); min-width: 0; }

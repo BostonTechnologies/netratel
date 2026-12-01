@@ -1,0 +1,119 @@
+@using NetRatel.Shared.Contracts.Flows
+@using NetRatel.Web.Services.Flows
+@implements IDisposable
+@inject IFlowApiService Api
+
+<div class="flow-dialog-toolbar">
+    <label><input type="checkbox" @bind="_selectedOnly" data-testid="flow-definitions-selected-only" /> Selected only</label>
+    <span role="status">@((Value.DefinitionReferences?.Count ?? 0) + (Value.DefinitionIds?.Count ?? 0)) / @FlowGraphV2Limits.MaximumSelectedDefinitions selected</span>
+</div>
+@if (_error is not null) { <p role="alert">@_error</p> }
+@if (_selectedOnly || Value.DefinitionIds is { Count: > 0 })
+{
+    @if (Value.DefinitionIds is { Count: > 0 })
+    {
+        <p>Remove legacy filters before adding new definition references.</p>
+    }
+    <div class="flow-dialog-options">
+        @foreach (var item in Value.DefinitionReferences ?? [])
+        {
+            var option = _availability.GetValueOrDefault((item.SourceKind, item.Id));
+            <div class="flow-dialog-option" @key="(item.SourceKind, item.Id)" data-testid="flow-trigger-definition">
+                <strong>@(option?.Definition.Name ?? item.Name ?? "Definition name unavailable")</strong>
+                <span>@FamilyName(item.SourceKind) @(option?.Definition.Revision is { } revision ? $"· Revision {revision}" : "")</span>
+                <small>@(option is not null ? "Available" : _checkedFamilies.Contains(item.SourceKind) || !Families.Contains(item.SourceKind)
+                    ? "Unavailable for this authority or source" : "Availability unverified")</small>
+                <details><summary>Definition ID</summary>@item.Id</details>
+                @if (!ReadOnly) { <button type="button" @onclick="() => Remove(item)">Remove</button> }
+            </div>
+        }
+        @foreach (var id in Value.DefinitionIds ?? [])
+        {
+            <div class="flow-dialog-option" @key="id">
+                <strong>Saved legacy definition filter</strong><details><summary>Definition ID</summary>@id</details>
+                @if (!ReadOnly) { <button type="button" @onclick="() => Changed.InvokeAsync(Value with { DefinitionIds = (Value.DefinitionIds ?? []).Where(item => item != id).ToArray() })">Remove</button> }
+            </div>
+        }
+    </div>
+    @if ((Value.DefinitionIds?.Count ?? 0) + (Value.DefinitionReferences?.Count ?? 0) == 0) { <p>No definitions selected.</p> }
+    @if (_availabilityError) { <p role="status">Some selections could not be checked. Their saved filters are retained.</p><MudButton Size="Size.Small" OnClick="CheckAvailabilityAsync">Retry availability</MudButton> }
+}
+else
+{
+    <label>Definition family
+        <select @bind="_family" data-testid="flow-trigger-definition-family">
+            @foreach (var family in Families)
+            { <option value="@family">@FamilyName(family)</option> }
+        </select>
+    </label>
+    <FlowExecutionDefinitionPicker @key="_family" TenantId="TenantId" NodeId="NodeId" SourceKind="_family"
+                                   SelectionDisabled="ReadOnly" Active="@(Value.DefinitionReferences ?? [])" Chosen="ToggleAsync" />
+}
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public Guid NodeId { get; set; }
+    [Parameter, EditorRequired] public FlowExecutionTriggerSettingsDto Value { get; set; } = default!;
+    [Parameter] public EventCallback<FlowExecutionTriggerSettingsDto> Changed { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    private FlowExecutionSourceKind _family;
+    private bool _selectedOnly, _availabilityError;
+    private string? _error;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Dictionary<(FlowExecutionSourceKind Family, string Id), FlowExecutionDefinitionOptionDto> _availability = [];
+    private readonly HashSet<FlowExecutionSourceKind> _checkedFamilies = [];
+    private IEnumerable<FlowExecutionSourceKind> Families => new[] { FlowExecutionSourceKind.Job, FlowExecutionSourceKind.Script }
+        .Where(family => FlowExecutionTriggerFields.SupportsDefinitionSource(family, Value.Sources));
+
+    protected override Task OnInitializedAsync()
+    {
+        _family = Families.FirstOrDefault(FlowExecutionSourceKind.Job);
+        _selectedOnly = ReadOnly || Value.DefinitionIds is { Count: > 0 };
+        return CheckAvailabilityAsync();
+    }
+
+    private async Task CheckAvailabilityAsync()
+    {
+        var token = _lifetime.Token;
+        _availabilityError = false;
+        foreach (var family in Families)
+        {
+            var ids = (Value.DefinitionReferences ?? []).Where(item => item.SourceKind == family).Select(item => item.Id).ToArray();
+            if (ids.Length == 0) continue;
+            try
+            {
+                var results = await Api.GetSelectedExecutionDefinitionsAsync(TenantId, family, ids, token);
+                if (token.IsCancellationRequested) return;
+                foreach (var result in results)
+                    if (result.SourceKind == family && result.Definition.Id is { } id && ids.Contains(id))
+                        _availability[(family, id)] = result;
+                _checkedFamilies.Add(family);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception error) when (error is HttpRequestException or NotSupportedException)
+            {
+                _availabilityError = true;
+            }
+        }
+    }
+
+    private Task ToggleAsync(FlowExecutionDefinitionOptionDto option)
+    {
+        if (ReadOnly || Value.DefinitionIds is { Count: > 0 } || option.Definition.Id is not { } id || !Families.Contains(option.SourceKind)) return Task.CompletedTask;
+        var selected = Value.DefinitionReferences ?? [];
+        _error = null;
+        if (selected.FirstOrDefault(item => item.SourceKind == option.SourceKind && item.Id == id) is { } existing) return Remove(existing);
+        if (selected.Count >= FlowGraphV2Limits.MaximumSelectedDefinitions)
+        {
+            _error = "The selection limit was reached.";
+            return Task.CompletedTask;
+        }
+        _availability[(option.SourceKind, id)] = option;
+        return Changed.InvokeAsync(Value with { DefinitionReferences = [.. selected, new(option.SourceKind, id) { Name = option.Definition.Name }] });
+    }
+    private Task Remove(FlowExecutionDefinitionReferenceDto definition) => ReadOnly ? Task.CompletedTask :
+        Changed.InvokeAsync(Value with { DefinitionReferences = (Value.DefinitionReferences ?? []).Where(item =>
+            item.SourceKind != definition.SourceKind || item.Id != definition.Id).ToArray() });
+    private static string FamilyName(FlowExecutionSourceKind family) => family == FlowExecutionSourceKind.Job ? "Job definitions" : "Library scripts";
+    public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); }
+}

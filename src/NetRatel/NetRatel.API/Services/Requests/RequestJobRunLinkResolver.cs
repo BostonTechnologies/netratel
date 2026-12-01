@@ -10,7 +10,7 @@ public static partial class RequestJobRunLinkResolver
     {
         foreach (var runId in EnumerateCandidateRunIds(request))
         {
-            if (runsById.TryGetValue(runId, out var run))
+            if (runsById.TryGetValue(runId, out var run) && run.TenantId == request.TargetTenantId)
             {
                 return run;
             }

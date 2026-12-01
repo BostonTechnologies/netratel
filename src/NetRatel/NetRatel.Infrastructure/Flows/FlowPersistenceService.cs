@@ -113,8 +113,9 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         if (row is null || row.DeletedAtUtc is not null) return new(FlowWriteDisposition.NotFound); if (row.Revision != request.ExpectedRevision) return new(FlowWriteDisposition.Conflict);
         if (row.PublishedVersionNumber >= FlowLimits.MaximumVersionsPerFlow) return new(FlowWriteDisposition.CapacityExceeded);
         var graph = Parse<FlowGraphDto>(row.DraftJson);
+        var sourceDraftIdentity = FlowGraphSerialization.DraftIdentity(row.Name, graph);
         if (graph.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
-            return await PublishSchemaTwoAsync(db, provider, row, graph, authority, transaction, ct).ConfigureAwait(false);
+            return await PublishSchemaTwoAsync(db, provider, row, graph, sourceDraftIdentity, authority, transaction, ct).ConfigureAwait(false);
         var validation = FlowGraphValidator.ValidateComplete(graph);
         if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code);
         var catalog = provider.GetRequiredService<IFlowConnectorCatalog>();
@@ -143,8 +144,9 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         if (graph is null) return new(FlowWriteDisposition.Invalid, Code: "ai-prompt-unavailable");
         if (!FlowGraphValidator.ValidatePublished(graph).Valid) return new(FlowWriteDisposition.Invalid, Code: "published-graph");
         var json = Serialize(graph); var version = new FlowVersionRecord { Id = Guid.NewGuid(), FlowId = flowId, TenantId = tenantId, VersionNumber = row.PublishedVersionNumber + 1,
-            GraphJson = json, ConfigurationHash = FlowContractValidation.Hash(Encoding.UTF8.GetBytes(json)), PublishedBy = authority.PrincipalId, PublishedAtUtc = clock.GetUtcNow() };
-        db.FlowVersions.Add(version); row.PublishedVersionId = version.Id; row.PublishedVersionNumber = version.VersionNumber; row.Revision++; row.UpdatedAtUtc = version.PublishedAtUtc;
+            GraphJson = json, ConfigurationHash = FlowContractValidation.Hash(Encoding.UTF8.GetBytes(json)), PublishedBy = authority.PrincipalId,
+            PublishedAtUtc = clock.GetUtcNow(), SourceDraftRevision = row.Revision, SourceDraftIdentity = sourceDraftIdentity };
+        db.FlowVersions.Add(version); SetPublishedVersion(row, version);
         Audit(db, row, authority.PrincipalId, "version-published"); await db.SaveChangesAsync(ct).ConfigureAwait(false); if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
         return new(FlowWriteDisposition.Stored, Version(version));
     });
@@ -289,9 +291,32 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
     private static bool ValidActor(string id) => FlowGraphValidator.IsBoundedText(id, 256);
     private void Audit(OrchestratorDbContext db, FlowDefinitionRecord row, string actor, string operation) => db.FlowAudits.Add(new()
     { Id = Guid.NewGuid(), TenantId = row.TenantId, FlowId = row.Id, Revision = row.Revision, ActorId = actor, Operation = operation, AtUtc = clock.GetUtcNow() });
-    private static FlowDefinitionDto Definition(FlowDefinitionRecord row, FlowRunRecord? run = null) => new(row.Id, row.TenantId, row.Name, row.Revision, row.Enabled,
-        Parse<FlowGraphDto>(row.DraftJson), row.PublishedVersionId, row.PublishedVersionNumber, row.UpdatedAtUtc, run is null ? null : Summary(run));
-    private static FlowVersionDto Version(FlowVersionRecord row) => new(row.Id, row.FlowId, row.TenantId, row.VersionNumber, Parse<FlowGraphDto>(row.GraphJson), row.ConfigurationHash, row.PublishedBy, row.PublishedAtUtc);
+    private static void SetPublishedVersion(FlowDefinitionRecord row, FlowVersionRecord version)
+    {
+        row.PublishedVersionId = version.Id;
+        row.PublishedVersionNumber = version.VersionNumber;
+        row.PublishedDraftIdentity = version.SourceDraftIdentity;
+        row.Revision = checked(row.Revision + 1);
+        row.UpdatedAtUtc = version.PublishedAtUtc;
+    }
+
+    private static FlowDefinitionDto Definition(FlowDefinitionRecord row, FlowRunRecord? run = null)
+    {
+        var graph = Parse<FlowGraphDto>(row.DraftJson);
+        return new(row.Id, row.TenantId, row.Name, row.Revision, row.Enabled, graph, row.PublishedVersionId,
+            row.PublishedVersionNumber, row.UpdatedAtUtc, run is null ? null : Summary(run))
+        {
+            DraftMatchesPublishedVersion = row.PublishedDraftIdentity is { } identity
+                ? identity == FlowGraphSerialization.DraftIdentity(row.Name, graph) : null
+        };
+    }
+
+    private static FlowVersionDto Version(FlowVersionRecord row) => new(row.Id, row.FlowId, row.TenantId, row.VersionNumber,
+        Parse<FlowGraphDto>(row.GraphJson), row.ConfigurationHash, row.PublishedBy, row.PublishedAtUtc)
+    {
+        SourceDraftRevision = row.SourceDraftRevision,
+        SourceDraftIdentity = row.SourceDraftIdentity
+    };
     private static FlowRunSummaryDto Summary(FlowRunRecord row) => new(row.Id, row.FlowId, row.FlowVersionId, row.EventId, row.OccurrenceId, row.Status, row.CreatedAtUtc, row.CompletedAtUtc, row.Code);
     private static async Task<IDbContextTransaction?> BeginAsync(OrchestratorDbContext db, CancellationToken ct) => db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false) : null;
     private static async Task TenantLockAsync(OrchestratorDbContext db, int tenantId, CancellationToken ct)
