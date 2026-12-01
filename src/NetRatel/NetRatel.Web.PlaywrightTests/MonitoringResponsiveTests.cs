@@ -138,13 +138,13 @@ public sealed class MonitoringResponsiveTests(ClientsManagementBrowserFixture br
         Task<double[]> MeasureTabsAsync() => tabs.Locator("a").EvaluateAllAsync<double[]>("""
             links => links.flatMap(link => {
                 const { x, y, width, height } = link.getBoundingClientRect();
-                return [x, y, width, height, Number(getComputedStyle(link).fontWeight)];
+                return [x + window.scrollX, y + window.scrollY, width, height, Number(getComputedStyle(link).fontWeight)];
             })
             """);
         var initial = await MeasureTabsAsync();
         Assert.Equal(15, initial.Length);
-        Assert.Equal(initial[2], initial[7], 1);
-        Assert.Equal(initial[2], initial[12], 1);
+        Assert.InRange(Math.Abs(initial[2] - initial[7]), 0, .1);
+        Assert.InRange(Math.Abs(initial[2] - initial[12]), 0, .1);
         foreach (var tab in new[] { "Flows", "Sensors", "Monitoring" })
         {
             await tabs.GetByRole(AriaRole.Link, new() { Name = tab, Exact = true }).ClickAsync();
