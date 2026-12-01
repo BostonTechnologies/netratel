@@ -1059,40 +1059,34 @@ app.UseExceptionHandler(errorApp =>
     {
         var feature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
         var ex = feature?.Error;
+        var corr = context.Request.Headers["X-Correlation-Id"].FirstOrDefault() ?? context.TraceIdentifier;
+        if (ex is LocalAuthenticationUnavailableException)
+        {
+            await LocalAuthenticationUnavailableException.WriteResponseAsync(context, corr);
+            return;
+        }
 
         var (status, title) = ex switch
         {
-            LocalAuthenticationUnavailableException => (StatusCodes.Status503ServiceUnavailable, "Local authentication is temporarily unavailable."),
             RequestValidationException => (StatusCodes.Status400BadRequest, "Validation error"),
             FileNotFoundException => (StatusCodes.Status404NotFound, "Resource not found"),
             BadHttpRequestException => (StatusCodes.Status400BadRequest, "Invalid request"),
             _ => (StatusCodes.Status500InternalServerError, "Unexpected error")
         };
 
-        var corr = context.Request.Headers["X-Correlation-Id"].FirstOrDefault() ?? context.TraceIdentifier;
         context.Response.StatusCode = status;
         context.Response.ContentType = "application/problem+json";
         context.Response.Headers["X-Correlation-Id"] = corr;
 
-        object problem = ex is LocalAuthenticationUnavailableException
-            ? new
-            {
-                type = $"https://httpstatuses.com/{status}",
-                title,
-                status,
-                code = "local_authentication_unavailable",
-                traceId = context.TraceIdentifier,
-                extensions = new { correlationId = corr }
-            }
-            : new
-            {
-                type = $"https://httpstatuses.com/{status}",
-                title,
-                status,
-                detail = status >= 500 ? "The operation failed. Use the correlation reference to inspect server logs." : ex?.Message,
-                traceId = context.TraceIdentifier,
-                extensions = new { correlationId = corr }
-            };
+        var problem = new
+        {
+            type = $"https://httpstatuses.com/{status}",
+            title,
+            status,
+            detail = status >= 500 ? "The operation failed. Use the correlation reference to inspect server logs." : ex?.Message,
+            traceId = context.TraceIdentifier,
+            extensions = new { correlationId = corr }
+        };
 
         await context.Response.WriteAsJsonAsync(problem);
     });

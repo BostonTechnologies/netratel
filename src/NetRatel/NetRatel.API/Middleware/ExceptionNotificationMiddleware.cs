@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using NetRatel.Application.Events;
+using NetRatel.API.Security.Local;
 using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.API.Middleware;
@@ -44,13 +45,20 @@ public sealed class ExceptionNotificationMiddleware(RequestDelegate next, ILogge
                 correlationId);
             return;
         }
-        catch (Exception ex) when (DatabaseExceptionClassifier.ClassifyRequestFailure(ex) is { } failure)
+        catch (Exception ex) when (ex is LocalAuthenticationUnavailableException ||
+            DatabaseExceptionClassifier.ClassifyRequestFailure(ex).HasValue)
         {
             if (context.RequestAborted.IsCancellationRequested) return;
             var correlationId = correlation.GetOrCreate();
+            var failure = DatabaseExceptionClassifier.ClassifyRequestFailure(ex) ?? DatabaseRequestFailure.DatabaseUnavailable;
             _databaseTelemetry.Record(failure, correlationId, Activity.Current?.TraceId.ToString() ?? context.TraceIdentifier);
             if (context.Response.HasStarted) throw;
             context.Response.Headers.Remove("Content-Disposition");
+            if (ex is LocalAuthenticationUnavailableException)
+            {
+                await LocalAuthenticationUnavailableException.WriteResponseAsync(context, correlationId);
+                return;
+            }
             context.Response.Headers.RetryAfter = "5";
             await Results.Problem(title: "The application database is temporarily unavailable.",
                 statusCode: StatusCodes.Status503ServiceUnavailable, extensions: new Dictionary<string, object?>

@@ -10,6 +10,8 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -176,6 +178,8 @@ public sealed class SoftwareInventoryCapacityPostgresTests
         builder.WebHost.UseTestServer();
         builder.Configuration["ConnectionStrings:NetRatelDb"] = connectionString;
         builder.Services.AddNetRatelInfrastructure(builder.Configuration);
+        // This fixture controls every connection through HTTP or the explicit capacity holders.
+        builder.Services.RemoveAll<IHostedService>();
         builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
         builder.Services.AddAuthentication("Fixture")
             .AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>("Fixture", _ => { });
