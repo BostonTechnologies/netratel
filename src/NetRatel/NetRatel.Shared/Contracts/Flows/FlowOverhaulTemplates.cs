@@ -3,10 +3,16 @@ using System.Text.Json;
 namespace NetRatel.Shared.Contracts.Flows;
 
 public sealed record FlowTemplateDescriptorDto(string Id, string Name, string Description, int SchemaVersion,
-    IReadOnlyList<string> RequiredConfiguration);
+    IReadOnlyList<string> RequiredConfiguration)
+{
+    public string? Category { get; init; }
+    public bool RequiresAi { get; init; }
+    public string? Trigger { get; init; }
+    public string? ActionSummary { get; init; }
+}
 
 /// <summary>Pure configurable draft graphs. Creating a template never publishes, enables or executes it.</summary>
-public static class FlowOverhaulTemplates
+public static partial class FlowOverhaulTemplates
 {
     public const string AlertIncident = "alert-incident";
     public const string ExecutionFailureIncident = "execution-failure-incident";
@@ -17,33 +23,47 @@ public static class FlowOverhaulTemplates
 
     public static IReadOnlyList<FlowTemplateDescriptorDto> Descriptors { get; } = Array.AsReadOnly<FlowTemplateDescriptorDto>(
     [
+        BlankFlow,
         new(AlertIncident, "Alert to incident", "The existing alert mapping and RatelDesk path.", 1,
-            ["RatelDesk connection"]),
+            ["RatelDesk connection"])
+        { Category = "Monitoring", Trigger = "Monitoring alert", ActionSummary = "Map alert fields and create an incident" },
         new(ExecutionFailureIncident, "Job or request failure to incident",
             "Filter a failure, investigate, enrich and raise an incident with the actual investigation disposition.", 2,
-            ["Execution scope", "AI connection and supported investigation policy", "RatelDesk connection"]),
+            ["Execution scope", "AI connection and supported investigation policy", "RatelDesk connection"])
+        { Category = "Requests", RequiresAi = true, Trigger = "Job or request failed", ActionSummary = "Investigate, map evidence and create an incident" },
         new(ScriptRecovery, "Library script repair and linked rerun",
             "Choose the source scripts and permitted repair; verify the original execution's real rerun result.", 2,
-            ["Source library scripts", "Pinned repair script", "RatelDesk connection"]),
+            ["Source library scripts", "Pinned repair script", "RatelDesk connection"])
+        { Category = "Scripts", Trigger = "Selected library script failed or timed out", ActionSummary = "Run an approved repair and verify one linked rerun" },
         new(JobSuccessScript, "Job success to follow-up script",
             "Run a pinned library script after an authorized job succeeds.", 2,
-            ["Job scope", "Pinned follow-up script", "RatelDesk connection for unsuccessful follow-up"]),
+            ["Job scope", "Pinned follow-up script", "RatelDesk connection for unsuccessful follow-up"])
+        { Category = "Jobs", Trigger = "Job succeeded", ActionSummary = "Run a follow-up script and escalate unsuccessful outcomes" },
         new(JobSuccessNotification, "Job success to notification",
             "Deliver through one or more configured notification destinations.", 2,
-            ["Job scope", "Notification destinations"]),
+            ["Job scope", "Notification destinations"])
+        { Category = "Jobs", Trigger = "Job succeeded", ActionSummary = "Send a notification" },
         new(RequestTimeoutUnknown, "Request timeout and unknown outcome",
             "Keep authoritative timeout separate from an unconfirmed result; neither path reruns the request.", 2,
             ["Request scope", "RatelDesk connection"])
+        { Category = "Requests", Trigger = "Request timed out or outcome unknown", ActionSummary = "Map the distinct outcome and create an incident" },
+        .. FailureStarters()
     ]);
 
     public static FlowGraphDto CreateDraft(string templateId) => templateId switch
     {
+        Blank => new(FlowLimits.SchemaVersion, [], [], new()),
         AlertIncident => FlowGraphTemplates.IncidentFromAlert(),
         ExecutionFailureIncident => FailureIncident(),
         ScriptRecovery => Recovery(),
         JobSuccessScript => SuccessScript(),
         JobSuccessNotification => SuccessNotification(),
         RequestTimeoutUnknown => TimeoutAndUnknown(),
+        JobFailureNotification => FailureDelivery(FlowExecutionSourceKind.Job, FlowNodeKind.ActionGroup),
+        RequestFailureNotification => FailureDelivery(FlowExecutionSourceKind.Request, FlowNodeKind.ActionGroup),
+        RequestFailureIncident => FailureDelivery(FlowExecutionSourceKind.Request, FlowNodeKind.CreateIncident),
+        JobFailureInvestigation => InvestigationEscalation(monitoring: false),
+        AlertInvestigation => InvestigationEscalation(monitoring: true),
         _ => throw new ArgumentException("The flow template is unsupported.", nameof(templateId))
     };
 

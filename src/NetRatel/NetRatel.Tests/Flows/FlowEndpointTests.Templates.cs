@@ -17,8 +17,8 @@ public sealed partial class FlowEndpointTests
     {
         using var host = await HostAsync(); var http = host.GetTestClient();
         http.DefaultRequestHeaders.Authorization = new("Test", "all");
-        var response = await http.PostAsJsonAsync(Path + "/from-template",
-            new FlowCreateFromTemplateRequest("  Synthetic template  ", templateId));
+        var request = new FlowCreateFromTemplateRequest("  Synthetic template  ", templateId) { CreationId = Guid.NewGuid() };
+        var response = await http.PostAsJsonAsync(Path + "/from-template", request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var flow = (await response.Content.ReadFromJsonAsync<FlowDefinitionDto>())!;
         Assert.Equal(17, flow.TenantId); Assert.Equal("Synthetic template", flow.Name);
@@ -27,6 +27,9 @@ public sealed partial class FlowEndpointTests
         var expected = FlowOverhaulTemplates.Descriptors.Single(template => template.Id == templateId);
         Assert.Equal(expected.SchemaVersion, flow.Draft.SchemaVersion);
         Assert.All(flow.Draft.Nodes, node => Assert.Null(node.ConnectorId));
+        var retried = await http.PostAsJsonAsync(Path + "/from-template", request);
+        Assert.Equal(HttpStatusCode.OK, retried.StatusCode);
+        Assert.Equal(flow.Id, (await retried.Content.ReadFromJsonAsync<FlowDefinitionDto>())?.Id);
         var reload = (await http.GetFromJsonAsync<FlowDefinitionDto>($"{Path}/{flow.Id}"))!;
         Assert.False(reload.Enabled); Assert.Equal(flow.Draft.SchemaVersion, reload.Draft.SchemaVersion);
         Assert.Equal(flow.Draft.Nodes.Select(node => node.Id), reload.Draft.Nodes.Select(node => node.Id));
