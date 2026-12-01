@@ -1,6 +1,6 @@
 @inject NavigationManager Navigation
 
-<header class="workspace-header">
+<header class="workspace-header @AreaClass">
     <div class="workspace-heading">
         <h1 id="@HeadingId" tabindex="@(HeadingId is null ? null : "-1")">@Title</h1>
         @TenantContext
@@ -35,6 +35,12 @@
         WorkspaceArea.Tasks => ("Tasks", "tasks-workspace-tabs", TaskTabs),
         WorkspaceArea.Fleet => ("Fleet", "fleet-workspace-tabs", FleetTabs),
         _ => throw new ArgumentOutOfRangeException(nameof(Area))
+    };
+    private string? AreaClass => Area switch
+    {
+        WorkspaceArea.AiOps => "ai-ops-header",
+        WorkspaceArea.Fleet => "fleet-header",
+        _ => null
     };
     private string Title => Definition.Title;
     private string TabStripId => Definition.TabStripId;

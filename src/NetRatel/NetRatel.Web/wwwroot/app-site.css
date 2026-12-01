@@ -1048,6 +1048,17 @@ body {
     padding: var(--netratel-appbar-height) var(--netratel-content-gutter) var(--netratel-content-gutter) !important;
 }
 
+html:has(.ai-ops-workspace, .fleet-workspace) {
+    scrollbar-gutter: stable;
+}
+
+.ai-ops-workspace {
+    width: 100%;
+    max-width: 1600px;
+    margin-inline: auto;
+    padding-top: .75rem;
+}
+
 .netratel-main-content .mud-container {
     max-width: 100%;
     padding-left: 0;

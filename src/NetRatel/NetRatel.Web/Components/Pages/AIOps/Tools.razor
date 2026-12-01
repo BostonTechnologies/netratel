@@ -13,20 +13,19 @@
 @inject ILogger<Tools> Logger
 
 <PageTitle>AI Ops · Investigations</PageTitle>
-<main class="ai-ops @(_creating ? "is-creating" : "") @(!ShowInvestigationList ? "is-viewing-investigation" : "")" data-testid="ai-ops">
-    <WorkspaceHeader Area="WorkspaceArea.AiOps" TenantId="_tenant" RequestedTenantId="RequestedTenant">
-        <TenantContext>
-            <WorkspaceTenantPicker Value="_tenant" ValueChanged="ChooseTenant" Disabled="@(_loading || _busy)" TestId="investigation-tenant"
-                                   Options="@_tenants.Select(tenant => (tenant.TenantId, tenant.TenantName)).ToArray()" />
-            @if (_tenant > 0)
-            {
-                <NetclawConnectionStatus TenantId="_tenant" TenantName="@(Access?.TenantName)" Connection="_connection" />
-            }
-        </TenantContext>
-    </WorkspaceHeader>
+<main class="ai-ops ai-ops-workspace @(_creating ? "is-creating" : "") @(!ShowInvestigationList ? "is-viewing-investigation" : "")" data-testid="ai-ops">
+    <AiOpsWorkspaceHeader TenantId="_tenant" RequestedTenantId="RequestedTenant" TenantChanged="ChooseTenant"
+                          TestId="investigation-tenant" Disabled="@(_loading || _busy)"
+                          Tenants="@_tenants.Select(tenant => (tenant.TenantId, tenant.TenantName)).ToArray()" />
     <div class="ai-toolbar" aria-label="Investigation actions">
         <button type="button" @onclick="ReloadAsync" disabled="@(_loading || _busy || _tenant == 0)" aria-label="Refresh investigations">Refresh</button>
         <button type="button" class="ai-primary" @onclick="() => _creating = !_creating" disabled="@(Access?.CanInvestigate != true || _busy)" data-testid="ai-new-investigation">New investigation</button>
+        @if (_tenant > 0)
+        {
+            <div class="ai-connection-slot">
+                <NetclawConnectionStatus TenantId="_tenant" TenantName="@(Access?.TenantName)" Connection="_connection" />
+            </div>
+        }
     </div>
     @if (_error is not null && _snapshot is null) { <div class="ai-notice" role="alert">@_error</div> }
     @if (_loading) { <p role="status">Loading your authorized investigation workspace…</p> }

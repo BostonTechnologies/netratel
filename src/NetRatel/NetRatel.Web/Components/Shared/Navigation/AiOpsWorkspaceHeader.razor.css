@@ -1,0 +1,2 @@
+.ai-ops-tenant { width: 15rem; max-width: 100%; min-width: 0; }
+.ai-ops-tenant ::deep .mud-select-input { text-overflow: ellipsis; }

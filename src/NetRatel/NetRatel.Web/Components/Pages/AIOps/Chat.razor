@@ -14,19 +14,16 @@
 
 <PageTitle>Chat · NetRatel</PageTitle>
 
-<main class="chat-page" data-testid="netclaw-chat">
-    <WorkspaceHeader Area="WorkspaceArea.AiOps" TenantId="_tenant" RequestedTenantId="RequestedTenant">
-        <TenantContext>
-            <div class="chat-workspace-controls">
-                <WorkspaceTenantPicker Value="_tenant" ValueChanged="ChooseTenant" Disabled="_busy" TestId="chat-tenant"
-                                       Options="@_tenants.Select(tenant => (tenant.TenantId, tenant.TenantName)).ToArray()" />
-                @if (_tenant > 0)
-                {
-                    <NetclawConnectionStatus TenantId="_tenant" TenantName="@(Access?.TenantName)" Connection="_connection" />
-                }
-            </div>
-        </TenantContext>
-    </WorkspaceHeader>
+<main class="chat-page ai-ops-workspace" data-testid="netclaw-chat">
+    <AiOpsWorkspaceHeader TenantId="_tenant" RequestedTenantId="RequestedTenant" TenantChanged="ChooseTenant"
+                          TestId="chat-tenant" Disabled="@(_busy)"
+                          Tenants="@_tenants.Select(tenant => (tenant.TenantId, tenant.TenantName)).ToArray()" />
+    @if (_tenant > 0)
+    {
+        <div class="ai-connection-slot">
+            <NetclawConnectionStatus TenantId="_tenant" TenantName="@(Access?.TenantName)" Connection="_connection" />
+        </div>
+    }
 
     @if (_error is not null && _snapshot is null)
     {

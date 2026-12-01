@@ -10,3 +10,11 @@
     .fleet-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
     .fleet-tabs a { text-align:center; overflow-wrap:anywhere; }
 }
+
+.ai-ops-header, .fleet-header { flex: 0 0 auto; }
+.ai-ops-header .workspace-tabs, .fleet-header .workspace-tabs { font-size: .9rem; line-height: 1.5; }
+.ai-ops-header .workspace-tabs a, .fleet-header .workspace-tabs a { font-weight: 600; }
+.ai-ops-header .workspace-tabs a:focus-visible, .fleet-header .workspace-tabs a:focus-visible {
+    outline: 2px solid var(--mud-palette-primary);
+    outline-offset: -2px;
+}

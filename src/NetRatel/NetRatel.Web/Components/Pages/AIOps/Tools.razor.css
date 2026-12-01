@@ -1,4 +1,4 @@
-.ai-ops { box-sizing: border-box; padding: .75rem 1rem; max-width: 1600px; margin: 0 auto; color: var(--mud-palette-text-primary); font-size: .9rem; display: flex; flex-direction: column; gap: .65rem; height: calc(100dvh - var(--netratel-appbar-height, 56px) - var(--netratel-content-gutter, 28px)); min-height: 0; }
+.ai-ops { box-sizing: border-box; color: var(--mud-palette-text-primary); font-size: .9rem; display: flex; flex-direction: column; gap: .65rem; height: calc(100dvh - var(--netratel-appbar-height, 56px) - var(--netratel-content-gutter, 28px)); min-height: 0; }
 .ai-toolbar, .ai-chat-heading, .ai-actions { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
 .ai-toolbar { flex: 0 0 auto; align-items: flex-end; }
 .ai-toolbar h1 { margin: 0 .35rem 0 0; align-self: center; font-size: 1.25rem; letter-spacing: -.025em; }
@@ -72,7 +72,6 @@
 .ai-ops.is-creating { height: auto; }
 .ai-ops.is-creating .ai-transcript { max-height: 55dvh; }
 @media (max-width: 800px), (max-height: 650px) {
-    .ai-ops { padding: .75rem; }
     .ai-transcript { max-height: 60dvh; }
     .ai-toolbar { gap: .5rem; }
     .ai-toolbar > label { flex: 1; }
@@ -82,7 +81,6 @@
     .ai-ops {
         height: auto;
         min-height: calc(100dvh - var(--netratel-appbar-height, 56px) - var(--netratel-content-gutter, 28px));
-        padding: .65rem .75rem;
     }
     .ai-workspace { display: block; flex: 0 0 auto; }
     .ai-workspace.is-browsing ::deep .ai-conversation,

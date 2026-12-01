@@ -7,8 +7,7 @@
 @inject ISoftwareInventoryApiService Api
 
 <PageTitle>Installed Software · Fleet</PageTitle>
-<div class="pa-4">
-    <WorkspaceHeader Area="WorkspaceArea.Fleet" />
+<FleetWorkspace>
     <div class="inventory-tenant-selector" data-testid="inventory-tenant-selector">
         <MudAutocomplete T="SoftwareInventoryTenant" Label="Tenant" Value="_tenant" ValueChanged="SelectTenant"
                          SearchFunc="FindTenantsAsync" ToStringFunc="@(tenant => tenant?.Name ?? string.Empty)"
@@ -32,7 +31,7 @@
             <MudText Typo="Typo.body2" Class="mud-text-secondary">Software inventory requires read access to at least one tenant.</MudText>
         </MudPaper>
     }
-</div>
+</FleetWorkspace>
 
 @code {
     private const int TenantOptions = 25;

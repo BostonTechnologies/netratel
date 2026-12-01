@@ -29,7 +29,7 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
 
         var tabs = page.GetByTestId("ai-ops-workspace-tabs");
         await tabs.GetByRole(AriaRole.Link, new() { Name = "Investigations", Exact = true }).ClickAsync();
-        await Assertions.Expect(page.GetByTestId("investigation-tenant")).ToHaveValueAsync("17");
+        await Assertions.Expect(page.GetByTestId("investigation-tenant").Locator("input")).ToHaveValueAsync("Operations");
         await tabs.GetByRole(AriaRole.Link, new() { Name = "Chat", Exact = true }).ClickAsync();
         await Assertions.Expect(composer).ToHaveValueAsync(draft);
 
@@ -148,7 +148,8 @@ public sealed class NetclawChatAcceptanceTests(ClientsManagementBrowserFixture b
         await AssertHealthyAsync(page);
         await page.ScreenshotAsync(new() { Path = Path.Combine(artifacts, $"chat-transcript-{theme}-{width}x{height}.png"), FullPage = true, Animations = ScreenshotAnimations.Disabled });
 
-        await page.GetByTestId("chat-tenant").SelectOptionAsync("18");
+        await page.GetByTestId("chat-tenant").Locator("input").ClickAsync();
+        await page.GetByText("Service desk", new() { Exact = true }).ClickAsync();
         var setup = page.GetByRole(AriaRole.Link, new() { Name = "Set up Netclaw", Exact = false });
         await Assertions.Expect(setup).ToBeVisibleAsync();
         await Assertions.Expect(setup).ToHaveAttributeAsync("href", "/account/integration-credentials?tab=netclaw&tenantId=18");

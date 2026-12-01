@@ -19,12 +19,11 @@
     <span data-testid="clients-page-interactive" hidden></span>
 }
 
-<MudContainer MaxWidth="MaxWidth.False" Class="mt-4"
+<FleetWorkspace
               data-testid="client-directory-state"
               data-load-count="@_loadCount"
               data-last-load-trigger="@_lastLoadTrigger"
               data-loading="@(_isLoading ? "true" : "false")">
-    <div class="mb-3"><WorkspaceHeader Area="WorkspaceArea.Fleet" /></div>
     <MudPaper Elevation="2" Class="pa-4 mb-4">
         <MudGrid Spacing="3" Justify="Justify.FlexStart">
             <MudItem xs="12" sm="6" md="3">
@@ -139,7 +138,7 @@
             <ClientCardGrid Clients="@FilteredClients" RefreshRequested="ReloadClientsAsync" RemoveRequested="RemoveAsync" />
         }
     }
-</MudContainer>
+</FleetWorkspace>
 
 @code {
     [SupplyParameterFromQuery(Name = "search")]
