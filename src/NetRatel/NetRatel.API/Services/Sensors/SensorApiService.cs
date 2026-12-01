@@ -155,6 +155,13 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
         return await store.ListPoliciesAsync(tenantId, offset, limit, ct).ConfigureAwait(false);
     }
 
+    public async Task<SensorTargetReview> ReviewTargetAsync(int tenantId, SensorSettings settings, ClaimsPrincipal actor,
+        CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        return await admission.ReviewTargetAsync(actor, tenantId, settings, ct).ConfigureAwait(false);
+    }
+
     public async Task<SensorTargetPolicyDefinition> SavePolicyAsync(int tenantId, Guid policyId, SensorTargetPolicyWrite write,
         ClaimsPrincipal actor, CancellationToken ct)
     {

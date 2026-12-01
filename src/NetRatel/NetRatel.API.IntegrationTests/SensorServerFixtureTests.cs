@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -31,36 +32,56 @@ public sealed class SensorServerFixtureTests(ApiFactory factory)
         string[] grants = [NetRatelPermissions.SensorRead, NetRatelPermissions.SensorManage,
             NetRatelPermissions.SensorRun, NetRatelPermissions.SensorTargetPolicyManage, NetRatelPermissions.MonitoringRead];
         await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory, grants, grants, ct: ct);
-        using var credential = authority.CredentialClient();
+        using var administrator = await authority.Host.CreateLocalAdministratorClientAsync();
         var route = $"/api/v2/tenants/{authority.TenantId}/sensors";
         var source = new SensorSource(SensorSourceKind.Server);
+        var settings = new SensorSettings("Synthetic HTTP fixture", source, target, Enabled: false,
+            PollIntervalSeconds: 15, TimeoutSeconds: 9) { Conditions = [] };
+        using var missingReview = await administrator.PostAsJsonAsync(route + "/target-approval", settings, ct);
+        missingReview.EnsureSuccessStatusCode();
+        Assert.Equal(new SensorTargetReview(false), await missingReview.Content.ReadFromJsonAsync<SensorTargetReview>(ct));
+        using var denied = await administrator.PostAsJsonAsync(route + "/test", settings, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal("sensor_target_policy_required",
+            (await denied.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("code").GetString());
         var approval = new SensorTargetPolicyWrite(0,
             new(source, SensorProtocol.Http, url.Host, url.Port) { PrivateNetworks = [$"{address}/32"] });
-        using var approved = await credential.PutAsJsonAsync($"{route}/target-policies/{Guid.NewGuid():D}", approval, ct);
+        using var approved = await administrator.PutAsJsonAsync($"{route}/target-policies/{Guid.NewGuid():D}", approval, ct);
         approved.EnsureSuccessStatusCode();
+        using var reviewed = await administrator.PostAsJsonAsync(route + "/target-approval", settings, ct);
+        reviewed.EnsureSuccessStatusCode();
+        Assert.Equal(new SensorTargetReview(true), await reviewed.Content.ReadFromJsonAsync<SensorTargetReview>(ct));
 
-        var settings = new SensorSettings("Synthetic HTTP fixture", source, target, Enabled: false,
-            PollIntervalSeconds: 15, TimeoutSeconds: 9);
-        using var created = await credential.PostAsJsonAsync(route, settings, ct);
+        using var test = await administrator.PostAsJsonAsync(route + "/test", settings, ct);
+        test.EnsureSuccessStatusCode();
+        var observation = Assert.IsType<SensorProbeResult>(await test.Content.ReadFromJsonAsync<SensorProbeResult>(ct));
+        Assert.Equal(SensorOutcome.Up, observation.Outcome);
+        Assert.Equal(200, observation.Measurements.HttpStatus);
+        using var created = await administrator.PostAsJsonAsync(route, settings, ct);
         created.EnsureSuccessStatusCode();
         var definition = Assert.IsType<SensorDefinition>(await created.Content.ReadFromJsonAsync<SensorDefinition>(ct));
+        Assert.Empty(definition.Settings.Conditions);
         var item = $"{route}/{definition.SensorId:D}";
         var from = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddMinutes(-1).ToString("O"));
         var to = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddMinutes(5).ToString("O"));
         var range = $"?fromUtc={from}&toExclusiveUtc={to}";
-        async Task<SensorHistoryPage> History() => (await credential.GetFromJsonAsync<SensorHistoryPage>(item + "/history" + range, ct))!;
-        async Task<SensorAlertLink[]> Alerts() => (await credential.GetFromJsonAsync<SensorAlertLink[]>(item + "/alerts", ct))!;
+        async Task<SensorHistoryPage> History() => (await administrator.GetFromJsonAsync<SensorHistoryPage>(item + "/history" + range, ct))!;
+        async Task<SensorAlertLink[]> Alerts() => (await administrator.GetFromJsonAsync<SensorAlertLink[]>(item + "/alerts", ct))!;
 
-        using var test = await credential.PostAsJsonAsync(route + "/test", settings, ct);
-        test.EnsureSuccessStatusCode();
-        Assert.Equal(SensorOutcome.Up, (await test.Content.ReadFromJsonAsync<SensorProbeResult>(ct))!.Outcome);
         Assert.Empty((await History()).Items);
         Assert.Empty(await Alerts());
-        using var enabled = await credential.PostAsJsonAsync(item + "/resume", new SensorRevision(definition.Revision), ct);
+        using var enabled = await administrator.PostAsJsonAsync(item + "/resume", new SensorRevision(definition.Revision), ct);
         enabled.EnsureSuccessStatusCode();
+        var running = Assert.IsType<SensorDefinition>(await enabled.Content.ReadFromJsonAsync<SensorDefinition>(ct));
         await EventuallyAsync(async () => (await History()).Items.Any(sample => sample.Result.Outcome == SensorOutcome.Up), ct);
-        var metrics = (await credential.GetFromJsonAsync<SensorAvailabilityPoint[]>(item + "/availability" + range, ct))!;
+        Assert.Empty(await Alerts());
+        var metrics = (await administrator.GetFromJsonAsync<SensorAvailabilityPoint[]>(item + "/availability" + range, ct))!;
         Assert.Contains(metrics, point => point.AvailabilityPercent == 100 && point.P95Milliseconds is not null);
+        using var addAlert = await administrator.PutAsJsonAsync(item, new SensorWrite(running.Revision, running.Settings with
+        {
+            Conditions = [new(SensorValidation.DefaultConditionId, "Availability")]
+        }), ct);
+        addAlert.EnsureSuccessStatusCode();
 
         Volatile.Write(ref status, 503);
         await EventuallyAsync(async () => (await Alerts()).Length == 1, ct);

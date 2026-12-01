@@ -10,173 +10,226 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
-<NavigationLock ConfirmExternalNavigation="@_dirty" OnBeforeInternalNavigation="BeforeNavigate" />
-<section class="sensor-editor" aria-labelledby="sensor-editor-heading" @onchange="MarkDirty">
-    <div class="sensor-editor-title">
-        <h2 id="sensor-editor-heading">@(Existing is null ? "New sensor" : "Edit sensor")</h2>
-        <MudButton Size="Size.Small" Disabled="_busy" OnClick="Cancel">Cancel</MudButton>
-    </div>
-    <nav aria-label="Sensor setup steps" class="sensor-steps">
-        @for (var index = 0; index < StepNames.Length; index++)
-        {
-            var step = index;
-            <MudButton Size="Size.Small" Color="@(step == _step ? Color.Primary : Color.Default)" aria-current="@(step == _step ? "step" : null)"
-                Disabled="_busy" OnClick="@(() => OpenStep(step))">@StepNames[step]</MudButton>
-        }
-    </nav>
-    @if (_error is not null) { <MudAlert Dense="true" Severity="Severity.Error" role="alert">@_error</MudAlert> }
-    @switch (_step)
-    {
-        case 0:
-            <div class="sensor-types" aria-label="Sensor type">
-                @foreach (var kind in Enum.GetValues<SensorKind>())
+<MudDialog Style="width: min(54rem, calc(100% - 1rem)); height: 36rem; max-height: calc(100% - 1rem);"
+           ContentStyle="display: flex; min-height: 0; overflow: hidden;">
+    <DialogContent>
+        <NavigationLock ConfirmExternalNavigation="@_dirty" OnBeforeInternalNavigation="BeforeNavigate" />
+        <section class="sensor-editor" aria-label="Sensor setup" @onchange="MarkDirty">
+            <ol aria-label="Sensor setup steps" class="sensor-steps">
+                @for (var index = 0; index < StepNames.Length; index++)
                 {
-                    <MudButton Size="Size.Small" Variant="@(kind == _kind ? Variant.Filled : Variant.Outlined)" Color="Color.Primary"
-                        aria-pressed="@(kind == _kind)" OnClick="@(() => PickKind(kind))">@KindName(kind)</MudButton>
+                    <li aria-current="@(index == _step ? "step" : null)">@StepNames[index]</li>
                 }
-            </div>
-            <div class="sensor-fields">
-                <label>Name<input @bind="_name" maxlength="128" required /></label>
-                <label>Tags<input @bind="_tags" maxlength="410" placeholder="Comma-separated tags" /></label>
-                <label class="wide">Description<textarea @bind="_description" maxlength="512" rows="2"></textarea></label>
-            </div>
-            break;
-        case 1:
-            <div class="sensor-fields">
-                @if (_kind == SensorKind.Http)
+            </ol>
+            <div class="sensor-step-content" @key="_step" @ref="_stepContent" tabindex="-1" aria-label="@StepNames[_step]">
+                @if (_error is not null) { <MudAlert Dense="true" Severity="Severity.Error" role="alert">@_error</MudAlert> }
+                @switch (_step)
                 {
-                    <label class="wide">URL<input type="url" @bind="_address" maxlength="2048" placeholder="https://health.example.test/status" /></label>
-                    <label>Method<select @bind="_method"><option value="Get">GET</option><option value="Head">HEAD</option><option value="Post">POST</option></select></label>
-                    <label>Minimum status<input type="number" min="100" max="599" @bind="_minimum" /></label>
-                    <label>Maximum status<input type="number" min="100" max="599" @bind="_maximum" /></label>
-                    @if (_method == SensorHttpMethod.Post)
-                    {
-                        <label class="check wide"><input type="checkbox" @bind="_repeatSafe" /> This POST is approved for repeat-safe monitoring</label>
-                        <label>Content type<input @bind="_contentType" maxlength="128" placeholder="application/json" /></label>
-                        <label class="wide">Request payload<textarea @bind="_payload" rows="3" maxlength="8192"></textarea></label>
-                    }
-                    else
-                    {
-                        <label class="check"><input type="checkbox" @bind="_redirects" /> Allow same-origin redirects</label>
-                    }
-                    <label class="wide">Additional headers<textarea @bind="_headers" maxlength="7000" rows="2" placeholder="One name and value per line"></textarea></label>
-                    @if (_method != SensorHttpMethod.Head)
-                    {
-                        <label>Response assertion<select @bind="_assertion"><option value="">None</option>
-                            <option value="TextEquals">Text equals</option><option value="TextContains">Text contains</option><option value="JsonScalarEquals">JSON scalar equals</option>
-                        </select></label>
-                        @if (_assertion is not null)
+                    case 0:
+                        <div class="sensor-types" aria-label="Sensor type">
+                            @foreach (var kind in Enum.GetValues<SensorKind>())
+                            {
+                                <MudButton Size="Size.Small" Variant="@(kind == _kind ? Variant.Filled : Variant.Outlined)" Color="Color.Primary"
+                                    aria-pressed="@(kind == _kind)" OnClick="@(() => PickKind(kind))">@KindName(kind)</MudButton>
+                            }
+                        </div>
+                        <div class="sensor-fields">
+                            <label>Name<input @bind="_name" maxlength="128" required /></label>
+                            <label>Tags<input @bind="_tags" maxlength="410" placeholder="Comma-separated tags" /></label>
+                            <label class="wide">Description<textarea @bind="_description" maxlength="512" rows="2"></textarea></label>
+                        </div>
+                        break;
+                    case 1:
+                        <div class="sensor-fields">
+                            @if (_kind == SensorKind.Http)
+                            {
+                                <label class="wide">URL<input type="url" @bind="_address" maxlength="2048" placeholder="https://health.example.test/status" /></label>
+                                <label>Method<select @bind="_method"><option value="Get">GET</option><option value="Head">HEAD</option><option value="Post">POST</option></select></label>
+                                <label>Minimum status<input type="number" min="100" max="599" @bind="_minimum" /></label>
+                                <label>Maximum status<input type="number" min="100" max="599" @bind="_maximum" /></label>
+                                <small class="wide">The status range checks HTTP status codes. A response assertion checks the response body.</small>
+                                @if (_method == SensorHttpMethod.Post)
+                                {
+                                    <label class="check wide"><input type="checkbox" @bind="_repeatSafe" /> This POST is approved for repeat-safe monitoring</label>
+                                    <label>Content type<input @bind="_contentType" maxlength="128" placeholder="application/json" /></label>
+                                    <label class="wide">Request payload<textarea @bind="_payload" rows="3" maxlength="8192"></textarea></label>
+                                }
+                                <details class="wide sensor-advanced" open="@HasAdvancedHttpSettings">
+                                    <summary>Advanced HTTP settings</summary>
+                                    <div class="sensor-fields">
+                                        @if (_method != SensorHttpMethod.Post)
+                                        {
+                                            <label class="check"><input type="checkbox" @bind="_redirects" /> Allow same-origin redirects</label>
+                                        }
+                                        <label class="wide">Additional headers<textarea @bind="_headers" maxlength="7000" rows="2" placeholder="One name and value per line"></textarea></label>
+                                        @if (_method != SensorHttpMethod.Head)
+                                        {
+                                            <label>Response assertion<select @bind="_assertion"><option value="">None</option>
+                                                <option value="TextEquals">Text equals</option><option value="TextContains">Text contains</option><option value="JsonScalarEquals">JSON scalar equals</option>
+                                            </select></label>
+                                            @if (_assertion is not null)
+                                            {
+                                                <label>Expected value<input @bind="_expected" maxlength="1024" /></label>
+                                                @if (_assertion == SensorAssertionKind.JsonScalarEquals)
+                                                { <label>JSON pointer<input @bind="_jsonPointer" maxlength="256" placeholder="/status" /></label> }
+                                            }
+                                        }
+                                        <label>Authentication<select @bind="_authentication"><option value="">None</option>
+                                            <option value="Basic">Basic</option><option value="Bearer">Bearer</option><option value="Header">Secret-backed header</option>
+                                        </select></label>
+                                        @if (_authentication is { } auth)
+                                        {
+                                            @if (auth == SensorHttpAuthenticationKind.Basic) { <label>Username<input @bind="_username" maxlength="128" /></label> }
+                                            @if (auth == SensorHttpAuthenticationKind.Header) { <label>Header name<input @bind="_credentialHeader" maxlength="64" /></label> }
+                                            <div class="sensor-secret"><MudButton OnClick="PickSecret" Size="Size.Small">Choose keystore reference</MudButton>
+                                                <span>@(_secret is null ? "No reference selected" : _secret.Locator)</span></div>
+                                        }
+                                    </div>
+                                </details>
+                            }
+                            else
+                            {
+                                <label>Hostname or address<input @bind="_address" maxlength="254" placeholder="health.example.test" /></label>
+                                @if (_kind is SensorKind.Tcp or SensorKind.Tls)
+                                { <label>Port<input type="number" min="1" max="65535" @bind="_port" /></label> }
+                                @if (_kind == SensorKind.Dns)
+                                {
+                                    <label>Record type<select @bind="_dnsType">
+                                        @foreach (var recordType in Enum.GetValues<SensorDnsRecordType>())
+                                        { <option value="@recordType">@recordType.ToString().ToUpperInvariant()</option> }
+                                    </select></label>
+                                    <label>Expected answer<input @bind="_expected" maxlength="512" /></label>
+                                }
+                            }
+                        </div>
+                        break;
+                    case 2:
+                        <div class="sensor-fields">
+                            <label>Execution location<select @bind="_source"><option value="Server">Server</option><option value="Client">Client</option></select></label>
+                            <label>Interval (seconds)<input type="number" min="15" max="86400" @bind="_interval" /></label>
+                            <label>Timeout (seconds)<input type="number" min="1" max="60" @bind="_timeout" /></label>
+                            <label>Freshness (seconds)<input type="number" min="2" max="172800" @bind="_freshness" placeholder="Twice the interval" /></label>
+                            @if (_source == SensorSourceKind.Client)
+                            {
+                                <div class="wide">
+                                    <MudAutocomplete T="SensorClientOption" Label="Find a Client" Placeholder="Search by name or hostname"
+                                        Value="_client" ValueChanged="ChooseClient" TextChanged="ClientTextChanged" ToStringFunc="@(client => client?.Name)"
+                                        SearchFunc="SearchClients" ItemDisabledFunc="ClientUnsupported" MinCharacters="1" MaxItems="25"
+                                        DebounceInterval="250" MaxLength="128" Strict="false" ResetValueOnEmptyText="true"
+                                        Clearable="true" ShowProgressIndicator="true" Variant="Variant.Outlined">
+                                        <ItemTemplate Context="client">@ClientOption(client)</ItemTemplate>
+                                        <ItemDisabledTemplate Context="client">@ClientOption(client)</ItemDisabledTemplate>
+                                        <NoItemsTemplate><MudText Typo="Typo.body2" Class="pa-3">No matching Clients in this tenant.</MudText></NoItemsTemplate>
+                                    </MudAutocomplete>
+                                    @if (_clientId is not null && _client is null)
+                                    {
+                                        <small>The previously selected Client is unavailable. Choose a Client to continue.</small>
+                                    }
+                                </div>
+                            }
+                        </div>
+                        break;
+                    case 3:
+                        @if (_conditions.Count == 0)
                         {
-                            <label>Expected value<input @bind="_expected" maxlength="1024" /></label>
-                            @if (_assertion == SensorAssertionKind.JsonScalarEquals)
-                            { <label>JSON pointer<input @bind="_jsonPointer" maxlength="256" placeholder="/status" /></label> }
+                            <p>Alerts are optional. Scheduled polls appear in history even with no alert conditions.</p>
                         }
-                    }
-                    <label>Authentication<select @bind="_authentication"><option value="">None</option>
-                        <option value="Basic">Basic</option><option value="Bearer">Bearer</option><option value="Header">Secret-backed header</option>
-                    </select></label>
-                    @if (_authentication is { } auth)
-                    {
-                        @if (auth == SensorHttpAuthenticationKind.Basic) { <label>Username<input @bind="_username" maxlength="128" /></label> }
-                        @if (auth == SensorHttpAuthenticationKind.Header) { <label>Header name<input @bind="_credentialHeader" maxlength="64" /></label> }
-                        <div class="sensor-secret"><MudButton OnClick="PickSecret" Size="Size.Small">Choose keystore reference</MudButton>
-                            <span>@(_secret is null ? "No reference selected" : _secret.Locator)</span></div>
-                    }
-                }
-                else
-                {
-                    <label>Hostname or address<input @bind="_address" maxlength="254" placeholder="health.example.test" /></label>
-                    @if (_kind is SensorKind.Tcp or SensorKind.Tls)
-                    { <label>Port<input type="number" min="1" max="65535" @bind="_port" /></label> }
-                    @if (_kind == SensorKind.Dns)
-                    {
-                        <label>Record type<select @bind="_dnsType">
-                            @foreach (var recordType in Enum.GetValues<SensorDnsRecordType>())
-                            { <option value="@recordType">@recordType.ToString().ToUpperInvariant()</option> }
-                        </select></label>
-                        <label>Expected answer<input @bind="_expected" maxlength="512" /></label>
-                    }
-                }
-            </div>
-            break;
-        case 2:
-            <div class="sensor-fields">
-                <label>Execution location<select @bind="_source"><option value="Server">Server</option><option value="Client">Client</option></select></label>
-                <label>Interval (seconds)<input type="number" min="15" max="86400" @bind="_interval" /></label>
-                <label>Timeout (seconds)<input type="number" min="1" max="60" @bind="_timeout" /></label>
-                <label>Freshness (seconds)<input type="number" min="2" max="172800" @bind="_freshness" placeholder="Twice the interval" /></label>
-                @if (_source == SensorSourceKind.Client)
-                {
-                    <label>Find a Client<input type="search" maxlength="128" @onchange="SearchClients" placeholder="Search by name" /></label>
-                    <label>Client<select @bind="_clientId"><option value="">Choose a Client</option>
-                        @foreach (var client in _clients)
+                        @foreach (var condition in _conditions)
                         {
-                            <option value="@client.AgentId" disabled="@((client.SupportedKinds & SensorLimits.Capability(_kind)) == 0)">
-                                @client.Name · @ClientState(client)
-                            </option>
+                            <fieldset class="sensor-fields sensor-condition" @key="condition.Id">
+                                <legend>@condition.Name</legend>
+                                <label>Name<input @bind="condition.Name" maxlength="128" /></label>
+                                <label>Severity<select @bind="condition.Severity">
+                                    @foreach (var severity in Enum.GetValues<MonitoringSeverity>()) { <option value="@severity">@severity</option> }
+                                </select></label>
+                                <label>Raise after polls<input type="number" min="1" max="20" @bind="condition.BreachCount" /></label>
+                                <label>Recover after polls<input type="number" min="1" max="20" @bind="condition.RecoveryCount" /></label>
+                                <label>Condition<select @bind="condition.Channel"><option value="">Availability</option>
+                                    @foreach (var channel in AvailableChannels()) { <option value="@channel">@ChannelName(channel)</option> }
+                                </select></label>
+                                @if (condition.Channel is not null)
+                                {
+                                    <label>Breach direction<select @bind="condition.Direction"><option value="Above">Above</option><option value="Below">Below</option></select></label>
+                                    <label>Breach value<input type="number" step="any" @bind="condition.BreachValue" /></label>
+                                    <label>Recovery value<input type="number" step="any" @bind="condition.RecoveryValue" /></label>
+                                }
+                                <label>Published flow<select @bind="condition.Flow"><option value="">No flow</option>
+                                    @foreach (var flow in _flows) { <option value="@flow.PublishedFlowVersionId">@flow.Name · v@flow.Version</option> }
+                                    @if (condition.Flow is { } pinned && _flows.All(flow => flow.PublishedFlowVersionId != pinned))
+                                    { <option value="@pinned">Current pinned version</option> }
+                                </select></label>
+                                <MudButton Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveCondition(condition))">Remove condition</MudButton>
+                            </fieldset>
                         }
-                        @if (_clientId is { } selected && _clients.All(client => client.AgentId != selected))
-                        { <option value="@selected">Selected Client</option> }
-                    </select></label>
+                        <MudButton Size="Size.Small" Disabled="@(_conditions.Count >= 8)" OnClick="AddCondition">Add condition</MudButton>
+                        @if (_conditions.Count > 0) { <a href="@($"/flows?tenantId={TenantId}")">Open Flows</a> }
+                        break;
+                    default:
+                        <dl>
+                            <dt>Sensor</dt><dd>@_name · @KindName(_kind)</dd>
+                            <dt>Execution</dt><dd>@ExecutionName · every @_interval seconds</dd>
+                            <dt>Target</dt><dd>@_address</dd>
+                            <dt>Alerts</dt><dd>@(_conditions.Count == 0 ? "None" : $"{_conditions.Count} configured")</dd>
+                        </dl>
+                        <label class="check"><input type="checkbox" @bind="_enabled" disabled="@(!Permissions.CanRun)" /> Enable scheduled polling</label>
+                        <div class="sensor-target-review" aria-live="polite">
+                            @if (_busy && _review is null)
+                            {
+                                <p>Checking target approval…</p>
+                            }
+                            else if (_review is { Approved: true })
+                            {
+                                <p>Target approved for @ExecutionName.</p>
+                            }
+                            else if (_review?.SuggestedApproval is { } suggestion && Permissions.CanApproveTargets)
+                            {
+                                <MudAlert Severity="Severity.Info" Dense="true">
+                                    First use requires approval. Approving allows @ExecutionName to reach @suggestion.Host on port @suggestion.Port at its public addresses.
+                                </MudAlert>
+                            }
+                            else if (_review is not null)
+                            {
+                                <MudAlert Severity="Severity.Warning" Dense="true">
+                                    Ask a target policy administrator to approve this host and port for @ExecutionName. Private addresses and advanced targets require a configured policy.
+                                </MudAlert>
+                                <MudButton Size="Size.Small" OnClick="RefreshTargetReview" Disabled="_busy">Check approval again</MudButton>
+                            }
+                            else
+                            {
+                                <MudButton Size="Size.Small" OnClick="RefreshTargetReview" Disabled="_busy">Check approval again</MudButton>
+                            }
+                        </div>
+                        @if (Permissions.CanRun && CanSubmit)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="Test" Disabled="_busy">
+                                @(_review?.Approved == true ? "Test now" : "Approve and test")
+                            </MudButton>
+                            @if (_test is { } result)
+                            {
+                                <p role="status">@result.Outcome · @SensorHistory.Measurement(result) · @SensorHistory.FailureText(result.Failure)</p>
+                            }
+                        }
+                        break;
                 }
             </div>
-            break;
-        case 3:
-            @foreach (var condition in _conditions)
-            {
-                <fieldset class="sensor-fields sensor-condition" @key="condition.Id">
-                    <legend>@condition.Name</legend>
-                    <label>Name<input @bind="condition.Name" maxlength="128" /></label>
-                    <label>Severity<select @bind="condition.Severity">
-                        @foreach (var severity in Enum.GetValues<MonitoringSeverity>()) { <option value="@severity">@severity</option> }
-                    </select></label>
-                    <label>Raise after polls<input type="number" min="1" max="20" @bind="condition.BreachCount" /></label>
-                    <label>Recover after polls<input type="number" min="1" max="20" @bind="condition.RecoveryCount" /></label>
-                    <label>Condition<select @bind="condition.Channel"><option value="">Availability</option>
-                        @foreach (var channel in AvailableChannels()) { <option value="@channel">@ChannelName(channel)</option> }
-                    </select></label>
-                    @if (condition.Channel is not null)
-                    {
-                        <label>Breach direction<select @bind="condition.Direction"><option value="Above">Above</option><option value="Below">Below</option></select></label>
-                        <label>Breach value<input type="number" step="any" @bind="condition.BreachValue" /></label>
-                        <label>Recovery value<input type="number" step="any" @bind="condition.RecoveryValue" /></label>
-                    }
-                    <label>Published flow<select @bind="condition.Flow"><option value="">No flow</option>
-                        @foreach (var flow in _flows) { <option value="@flow.PublishedFlowVersionId">@flow.Name · v@flow.Version</option> }
-                        @if (condition.Flow is { } pinned && _flows.All(flow => flow.PublishedFlowVersionId != pinned))
-                        { <option value="@pinned">Current pinned version</option> }
-                    </select></label>
-                    <MudButton Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveCondition(condition))">Remove condition</MudButton>
-                </fieldset>
-            }
-            <MudButton Size="Size.Small" Disabled="@(_conditions.Count >= 8)" OnClick="AddCondition">Add condition</MudButton>
-            <a href="@($"/flows?tenantId={TenantId}")">Open Flows</a>
-            break;
-        default:
-            <dl><dt>Sensor</dt><dd>@_name · @KindName(_kind)</dd><dt>Execution</dt><dd>@_source · every @_interval seconds</dd><dt>Target</dt><dd>@_address</dd></dl>
-            <label class="check"><input type="checkbox" @bind="_enabled" disabled="@(!Permissions.CanRun)" /> Enable scheduled polling</label>
-            @if (Permissions.CanRun)
-            {
-                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="Test" Disabled="_busy">Test now</MudButton>
-                @if (_test is { } result)
-                {
-                    <p role="status">@result.Outcome · @SensorHistory.Measurement(result) · @SensorHistory.FailureText(result.Failure)</p>
-                }
-            }
-            break;
-    }
-    <div class="sensor-editor-actions">
-        @if (_step > 0) { <MudButton Disabled="_busy" OnClick="@(() => OpenStep(_step - 1))">Back</MudButton> }
+        </section>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Disabled="@(_busy || _step == 0)" OnClick="@(() => OpenStep(_step - 1))">Back</MudButton>
+        <MudSpacer />
+        <MudButton Disabled="_busy" OnClick="Cancel">Cancel</MudButton>
         @if (_step < StepNames.Length - 1)
         {
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="@(() => OpenStep(_step + 1))">Next</MudButton>
         }
         else
         {
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="Save">Save sensor</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !CanSubmit)" OnClick="Save">
+                @(_review?.Approved == false && CanSubmit ? "Approve and save" : "Save sensor")
+            </MudButton>
         }
-    </div>
-</section>
+    </DialogActions>
+</MudDialog>
 
 @code {
     private static readonly string[] StepNames = ["General", "Target", "Execution", "Alerts", "Review"];
@@ -184,8 +237,7 @@
     [Parameter] public SensorDefinition? Existing { get; set; }
     [Parameter, EditorRequired] public SensorPermissions Permissions { get; set; } = default!;
     [Parameter] public CancellationToken OwnerLifetime { get; set; }
-    [Parameter] public EventCallback<SensorDefinition> Saved { get; set; }
-    [Parameter] public EventCallback Closed { get; set; }
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
     private CancellationTokenSource _work = default!;
     private SensorKind _kind = SensorKind.Http;
     private SensorSourceKind _source = SensorSourceKind.Server;
@@ -197,13 +249,21 @@
     private Guid? _clientId;
     private int _step, _port = 443, _interval = 60, _timeout = 10, _minimum = 200, _maximum = 299;
     private int? _freshness;
-    private bool _enabled, _dirty, _busy, _repeatSafe, _redirects;
+    private bool _enabled, _dirty, _busy, _repeatSafe, _redirects, _flowsLoaded, _focusStep;
     private string _name = "", _address = "", _expected = "", _tags = "", _headers = "", _jsonPointer = "";
-    private string? _description, _payload, _contentType, _username, _credentialHeader, _error;
+    private string? _description, _payload, _contentType, _username, _credentialHeader, _error, _clientText;
     private SensorProbeResult? _test;
-    private SensorClientOption[] _clients = [];
+    private SensorClientOption? _client;
+    private SensorTargetReview? _review;
+    private ElementReference _stepContent;
     private MonitoringPublishedFlowDto[] _flows = [];
-    private List<ConditionDraft> _conditions = [new(new(SensorValidation.DefaultConditionId, "Availability"))];
+    private List<ConditionDraft> _conditions = [];
+
+    private string ExecutionName => _source == SensorSourceKind.Server ? "Server" : _client?.Name ?? "Selected Client";
+    private bool CanSubmit => _review is { Approved: true } ||
+        Permissions.CanApproveTargets && _review?.SuggestedApproval is not null;
+    private bool HasAdvancedHttpSettings => _redirects || !string.IsNullOrWhiteSpace(_headers) ||
+        _assertion is not null || _authentication is not null;
 
     protected override void OnInitialized()
     {
@@ -233,24 +293,108 @@
 
     private async Task OpenStep(int step)
     {
-        _step = step;
         _error = null;
-        if (step == 2 && _clients.Length == 0) await ReadClients(null);
-        if (step != 3 || _flows.Length > 0) return;
+        if (step > _step)
+        {
+            try { ValidateStep(); }
+            catch (SensorValidationException error) { _error = ConfigurationError(error.Code); return; }
+        }
+        _step = step;
+        _focusStep = true;
+        switch (step)
+        {
+            case 2 when _source == SensorSourceKind.Client && _clientId is { } id && _client is null:
+                _client = (await SearchClients(id.ToString("D"), _work.Token)).SingleOrDefault(client => client.AgentId == id);
+                break;
+            case 3 when _conditions.Count > 0:
+                await ReadFlows();
+                break;
+            case 4:
+                await RefreshTargetReview();
+                break;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusStep) return;
+        _focusStep = false;
+        await _stepContent.FocusAsync();
+    }
+
+    private void ValidateStep()
+    {
+        switch (_step)
+        {
+            case 0 when string.IsNullOrWhiteSpace(_name):
+                throw new SensorValidationException("sensor_invalid_name_or_description");
+            case 1:
+                SensorValidation.Normalize(new(_name, new(SensorSourceKind.Server), BuildTarget()) { Conditions = [] });
+                break;
+            case 2:
+                if (_source == SensorSourceKind.Client)
+                {
+                    if (_client is null || _clientText is not null && _clientText != _client.Name)
+                        throw new SensorValidationException("sensor_invalid_execution_source");
+                    if (ClientUnsupported(_client))
+                        throw new SensorValidationException("sensor_client_capability_required");
+                }
+                Build(includeConditions: false);
+                break;
+            case 3:
+                Build();
+                break;
+        }
+    }
+
+    private async Task ReadFlows()
+    {
+        if (_flowsLoaded) return;
         var ct = _work.Token;
-        try { _flows = await Api.PublishedFlowsAsync(TenantId, ct); }
+        try
+        {
+            _flows = await Api.PublishedFlowsAsync(TenantId, ct);
+            _flowsLoaded = true;
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (HttpRequestException error) when (!ct.IsCancellationRequested) { _error = error.Message; }
     }
 
-    private Task SearchClients(ChangeEventArgs args) => ReadClients(args.Value?.ToString());
-    private async Task ReadClients(string? search)
+    private async Task<IEnumerable<SensorClientOption>> SearchClients(string? search, CancellationToken cancellationToken)
     {
-        var ct = _work.Token;
-        try { _clients = await Api.ClientsAsync(TenantId, search, ct); }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-        catch (HttpRequestException error) when (!ct.IsCancellationRequested) { _error = error.Message; }
+        if (string.IsNullOrWhiteSpace(search)) return [];
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_work.Token, cancellationToken);
+        var ct = lifetime.Token;
+        try
+        {
+            var clients = await Api.ClientsAsync(TenantId, search.Trim(), ct);
+            ct.ThrowIfCancellationRequested();
+            _error = null;
+            return clients;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return []; }
+        catch (HttpRequestException error) when (!ct.IsCancellationRequested)
+        {
+            _error = error.Message;
+            return [];
+        }
     }
+
+    private void ChooseClient(SensorClientOption? client)
+    {
+        _client = client;
+        _clientId = client?.AgentId;
+        _clientText = client?.Name;
+        MarkDirty();
+    }
+
+    private void ClientTextChanged(string? text) => _clientText = text;
+
+    private RenderFragment ClientOption(SensorClientOption client) => @<div class="sensor-client-option">
+        <strong>@client.Name</strong>
+        <small>@ClientState(client)@if (client.HostName is { } host && !string.Equals(host, client.Name, StringComparison.OrdinalIgnoreCase))
+            { <text> · @host</text> }</small>
+    </div>;
 
     private async Task PickSecret()
     {
@@ -263,43 +407,71 @@
         { _secret = reference; MarkDirty(); }
     }
 
-    private async Task Test() => await Perform(async (settings, ct) => _test = await Api.TestAsync(TenantId, settings, ct));
-    private async Task Save() => await Perform(async (settings, ct) =>
+    private Task RefreshTargetReview() => Perform(async (settings, ct) =>
+    {
+        _review = null;
+        _review = await Api.ReviewTargetAsync(TenantId, settings, ct);
+    });
+
+    private Task Test() => Submit(async (settings, ct) => _test = await Api.TestAsync(TenantId, settings, ct));
+    private Task Save() => Submit(async (settings, ct) =>
     {
         var saved = await Api.SaveAsync(TenantId, Existing, settings, ct);
         _dirty = false;
-        await Saved.InvokeAsync(saved);
+        Dialog.Close(DialogResult.Ok(saved));
+    });
+
+    private Task Submit(Func<SensorSettings, CancellationToken, Task> operation) => Perform(async (settings, ct) =>
+    {
+        if (!CanSubmit) return;
+        if (_review?.SuggestedApproval is { } approval)
+        {
+            try { await Api.ApproveTargetAsync(TenantId, approval, ct); }
+            catch (SensorApiException error) when (error.Code == "sensor_policy_target_exists")
+            {
+                // A different operator may have approved the same target while this dialog was open.
+                _review = await Api.ReviewTargetAsync(TenantId, settings, ct);
+                if (!_review.Approved) throw;
+            }
+            _review = new(true);
+        }
+        await operation(settings, ct);
     });
 
     private async Task Perform(Func<SensorSettings, CancellationToken, Task> operation)
     {
+        if (_busy) return;
         var ct = _work.Token;
         _busy = true;
         _error = null;
         try { await operation(Build(), ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (SensorValidationException error) { _error = ConfigurationError(error.Code); }
+        catch (SensorApiException error) when (error.Code == "sensor_target_policy_required" && !ct.IsCancellationRequested)
+        {
+            _review = null;
+            _error = error.Message;
+        }
         catch (HttpRequestException error) when (!ct.IsCancellationRequested) { _error = error.Message; }
         finally { _busy = false; }
     }
 
-    private SensorSettings Build()
+    private SensorTarget BuildTarget() => _kind switch
     {
-        SensorTarget target = _kind switch
-        {
-            SensorKind.Http => BuildHttp(),
-            SensorKind.Tcp => new TcpSensorTarget(_address.Trim(), _port),
-            SensorKind.Dns => new DnsSensorTarget(_address.Trim(), _dnsType, Empty(_expected)),
-            SensorKind.Icmp => new IcmpSensorTarget(_address.Trim()),
-            _ => new TlsSensorTarget(_address.Trim(), _port)
-        };
-        return SensorValidation.Normalize(new(_name, new(_source, _source == SensorSourceKind.Client ? _clientId : null), target,
+        SensorKind.Http => BuildHttp(),
+        SensorKind.Tcp => new TcpSensorTarget(_address.Trim(), _port),
+        SensorKind.Dns => new DnsSensorTarget(_address.Trim(), _dnsType, Empty(_expected)),
+        SensorKind.Icmp => new IcmpSensorTarget(_address.Trim()),
+        _ => new TlsSensorTarget(_address.Trim(), _port)
+    };
+
+    private SensorSettings Build(bool includeConditions = true) =>
+        SensorValidation.Normalize(new(_name, new(_source, _source == SensorSourceKind.Client ? _clientId : null), BuildTarget(),
             _enabled, _interval, _timeout, _freshness, Empty(_description))
         {
             Tags = [.._tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)],
-            Conditions = [.._conditions.Select(condition => condition.Build())]
+            Conditions = includeConditions ? [.._conditions.Select(condition => condition.Build())] : []
         });
-    }
 
     private HttpSensorTarget BuildHttp()
     {
@@ -329,14 +501,21 @@
     {
         if (_dirty && !await JS.InvokeAsync<bool>("confirm", "Discard unsaved sensor changes?")) return;
         _dirty = false;
-        await Closed.InvokeAsync();
+        Dialog.Cancel();
     }
     private void PickKind(SensorKind kind) { if (_kind != kind) { _kind = kind; _address = ""; MarkDirty(); } }
-    private void AddCondition() { _conditions.Add(new(new(Guid.NewGuid(), "Availability"))); MarkDirty(); }
+    private async Task AddCondition()
+    {
+        _conditions.Add(new(new(Guid.NewGuid(), "Availability")));
+        MarkDirty();
+        await ReadFlows();
+    }
     private void RemoveCondition(ConditionDraft condition) { _conditions.Remove(condition); MarkDirty(); }
     private void MarkDirty() { _dirty = true; _test = null; }
-    private string ClientState(SensorClientOption client) => (client.SupportedKinds & SensorLimits.Capability(_kind)) == 0
-        ? "Unsupported" : client.Available ? "Online" : client.LastSeenUtc is { } seen ? $"Last seen {seen.UtcDateTime:dd MMM HH:mm} UTC" : "Offline";
+    private bool ClientUnsupported(SensorClientOption? client) => client is null ||
+        (client.SupportedKinds & SensorLimits.Capability(_kind)) == 0;
+    private string ClientState(SensorClientOption client) => ClientUnsupported(client) ? "Sensor type unsupported" :
+        client.Available ? "Online" : "Offline";
     private static string KindName(SensorKind kind) => kind == SensorKind.Http ? "HTTP / HTTPS" : kind.ToString().ToUpperInvariant();
     private static string? Empty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     private IEnumerable<SensorChannel> AvailableChannels()
@@ -361,6 +540,7 @@
     private static string ConfigurationError(string code) => code switch
     {
         "sensor_invalid_execution_source" => "Choose an execution Client.",
+        "sensor_client_capability_required" => "Choose a Client that supports this sensor type.",
         "sensor_invalid_cadence" => "Set the timeout below the interval and choose a valid freshness window.",
         "sensor_invalid_name_or_description" => "Enter a sensor name and check the description length.",
         "sensor_invalid_http_headers" => "Use one allowed header name and value per line.",
