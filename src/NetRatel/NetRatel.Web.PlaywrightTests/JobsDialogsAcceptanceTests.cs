@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Net;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using NetRatel.Shared.Contracts.Jobs;
@@ -11,6 +12,53 @@ namespace NetRatel.Web.PlaywrightTests;
 [Trait("Category", "BrowserAcceptance")]
 public sealed class JobsDialogsAcceptanceTests(ClientsManagementBrowserFixture browserFixture) : IClassFixture<ClientsManagementBrowserFixture>
 {
+    [Fact]
+    public async Task Definitions_are_available_on_open_reload_and_navigation_while_history_is_unavailable()
+    {
+        var historyRequests = 0;
+        var historyReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            NewTaskWorkspaceFixture.AddServices(services);
+            new ScriptLibraryWorkspaceFixture().Register(services);
+            JobsWorkspaceFixture.Configure(services, history: async ct =>
+            {
+                Interlocked.Increment(ref historyRequests);
+                await historyReply.Task.WaitAsync(ct);
+                return new(HttpStatusCode.ServiceUnavailable);
+            });
+        });
+        await using var context = await ContextAsync(1366, 768, "light");
+        var page = await context.NewPageAsync();
+        var definition = page.GetByRole(AriaRole.Button, new() { Name = "Run Nightly backup", Exact = true });
+        try
+        {
+            await OpenAsync(page, fixture, "/jobs", 1366);
+            await Assertions.Expect(definition).ToBeVisibleAsync();
+            Assert.Equal(0, Volatile.Read(ref historyRequests));
+            await page.ReloadAsync();
+            await Assertions.Expect(definition).ToBeVisibleAsync();
+            Assert.Equal(0, Volatile.Read(ref historyRequests));
+
+            await OpenAsync(page, fixture, "/clients/mgmt", 1366);
+            await page.GetByRole(AriaRole.Link, new() { Name = "Jobs", Exact = true }).ClickAsync();
+            await Assertions.Expect(definition).ToBeVisibleAsync();
+            Assert.Equal(0, Volatile.Read(ref historyRequests));
+
+            var historyTab = page.GetByRole(AriaRole.Tab, new() { Name = "Recent Runs", Exact = true });
+            await historyTab.ClickAsync();
+            await Assertions.Expect(page.GetByText("Loading runs…", new() { Exact = true })).ToBeVisibleAsync();
+            Assert.Equal(1, Volatile.Read(ref historyRequests));
+            await page.GetByRole(AriaRole.Tab, new() { Name = "Definitions", Exact = true }).ClickAsync();
+            await Assertions.Expect(definition).ToBeVisibleAsync();
+            historyReply.TrySetResult();
+            await historyTab.ClickAsync();
+            await Assertions.Expect(page.GetByText("Runs could not be refreshed.", new() { Exact = false })).ToBeVisibleAsync();
+            Assert.Equal(2, Volatile.Read(ref historyRequests));
+        }
+        finally { historyReply.TrySetResult(); }
+    }
+
     [Theory]
     [InlineData(390, 844, "dark")]
     [InlineData(1366, 768, "light")]

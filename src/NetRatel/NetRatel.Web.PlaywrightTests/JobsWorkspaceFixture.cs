@@ -21,10 +21,10 @@ internal static class JobsWorkspaceFixture
     public static void Configure(IServiceCollection services, int parameterCount = 1, bool mixed = false, JobsRunFixtureStream? stream = null,
         IReadOnlyList<JobParamDto>? parameters = null, Action<RunJobRequest>? runAccepted = null, bool multiNode = false,
         Action<ExecutionGroupWriteDto>? groupSaved = null, int nodeCount = 30, bool haGroup = false, bool secretVault = false,
-        JobScheduleDto? schedule = null, JobRunDto? recordedRun = null)
+        JobScheduleDto? schedule = null, JobRunDto? recordedRun = null, Func<CancellationToken, Task<HttpResponseMessage>>? history = null)
     {
         services.AddSingleton<IHttpClientFactory>(provider => new JobsTransport(parameterCount, mixed, parameters, runAccepted,
-            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault, schedule, recordedRun));
+            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault, schedule, recordedRun, history));
         services.AddSingleton<IJobApiClient>(provider => new JobApiClient(provider.GetRequiredService<IHttpClientFactory>()));
         services.AddSingleton<ITenantApiService, JobsTenants>();
         services.AddSingleton<IJobRunStreamService>(stream ?? new JobsRunFixtureStream());
@@ -43,7 +43,7 @@ internal static class JobsWorkspaceFixture
 
     private sealed class JobsTransport(int parameterCount, bool mixed, IReadOnlyList<JobParamDto>? parameters, Action<RunJobRequest>? runAccepted,
         bool multiNode, ClientDirectoryFixtureData directory, Action<ExecutionGroupWriteDto>? groupSaved, int nodeCount, bool haGroup, bool secretVault, JobScheduleDto? schedule,
-        JobRunDto? recordedRun) : HttpMessageHandler, IHttpClientFactory
+        JobRunDto? recordedRun, Func<CancellationToken, Task<HttpResponseMessage>>? history) : HttpMessageHandler, IHttpClientFactory
     {
         private JobDto _job = new(42, "Nightly backup", "/Visual fixture/Backups/", "Back up the development database", 3, "gateway-agent-01", 0, 0,
             "Visual fixture", "gateway-agent-01", ClientEnvironment.Dev,
@@ -163,7 +163,10 @@ internal static class JobsWorkspaceFixture
                 if (path.StartsWith("/api/v1/jobruns/9/steps/") && path.EndsWith("/logs"))
                     return Ok(new ExecutionLogDto("fixture-task", null, null, null, []));
                 if (path == "/api/v1/jobs") return Ok(new[] { _job });
-                if (path == "/api/v1/jobruns/query") return Ok(multiNode ? new PagedJobRunsDto([_run], 1) : new PagedJobRunsDto([], 0));
+                if (path == "/api/v1/jobruns/query")
+                    return history is null
+                        ? Ok(multiNode ? new PagedJobRunsDto([_run], 1) : new PagedJobRunsDto([], 0))
+                        : await history(cancellationToken);
                 if (path.EndsWith("/params")) return Ok(_parameters);
                 if (path.EndsWith("/steps")) return Ok(_steps);
                 if (path.EndsWith("/details")) return Ok(new JobWithDetailsDto(_job, _steps, _parameters));
