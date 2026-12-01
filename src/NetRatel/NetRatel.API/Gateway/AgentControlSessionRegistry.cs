@@ -2,6 +2,7 @@ using Google.Protobuf.WellKnownTypes;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Application.Presence;
 using NetRatel.Shared.Contracts.ComputerUse;
+using NetRatel.Shared.Contracts.SoftwareInventory;
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 
@@ -36,6 +37,8 @@ public interface IAgentControlSessionRegistry
     bool TryGetLatestPing(ClientKey client, out AgentControlPingResult result);
 
     AgentControlAvailability? GetAvailability(ClientKey client) => null;
+
+    bool TrySignalSoftwareInventory(ClientKey client) => false;
 
     Task<UninstallAcknowledgement> RequestUninstallAsync(ClientKey client, Guid connectionId, ulong connectionEpoch,
         UninstallRequest request, TimeSpan timeout, CancellationToken cancellationToken) =>
@@ -130,6 +133,9 @@ public sealed partial class AgentControlSessionRegistry(TimeProvider timeProvide
     public AgentControlAvailability? GetAvailability(ClientKey client) =>
         _sessions.TryGetValue(client, out var session) && session.IsActive
             ? new(session.ConnectionId, session.ConnectionEpoch, session.Capabilities) : null;
+
+    public bool TrySignalSoftwareInventory(ClientKey client) =>
+        _sessions.TryGetValue(client, out var session) && session.TrySignalSoftwareInventory();
 
     public async Task<UninstallAcknowledgement> RequestUninstallAsync(ClientKey client, Guid connectionId, ulong connectionEpoch,
         UninstallRequest request, TimeSpan timeout, CancellationToken cancellationToken)
@@ -309,6 +315,22 @@ internal sealed partial class AgentControlSession(
         {
             frame.Sequence = checked((ulong)++_outboundSequence);
             await _outbound.Writer.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _outboundGate.Release(); }
+    }
+
+    public bool TrySignalSoftwareInventory()
+    {
+        if (!IsActive || !Capabilities.Contains(SoftwareInventoryControl.WorkAvailableCapability, StringComparer.Ordinal) ||
+            !_outboundGate.Wait(0)) return false;
+        try
+        {
+            return _outbound.Writer.TryWrite(new GatewayControlFrame
+            {
+                ProtocolVersion = "1.0", TenantId = client.TenantId, ClientId = client.AgentId.ToString("D"),
+                ConnectionEpoch = connectionEpoch, ConnectionId = connectionId.ToString("D"),
+                Sequence = checked((ulong)++_outboundSequence), SoftwareInventoryWorkAvailable = new()
+            });
         }
         finally { _outboundGate.Release(); }
     }

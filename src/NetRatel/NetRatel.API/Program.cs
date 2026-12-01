@@ -190,7 +190,8 @@ if (bootstrapDescriptor.State != BootstrapState.Ready)
 var aiAgentOpsLogBuffer = new AiAgentOpsLogBuffer();
 
 builder.AddServiceDefaults();
-builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddNpgsql());
+builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddNpgsql())
+    .WithMetrics(metrics => metrics.AddMeter("Npgsql", "NetRatel.DatabaseAvailability", "NetRatel.SoftwareInventory"));
 builder.Services.AddNetRatelAkkaRuntime(builder.Configuration);
 builder.Services.AddSingleton<AgentGatewayRenewalAuthenticator>();
 builder.Services.AddSingleton<AgentGatewayAuthenticationLeaseRegistry>();
@@ -482,7 +483,7 @@ builder.Services
             }
             catch (Exception exception) when (DatabaseExceptionClassifier.IsAvailabilityFailure(exception))
             {
-                throw new LocalAuthenticationUnavailableException();
+                throw new LocalAuthenticationUnavailableException(exception);
             }
 
             if (user is null || !LocalSessionValidator.IsValid(context.Principal!, user))
@@ -915,7 +916,14 @@ builder.Services.AddHostedService<NetRatel.Infrastructure.Flows.FlowRunWorker>()
 builder.Services.AddHostedService<GlobalSearchQueryWarmupService>();
 builder.Services.AddNetRatelApplication();
 builder.Services.AddNetRatelInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<NetRatel.API.Middleware.DatabaseAvailabilityTelemetry>();
+builder.Services.AddHealthChecks().AddCheck<NetRatel.API.Middleware.DatabaseReadinessCheck>(
+    "postgresql", tags: ["ready"], timeout: TimeSpan.FromSeconds(3));
 builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryService>();
+builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryWorkNotifications>();
+builder.Services.AddSingleton<NetRatel.API.Services.SoftwareInventoryAdmission>();
+builder.Services.AddOptions<NetRatel.API.Services.SoftwareInventoryPollingOptions>()
+    .BindConfiguration("SoftwareInventory:Polling").Validate(options => options.IsValid()).ValidateOnStart();
 builder.Services.AddMonitoringFlowBridge();
 builder.Services.AddOptions<SensorRuntimeOptions>().BindConfiguration(SensorRuntimeOptions.SectionName).ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<SensorRuntimeOptions>, SensorRuntimeOptionsValidator>();
@@ -1015,6 +1023,12 @@ builder.WebHost.ConfigureKestrel(k =>
 });
 
 var app = builder.Build();
+var databaseBudget = app.Services.GetRequiredService<NetRatelDatabaseConfiguration>();
+_ = app.Services.GetRequiredService<NetRatel.API.Services.SoftwareInventoryAdmission>();
+app.Logger.Log(
+    databaseBudget.AllocatedConnections.HasValue ? LogLevel.Information : LogLevel.Warning,
+    "PostgreSQL pool enabled={Pooling} max={MaxPoolSize} checkoutSeconds={CheckoutSeconds} declaredDeploymentAllocation={AllocatedConnections}",
+    databaseBudget.Pooling, databaseBudget.MaxPoolSize, databaseBudget.CheckoutTimeoutSeconds, databaseBudget.AllocatedConnections);
 secretKeyRing.VerifyRestoredKeys(app.Services);
 await using (var keyScope = app.Services.CreateAsyncScope())
 {
