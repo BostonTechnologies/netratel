@@ -101,6 +101,7 @@ public sealed class RequestStreamService : IRequestStreamService
             try
             {
                 await ConnectAndStreamAsync(handler, ct);
+                SetConnected(false);
                 delayMs = 1000;
             }
             catch (OperationCanceledException)
@@ -108,10 +109,6 @@ public sealed class RequestStreamService : IRequestStreamService
                 break;
             }
             catch
-            {
-                delayMs = Math.Max(1000, delayMs);
-            }
-            finally
             {
                 SetConnected(false);
             }
