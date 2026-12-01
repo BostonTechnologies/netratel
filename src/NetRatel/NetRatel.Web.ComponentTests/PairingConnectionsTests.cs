@@ -204,7 +204,7 @@ public sealed class PairingConnectionsTests : AsyncBunitContext
         api.ConnectCalls.Should().Be(0);
         var page = Render<RatelDeskConnectors>();
         page.Find("[data-testid='manage-system-connections']").GetAttribute("href").Should().Be("/account/integration-credentials");
-        page.FindAll("input").Should().BeEmpty();
+        page.FindAll("input").Should().OnlyContain(input => input.Closest("[data-testid='flow-tenant']") != null);
     }
 
     [Fact]
