@@ -53,9 +53,9 @@ async Task RunClientAsync(CancellationToken nativeStopping)
     var runtimeBaseDir = AppContext.BaseDirectory ?? Environment.CurrentDirectory;
     var appBaseDir = ResolveExecutableDirectory(runtimeBaseDir);
     var cliArgs = Environment.GetCommandLineArgs().Skip(1).ToArray();
-    if (OperatingSystem.IsWindows() && cliArgs.Length == 2 && cliArgs[0] == WindowsSupportViewPipe.Command)
+    if (cliArgs.Length == 2 && cliArgs[0] == RemoteSupportV3Host.HelperCommand)
     {
-        Environment.ExitCode = await WindowsSupportViewHelper.RunAsync(cliArgs[1], nativeStopping).ConfigureAwait(false);
+        Environment.ExitCode = await RemoteSupportV3Host.RunHelperAsync(cliArgs[1], nativeStopping).ConfigureAwait(false);
         return;
     }
 
@@ -452,11 +452,8 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         ? new AgentRemoteSupportGatewayClient(gatewayOptions,
             message => LogManager.WriteLog($"[Gateway] {message}"))
         : null;
-    var viewOnlyGateway = OperatingSystem.IsWindows() && IsWindowsServiceMode(cliArgs) && !remoteDesktopPocEnabled &&
-        configuration.GetValue<bool>("RemoteSupport:V3:Enabled")
-        ? RemoteSupportV3Client.Create(gatewayOptions.Endpoint, configuration["RemoteSupport:V3:PublisherCertificateSha256"],
-            message => LogManager.WriteLog($"[Gateway] {message}"))
-        : null;
+    var viewOnlyGateway = RemoteSupportV3Host.CreateExtension(gatewayOptions, configuration,
+        IsWindowsServiceMode(cliArgs), remoteDesktopPocEnabled, message => LogManager.WriteLog($"[Gateway] {message}"));
     var computerUseOptions = configuration.GetSection("ComputerUse").Get<ComputerUseOptions>() ?? new();
     if (string.IsNullOrWhiteSpace(configuration["ComputerUse:CuaDriverPath"]))
         computerUseOptions = computerUseOptions with
@@ -517,8 +514,8 @@ async Task RunClientAsync(CancellationToken nativeStopping)
                     new GatewayPresenceExtension("remote-support", remoteSupportGateway!.RunForPresenceSessionAsync)
                 }
                 : Array.Empty<GatewayPresenceExtension>()).Concat(
-                OperatingSystem.IsWindows() && viewOnlyGateway is not null
-                    ? [new GatewayPresenceExtension("remote-support-v3-view", viewOnlyGateway.RunForPresenceSessionAsync)]
+                viewOnlyGateway is not null
+                    ? [viewOnlyGateway]
                     : Array.Empty<GatewayPresenceExtension>()).Concat(
             [
                 new GatewayPresenceExtension("telemetry", telemetryPublisher.RunForPresenceSessionAsync),

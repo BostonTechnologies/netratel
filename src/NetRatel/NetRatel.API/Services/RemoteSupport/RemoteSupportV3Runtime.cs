@@ -290,7 +290,10 @@ internal sealed class RemoteSupportV3LocalView
     public Task<RemoteSupportV3Session> Ready => _ready.Task;
     public Task<RemoteSupportV3AgentMediaConnection> Media => _media.Task;
 
-    public void Cancel() => _lifetime.Cancel();
+    public void Cancel()
+    {
+        lock (_gate) _lifetime.Cancel();
+    }
     public void StopFromOperator()
     {
         Volatile.Write(ref _operatorStopping, 1);

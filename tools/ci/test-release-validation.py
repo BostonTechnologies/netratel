@@ -3448,6 +3448,23 @@ class ClientRuntimeContentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Explicit publish runtime graph does not exist"):
                 self.sbom.packages_from_assets(assets, "linux-x64", distribution, root / "missing.deps.json")
 
+    def test_only_the_windows_client_may_include_the_two_local_stream_assemblies(self):
+        document = {"packages": [{"name": "Akka"}, {"name": "Akka.Streams"}],
+                    "files": [{"fileName": "runtime/Akka.Streams.dll"}]}
+        for rid in ("win-x64", "linux-x64", "linux-musl-x64", "osx-arm64"):
+            runtime = f".NETCoreApp,Version=v10.0/{rid}"
+            graph = {"runtimeTarget": {"name": runtime},
+                     "targets": {runtime: {"Akka/1.5.75": {}, "Akka.Streams/1.5.75": {}}}}
+            if rid == "win-x64":
+                self.content.verify(document, graph)
+                with self.assertRaisesRegex(ValueError, "removed engine/server content"):
+                    self.content.verify(document, graph, inputs=["runtime/Akka.Cluster.dll"])
+                with self.assertRaisesRegex(ValueError, "removed dependency"):
+                    self.content.verify({**document, "packages": [{"name": "NetRatel.Akka"}]}, graph)
+            else:
+                with self.subTest(runtime=rid), self.assertRaisesRegex(ValueError, "removed dependency"):
+                    self.content.verify(document, graph)
+
 
 class StackImageReceiptTests(unittest.TestCase):
     def test_source_input_profiles_keep_archive_wrapper_without_client_build_or_fallback(self):

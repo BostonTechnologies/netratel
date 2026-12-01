@@ -15,24 +15,35 @@ FORBIDDEN_FILES = re.compile(
     r"(?:^|/)(?:powershell\.config\.json|"
     r"(?:System\.Management\.Automation|Microsoft\.PowerShell[^/]*|Microsoft\.WSMan\.Management|"
     r"NetRatel\.Infrastructure|Microsoft\.EntityFrameworkCore[^/]*|Npgsql[^/]*|NJsonSchema[^/]*)\.dll)$", re.I)
+WINDOWS_STREAM_PACKAGES = {"akka", "akka.streams"}
+
+
+def forbidden_package(name, windows_client):
+    return FORBIDDEN_PACKAGES.match(name) and not (windows_client and name.lower() in WINDOWS_STREAM_PACKAGES)
 
 
 def verify(document, graph=None, inputs=()):
+    runtime = graph["runtimeTarget"]["name"] if graph else ""
+    windows_client = runtime.rpartition("/")[2] == "win-x64" and "/" in runtime
     for package in document["packages"]:
-        if FORBIDDEN_PACKAGES.match(package["name"]):
+        if forbidden_package(package["name"], windows_client):
             raise ValueError("Client runtime graph includes removed dependency: " + package["name"])
     paths = [entry["fileName"] for entry in document["files"]]
     if graph:
-        target = graph["targets"][graph["runtimeTarget"]["name"]]
+        target = graph["targets"][runtime]
         for identity, entry in target.items():
             name = identity.rsplit("/", 1)[0]
-            if FORBIDDEN_PACKAGES.match(name):
+            if forbidden_package(name, windows_client):
                 raise ValueError("Client final publish graph includes removed dependency: " + identity)
             for kind in ("runtime", "native", "resources", "runtimeTargets"):
                 paths.extend(entry.get(kind, {}))
     paths.extend(inputs)
     for path in paths:
-        if FORBIDDEN_FILES.search(path.replace("\\", "/")):
+        normalized = path.replace("\\", "/")
+        assembly = normalized.rpartition("/")[2].lower()
+        if FORBIDDEN_FILES.search(normalized) or (
+            assembly.endswith(".dll") and forbidden_package(assembly.removesuffix(".dll"), windows_client)
+        ):
             raise ValueError("Client distribution includes removed engine/server content: " + path)
 
 

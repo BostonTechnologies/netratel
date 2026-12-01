@@ -184,7 +184,7 @@ RemoteSupport__V3__ViewerOrigin=https://netratel.example.com
 ```
 
 Use the existing enrolled gRPC HTTPS route under `/netratel.gateway.v1.` and
-allow WebSocket upgrades to NetRatel.Web. Apply the existing
+allow HTTP/1.1 WebSocket upgrades to NetRatel.Web. Apply the existing
 [forwarded-header trust settings](#reverse-proxy-trust) on Web. The API validates
 the viewer's exact configured origin and one-use ticket. Keep the API backends
 and their h2c listener on the private proxy network.

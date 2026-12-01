@@ -206,7 +206,7 @@ public static class WebGatewayConfiguration
         Route("agentTasksRoute", "/api/v2/tasks/{**catch-all}", true);
         Route("clientPresenceRoute", "/api/v2/client-presence/{**catch-all}", true, "GET");
         Route("remoteSupportV3ViewerRoute", "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3/sessions/{sessionId:guid}/viewer",
-            true, "GET", "CONNECT");
+            true, "GET");
         Route("primaryClientBindingRoute", "/api/v2/tenants/{tenantId:int}/primary-client-bindings/agents/{agentId:guid}", true);
         data["ReverseProxy:Clusters:apiCluster:Destinations:api1:Address"] = options.ApiBaseUri.AbsoluteUri;
         if (options.Mcp.Enabled)

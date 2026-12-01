@@ -28,7 +28,6 @@ internal static class WindowsSupportViewPipe
 {
     public const int FrameHeaderBytes = 20;
     public const byte Capture = 1;
-    public const string Command = "--remote-support-v3-helper";
     public const string NamePrefix = "NetRatelSupportV3-";
     public const int LocalStopExitCode = 42;
     public const int TargetUnavailableExitCode = 43;

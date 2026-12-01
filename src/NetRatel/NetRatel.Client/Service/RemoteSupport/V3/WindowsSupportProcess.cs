@@ -51,7 +51,7 @@ internal sealed class WindowsSupportProcess : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
             var startup = new StartupInfo { Size = (uint)Marshal.SizeOf<StartupInfo>(), Desktop = @"winsta0\default" };
-            var command = new StringBuilder($"\"{executable}\" --remote-support-v3-helper {pipeName}");
+            var command = new StringBuilder($"\"{executable}\" {RemoteSupportV3Host.HelperCommand} {pipeName}");
             if (!CreateEnvironmentBlock(out var environment, token, false))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             try
