@@ -521,7 +521,11 @@
     [JSInvokable]
     public Task BeginCanvasEditGesture() => InvokeAsync(() => { if (!_disposed && !_busy && EditingAllowed && !ReadOnly) _historyGroup = Guid.NewGuid().ToString("N"); });
     [JSInvokable]
-    public Task NavigateGraphHistory(bool redo) => InvokeAsync(() => redo ? RedoAsync() : UndoAsync());
+    public Task NavigateGraphHistory(bool redo) => InvokeAsync(async () =>
+    {
+        await ApplyHistoryAsync(redo);
+        if (!_disposed) StateHasChanged();
+    });
     private async Task CheckDirty()
     {
         if (ReadOnly || _adapter is null || _disposed) return;

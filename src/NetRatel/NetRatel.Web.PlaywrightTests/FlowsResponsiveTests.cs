@@ -455,7 +455,8 @@ public sealed class FlowsResponsiveTests(ClientsManagementBrowserFixture browser
         var name = page.GetByTestId("flow-name");
         await Assertions.Expect(name).ToHaveValueAsync("Incident from alert");
         await name.FillAsync("Synthetic local history");
-        await page.GetByTestId("flow-canvas").FocusAsync(); await name.FocusAsync();
+        var canvas = page.GetByTestId("flow-canvas");
+        await canvas.FocusAsync(); await name.FocusAsync();
         await name.PressAsync("End"); await page.Keyboard.TypeAsync(" edited");
         await Assertions.Expect(name).ToHaveValueAsync("Synthetic local history edited");
         await name.PressAsync("Control+z");
@@ -466,7 +467,9 @@ public sealed class FlowsResponsiveTests(ClientsManagementBrowserFixture browser
         await page.GetByTestId("flow-undo").ClickAsync();
         await Assertions.Expect(name).ToHaveValueAsync("Incident from alert");
         Assert.InRange((await page.Locator(".flow-node").First.BoundingBoxAsync())!.Width, width - .01f, width + .01f);
-        await page.GetByTestId("flow-canvas").FocusAsync();
+        await Assertions.Expect(page.GetByTestId("flow-redo")).ToBeEnabledAsync();
+        await canvas.FocusAsync();
+        await Assertions.Expect(canvas).ToBeFocusedAsync();
         await page.Keyboard.PressAsync("Control+Shift+z");
         await Assertions.Expect(name).ToHaveValueAsync("Synthetic local history");
         var after = await page.GetByTestId("flow-canvas").EvaluateAsync<JsonElement>("e => e.getBoundingClientRect()");

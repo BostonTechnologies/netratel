@@ -99,6 +99,9 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(report.Locator("iframe")).ToHaveAttributeAsync("sandbox", "");
         await Assertions.Expect(report.FrameLocator("iframe").GetByText("Synthetic incident evidence")).ToBeVisibleAsync();
         await Assertions.Expect(report.Locator("[data-flow-dialog-title]")).ToBeFocusedAsync();
+        var directory = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? "TestResults/playwright";
+        Directory.CreateDirectory(directory);
+        await ClientsManagementBrowserFixture.CaptureViewportAsync(page, Path.Combine(directory, $"flow-report-{width}x{height}.png"), nativeZoom: scale == 2);
         var nodes = await page.GetByTestId("flow-node-title").CountAsync();
         await page.Keyboard.PressAsync("Delete");
         await page.Keyboard.PressAsync("Control+z");
@@ -112,9 +115,6 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         Assert.InRange(bounds.Width, Math.Min(width - 40, 900), width);
         Assert.InRange(bounds.Height, 1, await page.EvaluateAsync<float>("window.innerHeight"));
         Assert.InRange(bounds.X, 1, width - bounds.Width);
-        var directory = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? "TestResults/playwright";
-        Directory.CreateDirectory(directory);
-        await ClientsManagementBrowserFixture.CaptureViewportAsync(page, Path.Combine(directory, $"flow-report-{width}x{height}.png"), nativeZoom: scale == 2);
         await page.Keyboard.PressAsync("Escape");
         await Assertions.Expect(report).ToBeHiddenAsync();
         await Assertions.Expect(launcher).ToBeFocusedAsync();
