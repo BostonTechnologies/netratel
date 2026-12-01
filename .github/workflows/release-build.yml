@@ -204,7 +204,9 @@ jobs:
               "-p:ClientMeasurementEvidenceDirectory=$RUNNER_TEMP/macos-publish-inputs"
             )
           fi
-          dotnet restore src/NetRatel/NetRatel.Client/NetRatel.Client.csproj --runtime "${{ matrix.runtime }}"
+          # The singular MSBuild property selects RID-conditional package references during restore.
+          dotnet restore src/NetRatel/NetRatel.Client/NetRatel.Client.csproj \
+            -p:RuntimeIdentifier="${{ matrix.runtime }}" -p:SelfContained=true
           dotnet publish src/NetRatel/NetRatel.Client/NetRatel.Client.csproj --configuration Release --no-restore --runtime "${{ matrix.runtime }}" --self-contained true --output "artifacts/netratel-client-${{ matrix.runtime }}" -p:SourceRevisionId="$GITHUB_SHA" "${publish_properties[@]}"
       - name: Sign Windows Client with the configured publisher
         if: matrix.runtime == 'win-x64' && github.ref_type == 'tag'

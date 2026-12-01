@@ -499,7 +499,8 @@ jobs:
         run: |
           set -euo pipefail
           directory=artifacts/netratel-client-linux-x64
-          dotnet restore src/NetRatel/NetRatel.Client/NetRatel.Client.csproj --runtime linux-x64
+          dotnet restore src/NetRatel/NetRatel.Client/NetRatel.Client.csproj \
+            -p:RuntimeIdentifier=linux-x64 -p:SelfContained=true
           dotnet publish src/NetRatel/NetRatel.Client/NetRatel.Client.csproj --configuration Release --no-restore \
             --runtime linux-x64 --self-contained true --output "$directory" -p:SourceRevisionId="$SOURCE_SHA"
           cp LICENSE NOTICE "$directory/"
