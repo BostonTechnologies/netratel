@@ -385,6 +385,7 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         Assert.Equal("9007199254740995", script.ExecutionAction!.Definition.Id); Assert.Null(script.ExecutionAction.Target);
         Assert.Equal("event.reason", mapping.Inputs!["failureReason"].Path);
         Assert.Equal("Synthetic {input.failureReason}", mapping.Mapping!.TitleTemplate);
+        Assert.Equal("Original definition: {definitionName}", mapping.Mapping.DescriptionTemplate);
         Assert.Equal(1, saved.Draft.Nodes.Single(node => node.Kind == FlowNodeKind.RerunOriginalExecution).Rerun!.MaximumAttempts);
 
         await page.GetByTestId("flow-close").ClickAsync();

@@ -3,8 +3,8 @@
 
 <section class="flow-mapping-fields" data-testid="flow-mapping-fields">
     <fieldset disabled="@Disabled">
-        <label>Message / incident title<input value="@Mapping.TitleTemplate" maxlength="@FlowLimits.MaximumTitleLength" @onchange="e => SetMapping(Mapping with { TitleTemplate = e.Value?.ToString() ?? string.Empty })" data-testid="flow-mapping-title" /></label>
-        <label>Description<textarea maxlength="@FlowLimits.MaximumTemplateLength" @onchange="e => SetMapping(Mapping with { DescriptionTemplate = e.Value?.ToString() ?? string.Empty })" data-testid="flow-mapping-description">@Mapping.DescriptionTemplate</textarea></label>
+        <label>Message / incident title<input @bind:get="Mapping.TitleTemplate" @bind:set="SetTitle" maxlength="@FlowLimits.MaximumTitleLength" data-testid="flow-mapping-title" /></label>
+        <label>Description<textarea @bind:get="Mapping.DescriptionTemplate" @bind:set="SetDescription" maxlength="@FlowLimits.MaximumTemplateLength" data-testid="flow-mapping-description"></textarea></label>
         <label>Priority<select value="@(Mapping.Priority?.ToString() ?? "")" @onchange="SetPriority"><option value="">Connector default</option><option value="0">Low</option><option value="1">Normal</option><option value="2">High</option><option value="3">Urgent</option></select></label>
         <label>Insert field<select @bind="_token" data-testid="flow-mapping-token">
             @foreach (var token in Tokens) { <option value="@token.Value">@token.Name</option> }
@@ -27,8 +27,10 @@
     [Parameter, EditorRequired] public FlowGraphDto Graph { get; set; } = default!;
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<FlowNodeDto> Changed { get; set; }
+    private FlowNodeDto? _renderedNode;
+    private FlowIncidentMappingDto? _mapping;
     private bool ExecutionSource => Graph.Nodes.Any(node => node.Kind == FlowNodeKind.ExecutionEvent);
-    private FlowIncidentMappingDto Mapping => Node.Mapping ?? (ExecutionSource ? new("{definitionName}: {outcome}", "{targetName} — {rawStatus}: {reason}") : new("{ruleName}: {resource}", "{clientName} — {metric}: {value}"));
+    private FlowIncidentMappingDto Mapping => _mapping ?? (ExecutionSource ? new("{definitionName}: {outcome}", "{targetName} — {rawStatus}: {reason}") : new("{ruleName}: {resource}", "{clientName} — {metric}: {value}"));
     private static readonly (string Value, string Name)[] ExecutionTokens =
     [("sourceKind", "Execution source"), ("definitionName", "Definition name"), ("definitionRevision", "Definition revision"), ("executionId", "Execution ID"),
      ("attemptId", "Attempt ID"), ("targetName", "Target endpoint"), ("outcome", "Normalized outcome"), ("rawStatus", "Original status"), ("reason", "Original reason"),
@@ -46,9 +48,21 @@
     private string _token = "";
     protected override void OnParametersSet()
     {
+        if (!ReferenceEquals(_renderedNode, Node))
+        {
+            _renderedNode = Node;
+            _mapping = Node.Mapping;
+        }
         if (!Tokens.Any(token => token.Value == _token)) _token = Tokens.First().Value;
     }
-    private Task SetMapping(FlowIncidentMappingDto mapping) => Disabled ? Task.CompletedTask : Changed.InvokeAsync(Node with { Mapping = mapping });
+    private Task SetMapping(FlowIncidentMappingDto mapping)
+    {
+        if (Disabled) return Task.CompletedTask;
+        _mapping = mapping;
+        return Changed.InvokeAsync(Node with { Mapping = mapping });
+    }
+    private Task SetTitle(string value) => SetMapping(Mapping with { TitleTemplate = value });
+    private Task SetDescription(string value) => SetMapping(Mapping with { DescriptionTemplate = value });
     private Task SetPriority(ChangeEventArgs args) => SetMapping(Mapping with { Priority = int.TryParse(args.Value?.ToString(), out var priority) ? priority : null });
     private Task InsertToken(bool title)
     {

@@ -31,6 +31,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         page.SetDefaultTimeout(20_000);
         await page.GotoAsync(fixture.BaseAddress + "/flows?tenantId=17");
         await page.GetByTestId("flow-edit").First.ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-close")).ToBeFocusedAsync();
         await page.Locator("[data-node-kind=CreateIncident] [data-testid=flow-node-settings]").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-properties").Locator(":scope > header")).ToBeFocusedAsync();
         await page.GetByTestId("flow-connector").ClickAsync();

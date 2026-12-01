@@ -23,6 +23,22 @@ public sealed class FlowAuthoringFieldsTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Mapping_scalar_edits_compose_before_the_parent_refreshes_its_parameters()
+    {
+        var node = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.MapIncident, "Map synthetic evidence", new(0, 0))
+        { Mapping = new("Original title", "Original description", 2) };
+        FlowNodeDto? changed = null;
+        var cut = Render<FlowMappingFields>(parameters => parameters.Add(component => component.Node, node)
+            .Add(component => component.Graph, new FlowGraphDto(2, [node], [], new()))
+            .Add(component => component.Changed, value => changed = value));
+
+        await cut.Find("[data-testid=flow-mapping-title]").ChangeAsync(new() { Value = "Synthetic title" });
+        await cut.Find("[data-testid=flow-mapping-description]").ChangeAsync(new() { Value = "Synthetic description" });
+
+        Assert.Equal(new FlowIncidentMappingDto("Synthetic title", "Synthetic description", 2), changed?.Mapping);
+    }
+
+    [Fact]
     public async Task Job_Selector_Uses_Meaningful_Names_And_Current_Details_With_String_Id_And_Bound_Target()
     {
         var target = new FlowExecutionTargetDto(Guid.NewGuid(), "Synthetic job endpoint", "job.example.invalid");
