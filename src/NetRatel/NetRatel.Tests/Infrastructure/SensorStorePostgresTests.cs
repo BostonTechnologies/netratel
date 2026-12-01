@@ -157,14 +157,17 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
     {
         var connection = await fixture.CreateOrchestratorDatabaseAsync();
         var dbOptions = new DbContextOptionsBuilder<OrchestratorDbContext>().UseNpgsql(connection).Options;
-        var clock = new FixtureClock();
+        await using var setup = new OrchestratorDbContext(dbOptions);
+        // Outbox claims use the later of the database clock and the injected clock.
+        var databaseNow = await setup.Database.SqlQuery<DateTimeOffset>($"""SELECT clock_timestamp() AS "Value" """)
+            .SingleAsync();
+        var clock = new FixtureClock { Now = databaseNow };
         await using var serviceProvider = new ServiceCollection().AddDbContext<OrchestratorDbContext>(
             builder => builder.UseNpgsql(connection))
             .BuildServiceProvider();
         var monitoring = new MonitoringStore(serviceProvider.GetRequiredService<IServiceScopeFactory>(), clock,
             new PublishedFlows(), new EmptyDirectory());
         var flowId = Guid.NewGuid();
-        await using var setup = new OrchestratorDbContext(dbOptions);
         var starter = new SensorStore(setup, clock, monitoring);
         var settings = Settings with { Conditions = [new(SensorValidation.DefaultConditionId, "Health", PublishedFlowVersionId: flowId)] };
         var definition = await starter.CreateAsync(11, settings, Operator, default);
