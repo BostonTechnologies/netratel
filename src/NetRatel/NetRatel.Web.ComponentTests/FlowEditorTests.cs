@@ -130,7 +130,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
         var action = Definition().Draft.Nodes.Single(n => n.Kind == FlowNodeKind.CreateIncident);
         await cut.InvokeAsync(() => cut.Find($"[data-node-id='{action.Id}'] [data-testid=flow-node-settings]").ClickAsync(new()));
         cut.Find("[data-testid=flow-connector-status]").TextContent.Should().Contain("No owned connector");
-        await cut.Find("[data-testid=flow-connector]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-connector]").ClickAsync());
         cut.FindAll("[data-testid=flow-connector-choice]").Should().BeEmpty();
         _api.SaveCalls.Should().Be(0); _api.PublishCalls.Should().Be(0); _api.ValidateCalls.Should().Be(1); _api.DryRunCalls.Should().Be(1);
     }
@@ -360,9 +360,9 @@ public sealed class FlowEditorTests : AsyncBunitContext
         };
         var cut = RenderEditor(definition: definition);
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
-        await cut.Find("[data-testid=flow-name]").InputAsync("Synthetic pending publication");
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-name]").InputAsync("Synthetic pending publication"));
         cut.Find("[data-testid=flow-publish]").TextContent.Should().Contain("Save and publish");
-        await cut.Find("[data-testid=flow-publish]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-publish]").ClickAsync());
         _api.SaveCalls.Should().Be(1);
         _api.PublishCalls.Should().Be(1);
         submitted!.ExpectedRevision.Should().Be(definition.Revision + 1);
@@ -372,7 +372,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
 
         refreshed = definition with { Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph, Revision = 5,
             PublishedVersionId = immutableId, PublishedVersionNumber = 1, DraftMatchesPublishedVersion = true };
-        await cut.Find("[data-testid=flow-refresh-publication]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-refresh-publication]").ClickAsync());
         cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Current draft published as v1");
         cut.Markup.Should().Contain("Execution disabled");
         _api.PublishCalls.Should().Be(1);
@@ -386,10 +386,10 @@ public sealed class FlowEditorTests : AsyncBunitContext
         _api.SavePending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var cut = RenderEditor(definition: definition);
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
-        await cut.Find("[data-testid=flow-name]").InputAsync("Submitted review");
-        var publish = cut.Find("[data-testid=flow-publish]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-name]").InputAsync("Submitted review"));
+        var publish = cut.InvokeAsync(() => cut.Find("[data-testid=flow-publish]").ClickAsync());
         await cut.WaitForAssertionAsync(() => _api.SaveCalls.Should().Be(1));
-        await cut.Find("[data-testid=flow-name]").InputAsync("Later local edit");
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-name]").InputAsync("Later local edit"));
         _api.SavePending.SetResult(definition with { Revision = 8, Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph });
         await publish;
         _api.PublishCalls.Should().Be(0);
@@ -399,9 +399,9 @@ public sealed class FlowEditorTests : AsyncBunitContext
 
     private static async Task SelectConnectorAsync(IRenderedComponent<FlowEditor> cut, Guid id)
     {
-        await cut.Find("[data-testid=flow-connector]").ClickAsync();
-        await cut.Find($"[data-connector-id='{id:D}']").ClickAsync();
-        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-connector]").ClickAsync());
+        await cut.InvokeAsync(() => cut.Find($"[data-connector-id='{id:D}']").ClickAsync());
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-configuration-apply]").ClickAsync());
     }
 
     [Fact]
@@ -426,13 +426,13 @@ public sealed class FlowEditorTests : AsyncBunitContext
         await SelectConnectorAsync(cut, netclaw.Id);
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-ai-deadline]").ChangeAsync(new() { Value = "11" }));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-ai-failure-behavior]").ChangeAsync(new() { Value = ((int)FlowAiFailureBehavior.StopFlow).ToString() }));
-        await cut.Find("[data-testid=flow-manage-prompts]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-manage-prompts]").ClickAsync());
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=prompt-add]").Should().HaveCount(2));
         await cut.InvokeAsync(() => cut.Find($"[data-prompt-id='{prompts.Storage.Id}']").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find($"[data-prompt-id='{prompts.Windows.Id}']").ClickAsync(new()));
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=prompt-selected]").Should().HaveCount(2));
         await cut.InvokeAsync(() => cut.FindAll("[data-testid=prompt-move-up]")[1].ClickAsync(new()));
-        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-configuration-apply]").ClickAsync());
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         var saved = _api.LastSave!.Graph;
         var settings = saved.Nodes.Single(node => node.Id == ai.Id).AiSettings!;
@@ -459,25 +459,27 @@ public sealed class FlowEditorTests : AsyncBunitContext
         await cut.InvokeAsync(() => cut.Find($"[data-node-id='{original.Id}'] [data-testid=flow-node-settings]").ClickAsync(new()));
         await SelectConnectorAsync(cut, incident.Id);
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-convert-action-group]").ClickAsync(new()));
-        await cut.Find("[data-testid=flow-manage-action-group]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-manage-action-group]").ClickAsync());
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-action-add]").ClickAsync(new()));
-        await cut.Find("[data-testid=flow-action-target]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-action-target]").ClickAsync());
         cut.FindAll("[data-testid=flow-connector-choice]").Select(option => option.TextContent).Should()
             .NotContain(text => text.Contains("Other tenant", StringComparison.Ordinal) || text.Contains("Disabled Discord", StringComparison.Ordinal));
-        await cut.FindAll("dialog").Last().QuerySelectorAll("button").Single(button => button.TextContent.Trim() == "Cancel").ClickAsync();
-        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+        await cut.InvokeAsync(() => cut.FindAll("dialog").Last().QuerySelectorAll("button")
+            .Single(button => button.TextContent.Trim() == "Cancel").ClickAsync());
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-configuration-apply]").ClickAsync());
         var graph = cut.FindComponent<FlowCanvas>().Instance.Adapter.Capture();
         var group = graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup);
         group.Actions.Should().HaveCount(2);
         group.Actions!.Single(action => action.Kind == FlowActionKind.RatelDeskIncident).ConnectorId.Should().Be(incident.Id);
         group.Actions.Single(action => action.Kind == FlowActionKind.Discord).ConnectorId.Should().Be(discord.Id);
         cut.Render(p => p.Add(e => e.Connectors, new[] { incident, discord with { Revision = 4 }, foreign, disabled }));
-        await cut.Find("[data-testid=flow-manage-action-group]").ClickAsync();
-        await cut.FindAll(".flow-dialog-option").Single(button => button.TextContent.Contains("Discord notification", StringComparison.Ordinal)).ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-manage-action-group]").ClickAsync());
+        await cut.InvokeAsync(() => cut.FindAll(".flow-dialog-option")
+            .Single(button => button.TextContent.Contains("Discord notification", StringComparison.Ordinal)).ClickAsync());
         cut.Find("[data-testid=flow-action-group]").TextContent.Should().Contain("Target configuration changed");
         group.Actions.Single(action => action.Kind == FlowActionKind.Discord).ConnectorRevision.Should().Be(3);
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-action-use-updated-target]").ClickAsync(new()));
-        await cut.Find("[data-testid=flow-configuration-apply]").ClickAsync();
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-configuration-apply]").ClickAsync());
         graph = cut.FindComponent<FlowCanvas>().Instance.Adapter.Capture();
         group = graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup);
         group.Actions!.Single(action => action.Kind == FlowActionKind.Discord).ConnectorRevision.Should().Be(4);

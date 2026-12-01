@@ -37,27 +37,27 @@ public sealed class TenantMetricSettingsTests : AsyncBunitContext
         var page = Render<TenantsPage>();
         var editor = await EditAsync();
         Assert.Empty(_transport.PolicyReads);
-        await editor.Find("select[aria-label='Tenant section']").ChangeAsync("4");
+        await editor.InvokeAsync(() => editor.Find("select[aria-label='Tenant section']").ChangeAsync("4"));
         Assert.Equal([7], _transport.PolicyReads);
         Assert.Contains("Example workstation", editor.Markup);
         Assert.Contains(TenantTransport.Agent.ToString("D"), editor.Markup);
 
-        await editor.Find("input[type=number]").ChangeAsync(21);
-        await editor.Find("select[aria-label='Tenant section']").ChangeAsync("0");
+        await editor.InvokeAsync(() => editor.Find("input[type=number]").ChangeAsync(21));
+        await editor.InvokeAsync(() => editor.Find("select[aria-label='Tenant section']").ChangeAsync("0"));
         Assert.Contains("Metrics tab has unsaved changes", editor.Markup);
-        var tryGeneralSave = Button(editor, "Save tenant changes").ClickAsync(new());
+        var tryGeneralSave = editor.InvokeAsync(() => Button(editor, "Save tenant changes").ClickAsync(new()));
         await dialogs.WaitForAssertionAsync(() => Assert.Contains("Discard the unsaved changes in Metrics", dialogs.Markup));
-        await Button(dialogs, "Keep editing").ClickAsync(new());
+        await dialogs.InvokeAsync(() => Button(dialogs, "Keep editing").ClickAsync(new()));
         await tryGeneralSave;
         Assert.Empty(_transport.ProfileWrites);
         Assert.Empty(_transport.PolicyWrites);
 
-        await editor.Find("select[aria-label='Tenant section']").ChangeAsync("4");
+        await editor.InvokeAsync(() => editor.Find("select[aria-label='Tenant section']").ChangeAsync("4"));
         Assert.Equal("21", editor.Find("input[type=number]").GetAttribute("value"));
-        await editor.Find("input[maxlength='512']").ChangeAsync("Keep more recent detail for the canary.");
+        await editor.InvokeAsync(() => editor.Find("input[maxlength='512']").ChangeAsync("Keep more recent detail for the canary."));
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _transport.HoldSave = held.Task;
-        var saving = Button(editor, "Save metrics settings").ClickAsync(new());
+        var saving = editor.InvokeAsync(() => Button(editor, "Save metrics settings").ClickAsync(new()));
         await editor.WaitForAssertionAsync(() =>
         {
             Assert.Contains("Saving metrics settings", editor.Markup);
@@ -72,17 +72,17 @@ public sealed class TenantMetricSettingsTests : AsyncBunitContext
         Assert.Equal(TenantTransport.Agent, Assert.Single(write.Watches).AgentId);
         Assert.Contains("saved as revision 5", editor.Markup);
         Assert.Empty(_transport.ProfileWrites);
-        await Button(editor, "Cancel tenant changes").ClickAsync(new());
+        await editor.InvokeAsync(() => Button(editor, "Cancel tenant changes").ClickAsync(new()));
         Assert.Equal(21, _transport.Policy.BaseDays);
 
         editor = await EditAsync();
-        await Button(editor, "Save tenant changes").ClickAsync(new());
+        await editor.InvokeAsync(() => Button(editor, "Save tenant changes").ClickAsync(new()));
         await page.WaitForAssertionAsync(() => Assert.Single(_transport.ProfileWrites));
         Assert.Single(_transport.PolicyWrites);
 
         async Task<IRenderedComponent<TenantEditorDialog>> EditAsync()
         {
-            await page.Find("button[aria-label='Manage Example estate']").ClickAsync(new());
+            await page.InvokeAsync(() => page.Find("button[aria-label='Manage Example estate']").ClickAsync(new()));
             await popovers.InvokeAsync(() => popovers.FindAll("[role=menuitem]")
                 .Single(item => item.TextContent.Trim() == "Edit Tenant").Click());
             return dialogs.FindComponent<TenantEditorDialog>();
@@ -126,17 +126,17 @@ public sealed class TenantMetricSettingsTests : AsyncBunitContext
         Services.GetRequiredService<NavigationManager>().NavigateTo("/tenants?editTenant=7&tab=metrics");
         Render<TenantsPage>();
         var editor = dialogs.FindComponent<TenantEditorDialog>();
-        await editor.Find("input[type=number]").ChangeAsync(20);
-        await editor.Find("input[maxlength='512']").ChangeAsync("Extend detailed retention.");
+        await editor.InvokeAsync(() => editor.Find("input[type=number]").ChangeAsync(20));
+        await editor.InvokeAsync(() => editor.Find("input[maxlength='512']").ChangeAsync("Extend detailed retention."));
         _transport.Policy = _transport.Policy with { Revision = 5, BaseDays = 17 };
-        await Button(editor, "Save metrics settings").ClickAsync(new());
+        await editor.InvokeAsync(() => Button(editor, "Save metrics settings").ClickAsync(new()));
         Assert.Contains("Revision 5 is current", editor.Markup);
         Assert.Equal("20", editor.Find("input[type=number]").GetAttribute("value"));
         Assert.True(Button(editor, "Save metrics settings").HasAttribute("disabled"));
-        await Button(editor, "Keep my edits against the reviewed revision").ClickAsync(new());
+        await editor.InvokeAsync(() => Button(editor, "Keep my edits against the reviewed revision").ClickAsync(new()));
 
         _transport.CanManage = false;
-        await Button(editor, "Save metrics settings").ClickAsync(new());
+        await editor.InvokeAsync(() => Button(editor, "Save metrics settings").ClickAsync(new()));
         Assert.Contains("You do not have permission to manage metrics settings", editor.Markup);
         Assert.Empty(editor.FindAll("input[type=number]"));
         Assert.DoesNotContain("Example workstation", editor.Markup);
@@ -180,7 +180,7 @@ public sealed class TenantMetricSettingsTests : AsyncBunitContext
         var dialogs = Render<MudDialogProvider>();
         await Services.GetRequiredService<IDialogService>().ShowAsync<TenantEditorDialog>("Add Tenant");
         var create = dialogs.FindComponent<TenantEditorDialog>();
-        await create.Find("select[aria-label='Tenant section']").ChangeAsync("4");
+        await create.InvokeAsync(() => create.Find("select[aria-label='Tenant section']").ChangeAsync("4"));
         Assert.Contains("Create the tenant before editing metrics settings", create.Markup);
         Assert.Empty(_transport.PolicyReads);
         Assert.Empty(_transport.PolicyWrites);
