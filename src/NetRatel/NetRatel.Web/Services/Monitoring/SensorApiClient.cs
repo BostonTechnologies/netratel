@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Sensors;
@@ -50,6 +52,13 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
     public Task<SensorProbeResult> TestAsync(int tenant, SensorSettings settings, CancellationToken ct) =>
         SendAsync<SensorProbeResult>(Root(tenant) + "/test", HttpMethod.Post, settings, ct);
 
+    public Task<SensorTargetReview> ReviewTargetAsync(int tenant, SensorSettings settings, CancellationToken ct) =>
+        SendAsync<SensorTargetReview>(Root(tenant) + "/target-approval", HttpMethod.Post, settings, ct);
+
+    public Task<SensorTargetPolicyDefinition> ApproveTargetAsync(int tenant, SensorTargetApproval approval, CancellationToken ct) =>
+        SendAsync<SensorTargetPolicyDefinition>(Root(tenant) + $"/target-policies/{Guid.NewGuid():D}", HttpMethod.Put,
+            new SensorTargetPolicyWrite(0, approval), ct);
+
     public Task<T> ActionAsync<T>(int tenant, Guid id, long revision, string? action, CancellationToken ct) =>
         SendAsync<T>(Item(tenant, id) + (action is null ? "" : "/" + action), action is null ? HttpMethod.Delete : HttpMethod.Post,
             new SensorRevision(revision), ct);
@@ -74,24 +83,53 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
     {
         if (!response.IsSuccessStatusCode)
         {
-            var message = response.StatusCode switch
+            var code = await ReadProblemCodeAsync(response, ct).ConfigureAwait(false);
+            var message = code switch
             {
-                System.Net.HttpStatusCode.Forbidden => "Sensor access or target approval was denied.",
-                System.Net.HttpStatusCode.Conflict => "The sensor changed. Refresh before retrying.",
-                System.Net.HttpStatusCode.TooManyRequests => "The sensor operation is at capacity. Try again shortly.",
-                System.Net.HttpStatusCode.NotFound => "The sensor is unavailable in this tenant.",
-                System.Net.HttpStatusCode.UnprocessableEntity => "The selected credential is unavailable.",
-                System.Net.HttpStatusCode.BadRequest => "Check the sensor configuration and try again.",
-                _ => "The sensor service is unavailable."
+                "sensor_target_policy_required" => "Approve this host and port for the selected execution location before testing or saving.",
+                "sensor_destination_prohibited" => "The deployment's network policy blocks this destination.",
+                "sensor_client_unavailable" => "The selected Client is unavailable in this tenant.",
+                "sensor_client_capability_required" => "The selected Client does not support this sensor type.",
+                "sensor_published_flow_unavailable" => "Choose a published flow version available in this tenant.",
+                "sensor_policy_target_exists" => "A target policy already exists for this host and execution location. Have a target policy administrator review it.",
+                _ => response.StatusCode switch
+                {
+                    HttpStatusCode.Forbidden => "Your account does not have the required permission for this sensor action in this tenant.",
+                    HttpStatusCode.Conflict => "The sensor changed. Refresh before trying again.",
+                    HttpStatusCode.TooManyRequests => "The sensor operation is at capacity. Try again shortly.",
+                    HttpStatusCode.NotFound => "The sensor is unavailable in this tenant.",
+                    HttpStatusCode.UnprocessableEntity => "The selected credential is unavailable.",
+                    HttpStatusCode.BadRequest => "Check the sensor configuration and try again.",
+                    _ => "The sensor service is unavailable."
+                }
             };
-            throw new HttpRequestException(message, null, response.StatusCode);
+            throw new SensorApiException(code, message, response.StatusCode);
         }
         return await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct).ConfigureAwait(false)
             ?? throw new HttpRequestException("The sensor service returned an empty result.");
     }
 
+    private static async Task<string?> ReadProblemCodeAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentType?.MediaType != "application/problem+json") return null;
+        try
+        {
+            var problem = await response.Content.ReadFromJsonAsync<SensorProblem>(cancellationToken: ct).ConfigureAwait(false);
+            return problem?.Code ?? problem?.Title;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private sealed record SensorProblem(string? Code, string? Title);
+
     private static string Root(int tenant) => $"/api/v2/tenants/{tenant}/sensors";
     private static string Item(int tenant, Guid id) => Root(tenant) + "/" + id.ToString("D");
     private static string Range(string path, DateTimeOffset from, DateTimeOffset to) => QueryHelpers.AddQueryString(path,
         new Dictionary<string, string?> { ["fromUtc"] = from.ToString("O"), ["toExclusiveUtc"] = to.ToString("O") });
+}
+
+internal sealed class SensorApiException(string? code, string message, HttpStatusCode statusCode)
+    : HttpRequestException(message, null, statusCode)
+{
+    public string? Code { get; } = code;
 }

@@ -7,6 +7,7 @@
 @using NetRatel.Web.Services.Monitoring
 @inject SensorApiClient Api
 @inject NavigationManager Navigation
+@inject IDialogService Dialogs
 
 <PageTitle>Sensors</PageTitle>
 <main class="sensor-workspace" data-testid="sensors-workspace">
@@ -26,11 +27,6 @@
     @if (_tenant == 0 && !_loading)
     {
         <p role="status">Choose a tenant that grants sensor access.</p>
-    }
-    else if (_editing)
-    {
-        <SensorEditor @key="(_tenant, _editingSensor?.SensorId)" TenantId="_tenant" Existing="_editingSensor"
-            Permissions="_permissions" OwnerLifetime="_lifetime.Token" Saved="EditorSaved" Closed="CloseEditor" />
     }
     else if (_detail is { } detail)
     {
@@ -190,6 +186,10 @@
 </main>
 
 @code {
+    private static readonly DialogOptions EditorOptions = new()
+    {
+        FullWidth = true, MaxWidth = MaxWidth.Medium, BackdropClick = false, CloseOnEscapeKey = false, CloseOnNavigation = true
+    };
     [SupplyParameterFromQuery(Name = "tenantId")] public int? TenantId { get; set; }
     [SupplyParameterFromQuery(Name = "sensorId")] public Guid? SensorId { get; set; }
     private readonly CancellationTokenSource _lifetime = new();
@@ -200,7 +200,6 @@
     private SensorListPage? _page;
     private SensorStateCount[] _summary = [];
     private SensorDefinition? _detail;
-    private SensorDefinition? _editingSensor;
     private SensorHistoryPage? _history;
     private SensorAvailabilityPoint[] _availability = [];
     private SensorAlertLink[] _alerts = [];
@@ -296,13 +295,32 @@
     private void ChooseTenant(int tenant) => Navigation.NavigateTo(TenantUrl(tenant));
     private static string TenantUrl(int tenant, Guid? sensor = null) =>
         WorkspaceNavigation.WithTenant("/sensors", tenant) + (sensor is { } id ? $"&sensorId={id:D}" : "");
-    private void OpenEditor(SensorDefinition? sensor) { _editingSensor = sensor; _editing = true; _error = null; }
-    private void CloseEditor() { _editing = false; _editingSensor = null; }
-    private async Task EditorSaved(SensorDefinition saved)
+    private async Task OpenEditor(SensorDefinition? sensor)
     {
-        CloseEditor();
-        if (SensorId == saved.SensorId) await Refresh();
-        else Navigation.NavigateTo(TenantUrl(_tenant, saved.SensorId));
+        if (_editing) return;
+        var tenant = _tenant;
+        var ct = _lifetime.Token;
+        _editing = true;
+        _error = null;
+        try
+        {
+            var parameters = new DialogParameters<SensorEditor>
+            {
+                { editor => editor.TenantId, tenant },
+                { editor => editor.Existing, sensor },
+                { editor => editor.Permissions, _permissions },
+                { editor => editor.OwnerLifetime, ct }
+            };
+            var dialog = await Dialogs.ShowAsync<SensorEditor>(sensor is null ? "New sensor" : "Edit sensor", parameters, EditorOptions);
+            var result = await dialog.Result;
+            if (ct.IsCancellationRequested || _tenant != tenant || result is not { Canceled: false, Data: SensorDefinition saved }) return;
+            if (SensorId == saved.SensorId) await Refresh();
+            else Navigation.NavigateTo(TenantUrl(tenant, saved.SensorId));
+        }
+        finally
+        {
+            if (_tenant == tenant) _editing = false;
+        }
     }
 
     private async Task Edit(Guid id)
@@ -311,7 +329,7 @@
         try
         {
             var sensor = await Api.GetAsync(tenant, id, _lifetime.Token);
-            if (_tenant == tenant) OpenEditor(sensor);
+            if (_tenant == tenant) await OpenEditor(sensor);
         }
         catch (HttpRequestException error) { _error = error.Message; }
     }

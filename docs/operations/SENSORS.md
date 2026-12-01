@@ -2,13 +2,20 @@
 
 Open **Monitoring → Sensors** and select a tenant. Each sensor keeps its own definition revision, execution location, poll history, and alert conditions. Scheduled polls run in the API's bounded worker or on the exact Client selected in the definition.
 
+## Create an HTTP health check
+
+1. Open **New sensor** and enter a name and HTTP or HTTPS URL. Leave the method at **GET**, status range at **200–299**, and response assertion and authentication at **None** for a basic health check.
+2. Select **Server** or search for a **Client** by name or hostname. Client results show whether the installed Client supports the selected sensor type.
+3. Leave **Alerts** empty to collect history without raising alerts. Edit the sensor later to add a condition and choose a published Flow.
+4. On **Review**, choose **Test now** to make one probe, then **Save sensor**. An operator with **Approve sensor targets** can choose **Approve and test** or **Approve and save** to approve an ordinary public GET or HEAD target on first use. Other operators need a matching policy before testing or saving.
+
 ## Approve destinations
 
 Grant **Read sensors**, **Manage sensors**, and **Run sensors** separately. Give **Approve sensor targets** to the operators who own outbound network access. Refer to [scoped RBAC](rbac.md) for role assignments. Sensor alert acknowledgement and clearing also require the corresponding existing Monitoring permissions.
 
 Approve one tenant, execution location, protocol, canonical hostname, and port. A Client approval names the registered Client UUID. A private destination additionally needs approved CIDRs for all of the addresses the name can resolve to. Install this mapping only after verifying that the destination belongs to the intended application. Probes block the configured public NetRatel origins and standard internal service names. Add management aliases and address ranges with `Sensors:ProtectedHosts` and `Sensors:ProtectedNetworks`, including any addresses reachable directly.
 
-Use the direct REST sensor policy endpoints or `netratel sensors save-target-policy` to create a policy. The REST route is `PUT /api/v2/tenants/{tenantId}/sensors/target-policies/{policyId}`. Use a new UUID and `expectedRevision: 0` when creating a policy. This example approves an HTTP health endpoint on one synthetic private Client. Replace the IDs, host, and network with authorized fixture values.
+Use the direct REST sensor policy endpoints or `netratel sensors save-target-policy` for private addresses, custom headers, authentication, repeat-safe POST, and other advanced policies. The REST route is `PUT /api/v2/tenants/{tenantId}/sensors/target-policies/{policyId}`. Use a new UUID and `expectedRevision: 0` when creating a policy. This example approves an HTTP health endpoint on one synthetic private Client. Replace the IDs, host, and network with authorized fixture values.
 
 ```json
 {
@@ -37,7 +44,7 @@ Allow authentication only on HTTPS and bind the keystore reference and authentic
 
 HTTP URLs support an absolute path and no query, fragment, or embedded credentials. The probe reads up to 16 KiB to measure or assert on a response. Additional headers and payloads must contain fixture or application data that can be retained in the definition. Put credential material in the keystore. A successful HEAD response has no response body. Timing channels are omitted when they cannot be measured.
 
-The default interval is 60 seconds and timeout is 10 seconds. The product floor is 15 seconds and an installation can raise it with `Sensors:MinimumIntervalSeconds`. The default condition raises after three consecutive known failures and recovers after two consecutive known successes. Gaps, unsupported execution, policy denials, and offline Clients show **Unknown** and reset a streak. An ICMP failure describes echo reachability. Use an application-level sensor to monitor service health.
+The default interval is 60 seconds and timeout is 10 seconds. The product floor is 15 seconds and an installation can raise it with `Sensors:MinimumIntervalSeconds`. An added Availability condition defaults to three consecutive known failures to raise and two consecutive known successes to recover. Gaps, unsupported execution, policy denials, and offline Clients show **Unknown** and reset a streak. An ICMP failure describes echo reachability. Use an application-level sensor to monitor service health.
 
 **Test now** returns a redacted preview. **Run now** requests an audited manual poll and can affect the alert lifecycle. The scheduler coalesces requests while a poll is active and preserves the scheduled cadence. Pause stops scheduling and suspends active occurrences. Clone makes a paused copy with credential and flow bindings omitted. Delete retires the definition and fences late results while preserving alert history.
 
