@@ -175,7 +175,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     private static async Task AssertFitsAsync(IPage page) =>
         Assert.False(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth > innerWidth + 1"));
 
-    private sealed class SensorFixtureFactory : IHttpClientFactory
+    internal sealed class SensorFixtureFactory : IHttpClientFactory
     {
         internal static readonly Guid SensorId = new("71d574fa-949f-46ce-bbda-52953336ddb1");
         internal static readonly Guid FlowId = new("bbaf3f2c-e570-4a91-a252-01d07d87be57");

@@ -54,10 +54,13 @@ try {
     Assert-Probe integrity_failed 2
     Set-Content -LiteralPath $manifest -Value $manifestContents
 
+    $protected = Get-Acl -LiteralPath $versionDirectory
     $writable = Get-Acl -LiteralPath $versionDirectory
     $writable.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($users, 'Write', 'Allow'))
     Set-Acl -LiteralPath $versionDirectory -AclObject $writable
     Assert-Probe unsafe_installation 2
+    Set-Acl -LiteralPath $versionDirectory -AclObject $protected
+    Assert-Probe ready 0
     Write-Host 'Windows package PASS: helper entry point, executable integrity and protected installation.'
 }
 finally {

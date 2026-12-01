@@ -582,6 +582,7 @@ public sealed class MonitoringResponsiveTests(ClientsManagementBrowserFixture br
         services.AddSingleton(_api);
         services.AddSingleton<IMonitoringApiService>(_api);
         services.AddSingleton<NetRatel.Web.Services.Flows.IFlowApiService>(new FixtureFlowApiService(tenantId: 1));
+        services.AddScoped(_ => new SensorApiClient(new SensorWorkspaceBrowserTests.SensorFixtureFactory()));
     });
     public async ValueTask DisposeAsync() { if (_host is not null) await _host.DisposeAsync(); }
 }
