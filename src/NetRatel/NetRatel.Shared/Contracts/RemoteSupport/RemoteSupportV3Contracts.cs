@@ -36,6 +36,35 @@ public static class RemoteSupportV3Protocol
             ? uri : null;
 }
 
+public static class RemoteSupportV3Readiness
+{
+    public const string Ready = "ready";
+    public const string ClientDisabled = "client_disabled";
+    public const string UnsupportedOs = "unsupported_os";
+    public const string MissingHelper = "missing_helper";
+    public const string UnsafeInstall = "unsafe_installation";
+    public const string IntegrityFailed = "integrity_failed";
+    public const string InvalidClientConfiguration = "invalid_client_configuration";
+    public const string UnsupportedClientVersion = "unsupported_client_version";
+    private const string Prefix = "remote-support-v3-status:";
+
+    public static string Capability(string code) => Prefix + code;
+
+    public static string? ClientBlocker(IReadOnlyCollection<string> capabilities)
+    {
+        foreach (var capability in capabilities)
+        {
+            if (!capability.StartsWith(Prefix, StringComparison.Ordinal)) continue;
+            var code = capability[Prefix.Length..];
+            if (code is ClientDisabled or UnsupportedOs or MissingHelper or UnsafeInstall or IntegrityFailed or InvalidClientConfiguration)
+                return code;
+        }
+
+        return capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal)
+            ? null : UnsupportedClientVersion;
+    }
+}
+
 public sealed record RemoteSupportV3InventoryResponse(
     bool Available, string? UnavailableReason, long Generation, IReadOnlyList<RemoteSupportV3TargetChoice> Targets);
 

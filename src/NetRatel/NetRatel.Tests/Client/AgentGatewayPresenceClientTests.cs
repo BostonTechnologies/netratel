@@ -18,12 +18,41 @@ using NetRatel.Application.ClientAuth;
 using NetRatel.Client;
 using NetRatel.Client.Service.Gateway;
 using NetRatel.Client.Service.Updates;
+using NetRatel.Shared.Contracts.RemoteSupport;
 using Xunit;
 
 namespace NetRatel.Tests.Client;
 
 public sealed class AgentGatewayPresenceClientTests
 {
+    [Theory]
+    [InlineData(RemoteSupportV3Readiness.Ready, true)]
+    [InlineData(RemoteSupportV3Readiness.IntegrityFailed, false)]
+    public async Task PresenceAdvertisesTheDiagnosticAndOnlyAdvertisesViewWhenReady(string readiness, bool canView)
+    {
+        var gateway = new RefreshGatewayService();
+        using var host = await BuildHostAsync(gateway);
+        using var stopping = new CancellationTokenSource();
+        var agent = new AgentGatewayPresenceClient(
+            new GatewayClientOptions { Endpoint = "https://gateway.test" },
+            new StableTokenService(), 7, Guid.NewGuid(), "test", [], _ => { },
+            createHttpHandler: _ => host.GetTestServer().CreateHandler(), remoteSupportV3Readiness: readiness);
+        var run = agent.RunAsync(stopping.Token);
+        try
+        {
+            await gateway.FirstHeartbeatReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var capabilities = Assert.Single(gateway.Hellos).Hello.Capabilities;
+            Assert.Contains(RemoteSupportV3Readiness.Capability(readiness), capabilities);
+            Assert.Equal(canView, capabilities.Contains(RemoteSupportV3Protocol.ViewCapability));
+            Assert.Contains("terminal-gateway", capabilities);
+        }
+        finally
+        {
+            stopping.Cancel();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public async Task RunAsync_TokenRenewalCannotBeSuppressedByAStalledFirstAcknowledgement()
     {

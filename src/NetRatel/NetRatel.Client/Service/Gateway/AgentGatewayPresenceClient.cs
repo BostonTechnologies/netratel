@@ -48,7 +48,7 @@ public sealed class AgentGatewayPresenceClient(
     bool supportsUninstall = false,
     Func<Action, IDisposable>? subscribeRecoveryNotifications = null,
     bool remoteDesktopPocEnabled = false,
-    bool remoteSupportV3ViewEnabled = false)
+    string? remoteSupportV3Readiness = null)
 {
     private static readonly TimeSpan DefaultExtensionShutdownTimeout = TimeSpan.FromSeconds(5);
     private readonly TimeSpan _extensionShutdownTimeout = ResolveExtensionShutdownTimeout(extensionShutdownTimeout);
@@ -290,7 +290,10 @@ public sealed class AgentGatewayPresenceClient(
             hello.Capabilities.Add("telemetry-shadow");
             hello.Capabilities.Add("file-gateway");
             hello.Capabilities.Add("log-gateway");
-            if (remoteSupportV3ViewEnabled) hello.Capabilities.Add(RemoteSupportV3Protocol.ViewCapability);
+            if (remoteSupportV3Readiness is not null)
+                hello.Capabilities.Add(RemoteSupportV3Readiness.Capability(remoteSupportV3Readiness));
+            if (remoteSupportV3Readiness == RemoteSupportV3Readiness.Ready)
+                hello.Capabilities.Add(RemoteSupportV3Protocol.ViewCapability);
             if (remoteDesktopPocEnabled)
             {
                 hello.Capabilities.Add("remote-support-gateway");

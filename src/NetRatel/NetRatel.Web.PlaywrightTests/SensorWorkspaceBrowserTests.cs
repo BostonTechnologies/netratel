@@ -79,7 +79,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
             "href", new System.Text.RegularExpressions.Regex("tenantId=17&source=Sensors"));
         await AssertFitsAsync(page);
         await CaptureAsync(page, "detail");
-        await page.GetByTestId("sensor-tenant").SelectOptionAsync("18");
+        await page.GetByTestId("sensor-tenant").GetByRole(AriaRole.Combobox).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Example warehouse", Exact = true }).ClickAsync();
         await Assertions.Expect(page).ToHaveURLAsync(fixture.BaseAddress + "/sensors?tenantId=18");
         await Assertions.Expect(page.GetByText("Storefront health", new() { Exact = true })).ToHaveCountAsync(0);
         await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=18&sensorId=" + SensorFixtureFactory.SensorId, new()

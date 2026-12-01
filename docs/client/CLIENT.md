@@ -228,39 +228,52 @@ support depends on the Client host's available shell/PTY capabilities.
 
 ### Attended Windows support canary
 
-The V3 canary uses the installed LocalSystem service and launches a view-only
-helper in the exact approved Windows logon. The helper uses the verified
-publisher signature of the installed Client executable. A connected user
-must consent; the Windows sharing indicator can end capture locally.
+Install or upgrade the Windows x64 Client using the authorized Fleet installer
+or the supported Client update path. These paths verify the release archive
+before installing it. The LocalSystem service checks the protected install
+layout and compares its executable to the SHA-256 in the packaged manifest.
+The same executable launches the view-only helper in the exact chosen Windows
+logon. The signed-in user grants consent and can end sharing locally.
 
-For a signed build, open Windows PowerShell on the Client and set the path
-to the installed version. Verify the publisher against the approved signing
-certificate before using its SHA-256 pin.
+From a checkout of the same release, run the following from the repository
+root in an elevated Windows PowerShell session on that Client. The script
+checks the installed artifact, writes the per-service enable option, and restarts
+the Client without a prompt.
 
 ```powershell
-$clientPath = Join-Path $env:ProgramFiles 'NetRatel\Client\versions\<version>\NetRatel.Client.exe'
-$signature = Get-AuthenticodeSignature -LiteralPath $clientPath
-if ($signature.Status -ne 'Valid') { throw 'The Client publisher signature is invalid.' }
-$signature.SignerCertificate | Format-List Subject, Issuer, Thumbprint
-$sha256 = [System.Security.Cryptography.SHA256]::Create()
-try { $pin = [BitConverter]::ToString($sha256.ComputeHash($signature.SignerCertificate.RawData)).Replace('-', '') }
-finally { $sha256.Dispose() }
-$pin
+& .\tools\testing\Set-RemoteSupportV3Canary.ps1 -Mode Enable
+& .\tools\testing\Set-RemoteSupportV3Canary.ps1 -Mode Check
+Get-ChildItem "$env:ProgramData\NetRatel\logs" -Filter 'netratel-client-*.log' |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+    Select-String -Pattern 'Remote Support V3' | Select-Object -Last 10
 ```
 
-Set the following deployment overrides for the Windows service and restart it.
-Use the pin from the approved signer and leave `NETRATEL_REMOTE_DESKTOP_POC_ENABLED`
-unset.
+Use your configured Client log folder if it differs from the installer default.
+Expect `Remote Support V3 readiness=ready` and `Remote Support V3 control gateway admitted`.
+The support dialog shows the current blocker if either check fails. For an unsafe
+installation or digest mismatch, repair using the official Windows installer or
+verified recovery package. Use an enrolled HTTPS gateway and the
+[API canary configuration](../deployment/CONFIGURATION.md#attended-windows-remote-support-v3-canary).
 
-```text
-NetRatelCLIENT__RemoteSupport__V3__Enabled=true
-NetRatelCLIENT__RemoteSupport__V3__PublisherCertificateSha256=<approved signer SHA-256>
+Existing `NetRatelCLIENT__RemoteSupport__V3__Enabled` process or machine
+environment settings still work. The supported script preserves the other service
+settings, supplies a service-specific override, and disables the legacy Remote
+Desktop POC for that service. Windows retains the override through reboot and the
+registered service update.
+
+For interactive acceptance, open the support dialog from the card. Select the
+intended unlocked logon, allow consent, verify the first frame and live changes,
+and end sharing on the target desktop. Check that the browser clears the
+display. Repeat with consent denied, another logon, and an operator outside the
+approved tenant. Record results again after restarting the service, rebooting
+Windows, and applying an authorized Client update. Run against the intended
+WAN ingress separately from a local-network check.
+
+Disable Client V3 and restart the service before rollback.
+
+```powershell
+& .\tools\testing\Set-RemoteSupportV3Canary.ps1 -Mode Disable
 ```
-
-The V3 control connection uses the existing enrolled HTTPS gateway. Availability
-requires the server's [tenant canary configuration](../deployment/CONFIGURATION.md#attended-windows-remote-support-v3-canary).
-Reopening the Client card's support dialog after a restart refreshes the current
-Windows session choices.
 
 ### Shared HTTPS gateway routing
 

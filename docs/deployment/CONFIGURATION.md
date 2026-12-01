@@ -167,21 +167,30 @@ directory.
 
 ### Attended Windows Remote Support V3 canary
 
-Use matching API, Web and signed Windows Client builds that contain the V3 viewer.
+Use matching API, Web and Windows x64 Client releases that contain the V3 viewer.
 The first canary supports one API replica, one viewer per session and the chosen
 Windows user's primary display. It requires an unlocked, connected Windows
 desktop. Use the designated test tenant with an operator who has
 `remote-support.access` on the Client. V3 defaults to off.
 
-Set these API environment variables in the isolated canary. Replace the example
-tenant ID and origin with the test tenant ID and the public Web HTTPS origin.
+Add the following to the deployed Compose configuration. Replace the example
+tenant ID and origin with the test tenant ID and the exact public Web HTTPS origin.
+Run this with one API replica. V3 rejects API cluster membership with multiple
+members. In a standalone deployment, the setting declares the number of replicas.
 
-```text
-RemoteSupport__V3__Enabled=true
-RemoteSupport__V3__SingleReplicaViewOnly=true
-RemoteSupport__V3__EnabledTenantIds__0=42
-RemoteSupport__V3__ViewerOrigin=https://netratel.example.com
+```yaml
+services:
+  api:
+    environment:
+      RemoteSupport__V3__Enabled: "true"
+      RemoteSupport__V3__SingleReplicaViewOnly: "true"
+      RemoteSupport__V3__EnabledTenantIds__0: "42"
+      RemoteSupport__V3__ViewerOrigin: "https://netratel.example.com"
 ```
+
+Use the release's digest-pinned images and the existing migration and Compose
+override files. Run `docker compose up -d api web` from the deployed Compose
+directory with those same file arguments to apply the new images and settings.
 
 Use the existing enrolled gRPC HTTPS route under `/netratel.gateway.v1.` and
 allow HTTP/1.1 WebSocket upgrades to NetRatel.Web. Apply the existing
@@ -203,7 +212,11 @@ changes. Start a new session with fresh consent after disconnection. The
 multireplica relay, keyboard and mouse control, monitor selection and native
 acceptance matrix remain tracked in the
 [Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902).
-Disable the canary by setting `RemoteSupport__V3__Enabled=false` on the API.
+End active views, set `RemoteSupport__V3__Enabled: "false"`, and recreate the
+API with `docker compose up -d api` to disable admission. If rolling back
+the deployment, use the previous completed release's digest-pinned Compose images
+and keep the additive database migrations in place. Disable V3 on the Client before
+rolling it back. Use the established Client update rollback process when restoring a previous Client.
 
 ## RatelDesk connections
 

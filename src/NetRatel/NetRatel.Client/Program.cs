@@ -36,6 +36,7 @@ using System.ServiceProcess;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using NetRatel.Shared.Contracts.RemoteSupport;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
@@ -53,6 +54,13 @@ async Task RunClientAsync(CancellationToken nativeStopping)
     var runtimeBaseDir = AppContext.BaseDirectory ?? Environment.CurrentDirectory;
     var appBaseDir = ResolveExecutableDirectory(runtimeBaseDir);
     var cliArgs = Environment.GetCommandLineArgs().Skip(1).ToArray();
+    if (cliArgs is [RemoteSupportV3Host.PackageProbeCommand])
+    {
+        var readiness = RemoteSupportV3Host.CheckPackage();
+        Console.WriteLine(readiness);
+        Environment.ExitCode = readiness == RemoteSupportV3Readiness.Ready ? 0 : 2;
+        return;
+    }
     if (cliArgs.Length == 2 && cliArgs[0] == RemoteSupportV3Host.HelperCommand)
     {
         Environment.ExitCode = await RemoteSupportV3Host.RunHelperAsync(cliArgs[1], nativeStopping).ConfigureAwait(false);
@@ -107,7 +115,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
     // Keep packaged defaults separate from explicit deployment configuration. The client
     // loader uses this distinction to preserve a supported installation's legacy file.
     var packagedDefaults = ClientConfigurationLoader.BuildPackagedDefaults(appBaseDir, dotnetEnvironment);
-    var deploymentOverrides = ClientConfigurationLoader.BuildDeploymentOverrides();
+    var deploymentOverrides = ClientConfigurationLoader.BuildDeploymentOverrides(IsWindowsServiceMode(cliArgs));
     var configuration = ClientConfigurationLoader.BuildEffectiveConfiguration(
         packagedDefaults,
         deploymentOverrides,
@@ -452,7 +460,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         ? new AgentRemoteSupportGatewayClient(gatewayOptions,
             message => LogManager.WriteLog($"[Gateway] {message}"))
         : null;
-    var viewOnlyGateway = RemoteSupportV3Host.CreateExtension(gatewayOptions, configuration,
+    var (viewOnlyGateway, remoteSupportReadiness) = RemoteSupportV3Host.CreateExtension(gatewayOptions, configuration,
         IsWindowsServiceMode(cliArgs), remoteDesktopPocEnabled, message => LogManager.WriteLog($"[Gateway] {message}"));
     var computerUseOptions = configuration.GetSection("ComputerUse").Get<ComputerUseOptions>() ?? new();
     if (string.IsNullOrWhiteSpace(configuration["ComputerUse:CuaDriverPath"]))
@@ -545,7 +553,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         pendingUpdateAttemptId: updateCoordinator.ReadPendingActivation(DateTimeOffset.UtcNow)?.AttemptId,
         supportsUninstall: offboarding is not null,
         remoteDesktopPocEnabled: remoteDesktopPocEnabled,
-        remoteSupportV3ViewEnabled: viewOnlyGateway is not null);
+        remoteSupportV3Readiness: remoteSupportReadiness);
     await gatewayClient.RunAsync(applicationStopping.Token).ConfigureAwait(false);
     return;
 }
@@ -2009,6 +2017,8 @@ public sealed class NetRatelWindowsServiceHost : ServiceBase
         "-h",
         "/?",
         "--version",
+        RemoteSupportV3Host.PackageProbeCommand,
+        RemoteSupportV3Host.HelperCommand,
         ClientOffboardingHelper.Command,
         RemoteDesktopUserHelperConstants.RegistrationCommand,
         "--remote-desktop-user-helper",

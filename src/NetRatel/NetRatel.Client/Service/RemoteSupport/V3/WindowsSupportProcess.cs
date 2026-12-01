@@ -1,7 +1,6 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -58,7 +57,7 @@ internal sealed class WindowsSupportProcess : IDisposable
             {
                 const uint suspendedWithUnicodeEnvironment = 0x00000004 | 0x00000400;
                 if (!CreateProcessAsUser(token, executable, command, IntPtr.Zero, IntPtr.Zero, false,
-                        suspendedWithUnicodeEnvironment, environment, Path.GetDirectoryName(executable), ref startup, out var child))
+                        suspendedWithUnicodeEnvironment, environment, Environment.SystemDirectory, ref startup, out var child))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
 
                 using var process = new SafeProcessHandle(child.Process, true);

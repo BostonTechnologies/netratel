@@ -37,16 +37,13 @@ Native Client archives are
 also checked for the expected executable, manifest version/runtime, updater and
 terminal support files, source-identical updater scripts, executable presence,
 SBOM coverage and checksums. Native archive producers use
-`verify-client-release-artifact.sh --integrity-only`. For a Windows Remote Support
-canary, the tagged Windows job can Authenticode-sign the Client executable before
-the archive, checksums and provenance are generated. Configure the approved
-publisher's base64 PFX and its password as the GitHub Actions secrets
-`NETRATEL_WINDOWS_AUTHENTICODE_PFX` and
-`NETRATEL_WINDOWS_AUTHENTICODE_PASSWORD`. Set the repository variable
-`NETRATEL_WINDOWS_AUTHENTICODE_TIMESTAMP_URL` to the publisher's HTTPS timestamp
-service. With the signer configured, the job checks the signature and timestamp
-before packaging. The helper also checks Windows trust and the configured
-certificate pin at launch.
+`verify-client-release-artifact.sh --integrity-only`. The Windows build embeds
+the Client executable's SHA-256 in the manifest before checksums and provenance
+are generated. The archive verifier compares the two. A Windows runner exercises
+the packaged helper entry point and verifies that the executable check rejects
+both a mismatched hash and an installation writable by ordinary users. Record real
+desktop consent, capture and local stop separately during deployment acceptance.
+Publisher signing is tracked in [#942](https://github.com/BostonTechnologies/netratel/issues/942).
 
 The Alpine x86_64 job
 also runs the extracted archive on clean Alpine and exercises version reporting,

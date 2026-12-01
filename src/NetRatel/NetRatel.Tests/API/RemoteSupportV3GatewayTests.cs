@@ -49,6 +49,19 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             await using var app = await BuildAppAsync(client, agent, system, ct);
             using var http = app.GetTestClient();
             http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+            var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
+            var presence = Assert.IsType<TestPresence>(app.Services.GetRequiredService<IClientPresenceRouter>());
+            presence.Capabilities = [RemoteSupportV3Readiness.Capability(RemoteSupportV3Readiness.IntegrityFailed)];
+            var blocked = await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct);
+            Assert.Equal(new RemoteSupportV3Availability(false, RemoteSupportV3Readiness.IntegrityFailed),
+                new(blocked!.Available, blocked.UnavailableReason));
+            Assert.Empty(blocked.Targets);
+            presence.Capabilities = [RemoteSupportV3Protocol.ViewCapability];
+            http.DefaultRequestHeaders.Add("Origin", "https://other.example");
+            var wrongOrigin = await http.GetFromJsonAsync<RemoteSupportV3Availability>($"{path}/capabilities", ct);
+            Assert.Equal(new RemoteSupportV3Availability(false, "viewer_origin_mismatch"), wrongOrigin);
+            http.DefaultRequestHeaders.Remove("Origin");
+
             using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new GrpcChannelOptions { HttpClient = http });
             var control = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
             using var commands = control.Connect(cancellationToken: ct);
@@ -65,7 +78,6 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             Assert.True(await commands.ResponseStream.MoveNext(ct));
             Assert.True(commands.ResponseStream.Current.Accepted);
 
-            var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
             var inventory = Assert.IsType<RemoteSupportV3InventoryResponse>(
                 await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct));
             Assert.True(inventory.Available);
@@ -254,9 +266,11 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
 
     private sealed class TestPresence(ClientKey client, RemoteSupportV3Agent agent) : IClientPresenceRouter
     {
+        public string[] Capabilities { get; set; } = [RemoteSupportV3Protocol.ViewCapability];
+
         public Task<ClientPresenceSnapshot> GetSnapshotAsync(ClientKey key, CancellationToken cancellationToken) => Task.FromResult(
             new ClientPresenceSnapshot(key, key == client ? ClientPresenceStatus.Online : ClientPresenceStatus.Offline,
-                agent.ConnectionEpoch, agent.ConnectionId, 0, DateTimeOffset.UtcNow, "test", [RemoteSupportV3Protocol.ViewCapability], null, "test", true));
+                agent.ConnectionEpoch, agent.ConnectionId, 0, DateTimeOffset.UtcNow, "test", Capabilities, null, "test", true));
 
         public Task<GatewayPresenceSessionStarted> StartSessionAsync(StartGatewayPresenceSession message, CancellationToken cancellationToken) =>
             throw new NotSupportedException();

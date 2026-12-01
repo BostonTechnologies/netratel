@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.Versioning;
-using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using Grpc.Core;
@@ -15,35 +14,14 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
-internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, string publisherSha256, Action<string> log)
+internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Action<string> log)
 {
     private readonly WindowsSupportTarget _targets = new();
     private RemoteSupportV3WindowsInventory _inventory = new();
     private int _helperInUse;
 
-    public static RemoteSupportV3Client? Create(string? gateway, string? publisherSha256, Action<string> log)
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        if (!identity.IsSystem || !RemoteSupportV3Protocol.ValidFingerprint(publisherSha256) ||
-            !Uri.TryCreate(gateway, UriKind.Absolute, out var endpoint) || endpoint.Scheme != Uri.UriSchemeHttps ||
-            Environment.ProcessPath is not { } executable ||
-            !string.Equals(Path.GetFileName(executable), "NetRatel.Client.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            log("Remote Support V3 requires the Windows service, an HTTPS gateway and a configured publisher certificate pin.");
-            return null;
-        }
-
-        return new(endpoint, executable, publisherSha256!, log);
-    }
-
     public async Task RunForPresenceSessionAsync(GatewayPresenceSession presence, string accessToken, CancellationToken ct)
     {
-        if (!await Task.Run(() => WindowsSupportPublisher.IsTrusted(executable, publisherSha256), ct).ConfigureAwait(false))
-        {
-            log("Remote Support V3 could not verify the installed Client publisher. The view-only gateway remains unavailable.");
-            return;
-        }
-
         using var channel = GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
         {
             MaxReceiveMessageSize = RemoteSupportV3Protocol.MaximumControlBytes,
@@ -164,9 +142,10 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, str
             consent.CancelAfter(TimeSpan.FromSeconds(request.ConsentTimeoutSeconds));
 
             var pipeName = WindowsSupportViewPipe.NamePrefix + Guid.NewGuid().ToString("N");
-            using var image = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!await Task.Run(() => WindowsSupportPublisher.IsTrusted(executable, publisherSha256), consent.Token).ConfigureAwait(false))
+            using var image = WindowsSupportPackage.OpenVerified(executable, out var readiness);
+            if (image is null)
             {
+                log($"Remote Support V3 helper launch rejected. readiness={readiness}.");
                 await ReportAsync(view.Id, RemoteSupportV3AgentStage.TargetUnavailable, send, ct).ConfigureAwait(false);
                 return;
             }

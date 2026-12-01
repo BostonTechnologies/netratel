@@ -60,6 +60,13 @@ internal static class ComputerUsePipeSecurity
         return peerPid <= int.MaxValue && IsOurExecutable((int)peerPid, 0) && IsInstalledSystemService(peerPid);
     }
 
+    // An ordinary desktop user may be unable to open a LocalSystem process.
+    // Bind the pipe peer to the running SCM service and its configured image instead.
+    internal static bool IsVerifiedSupportService(NamedPipeClientStream pipe) =>
+        Environment.ProcessPath is { } image &&
+        GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var peerPid) &&
+        IsInstalledSystemService(peerPid, image);
+
     private static bool IsOurExecutable(int pid, int expectedSession)
     {
         try
@@ -81,7 +88,7 @@ internal static class ComputerUsePipeSecurity
         }
     }
 
-    private static bool IsInstalledSystemService(uint peerPid)
+    private static bool IsInstalledSystemService(uint peerPid, string? expectedImage = null)
     {
         // SCM read access works for ordinary logged-in users and avoids opening the LocalSystem token.
         var manager = OpenSCManager(null, null, 0x0001);
@@ -101,7 +108,10 @@ internal static class ComputerUsePipeSecurity
                 {
                     if (!QueryServiceConfig(service, buffer, needed, out _)) return false;
                     var config = Marshal.PtrToStructure<ServiceConfiguration>(buffer);
-                    return string.Equals(Marshal.PtrToStringUni(config.StartName), "LocalSystem", StringComparison.OrdinalIgnoreCase);
+                    var account = Marshal.PtrToStringUni(config.StartName);
+                    return (string.Equals(account, "LocalSystem", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(account, @"NT AUTHORITY\SYSTEM", StringComparison.OrdinalIgnoreCase)) &&
+                        (expectedImage is null || MatchesServiceCommand(Marshal.PtrToStringUni(config.BinaryPathName), expectedImage));
                 }
                 finally { Marshal.FreeHGlobal(buffer); }
             }
@@ -109,6 +119,10 @@ internal static class ComputerUsePipeSecurity
         }
         finally { CloseServiceHandle(manager); }
     }
+
+    private static bool MatchesServiceCommand(string? command, string image) =>
+        string.Equals(command, $"\"{image}\" --service", StringComparison.OrdinalIgnoreCase) ||
+        (!image.Contains(' ') && string.Equals(command, $"{image} --service", StringComparison.OrdinalIgnoreCase));
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ServiceStatusProcess
