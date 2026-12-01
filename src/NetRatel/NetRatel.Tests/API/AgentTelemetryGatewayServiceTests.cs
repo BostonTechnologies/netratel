@@ -509,7 +509,8 @@ public sealed class AgentTelemetryGatewayServiceTests
             using var replacement = gateway.Connect();
             await replacement.RequestStream.WriteAsync(FileHello(client, connectionId, 5));
             (await replacement.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
-            (await oldCall.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))).Should().BeFalse();
+            await GatewayStreamAssertions.AssertClosedOnReplacementAsync(oldCall.ResponseStream.MoveNext);
+            host.Services.GetRequiredService<IAgentFileGatewaySessionRegistry>().GetAvailability(client).Should().NotBeNull();
         }
         else
         {
@@ -520,7 +521,8 @@ public sealed class AgentTelemetryGatewayServiceTests
             using var replacement = gateway.Connect();
             await replacement.RequestStream.WriteAsync(TelemetryHello(client, connectionId, 5));
             (await replacement.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))).Should().BeTrue();
-            (await oldCall.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))).Should().BeFalse();
+            await GatewayStreamAssertions.AssertClosedOnReplacementAsync(oldCall.ResponseStream.MoveNext);
+            host.Services.GetRequiredService<IAgentTelemetryGatewaySessionRegistry>().GetStatus(client).Connected.Should().BeTrue();
         }
     }
 

@@ -106,7 +106,8 @@ public sealed class AgentLogGatewayServiceTests
         using var current = client.Connect(cancellationToken: timeout.Token);
         await current.RequestStream.WriteAsync(CreateHello(tenantId, agentId, connection, 5, Guid.NewGuid()));
         (await current.ResponseStream.MoveNext(timeout.Token)).Should().BeTrue();
-        (await old.ResponseStream.MoveNext(timeout.Token)).Should().BeFalse();
+        await GatewayStreamAssertions.AssertClosedOnReplacementAsync(old.ResponseStream.MoveNext);
+        timeout.Token.ThrowIfCancellationRequested();
         host.Services.GetRequiredService<IAgentLogGatewaySessionRegistry>().GetSources(new ClientKey(tenantId, agentId)).Should().NotBeEmpty();
         await current.RequestStream.CompleteAsync();
     }

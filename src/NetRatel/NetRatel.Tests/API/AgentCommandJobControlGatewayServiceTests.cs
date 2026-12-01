@@ -101,8 +101,7 @@ public sealed partial class AgentCommandJobControlGatewayServiceTests
         using var replacement = fixture.Connect();
         await replacement.SendHello();
         (await replacement.Read(CancellationToken.None)).Should().BeTrue();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        (await old.Read(timeout.Token)).Should().BeFalse();
+        await GatewayStreamAssertions.AssertClosedOnReplacementAsync(old.Read);
     }
 
     [Theory]
