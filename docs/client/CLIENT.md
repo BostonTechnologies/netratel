@@ -249,10 +249,15 @@ Get-ChildItem "$env:ProgramData\NetRatel\logs" -Filter 'netratel-client-*.log' |
 ```
 
 Use your configured Client log folder if it differs from the installer default.
-Expect `Remote Support V3 readiness=ready` and `Remote Support V3 control gateway admitted`.
-The support dialog shows the current blocker if either check fails. For an unsafe
-installation or digest mismatch, repair using the official Windows installer or
-verified recovery package. Use an enrolled HTTPS gateway and the
+The script's package readiness reports the executable and installation checks.
+The running service logs `Remote Support V3 readiness=ready` and
+`Remote Support V3 control gateway admitted`. With an active console or RDP
+logon, look for `Remote Support V3 inventory refreshed. eligibleSessions=`
+with a count greater than zero. This count comes from the Windows sessions the
+service can target, including an active RDP desktop reached through a gateway.
+The support dialog shows the current blocker. For an unsafe installation or
+digest mismatch, repair using the official Windows installer or verified
+recovery package. Use an enrolled HTTPS gateway and the
 [API canary configuration](../deployment/CONFIGURATION.md#attended-windows-remote-support-v3-canary).
 
 Existing `NetRatelCLIENT__RemoteSupport__V3__Enabled` process or machine

@@ -16,7 +16,8 @@ if ([IO.Path]::GetFileName($image) -ine 'NetRatel.Client.exe') { throw 'Unexpect
 
 if ($Mode -ne 'Disable') {
     & $image --version
-    & $image --check-remote-support-v3-package
+    $packageReadiness = & $image --check-remote-support-v3-package
+    Write-Output "Windows Client package readiness: $packageReadiness"
     if ($LASTEXITCODE -ne 0) { throw 'Installed package verification failed. Install the verified Windows Client release.' }
 }
 

@@ -14,6 +14,8 @@ namespace NetRatel.Client.Service.RemoteSupport.V3;
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsSupportTarget
 {
+    private const int TokenLogonSid = 28;
+    private const int InsufficientBuffer = 122;
     private readonly byte[] _instanceNonce = RandomNumberGenerator.GetBytes(32);
 
     public IReadOnlyList<RemoteSupportV3WindowsTarget> Enumerate()
@@ -76,17 +78,38 @@ internal sealed class WindowsSupportTarget
         Convert.ToHexString(HMACSHA256.HashData(_instanceNonce,
             Encoding.UTF8.GetBytes($"{sessionId}:{logon.UserSid.Value}:{logon.LogonSid.Value}")));
 
-    private static LogonIdentity? ReadLogon(SafeAccessTokenHandle token)
+    internal static LogonIdentity? ReadLogon(SafeAccessTokenHandle token)
     {
         using var identity = new WindowsIdentity(token.DangerousGetHandle());
-        var groups = identity.Groups;
-        if (groups is null || identity.User is not { } user || identity.IsSystem) return null;
+        if (identity.IsSystem || identity.User is not { } user) return null;
 
-        foreach (var group in groups)
-            if (group is SecurityIdentifier sid && sid.Value.StartsWith("S-1-5-5-", StringComparison.Ordinal))
-                return new(user, sid);
+        return QueryLogonSid(token) is { } sid ? new(user, sid) : null;
+    }
 
-        return null;
+    private static SecurityIdentifier? QueryLogonSid(SafeAccessTokenHandle token)
+    {
+        // WindowsIdentity.Groups excludes SE_GROUP_LOGON_ID entries.
+        var headerSize = Marshal.SizeOf<TokenLogonGroup>();
+        if (GetTokenInformation(token, TokenLogonSid, IntPtr.Zero, 0, out var required) ||
+            Marshal.GetLastWin32Error() != InsufficientBuffer || required < headerSize || required > 1024)
+            return null;
+
+        var buffer = Marshal.AllocHGlobal(required);
+        try
+        {
+            if (!GetTokenInformation(token, TokenLogonSid, buffer, required, out var written) || written < headerSize)
+                return null;
+
+            var group = Marshal.PtrToStructure<TokenLogonGroup>(buffer);
+            if (group.GroupCount != 1 || group.Sid == IntPtr.Zero) return null;
+
+            var sid = new SecurityIdentifier(group.Sid);
+            return sid.Value.StartsWith("S-1-5-5-", StringComparison.Ordinal) ? sid : null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
     }
 
     private static SafeAccessTokenHandle? OpenActiveToken(int sessionId)
@@ -120,7 +143,16 @@ internal sealed class WindowsSupportTarget
         }
     }
 
-    private sealed record LogonIdentity(SecurityIdentifier UserSid, SecurityIdentifier LogonSid);
+    internal sealed record LogonIdentity(SecurityIdentifier UserSid, SecurityIdentifier LogonSid);
+
+    // TOKEN_GROUPS with space for one SID_AND_ATTRIBUTES entry.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenLogonGroup
+    {
+        internal uint GroupCount;
+        internal IntPtr Sid;
+        internal uint Attributes;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SessionInfo
@@ -144,4 +176,9 @@ internal sealed class WindowsSupportTarget
 
     [DllImport("wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr pointer);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int informationClass,
+        IntPtr buffer, int bufferLength, out int returnLength);
 }

@@ -61,6 +61,13 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         Environment.ExitCode = readiness == RemoteSupportV3Readiness.Ready ? 0 : 2;
         return;
     }
+    if (cliArgs is [RemoteSupportV3Host.LogonProbeCommand])
+    {
+        var verified = RemoteSupportV3Host.CheckLogon();
+        Console.WriteLine(verified ? "Windows logon SID verified." : "Windows user logon SID unavailable.");
+        Environment.ExitCode = verified ? 0 : 2;
+        return;
+    }
     if (cliArgs.Length == 2 && cliArgs[0] == RemoteSupportV3Host.HelperCommand)
     {
         Environment.ExitCode = await RemoteSupportV3Host.RunHelperAsync(cliArgs[1], nativeStopping).ConfigureAwait(false);
@@ -2018,6 +2025,7 @@ public sealed class NetRatelWindowsServiceHost : ServiceBase
         "/?",
         "--version",
         RemoteSupportV3Host.PackageProbeCommand,
+        RemoteSupportV3Host.LogonProbeCommand,
         RemoteSupportV3Host.HelperCommand,
         ClientOffboardingHelper.Command,
         RemoteDesktopUserHelperConstants.RegistrationCommand,

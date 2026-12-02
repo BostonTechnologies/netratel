@@ -44,6 +44,8 @@ try {
     }
 
     Assert-Probe ready 0
+    & $image --check-remote-support-v3-logon
+    if ($LASTEXITCODE -ne 0) { throw 'The packaged Client could not read the Windows runner user logon SID.' }
     & $image --remote-support-v3-helper invalid-pipe
     if ($LASTEXITCODE -ne 43) { throw 'The packaged helper did not reject an invalid pipe.' }
 
@@ -61,7 +63,7 @@ try {
     Assert-Probe unsafe_installation 2
     Set-Acl -LiteralPath $versionDirectory -AclObject $protected
     Assert-Probe ready 0
-    Write-Host 'Windows package PASS: helper entry point, executable integrity and protected installation.'
+    Write-Host 'Windows package PASS: native user logon identity, helper entry point, executable integrity and protected installation.'
 }
 finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

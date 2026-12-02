@@ -13,9 +13,19 @@ internal static class RemoteSupportV3Host
 {
     internal const string HelperCommand = "--remote-support-v3-helper";
     internal const string PackageProbeCommand = "--check-remote-support-v3-package";
+    internal const string LogonProbeCommand = "--check-remote-support-v3-logon";
 
     public static string CheckPackage() =>
         OperatingSystem.IsWindows() ? CheckWindowsPackage() : RemoteSupportV3Readiness.UnsupportedOs;
+
+    public static bool CheckLogon() => OperatingSystem.IsWindows() && CheckWindowsLogon();
+
+    [SupportedOSPlatform("windows")]
+    private static bool CheckWindowsLogon()
+    {
+        using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        return WindowsSupportTarget.ReadLogon(identity.AccessToken) is not null;
+    }
 
     [SupportedOSPlatform("windows")]
     private static string CheckWindowsPackage()
