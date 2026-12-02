@@ -442,6 +442,8 @@ app.MapDefaultEndpoints();
 // from being able to forge an HTTPS origin or client address.
 var forwardedHeadersOptions = ProxyTrustOptions.Create(builder.Configuration);
 app.UseForwardedHeaders(forwardedHeadersOptions);
+app.UseWebSockets();
+app.UseRemoteSupportViewerScheme();
 app.UseAgentAuthenticationRequestLimits();
 app.UseRateLimiter();
 
@@ -532,7 +534,6 @@ app.Use(async (ctx, next) =>
 });
 
 app.UseAuthorization();
-app.UseWebSockets();
 app.UseRemoteSupportViewerProxy(gatewayOptions.PublicOrigin);
 
 // Browser requests reach the API through YARP rather than the typed HttpClients

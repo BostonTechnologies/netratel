@@ -16,12 +16,24 @@ internal static class RemoteSupportViewerProxy
     public static string BrowserPath(int tenantId, Guid agentId, Guid sessionId) =>
         FormattableString.Invariant($"{BrowserPrefix}/{tenantId}/{agentId:D}/sessions/{sessionId:D}/viewer");
 
+    public static IApplicationBuilder UseRemoteSupportViewerScheme(this IApplicationBuilder app) =>
+        app.Use((http, next) =>
+        {
+            // Some TLS ingress proxies report wss on upgrades. Use the scheme already
+            // resolved by Forwarded Headers Middleware under the configured proxy trust.
+            if (string.Equals(http.Request.Scheme, Uri.UriSchemeWss, StringComparison.OrdinalIgnoreCase) &&
+                http.WebSockets.IsWebSocketRequest && IsViewerRoute(http))
+                http.Request.IsHttps = true;
+
+            return next(http);
+        });
+
     public static IApplicationBuilder UseRemoteSupportViewerProxy(this IApplicationBuilder app, Uri? configuredOrigin)
     {
         var logger = app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(RemoteSupportViewerProxy));
         return app.Use(async (http, next) =>
         {
-            if (http.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.RouteId is not (BrowserRouteId or ApiRouteId))
+            if (!IsViewerRoute(http))
             {
                 await next();
                 return;
@@ -76,6 +88,9 @@ internal static class RemoteSupportViewerProxy
                     http.Response.StatusCode);
         });
     }
+
+    private static bool IsViewerRoute(HttpContext http) =>
+        http.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.RouteId is BrowserRouteId or ApiRouteId;
 
     private static void Reject(HttpContext http, ILogger logger, int status, string reason)
     {

@@ -198,7 +198,8 @@ public HTTPS host and allow WebSocket upgrades on that path. The shipped HTTPS
 ingress routes this path to Web through its default rule. For custom path rules,
 use the same Web service that receives the Fleet page and its Blazor connection.
 Web forwards the viewer to the private API over HTTP/1.1. Apply the existing
-[forwarded-header trust settings](#reverse-proxy-trust) on Web. The API validates
+[forwarded-header trust settings](#reverse-proxy-trust) on Web. For viewer upgrades,
+Web accepts `X-Forwarded-Proto: wss` from a trusted TLS proxy. The API validates
 the viewer's exact configured origin and one-use ticket. Keep the API backends
 and their h2c listener on the private proxy network.
 
