@@ -122,7 +122,8 @@ public sealed class MonitoringPageStateTests
     [Theory]
     [InlineData("2026-03-08", 23, "America/New_York")]
     [InlineData("2026-11-01", 25, "America/New_York")]
-    [InlineData("2026-11-01", 25, "America/Havana")]
+    // Cuba repeated midnight on this historical date. Its later DST rules can change.
+    [InlineData("2025-11-02", 25, "America/Havana")]
     public void OperatorLocalInclusiveEndUsesTheFollowingLocalDayAcrossDst(string day, int hours, string zone)
     {
         var range = MonitoringDateRange.ToUtc(day, day, TimeZoneInfo.FindSystemTimeZoneById(zone));
