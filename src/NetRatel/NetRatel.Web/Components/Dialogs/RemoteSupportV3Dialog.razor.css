@@ -6,7 +6,8 @@
     object-fit: contain;
 }
 
-.support-screen[hidden] {
+.support-screen[hidden],
+.support-screen:not([data-has-frame]) {
     display: none;
 }
 

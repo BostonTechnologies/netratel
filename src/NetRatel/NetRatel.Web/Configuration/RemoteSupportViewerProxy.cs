@@ -1,25 +1,49 @@
 using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Web.Services.Authentication;
+using Yarp.ReverseProxy.Model;
 
 namespace NetRatel.Web.Configuration;
 
 internal static class RemoteSupportViewerProxy
 {
-    public static IApplicationBuilder UseRemoteSupportViewerProxy(this IApplicationBuilder app, Uri? configuredOrigin) =>
-        app.Use(async (http, next) =>
+    internal const string BrowserRouteId = "remoteSupportV3BrowserRoute";
+    internal const string ApiRouteId = "remoteSupportV3ViewerRoute";
+    internal const string BrowserPrefix = "/remote-support/v3";
+    internal const string BrowserRoutePattern = BrowserPrefix + "/{tenantId:int}/{agentId:guid}/sessions/{sessionId:guid}/viewer";
+    internal const string ApiRoutePattern = "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3/sessions/{sessionId:guid}/viewer";
+    internal const string ApiDestination = "/api/v2/agents/{tenantId}/{agentId}/remote-support/v3/sessions/{sessionId}/viewer";
+
+    public static string BrowserPath(int tenantId, Guid agentId, Guid sessionId) =>
+        FormattableString.Invariant($"{BrowserPrefix}/{tenantId}/{agentId:D}/sessions/{sessionId:D}/viewer");
+
+    public static IApplicationBuilder UseRemoteSupportViewerProxy(this IApplicationBuilder app, Uri? configuredOrigin)
+    {
+        var logger = app.ApplicationServices.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(RemoteSupportViewerProxy));
+        return app.Use(async (http, next) =>
         {
-            if (!IsViewer(http.Request.Path))
+            if (http.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.RouteId is not (BrowserRouteId or ApiRouteId))
             {
                 await next();
                 return;
             }
 
+            http.Response.Headers.CacheControl = "no-store";
             var origin = RemoteSupportV3Protocol.ParseHttpsOrigin(http.Request.Headers.Origin.ToString());
             var publicOrigin = configuredOrigin ??
                 RemoteSupportV3Protocol.ParseHttpsOrigin($"https://{http.Request.Host}");
-            if (!http.Request.IsHttps || origin is null || !origin.Equals(publicOrigin))
+            if (!http.Request.IsHttps)
             {
-                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                Reject(http, logger, StatusCodes.Status403Forbidden, "viewer_https_required");
+                return;
+            }
+            if (origin is null || !origin.Equals(publicOrigin))
+            {
+                Reject(http, logger, StatusCodes.Status403Forbidden, "viewer_origin_mismatch");
+                return;
+            }
+            if (!http.WebSockets.IsWebSocketRequest)
+            {
+                Reject(http, logger, StatusCodes.Status426UpgradeRequired, "viewer_upgrade_required");
                 return;
             }
 
@@ -27,7 +51,7 @@ internal static class RemoteSupportViewerProxy
             var credential = await provider.GetCurrentCredentialAsync(http.RequestAborted);
             if (credential is null)
             {
-                http.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                Reject(http, logger, StatusCodes.Status401Unauthorized, "viewer_operator_unauthorized");
                 return;
             }
 
@@ -45,10 +69,17 @@ internal static class RemoteSupportViewerProxy
                 headers.Authorization = $"Bearer {credential.Value}";
             }
             await next();
+            var expectedStatus = HttpMethods.IsConnect(http.Request.Method)
+                ? StatusCodes.Status200OK : StatusCodes.Status101SwitchingProtocols;
+            if (http.Response.StatusCode != expectedStatus)
+                logger.LogWarning("Remote Support V3 viewer upgrade returned HTTP {StatusCode} at the Web proxy.",
+                    http.Response.StatusCode);
         });
+    }
 
-    private static bool IsViewer(PathString path) =>
-        path.StartsWithSegments("/api/v2/agents", StringComparison.OrdinalIgnoreCase) &&
-        path.Value?.Contains("/remote-support/v3/sessions/", StringComparison.OrdinalIgnoreCase) == true &&
-        path.Value.TrimEnd('/').EndsWith("/viewer", StringComparison.OrdinalIgnoreCase);
+    private static void Reject(HttpContext http, ILogger logger, int status, string reason)
+    {
+        http.Response.StatusCode = status;
+        logger.LogDebug("Remote Support V3 viewer upgrade rejected at Web. Reason={ReasonCode}, status={StatusCode}.", reason, status);
+    }
 }

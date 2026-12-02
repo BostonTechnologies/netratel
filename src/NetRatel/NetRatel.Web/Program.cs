@@ -532,6 +532,7 @@ app.Use(async (ctx, next) =>
 });
 
 app.UseAuthorization();
+app.UseWebSockets();
 app.UseRemoteSupportViewerProxy(gatewayOptions.PublicOrigin);
 
 // Browser requests reach the API through YARP rather than the typed HttpClients
