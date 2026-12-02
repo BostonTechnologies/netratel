@@ -27,9 +27,10 @@ public sealed class RemoteSupportViewerProxyTests
     private const string Cookie = "NetRatel.Local=operator-session";
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ViewerUpgradesThroughWebWhenTheIngressReservesApiPathsForHttp(bool http2)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "wss")]
+    public async Task ViewerUpgradesThroughWebWhenTheIngressReservesApiPathsForHttp(bool http2, string? forwardedScheme)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
@@ -40,6 +41,7 @@ public sealed class RemoteSupportViewerProxyTests
         api.MapGet(apiPath, async (HttpContext http) =>
         {
             Assert.True(http.WebSockets.IsWebSocketRequest);
+            Assert.Equal("https", http.Request.Headers["X-Forwarded-Proto"].ToString());
             Assert.Equal(Origin, http.Request.Headers.Origin.ToString());
             Assert.Equal(Cookie, http.Request.Headers.Cookie.ToString());
             Assert.Empty(http.Request.Headers.Authorization.ToString());
@@ -59,7 +61,7 @@ public sealed class RemoteSupportViewerProxyTests
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
         var now = DateTimeOffset.UtcNow;
         using var certificate = request.CreateSelfSigned(now.AddMinutes(-1), now.AddMinutes(10));
-        var builder = LoopbackBuilder(certificate);
+        var builder = LoopbackBuilder(forwardedScheme is null ? certificate : null);
         builder.Configuration["ApiBaseUrl"] = Address(api).AbsoluteUri;
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<OperatorApiCredentialProvider>();
@@ -69,8 +71,9 @@ public sealed class RemoteSupportViewerProxyTests
         using var routes = WebGatewayConfiguration.Create(builder.Configuration, options);
         builder.Services.AddReverseProxy().LoadFromConfig(routes.GetSection("ReverseProxy"));
         await using var web = builder.Build();
-        web.UseRouting();
+        web.UseForwardedHeaders(ProxyTrustOptions.Create(builder.Configuration));
         web.UseWebSockets();
+        web.UseRemoteSupportViewerScheme();
         web.Use(async (http, next) =>
         {
             if (http.Request.Path.StartsWithSegments("/api") && http.WebSockets.IsWebSocketRequest)
@@ -88,7 +91,7 @@ public sealed class RemoteSupportViewerProxyTests
         web.MapReverseProxy();
         await web.StartAsync(ct);
 
-        var address = new UriBuilder(Address(web)) { Scheme = "wss" }.Uri;
+        var address = new UriBuilder(Address(web)) { Scheme = forwardedScheme is null ? "wss" : "ws" }.Uri;
         var version = http2 ? HttpVersion.Version20 : HttpVersion.Version11;
         using var invoker = new HttpMessageInvoker(new SocketsHttpHandler
         {
@@ -97,19 +100,19 @@ public sealed class RemoteSupportViewerProxyTests
                 RemoteCertificateValidationCallback = (_, peer, _, _) => peer?.GetCertHashString() == certificate.Thumbprint
             }
         });
-        using var oldViewer = BrowserSocket(version, Origin, Cookie);
+        using var oldViewer = BrowserSocket(version, Origin, Cookie, forwardedScheme);
         await Assert.ThrowsAsync<WebSocketException>(() => oldViewer.ConnectAsync(new Uri(address, apiPath), invoker, ct));
         Assert.Equal(HttpStatusCode.UpgradeRequired, oldViewer.HttpStatusCode);
 
         var viewerUri = new Uri(address, RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, SessionId));
-        using var foreignViewer = BrowserSocket(version, "https://other.example", Cookie);
+        using var foreignViewer = BrowserSocket(version, "https://other.example", Cookie, forwardedScheme);
         await Assert.ThrowsAsync<WebSocketException>(() => foreignViewer.ConnectAsync(viewerUri, invoker, ct));
         Assert.Equal(HttpStatusCode.Forbidden, foreignViewer.HttpStatusCode);
-        using var anonymousViewer = BrowserSocket(version, Origin);
+        using var anonymousViewer = BrowserSocket(version, Origin, forwardedScheme: forwardedScheme);
         await Assert.ThrowsAsync<WebSocketException>(() => anonymousViewer.ConnectAsync(viewerUri, invoker, ct));
         Assert.Equal(HttpStatusCode.Unauthorized, anonymousViewer.HttpStatusCode);
 
-        using var viewer = BrowserSocket(version, Origin, Cookie + "; another-cookie=do-not-forward");
+        using var viewer = BrowserSocket(version, Origin, Cookie + "; another-cookie=do-not-forward", forwardedScheme);
         await viewer.ConnectAsync(viewerUri, invoker, ct);
         Assert.Equal(http2 ? HttpStatusCode.OK : HttpStatusCode.SwitchingProtocols, viewer.HttpStatusCode);
         var sent = new byte[] { 1, 2, 3 };
@@ -120,6 +123,41 @@ public sealed class RemoteSupportViewerProxyTests
         Assert.True(received.EndOfMessage);
         Assert.Equal(sent.Length, received.Count);
         Assert.Equal(sent, reply);
+    }
+
+    [Theory]
+    [InlineData("ws", true)]
+    [InlineData("wss", false)]
+    public async Task ViewerRejectsInsecureOrUntrustedForwardedSchemes(string forwardedScheme, bool trustLoopback)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var builder = LoopbackBuilder();
+        builder.Configuration["ApiBaseUrl"] = "http://127.0.0.1:1";
+        var options = WebGatewayOptions.Resolve(builder.Configuration);
+        using var routes = WebGatewayConfiguration.Create(builder.Configuration, options);
+        builder.Services.AddReverseProxy().LoadFromConfig(routes.GetSection("ReverseProxy"));
+        var forwardedHeaders = ProxyTrustOptions.Create(builder.Configuration);
+        if (!trustLoopback)
+        {
+            forwardedHeaders.KnownProxies.Clear();
+            forwardedHeaders.KnownIPNetworks.Clear();
+            forwardedHeaders.KnownProxies.Add(IPAddress.Parse("192.0.2.1"));
+        }
+        await using var web = builder.Build();
+        web.UseForwardedHeaders(forwardedHeaders);
+        web.UseWebSockets();
+        web.UseRemoteSupportViewerScheme();
+        web.UseRemoteSupportViewerProxy(new Uri(Origin));
+        web.MapReverseProxy();
+        await web.StartAsync(ct);
+
+        var address = new UriBuilder(Address(web)) { Scheme = "ws" }.Uri;
+        var viewerUri = new Uri(address, RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, SessionId));
+        using var viewer = BrowserSocket(HttpVersion.Version11, Origin, Cookie, forwardedScheme);
+        await Assert.ThrowsAsync<WebSocketException>(() => viewer.ConnectAsync(viewerUri, ct));
+        Assert.Equal(HttpStatusCode.Forbidden, viewer.HttpStatusCode);
     }
 
     private static WebApplicationBuilder LoopbackBuilder(X509Certificate2? certificate = null)
@@ -137,7 +175,7 @@ public sealed class RemoteSupportViewerProxyTests
     private static Uri Address(WebApplication app) => new(app.Services.GetRequiredService<IServer>()
         .Features.Get<IServerAddressesFeature>()!.Addresses.Single());
 
-    private static ClientWebSocket BrowserSocket(Version version, string origin, string? cookie = null)
+    private static ClientWebSocket BrowserSocket(Version version, string origin, string? cookie = null, string? forwardedScheme = null)
     {
         var socket = new ClientWebSocket();
         socket.Options.HttpVersion = version;
@@ -146,6 +184,7 @@ public sealed class RemoteSupportViewerProxyTests
         socket.Options.SetRequestHeader("Origin", origin);
         socket.Options.SetRequestHeader("Authorization", "Bearer frontend-only");
         if (cookie is not null) socket.Options.SetRequestHeader("Cookie", cookie);
+        if (forwardedScheme is not null) socket.Options.SetRequestHeader("X-Forwarded-Proto", forwardedScheme);
         return socket;
     }
 
