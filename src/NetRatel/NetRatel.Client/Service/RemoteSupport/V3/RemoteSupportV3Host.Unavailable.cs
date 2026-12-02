@@ -12,8 +12,10 @@ internal static class RemoteSupportV3Host
 {
     internal const string HelperCommand = "--remote-support-v3-helper";
     internal const string PackageProbeCommand = "--check-remote-support-v3-package";
+    internal const string LogonProbeCommand = "--check-remote-support-v3-logon";
 
     public static string CheckPackage() => RemoteSupportV3Readiness.UnsupportedOs;
+    public static bool CheckLogon() => false;
 
     public static Task<int> RunHelperAsync(string name, CancellationToken token) => Task.FromResult(2);
 

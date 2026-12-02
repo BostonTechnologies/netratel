@@ -40,9 +40,10 @@ SBOM coverage and checksums. Native archive producers use
 `verify-client-release-artifact.sh --integrity-only`. The Windows build embeds
 the Client executable's SHA-256 in the manifest before checksums and provenance
 are generated. The archive verifier compares the two. A Windows runner exercises
-the packaged helper entry point and verifies that the executable check rejects
-both a mismatched hash and an installation writable by ordinary users. Record real
-desktop consent, capture and local stop separately during deployment acceptance.
+the packaged helper entry point and the native logon SID reader used to select
+console and RDP sessions. It verifies that the executable check rejects a
+mismatched hash and an installation writable by ordinary users. Record live WTS
+inventory, desktop consent, capture and local stop during deployment acceptance.
 Publisher signing is tracked in [#942](https://github.com/BostonTechnologies/netratel/issues/942).
 
 The Alpine x86_64 job

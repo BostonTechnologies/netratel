@@ -110,6 +110,8 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             var current = new RemoteSupportV3WindowsInventory { Generation = generation, Targets = { targets } };
             Volatile.Write(ref _inventory, current);
             await send(new() { Inventory = current }, ct).ConfigureAwait(false);
+            if (generation != before.Generation)
+                log($"Remote Support V3 inventory refreshed. eligibleSessions={targets.Count}.");
         } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
     }
 
