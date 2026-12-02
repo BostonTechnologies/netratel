@@ -36,6 +36,7 @@ The upstream specialist agents are assistant-specific and are not installed as p
 
 ## Build and release pipeline
 
+- Own a requested release through tagged validation, hosted publication, and public distribution verification. Monitor the runs through completion and recover in-scope failures before handoff.
 - Run release builds and container publication on GitHub-hosted Actions. Do not build release containers or run release builds on the operator's local machine.
 - The tag-triggered build must validate all required targets. Publishing a GitHub release must trigger the generic publication workflow; an already-published release must be dispatchable by tag.
 - Before any registry write, match the tag, `Directory.Build.props` version, public commit, successful release-build run, and authenticated artifact receipt. Never overwrite an existing release image tag or a release asset with different bytes.

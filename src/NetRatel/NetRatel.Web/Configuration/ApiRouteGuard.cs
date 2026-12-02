@@ -20,6 +20,7 @@ public static class ApiRouteGuard
             // The effective proxy endpoints are the allowlist. Using their metadata also
             // respects custom routes, removals and file reloads without a second path list.
             var guarded = ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
+                ctx.Request.Path.StartsWithSegments(RemoteSupportViewerProxy.BrowserPrefix, StringComparison.OrdinalIgnoreCase) ||
                 ctx.Request.Path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase) ||
                 ctx.Request.Path.StartsWithSegments("/.well-known/oauth-protected-resource/mcp", StringComparison.OrdinalIgnoreCase);
             if (guarded && ctx.GetEndpoint()?.Metadata.GetMetadata<RouteModel>() is null &&

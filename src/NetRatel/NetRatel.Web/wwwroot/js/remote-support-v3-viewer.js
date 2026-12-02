@@ -17,6 +17,7 @@ export function open(canvas, fullscreen, relativePath, ticket, owner) {
     let route = 0n;
     let sequence = 0n;
     let busy = false;
+    let opened = false;
     let disposed = false;
 
     const visibility = () => {
@@ -34,6 +35,7 @@ export function open(canvas, fullscreen, relativePath, ticket, owner) {
     function dispose(reason) {
         if (disposed) return;
         disposed = true;
+        ticket = '';
         viewers.delete(canvas);
         window.removeEventListener('pagehide', leaving);
         document.removeEventListener('visibilitychange', visibility);
@@ -41,6 +43,7 @@ export function open(canvas, fullscreen, relativePath, ticket, owner) {
         if (document.fullscreenElement === canvas) document.exitFullscreen?.().catch(() => {});
         socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
         if (socket.readyState < WebSocket.CLOSING) socket.close();
+        delete canvas.dataset.hasFrame;
         canvas.width = canvas.height = 1;
         if (reason) owner.invokeMethodAsync('ViewerClosedAsync', reason).catch(() => {});
     }
@@ -50,14 +53,20 @@ export function open(canvas, fullscreen, relativePath, ticket, owner) {
     document.addEventListener('visibilitychange', visibility);
     fullscreen.addEventListener('click', toggleFullscreen);
     socket.onopen = () => {
+        if (document.hidden) {
+            dispose('viewer_hidden');
+            return;
+        }
         const grant = Uint8Array.from(atob(ticket.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
         ticket = '';
         socket.send(grant);
         grant.fill(0);
-        if (document.hidden) dispose('viewer_hidden');
+        opened = true;
+        owner.invokeMethodAsync('ViewerOpenedAsync').catch(() => dispose());
     };
-    socket.onerror = () => dispose('viewer_disconnected');
-    socket.onclose = () => dispose('viewer_disconnected');
+    const disconnected = () => dispose(opened ? 'viewer_disconnected' : 'viewer_handshake_failed');
+    socket.onerror = disconnected;
+    socket.onclose = disconnected;
     socket.onmessage = async event => {
         if (busy || disposed || !(event.data instanceof ArrayBuffer) ||
             event.data.byteLength <= headerLength || event.data.byteLength > headerLength + maximumJpegBytes) {
@@ -91,6 +100,7 @@ export function open(canvas, fullscreen, relativePath, ticket, owner) {
             if (canvas.width !== width) canvas.width = width;
             if (canvas.height !== height) canvas.height = height;
             context.drawImage(bitmap, 0, 0);
+            canvas.dataset.hasFrame = 'true';
             bitmap.close();
             bitmap = null;
             // Yield a paint opportunity before acknowledging this exact snapshot.

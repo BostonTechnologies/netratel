@@ -192,20 +192,32 @@ Use the release's digest-pinned images and the existing migration and Compose
 override files. Run `docker compose up -d api web` from the deployed Compose
 directory with those same file arguments to apply the new images and settings.
 
-Use the existing enrolled gRPC HTTPS route under `/netratel.gateway.v1.` and
-allow HTTP/1.1 WebSocket upgrades to NetRatel.Web. Apply the existing
+Use the existing enrolled gRPC HTTPS route under `/netratel.gateway.v1.`.
+Route the browser's `/remote-support/v3/` requests to NetRatel.Web on the same
+public HTTPS host and allow WebSocket upgrades on that path. The shipped HTTPS
+ingress routes this path to Web through its default rule. For custom path rules,
+use the same Web service that receives the Fleet page and its Blazor connection.
+Web forwards the viewer to the private API over HTTP/1.1. Apply the existing
 [forwarded-header trust settings](#reverse-proxy-trust) on Web. The API validates
 the viewer's exact configured origin and one-use ticket. Keep the API backends
 and their h2c listener on the private proxy network.
 
 Follow the [Windows Client canary setup](../client/CLIENT.md#attended-windows-support-canary).
 Open the headset icon on the online Client card or grid row, select the Windows
-session, enter a reason and choose **Request view**. On the selected Windows
+session, enter a reason and choose **Request view**. The browser connects its
+viewer before Windows receives the consent request. On the selected Windows
 desktop, choose **Yes**. The browser changes from waiting for consent to waiting
 for the first frame and then to **Viewing primary display**. Verify the desktop
 against the local display. Choose **OK** in the Windows sharing indicator to
 stop locally. Verify the browser clears the image and reports that sharing
 ended. Repeat with **No** and verify that the browser shows the denial.
+
+For a viewer connection failure, in the browser's Network panel open the
+`/remote-support/v3/` WebSocket request and check its HTTP status. A successful
+HTTP/1.1 upgrade returns 101. An extended HTTP/2 WebSocket returns 200.
+HTTP 426 from Web means the request reached the viewer without an upgrade.
+For HTTP 401 or 403, check the signed-in operator, the public origin and
+forwarded-header trust. Web logs upstream upgrade failures with the HTTP status.
 
 The canary closes the viewer when its tab is hidden or the approved display
 changes. Start a new session with fresh consent after disconnection. The

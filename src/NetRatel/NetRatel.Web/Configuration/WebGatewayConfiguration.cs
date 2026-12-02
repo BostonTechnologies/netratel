@@ -205,8 +205,12 @@ public static class WebGatewayConfiguration
         Route("mcpDevelopmentApiRoute", "/api/v2/development/mcp/{**catch-all}", true);
         Route("agentTasksRoute", "/api/v2/tasks/{**catch-all}", true);
         Route("clientPresenceRoute", "/api/v2/client-presence/{**catch-all}", true, "GET");
-        Route("remoteSupportV3ViewerRoute", "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3/sessions/{sessionId:guid}/viewer",
-            true, "GET");
+        // Method filters would exclude the browser's extended HTTP/2 CONNECT.
+        // The viewer middleware admits only WebSocket handshakes on these exact paths.
+        Route(RemoteSupportViewerProxy.BrowserRouteId, RemoteSupportViewerProxy.BrowserRoutePattern);
+        data[$"ReverseProxy:Routes:{RemoteSupportViewerProxy.BrowserRouteId}:Transforms:0:PathPattern"] =
+            RemoteSupportViewerProxy.ApiDestination;
+        Route(RemoteSupportViewerProxy.ApiRouteId, RemoteSupportViewerProxy.ApiRoutePattern, true);
         Route("primaryClientBindingRoute", "/api/v2/tenants/{tenantId:int}/primary-client-bindings/agents/{agentId:guid}", true);
         data["ReverseProxy:Clusters:apiCluster:Destinations:api1:Address"] = options.ApiBaseUri.AbsoluteUri;
         if (options.Mcp.Enabled)

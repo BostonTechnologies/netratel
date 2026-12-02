@@ -1,4 +1,5 @@
 @using NetRatel.Shared.Contracts.RemoteSupport
+@using NetRatel.Web.Configuration
 @using NetRatel.Web.Services.RemoteSupport
 @using NetRatel.Web.Services.Authentication
 @implements IAsyncDisposable
@@ -40,7 +41,10 @@
             else
             {
                 <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
-                    <MudText Typo="Typo.body1" aria-live="polite" data-test="support-state">@SessionStatus</MudText>
+                    @if (!_viewerClosed || _error is null || IsTerminal(_session.State))
+                    {
+                        <MudText Typo="Typo.body1" aria-live="polite" data-test="support-state">@SessionStatus</MudText>
+                    }
                     <button type="button" @ref="_fullscreen" class="support-fullscreen"
                             disabled="@(_session.State != "Viewing" || _viewerClosed)">Full screen</button>
                 </MudStack>
@@ -87,6 +91,7 @@
     private string? _error;
     private bool _loading = true;
     private bool _busy;
+    private bool _viewerOpened;
     private bool _viewerClosed;
     private bool _stopped;
     private bool _disposed;
@@ -96,6 +101,7 @@
 
     private string SessionStatus => _session?.State switch
     {
+        "AwaitingConsent" when !_viewerOpened => "Connecting the browser viewer",
         "AwaitingConsent" => "Waiting for the Windows user to allow viewing",
         "Preparing" => "Preparing the approved display",
         "AwaitingFirstFrame" => "Waiting for the first frame",
@@ -139,37 +145,41 @@
                 new(Guid.NewGuid(), _selectedSession, inventory.Generation, _reason.Trim()), deadline.Token);
             _events = WatchAsync(_session.Id, _closing.Token);
             if (!_stopped && !IsTerminal(_session.State))
-                _pendingTicket = await Api.IssueTicketAsync(TenantId, AgentId, _session.Id, deadline.Token);
+            {
+                var ticket = await Api.IssueTicketAsync(TenantId, AgentId, _session.Id, deadline.Token);
+                if (!_viewerClosed) _pendingTicket = ticket;
+            }
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
-            if (!_closing.IsCancellationRequested) _error = Code(error);
+            if (!_closing.IsCancellationRequested)
+            {
+                if (_session is null) _error = Code(error);
+                else await AbortViewerAsync(Code(error));
+            }
         }
         finally { _busy = false; }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_disposed || _stopped || _pendingTicket is not { } pending || _session is not { } session ||
+        if (_disposed || _stopped || _viewerClosed || _pendingTicket is not { } pending || _session is not { } session ||
             IsTerminal(session.State)) return;
         _pendingTicket = null;
         try
         {
             _module ??= await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token,
                 $"./{Assets["js/remote-support-v3-viewer.js"]}");
+            if (_disposed || _stopped || _viewerClosed) return;
             _reference ??= DotNetObjectReference.Create(this);
             await _module.InvokeVoidAsync("open", _closing.Token, _canvas, _fullscreen,
-                $"{RemoteSupportV3ApiService.SessionPath(TenantId, AgentId, session.Id).TrimStart('/')}/viewer",
+                RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
                 pending.Ticket, _reference);
         }
         catch (Exception error) when (error is JSException or OperationCanceledException)
         {
             if (!_closing.IsCancellationRequested)
-            {
-                _error = "viewer_disconnected";
-                _viewerClosed = true;
-                StateHasChanged();
-            }
+                await AbortViewerAsync("viewer_handshake_failed");
         }
     }
 
@@ -189,27 +199,38 @@
                 });
             }
             if (!ct.IsCancellationRequested && _session is { } observed && !IsTerminal(observed.State))
-                await ViewerClosedAsync("viewer_disconnected");
+                await InvokeAsync(() => AbortViewerAsync("session_events_disconnected"));
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
             if (!ct.IsCancellationRequested)
-            {
-                await ViewerClosedAsync(Code(error));
-                await CloseCanvasAsync();
-            }
+                await InvokeAsync(() => AbortViewerAsync(error is RemoteSupportV3ApiException or ReauthRequiredException
+                    ? Code(error) : "session_events_disconnected"));
         }
     }
 
     [JSInvokable]
-    public Task ViewerClosedAsync(string reason) => InvokeAsync(() =>
+    public Task ViewerOpenedAsync() => InvokeAsync(() =>
     {
-        if (_disposed || _stopped || _session is not { } session || IsTerminal(session.State)) return;
-        _viewerClosed = true;
-        _error = reason is "viewer_hidden" or "viewer_protocol_error" or "viewer_decode_failed" or "operator_unauthorized"
-            ? reason : "viewer_disconnected";
+        if (_disposed || _stopped || _viewerClosed || _session is not { } session || IsTerminal(session.State)) return;
+        _viewerOpened = true;
         StateHasChanged();
     });
+
+    [JSInvokable]
+    public Task ViewerClosedAsync(string reason) => InvokeAsync(() => AbortViewerAsync(
+        reason is "viewer_handshake_failed" or "viewer_hidden" or "viewer_protocol_error" or "viewer_decode_failed"
+            ? reason : "viewer_disconnected"));
+
+    private async Task AbortViewerAsync(string reason)
+    {
+        if (_disposed || _stopped || _session is not { } session || IsTerminal(session.State)) return;
+        _error = reason;
+        _viewerClosed = true;
+        StateHasChanged();
+        await StopAsync();
+        if (!_disposed) StateHasChanged();
+    }
 
     private async Task CloseCanvasAsync()
     {
@@ -229,11 +250,12 @@
         try
         {
             await Api.StopAsync(TenantId, AgentId, session.Id, budget.Token);
-            _session = session with { State = "Ended", ReasonCode = "operator_stop" };
+            if (_session is { } observed && !IsTerminal(observed.State))
+                _session = observed with { State = "Ended", ReasonCode = "operator_stop" };
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
-            _error = Code(error);
+            _error ??= Code(error);
             Logger.LogDebug("Remote Support V3 stop request ended ({FailureType}).", error.GetType().Name);
         }
         finally { await CloseCanvasAsync(); }
@@ -295,7 +317,9 @@
         "session_unavailable" => "This session is unavailable. Close the dialog and request a new view.",
         "viewer_hidden" => "The viewer closed when this tab became hidden. Open a new view to resume.",
         "viewer_protocol_error" or "viewer_decode_failed" => "The browser could not render the snapshot. The viewer closed.",
+        "viewer_handshake_failed" => "The browser could not open the viewer. Check that the HTTPS ingress sends /remote-support/v3 to NetRatel.Web with WebSocket support.",
         "viewer_disconnected" => "The browser viewer disconnected. Close the dialog and request a new view.",
+        "session_events_disconnected" => "The session status connection closed. Close the dialog and request a new view.",
         _ => "Remote Support could not reach the gateway. Try refreshing the Client's availability."
     };
 }
