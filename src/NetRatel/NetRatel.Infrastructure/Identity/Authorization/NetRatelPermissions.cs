@@ -25,6 +25,7 @@ public static class NetRatelPermissions
     public const string FileWrite = "file.write";
     public const string FileDelete = "file.delete";
     public const string RemoteSupport = "remote-support.access";
+    public const string RemoteSupportControl = "remote-support.control";
     public const string ComputerUseView = "computer-use.view";
     public const string ComputerUseControl = "computer-use.control";
     public const string SecretUse = "secret.use";
@@ -55,7 +56,7 @@ public static class NetRatelPermissions
         MonitoringClear, MonitoringBypass, MonitoringAllTargets,
         SensorRead, SensorManage, SensorRun, SensorTargetPolicyManage,
         ScriptEdit, ScriptExecute, JobManagement, TerminalAccess,
-        FileRead, FileWrite, FileDelete, RemoteSupport, ComputerUseView, ComputerUseControl,
+        FileRead, FileWrite, FileDelete, RemoteSupport, RemoteSupportControl, ComputerUseView, ComputerUseControl,
         SecretBrowse, SecretUse, SecretReveal, SecretManage, SecretProviderAdministration, CredentialProfileManagement, RunAs,
         AuditRead, EventDeliveryManage, IntegrationManagement, ArtifactPublication, McpPolicyAdministration, McpDiscoveryRead,
         McpConnectivityRead, McpConnectivityTest,

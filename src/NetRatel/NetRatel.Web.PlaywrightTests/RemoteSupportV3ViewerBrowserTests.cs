@@ -59,26 +59,70 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         Assert.Equal(1, await page.EvaluateAsync<int>("() => sockets.length"));
     }
 
+    [Fact]
+    public async Task Control_waits_for_approval_maps_the_drawn_display_and_stops_on_blur()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await OpenHarnessAsync(page);
+        await page.WaitForFunctionAsync("() => viewerState === 'connected'");
+        await page.EvaluateAsync("() => frame(1, 1)");
+        await page.WaitForFunctionAsync("() => acknowledgements().length === 1");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Request control" }).ClickAsync();
+        await page.WaitForFunctionAsync("() => controlState === 'pending' && sockets.length === 2");
+        await page.Keyboard.PressAsync("a");
+        Assert.Equal(0, await page.EvaluateAsync<int>("() => sockets[1].messages.length"));
+
+        await page.EvaluateAsync("() => approveControl()");
+        await page.WaitForFunctionAsync("() => controlState === 'active'");
+        var bounds = await page.Locator("canvas").BoundingBoxAsync();
+        Assert.NotNull(bounds);
+        // The 2:1 frame is fitted inside a square. The top letterbox has no input.
+        await page.Mouse.MoveAsync(bounds.X + bounds.Width / 2, bounds.Y + 5);
+        Assert.Equal(0, await page.EvaluateAsync<int>("() => inputEvents(1).length"));
+        await page.Mouse.ClickAsync(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+        await page.WaitForFunctionAsync("() => inputEvents(2).length === 1 && inputEvents(3).length === 1");
+        Assert.Equal(32768, await page.EvaluateAsync<int>("() => inputEvents(2)[0].getInt32(24, true)"));
+        Assert.Equal(32768, await page.EvaluateAsync<int>("() => inputEvents(2)[0].getInt32(28, true)"));
+        await page.Keyboard.DownAsync("a");
+        await page.WaitForFunctionAsync("() => inputEvents(6).length === 1");
+        await page.EvaluateAsync("() => window.dispatchEvent(new Event('blur'))");
+        await page.WaitForFunctionAsync("() => controlState === 'view' && sockets[1].readyState === 2");
+        await page.Keyboard.UpAsync("a");
+        Assert.Equal(0, await page.EvaluateAsync<int>("() => inputEvents(7).length"));
+        await page.EvaluateAsync("() => frame(1, 2)");
+        await page.WaitForFunctionAsync("() => acknowledgements().length === 2");
+        Assert.Equal(2, await page.EvaluateAsync<int>("() => sockets.length"));
+    }
+
     private static async Task OpenHarnessAsync(IPage page)
     {
         var script = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "remote-support-v3-viewer.js"),
             TestContext.Current.CancellationToken);
-        await page.RouteAsync("https://viewer.example/**", route => route.Request.Url.EndsWith("/viewer.js", StringComparison.Ordinal)
-            ? route.FulfillAsync(new() { ContentType = "text/javascript", Body = script })
-            : route.FulfillAsync(new() { ContentType = "text/html", Body = Harness }));
+        var input = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "remote-support-v3-input.js"),
+            TestContext.Current.CancellationToken);
+        await page.RouteAsync("https://viewer.example/**", route => new Uri(route.Request.Url).AbsolutePath switch
+        {
+            "/viewer.js" => route.FulfillAsync(new() { ContentType = "text/javascript", Body = script }),
+            "/remote-support-v3-input.js" => route.FulfillAsync(new() { ContentType = "text/javascript", Body = input }),
+            _ => route.FulfillAsync(new() { ContentType = "text/html", Body = Harness })
+        });
         await page.GotoAsync("https://viewer.example/");
     }
 
     private const string Harness = """
         <section class="support-viewer">
-            <canvas></canvas>
+            <div class="support-viewport" tabindex="0">
+                <canvas data-fit="true" style="width: 200px; height: 200px; object-fit: contain;"></canvas>
+            </div>
             <button>Fullscreen workspace</button>
+            <button data-support-control>Request control</button>
             <button data-immersive-enter>Immersive fullscreen</button>
             <button data-immersive-exit>Exit immersive</button>
         </section>
         <script type="module">
         import { open } from './viewer.js';
-        Object.assign(window, { sockets: [], viewerState: '', haltPaint: false, failNextTicket: false, ticketCount: 0 });
+        Object.assign(window, { sockets: [], viewerState: '', controlState: '', haltPaint: false, failNextTicket: false, ticketCount: 0 });
         let hidden = false;
         Object.defineProperty(document, 'hidden', { get: () => hidden });
         window.visibility = value => { hidden = value; document.dispatchEvent(new Event('visibilitychange')); };
@@ -89,13 +133,20 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             static CLOSING = 2;
             messages = [];
             readyState = 1;
-            constructor() { sockets.push(this); queueMicrotask(() => this.onopen?.()); }
+            constructor(url) { this.control = url.pathname === '/control'; sockets.push(this); queueMicrotask(() => this.onopen?.()); }
             send(data) {
                 if (data instanceof Uint8Array) {
+                    if (this.control) return;
                     const hello = new TextEncoder().encode('NRH3');
                     queueMicrotask(() => this.onmessage?.({ data: hello.buffer }));
                 } else {
-                    this.messages.push(new DataView(data));
+                    const message = new DataView(data);
+                    this.messages.push(message);
+                    if (this.control) {
+                        const ack = new DataView(new ArrayBuffer(8));
+                        ack.setBigInt64(0, message.getBigInt64(0, true), true);
+                        queueMicrotask(() => this.onmessage?.({ data: ack.buffer }));
+                    }
                 }
             }
             close() { this.readyState = 2; }
@@ -105,7 +156,9 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         sample.height = 16;
         sample.getContext('2d').fillRect(0, 0, 32, 16);
         const jpeg = Uint8Array.from(atob(sample.toDataURL('image/jpeg').split(',')[1]), c => c.charCodeAt(0));
-        function receive(buffer) { sockets.at(-1).onmessage({ data: buffer }); }
+        function receive(buffer) { sockets.filter(s => !s.control).at(-1).onmessage({ data: buffer }); }
+        window.approveControl = () => sockets.find(s => s.control).onmessage({ data: new TextEncoder().encode('NRC3').buffer });
+        window.inputEvents = kind => sockets.filter(s => s.control).flatMap(s => s.messages).filter(p => p.getUint8(36) === kind);
         window.frame = (epoch, sequence) => {
             const packet = new Uint8Array(52 + jpeg.length);
             const head = new DataView(packet.buffer);
@@ -128,11 +181,13 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         window.acknowledgements = () => sockets.flatMap(s => s.messages).filter(packet => packet.getUint32(0) === 0x4e524133);
         open(document.querySelector('canvas'), document.querySelector('button'), '/viewer', {
             async invokeMethodAsync(method, state) {
+                if (method === 'ControlStateAsync') { controlState = state; return; }
+                if (method === 'GetControlTicketAsync') return btoa('C'.repeat(32));
                 if (method !== 'GetViewerTicketAsync') { viewerState = state; return; }
                 if (failNextTicket) { failNextTicket = false; throw new Error('Temporary test circuit loss'); }
                 return btoa(String.fromCharCode(++ticketCount).repeat(32));
             }
-        }, { sessionId: 'synthetic-session' }, 120000);
+        }, { sessionId: 'synthetic-session' }, 120000, '/control');
         </script>
         """;
 }

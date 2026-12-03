@@ -176,6 +176,9 @@ public sealed partial class RemoteSupportLifecycleStore
         row.V3RouteOwner = session.Route?.Owner;
         row.V3RouteExpiresAtUtc = session.Route?.ExpiresAtUtc;
         row.V3ReconnectDeadlineUtc = session.ReconnectDeadlineUtc;
+        row.V3ControllerId = session.Controller?.Id;
+        row.V3ControllerGranted = session.Controller?.Granted;
+        row.V3ControllerExpiresAtUtc = session.Controller?.ExpiresAtUtc;
     }
 
     private static RemoteSupportV3Session ToV3Session(RemoteSupportSessionRecord row)
@@ -195,10 +198,13 @@ public sealed partial class RemoteSupportLifecycleStore
         var route = row is { V3RouteOwner: { } owner, V3RouteExpiresAtUtc: { } routeExpiry }
             ? new RemoteSupportV3Route(owner, routeEpoch, routeExpiry)
             : null;
+        var controller = row is { V3ControllerId: { } id, V3ControllerGranted: { } granted, V3ControllerExpiresAtUtc: { } controlExpiry }
+            ? new RemoteSupportV3Controller(id, granted, controlExpiry)
+            : null;
         return new(
             new(row.TenantId, row.AgentId, row.Id), row.OpenRequestId, new(row.InitiatingOperatorId, loginSession),
             new(connectionId, agentEpoch), new(windowsSessionId, logonFingerprint, ToLong(inventoryGeneration)),
             reason, state, ToLong(row.LifecycleRevision), row.CreatedAtUtc, row.UpdatedAtUtc,
-            expiry, consentDeadline, routeEpoch, route, row.V3ReconnectDeadlineUtc, row.TerminalReasonCode);
+            expiry, consentDeadline, routeEpoch, route, row.V3ReconnectDeadlineUtc, row.TerminalReasonCode, controller);
     }
 }

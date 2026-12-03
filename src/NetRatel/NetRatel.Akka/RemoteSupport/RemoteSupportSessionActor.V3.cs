@@ -79,9 +79,12 @@ public sealed partial class RemoteSupportSessionActor
         {
             var expired = await store.CommitAsync(expiry, cancellationToken);
             ScheduleV3(expired.Session ?? snapshot, now);
-            return message is ChangeRemoteSupportV3
-                ? new(RemoteSupportV3Disposition.Rejected)
-                : expired;
+            if (message is not ChangeRemoteSupportV3)
+                return expired;
+            if (expiry.AuditEvent != "control_expired" ||
+                expired is not { Disposition: RemoteSupportV3Disposition.Applied, Session: { } updated })
+                return new(RemoteSupportV3Disposition.Rejected);
+            snapshot = updated;
         }
 
         ScheduleV3(snapshot, now);

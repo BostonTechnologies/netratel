@@ -211,6 +211,10 @@ public static class WebGatewayConfiguration
         data[$"ReverseProxy:Routes:{RemoteSupportViewerProxy.BrowserRouteId}:Transforms:0:PathPattern"] =
             RemoteSupportViewerProxy.ApiDestination;
         Route(RemoteSupportViewerProxy.ApiRouteId, RemoteSupportViewerProxy.ApiRoutePattern, true);
+        Route(RemoteSupportViewerProxy.ControlBrowserRouteId, RemoteSupportViewerProxy.ControlBrowserRoutePattern);
+        data[$"ReverseProxy:Routes:{RemoteSupportViewerProxy.ControlBrowserRouteId}:Transforms:0:PathPattern"] =
+            RemoteSupportViewerProxy.ControlApiDestination;
+        Route(RemoteSupportViewerProxy.ControlApiRouteId, RemoteSupportViewerProxy.ControlApiRoutePattern, true);
         Route("primaryClientBindingRoute", "/api/v2/tenants/{tenantId:int}/primary-client-bindings/agents/{agentId:guid}", true);
         data["ReverseProxy:Clusters:apiCluster:Destinations:api1:Address"] = options.ApiBaseUri.AbsoluteUri;
         if (options.Mcp.Enabled)

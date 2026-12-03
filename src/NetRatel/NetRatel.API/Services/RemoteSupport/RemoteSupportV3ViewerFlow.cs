@@ -1,15 +1,38 @@
 using System.Buffers.Binary;
+using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Services.RemoteSupport;
 
 /// <summary>Shares bounded viewer demand between the socket reader and the single media writer.</summary>
-internal sealed class RemoteSupportV3ViewerFlow
+internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
 {
     private const int VisibilityMessageBytes = 12;
     private readonly object _gate = new();
     private long _generation;
     private TaskCompletionSource? _resume;
     private PendingRender? _pending;
+    private RenderedFrame? _latest;
+    private RenderedFrame? _previous;
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    public bool HasFreshRender
+    {
+        get { lock (_gate) return IsFresh(_latest); }
+    }
+
+    public bool AllowsInput(RemoteSupportV3Input input)
+    {
+        lock (_gate)
+            return IsFresh(_latest) &&
+                (Matches(_latest, input) || IsFresh(_previous) && Matches(_previous, input));
+    }
+
+    private bool IsFresh(RenderedFrame? frame) =>
+        _resume is null && frame is not null && _clock.GetElapsedTime(frame.At) < RemoteSupportV3ControlProtocol.FreshFrame;
+
+    private static bool Matches(RenderedFrame? frame, RemoteSupportV3Input input) =>
+        frame?.Sequence == input.RenderedSequence && frame.DisplayGeneration == input.DisplayGeneration;
+
 
     public async Task<long> WaitForDemandAsync(CancellationToken ct)
     {
@@ -26,13 +49,13 @@ internal sealed class RemoteSupportV3ViewerFlow
         }
     }
 
-    public Task<bool>? ExpectRender(long generation, long epoch, long sequence, long challenge)
+    public Task<bool>? ExpectRender(long generation, long epoch, long sequence, long challenge, long displayGeneration = 0)
     {
         lock (_gate)
         {
             if (_resume is not null || generation != _generation) return null;
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _pending = new(epoch, sequence, challenge, completion);
+            _pending = new(epoch, sequence, challenge, displayGeneration, completion);
             return completion.Task;
         }
     }
@@ -50,6 +73,8 @@ internal sealed class RemoteSupportV3ViewerFlow
                 if (generation <= _generation) throw new IOException("Stale viewer visibility generation.");
 
                 _generation = generation;
+                _latest = null;
+                _previous = null;
                 _pending?.Completion.TrySetResult(false);
                 _pending = null;
                 if (pause)
@@ -66,6 +91,8 @@ internal sealed class RemoteSupportV3ViewerFlow
                 !RemoteSupportV3MediaWire.IsRenderAck(message, pending.Epoch, pending.Sequence, pending.Challenge))
                 throw new IOException("The viewer did not acknowledge the current frame.");
             _pending = null;
+            _previous = _latest?.DisplayGeneration == pending.DisplayGeneration ? _latest : null;
+            _latest = new(pending.Sequence, pending.DisplayGeneration, _clock.GetTimestamp());
             pending.Completion.TrySetResult(true);
         }
     }
@@ -78,5 +105,7 @@ internal sealed class RemoteSupportV3ViewerFlow
         return message;
     }
 
-    private sealed record PendingRender(long Epoch, long Sequence, long Challenge, TaskCompletionSource<bool> Completion);
+    private sealed record PendingRender(long Epoch, long Sequence, long Challenge, long DisplayGeneration,
+        TaskCompletionSource<bool> Completion);
+    private sealed record RenderedFrame(long Sequence, long DisplayGeneration, long At);
 }

@@ -312,3 +312,18 @@
     border-radius: var(--mud-default-borderradius);
     background: var(--mud-palette-surface);
 }
+
+.support-control-state {
+    align-self: center;
+    padding-inline: 0.375rem;
+    font-size: 0.75rem;
+}
+
+.support-viewport:has(.support-screen[data-controlling]) {
+    cursor: crosshair;
+}
+
+.support-screen[data-controlling] {
+    touch-action: none;
+    user-select: none;
+}

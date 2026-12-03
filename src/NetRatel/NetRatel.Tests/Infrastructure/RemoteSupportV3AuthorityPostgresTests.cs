@@ -34,7 +34,10 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
                 authority.Ask<RemoteSupportV3Result>(message, TimeSpan.FromSeconds(8), token);
 
             Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(start)).Disposition);
-            policy = CanaryPolicy(open.TenantId);
+            policy = CanaryPolicy(open.TenantId) with
+            {
+                SingleReplicaAttendedControl = true, EnabledControlTenantIds = [open.TenantId]
+            };
             Assert.Equal(RemoteSupportV3State.AwaitingConsent, (await Ask(start)).Session?.State);
             Assert.Equal(RemoteSupportV3Disposition.Duplicate, (await Ask(start)).Disposition);
             Assert.Null((await Ask(new GetRemoteSupportV3(key with { TenantId = key.TenantId + 1 }, open.Operator))).Session);
@@ -56,12 +59,35 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
             Assert.Equal(RemoteSupportV3State.AwaitingFirstFrame, acquired.State);
             Assert.Equal(1, acquired.RouteEpoch);
 
+            var requestControl = new RequestRemoteSupportV3Control(key, Guid.NewGuid(), owner, acquired.RouteEpoch, open.Operator);
+            Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(new ChangeRemoteSupportV3(requestControl))).Disposition);
             var rendered = acquire with { RequestId = Guid.NewGuid(), Epoch = acquired.RouteEpoch, Action = RemoteSupportV3RelayAction.FirstRender };
             Assert.Equal(RemoteSupportV3Disposition.Rejected,
                 (await Ask(new ChangeRemoteSupportV3(rendered with { Owner = Guid.NewGuid() }))).Disposition);
             Assert.Equal(RemoteSupportV3State.Viewing, (await Ask(new ChangeRemoteSupportV3(rendered))).Session?.State);
+            var pending = Assert.IsType<RemoteSupportV3Session>((await Ask(new ChangeRemoteSupportV3(requestControl))).Session);
+            Assert.False(Assert.IsType<RemoteSupportV3Controller>(pending.Controller).Granted);
+            Assert.Equal(RemoteSupportV3Disposition.Rejected,
+                (await Ask(new ChangeRemoteSupportV3(requestControl with { RequestId = Guid.NewGuid() }))).Disposition);
+
+            var decide = new DecideRemoteSupportV3Control(key, Guid.NewGuid(), owner, acquired.RouteEpoch,
+                requestControl.RequestId, open.Agent, open.Target, true);
+            Assert.Equal(RemoteSupportV3Disposition.Rejected,
+                (await Ask(new ChangeRemoteSupportV3(decide with { Target = wrongTarget.Target }))).Disposition);
+            var controlling = Assert.IsType<RemoteSupportV3Session>((await Ask(new ChangeRemoteSupportV3(decide))).Session);
+            var granted = Assert.IsType<RemoteSupportV3Controller>(controlling.Controller);
+            Assert.True(granted.Granted);
+            var expired = Assert.IsType<RemoteSupportV3Commit>(RemoteSupportV3Transitions.Expire(
+                controlling with { Controller = granted with { ExpiresAtUtc = controlling.UpdatedAtUtc } },
+                controlling.UpdatedAtUtc, policy));
+            Assert.Null(expired.After.Controller);
+            Assert.Equal(RemoteSupportV3State.Viewing, expired.After.State);
+            Assert.Equal(controlling.Route, expired.After.Route);
+
             var disconnect = rendered with { RequestId = Guid.NewGuid(), Action = RemoteSupportV3RelayAction.Disconnect };
-            Assert.Equal(RemoteSupportV3State.Suspended, (await Ask(new ChangeRemoteSupportV3(disconnect))).Session?.State);
+            var suspended = Assert.IsType<RemoteSupportV3Session>((await Ask(new ChangeRemoteSupportV3(disconnect))).Session);
+            Assert.Equal(RemoteSupportV3State.Suspended, suspended.State);
+            Assert.Null(suspended.Controller);
             var reconnect = ready with
             {
                 RequestId = Guid.NewGuid(), Action = RemoteSupportV3AgentAction.Reconnect,
@@ -83,7 +109,7 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
             var audit = await db.RemoteSupportAuditEvents.OrderBy(row => row.AuditSequence)
                 .Select(row => row.EventType).ToArrayAsync(token);
             Assert.Equal(["requested", "awaiting_consent", "view_consent_granted", "target_ready", "route_acquired",
-                "first_render", "suspended", "reconnecting", "route_acquired", "ended"], audit);
+                "first_render", "control_requested", "control_granted", "suspended", "reconnecting", "route_acquired", "ended"], audit);
         }
         finally
         {

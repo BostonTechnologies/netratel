@@ -61,6 +61,7 @@ public static class NetRatelAkkaRuntimeRegistration
         services.TryAddSingleton<RemoteSupportV3Admission>();
         services.TryAddSingleton<RemoteSupportV3Runtime>();
         services.TryAddSingleton<RemoteSupportV3Relay>();
+        services.TryAddSingleton<RemoteSupportV3ControlRelay>();
         services.AddNetRatelAkkaActors(
             configuration[$"{NetRatelAkkaOptions.SectionName}:ActorSystemName"] ?? "NetRatel");
         services.AddGrpc();
@@ -72,6 +73,11 @@ public static class NetRatelAkkaRuntimeRegistration
         services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3MediaGatewayService>>().Configure(grpc =>
         {
             grpc.MaxReceiveMessageSize = RemoteSupportV3Protocol.MaximumMediaMessageBytes;
+            grpc.MaxSendMessageSize = 1024;
+        });
+        services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3InputGatewayService>>().Configure(grpc =>
+        {
+            grpc.MaxReceiveMessageSize = 1024;
             grpc.MaxSendMessageSize = 1024;
         });
         // CUA screenshots are bounded transient replies on the control stream.
@@ -228,6 +234,7 @@ public static class NetRatelAkkaRuntimeRegistration
         endpoints.MapGrpcService<AgentRemoteSupportPreparationGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        endpoints.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentTerminalGatewayService>().RequireAuthorization("AgentGatewayAccess");
 
         return endpoints;

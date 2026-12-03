@@ -9,7 +9,7 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Services.RemoteSupport;
 
-internal sealed class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority, IRemoteSupportV3LifecycleStore store,
+internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority, IRemoteSupportV3LifecycleStore store,
     RemoteSupportV3Admission admission, TimeProvider clock, ILogger<RemoteSupportV3Runtime> logger)
 {
     // The single-replica canary keeps admission deliberately small until
@@ -23,7 +23,7 @@ internal sealed class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority
     private readonly object _registry = new();
     private readonly Guid _ownerId = Guid.NewGuid();
 
-    public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct)
+    public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct, bool attendedInput = false)
     {
         RemoteSupportV3ControlEdge? previous;
         RemoteSupportV3ControlEdge edge;
@@ -36,7 +36,7 @@ internal sealed class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority
             }
             else if (_agents.Count >= MaximumAgentEdges) return null;
 
-            edge = new RemoteSupportV3ControlEdge(client, agent, ct);
+            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput);
             _agents[client] = edge;
         }
         previous?.Cancel();
@@ -96,7 +96,8 @@ internal sealed class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority
                 InventoryGeneration = inventory.Generation,
                 OperatorName = RemoteSupportV3Admission.Label(login.Principal.Identity?.Name, "NetRatel operator"),
                 Organization = organization,
-                Reason = request.Reason
+                Reason = request.Reason,
+                InputAvailable = edge.AttendedInput && admission.AllowsControl(edge.Client.TenantId)
             };
             var view = new RemoteSupportV3LocalView(opened, edge, consent, request.ViewerInstance, clock);
             bool added;
@@ -281,15 +282,17 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     private readonly Channel<RemoteSupportV3GatewayControl> _messages = Channel.CreateBounded<RemoteSupportV3GatewayControl>(4);
     private RemoteSupportV3Inventory? _inventory;
 
-    public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct)
+    public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct, bool attendedInput = false)
     {
         Client = client;
         Agent = agent;
+        AttendedInput = attendedInput;
         _stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Token = _stopping.Token;
     }
 
     public ClientKey Client { get; }
+    public bool AttendedInput { get; }
     public RemoteSupportV3Agent Agent { get; }
     public CancellationToken Token { get; }
     public SemaphoreSlim OpenLock { get; } = new(1);
@@ -320,6 +323,9 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
         return false;
     }
 
+    public bool TrySendInputSignal(RemoteSupportV3GatewayControl command) =>
+        !Token.IsCancellationRequested && _messages.Writer.TryWrite(command);
+
     public bool SetInventory(RemoteSupportV3WindowsInventory received, long now)
     {
         if (received.Generation <= 0 || received.Targets.Count > RemoteSupportV3Protocol.MaximumTargets ||
@@ -344,7 +350,7 @@ internal sealed record RemoteSupportV3Inventory(long Generation, RemoteSupportV3
     public bool IsFresh(long now, TimeProvider clock) => clock.GetElapsedTime(Updated, now) <= TimeSpan.FromSeconds(15);
 }
 
-internal sealed class RemoteSupportV3LocalView : IDisposable
+internal sealed partial class RemoteSupportV3LocalView : IDisposable
 {
     private readonly object _gate = new();
     private readonly CancellationTokenSource _lifetime;
@@ -395,6 +401,7 @@ internal sealed class RemoteSupportV3LocalView : IDisposable
         {
             ClearGrant(ref _viewerGrant);
             ClearGrant(ref _agentGrant);
+            ClearGrant(ref _controlGrant);
             _lifetime.Dispose();
         }
     }
@@ -466,7 +473,7 @@ internal sealed class RemoteSupportV3LocalView : IDisposable
                 return null;
 
             ClearGrant(ref _viewerGrant);
-            _attachment = new(Token);
+            _attachment = new(Token, _clock);
             return _attachment;
         }
     }
@@ -477,6 +484,7 @@ internal sealed class RemoteSupportV3LocalView : IDisposable
         {
             if (_attachment != attachment) return;
             ClearGrant(ref _agentGrant);
+            ClearGrant(ref _controlGrant);
             _attachment = null;
         }
     }
@@ -542,12 +550,14 @@ internal sealed class RemoteSupportV3ViewerAttachment : IDisposable
 {
     private readonly CancellationTokenSource _mediaStopping;
 
-    public RemoteSupportV3ViewerAttachment(CancellationToken lifetime)
+    public RemoteSupportV3ViewerAttachment(CancellationToken lifetime, TimeProvider clock)
     {
         _mediaStopping = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         MediaToken = _mediaStopping.Token;
+        Flow = new(clock);
     }
 
+    public RemoteSupportV3ViewerFlow Flow { get; }
     public long RouteEpoch { get; set; }
     public CancellationToken MediaToken { get; }
     public TaskCompletionSource<RemoteSupportV3AgentMediaConnection> Media { get; } =

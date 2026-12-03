@@ -78,7 +78,7 @@ public sealed record RemoteSupportV3OpenRequest(
 public sealed record RemoteSupportV3SessionView(
     Guid Id, string State, string? ReasonCode, DateTimeOffset ExpiresAtUtc, DateTimeOffset ConsentDeadlineUtc,
     DateTimeOffset? CreatedAtUtc = null, DateTimeOffset? ReconnectDeadlineUtc = null, long RouteEpoch = 0,
-    DateTimeOffset? EndedAtUtc = null);
+    DateTimeOffset? EndedAtUtc = null, bool ControlAvailable = false);
 
 public sealed record RemoteSupportV3HistoryEntry(
     Guid Id, string State, string? Reason, string? Outcome, DateTimeOffset StartedAtUtc, DateTimeOffset? EndedAtUtc);

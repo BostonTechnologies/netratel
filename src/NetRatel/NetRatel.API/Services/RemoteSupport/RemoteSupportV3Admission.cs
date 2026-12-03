@@ -42,7 +42,7 @@ internal sealed class RemoteSupportV3Admission(
         var current = policy.CurrentValue;
         if (!current.Enabled) return "server_disabled";
         if (!current.Allows(tenantId)) return "tenant_disabled";
-        if (!current.SingleReplicaViewOnly ||
+        if ((!current.SingleReplicaViewOnly && !current.SingleReplicaAttendedControl) ||
             (akkaOptions?.Cluster.IsClustered == true &&
              (actorSystem is null || Cluster.Get(actorSystem).State.Members.Count > 1)))
             return "unsupported_topology";
@@ -126,6 +126,19 @@ internal sealed class RemoteSupportV3Admission(
                 agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null && agent.DeletedAtUtc == null &&
                 agent.SupersededByAgentId == null && tenant.DeletedAtUtc == null
             select agent.Id).AnyAsync(ct).ConfigureAwait(false);
+    }
+
+    public bool AllowsControl(int tenantId) => Allows(tenantId) && policy.CurrentValue.AllowsControl(tenantId);
+
+    public async Task<bool> IsControlAuthorizedAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
+    {
+        if (!AllowsControl(client.TenantId) || !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
+            return false;
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
+        return await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupportControl, client.TenantId, ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<string> GetSupportOrganizationAsync(CancellationToken ct)
