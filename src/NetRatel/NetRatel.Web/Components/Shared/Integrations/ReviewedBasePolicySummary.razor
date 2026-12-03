@@ -6,6 +6,10 @@
             <MudExpansionPanel Text="@policy.Name" Expanded="true">
                 <MudChip T="string" Color="Color.Primary">@policy.Effect</MudChip>
                 <MudText Typo="Typo.body2">@policy.Families · @policy.Operations.Count operations · expires @IntegrationCredentialExpiry.Format(policy.ExpiresAtUtc)</MudText>
+                @if (policy.SelectedClients is { } clients)
+                { <MudText Typo="Typo.body2">Selected clients (@clients.Count) · @string.Join(", ", clients)</MudText> }
+                @if (policy.SelectedTags is { } tags)
+                { <MudText Typo="Typo.body2">@(policy.SelectedClients is null ? "Match" : "AND match") any tag · @string.Join(", ", tags)</MudText> }
                 <MudExpansionPanels Elevation="0"><MudExpansionPanel Text="Inspect exact operations and limits">
                     <MudText Typo="Typo.body2">@string.Join(", ", policy.Operations)</MudText>
                     <MudSimpleTable Dense="true"><tbody>@foreach(var limit in policy.Limits) { <tr><th>@limit.Key</th><td>@limit.Value</td></tr> }</tbody></MudSimpleTable>

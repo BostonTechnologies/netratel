@@ -101,6 +101,7 @@ public sealed partial class IntegrationPairingService
                     existing.Constraints, existing.ExpiresAtUtc ?? credential.ExpiresAtUtc)
                 {
                     Operations = existing.Operation is { } exact ? [exact] : existing.Operations,
+                    TargetSelector = existing.TargetSelector,
                     ExistingPolicyId = existing.PolicyId, ExpectedVersion = existing.Version, LifecycleState = existing.LifecycleState
                 }, previous, permissions);
         }).ToArray();
@@ -119,7 +120,7 @@ public sealed partial class IntegrationPairingService
             {
                 await policyAdministration!.ValidateDraftAsync(new(policy.Name, environment, policy.Effect, 0,
                     new(McpOperatorPrincipalSelectorKind.OAuthClientId, proposal.CredentialId!),
-                    new(policy.TenantId == 0 ? McpOperatorTargetSelectorKind.ControlPlane : McpOperatorTargetSelectorKind.Tenant, policy.TenantId),
+                    IntegrationSetupService.ResolvePolicyTarget(policy),
                     null, policy.Families, null, policy.Constraints, policy.ExpiresAtUtc, null) { Operations = operations }, "integration-policy-review", ct).ConfigureAwait(false);
             }
             catch (ArgumentException)
@@ -147,12 +148,14 @@ public sealed partial class IntegrationPairingService
             var operations = IntegrationSetupService.ResolvePolicyOperations(policy, permissions, metadata.Proposal.ExpiresAtUtc, clock.GetUtcNow());
             var draft = new McpOperatorPolicyDraft(policy.Name, metadata.Environment, policy.Effect, 0,
                 new(McpOperatorPrincipalSelectorKind.OAuthClientId, credentialId),
-                new(policy.TenantId == 0 ? McpOperatorTargetSelectorKind.ControlPlane : McpOperatorTargetSelectorKind.Tenant, policy.TenantId),
+                IntegrationSetupService.ResolvePolicyTarget(policy),
                 null, policy.Families, null, IntegrationAllAccessReconciliation.Stamp(policy.Constraints, permissions),
                 policy.ExpiresAtUtc, null, "pairing:" + request.Id + ":base:" + policy.TenantId)
             { IntegrationCredentialId = credentialId, Resource = request.Resource, Operations = operations, IntegrationReviewApproved = true };
             var existing = current.SingleOrDefault(p => p.TargetSelector.TenantId == policy.TenantId);
             if (existing?.PolicyId != policy.ExistingPolicyId || existing?.Version != policy.ExpectedVersion)
+                throw IntegrationCredentialGrantValidationException.Invalid("policies", "review_policy_changed", policy.TenantId);
+            if (existing is not null && policy.TargetSelector is { } selector && !SameBaseTarget(existing.TargetSelector, selector))
                 throw IntegrationCredentialGrantValidationException.Invalid("policies", "review_policy_changed", policy.TenantId);
             if (existing is null) await policyAdministration.CreateAsync(draft, metadata.ApproverPrincipalId!, ct).ConfigureAwait(false);
             else if (BasePolicyMatches(existing, draft, policy)) continue;
@@ -165,6 +168,12 @@ public sealed partial class IntegrationPairingService
         foreach (var removed in current.Where(p => !plan.Any(b => b.TenantId == p.TargetSelector.TenantId)))
             await policyAdministration!.DisableAsync(removed.PolicyId, removed.Version, metadata.ApproverPrincipalId!, ct).ConfigureAwait(false);
     }
+
+    private static bool SameBaseTarget(McpOperatorTargetSelector saved, McpOperatorTargetSelector reviewed) =>
+        saved.Kind == reviewed.Kind && saved.TenantId == reviewed.TenantId && saved.AgentId == reviewed.AgentId &&
+        saved.ClientTag == reviewed.ClientTag &&
+        (saved.AgentIds is null ? reviewed.AgentIds is null : reviewed.AgentIds is not null && saved.AgentIds.ToHashSet().SetEquals(reviewed.AgentIds)) &&
+        (saved.ClientTags is null ? reviewed.ClientTags is null : reviewed.ClientTags is not null && saved.ClientTags.ToHashSet(StringComparer.Ordinal).SetEquals(reviewed.ClientTags));
 
     private static bool BasePolicyMatches(McpOperatorPolicy existing, McpOperatorPolicyDraft draft, McpIntegrationPolicy policy) =>
         !existing.IsContainer && existing.Operation is null && existing.Name == draft.Name && existing.Effect == draft.Effect &&
@@ -180,6 +189,10 @@ public sealed partial class IntegrationPairingService
         var limits = JsonSerializer.SerializeToElement(policy.Constraints, McpOperatorJsonContext.Default.McpOperatorConstraints);
         return new ReviewedMcpBasePolicy(policy.TenantId, policy.Name, policy.Effect.ToString(), policy.Families.ToString(), policy.ExpiresAtUtc,
             policy.Operations ?? McpIntegrationPolicyCatalog.OperationsFor(available, policy.Families),
-            limits.EnumerateObject().Where(p => p.Value.ValueKind != JsonValueKind.Null).ToDictionary(p => p.Name, p => p.Value.ToString()));
+            limits.EnumerateObject().Where(p => p.Value.ValueKind != JsonValueKind.Null).ToDictionary(p => p.Name, p => p.Value.ToString()))
+        {
+            SelectedClients = policy.TargetSelector?.AgentIds,
+            SelectedTags = policy.TargetSelector?.ClientTags
+        };
     }).ToArray();
 }
