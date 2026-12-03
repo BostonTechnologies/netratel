@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
@@ -74,6 +75,7 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
             .ConfigureTestServices(services =>
                 services.AddSingleton<IForwarderHttpClientFactory>(new ApiTestTransport(factory.Server))));
         using var browser = web.CreateClient();
+        AssertWebActionInventory(web.Services);
         var scalar = await browser.GetStringAsync("/api/docs/");
         Assert.Contains("<title>NetRatel API</title>", scalar, StringComparison.Ordinal);
         Assert.Contains("api/openapi/v1.json", scalar, StringComparison.Ordinal);
@@ -182,6 +184,33 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
                 operation.RequiresIdempotency));
 
         Assert.Equal(actual, recorded);
+    }
+
+    private static void AssertWebActionInventory(IServiceProvider services)
+    {
+        var recorded = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "authorization-web-actions.tsv"))
+            .Skip(1).Select(line => line.Split('\t'))
+            .Select(columns => (Method: columns[0], Path: columns[1], Policy: columns[2], Action: columns[3]))
+            .ToHashSet();
+        var actual = new HashSet<(string Method, string Path, string Policy, string Action)>();
+        foreach (var endpoint in services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
+        {
+            var path = "/" + endpoint.RoutePattern.RawText?.TrimStart('/');
+            var action = endpoint.Metadata.GetMetadata<ControllerActionDescriptor>();
+            if (action is null && path != "/login-machine-token") continue;
+
+            var policy = endpoint.Metadata.GetMetadata<IAllowAnonymous>() is not null
+                ? "AllowAnonymous"
+                : string.Join(", ", endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>()
+                    .Select(item => item.Roles is { Length: > 0 } roles ? "Role " + roles : item.Policy ?? "Authenticated").Distinct());
+            var source = action is null ? "Program" : $"{action.ControllerName}Controller.{action.ActionName}";
+            foreach (var method in endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["*"])
+                actual.Add((method, path, policy, source));
+        }
+
+        Assert.True(recorded.SetEquals(actual),
+            $"Update the Web action inventory. Add or update: {string.Join(", ", actual.Except(recorded))}. " +
+            $"Review or remove: {string.Join(", ", recorded.Except(actual))}.");
     }
 
     private static void AssertTaxonomy(JsonElement document, IServiceProvider services)

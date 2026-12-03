@@ -22,6 +22,9 @@ public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var original = Assert.IsType<LocalAuthenticationEndpoints.ActivationResponse>(
             await created.Content.ReadFromJsonAsync<LocalAuthenticationEndpoints.ActivationResponse>(ct));
+        using var duplicate = await administrator.PostAsJsonAsync("/api/v2/local-auth/users",
+            new LocalAuthenticationEndpoints.CreateLocalAccountRequest("Duplicate synthetic account", email.ToUpperInvariant()), ct);
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
 
         await using var scope = factory.Services.CreateAsyncScope();
         var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
@@ -43,8 +46,10 @@ public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
         Assert.Equal(HttpStatusCode.BadRequest, replay.StatusCode);
         using var signIn = await intended.PostAsJsonAsync("/api/v2/local-auth/login", new { Email = email, Password = passphrase }, ct);
         Assert.Equal(HttpStatusCode.NoContent, signIn.StatusCode);
-        using var ownAccess = await intended.GetAsync("/api/v2/access/self", ct);
-        Assert.Equal(HttpStatusCode.OK, ownAccess.StatusCode);
+        var ownAccess = Assert.IsType<AccessAdministrationEndpoints.EffectiveAccessSummary>(
+            await intended.GetFromJsonAsync<AccessAdministrationEndpoints.EffectiveAccessSummary>("/api/v2/access/self", ct));
+        Assert.False(ownAccess.IsInstanceAdministrator);
+        Assert.Empty(ownAccess.Permissions);
 
         var enabled = await identity.Users.AsNoTracking().SingleAsync(user => user.Id == original.UserId, ct);
         using var revoked = await administrator.PostAsJsonAsync($"/api/v2/local-auth/users/{original.UserId}/revoke-sessions",

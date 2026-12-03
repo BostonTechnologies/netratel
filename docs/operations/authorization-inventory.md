@@ -16,8 +16,10 @@ records component routes, page attributes and the responsible application
 boundary. The [MCP operator inventory](authorization-mcp-operator-operations.tsv)
 records the policy family, OAuth scope, minimum role, confirmation class and
 idempotency for operations outside the managed application dispatcher. The
-generated OpenAPI tests compare documented routes, policies, page keys and both
-operation catalogs against the live registrations.
+[Web action inventory](authorization-web-actions.tsv) records the controller
+routes and login helper. The generated OpenAPI tests compare their keys and
+policies, API routes, Web page keys and both operation catalogs against the
+live registrations.
 
 A scope anchor identifies where a handler receives a tenant or resource key.
 Review the handler for authoritative resource ownership and visibility before
@@ -79,22 +81,13 @@ families. Typed resource filtering and exact target links remain in #994–#997.
 
 ## Web authentication and API forwarding
 
-The [Web page inventory](authorization-web-pages.tsv) covers page routing. The
-following Web controller and middleware routes serve sign-in, session and
-forwarded actions. Their API counterparts retain their own authorization.
-
-| Web route | Scope and enforcement | Compatibility and regression evidence |
-| --- | --- | --- |
-| `GET /auth/oidc`, `GET /auth/azure` | `AuthController` starts the configured OIDC challenge after normalizing the local return path. The identity provider and callback validate the identity. | Existing Azure alias and Hybrid/Local selection stay available under their configured modes. Provider mapping is tracked in #1002. |
-| `GET /auth/logout`, `GET /logout` | `AuthController` signs out the caller's local, machine-token or OIDC session. | Preserve the two sign-out paths and current authentication scheme selection. |
-| `POST /auth/machine-token/exchange`, `POST /auth/ai-agent/exchange` | `AuthController` requires the enabled machine-token mode and validates the submitted credential before binding the browser session. | Preserve the AI agent alias and machine-token scope. Per-route regression mapping remains open. |
-| `GET /login-machine-token`, `GET /auth/development` | `Program.cs` checks whether machine-token login is enabled before returning exchange instructions. `AuthController` requires Development and explicit operator enablement before forwarding authentication to the development token service. | Preserve configured mode and environment gates. |
-| `POST /auth/session/renew` | `SessionRenewalController` authenticates the current OIDC cookie and binds the renewal receipt to the session principal. | `BrowserSessionRenewalTests` covers the broker and session credential lifecycle. |
-| `GET/HEAD /file-browser/content/{id}` | `FileBrowserContentController` matches a signed-in operator to an owned lease before forwarding the frozen tenant, Client and file version to the API's file-read path. | Keep lease expiry, version and range handling. `FileBrowserContentClassifierTests` covers supported preview types. |
-| `GET /file-browser/transfers/antiforgery`, `PUT /file-browser/transfers/upload-entry`, `PUT /file-browser/transfers/upload` | `FileBrowserTransfersController` requires a browser account. Entry uploads additionally validate antiforgery. The API checks the target and file-write permission for both uploads. | Keep the existing transfer and overwrite contracts. `FileBrowserTransfersControllerTests` exercises the forwarding boundary. |
-| `GET /file-browser/transfers/download`, `GET /file-browser/transfers/download/{id}/status`, `POST /file-browser/transfers/download/{id}/cancel` | Content requires the upstream API's file-read grant. The transfer registry binds status and cancellation to the caller's operator identifier. | Keep per-operator transfer state. `FileBrowserTransfersControllerTests` covers transfer behavior. |
-| `GET /clients/mgmt/downloads/artifact`, `GET /clients/mgmt/downloads/package` | `ClientArtifactDownloadsController` requires the Web `Operator` role and forwards to the artifact download or tenant package API. | Preserve independent upstream admission. `ClientArtifactLocalAuthorizationIntegrationTests` covers Local API access and denial. |
-| Remote Support viewer and control proxy, YARP routes and Scalar | The Remote Support proxy permits configured origin and session paths. The API separately authenticates the caller and admits each viewer or control endpoint. `Program.cs` maps configured YARP destinations and Scalar API documentation. | `RemoteSupportViewerProxyTests` and `NetRatelOpenApiTaxonomyTests` cover the proxy and documentation boundaries. |
+The Web controller and login routes serve sign-in, session and forwarded
+actions. Their API counterparts retain their own authorization. The Remote
+Support proxy permits configured origin and session paths. The API separately
+authenticates the caller and admits each viewer or control endpoint. `Program.cs`
+maps configured YARP destinations and Scalar API documentation.
+`RemoteSupportViewerProxyTests` and `NetRatelOpenApiTaxonomyTests` cover the proxy
+and documentation boundaries.
 
 ## Background execution and durable authority
 
