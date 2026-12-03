@@ -19,6 +19,8 @@ using Microsoft.Extensions.Options;
 using NetRatel.API.Endpoints.Auth;
 using NetRatel.API.Security.Local;
 using NetRatel.Infrastructure.Identity;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -198,6 +200,8 @@ public sealed class LocalTwoFactorEndpointTests
         });
         builder.Services.AddSingleton(new LocalAuthenticationOptions("Local", true, "NetRatel.Local"));
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(databaseName, root));
+        builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseInMemoryDatabase($"{databaseName}-application", root));
+        builder.Services.AddScoped<InstanceAdministratorInvariant>();
         builder.Services.AddIdentityCore<LocalUser>()
             .AddRoles<IdentityRole>()
             .AddEntityFrameworkStores<NetRatelIdentityDbContext>()
