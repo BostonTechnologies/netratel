@@ -11,7 +11,8 @@
 
 <PageTitle>Identity &amp; access</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.False" Class="access-workspace mt-3">
+<MudContainer MaxWidth="MaxWidth.False" Class="mt-3">
+  <div class="access-workspace">
     @if (_interactiveReady)
     {
         <span hidden data-testid="access-administration-client-ready" data-scope-name="@ScopeName(_scopeTenantId)"></span>
@@ -270,6 +271,7 @@
             </MudTabPanel>
         </MudTabs>
     }
+  </div>
 </MudContainer>
 
 @code {

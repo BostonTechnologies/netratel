@@ -33,6 +33,8 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         }
         await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Identity & access" })).ToBeVisibleAsync();
         Assert.Equal(6, await page.Locator(".access-workspace .mud-tab").CountAsync());
+        foreach (var tab in await page.Locator(".access-workspace .mud-tab").AllAsync())
+            await Assertions.Expect(tab).ToBeInViewportAsync();
         Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= window.innerWidth + 1"));
         await CaptureAsync(page, $"access-users-{width}");
 
@@ -52,7 +54,8 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(dialog.GetByRole(AriaRole.Checkbox, new() { Name = "Execute flows" })).Not.ToBeCheckedAsync();
         await Assertions.Expect(dialog.GetByRole(AriaRole.Checkbox, new() { Name = "Publish flows" })).Not.ToBeCheckedAsync();
         await dialog.GetByLabel("Search permissions", new() { Exact = true }).FillAsync("Automation");
-        await dialog.GetByRole(AriaRole.Checkbox, new() { Name = "Execute flows" }).ScrollIntoViewIfNeededAsync();
+        await Assertions.Expect(dialog.GetByText("Tenants", new() { Exact = true })).ToHaveCountAsync(0);
+        await dialog.GetByRole(AriaRole.Checkbox, new() { Name = "Execute flows" }).EvaluateAsync("element => element.scrollIntoView({ block: 'center' })");
         await CaptureAsync(page, $"access-permissions-{width}");
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Apply changes" }).ClickAsync();
         await Assertions.Expect(dialog).ToBeHiddenAsync();
