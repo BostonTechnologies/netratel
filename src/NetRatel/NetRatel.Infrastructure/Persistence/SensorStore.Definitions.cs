@@ -21,11 +21,13 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
 {
     private const int TenantMutationLock = 0x53454e53;
 
-    public async Task<SensorDefinition> GetAsync(int tenantId, Guid sensorId, CancellationToken ct)
+    public async Task<SensorDefinition> GetAsync(int tenantId, Guid sensorId, CancellationToken ct) =>
+        Definition(await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false));
+
+    public async Task<SensorDefinition> GetDetailsAsync(int tenantId, Guid sensorId, CancellationToken ct)
     {
-        var row = await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false);
-        var definition = Definition(row);
-        if (row.AgentId is not { } agentId) return definition;
+        var definition = await GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        if (definition.Settings.Source.AgentId is not { } agentId) return definition;
 
         var clientName = await ClientNames(tenantId).Where(agent => agent.AgentId == agentId)
             .Select(agent => agent.FriendlyName ?? agent.Name ?? agent.HostName).SingleOrDefaultAsync(ct).ConfigureAwait(false);

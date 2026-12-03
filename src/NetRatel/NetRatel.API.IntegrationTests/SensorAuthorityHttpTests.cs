@@ -26,13 +26,14 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         var legacy = new SensorCondition(Guid.NewGuid(), "Legacy URL");
         var invalid = new SensorCondition(Guid.NewGuid(), "Invalid receipt");
         var failed = new SensorCondition(Guid.NewGuid(), "Failed delivery");
+        var uncertain = new SensorCondition(Guid.NewGuid(), "Uncertain delivery");
         SensorDefinition sensor;
         await using (var scope = authority.Host.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             sensor = await new SensorStore(db, TimeProvider.System).CreateAsync(authority.TenantId,
                 new("Fixture health", new(SensorSourceKind.Server), new HttpSensorTarget("https://health.example.test/status"), Enabled: false)
-                { Conditions = [renamed, legacy, invalid, failed] }, new("fixture-operator", null), default);
+                { Conditions = [renamed, legacy, invalid, failed, uncertain] }, new("fixture-operator", null), default);
 
             MonitoringSeriesRecord Active(SensorCondition condition, MonitoringFlowOutcomeKind outcome, MonitoringIncidentReceiptDto? receipt)
             {
@@ -57,7 +58,8 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
                 Active(removed, MonitoringFlowOutcomeKind.Succeeded, new("fixture-b", "INC-DDD-EEE-FFF")),
                 Active(legacy, MonitoringFlowOutcomeKind.Succeeded, new("fixture-c", IncidentUrl: "https://support.example.test/incidents/c")),
                 Active(invalid, MonitoringFlowOutcomeKind.Succeeded, new("fixture-d", "INC-JJJ-KKK-LLL", "http://support.example.test/incidents/d")),
-                Active(failed, MonitoringFlowOutcomeKind.DeliveryUnknown, null));
+                Active(failed, MonitoringFlowOutcomeKind.Failed, null),
+                Active(uncertain, MonitoringFlowOutcomeKind.DeliveryUnknown, null));
             await db.SaveChangesAsync();
         }
 
@@ -74,6 +76,9 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         Assert.Null(alerts[invalid.ConditionId].TrackingNumber);
         Assert.Null(alerts[invalid.ConditionId].IncidentUrl);
         Assert.Null(alerts[failed.ConditionId].TrackingNumber);
+        Assert.Null(alerts[failed.ConditionId].IncidentUrl);
+        Assert.Null(alerts[uncertain.ConditionId].TrackingNumber);
+        Assert.Null(alerts[uncertain.ConditionId].IncidentUrl);
         using var foreign = await credential.GetAsync($"/api/v2/tenants/{authority.ForeignTenantId}/sensors/{sensor.SensorId:D}/alerts");
         Assert.Equal(HttpStatusCode.Forbidden, foreign.StatusCode);
 
@@ -180,6 +185,7 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory, grants, grants);
         using var credential = authority.CredentialClient();
         var picked = Guid.NewGuid();
+        Guid sensorId;
         await using (var scope = authority.Host.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -191,6 +197,10 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
                 new Agent { Id = Guid.NewGuid(), TenantId = authority.ForeignTenantId,
                     DeviceInfoJson = """{"hostName":"APP-02"}""", IsEnabled = true });
             await db.SaveChangesAsync();
+            var sensor = await new SensorStore(db, TimeProvider.System).CreateAsync(authority.TenantId,
+                new("Fixture health", new(SensorSourceKind.Client, picked), new HttpSensorTarget("https://health.example.test/status"), Enabled: false)
+                { Conditions = [] }, new("fixture-operator", null), default);
+            sensorId = sensor.SensorId;
         }
         var route = $"/api/v2/tenants/{authority.TenantId}/sensors/clients";
         var match = Assert.Single((await credential.GetFromJsonAsync<SensorClientOption[]>(route + "?search=app"))!);
@@ -198,5 +208,7 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         Assert.Equal("APP-01", match.Name);
         Assert.Equal("APP-01", match.HostName);
         Assert.Equal(match, Assert.Single((await credential.GetFromJsonAsync<SensorClientOption[]>($"{route}?search={picked:D}"))!));
+        var details = await credential.GetFromJsonAsync<SensorDefinition>($"/api/v2/tenants/{authority.TenantId}/sensors/{sensorId:D}");
+        Assert.Equal("APP-01", details?.ClientName);
     }
 }

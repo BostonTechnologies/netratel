@@ -52,7 +52,7 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
     public async Task<SensorDefinition> GetAsync(int tenantId, Guid sensorId, ClaimsPrincipal actor, CancellationToken ct)
     {
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
-        return await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        return await store.GetDetailsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
     }
 
     public async Task<SensorDefinition> CreateAsync(int tenantId, SensorSettings settings, ClaimsPrincipal actor, CancellationToken ct)
