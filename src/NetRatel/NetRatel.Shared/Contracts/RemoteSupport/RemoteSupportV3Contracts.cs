@@ -72,10 +72,15 @@ public sealed record RemoteSupportV3Availability(bool Available, string? Unavail
 
 public sealed record RemoteSupportV3TargetChoice(int WindowsSessionId, string Label);
 
-public sealed record RemoteSupportV3OpenRequest(Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason);
+public sealed record RemoteSupportV3OpenRequest(
+    Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason, Guid? ViewerInstance = null);
 
 public sealed record RemoteSupportV3SessionView(
-    Guid Id, string State, string? ReasonCode, DateTimeOffset ExpiresAtUtc, DateTimeOffset ConsentDeadlineUtc);
+    Guid Id, string State, string? ReasonCode, DateTimeOffset ExpiresAtUtc, DateTimeOffset ConsentDeadlineUtc,
+    DateTimeOffset? CreatedAtUtc = null, DateTimeOffset? ReconnectDeadlineUtc = null, long RouteEpoch = 0);
+
+public sealed record RemoteSupportV3HistoryEntry(
+    Guid Id, string State, string? Reason, string? Outcome, DateTimeOffset StartedAtUtc, DateTimeOffset? EndedAtUtc);
 
 public sealed record RemoteSupportV3ViewerTicket(string Ticket)
 {

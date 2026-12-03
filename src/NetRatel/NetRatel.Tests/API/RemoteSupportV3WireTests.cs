@@ -18,17 +18,19 @@ public sealed class RemoteSupportV3WireTests
         var clock = new ManualClock();
         var login = new RemoteSupportV3Operator("operator", "login-a");
         using var stopping = new CancellationTokenSource();
-        var view = CreateView(clock, login, stopping.Token);
+        using var view = CreateView(clock, login, stopping.Token);
+        using var edge = view.Edge;
 
-        Assert.Null(view.IssueViewerTicket(login with { LoginSession = "login-b" }));
-        var replaced = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login));
-        var ticket = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login));
-        Assert.False(view.AttachViewer(login, WebEncoders.Base64UrlDecode(replaced.Ticket)));
+        Assert.Null(view.IssueViewerTicket(login with { LoginSession = "login-b" }, view.ViewerInstance));
+        Assert.Null(view.IssueViewerTicket(login, Guid.NewGuid()));
+        var replaced = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login, view.ViewerInstance));
+        var ticket = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login, view.ViewerInstance));
+        Assert.Null(view.AttachViewer(login, WebEncoders.Base64UrlDecode(replaced.Ticket)));
         var proof = WebEncoders.Base64UrlDecode(ticket.Ticket);
-        Assert.False(view.AttachViewer(login with { Subject = "other-operator" }, proof));
-        Assert.True(view.AttachViewer(login, proof));
-        Assert.False(view.AttachViewer(login, proof));
-        Assert.Null(view.IssueViewerTicket(login));
+        Assert.Null(view.AttachViewer(login with { Subject = "other-operator" }, proof));
+        using var attached = Assert.IsType<RemoteSupportV3ViewerAttachment>(view.AttachViewer(login, proof));
+        Assert.Null(view.AttachViewer(login, proof));
+        Assert.Null(view.IssueViewerTicket(login, view.ViewerInstance));
 
         stopping.Cancel();
         Assert.True(view.Token.IsCancellationRequested);
@@ -40,24 +42,24 @@ public sealed class RemoteSupportV3WireTests
         var clock = new ManualClock();
         var login = new RemoteSupportV3Operator("operator", "login-a");
         using var stopping = new CancellationTokenSource();
-        var view = CreateView(clock, login, stopping.Token);
-        var expired = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login));
+        using var view = CreateView(clock, login, stopping.Token);
+        using var edge = view.Edge;
+        var expired = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login, view.ViewerInstance));
         clock.Advance(TimeSpan.FromSeconds(16));
-        Assert.False(view.AttachViewer(login, WebEncoders.Base64UrlDecode(expired.Ticket)));
+        Assert.Null(view.AttachViewer(login, WebEncoders.Base64UrlDecode(expired.Ticket)));
 
-        var ticket = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login));
-        Assert.True(view.AttachViewer(login, WebEncoders.Base64UrlDecode(ticket.Ticket)));
+        var ticket = Assert.IsType<RemoteSupportV3ViewerTicket>(view.IssueViewerTicket(login, view.ViewerInstance));
+        using var attached = Assert.IsType<RemoteSupportV3ViewerAttachment>(view.AttachViewer(login, WebEncoders.Base64UrlDecode(ticket.Ticket)));
         var snapshot = view.Session with { RouteEpoch = 1 };
-        view.SetRoute(snapshot);
-        var grant = view.IssueAgentGrant(snapshot.RouteEpoch);
-        var connection = new RemoteSupportV3AgentMediaConnection(null!, null!, stopping.Token);
+        view.UpdateDeadline(snapshot);
+        var grant = Assert.IsType<RemoteSupportV3MediaGrant>(view.IssueAgentGrant(attached, snapshot.RouteEpoch));
         var staleAgent = view.Session.Agent with { ConnectionEpoch = view.Session.Agent.ConnectionEpoch - 1 };
-        Assert.False(view.AttachMedia(staleAgent, grant, connection));
+        Assert.Null(view.AttachMedia(staleAgent, grant));
         var wrongRoute = grant.Clone();
         wrongRoute.RouteEpoch++;
-        Assert.False(view.AttachMedia(view.Session.Agent, wrongRoute, connection));
-        Assert.True(view.AttachMedia(view.Session.Agent, grant, connection));
-        Assert.False(view.AttachMedia(view.Session.Agent, grant, connection));
+        Assert.Null(view.AttachMedia(view.Session.Agent, wrongRoute));
+        Assert.Same(attached, view.AttachMedia(view.Session.Agent, grant));
+        Assert.Null(view.AttachMedia(view.Session.Agent, grant));
         stopping.Cancel();
     }
 
@@ -106,6 +108,38 @@ public sealed class RemoteSupportV3WireTests
         Assert.False(RemoteSupportV3MediaWire.IsRenderAck(message[..20], 7, 3, 20));
     }
 
+    [Fact]
+    public async Task PauseAbandonsThePendingFrameUntilASeparateResumeGeneration()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var flow = new RemoteSupportV3ViewerFlow();
+        Assert.Equal(0L, await flow.WaitForDemandAsync(ct));
+        var abandoned = flow.ExpectRender(0, 7, 1, 20)!;
+        var pause = RemoteSupportV3ViewerFlow.ResumeMessage(1);
+        "NRP3"u8.CopyTo(pause);
+        flow.Receive(pause);
+        Assert.False(await abandoned);
+        var hidden = flow.WaitForDemandAsync(ct);
+        Assert.False(hidden.IsCompleted);
+        Assert.Null(flow.ExpectRender(0, 7, 2, 21));
+
+        flow.Receive(RemoteSupportV3ViewerFlow.ResumeMessage(2));
+        Assert.Equal(2L, await hidden);
+        Assert.Null(flow.ExpectRender(0, 7, 2, 21));
+        var pending = flow.ExpectRender(2, 7, 2, 21)!;
+        var ack = new byte[RemoteSupportV3Protocol.AckBytes];
+        "NRA3"u8.CopyTo(ack);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(4), 7);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(12), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(20), 20);
+        Assert.Throws<IOException>(() => flow.Receive(ack));
+        Assert.False(pending.IsCompleted);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(12), 2);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(20), 21);
+        flow.Receive(ack);
+        Assert.True(await pending);
+    }
+
     private static RemoteSupportV3LocalView CreateView(ManualClock clock, RemoteSupportV3Operator login, CancellationToken ct)
     {
         var key = new RemoteSupportSessionKey(5, Guid.NewGuid(), Guid.NewGuid());
@@ -114,7 +148,7 @@ public sealed class RemoteSupportV3WireTests
         var session = new RemoteSupportV3Session(key, Guid.NewGuid(), login, owner,
             new(1, new string('A', 64), 1), "Synthetic test", RemoteSupportV3State.AwaitingConsent,
             2, now, now, now.AddMinutes(30), now.AddMinutes(1));
-        return new(session, new(new ClientKey(key.TenantId, key.AgentId), owner, ct), new(), clock);
+        return new(session, new(new ClientKey(key.TenantId, key.AgentId), owner, ct), new(), Guid.NewGuid(), clock);
     }
 
     private sealed class ManualClock : TimeProvider

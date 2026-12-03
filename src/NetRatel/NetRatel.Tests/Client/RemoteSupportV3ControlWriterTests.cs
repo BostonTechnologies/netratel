@@ -1,0 +1,50 @@
+using Grpc.Core;
+using NetRatel.AgentGateway.Contracts.V1;
+using NetRatel.Client.Service.RemoteSupport.V3;
+using Xunit;
+
+namespace NetRatel.Tests.Client;
+
+public sealed class RemoteSupportV3ControlWriterTests
+{
+    [Fact]
+    public async Task CancellingOneViewDoesNotCancelAnAlreadyStartedControlWrite()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var view = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var transport = new GatedWrite();
+        using var writer = new RemoteSupportV3ControlWriter(transport, connection.Token);
+        var firstMessage = new RemoteSupportV3AgentControl { Status = new() { SessionId = Guid.NewGuid().ToString("D") } };
+        var sent = writer.SendAsync(firstMessage, view.Token);
+        Assert.Equal(connection.Token, await transport.Started.Task.WaitAsync(ct));
+
+        var stale = writer.SendAsync(firstMessage, view.Token);
+        await view.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stale);
+        Assert.False(sent.IsCompleted);
+        transport.Continue.SetResult();
+        await sent;
+        await writer.SendAsync(new() { Inventory = new() { Generation = 1 } }, connection.Token);
+        Assert.Equal(2, transport.Sent);
+    }
+
+    private sealed class GatedWrite : IClientStreamWriter<RemoteSupportV3AgentControl>
+    {
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Sent { get; private set; }
+        public WriteOptions? WriteOptions { get; set; }
+
+        public Task CompleteAsync() => Task.CompletedTask;
+
+        public Task WriteAsync(RemoteSupportV3AgentControl message) => WriteAsync(message, CancellationToken.None);
+
+        public async Task WriteAsync(RemoteSupportV3AgentControl message, CancellationToken cancellationToken)
+        {
+            Started.TrySetResult(cancellationToken);
+            await Continue.Task.WaitAsync(cancellationToken);
+            Sent++;
+        }
+    }
+}

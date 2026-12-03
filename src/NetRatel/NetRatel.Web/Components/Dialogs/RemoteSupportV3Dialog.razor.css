@@ -1,32 +1,267 @@
-.support-screen {
-    display: block;
-    width: 100%;
-    max-height: 70vh;
-    background: #101418;
-    object-fit: contain;
-}
-
-.support-screen[hidden],
-.support-screen:not([data-has-frame]) {
-    display: none;
-}
-
-.support-screen:fullscreen {
-    max-height: none;
-    width: 100vw;
-    height: 100vh;
-}
-
-.support-fullscreen {
-    align-self: center;
-    min-height: 2.5rem;
-    padding: 0 0.75rem;
-    border: 1px solid var(--mud-palette-lines-default);
-    border-radius: var(--mud-default-borderradius);
+.support-viewer {
+    --support-line: var(--mud-palette-lines-default);
+    display: grid;
+    gap: 0.75rem;
+    padding: clamp(0.625rem, 1.5vw, 1.25rem);
     color: var(--mud-palette-text-primary);
     background: var(--mud-palette-surface);
 }
 
-.support-fullscreen:disabled {
+.support-header,
+.support-toolbar,
+.support-footer,
+.support-display {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+}
+
+.support-header,
+.support-footer {
+    justify-content: space-between;
+}
+
+.support-header {
+    border-bottom: 1px solid var(--support-line);
+    padding-bottom: 0.75rem;
+}
+
+.support-identity {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.support-identity h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 650;
+}
+
+.support-identity span,
+.support-display,
+.support-metrics dt,
+.support-diagnostics dt {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.8125rem;
+}
+
+.support-state {
+    border: 1px solid var(--support-line);
+    border-radius: 1rem;
+    padding: 0.2rem 0.6rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.support-state[data-state="connected"] {
+    color: var(--mud-palette-success-text);
+    background: var(--mud-palette-success-darken);
+    border-color: transparent;
+}
+
+.support-request {
+    display: grid;
+    gap: 0.75rem;
+}
+
+.support-history ul {
+    max-height: 12rem;
+    overflow: auto;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.support-history li {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.25rem 0.5rem;
+    padding: 0.5rem;
+    border-top: 1px solid var(--support-line);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+}
+
+.support-history li > :is(span, code) {
+    grid-column: 1 / -1;
+}
+
+.support-toolbar {
+    flex-wrap: wrap;
+}
+
+.support-toolbar > .support-display {
+    margin-inline-end: 0.35rem;
+}
+
+.support-toolbar ::deep .support-end {
+    margin-inline-start: auto;
+}
+
+.support-tool {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.15rem;
+    padding-inline: 0.55rem;
+    border: 1px solid var(--support-line);
+    border-radius: var(--mud-default-borderradius);
+    background: var(--mud-palette-surface);
+    color: inherit;
+    font: inherit;
+    font-size: 0.85rem;
+}
+
+.support-tool[aria-pressed="true"] {
+    background: var(--mud-palette-action-default-hover);
+    border-color: var(--mud-palette-primary);
+}
+
+.support-tool:disabled {
     color: var(--mud-palette-text-disabled);
+}
+
+.support-tool:focus-visible,
+.support-viewport:focus-visible,
+.support-diagnostics summary:focus-visible {
+    outline: 2px solid var(--mud-palette-primary);
+    outline-offset: 2px;
+}
+
+.support-viewport {
+    display: flex;
+    width: 100%;
+    min-height: 0;
+    height: min(58dvh, 55vw);
+    max-height: 100%;
+    overflow: auto;
+    background: #111827;
+    border: 1px solid #293447;
+    border-radius: var(--mud-default-borderradius);
+}
+
+.support-viewport[data-session-state="AwaitingConsent"],
+.support-viewport[data-session-state="Preparing"],
+.support-viewport[data-session-state="AwaitingFirstFrame"]:not(:has(canvas[data-has-frame])),
+.support-viewport[data-session-state="Denied"],
+.support-viewport[data-session-state="Expired"],
+.support-viewport[data-session-state="Failed"],
+.support-viewport[data-session-state="Ended"] {
+    height: clamp(8rem, 24dvh, 16rem);
+}
+
+.support-screen {
+    display: block;
+    flex: none;
+    margin: auto;
+    width: calc(var(--support-frame-width, 1px) * var(--support-zoom, 1));
+    height: calc(var(--support-frame-height, 1px) * var(--support-zoom, 1));
+}
+
+.support-screen[data-fit="true"] {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.support-screen[hidden],
+.support-screen:not([data-has-frame]),
+.support-screen[data-has-frame] + .support-placeholder {
+    display: none;
+}
+
+.support-placeholder {
+    display: grid;
+    gap: 0.55rem;
+    place-items: center;
+    margin: auto;
+    padding: 0.75rem;
+    color: #f2f4f8;
+    text-align: center;
+    font-size: 0.875rem;
+}
+
+.support-placeholder time {
+    color: #b9c6dd;
+    font-variant-numeric: tabular-nums;
+}
+
+.support-metrics {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 0;
+}
+
+.support-metrics dd {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+
+.support-footer {
+    align-items: flex-start;
+    border-top: 1px solid var(--support-line);
+    padding-top: 0.55rem;
+}
+
+.support-diagnostics {
+    min-width: 0;
+    text-align: end;
+}
+
+.support-diagnostics summary {
+    cursor: pointer;
+    font-size: 0.85rem;
+}
+
+.support-diagnostics dl {
+    display: grid;
+    gap: 0.35rem;
+    text-align: start;
+    margin-block: 0.45rem 0;
+}
+
+.support-diagnostics dl > div {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.8rem;
+}
+
+.support-diagnostics dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-size: 0.8125rem;
+}
+
+.support-viewer:fullscreen {
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    overflow: auto;
+}
+
+.support-viewer:fullscreen .support-viewport {
+    height: 100%;
+}
+
+@media (max-width: 48rem) {
+    .support-metrics {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .support-toolbar ::deep .support-end {
+        margin-inline-start: 0;
+    }
+}
+
+@media (max-width: 25rem) {
+    .support-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .support-toolbar > .support-display {
+        width: 100%;
+    }
 }

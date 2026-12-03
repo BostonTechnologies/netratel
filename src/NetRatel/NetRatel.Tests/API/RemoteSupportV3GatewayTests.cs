@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
@@ -36,7 +35,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private const string OperatorSession = "operator-test-session";
 
     [Fact]
-    public async Task AuthenticatedViewerWaitsForConsentAndFirstRenderAndLocalStopEndsTheRoute()
+    public async Task AuthenticatedViewerRecoversConsentAndMediaAndLocalStopEndsTheRoute()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(20));
@@ -82,13 +81,17 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                 await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct));
             Assert.True(inventory.Available);
             Assert.Equal(2, Assert.Single(inventory.Targets).WindowsSessionId);
+            var viewerInstance = Guid.NewGuid();
             using var response = await http.PostAsJsonAsync($"{path}/sessions",
-                new RemoteSupportV3OpenRequest(Guid.NewGuid(), 2, inventory.Generation, "Verify the synthetic display"), ct);
+                new RemoteSupportV3OpenRequest(Guid.NewGuid(), 2, inventory.Generation, "Verify the synthetic display", viewerInstance), ct);
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
             var opened = Assert.IsType<RemoteSupportV3SessionView>(
                 await response.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct));
             Assert.Equal("AwaitingConsent", opened.State);
             var sessionPath = $"{path}/sessions/{opened.Id:D}";
+            using var missingInstance = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
+            Assert.Equal(HttpStatusCode.NotFound, missingInstance.StatusCode);
+            http.DefaultRequestHeaders.Add("X-NetRatel-Viewer-Instance", viewerInstance.ToString("D"));
             using var ticketResponse = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
             var ticket = Assert.IsType<RemoteSupportV3ViewerTicket>(
                 await ticketResponse.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct));
@@ -99,13 +102,26 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                 request.Headers.Origin = Origin;
                 request.Headers["X-Test-Login"] = OperatorSession;
             };
-            using var viewer = await ws.ConnectAsync(new Uri($"ws://localhost{sessionPath}/viewer"), ct);
-            await viewer.SendAsync(WebEncoders.Base64UrlDecode(ticket.Ticket).AsMemory(), WebSocketMessageType.Binary, true, ct);
+            var viewerUri = new Uri($"ws://localhost{sessionPath}/viewer");
+            using var initialViewer = await ws.ConnectAsync(viewerUri, ct);
+            await AttachAsync(initialViewer, ticket, ct);
             Assert.True(await commands.ResponseStream.MoveNext(ct));
             var consent = Assert.IsType<RemoteSupportV3ConsentRequest>(commands.ResponseStream.Current.Request);
             Assert.Equal(2, consent.Target.SessionId);
             Assert.Equal(4, consent.InventoryGeneration);
             Assert.Equal("AwaitingConsent", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
+            await CloseViewerAsync(initialViewer, ct);
+            var detached = (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!;
+            Assert.Equal("AwaitingConsent", detached.State);
+            Assert.Equal(opened.ConsentDeadlineUtc, detached.ConsentDeadlineUtc);
+            Assert.NotNull(detached.ReconnectDeadlineUtc);
+
+            using var reissued = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
+            using var viewer = await ws.ConnectAsync(viewerUri, ct);
+            await AttachAsync(viewer, (await reissued.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct))!, ct);
+            var pending = (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!;
+            Assert.Equal("AwaitingConsent", pending.State);
+            Assert.Null(pending.ReconnectDeadlineUtc);
 
             var status = new RemoteSupportV3AgentStatus { SessionId = consent.SessionId };
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
@@ -137,27 +153,50 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00,
                 0x16, 0xff, 0x00, 0xff, 0xd9
             ];
-            await snapshots.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia
-            {
-                Frame = new()
-                {
-                    Sequence = 1, RouteEpoch = grant.RouteEpoch, DisplayGeneration = 1, CapturedUnixMs = 1,
-                    Width = 32, Height = 16, Jpeg = ByteString.CopyFrom(jpeg)
-                }
-            }, ct);
-            var message = new byte[RemoteSupportV3Protocol.FrameHeaderBytes + jpeg.Length];
-            await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(viewer, message, ct);
-            Assert.Equal(jpeg, message[RemoteSupportV3Protocol.FrameHeaderBytes..]);
+            await WriteSnapshotAsync(snapshots, grant, 1, jpeg, ct);
+            await ReadSnapshotAsync(viewer, jpeg, ct);
             Assert.Equal("AwaitingFirstFrame", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
 
-            var ack = new byte[RemoteSupportV3Protocol.AckBytes];
-            "NRA3"u8.CopyTo(ack);
-            BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(4), grant.RouteEpoch);
-            BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(12), 1);
-            message.AsSpan(44, sizeof(long)).CopyTo(ack.AsSpan(20));
-            await viewer.SendAsync(ack.AsMemory(), WebSocketMessageType.Binary, true, ct);
+            var paused = RemoteSupportV3ViewerFlow.ResumeMessage(1);
+            "NRP3"u8.CopyTo(paused);
+            await viewer.SendAsync(paused.AsMemory(), WebSocketMessageType.Binary, true, ct);
+            var resume = RemoteSupportV3ViewerFlow.ResumeMessage(2);
+            await viewer.SendAsync(resume.AsMemory(), WebSocketMessageType.Binary, true, ct);
             Assert.True(await snapshots.ResponseStream.MoveNext(ct));
             Assert.Equal(2, snapshots.ResponseStream.Current.Sequence);
+            await WriteSnapshotAsync(snapshots, grant, 2, jpeg, ct);
+            var marker = new byte[resume.Length];
+            await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(viewer, marker, ct);
+            Assert.Equal(resume, marker);
+            var frame = await ReadSnapshotAsync(viewer, jpeg, ct);
+            await AcknowledgeAsync(viewer, frame, ct);
+            Assert.True(await snapshots.ResponseStream.MoveNext(ct));
+            Assert.Equal(3, snapshots.ResponseStream.Current.Sequence);
+            Assert.Equal("Viewing", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
+
+            await CloseViewerAsync(viewer, ct);
+            var suspended = (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!;
+            Assert.Equal("Suspended", suspended.State);
+            Assert.Equal(opened.ExpiresAtUtc, suspended.ExpiresAtUtc);
+            Assert.NotNull(suspended.ReconnectDeadlineUtc);
+            using var replacementTicket = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
+            using var replacementViewer = await ws.ConnectAsync(viewerUri, ct);
+            await AttachAsync(replacementViewer, (await replacementTicket.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct))!, ct);
+            Assert.True(await commands.ResponseStream.MoveNext(ct));
+            var nextGrant = Assert.IsType<RemoteSupportV3MediaGrant>(commands.ResponseStream.Current.Media);
+            Assert.Equal(grant.RouteEpoch + 1, nextGrant.RouteEpoch);
+            using var replacementMedia = media.Connect(cancellationToken: ct);
+            await replacementMedia.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia
+            {
+                Hello = new() { Presence = hello, Route = nextGrant }
+            }, ct);
+            Assert.True(await replacementMedia.ResponseStream.MoveNext(ct));
+            Assert.Equal(1, replacementMedia.ResponseStream.Current.Sequence);
+            await WriteSnapshotAsync(replacementMedia, nextGrant, 1, jpeg, ct);
+            frame = await ReadSnapshotAsync(replacementViewer, jpeg, ct);
+            Assert.Equal("AwaitingFirstFrame", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
+            await AcknowledgeAsync(replacementViewer, frame, ct);
+            Assert.True(await replacementMedia.ResponseStream.MoveNext(ct));
             Assert.Equal("Viewing", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
 
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
@@ -169,8 +208,172 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var stopped = Assert.IsType<RemoteSupportV3SessionView>(await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct));
             Assert.Equal("Ended", stopped.State);
             Assert.Equal("local_stop", stopped.ReasonCode);
+
+            var history = await http.GetFromJsonAsync<RemoteSupportV3HistoryEntry[]>($"{path}/history?search={opened.Id:D}", ct);
+            var entry = Assert.Single(history!);
+            Assert.Equal(opened.Id, entry.Id);
+            Assert.Equal("local_stop", entry.Outcome);
+            using var otherTenant = await http.GetAsync($"{RemoteSupportV3Protocol.AgentPath(client.TenantId + 1, client.AgentId)}/history", ct);
+            Assert.Equal(HttpStatusCode.Forbidden, otherTenant.StatusCode);
         }
         finally { await system.Terminate(); }
+    }
+
+    [Fact]
+    public async Task TwentyRequestsReleaseTheTargetAndAReplacementControlStreamUsesTheSamePresence()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(25));
+        var ct = budget.Token;
+        var client = new ClientKey(TenantId, Guid.NewGuid());
+        var agent = new RemoteSupportV3Agent(Guid.NewGuid(), 9);
+        var system = ActorSystem.Create("remote-support-v3-repeated-requests");
+        try
+        {
+            await using var app = await BuildAppAsync(client, agent, system, ct);
+            using var http = app.GetTestClient();
+            http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+            var instance = Guid.NewGuid();
+            http.DefaultRequestHeaders.Add("X-NetRatel-Viewer-Instance", instance.ToString("D"));
+            var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
+            using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new GrpcChannelOptions { HttpClient = http });
+            var control = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
+            var ws = app.GetTestServer().CreateWebSocketClient();
+            ws.ConfigureRequest = request =>
+            {
+                request.Headers.Origin = Origin;
+                request.Headers["X-Test-Login"] = OperatorSession;
+            };
+
+            const long generation = 4;
+            async Task<Grpc.Core.AsyncDuplexStreamingCall<RemoteSupportV3AgentControl, RemoteSupportV3GatewayControl>> ConnectAsync()
+            {
+                var stream = control.Connect(cancellationToken: ct);
+                await stream.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
+                {
+                    Hello = new() { Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = (ulong)agent.ConnectionEpoch }
+                }, ct);
+                await stream.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
+                {
+                    Inventory = new()
+                    {
+                        Generation = generation,
+                        Targets = { new RemoteSupportV3WindowsTarget { SessionId = 2, Label = "Synthetic desktop", LogonFingerprint = new string('A', 64) } }
+                    }
+                }, ct);
+                Assert.True(await stream.ResponseStream.MoveNext(ct));
+                Assert.True(stream.ResponseStream.Current.Accepted);
+                return stream;
+            }
+
+            var commands = await ConnectAsync();
+            try
+            {
+                for (var cycle = 0; cycle < 20; cycle++)
+                {
+                    using var opened = await http.PostAsJsonAsync($"{path}/sessions",
+                        new RemoteSupportV3OpenRequest(Guid.NewGuid(), 2, generation, "Verify repeatable cleanup", instance), ct);
+                    Assert.Equal(HttpStatusCode.Accepted, opened.StatusCode);
+                    var session = (await opened.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct))!;
+                    var sessionPath = $"{path}/sessions/{session.Id:D}";
+                    using var ticket = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
+                    using var viewer = await ws.ConnectAsync(new Uri($"ws://localhost{sessionPath}/viewer"), ct);
+                    await AttachAsync(viewer, (await ticket.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct))!, ct);
+                    Assert.True(await commands.ResponseStream.MoveNext(ct));
+                    var request = Assert.IsType<RemoteSupportV3ConsentRequest>(commands.ResponseStream.Current.Request);
+                    Assert.Equal(session.Id.ToString("D"), request.SessionId);
+
+                    if (cycle == 10)
+                    {
+                        commands.Dispose();
+                        await ExpectTerminalAsync(http, sessionPath, "control_gateway_disconnected", ct);
+                        commands = await ConnectAsync();
+                        continue;
+                    }
+
+                    if (cycle % 3 == 0)
+                    {
+                        await SendStatusAsync(RemoteSupportV3AgentStage.DenyView);
+                        await ExpectTerminalAsync(http, sessionPath, "local_denial", ct);
+                    }
+                    else
+                    {
+                        if (cycle % 3 == 1) await SendStatusAsync(RemoteSupportV3AgentStage.AllowView);
+                        using var stopped = await http.PostAsync($"{sessionPath}/stop", null, ct);
+                        Assert.Equal(HttpStatusCode.NoContent, stopped.StatusCode);
+                        await ExpectTerminalAsync(http, sessionPath, "operator_stop", ct);
+                    }
+
+                    Assert.True(await commands.ResponseStream.MoveNext(ct));
+                    Assert.Equal(request.SessionId, commands.ResponseStream.Current.StopSessionId);
+
+                    Task SendStatusAsync(RemoteSupportV3AgentStage stage) =>
+                        commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
+                        {
+                            Status = new() { SessionId = request.SessionId, Stage = stage }
+                        }, ct);
+                }
+            }
+            finally { commands.Dispose(); }
+        }
+        finally { await system.Terminate(); }
+    }
+
+    private static async Task ExpectTerminalAsync(HttpClient http, string path, string reason, CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(30));
+        do
+        {
+            var session = (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(path, ct))!;
+            if (session.State is "Ended" or "Denied" or "Failed" or "Expired")
+            {
+                Assert.Equal(reason, session.ReasonCode);
+                return;
+            }
+        } while (await timer.WaitForNextTickAsync(ct));
+    }
+
+    private static async Task AttachAsync(WebSocket viewer, RemoteSupportV3ViewerTicket ticket, CancellationToken ct)
+    {
+        await viewer.SendAsync(WebEncoders.Base64UrlDecode(ticket.Ticket).AsMemory(), WebSocketMessageType.Binary, true, ct);
+        var confirmed = new byte[4];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(viewer, confirmed, ct);
+        Assert.Equal("NRH3"u8.ToArray(), confirmed);
+    }
+
+    private static async Task CloseViewerAsync(WebSocket viewer, CancellationToken ct)
+    {
+        await viewer.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Transport intentionally closed", ct);
+        Assert.Equal(WebSocketMessageType.Close, (await viewer.ReceiveAsync(new byte[16].AsMemory(), ct)).MessageType);
+    }
+
+    private static Task WriteSnapshotAsync(Grpc.Core.AsyncDuplexStreamingCall<RemoteSupportV3AgentMedia, RemoteSupportV3RenderCredit> snapshots,
+        RemoteSupportV3MediaGrant grant, long sequence, byte[] jpeg, CancellationToken ct) =>
+        snapshots.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia
+        {
+            Frame = new()
+            {
+                Sequence = sequence, RouteEpoch = grant.RouteEpoch, DisplayGeneration = 1, CapturedUnixMs = 1,
+                Width = 32, Height = 16, Jpeg = ByteString.CopyFrom(jpeg)
+            }
+        }, ct);
+
+    private static async Task<byte[]> ReadSnapshotAsync(WebSocket viewer, byte[] jpeg, CancellationToken ct)
+    {
+        var frame = new byte[RemoteSupportV3Protocol.FrameHeaderBytes + jpeg.Length];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(viewer, frame, ct);
+        Assert.Equal(jpeg, frame[RemoteSupportV3Protocol.FrameHeaderBytes..]);
+        return frame;
+    }
+
+    private static ValueTask AcknowledgeAsync(WebSocket viewer, byte[] frame, CancellationToken ct)
+    {
+        var ack = new byte[RemoteSupportV3Protocol.AckBytes];
+        "NRA3"u8.CopyTo(ack);
+        frame.AsSpan(20, sizeof(long)).CopyTo(ack.AsSpan(4));
+        frame.AsSpan(12, sizeof(long)).CopyTo(ack.AsSpan(12));
+        frame.AsSpan(44, sizeof(long)).CopyTo(ack.AsSpan(20));
+        return viewer.SendAsync(ack.AsMemory(), WebSocketMessageType.Binary, true, ct);
     }
 
     private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system, CancellationToken ct)

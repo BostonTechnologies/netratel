@@ -7,67 +7,178 @@
 @inject IJSRuntime Browser
 @inject ILogger<RemoteSupportV3Dialog> Logger
 
-<MudDialog>
+<MudDialog Gutters="false">
     <DialogContent>
-        <MudStack Spacing="3">
-            <MudText Typo="Typo.h6">@HostLabel</MudText>
+        <section class="support-viewer" aria-label="Remote Support">
+            <header class="support-header">
+                <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" />
+                <div class="support-identity">
+                    <h2>@HostLabel</h2>
+                    <span>@TenantLabel@(string.IsNullOrWhiteSpace(TenantLabel) ? "Windows" : " · Windows")</span>
+                </div>
+                @if (_session is null)
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.Refresh" title="Refresh Windows sessions"
+                                   aria-label="Refresh Windows sessions" OnClick="RefreshAsync" Disabled="@(_busy || _loading)" />
+                }
+                else
+                {
+                    <span class="support-state" data-state="@(_session.State == "Viewing" ? _viewerState : _session.State)"
+                          aria-live="polite" data-test="support-state">@SessionStatus</span>
+                }
+            </header>
+
             @if (_error is not null)
             {
-                <MudAlert Severity="Severity.Warning" aria-live="polite">@Explain(_error)</MudAlert>
+                <MudAlert Severity="Severity.Warning" Dense="true" aria-live="polite">@Explain(_error)</MudAlert>
             }
             @if (_session is null)
             {
-                @if (_loading)
-                {
-                    <MudProgressLinear Indeterminate="true" aria-label="Checking remote support availability" />
-                }
-                else if (_inventory is { Available: true } inventory)
-                {
-                    <MudSelect T="int" Label="Windows session" @bind-Value="_selectedSession" Disabled="@_busy" data-test="support-target">
-                        @foreach (var target in inventory.Targets)
-                        {
-                            <MudSelectItem Value="@target.WindowsSessionId">@target.Label · Session @target.WindowsSessionId</MudSelectItem>
-                        }
-                    </MudSelect>
-                    <MudTextField T="string" Label="Reason for viewing" @bind-Value="_reason" Immediate="true"
-                                  MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength" Disabled="@_busy" data-test="support-reason" />
-                    <MudText Typo="Typo.body2">The person in the selected Windows session must allow viewing of their primary display.</MudText>
-                }
-                else if (_inventory?.UnavailableReason is { } unavailable)
-                {
-                    <MudAlert Severity="Severity.Info" aria-live="polite" data-readiness="@unavailable">@Explain(unavailable)</MudAlert>
-                }
+                <div class="support-request">
+                    @if (_loading)
+                    {
+                        <MudProgressLinear Indeterminate="true" aria-label="Checking remote support availability" />
+                    }
+                    else if (_inventory is { Available: true } inventory)
+                    {
+                        <MudSelect T="int" Label="Windows session" @bind-Value="_selectedSession" Disabled="@_busy"
+                                   Variant="Variant.Outlined" Margin="Margin.Dense" data-test="support-target">
+                            @foreach (var target in inventory.Targets)
+                            {
+                                <MudSelectItem Value="@target.WindowsSessionId">@target.Label · Session @target.WindowsSessionId</MudSelectItem>
+                            }
+                        </MudSelect>
+                        <MudTextField T="string" Label="Reason for support" @bind-Value="_reason" Immediate="true" Variant="Variant.Outlined"
+                                      Margin="Margin.Dense" MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength"
+                                      Disabled="@_busy" data-test="support-reason" />
+                        <MudText Typo="Typo.body2">The person at the selected desktop must allow viewing.</MudText>
+                    }
+                    else if (_inventory?.UnavailableReason is { } unavailable)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" aria-live="polite" data-readiness="@unavailable">@Explain(unavailable)</MudAlert>
+                    }
+                    @if (_showHistory)
+                    {
+                        <div class="support-history">
+                            <MudTextField T="string" Label="Session reference or reason" @bind-Value="_historySearch" MaxLength="120"
+                                          Variant="Variant.Outlined" Margin="Margin.Dense" />
+                            <MudButton Size="Size.Small" OnClick="LoadHistoryAsync" Disabled="@_historyLoading">Search</MudButton>
+                            @if (_historyLoading)
+                            {
+                                <MudProgressLinear Indeterminate="true" aria-label="Loading session history" />
+                            }
+                            else if (_history is { Length: 0 })
+                            {
+                                <MudText Typo="Typo.body2">No matching sessions in the last 30 days.</MudText>
+                            }
+                            else if (_history is { } entries)
+                            {
+                                <ul aria-label="Recent support sessions">
+                                    @foreach (var entry in entries)
+                                    {
+                                        <li>
+                                            <time datetime="@entry.StartedAtUtc.ToString("O")">@entry.StartedAtUtc.UtcDateTime.ToString("MMM d, HH:mm 'UTC'")</time>
+                                            <strong>@entry.State</strong>
+                                            <span>@entry.Reason</span>
+                                            <code>@entry.Id.ToString("D")</code>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+                    }
+                </div>
             }
             else
             {
-                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
-                    @if (!_viewerClosed || _error is null || IsTerminal(_session.State))
+                var viewing = _session.State == "Viewing" && _viewerState == "connected";
+                <div class="support-toolbar" role="group" aria-label="Viewer controls">
+                    <span class="support-display"><MudIcon Icon="@Icons.Material.Outlined.Monitor" Size="Size.Small" /> Primary display</span>
+                    <button type="button" class="support-tool" aria-pressed="@(_zoom == 0)" disabled="@(!viewing)" @onclick="() => _zoom = 0">Fit</button>
+                    <button type="button" class="support-tool" aria-pressed="@(_zoom == 100)" disabled="@(!viewing)" @onclick="() => _zoom = 100">Actual size</button>
+                    <select class="support-tool" aria-label="Zoom" @bind="_zoom" disabled="@(!viewing)">
+                        <option value="0">Fit</option>
+                        <option value="100">100%</option>
+                        <option value="125">125%</option>
+                        <option value="150">150%</option>
+                        <option value="200">200%</option>
+                    </select>
+                    <button type="button" @ref="_fullscreen" class="support-tool support-fullscreen" title="Toggle fullscreen"
+                            aria-label="Toggle fullscreen" disabled="@(!viewing)">
+                        <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" />
+                    </button>
+                    @if (!IsTerminal(_session.State))
                     {
-                        <MudText Typo="Typo.body1" aria-live="polite" data-test="support-state">@SessionStatus</MudText>
+                        <MudButton Class="support-end" Color="Color.Error" Variant="Variant.Outlined" Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.PowerSettingsNew" OnClick="StopAsync" Disabled="@_busy">End session</MudButton>
                     }
-                    <button type="button" @ref="_fullscreen" class="support-fullscreen"
-                            disabled="@(_session.State != "Viewing" || _viewerClosed)">Full screen</button>
-                </MudStack>
-                <canvas @ref="_canvas" class="support-screen" width="1" height="1" aria-label="Shared primary display"
-                        hidden="@(_viewerClosed || IsTerminal(_session.State) || _session.State == "Suspended")" data-test="support-canvas"></canvas>
+                </div>
+
+                <div class="support-viewport" tabindex="0" aria-label="Remote screen area" data-session-state="@_session.State">
+                    <canvas @ref="_canvas" class="support-screen" data-fit="@(_zoom == 0 ? "true" : "false")" style="@ZoomStyle"
+                            width="1" height="1" aria-label="Shared primary display" hidden="@IsTerminal(_session.State)" data-test="support-canvas"></canvas>
+                    <div class="support-placeholder">
+                        @if (!IsTerminal(_session.State) && _viewerState is not ("paused" or "unavailable"))
+                        {
+                            <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+                        }
+                        <span>@SessionStatus</span>
+                        @if (_session.State == "AwaitingConsent")
+                        {
+                            <time datetime="@_session.ConsentDeadlineUtc.ToString("O")">@TimeLeft(_session.ConsentDeadlineUtc) remaining</time>
+                        }
+                        else if (_session.ReconnectDeadlineUtc is { } reconnect)
+                        {
+                            <time datetime="@reconnect.ToString("O")">@TimeLeft(reconnect) remaining</time>
+                        }
+                    </div>
+                </div>
+
+                <dl class="support-metrics">
+                    <div><dt>Rendered FPS</dt><dd data-support-metric="fps">—</dd></div>
+                    <div><dt title="Relay send through receipt of the matching render acknowledgement">Render ACK time</dt><dd data-support-metric="renderAck">—</dd></div>
+                    <div><dt>Stream throughput</dt><dd data-support-metric="throughput">—</dd></div>
+                    <div><dt>Resolution</dt><dd data-support-metric="resolution">—</dd></div>
+                    <div><dt title="Time elapsed since the browser last rendered a frame">Frame age</dt><dd data-support-metric="age">—</dd></div>
+                    <div><dt>Session remaining</dt><dd><time datetime="@_session.ExpiresAtUtc.ToString("O")">@TimeLeft(_session.ExpiresAtUtc)</time></dd></div>
+                </dl>
+
+                <footer class="support-footer">
+                    <span class="support-display"><MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="Size.Small" /> View only</span>
+                    <details class="support-diagnostics">
+                        <summary>Diagnostics</summary>
+                        <dl>
+                            <div><dt>Session</dt><dd><code>@_session.Id.ToString("D")</code></dd></div>
+                            <div><dt>Codec</dt><dd>JPEG</dd></div>
+                            <div><dt>Capture provider</dt><dd>Windows GDI</dd></div>
+                            <div><dt title="Elapsed time from viewer attachment through the first browser render. Includes consent on a new session.">First frame</dt><dd data-support-metric="firstFrame">—</dd></div>
+                            <div><dt title="Round trip from the relay requesting a snapshot to receiving it, including Client capture and JPEG encoding">Capture + transport</dt><dd data-support-metric="capture">—</dd></div>
+                            <div><dt>Abandoned frames on current route</dt><dd data-support-metric="abandoned">—</dd></div>
+                            <div><dt>Media reconnects</dt><dd>@Math.Max(0, _session.RouteEpoch - 1)</dd></div>
+                            @if (_session.CreatedAtUtc is { } started)
+                            {
+                                <div><dt>Session duration</dt><dd>@Elapsed(started)</dd></div>
+                            }
+                        </dl>
+                    </details>
+                </footer>
             }
-        </MudStack>
+        </section>
     </DialogContent>
     <DialogActions>
-        @if (_session is not null && !IsTerminal(_session.State))
+        @if (_session is null)
         {
-            <MudButton Color="Color.Error" OnClick="StopAsync" Disabled="@_busy">Stop viewing</MudButton>
+            <MudButton OnClick="ToggleHistoryAsync" aria-expanded="@_showHistory">Session history</MudButton>
         }
-        else if (_session is null && _inventory is { Available: true })
+        @if (_session is null && _inventory is { Available: true })
         {
             <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync"
                        Disabled="@(!CanRequest)" data-test="request-support-view">Request view</MudButton>
         }
-        @if (_session is null && !_loading)
+        @if (_session is null || IsTerminal(_session.State))
         {
-            <MudButton OnClick="RefreshAsync" Disabled="@_busy">Refresh</MudButton>
+            <MudButton OnClick="CloseAsync">Close</MudButton>
         }
-        <MudButton OnClick="CloseAsync">Close</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -76,45 +187,111 @@
     [Parameter, EditorRequired] public int TenantId { get; set; }
     [Parameter, EditorRequired] public Guid AgentId { get; set; }
     [Parameter, EditorRequired] public string HostLabel { get; set; } = string.Empty;
+    [Parameter] public string TenantLabel { get; set; } = string.Empty;
 
     private readonly CancellationTokenSource _closing = new();
     private RemoteSupportV3InventoryResponse? _inventory;
     private RemoteSupportV3SessionView? _session;
-    private RemoteSupportV3ViewerTicket? _pendingTicket;
+    [Parameter] public RemoteSupportV3SessionView? ResumeSession { get; set; }
+    [Parameter] public Guid? ResumeViewerInstance { get; set; }
+
+    private Guid _viewerInstance = Guid.NewGuid();
     private IJSObjectReference? _module;
     private DotNetObjectReference<RemoteSupportV3Dialog>? _reference;
     private Task? _events;
+    private Task? _clock;
     private ElementReference _canvas;
     private ElementReference _fullscreen;
     private int _selectedSession;
+    private int _zoom;
     private string _reason = "";
+    private string? _historySearch;
+    private RemoteSupportV3HistoryEntry[]? _history;
     private string? _error;
     private bool _loading = true;
     private bool _busy;
-    private bool _viewerOpened;
-    private bool _viewerClosed;
+    private string _viewerState = "connecting";
+    private bool _viewerInitialized;
+    private bool _showHistory;
+    private bool _historyLoading;
     private bool _stopped;
     private bool _disposed;
 
+    private string ZoomStyle => FormattableString.Invariant($"--support-zoom: {_zoom / 100d}");
     private bool CanRequest => !_busy && _selectedSession > 0 &&
         RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
 
-    private string SessionStatus => _session?.State switch
+    private string SessionStatus
     {
-        "AwaitingConsent" when !_viewerOpened => "Connecting the browser viewer",
-        "AwaitingConsent" => "Waiting for the Windows user to allow viewing",
-        "Preparing" => "Preparing the approved display",
-        "AwaitingFirstFrame" => "Waiting for the first frame",
-        "Viewing" when !_viewerClosed => "Viewing primary display · View only",
-        "Viewing" or "Suspended" => "Viewing paused",
-        "Denied" => "The Windows user denied the request",
-        "Expired" => _session.ReasonCode == "consent_timeout" ? "The consent request expired" : "The session expired",
-        "Failed" => Explain(_session.ReasonCode ?? "target_unavailable"),
-        "Ended" => _session.ReasonCode == "local_stop" ? "The Windows user stopped sharing" : "The session ended",
-        _ => "Requesting access"
-    };
+        get
+        {
+            if (_session is { } session && !IsTerminal(session.State))
+            {
+                if (_viewerState == "unavailable") return "Viewer recovery expired";
+                if (_viewerState == "reconnecting" || session.State == "Suspended") return "Reconnecting";
+                if (_viewerState == "paused" && session.State != "AwaitingConsent") return "Paused";
+                if (_viewerState == "resuming" && session.State != "AwaitingConsent") return "Resuming";
+            }
+            return _session?.State switch
+            {
+                "AwaitingConsent" when _viewerState == "connecting" => "Connecting the browser viewer",
+                "AwaitingConsent" => "Waiting for the Windows user to allow viewing",
+                "Preparing" => "Preparing the approved display",
+                "AwaitingFirstFrame" => "Waiting for the first frame",
+                "Viewing" => "Connected",
+                "Denied" => "The Windows user denied the request",
+                "Expired" => _session.ReasonCode switch
+                {
+                    "consent_timeout" => "The consent request expired",
+                    "reconnect_timeout" => "Viewer recovery expired",
+                    _ => "The session expired"
+                },
+                "Failed" => Explain(_session.ReasonCode ?? "target_unavailable"),
+                "Ended" => _session.ReasonCode == "local_stop" ? "The Windows user stopped sharing" : "The session ended",
+                _ => "Requesting access"
+            };
+        }
+    }
 
-    protected override Task OnInitializedAsync() => RefreshAsync();
+    protected override Task OnInitializedAsync()
+    {
+        if (ResumeSession is not { } session || ResumeViewerInstance is not { } instance)
+            return RefreshAsync();
+
+        _viewerInstance = instance;
+        StartSession(session);
+        return Task.CompletedTask;
+    }
+
+    private void StartSession(RemoteSupportV3SessionView session)
+    {
+        _session = session;
+        _events = WatchAsync(session.Id, _closing.Token);
+        _clock = RefreshCountdownAsync(_closing.Token);
+    }
+
+    private async Task RefreshCountdownAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (_session is not { } session || IsTerminal(session.State)) return;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+    }
+
+    private static string TimeLeft(DateTimeOffset deadline) => FormatTime(deadline - DateTimeOffset.UtcNow);
+    private static string Elapsed(DateTimeOffset started) => FormatTime(DateTimeOffset.UtcNow - started);
+
+    private static string FormatTime(TimeSpan interval)
+    {
+        var seconds = Math.Max(0, (int)Math.Ceiling(interval.TotalSeconds));
+        return $"{seconds / 60:00}:{seconds % 60:00}";
+    }
 
     private async Task RefreshAsync()
     {
@@ -132,6 +309,27 @@
         finally { _loading = false; }
     }
 
+    private async Task ToggleHistoryAsync()
+    {
+        _showHistory = !_showHistory;
+        if (_showHistory && _history is null) await LoadHistoryAsync();
+    }
+
+    private async Task LoadHistoryAsync()
+    {
+        if (_historyLoading) return;
+        _historyLoading = true;
+        _error = null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        try { _history = await Api.GetHistoryAsync(TenantId, AgentId, _historySearch, deadline.Token); }
+        catch (Exception error) when (IsRequestFailure(error))
+        {
+            if (!_closing.IsCancellationRequested) _error = Code(error);
+        }
+        finally { _historyLoading = false; }
+    }
+
     private async Task RequestAsync()
     {
         if (!CanRequest || _inventory is not { Available: true } inventory) return;
@@ -141,124 +339,152 @@
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            _session = await Api.OpenAsync(TenantId, AgentId,
-                new(Guid.NewGuid(), _selectedSession, inventory.Generation, _reason.Trim()), deadline.Token);
-            _events = WatchAsync(_session.Id, _closing.Token);
-            if (!_stopped && !IsTerminal(_session.State))
-            {
-                var ticket = await Api.IssueTicketAsync(TenantId, AgentId, _session.Id, deadline.Token);
-                if (!_viewerClosed) _pendingTicket = ticket;
-            }
+            var session = await Api.OpenAsync(TenantId, AgentId,
+                new(Guid.NewGuid(), _selectedSession, inventory.Generation, _reason.Trim(), _viewerInstance), deadline.Token);
+            StartSession(session);
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
-            if (!_closing.IsCancellationRequested)
-            {
-                if (_session is null) _error = Code(error);
-                else await AbortViewerAsync(Code(error));
-            }
+            if (!_closing.IsCancellationRequested) _error = Code(error);
         }
         finally { _busy = false; }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_disposed || _stopped || _viewerClosed || _pendingTicket is not { } pending || _session is not { } session ||
-            IsTerminal(session.State)) return;
-        _pendingTicket = null;
+        if (_disposed || _stopped || _viewerInitialized || _session is not { } session || IsTerminal(session.State)) return;
+        _viewerInitialized = true;
         try
         {
+            if (Dialog.Options.MaxWidth != MaxWidth.ExtraExtraLarge)
+                await Dialog.SetOptionsAsync(Dialog.Options with { MaxWidth = MaxWidth.ExtraExtraLarge, NoHeader = true });
             _module ??= await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token,
                 $"./{Assets["js/remote-support-v3-viewer.js"]}");
-            if (_disposed || _stopped || _viewerClosed) return;
+            if (_disposed || _stopped) return;
             _reference ??= DotNetObjectReference.Create(this);
             await _module.InvokeVoidAsync("open", _closing.Token, _canvas, _fullscreen,
                 RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
-                pending.Ticket, _reference);
+                _reference, new RemoteSupportV3ViewerRecovery(TenantId, AgentId, session.Id, _viewerInstance, HostLabel, TenantLabel),
+                (session.ExpiresAtUtc - DateTimeOffset.UtcNow).TotalMilliseconds);
         }
         catch (Exception error) when (error is JSException or OperationCanceledException)
         {
             if (!_closing.IsCancellationRequested)
-                await AbortViewerAsync("viewer_handshake_failed");
+            {
+                _viewerInitialized = false;
+                _viewerState = "reconnecting";
+                Logger.LogDebug("Remote Support V3 viewer initialization interrupted ({FailureType}).", error.GetType().Name);
+            }
         }
     }
 
     private async Task WatchAsync(Guid id, CancellationToken ct)
     {
+        var retry = TimeSpan.FromMilliseconds(250);
         try
         {
-            await foreach (var status in Api.WatchAsync(TenantId, AgentId, id, ct))
+            while (!ct.IsCancellationRequested)
             {
-                await InvokeAsync(async () =>
+                try
                 {
-                    if (_disposed) return;
-                    _session = status;
-                    if (IsTerminal(status.State) || status.State == "Suspended")
-                        await CloseCanvasAsync();
-                    StateHasChanged();
-                });
+                    await foreach (var status in Api.WatchAsync(TenantId, AgentId, id, ct))
+                    {
+                        retry = TimeSpan.FromMilliseconds(250);
+                        await InvokeAsync(async () =>
+                        {
+                            if (_disposed || _stopped) return;
+                            _session = status;
+                            if (IsTerminal(status.State)) await CloseCanvasAsync(forget: true);
+                            StateHasChanged();
+                        });
+                        if (_stopped || IsTerminal(status.State)) return;
+                    }
+                }
+                catch (Exception error) when (IsRequestFailure(error) && !ct.IsCancellationRequested)
+                {
+                    if (Code(error) is "operator_unauthorized" or "session_unavailable")
+                    {
+                        await InvokeAsync(async () =>
+                        {
+                            _error = Code(error);
+                            _viewerState = "unavailable";
+                            await CloseCanvasAsync(forget: true);
+                            StateHasChanged();
+                        });
+                        return;
+                    }
+                    Logger.LogDebug("Remote Support V3 status stream reconnecting ({FailureType}).", error.GetType().Name);
+                }
+
+                if (_session is not { } current || DateTimeOffset.UtcNow >= current.ExpiresAtUtc) return;
+                await Task.Delay(retry, ct);
+                retry = TimeSpan.FromMilliseconds(Math.Min(4000, retry.TotalMilliseconds * 2));
             }
-            if (!ct.IsCancellationRequested && _session is { } observed && !IsTerminal(observed.State))
-                await InvokeAsync(() => AbortViewerAsync("session_events_disconnected"));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+    }
+
+    [JSInvokable]
+    public async Task<string?> GetViewerTicketAsync()
+    {
+        if (_disposed || _stopped || _session is not { } session || IsTerminal(session.State)) return null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var ticket = await Api.IssueTicketAsync(TenantId, AgentId, session.Id, _viewerInstance, deadline.Token);
+            return ticket.Ticket;
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
-            if (!ct.IsCancellationRequested)
-                await InvokeAsync(() => AbortViewerAsync(error is RemoteSupportV3ApiException or ReauthRequiredException
-                    ? Code(error) : "session_events_disconnected"));
+            if (!_closing.IsCancellationRequested && Code(error) == "operator_unauthorized")
+            {
+                _error = "operator_unauthorized";
+                await InvokeAsync(StateHasChanged);
+            }
+            return null;
         }
     }
 
     [JSInvokable]
-    public Task ViewerOpenedAsync() => InvokeAsync(() =>
+    public Task ViewerStateAsync(string state) => InvokeAsync(() =>
     {
-        if (_disposed || _stopped || _viewerClosed || _session is not { } session || IsTerminal(session.State)) return;
-        _viewerOpened = true;
+        if (_disposed || _stopped || state is not ("connecting" or "connected" or "paused" or "resuming" or "reconnecting" or "unavailable")) return;
+        _viewerState = state;
         StateHasChanged();
     });
 
-    [JSInvokable]
-    public Task ViewerClosedAsync(string reason) => InvokeAsync(() => AbortViewerAsync(
-        reason is "viewer_handshake_failed" or "viewer_hidden" or "viewer_protocol_error" or "viewer_decode_failed"
-            ? reason : "viewer_disconnected"));
-
-    private async Task AbortViewerAsync(string reason)
+    private async Task CloseCanvasAsync(bool forget = false)
     {
-        if (_disposed || _stopped || _session is not { } session || IsTerminal(session.State)) return;
-        _error = reason;
-        _viewerClosed = true;
-        StateHasChanged();
-        await StopAsync();
-        if (!_disposed) StateHasChanged();
-    }
-
-    private async Task CloseCanvasAsync()
-    {
-        _viewerClosed = true;
         if (_module is null) return;
-        try { await _module.InvokeVoidAsync("close", _canvas); }
+        try
+        {
+            await _module.InvokeVoidAsync("close", _canvas);
+            if (forget && _session is { } session) await _module.InvokeVoidAsync("forget", session.Id);
+        }
         catch (JSDisconnectedException) { return; }
     }
 
     private async Task StopAsync()
     {
-        _pendingTicket = null;
-        _viewerClosed = true;
         if (_stopped || _session is not { } session || IsTerminal(session.State)) return;
-        _stopped = true;
-        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        _busy = true;
+        _viewerState = "unavailable";
+        await CloseCanvasAsync(forget: true);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
             await Api.StopAsync(TenantId, AgentId, session.Id, budget.Token);
+            _stopped = true;
             if (_session is { } observed && !IsTerminal(observed.State))
                 _session = observed with { State = "Ended", ReasonCode = "operator_stop" };
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
-            _error ??= Code(error);
+            _error = Code(error);
             Logger.LogDebug("Remote Support V3 stop request ended ({FailureType}).", error.GetType().Name);
         }
-        finally { await CloseCanvasAsync(); }
+        finally { _busy = false; }
     }
 
     private async Task CloseAsync()
@@ -272,8 +498,11 @@
         if (_disposed) return;
         _disposed = true;
         await _closing.CancelAsync();
-        await StopAsync();
+        // Circuit disposal and document reload only detach the transport. The
+        // explicit End Session action is the operator's terminal command.
+        await CloseCanvasAsync();
         if (_events is not null) await _events;
+        if (_clock is not null) await _clock;
         _reference?.Dispose();
         if (_module is not null)
         {
@@ -307,19 +536,18 @@
         RemoteSupportV3Readiness.UnsafeInstall => "The Client executable is outside the protected installation layout or its permissions allow modification. Repair the Client with the Windows installer.",
         RemoteSupportV3Readiness.IntegrityFailed => "The Client executable could not be verified against its release manifest. Reinstall from the verified Windows release and restart the service.",
         RemoteSupportV3Readiness.InvalidClientConfiguration => "Check the Client V3 enable setting, its LocalSystem service, and its HTTPS gateway. Disable the legacy Remote Desktop POC and restart the Client service.",
-        "client_gateway_unavailable" => "The installed Client passed V3 startup checks. Check its V3 control gateway logs and HTTPS ingress routing, then refresh.",
+        "client_gateway_unavailable" => "The Client is online, but its Remote Support control connection is unavailable. Refresh after it reconnects.",
+        "client_inventory_pending" => "The Client control connection is ready and is waiting for Windows session inventory.",
+        "client_inventory_stale" => "The Windows session inventory is stale. Refresh after the Client publishes its current sessions.",
+        "control_gateway_disconnected" => "The Client lost its Remote Support control connection. Wait for it to reconnect, then request a new session.",
         "no_active_windows_session" => "Sign in to the Windows desktop you want to view, then refresh.",
         "operator_unauthorized" => "Sign in with a human operator session that has Remote Support access to this Client.",
         "target_changed" => "That Windows session changed. Refresh and select the current session.",
         "target_busy" => "A Remote Support request is already active, or the canary has reached its session limit.",
         "target_unavailable" => "The Client could not open the selected Windows desktop. Check that the selected user is still signed in and unlocked.",
         "capture_failed" => "The Client could not stream the approved display. Check that the desktop is unlocked and its display is still connected.",
+        "preparation_timeout" => "The Client did not finish preparing the approved display before the deadline.",
         "session_unavailable" => "This session is unavailable. Close the dialog and request a new view.",
-        "viewer_hidden" => "The viewer closed when this tab became hidden. Open a new view to resume.",
-        "viewer_protocol_error" or "viewer_decode_failed" => "The browser could not render the snapshot. The viewer closed.",
-        "viewer_handshake_failed" => "The browser could not open the viewer. Check that the HTTPS ingress sends /remote-support/v3 to NetRatel.Web with WebSocket support.",
-        "viewer_disconnected" => "The browser viewer disconnected. Close the dialog and request a new view.",
-        "session_events_disconnected" => "The session status connection closed. Close the dialog and request a new view.",
         _ => "Remote Support could not reach the gateway. Try refreshing the Client's availability."
     };
 }

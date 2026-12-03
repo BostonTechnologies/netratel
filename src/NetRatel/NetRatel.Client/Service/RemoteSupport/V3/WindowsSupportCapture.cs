@@ -70,8 +70,12 @@ internal sealed class WindowsSupportCapture : ISupportDesktopCapture
         bitmap.Save(jpeg, _encoder, parameters);
     }
 
-    public static void EnterPhysicalPixelCoordinates() =>
-        _ = SetProcessDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
+    public static void EnterPhysicalPixelCoordinates()
+    {
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063) && SetProcessDpiAwarenessContext(new IntPtr(-4)))
+            return; // PER_MONITOR_AWARE_V2
+        _ = SetProcessDPIAware();
+    }
 
     public static bool IsDefaultInputDesktop()
     {
@@ -125,6 +129,9 @@ internal sealed class WindowsSupportCapture : ISupportDesktopCapture
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetProcessDpiAwarenessContext(IntPtr awareness);
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);

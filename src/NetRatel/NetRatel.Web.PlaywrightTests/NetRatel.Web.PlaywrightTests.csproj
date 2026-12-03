@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <Content Include="../NetRatel.Web/obj/$(Configuration)/$(TargetFramework)/scopedcss/bundle/NetRatel.Web.styles.css" Link="NetRatel.Web.styles.css" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../NetRatel.Web/wwwroot/js/remote-support-v3-viewer.js" Link="remote-support-v3-viewer.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -27,9 +27,24 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
         return await ReadAsync<RemoteSupportV3SessionView>(response, ct);
     }
 
-    public async Task<RemoteSupportV3ViewerTicket> IssueTicketAsync(int tenant, Guid agent, Guid session, CancellationToken ct)
+    public async Task<RemoteSupportV3SessionView> GetSessionAsync(int tenant, Guid agent, Guid session, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync(SessionPath(tenant, agent, session), ct);
+        return await ReadAsync<RemoteSupportV3SessionView>(response, ct);
+    }
+
+    public async Task<RemoteSupportV3HistoryEntry[]> GetHistoryAsync(int tenant, Guid agent, string? search, CancellationToken ct)
+    {
+        var path = $"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/history";
+        if (!string.IsNullOrWhiteSpace(search)) path += $"?search={Uri.EscapeDataString(search.Trim())}";
+        using var response = await _http.GetAsync(path, ct);
+        return await ReadAsync<RemoteSupportV3HistoryEntry[]>(response, ct);
+    }
+
+    public async Task<RemoteSupportV3ViewerTicket> IssueTicketAsync(int tenant, Guid agent, Guid session, Guid instance, CancellationToken ct)
     {
         using var request = ViewerRequest(HttpMethod.Post, $"{SessionPath(tenant, agent, session)}/viewer-ticket");
+        request.Headers.Add("X-NetRatel-Viewer-Instance", instance.ToString("D"));
         using var response = await _http.SendAsync(request, ct);
         return await ReadAsync<RemoteSupportV3ViewerTicket>(response, ct);
     }
@@ -87,6 +102,8 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
             ? "session_unavailable" : "connection_error");
     }
 }
+
+public sealed record RemoteSupportV3ViewerRecovery(int TenantId, Guid AgentId, Guid SessionId, Guid ViewerInstance, string HostLabel, string TenantLabel);
 
 internal sealed class RemoteSupportV3ApiException(string code) : Exception("The Remote Support V3 request failed.")
 {

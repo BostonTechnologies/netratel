@@ -50,7 +50,7 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
             .ConfigureAwait(false);
         await using var authentication = await AgentGatewayAuthenticationLifetime.AttachAsync(
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
-        var edge = runtime.RegisterAgent(client, agent, authentication.Token) ??
+        using var edge = runtime.RegisterAgent(client, agent, authentication.Token) ??
             throw new RpcException(new(StatusCode.ResourceExhausted, "Remote Support control admission is unavailable."));
 
         var writer = WriteCommandsAsync(edge, output);
@@ -58,12 +58,24 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
         {
             while (!edge.Token.IsCancellationRequested)
             {
-                var read = input.MoveNext(edge.Token);
+                using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(edge.Token);
+                heartbeat.CancelAfter(TimeSpan.FromSeconds(18));
+                var read = input.MoveNext(heartbeat.Token);
                 if (await Task.WhenAny(read, writer).ConfigureAwait(false) == writer)
+                {
+                    await heartbeat.CancelAsync().ConfigureAwait(false);
+                    try { await read.ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (heartbeat.IsCancellationRequested)
+                    {
+                        logger.LogDebug("Remote Support V3 control receive stopped with its writer.");
+                    }
                     await writer.ConfigureAwait(false);
+                    break;
+                }
                 if (!await read.ConfigureAwait(false)) break;
                 var frame = input.Current;
-                if (!admission.Allows(client.TenantId)) break;
+                if (!admission.Allows(client.TenantId))
+                    throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support control is disabled by policy."));
                 if (frame.Status is { } status)
                 {
                     if (!RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, edge.Token).ConfigureAwait(false), agent))
@@ -72,10 +84,9 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
                 }
                 else
                 {
-                    var firstInventory = edge.Inventory is null;
                     if (frame.Inventory is not { } inventory || !edge.SetInventory(inventory, clock.GetTimestamp()))
                         throw new RpcException(new(StatusCode.InvalidArgument, "Invalid Remote Support inventory."));
-                    if (firstInventory && !edge.TrySend(new() { Accepted = true })) break;
+                    if (!edge.TrySend(new() { Accepted = true })) break;
                 }
             }
         }
@@ -121,9 +132,13 @@ internal sealed class AgentRemoteSupportV3MediaGatewayService(RemoteSupportV3Run
 
         await using var authentication = await AgentGatewayAuthenticationLifetime.AttachAsync(
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(authentication.Token, view.Token);
+        var attachment = view.AttachMedia(agent, route);
+        if (attachment is null)
+            throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support media attachment refused."));
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(authentication.Token, attachment.MediaToken);
         var stream = new RemoteSupportV3AgentMediaConnection(input, output, stop.Token);
-        if (!view.AttachMedia(agent, route, stream))
+        if (!attachment.Media.TrySetResult(stream))
             throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support media attachment refused."));
 
         try { await Task.Delay(Timeout.InfiniteTimeSpan, stop.Token).ConfigureAwait(false); }

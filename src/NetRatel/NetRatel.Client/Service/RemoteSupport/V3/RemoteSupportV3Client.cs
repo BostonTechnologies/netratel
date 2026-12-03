@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Versioning;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Grpc.Core;
 using Grpc.Net.Client;
@@ -22,6 +23,28 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
 
     public async Task RunForPresenceSessionAsync(GatewayPresenceSession presence, string accessToken, CancellationToken ct)
     {
+        var retry = new GatewayReconnectPolicy(TimeProvider.System, Random.Shared.NextDouble, TimeSpan.FromSeconds(120));
+        while (!ct.IsCancellationRequested)
+        {
+            retry.BeginAttempt();
+            try
+            {
+                await RunControlAsync(presence, accessToken, retry, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception exception) when (GatewayReconnectPolicy.IsRecoverable(exception))
+            {
+                if (ct.IsCancellationRequested) return;
+                var delay = retry.FailureDelay();
+                log($"Remote Support V3 control transport ended ({exception.GetType().Name}); reconnecting in {delay.TotalSeconds:0.###}s.");
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task RunControlAsync(GatewayPresenceSession presence, string accessToken, GatewayReconnectPolicy retry,
+        CancellationToken ct)
+    {
         using var channel = GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
         {
             MaxReceiveMessageSize = RemoteSupportV3Protocol.MaximumControlBytes,
@@ -30,31 +53,29 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         using var stopped = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var control = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
         using var call = control.Connect(RpcHeaders(presence, accessToken), cancellationToken: stopped.Token);
-        using var writer = new SemaphoreSlim(1);
-        async Task SendAsync(RemoteSupportV3AgentControl frame, CancellationToken token)
-        {
-            await writer.WaitAsync(token).ConfigureAwait(false);
-            try { await call.RequestStream.WriteAsync(frame, token).ConfigureAwait(false); }
-            finally { writer.Release(); }
-        }
-
-        await SendAsync(new() { Hello = ToHello(presence) }, stopped.Token).ConfigureAwait(false);
-        var publisher = PublishInventoryAsync(SendAsync, stopped.Token);
+        using var writer = new RemoteSupportV3ControlWriter(call.RequestStream, stopped.Token);
+        await writer.SendAsync(new() { Hello = ToHello(presence) }, stopped.Token).ConfigureAwait(false);
+        var publisher = PublishInventoryAsync(writer.SendAsync, stopped.Token);
         ActiveView? view = null;
+        Task<bool>? pendingRead = null;
+        var admitted = false;
         try
         {
             while (!stopped.IsCancellationRequested)
             {
-                var read = call.ResponseStream.MoveNext(stopped.Token);
-                if (await Task.WhenAny(read, publisher).ConfigureAwait(false) == publisher)
+                pendingRead = call.ResponseStream.MoveNext(stopped.Token);
+                if (await Task.WhenAny(pendingRead, publisher).ConfigureAwait(false) == publisher)
+                {
                     await publisher.ConfigureAwait(false);
-                if (!await read.ConfigureAwait(false))
+                    throw new RpcException(new(StatusCode.Unavailable, "Remote Support V3 inventory publisher ended."));
+                }
+                if (!await pendingRead.ConfigureAwait(false))
                     throw new RpcException(new(StatusCode.Unavailable, "Remote Support V3 control disconnected."));
+                pendingRead = null;
 
                 if (view is not null && view.Completion.IsCompleted)
                 {
-                    await view.Completion.ConfigureAwait(false);
-                    view.Dispose();
+                    await FinishViewAsync(view).ConfigureAwait(false);
                     view = null;
                 }
 
@@ -62,22 +83,26 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
                 switch (command.PayloadCase)
                 {
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Accepted when command.Accepted:
-                        log("Remote Support V3 control gateway admitted.");
+                        retry.Acknowledged();
+                        if (!admitted) log("Remote Support V3 control gateway admitted.");
+                        admitted = true;
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Request when view is null:
                         var request = command.Request;
                         view = new(request.SessionId, stopped.Token);
-                        view.Completion = RunViewAsync(view, request, presence, accessToken, SendAsync, stopped.Token);
+                        view.Completion = RunViewAsync(view, request, presence, accessToken, writer.SendAsync, stopped.Token);
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Media when view?.Id == command.Media.SessionId:
-                        view.Grant.TrySetResult(command.Media);
+                        if (!view.Grants.Writer.TryWrite(command.Media)) view.Cancel();
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.StopSessionId when view?.Id == command.StopSessionId:
                         view.Cancel();
+                        await FinishViewAsync(view).ConfigureAwait(false);
+                        view = null;
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Request:
                         await ReportAsync(command.Request.SessionId, RemoteSupportV3AgentStage.TargetUnavailable,
-                            SendAsync, stopped.Token).ConfigureAwait(false);
+                            writer.SendAsync, stopped.Token).ConfigureAwait(false);
                         break;
                 }
             }
@@ -85,16 +110,34 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         finally
         {
             await stopped.CancelAsync().ConfigureAwait(false);
-            if (view is not null)
+            try
             {
-                try { await view.Completion.ConfigureAwait(false); }
-                finally { view.Dispose(); }
+                await Task.WhenAll(
+                    ObserveStoppedAsync(publisher, stopped.Token),
+                    ObserveStoppedAsync(pendingRead ?? Task.CompletedTask, stopped.Token),
+                    ObserveStoppedAsync(view?.Completion ?? Task.CompletedTask, stopped.Token)).ConfigureAwait(false);
             }
-            try { await publisher.ConfigureAwait(false); }
-            catch (OperationCanceledException) when (stopped.IsCancellationRequested)
-            {
-                log("Remote Support V3 inventory stopped with its control connection.");
-            }
+            finally { view?.Dispose(); }
+        }
+    }
+
+    private async Task FinishViewAsync(ActiveView view)
+    {
+        try { await view.Completion.ConfigureAwait(false); }
+        catch (OperationCanceledException) when (view.Token.IsCancellationRequested)
+        {
+            log("Remote Support V3 finished cancelling its previous view.");
+        }
+        finally { view.Dispose(); }
+    }
+
+    private async Task ObserveStoppedAsync(Task task, CancellationToken ct)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (Exception exception) when (ct.IsCancellationRequested &&
+            (exception is OperationCanceledException || GatewayReconnectPolicy.IsRecoverable(exception)))
+        {
+            log($"Remote Support V3 connection task ended ({exception.GetType().Name}).");
         }
     }
 
@@ -139,6 +182,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
                 return;
             }
 
+            var requestStarted = Stopwatch.GetTimestamp();
             view.SetDeadline(TimeSpan.FromSeconds(request.LifetimeSeconds));
             using var consent = CancellationTokenSource.CreateLinkedTokenSource(ct);
             consent.CancelAfter(TimeSpan.FromSeconds(request.ConsentTimeoutSeconds));
@@ -167,9 +211,12 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             if (current is null || !helper.IsExpectedPeer(pipe, target.SessionId))
                 throw new IOException("The pipe peer is not the launched helper for the approved logon.");
 
+            var spentSeconds = (int)Math.Ceiling(Stopwatch.GetElapsedTime(requestStarted).TotalSeconds);
+            var consentSeconds = (int)request.ConsentTimeoutSeconds - spentSeconds;
+            var lifetimeSeconds = (int)request.LifetimeSeconds - spentSeconds;
+            if (consentSeconds <= 0) return;
             await WindowsSupportViewPipe.WriteRequestAsync(pipe, new(target.SessionId, target.Label, request.OperatorName,
-                request.Organization, request.Reason, (int)request.ConsentTimeoutSeconds, (int)request.LifetimeSeconds), consent.Token)
-                .ConfigureAwait(false);
+                request.Organization, request.Reason, consentSeconds, lifetimeSeconds), consent.Token).ConfigureAwait(false);
             var reply = new byte[1];
             await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
             if (reply[0] != (byte)LocalViewReply.Allowed)
@@ -184,50 +231,11 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             await ReportAsync(view.Id, RemoteSupportV3AgentStage.AllowView, send, ct).ConfigureAwait(false);
             await ReportAsync(view.Id, RemoteSupportV3AgentStage.Ready, send, ct).ConfigureAwait(false);
             confirmed = true;
-            using var viewing = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var exited = helper.Process.WaitForExitAsync(viewing.Token);
-            try
-            {
-                if (await Task.WhenAny(exited, view.Grant.Task).WaitAsync(viewing.Token).ConfigureAwait(false) == view.Grant.Task)
-                {
-                    var grant = await view.Grant.Task.ConfigureAwait(false);
-                    var media = RemoteSupportV3MediaClient.RunAsync(endpoint, presence, accessToken, grant, pipe, () =>
-                    {
-                        using var token = _targets.OpenMatchingToken(target, out _);
-                        return token is not null;
-                    }, viewing.Token);
-                    var finished = await Task.WhenAny(exited, media).ConfigureAwait(false);
-                    if (finished == media)
-                    {
-                        // The local Stop can close the pipe before the process exit is
-                        // observed. Read that exact process' exit code first when possible.
-                        if (media.IsFaulted && !helper.Process.HasExited)
-                            await exited.WaitAsync(TimeSpan.FromSeconds(1), viewing.Token).ConfigureAwait(false);
-                        if (!helper.Process.HasExited)
-                            await media.ConfigureAwait(false);
-                    }
-                    await viewing.CancelAsync().ConfigureAwait(false);
-                    try { await media.ConfigureAwait(false); }
-                    catch (Exception exception) when (exception is OperationCanceledException or IOException or RpcException)
-                    {
-                        log($"Remote Support V3 media ended ({exception.GetType().Name}).");
-                    }
-                }
-
-                if (!ct.IsCancellationRequested && !DidStopLocally(helper))
-                    await ReportAsync(view.Id, RemoteSupportV3AgentStage.CaptureFailed, send, ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                await viewing.CancelAsync().ConfigureAwait(false);
-                try { await exited.ConfigureAwait(false); }
-                catch (OperationCanceledException) when (viewing.IsCancellationRequested)
-                {
-                    log("Remote Support V3 is closing its local helper.");
-                }
-                if (!controlToken.IsCancellationRequested && DidStopLocally(helper))
-                    await ReportAsync(view.Id, RemoteSupportV3AgentStage.Stop, send, controlToken).ConfigureAwait(false);
-            }
+            var stage = await RunApprovedViewAsync(view, helper, pipe, target, presence, accessToken).ConfigureAwait(false);
+            if (stage == RemoteSupportV3AgentStage.Stop)
+                await ReportAsync(view.Id, stage, send, controlToken).ConfigureAwait(false);
+            else if (!ct.IsCancellationRequested)
+                await ReportAsync(view.Id, stage, send, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception exception) when (exception is OperationCanceledException or IOException or RpcException or
@@ -240,8 +248,73 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         finally { Volatile.Write(ref _helperInUse, 0); }
     }
 
-    private static bool DidStopLocally(WindowsSupportProcess helper) =>
-        helper.Process.HasExited && helper.Process.ExitCode == WindowsSupportViewPipe.LocalStopExitCode;
+    private async Task<RemoteSupportV3AgentStage> RunApprovedViewAsync(ActiveView view, WindowsSupportProcess helper,
+        Stream pipe, RemoteSupportV3WindowsTarget target, GatewayPresenceSession presence, string accessToken)
+    {
+        using var viewing = CancellationTokenSource.CreateLinkedTokenSource(view.Token);
+        var exited = helper.Process.WaitForExitAsync(viewing.Token);
+        var routes = RunMediaRoutesAsync(view, presence, accessToken, pipe, TargetIsCurrent, viewing.Token);
+        var targetWatch = WatchTargetAsync(TargetIsCurrent, viewing.Token);
+        try
+        {
+            var completed = await Task.WhenAny(exited, routes, targetWatch).ConfigureAwait(false);
+            await completed.ConfigureAwait(false);
+        }
+        catch (IOException exception) when (!viewing.IsCancellationRequested && !helper.Process.HasExited)
+        {
+            // The local Stop can close the pipe just before its exit is observed.
+            log($"Remote Support V3 local capture ended ({exception.GetType().Name}); checking helper exit.");
+            await exited.WaitAsync(TimeSpan.FromSeconds(1), viewing.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            await viewing.CancelAsync().ConfigureAwait(false);
+            await Task.WhenAll(ObserveStoppedAsync(exited, viewing.Token), ObserveStoppedAsync(routes, viewing.Token),
+                ObserveStoppedAsync(targetWatch, viewing.Token)).ConfigureAwait(false);
+        }
+
+        return helper.Process.HasExited && helper.Process.ExitCode == WindowsSupportViewPipe.LocalStopExitCode
+            ? RemoteSupportV3AgentStage.Stop : RemoteSupportV3AgentStage.CaptureFailed;
+
+        bool TargetIsCurrent()
+        {
+            using var token = _targets.OpenMatchingToken(target, out _);
+            return token is not null;
+        }
+    }
+
+    private async Task RunMediaRoutesAsync(ActiveView view, GatewayPresenceSession presence, string accessToken, Stream pipe,
+        Func<bool> targetIsCurrent, CancellationToken ct)
+    {
+        var previousEpoch = 0L;
+        await foreach (var grant in view.Grants.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+        {
+            if (grant.RouteEpoch <= previousEpoch)
+                throw new IOException("The Remote Support route grant is stale.");
+            previousEpoch = grant.RouteEpoch;
+
+            try
+            {
+                await RemoteSupportV3MediaClient.RunAsync(endpoint, presence, accessToken, grant, pipe, targetIsCurrent, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (RpcException exception) when (!ct.IsCancellationRequested && GatewayReconnectPolicy.IsRecoverable(exception))
+            {
+                // The relay may replace the route without replacing the native
+                // consent or helper. Only the next authenticated grant may use it.
+                log($"Remote Support V3 media route retired ({exception.StatusCode}).");
+            }
+        }
+    }
+
+    private static async Task WatchTargetAsync(Func<bool> targetIsCurrent, CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+        {
+            if (!targetIsCurrent()) throw new IOException("The exact target is no longer active.");
+        }
+    }
 
     internal static RemoteSupportV3Presence ToHello(GatewayPresenceSession presence) => new()
     {
@@ -262,10 +335,15 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         public string Id { get; } = id;
         public CancellationToken Token => _stop.Token;
-        public TaskCompletionSource<RemoteSupportV3MediaGrant> Grant { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Channel<RemoteSupportV3MediaGrant> Grants { get; } = Channel.CreateBounded<RemoteSupportV3MediaGrant>(
+            new BoundedChannelOptions(1) { SingleReader = true, SingleWriter = true });
         public Task Completion { get; set; } = Task.CompletedTask;
         public void SetDeadline(TimeSpan deadline) => _stop.CancelAfter(deadline);
         public void Cancel() => _stop.Cancel();
-        public void Dispose() => _stop.Dispose();
+        public void Dispose()
+        {
+            Grants.Writer.TryComplete();
+            _stop.Dispose();
+        }
     }
 }

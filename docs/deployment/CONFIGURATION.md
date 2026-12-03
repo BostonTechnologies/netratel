@@ -188,6 +188,12 @@ services:
       RemoteSupport__V3__ViewerOrigin: "https://netratel.example.com"
 ```
 
+The API defaults to a two-minute consent window, a 30-minute absolute session
+lifetime and up to 60 seconds to recover a lost viewer transport. Set
+`RemoteSupport__V3__ConsentTimeout`, `RemoteSupport__V3__Lifetime` and
+`RemoteSupport__V3__ReconnectGrace` as .NET time spans to adjust them within the
+policy limits. A paused tab keeps the original consent and session deadlines.
+
 Use the release's digest-pinned images and the existing migration and Compose
 override files. Run `docker compose up -d api web` from the deployed Compose
 directory with those same file arguments to apply the new images and settings.
@@ -207,11 +213,10 @@ Follow the [Windows Client canary setup](../client/CLIENT.md#attended-windows-su
 Open the headset icon on the online Client card or grid row, select the Windows
 session, enter a reason and choose **Request view**. The browser connects its
 viewer before Windows receives the consent request. On the selected Windows
-desktop, choose **Yes**. The browser changes from waiting for consent to waiting
-for the first frame and then to **Viewing primary display**. Verify the desktop
-against the local display. Choose **OK** in the Windows sharing indicator to
-stop locally. Verify the browser clears the image and reports that sharing
-ended. Repeat with **No** and verify that the browser shows the denial.
+desktop, choose **Allow viewing**. Verify the first frame and changes on the
+desktop. Choose **Stop sharing** in the Windows indicator and verify the browser
+clears the image and reports that sharing ended. Repeat with **Deny** and with a
+request left unanswered until the consent countdown ends.
 
 For a viewer connection failure, in the browser's Network panel open the
 `/remote-support/v3/` WebSocket request and check its HTTP status. A successful
@@ -220,11 +225,29 @@ HTTP 426 from Web means the request reached the viewer without an upgrade.
 For HTTP 401 or 403, check the signed-in operator, the public origin and
 forwarded-header trust. Web logs upstream upgrade failures with the HTTP status.
 
-The canary closes the viewer when its tab is hidden or the approved display
-changes. Start a new session with fresh consent after disconnection. The
-multireplica relay, keyboard and mouse control, monitor selection and native
-acceptance matrix remain tracked in the
-[Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902).
+Switch tabs during consent and after rendering. Minimise the browser, use a
+screenshot tool and enter and leave fullscreen. Return and verify a fresh frame
+of the same authorised session. Interrupt the viewer connection briefly, then
+verify it reconnects within the grace period. Repeat after reloading the tab.
+After grace expiry, local Stop, Windows logoff or a target change, start a new
+request and obtain fresh consent.
+
+The viewer reports FPS and throughput for the latest browser sampling interval.
+Frame age measures time since the latest browser render. Render ACK time covers
+delivery, browser decode and paint, and the return acknowledgement. Capture and
+transport time covers the round trip between the relay and Client, including
+capture and JPEG encoding. Record measurements and any failed or unrun scenario
+with the exact released artifact identity. [Acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
+
+For an online Client with an unavailable support control connection, correlate
+the browser session reference with Web and API logs. Look for a Client control
+transport end, a new gateway admission and fresh Windows inventory. Exercise at
+least 20 sequential sessions without restarting the Client service. Include
+immediate reopening, cancellation during consent and preparation, local denial,
+local Stop, a helper crash and a forced control stream failure. Verify that
+presence, jobs, terminal and file operations continue and that Windows reclaims
+the helper after each session. [Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902)
+
 End active views, set `RemoteSupport__V3__Enabled: "false"`, and recreate the
 API with `docker compose up -d api` to disable admission. If rolling back
 the deployment, use the previous completed release's digest-pinned Compose images

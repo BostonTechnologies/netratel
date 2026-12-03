@@ -13,32 +13,57 @@ namespace NetRatel.API.Services.RemoteSupport;
 internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Runtime runtime, RemoteSupportV3Admission admission,
     TimeProvider clock, ILogger<RemoteSupportV3Relay> logger)
 {
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MediaAttachmentTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan FirstFrameTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan FrameProgressTimeout = TimeSpan.FromSeconds(8);
+
     public async Task RunAsync(WebSocket socket, RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken stopping)
     {
+        using var activity = RemoteSupportV3Diagnostics.Activity.StartActivity("remote_support.viewer");
+        activity?.SetTag("support.session.id", view.Session.Key.RemoteSupportSessionId);
         using var closed = CancellationTokenSource.CreateLinkedTokenSource(stopping, view.Token);
-        var attached = false;
-        Task? firstAck = null;
+        RemoteSupportV3ViewerAttachment? attachment = null;
+        Task? receiver = null;
         try
         {
             using (var hello = CancellationTokenSource.CreateLinkedTokenSource(closed.Token))
             {
-                hello.CancelAfter(TimeSpan.FromSeconds(5));
+                hello.CancelAfter(HandshakeTimeout);
                 var bytes = new byte[RemoteSupportV3Protocol.GrantBytes];
-                await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(socket, bytes, hello.Token).ConfigureAwait(false);
-                attached = view.AttachViewer(login.Operator, bytes);
-                if (!attached) return;
+                try
+                {
+                    await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(socket, bytes, hello.Token).ConfigureAwait(false);
+                    attachment = view.AttachViewer(login.Operator, bytes);
+                    if (attachment is null) return;
+                }
+                finally { CryptographicOperations.ZeroMemory(bytes); }
             }
 
-            if (!view.RequestConsent()) return;
+            var flow = new RemoteSupportV3ViewerFlow();
+            receiver = ReceiveAsync(socket, flow, closed);
+            if (!await IsAuthorizedAsync(view, login, closed.Token).ConfigureAwait(false))
+            {
+                await runtime.RevokeViewerAsync(view).ConfigureAwait(false);
+                return;
+            }
+            if (!await runtime.BeginViewerAsync(view, closed.Token).ConfigureAwait(false)) return;
+            if (view.ViewerInstance.HasValue)
+            {
+                using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
+                confirmation.CancelAfter(HandshakeTimeout);
+                await socket.SendAsync("NRH3"u8.ToArray().AsMemory(), WebSocketMessageType.Binary, true, confirmation.Token)
+                    .ConfigureAwait(false);
+            }
 
-            // A browser can leave during the consent prompt. Keep exactly one
-            // receive outstanding, and reject an acknowledgement before a frame.
-            var ack = new byte[RemoteSupportV3Protocol.AckBytes];
-            firstAck = RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(socket, ack, closed.Token);
-            var ready = await WaitForClientAsync(view.Ready, firstAck, closed.Token).ConfigureAwait(false);
-            if (!await IsAuthorizedAsync(view, login, closed.Token).ConfigureAwait(false)) return;
+            await view.Ready.WaitAsync(closed.Token).ConfigureAwait(false);
+            if (!await IsAuthorizedAsync(view, login, closed.Token).ConfigureAwait(false))
+            {
+                await runtime.RevokeViewerAsync(view).ConfigureAwait(false);
+                return;
+            }
             var requested = clock.GetTimestamp();
-            var acquired = await runtime.AcquireAsync(view, ready, closed.Token).ConfigureAwait(false);
+            var acquired = await runtime.AcquireAsync(view, attachment).ConfigureAwait(false);
             if (acquired?.Route is not { } route) return;
 
             using var lease = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
@@ -46,8 +71,8 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
             var renewed = RenewAsync(view, login, route.Epoch, route.ExpiresAtUtc - acquired.UpdatedAtUtc, lease);
             try
             {
-                var media = await WaitForClientAsync(view.Media, firstAck, lease.Token).ConfigureAwait(false);
-                await StreamAsync(socket, view, route.Epoch, media, ack, firstAck, lease.Token).ConfigureAwait(false);
+                var media = await attachment.Media.Task.WaitAsync(MediaAttachmentTimeout, clock, lease.Token).ConfigureAwait(false);
+                await StreamAsync(socket, view, route.Epoch, media, flow, lease.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -55,28 +80,22 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 await renewed.ConfigureAwait(false);
             }
         }
-        catch (Exception exception) when (exception is IOException or WebSocketException or OperationCanceledException or Grpc.Core.RpcException)
+        catch (Exception exception) when (exception is IOException or WebSocketException or OperationCanceledException or
+            Grpc.Core.RpcException or TimeoutException)
         {
             logger.LogDebug("Remote Support V3 relay ended ({FailureType}).", exception.GetType().Name);
         }
         finally
         {
-            if (attached) await runtime.DisconnectAsync(view).ConfigureAwait(false);
             await closed.CancelAsync().ConfigureAwait(false);
-            if (firstAck is not null)
-            {
-                try { await firstAck.ConfigureAwait(false); }
-                catch (Exception exception) when (exception is IOException or WebSocketException or OperationCanceledException)
-                {
-                    logger.LogDebug("Remote Support V3 viewer receive completed with {FailureType}.", exception.GetType().Name);
-                }
-            }
+            if (receiver is not null) await receiver.ConfigureAwait(false);
+            if (attachment is not null) await runtime.DisconnectAsync(view, attachment).ConfigureAwait(false);
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
                 try
                 {
-                    await socket.CloseOutputAsync(attached ? WebSocketCloseStatus.NormalClosure : WebSocketCloseStatus.PolicyViolation,
+                    await socket.CloseOutputAsync(attachment is not null ? WebSocketCloseStatus.NormalClosure : WebSocketCloseStatus.PolicyViolation,
                         "Remote Support viewer closed.", timeout.Token).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is WebSocketException or OperationCanceledException)
@@ -87,14 +106,23 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
         }
     }
 
-    private static async Task<T> WaitForClientAsync<T>(Task<T> ready, Task firstAck, CancellationToken ct)
+    private async Task ReceiveAsync(WebSocket socket, RemoteSupportV3ViewerFlow flow, CancellationTokenSource closed)
     {
-        if (await Task.WhenAny(ready, firstAck).WaitAsync(ct).ConfigureAwait(false) == firstAck)
+        var message = new byte[RemoteSupportV3Protocol.AckBytes];
+        try
         {
-            await firstAck.ConfigureAwait(false);
-            throw new IOException("The viewer sent an acknowledgement before receiving a snapshot.");
+            while (!closed.IsCancellationRequested)
+            {
+                var length = await RemoteSupportV3MediaWire.ReadViewerMessageAsync(socket, message, closed.Token).ConfigureAwait(false);
+                if (length == 0) return;
+                flow.Receive(message.AsMemory(0, length));
+            }
         }
-        return await ready.ConfigureAwait(false);
+        catch (Exception exception) when (exception is IOException or WebSocketException or OperationCanceledException)
+        {
+            logger.LogDebug("Remote Support V3 viewer receive ended ({FailureType}).", exception.GetType().Name);
+        }
+        finally { await closed.CancelAsync().ConfigureAwait(false); }
     }
 
     private async Task<bool> IsAuthorizedAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken ct) =>
@@ -110,7 +138,11 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
         {
             while (await timer.WaitForNextTickAsync(lease.Token).ConfigureAwait(false))
             {
-                if (!await IsAuthorizedAsync(view, login, lease.Token).ConfigureAwait(false)) break;
+                if (!await IsAuthorizedAsync(view, login, lease.Token).ConfigureAwait(false))
+                {
+                    await runtime.RevokeViewerAsync(view).ConfigureAwait(false);
+                    break;
+                }
                 var requested = clock.GetTimestamp();
                 var result = await runtime.RouteAsync(view, epoch, RemoteSupportV3RelayAction.Renew, lease.Token).ConfigureAwait(false);
                 if (result is not { Disposition: RemoteSupportV3Disposition.Applied, Session.Route: { } }) break;
@@ -132,38 +164,70 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
     }
 
     private async Task StreamAsync(WebSocket socket, RemoteSupportV3LocalView view, long epoch,
-        RemoteSupportV3AgentMediaConnection media, byte[] ack, Task firstAck, CancellationToken ct)
+        RemoteSupportV3AgentMediaConnection media, RemoteSupportV3ViewerFlow flow, CancellationToken ct)
     {
         using var active = CancellationTokenSource.CreateLinkedTokenSource(ct, media.Token);
         using var materializer = ActorMaterializer.Create(system, ActorMaterializerSettings.Create(system).WithInputBuffer(1, 1));
-        // Pull a snapshot, forward it and await its render acknowledgement in
-        // one stage. Downstream demand cannot create a second in-flight frame.
+        var rendered = false;
+        var notified = 0L;
+        var mediaStarted = clock.GetTimestamp();
+        var telemetrySent = mediaStarted;
+        var renderAckMs = 0u;
+        var abandonedFrames = 0u;
+        var recordedAbandoned = 0u;
+        // One snapshot at a time. A visibility transition may abandon this
+        // credit, but only an exact render acknowledgement commits readiness.
         var (kill, completion) = Source.UnfoldAsync<long, long>(0, async previous =>
             {
+                var generation = await flow.WaitForDemandAsync(active.Token).ConfigureAwait(false);
                 var sequence = checked(previous + 1);
                 using var progress = CancellationTokenSource.CreateLinkedTokenSource(active.Token);
-                progress.CancelAfter(TimeSpan.FromSeconds(8));
+                progress.CancelAfter(rendered ? FrameProgressTimeout : FirstFrameTimeout);
+                var requested = clock.GetTimestamp();
                 var frame = await media.RequestSnapshotAsync(epoch, sequence, progress.Token).ConfigureAwait(false);
-                progress.Token.ThrowIfCancellationRequested();
-                if (sequence == 1 && firstAck.IsCompleted) throw new IOException("The viewer left before the first frame.");
+                var captureMs = (uint)clock.GetElapsedTime(requested).TotalMilliseconds;
                 var challenge = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(sizeof(long)));
+                var acknowledgement = flow.ExpectRender(generation, epoch, sequence, challenge);
+                if (acknowledgement is null)
+                {
+                    abandonedFrames++;
+                    return Option<(long, long)>.Create((sequence, sequence));
+                }
+
+                if (generation > notified)
+                {
+                    await socket.SendAsync(RemoteSupportV3ViewerFlow.ResumeMessage(generation).AsMemory(),
+                        WebSocketMessageType.Binary, true, progress.Token).ConfigureAwait(false);
+                    notified = generation;
+                }
+                if (view.ViewerInstance.HasValue && rendered && clock.GetElapsedTime(telemetrySent) >= TimeSpan.FromSeconds(1))
+                {
+                    await socket.SendAsync(Telemetry(renderAckMs, captureMs, abandonedFrames).AsMemory(),
+                        WebSocketMessageType.Binary, true, progress.Token).ConfigureAwait(false);
+                    RemoteSupportV3Diagnostics.CaptureRoundTrip.Record(captureMs);
+                    RemoteSupportV3Diagnostics.RenderRoundTrip.Record(renderAckMs);
+                    RemoteSupportV3Diagnostics.AbandonedFrames.Add(abandonedFrames - recordedAbandoned);
+                    recordedAbandoned = abandonedFrames;
+                    telemetrySent = clock.GetTimestamp();
+                }
+                var sending = clock.GetTimestamp();
                 await socket.SendAsync(RemoteSupportV3MediaWire.Header(frame, challenge).AsMemory(), WebSocketMessageType.Binary,
                     false, progress.Token).ConfigureAwait(false);
                 await socket.SendAsync(frame.Jpeg.Memory, WebSocketMessageType.Binary, true, progress.Token).ConfigureAwait(false);
-                if (sequence == 1)
-                    await firstAck.WaitAsync(progress.Token).ConfigureAwait(false);
-                else
-                    await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(socket, ack, progress.Token).ConfigureAwait(false);
-                if (!RemoteSupportV3MediaWire.IsRenderAck(ack, epoch, sequence, challenge))
-                    throw new IOException("The viewer did not acknowledge the current frame.");
-
-                if (sequence == 1)
+                if (await acknowledgement.WaitAsync(progress.Token).ConfigureAwait(false))
                 {
-                    var render = await runtime.RouteAsync(view, epoch, RemoteSupportV3RelayAction.FirstRender, progress.Token)
-                        .ConfigureAwait(false);
-                    if (render.Session?.State != RemoteSupportV3State.Viewing)
-                        throw new IOException("The first render could not be committed.");
+                    renderAckMs = (uint)clock.GetElapsedTime(sending).TotalMilliseconds;
+                    if (!rendered)
+                    {
+                        var render = await runtime.RouteAsync(view, epoch, RemoteSupportV3RelayAction.FirstRender, progress.Token)
+                            .ConfigureAwait(false);
+                        if (render.Session?.State != RemoteSupportV3State.Viewing)
+                            throw new IOException("The first render could not be committed.");
+                        RemoteSupportV3Diagnostics.FirstRender.Record(clock.GetElapsedTime(mediaStarted).TotalMilliseconds);
+                        rendered = true;
+                    }
                 }
+                else abandonedFrames++;
 
                 var pace = TimeSpan.FromSeconds(Math.Max(0.2, frame.Jpeg.Length / 1_000_000d));
                 await Task.Delay(pace, clock, active.Token).ConfigureAwait(false);
@@ -173,6 +237,20 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
             .ToMaterialized(Sink.Ignore<long>(), Keep.Both)
             .Run(materializer);
         try { await completion.ConfigureAwait(false); }
-        finally { kill.Shutdown(); }
+        finally
+        {
+            kill.Shutdown();
+            RemoteSupportV3Diagnostics.AbandonedFrames.Add(abandonedFrames - recordedAbandoned);
+        }
+    }
+
+    private static byte[] Telemetry(uint renderAckMs, uint captureMs, uint abandonedFrames)
+    {
+        var packet = new byte[16];
+        "NRT3"u8.CopyTo(packet);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(4), renderAckMs);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(8), captureMs);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(12), abandonedFrames);
+        return packet;
     }
 }
