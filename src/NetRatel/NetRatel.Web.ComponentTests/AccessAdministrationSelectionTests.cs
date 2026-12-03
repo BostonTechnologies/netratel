@@ -86,6 +86,25 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
     }
 
     [Fact]
+    public void Delegated_invitation_shows_the_code_returned_for_the_selected_tenant()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        var access = new DelayedAccessAdministrationApiService();
+        Services.AddSingleton<IAccessAdministrationApiService>(access);
+
+        var cut = Render<AccessAdministration>();
+        cut.FindComponent<MudTextField<string>>().Find("input").Change("recipient@example.test");
+        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Create invitation").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            access.Invited.Should().Be((7, "recipient@example.test"));
+            cut.Find("[data-testid='tenant-invitation-code']").GetAttribute("value").Should().Be("synthetic-invitation-code");
+        });
+    }
+
+    [Fact]
     public void Oidc_principal_selection_uses_the_shared_scope_and_assignment_view()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
@@ -175,6 +194,7 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
             };
 
         public (string DisplayName, string Email)? Created { get; private set; }
+        public (int TenantId, string Email)? Invited { get; private set; }
         public (string PrincipalId, string RoleId, int? TenantId)? Assigned { get; private set; }
         public int? LastRoleScope { get; private set; }
         public int? LastUserScope { get; private set; }
@@ -216,6 +236,12 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         {
             Created = (displayName, email);
             return Task.FromResult(new LocalAccountActivationDto("created-user", email, "activation-token"));
+        }
+
+        public Task<TenantMembershipInvitationDto> InviteTenantMemberAsync(int tenantId, string email, CancellationToken cancellationToken = default)
+        {
+            Invited = (tenantId, email);
+            return Task.FromResult(new TenantMembershipInvitationDto("synthetic-invitation-code", DateTimeOffset.UtcNow.AddDays(3)));
         }
 
         public Task<IReadOnlyList<RoleAssignmentDto>> GetAssignmentsAsync(string principalId, int? tenantId, CancellationToken cancellationToken = default) =>

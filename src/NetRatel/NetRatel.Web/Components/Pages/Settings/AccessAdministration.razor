@@ -59,7 +59,7 @@
                                 <MudLink Href="/account/tenant-invitation">Accept tenant invitation</MudLink> before @_invitation.ExpiresAtUtc.ToString("u").
                             </MudText>
                             <MudTextField T="string" Label="Invitation code" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          ReadOnly="true" Value="_invitation.Token" />
+                                          ReadOnly="true" Value="@_invitation.Token" data-testid="tenant-invitation-code" />
                             <MudButton OnClick="@(() => _invitation = null)">Clear code</MudButton>
                         }
                     </MudPaper>
