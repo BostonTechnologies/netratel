@@ -152,13 +152,17 @@ public sealed class AccessAdministrationEndpointTests
         await SeedAsync(app.Services);
         await using var scope = app.Services.CreateAsyncScope();
         var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
-        identity.TenantMemberships.Add(new() { PrincipalId = "member", TenantId = 2, CreatedAtUtc = DateTimeOffset.UtcNow });
+        identity.TenantMemberships.AddRange(
+            new TenantMembership { PrincipalId = "member", TenantId = 1, CreatedAtUtc = DateTimeOffset.UtcNow },
+            new TenantMembership { PrincipalId = "member", TenantId = 2, CreatedAtUtc = DateTimeOffset.UtcNow });
         await identity.SaveChangesAsync();
         using var client = app.GetTestClient();
         client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "member");
 
         var tenants = await client.GetFromJsonAsync<AccessAdministrationEndpoints.AccessTenantResponse[]>("/api/v2/access/self/tenants");
-        tenants.Should().BeEquivalentTo([new AccessAdministrationEndpoints.AccessTenantResponse(2, "Tenant B")]);
+        tenants.Should().BeEquivalentTo([
+            new AccessAdministrationEndpoints.AccessTenantResponse(1, "Tenant A"),
+            new AccessAdministrationEndpoints.AccessTenantResponse(2, "Tenant B")]);
         using var denied = await client.GetAsync("/api/v2/access/permissions?tenantId=2");
         denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }

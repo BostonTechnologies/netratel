@@ -30,6 +30,8 @@
   <ItemGroup>
     <None Include="../../../docs/operations/authorization-api-routes.tsv" Link="authorization-api-routes.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../../docs/operations/authorization-managed-operations.tsv" Link="authorization-managed-operations.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../docs/operations/authorization-mcp-operator-operations.tsv" Link="authorization-mcp-operator-operations.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../docs/operations/authorization-web-actions.tsv" Link="authorization-web-actions.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../../docs/operations/authorization-web-pages.tsv" Link="authorization-web-pages.tsv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="ResolveNativeProofIntegrationSource" BeforeTargets="GetAssemblyAttributes">
