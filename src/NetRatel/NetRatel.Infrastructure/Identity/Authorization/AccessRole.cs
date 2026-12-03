@@ -11,6 +11,8 @@ public sealed class AccessRole
     public string? Description { get; set; }
     public bool IsBuiltIn { get; set; }
     public bool IsInstanceAdministratorRole { get; set; }
+    public int? TenantId { get; set; }
+    public DateTimeOffset? ArchivedAtUtc { get; set; }
     public int DelegationRank { get; set; }
     public long Revision { get; set; } = 1;
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

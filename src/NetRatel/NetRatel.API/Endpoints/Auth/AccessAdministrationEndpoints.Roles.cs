@@ -1,0 +1,207 @@
+using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
+using NetRatel.Infrastructure.Identity;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Access;
+
+namespace NetRatel.API.Endpoints.Auth;
+
+public static partial class AccessAdministrationEndpoints
+{
+    private static void MapRoleLifecycle(RouteGroupBuilder group)
+    {
+        var roles = group.MapGroup("/roles").RequireAuthorization("InteractiveAccount");
+        roles.MapPost("", CreateRoleAsync).Produces<AccessRoleResponse>(StatusCodes.Status201Created);
+        roles.MapPut("/{roleId}", UpdateRoleAsync).Produces<AccessRoleResponse>();
+        roles.MapPost("/{roleId}/clone", CloneRoleAsync).Produces<AccessRoleResponse>(StatusCodes.Status201Created);
+        roles.MapGet("/{roleId}/impact", ReadRoleImpactAsync).Produces<RoleImpactResponse>();
+        roles.MapPost("/{roleId}/archive", ArchiveRoleAsync).Produces<AccessRoleResponse>();
+        roles.MapDelete("/{roleId}", DeleteRoleAsync);
+        group.MapGet("/principals/{principalId}/effective", InspectEffectiveAccessAsync)
+            .RequireAuthorization("InteractiveAccount").Produces<EffectiveAccessInspection>();
+    }
+
+    private static Task<IResult> CreateRoleAsync(CreateAccessRoleRequest request, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, OrchestratorDbContext app, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct) =>
+        invariant.ExecuteDestructiveMutationAsync(token => AddRoleAsync(request, actor, db, app, access, http, clock, token), ct);
+
+    private static async Task<IResult> AddRoleAsync(CreateAccessRoleRequest request, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, OrchestratorDbContext app, IEffectiveAccessService access, HttpContext http,
+        TimeProvider clock, CancellationToken ct)
+    {
+        if (!await CanManageAssignmentsAsync(actor, null, request.TenantId, db, access, ct).ConfigureAwait(false)) return Results.Forbid();
+        if (request.TenantId is int tenant && !await app.Tenants.AnyAsync(item => item.Id == tenant && item.DeletedAtUtc == null, ct).ConfigureAwait(false))
+            return Results.NotFound();
+        if (PreparedRole(request) is not { } role) return InvalidRole();
+        if (!await CanManageAssignmentsAsync(actor, role, request.TenantId, db, access, ct).ConfigureAwait(false)) return Results.Forbid();
+        if (await db.AccessRoles.AnyAsync(candidate => candidate.TenantId == role.TenantId && candidate.Name == role.Name, ct).ConfigureAwait(false))
+            return Results.Conflict(new { error = "role_name_exists" });
+        db.AccessRoles.Add(role);
+        var response = ToResponse(role);
+        IdentityAccessAudit.Record(db, http, clock, role.Id, role.TenantId, "role.created", null, response, role.Revision);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return Results.Created($"/api/v2/access/roles/{role.Id}", response);
+    }
+
+    private static async Task<IResult> UpdateRoleAsync(string roleId, UpdateAccessRoleRequest request, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct)
+    {
+        return await invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            var role = await ReadManageableRoleAsync(roleId, request.TenantId, actor, db, access, token).ConfigureAwait(false);
+            if (role is null) return Results.NotFound();
+            if (role.IsBuiltIn || role.ArchivedAtUtc.HasValue || role.Revision != request.ExpectedRevision)
+                return Results.Conflict(new { error = "role_not_editable" });
+            if (PreparedRole(new(request.Name, request.Description, request.DelegationRank, role.TenantId, request.Permissions)) is not { } proposed)
+                return InvalidRole();
+            if (!await CanManageAssignmentsAsync(actor, proposed, role.TenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+            if (!await IsInstanceAdministratorAsync(actor, access, token).ConfigureAwait(false))
+            {
+                var actorId = actor.FindFirst("netratel_principal_id")?.Value;
+                if (await db.PrincipalRoleAssignments.AnyAsync(assignment => assignment.RoleId == roleId && assignment.PrincipalId == actorId, token)
+                        .ConfigureAwait(false) || await db.AccessGroupRoleAssignments.AnyAsync(assignment => assignment.RoleId == roleId &&
+                        db.AccessGroupMemberships.Any(member => member.GroupId == assignment.GroupId && member.PrincipalId == actorId), token)
+                        .ConfigureAwait(false)) return Results.Forbid();
+            }
+            if (await db.AccessRoles.AnyAsync(candidate => candidate.Id != roleId && candidate.TenantId == role.TenantId &&
+                    candidate.Name == proposed.Name, token).ConfigureAwait(false)) return Results.Conflict(new { error = "role_name_exists" });
+            if (!SupportsTenant(proposed) && (await db.PrincipalRoleAssignments.AnyAsync(assignment => assignment.RoleId == roleId && assignment.TenantId.HasValue, token)
+                    .ConfigureAwait(false) || await db.AccessGroupRoleAssignments.AnyAsync(assignment => assignment.RoleId == roleId, token).ConfigureAwait(false)))
+                return Results.Conflict(new { error = "role_has_tenant_assignments" });
+
+            var before = ToResponse(role);
+            role.Name = proposed.Name;
+            role.Description = proposed.Description;
+            role.DelegationRank = proposed.DelegationRank;
+            role.Revision++;
+            var permissions = proposed.Permissions.Select(permission => permission.Permission).ToHashSet(StringComparer.Ordinal);
+            foreach (var existing in role.Permissions.ToArray())
+            {
+                if (!permissions.Remove(existing.Permission)) role.Permissions.Remove(existing);
+            }
+            foreach (var permission in permissions) role.Permissions.Add(new() { Permission = permission });
+            var response = ToResponse(role);
+            IdentityAccessAudit.Record(db, http, clock, role.Id, role.TenantId, "role.updated", before, response, role.Revision);
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            return Results.Ok(response);
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> CloneRoleAsync(string roleId, CloneAccessRoleRequest request, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, OrchestratorDbContext app, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct)
+    {
+        return await invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            var source = await ReadVisibleRoleAsync(roleId, request.TenantId, actor, db, access, token).ConfigureAwait(false);
+            if (source is null || source.ArchivedAtUtc.HasValue) return Results.NotFound();
+            if (source.Revision != request.ExpectedRevision) return Results.Conflict(new { error = "role_changed" });
+            return await AddRoleAsync(new(request.Name, source.Description, Math.Min(source.DelegationRank, 999), request.TenantId,
+                source.Permissions.Select(permission => permission.Permission).ToArray()), actor, db, app, access, http, clock, token).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> ReadRoleImpactAsync(string roleId, int? tenantId, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct)
+    {
+        var role = await ReadManageableRoleAsync(roleId, tenantId, actor, db, access, ct).ConfigureAwait(false);
+        return role is null ? Results.NotFound() : Results.Ok(await RoleImpactAsync(role, db, ct).ConfigureAwait(false));
+    }
+
+    private static Task<IResult> ArchiveRoleAsync(string roleId, int? tenantId, long expectedRevision, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct) =>
+        RetireRoleAsync(roleId, tenantId, expectedRevision, archive: true, actor, db, access, invariant, http, clock, ct);
+
+    private static Task<IResult> DeleteRoleAsync(string roleId, int? tenantId, long expectedRevision, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct) =>
+        RetireRoleAsync(roleId, tenantId, expectedRevision, archive: false, actor, db, access, invariant, http, clock, ct);
+
+    private static async Task<IResult> RetireRoleAsync(string roleId, int? tenantId, long expectedRevision, bool archive,
+        ClaimsPrincipal actor, NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct)
+    {
+        return await invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            var role = await ReadManageableRoleAsync(roleId, tenantId, actor, db, access, token).ConfigureAwait(false);
+            if (role is null) return Results.NotFound();
+            if (role.IsBuiltIn || role.Revision != expectedRevision || archive && role.ArchivedAtUtc.HasValue)
+                return Results.Conflict(new { error = "role_not_editable" });
+            var impact = await RoleImpactAsync(role, db, token).ConfigureAwait(false);
+            if (!archive && (impact.DirectAssignments > 0 || impact.GroupAssignments > 0)) return Results.Conflict(impact);
+            var before = ToResponse(role);
+            if (archive)
+            {
+                role.ArchivedAtUtc = clock.GetUtcNow();
+                role.Revision++;
+            }
+            else db.AccessRoles.Remove(role);
+            var after = archive ? ToResponse(role) : null;
+            IdentityAccessAudit.Record(db, http, clock, role.Id, role.TenantId, archive ? "role.archived" : "role.deleted", before, after, role.Revision);
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            return archive ? Results.Ok(after) : Results.NoContent();
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> InspectEffectiveAccessAsync(string principalId, int? tenantId, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, OrchestratorDbContext tenants, IEffectiveAccessService access, HttpContext http, CancellationToken ct)
+    {
+        if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, ct).ConfigureAwait(false)) return Results.Forbid();
+        if (tenantId is int scope && !await tenants.Tenants.AnyAsync(tenant => tenant.Id == scope && tenant.DeletedAtUtc == null, ct)
+                .ConfigureAwait(false)) return Results.NotFound();
+        if (!await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false) &&
+            !await db.TenantMemberships.AnyAsync(membership => membership.PrincipalId == principalId && membership.TenantId == tenantId, ct)
+                .ConfigureAwait(false)) return Results.NotFound();
+        if (!await db.ApplicationPrincipals.AnyAsync(principal => principal.Id == principalId, ct).ConfigureAwait(false)) return Results.NotFound();
+        http.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(await access.InspectAsync(principalId, tenantId, ct).ConfigureAwait(false));
+    }
+
+    private static async Task<AccessRole?> ReadManageableRoleAsync(string id, int? tenantId, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct)
+    {
+        var role = await ReadVisibleRoleAsync(id, tenantId, actor, db, access, ct).ConfigureAwait(false);
+        return role?.TenantId == tenantId ? role : null;
+    }
+
+    private static async Task<AccessRole?> ReadVisibleRoleAsync(string id, int? tenantId, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct)
+    {
+        if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, ct).ConfigureAwait(false)) return null;
+        var role = await db.AccessRoles.Include(candidate => candidate.Permissions).SingleOrDefaultAsync(candidate =>
+            candidate.Id == id && (candidate.TenantId == null || candidate.TenantId == tenantId), ct).ConfigureAwait(false);
+        return role is not null && await CanManageAssignmentsAsync(actor, role, tenantId, db, access, ct).ConfigureAwait(false) ? role : null;
+    }
+
+    private static async Task<RoleImpactResponse> RoleImpactAsync(AccessRole role, NetRatelIdentityDbContext db, CancellationToken ct) => new(role.Id,
+        role.Revision, await db.PrincipalRoleAssignments.CountAsync(assignment => assignment.RoleId == role.Id, ct).ConfigureAwait(false),
+        await db.AccessGroupRoleAssignments.CountAsync(assignment => assignment.RoleId == role.Id, ct).ConfigureAwait(false));
+
+    private static AccessRole? PreparedRole(CreateAccessRoleRequest request)
+    {
+        var name = request.Name?.Trim();
+        var description = request.Description?.Trim();
+        if (string.IsNullOrEmpty(name) || name.Length > 128 || description?.Length > 512 || request.DelegationRank is < 0 or >= 1000)
+            return null;
+        var permissions = (request.Permissions ?? []).ToHashSet(StringComparer.Ordinal);
+        if (permissions.Count == 0 || !permissions.IsSubsetOf(NetRatelPermissions.All)) return null;
+        var role = new AccessRole { Name = name, Description = description, TenantId = request.TenantId, DelegationRank = request.DelegationRank };
+        foreach (var permission in permissions) role.Permissions.Add(new() { Permission = permission });
+        return role.TenantId.HasValue && !SupportsTenant(role) ? null : role;
+    }
+
+    private static bool SupportsTenant(AccessRole role) => !role.IsInstanceAdministratorRole && role.Permissions.All(permission =>
+        NetRatelPermissionCatalog.ById.TryGetValue(permission.Permission, out var definition) && (definition.Scopes & PermissionScope.Tenant) != 0);
+
+    private static IResult InvalidRole() => Results.ValidationProblem(new Dictionary<string, string[]>
+        { ["role"] = ["Provide a role name, a valid delegation rank, and known permissions supported by the scope."] });
+
+    public sealed record UpdateAccessRoleRequest(int? TenantId, long ExpectedRevision, string Name, string? Description,
+        int DelegationRank, IReadOnlyList<string> Permissions);
+    public sealed record CloneAccessRoleRequest(int? TenantId, long ExpectedRevision, string Name);
+    public sealed record RoleImpactResponse(string RoleId, long Revision, int DirectAssignments, int GroupAssignments);
+}

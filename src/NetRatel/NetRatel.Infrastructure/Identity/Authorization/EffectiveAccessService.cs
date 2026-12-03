@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.Infrastructure.Identity.Authorization;
 
@@ -37,6 +38,9 @@ public interface IEffectiveAccessService
         Task.FromResult(false);
 
     Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default);
+
+    Task<EffectiveAccessInspection> InspectAsync(string principalId, int? tenantId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
 }
 
 public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfiguration configuration, TimeProvider? clock = null) : IEffectiveAccessService
@@ -125,10 +129,8 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             }
         }
 
-        var assignments = await db.PrincipalRoleAssignments
-            .AsNoTracking()
-            .Where(assignment => assignment.PrincipalId == principalId &&
-                (assignment.TenantId == null || assignment.TenantId == tenantId))
+        var assignments = await DirectAssignments(principalId)
+            .Where(assignment => assignment.TenantId == null || assignment.TenantId == tenantId)
             .Select(assignment => new
             {
                 assignment.TenantId,
@@ -142,6 +144,14 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             .SelectMany(assignment => assignment.Permissions)
             .Where(NetRatelPermissions.All.Contains)
             .ToHashSet(StringComparer.Ordinal);
+        if (tenantId is int tenant)
+        {
+            var groupPermissions = await GroupAssignments(principalId)
+                .Where(assignment => assignment.Group!.TenantId == tenant)
+                .SelectMany(assignment => assignment.Role!.Permissions.Select(permission => permission.Permission))
+                .ToArrayAsync(cancellationToken).ConfigureAwait(false);
+            permissions.UnionWith(groupPermissions.Where(NetRatelPermissions.All.Contains));
+        }
         var assignedInstanceAdministrator = assignments.Any(assignment =>
             assignment.TenantId is null && assignment.IsInstanceAdministratorRole);
         var administrator = localInstanceAdministrator || assignedInstanceAdministrator || externalOperator;
@@ -204,15 +214,79 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             return authorized.ToArray();
         }
 
-        return await db.PrincipalRoleAssignments.AsNoTracking()
-            .Where(assignment => assignment.PrincipalId == instance.PrincipalId && assignment.TenantId != null)
-            .Where(assignment => !db.Users.Any(user => user.PrincipalId == assignment.PrincipalId && !user.IsEnabled))
+        if (await db.Users.AsNoTracking().AnyAsync(user => user.PrincipalId == instance.PrincipalId && !user.IsEnabled, cancellationToken)
+                .ConfigureAwait(false)) return [];
+
+        var direct = DirectAssignments(instance.PrincipalId).Where(assignment => assignment.TenantId != null)
             .Where(assignment => assignment.Role!.Permissions.Any(rolePermission => rolePermission.Permission == permission))
-            .Select(assignment => assignment.TenantId!.Value)
+            .Select(assignment => assignment.TenantId!.Value);
+        var groups = GroupAssignments(instance.PrincipalId)
+            .Where(assignment => assignment.Role!.Permissions.Any(rolePermission => rolePermission.Permission == permission))
+            .Select(assignment => assignment.Group!.TenantId);
+        return await direct.Concat(groups)
             .Distinct()
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
     }
+
+    public async Task<EffectiveAccessInspection> InspectAsync(string principalId, int? tenantId, CancellationToken cancellationToken = default)
+    {
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([new("netratel_principal_id", principalId)], "NetclawSavedAuthority"));
+        var snapshot = await GetSnapshotAsync(principal, tenantId, cancellationToken).ConfigureAwait(false);
+        if (snapshot.Permissions.Count == 0) return new(principalId, tenantId, false, []);
+
+        var direct = await DirectAssignments(principalId)
+            .Where(assignment => assignment.TenantId == null || assignment.TenantId == tenantId)
+            .SelectMany(assignment => assignment.Role!.Permissions.Select(permission => new EffectiveAccessGrant(
+                permission.Permission, "Direct assignment", assignment.RoleId, assignment.Role.Name, null, null, assignment.TenantId)))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        if (tenantId is int tenant)
+        {
+            direct.AddRange(await GroupAssignments(principalId).Where(assignment => assignment.Group!.TenantId == tenant)
+                .SelectMany(assignment => assignment.Role!.Permissions.Select(permission => new EffectiveAccessGrant(
+                    permission.Permission, "Group inheritance", assignment.RoleId, assignment.Role.Name,
+                    assignment.GroupId, assignment.Group!.Name, tenant)))
+                .ToListAsync(cancellationToken).ConfigureAwait(false));
+        }
+        if (snapshot.IsInstanceAdministrator)
+        {
+            direct.AddRange(snapshot.Permissions.Select(permission => new EffectiveAccessGrant(permission,
+                "Instance administrator authority", null, null, null, null, null)));
+        }
+        return new(principalId, tenantId, snapshot.IsInstanceAdministrator,
+            direct.Where(grant => snapshot.Permissions.Contains(grant.Permission))
+                .OrderBy(grant => grant.Permission, StringComparer.Ordinal).ThenBy(grant => grant.Source, StringComparer.Ordinal).ToArray())
+        {
+            Constraints = snapshot.Permissions.Select(DescribeConstraint)
+                .Where(item => item.AdditionalPermissions.Count > 0 || item.AdditionalPolicy is not null)
+                .OrderBy(item => item.Permission, StringComparer.Ordinal).ToArray()
+        };
+    }
+
+    private static EffectiveAccessConstraint DescribeConstraint(string permission) => new(permission,
+        NetRatelPermissionCatalog.ById[permission].Dependencies ?? [], permission switch
+        {
+            NetRatelPermissions.RemoteSupport => "Remote support requires an eligible client, enabled support and a current attended session.",
+            NetRatelPermissions.RemoteSupportControl => "Control also requires tenant canary approval, compatible input capability and separate Windows consent.",
+            NetRatelPermissions.ComputerUseControl or NetRatelPermissions.ComputerUseView => "Computer Use applies provider, window, session ownership and review policies.",
+            NetRatelPermissions.SensorRun => "Sensor probes require tenant target policy and client eligibility.",
+            NetRatelPermissions.JobManagement or NetRatelPermissions.ScriptExecute or NetRatelPermissions.TerminalAccess =>
+                "Execution can require current target, session, review or run-as admission.",
+            NetRatelPermissions.SecretUse or NetRatelPermissions.SecretReveal or NetRatelPermissions.RunAs =>
+                "Secret and run-as requests apply resource, credential and session restrictions.",
+            NetRatelPermissions.McpConnectivityTest => "The reviewed MCP control-plane policy must admit the exact bounded probe.",
+            _ => null
+        });
+
+    private IQueryable<PrincipalRoleAssignment> DirectAssignments(string principalId) => db.PrincipalRoleAssignments.AsNoTracking()
+        .Where(assignment => assignment.PrincipalId == principalId && assignment.Role!.ArchivedAtUtc == null &&
+            (assignment.Role.TenantId == null || assignment.Role.TenantId == assignment.TenantId));
+
+    private IQueryable<AccessGroupRoleAssignment> GroupAssignments(string principalId) => db.AccessGroupRoleAssignments.AsNoTracking()
+        .Where(assignment => assignment.Role!.ArchivedAtUtc == null && !assignment.Role.IsInstanceAdministratorRole &&
+            (assignment.Role.TenantId == null || assignment.Role.TenantId == assignment.Group!.TenantId))
+        .Where(assignment => db.AccessGroupMemberships.Any(member => member.GroupId == assignment.GroupId && member.PrincipalId == principalId) &&
+            db.TenantMemberships.Any(membership => membership.PrincipalId == principalId && membership.TenantId == assignment.Group!.TenantId));
 
     public async Task<bool> HasInstancePermissionAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default)
     {

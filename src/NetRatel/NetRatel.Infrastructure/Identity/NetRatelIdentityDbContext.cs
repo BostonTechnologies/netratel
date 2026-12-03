@@ -21,6 +21,9 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
     public DbSet<TenantMembership> TenantMemberships => Set<TenantMembership>();
     public DbSet<TenantMembershipInvitation> TenantMembershipInvitations => Set<TenantMembershipInvitation>();
     public DbSet<IdentityAccessAuditEvent> IdentityAccessAuditEvents => Set<IdentityAccessAuditEvent>();
+    public DbSet<AccessGroup> AccessGroups => Set<AccessGroup>();
+    public DbSet<AccessGroupMembership> AccessGroupMemberships => Set<AccessGroupMembership>();
+    public DbSet<AccessGroupRoleAssignment> AccessGroupRoleAssignments => Set<AccessGroupRoleAssignment>();
     public DbSet<IntegrationPairingRequest> IntegrationPairingRequests => Set<IntegrationPairingRequest>();
     public DbSet<HttpHostSetupRequest> HttpHostSetupRequests => Set<HttpHostSetupRequest>();
     public DbSet<IntegrationCredential> IntegrationCredentials => Set<IntegrationCredential>();
@@ -83,7 +86,8 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(role => role.Name).HasMaxLength(128).IsRequired();
             entity.Property(role => role.Description).HasMaxLength(512);
             entity.Property(role => role.Revision).HasDefaultValue(1L).IsConcurrencyToken();
-            entity.HasIndex(role => role.Name).IsUnique();
+            entity.HasIndex(role => role.Name).IsUnique().HasFilter("\"TenantId\" IS NULL");
+            entity.HasIndex(role => new { role.TenantId, role.Name }).IsUnique();
             entity.HasIndex(role => new { role.IsBuiltIn, role.DelegationRank });
         });
 
@@ -143,6 +147,37 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(item => item.Action).HasMaxLength(64);
             entity.Property(item => item.Reason).HasMaxLength(512);
             entity.HasIndex(item => new { item.TenantId, item.OccurredAtUtc });
+        });
+
+        builder.Entity<AccessGroup>(entity =>
+        {
+            entity.ToTable("AccessGroups", table => table.HasCheckConstraint("CK_AccessGroups_TenantId", "\"TenantId\" > 0"));
+            entity.HasKey(group => group.Id);
+            entity.Property(group => group.Id).HasMaxLength(32);
+            entity.Property(group => group.Name).HasMaxLength(128);
+            entity.Property(group => group.Revision).HasDefaultValue(1L).IsConcurrencyToken();
+            entity.HasIndex(group => new { group.TenantId, group.Name }).IsUnique();
+        });
+
+        builder.Entity<AccessGroupMembership>(entity =>
+        {
+            entity.ToTable("AccessGroupMemberships");
+            entity.HasKey(membership => new { membership.GroupId, membership.PrincipalId });
+            entity.Property(membership => membership.GroupId).HasMaxLength(32);
+            entity.Property(membership => membership.PrincipalId).HasMaxLength(32);
+            entity.HasIndex(membership => membership.PrincipalId);
+            entity.HasOne(membership => membership.Group).WithMany().HasForeignKey(membership => membership.GroupId);
+            entity.HasOne<ApplicationPrincipal>().WithMany().HasForeignKey(membership => membership.PrincipalId);
+        });
+
+        builder.Entity<AccessGroupRoleAssignment>(entity =>
+        {
+            entity.ToTable("AccessGroupRoleAssignments");
+            entity.HasKey(assignment => new { assignment.GroupId, assignment.RoleId });
+            entity.Property(assignment => assignment.GroupId).HasMaxLength(32);
+            entity.Property(assignment => assignment.RoleId).HasMaxLength(32);
+            entity.HasOne(assignment => assignment.Group).WithMany().HasForeignKey(assignment => assignment.GroupId);
+            entity.HasOne(assignment => assignment.Role).WithMany().HasForeignKey(assignment => assignment.RoleId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<HttpHostSetupRequest>(entity =>
