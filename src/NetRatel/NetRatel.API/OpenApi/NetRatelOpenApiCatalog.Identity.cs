@@ -102,6 +102,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Removes the membership and its direct tenant grants within the caller's delegation ceiling."),
                 new("POST", "/roles", "Create a scoped role",
                     "Creates a role with the requested permissions in a scope the caller can administer."),
+                new("GET", "/roles/{roleId}", "Read a role definition",
+                    "Returns the role visible in the requested access scope, including its revision and archived state."),
                 new("PUT", "/roles/{roleId}", "Update a custom role",
                     "Updates the role at its expected revision within its owning scope and the caller's delegation ceiling."),
                 new("POST", "/roles/{roleId}/clone", "Clone a visible role",

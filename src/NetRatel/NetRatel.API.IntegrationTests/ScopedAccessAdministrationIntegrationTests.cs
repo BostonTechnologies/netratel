@@ -48,6 +48,9 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
             new AccessAdministrationEndpoints.CreateAccessRoleRequest($"Observer {suffix}", "Synthetic role", 10, tenant.Id, [NetRatelPermissions.TelemetryRead]), ct);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var role = await ReadAsync<AccessAdministrationEndpoints.AccessRoleResponse>(created);
+        var retrieved = await tenantAdmin.GetFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse>(created.Headers.Location, ct);
+        Assert.Equal(role.Id, retrieved!.Id);
+        Assert.Equal(role.Revision, retrieved.Revision);
         var rolePath = $"/api/v2/access/roles/{role.Id}";
         var roleQuery = $"?tenantId={tenant.Id}&expectedRevision={role.Revision}";
         var edit = new AccessAdministrationEndpoints.UpdateAccessRoleRequest(tenant.Id, role.Revision, role.Name, role.Description, 10,

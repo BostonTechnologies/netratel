@@ -13,6 +13,7 @@ public static partial class AccessAdministrationEndpoints
     {
         var roles = group.MapGroup("/roles").RequireAuthorization("InteractiveAccount");
         group.MapPost("/roles", CreateRoleAsync).RequireAuthorization("InteractiveAccount").Produces<AccessRoleResponse>(StatusCodes.Status201Created);
+        roles.MapGet("/{roleId}", ReadRoleAsync).Produces<AccessRoleResponse>();
         roles.MapPut("/{roleId}", UpdateRoleAsync).Produces<AccessRoleResponse>();
         roles.MapPost("/{roleId}/clone", CloneRoleAsync).Produces<AccessRoleResponse>(StatusCodes.Status201Created);
         roles.MapGet("/{roleId}/impact", ReadRoleImpactAsync).Produces<RoleImpactResponse>();
@@ -44,7 +45,9 @@ public static partial class AccessAdministrationEndpoints
         var response = ToResponse(role);
         IdentityAccessAudit.Record(db, http, clock, role.Id, role.TenantId, "role.created", null, response, role.Revision);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return Results.Created($"/api/v2/access/roles/{role.Id}", response);
+        var location = $"/api/v2/access/roles/{role.Id}";
+        if (role.TenantId is int ownerTenant) location += $"?tenantId={ownerTenant}";
+        return Results.Created(location, response);
     }
 
     private static async Task<IResult> UpdateRoleAsync(string roleId, UpdateAccessRoleRequest request, ClaimsPrincipal actor,
@@ -111,6 +114,13 @@ public static partial class AccessAdministrationEndpoints
     {
         var role = await ReadManageableRoleAsync(roleId, tenantId, actor, db, access, ct).ConfigureAwait(false);
         return role is null ? Results.NotFound() : Results.Ok(await RoleImpactAsync(role, db, ct).ConfigureAwait(false));
+    }
+
+    private static async Task<IResult> ReadRoleAsync(string roleId, int? tenantId, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct)
+    {
+        var role = await ReadVisibleRoleAsync(roleId, tenantId, actor, db, access, ct).ConfigureAwait(false);
+        return role is null ? Results.NotFound() : Results.Ok(ToResponse(role));
     }
 
     private static Task<IResult> ArchiveRoleAsync(string roleId, int? tenantId, long expectedRevision, ClaimsPrincipal actor,
