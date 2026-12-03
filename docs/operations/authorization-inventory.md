@@ -26,6 +26,8 @@ Handler reference notes identify permission constants and admission calls to
 inspect at the recorded source, including calls reached from multiple route
 families. Pending entries still require a review of the full decision path,
 its compatibility treatment and its positive and negative regression coverage.
+Request references identify the test files that exercise a matching HTTP method
+and path. Check their assertions before marking authorization coverage complete.
 
 The four v1 telemetry compatibility reads and streams use the instance fallback
 policy. Their per-Client routes filter the projection by a compatibility
