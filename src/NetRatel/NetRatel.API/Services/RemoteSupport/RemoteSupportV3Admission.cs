@@ -133,7 +133,7 @@ internal sealed class RemoteSupportV3Admission(
         await using var scope = scopeFactory.CreateAsyncScope();
         var branding = scope.ServiceProvider.GetRequiredService<IDeploymentBrandingService>();
         var effective = await branding.GetEffectiveAsync(ct).ConfigureAwait(false);
-        return Label(effective.OrganizationName, "NetRatel");
+        return Label(effective.OrganizationName.Value, "NetRatel");
     }
 
     public static string Label(string? display, string fallback) =>
