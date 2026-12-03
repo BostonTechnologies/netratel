@@ -72,7 +72,22 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
                     await writer.ConfigureAwait(false);
                     break;
                 }
-                if (!await read.ConfigureAwait(false)) break;
+                bool received;
+                try
+                {
+                    received = await read.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (heartbeat.IsCancellationRequested && !edge.Token.IsCancellationRequested)
+                {
+                    throw HeartbeatExpired();
+                }
+
+                if (!received)
+                {
+                    if (heartbeat.IsCancellationRequested && !edge.Token.IsCancellationRequested)
+                        throw HeartbeatExpired();
+                    break;
+                }
                 var frame = input.Current;
                 if (!admission.Allows(client.TenantId))
                     throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support control is disabled by policy."));
@@ -100,6 +115,9 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
             }
         }
     }
+
+    private static RpcException HeartbeatExpired() =>
+        new(new(StatusCode.DeadlineExceeded, "Remote Support V3 inventory heartbeat timed out."));
 
     private static async Task WriteCommandsAsync(RemoteSupportV3ControlEdge edge,
         IServerStreamWriter<RemoteSupportV3GatewayControl> output)
