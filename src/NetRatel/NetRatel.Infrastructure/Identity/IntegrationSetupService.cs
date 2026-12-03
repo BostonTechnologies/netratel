@@ -18,7 +18,8 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
     private DateTimeOffset UtcNow => (clock ?? TimeProvider.System).GetUtcNow();
 
     public async Task ReviewAsync(ClaimsPrincipal principal, IntegrationCredentialCreateRequest request,
-        IReadOnlyList<McpIntegrationPolicy> approved, CancellationToken ct)
+        IReadOnlyList<McpIntegrationPolicy> approved, CancellationToken ct,
+        McpOperatorEnvironment environment = McpOperatorEnvironment.Production)
     {
         if (principal.FindFirstValue("netratel_principal_id") is not { } owner ||
             !await access.AuthorizeAsync(principal, NetRatelPermissions.McpPolicyAdministration, null, ct).ConfigureAwait(false))
@@ -36,7 +37,22 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
         {
             if (policy.ExistingPolicyId is not null || policy.ExpectedVersion is not null)
                 throw IntegrationCredentialGrantValidationException.Invalid("policies", "integration_policy_invalid", policy.TenantId);
-            ResolvePolicyOperations(policy, Permissions(request, policy.TenantId), request.ExpiresAtUtc, UtcNow);
+            var operations = ResolvePolicyOperations(policy, Permissions(request, policy.TenantId), request.ExpiresAtUtc, UtcNow);
+            if (policy.TargetSelector is not null)
+            {
+                var selector = ResolvePolicyTarget(policy);
+                try
+                {
+                    await policies.ValidateDraftAsync(new(policy.Name, environment, policy.Effect, 0,
+                        new(McpOperatorPrincipalSelectorKind.OAuthClientId, "integration-setup-review"), selector, null,
+                        policy.Families, null, policy.Constraints, policy.ExpiresAtUtc, null) { Operations = operations }, owner, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (ArgumentException)
+                {
+                    throw IntegrationCredentialGrantValidationException.Invalid("policies", "integration_policy_target_invalid", policy.TenantId);
+                }
+            }
         }
     }
 
@@ -53,7 +69,7 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
         // Use one transaction for authority, tenant availability, policies and the handoff.
         application.Database.SetDbConnection(identity.Database.GetDbConnection(), contextOwnsConnection: false);
         await using var enlistment = await application.Database.UseTransactionAsync(transaction.GetDbTransaction(), ct).ConfigureAwait(false);
-        await ReviewAsync(principal, request, approved, ct).ConfigureAwait(false);
+        await ReviewAsync(principal, request, approved, ct, environment).ConfigureAwait(false);
         var existing = await identity.IntegrationSetupAttempts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id.ToString("N"), ct).ConfigureAwait(false);
         if (existing is not null)
         {
@@ -76,7 +92,7 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
             {
                 await policies.CreateAsync(new(policy.Name, environment, policy.Effect, 0,
                     new(McpOperatorPrincipalSelectorKind.OAuthClientId, created.CredentialId),
-                    new(policy.TenantId == 0 ? McpOperatorTargetSelectorKind.ControlPlane : McpOperatorTargetSelectorKind.Tenant, policy.TenantId),
+                    ResolvePolicyTarget(policy),
                     null, policy.Families, null, IntegrationAllAccessReconciliation.Stamp(policy.Constraints, permissions), policy.ExpiresAtUtc, null, "integration-setup:" + id.ToString("N"))
                 {
                     IntegrationCredentialId = created.CredentialId, Resource = request.Resource,
@@ -101,6 +117,17 @@ public sealed class IntegrationSetupService(NetRatelIdentityDbContext identity, 
 
     private static IReadOnlyList<string> Permissions(IntegrationCredentialCreateRequest request, int tenantId) =>
         tenantId == 0 ? request.InstancePermissions ?? [] : request.Grants.Where(g => g.TenantId == tenantId).Select(g => g.Permission).ToArray();
+
+    internal static McpOperatorTargetSelector ResolvePolicyTarget(McpIntegrationPolicy policy)
+    {
+        var kind = policy.TenantId == 0 ? McpOperatorTargetSelectorKind.ControlPlane : McpOperatorTargetSelectorKind.Tenant;
+        if (policy.TargetSelector is not { } selector) return new(kind, policy.TenantId);
+        if (selector.Kind != kind || selector.TenantId != policy.TenantId || selector.AgentId is not null ||
+            selector.ClientTag is not null || (policy.TenantId == 0 && (selector.AgentIds is not null || selector.ClientTags is not null)) ||
+            selector.AgentIds is { Count: 0 } || selector.ClientTags is { Count: 0 })
+            throw IntegrationCredentialGrantValidationException.Invalid("policies", "integration_policy_target_invalid", policy.TenantId);
+        return selector;
+    }
 
     public async Task AcknowledgeAsync(string owner, string requestId, CancellationToken ct)
     {

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using NetRatel.Shared.Operations;
 
 namespace NetRatel.Application.Operations;
@@ -7,6 +8,8 @@ public sealed record McpIntegrationPolicy(int TenantId, string Name, McpOperator
     McpOperatorOperationFamily Families, McpOperatorConstraints Constraints, DateTimeOffset ExpiresAtUtc)
 {
     public IReadOnlyList<string>? Operations { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public McpOperatorTargetSelector? TargetSelector { get; init; }
     public Guid? ExistingPolicyId { get; init; }
     public long? ExpectedVersion { get; init; }
     public McpOperatorPolicyLifecycleState? LifecycleState { get; init; }

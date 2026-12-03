@@ -29,6 +29,7 @@ public sealed record IntegrationPairingFailure(string Code, string Stage, string
         "integration_grants_invalid" => "Choose at least one permission. Remove unknown or duplicate grants and select each permission in its intended scope.",
         "integration_tenant_unavailable" => "One or more selected tenants are unavailable. Remove those tenants and review the remaining access.",
         "integration_policy_invalid" => "Review the base policy in the affected scope. Choose supported operation families and operations, and fill in any limits those operations require.",
+        "integration_policy_target_invalid" => "Review the target scope. Choose existing clients from the selected tenant and at least one tag when tag matching is enabled.",
         "integration_policies_required" => "Review and approve one base policy for every granted scope.",
         "integration_policy_expiry_invalid" => "Enter a future UTC policy expiry within the credential lifetime, with at most six fractional digits.",
         "integration_expiry_invalid" => "Enter a future credential expiry within twelve calendar months. Use an exact UTC instant with at most six fractional digits.",
@@ -66,7 +67,7 @@ public sealed record IntegrationPairingFailure(string Code, string Stage, string
 
     public static bool IsKnownCode(string? code) => code is
         "integration_tenant_capacity" or "integration_grant_capacity" or "integration_scope_capacity" or "integration_request_capacity" or
-        "integration_grants_invalid" or "integration_tenant_unavailable" or "integration_policy_invalid" or "integration_policies_required" or
+        "integration_grants_invalid" or "integration_tenant_unavailable" or "integration_policy_invalid" or "integration_policy_target_invalid" or "integration_policies_required" or
         "integration_policy_expiry_invalid" or "integration_expiry_invalid" or "integration_name_invalid" or "integration_resource_invalid" or
         "integration_purpose_invalid" or "integration_setup_invalid" or "integration_setup_conflict" or "integration_setup_unavailable" or
         "review_code_invalid" or "review_destination_unconfigured" or "review_credential_unavailable" or "review_resource_mismatch" or "review_service_unavailable" or "review_request_expired" or "review_credential_expiry_passed" or "review_request_not_pending" or

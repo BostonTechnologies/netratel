@@ -25,7 +25,15 @@
                             <MudExpansionPanel Text="Selected permissions">@foreach(var permission in scope.Permissions) { <MudText Typo="Typo.body2" Class="mb-1">@permission.Label</MudText> }</MudExpansionPanel>
                             @if(policy is not null) {
                                 <MudExpansionPanel Expanded="true" Text="@policy.Name">
-                                    <MudText Typo="Typo.body2">@(scope.TenantId is null ? "Selected server scope" : "All eligible current and newly enrolled clients in this tenant; no profile is required for unrestricted policies.")</MudText>
+                                    @if (policy.TargetSelector is { AgentIds: not null } or { ClientTags: not null })
+                                    {
+                                        @if (policy.TargetSelector.AgentIds is { } clients)
+                                        { <MudText Typo="Typo.body2">Selected clients (@clients.Count) · @string.Join(", ", clients)</MudText> }
+                                        @if (policy.TargetSelector.ClientTags is { } tags)
+                                        { <MudText Typo="Typo.body2">@(policy.TargetSelector.AgentIds is null ? "Match" : "AND match") any tag · @string.Join(", ", tags)</MudText> }
+                                    }
+                                    else
+                                    { <MudText Typo="Typo.body2">@(scope.TenantId is null ? "Selected server scope" : "All eligible current and newly enrolled clients in this tenant; no profile is required for unrestricted policies.")</MudText> }
                                     <MudText Typo="Typo.body2">@policy.Families</MudText><MudText Typo="Typo.caption">Expires @IntegrationCredentialExpiry.Format(policy.ExpiresAtUtc)</MudText>
                                     @if (policy.Constraints.Unrestricted)
                                     {

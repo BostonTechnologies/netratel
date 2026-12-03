@@ -36,7 +36,11 @@ public sealed record ReviewedMcpAccessRequest(string RequestId, string Status, s
 
 /// <summary>Secret-free policy review across transports; the exact saved plan remains the authority.</summary>
 public sealed record ReviewedMcpBasePolicy(int TenantId, string Name, string Effect, string Families,
-    DateTimeOffset ExpiresAtUtc, IReadOnlyList<string> Operations, IReadOnlyDictionary<string, string> Limits);
+    DateTimeOffset ExpiresAtUtc, IReadOnlyList<string> Operations, IReadOnlyDictionary<string, string> Limits)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<Guid>? SelectedClients { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? SelectedTags { get; init; }
+}
 
 public sealed record ReviewedMcpAccessAdmission(ReviewedMcpAccessTarget Target, string RequiredScope,
     IReadOnlyList<string> RequiredRoles, bool ApplicationGrantConfigured, bool TenantVisible, bool? PolicyAllowed,
