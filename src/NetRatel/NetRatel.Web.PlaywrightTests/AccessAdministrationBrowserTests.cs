@@ -44,6 +44,12 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         var headerAfter = await workspaceHeader.BoundingBoxAsync();
         Assert.Equal(headerBefore!.Y, headerAfter!.Y, precision: 1);
 
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Assignments", Exact = true }).ClickAsync();
+        var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
+        await assignments.GetByTestId("access-user-example-principal").ClickAsync();
+        await Assertions.Expect(assignments.GetByTestId("access-assignment-scope")).ToHaveTextAsync("Example tenant");
+        await CaptureAsync(page, $"access-assignments-{width}");
+
         await page.Locator(".access-workspace .mud-tab").GetByText("Roles & permissions", new() { Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "New role", Exact = true }).ClickAsync();
         var dialog = page.GetByRole(AriaRole.Dialog);
@@ -79,11 +85,13 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.Locator(".access-workspace .mud-tab").GetByText("Audit", new() { Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "View change" }).ClickAsync();
         await Assertions.Expect(page.GetByText("Revision 2", new() { Exact = false })).ToBeVisibleAsync();
+        await CaptureAsync(page, $"access-audit-{width}");
     }
 
     private static async Task CaptureAsync(IPage page, string name)
     {
-        if (Environment.GetEnvironmentVariable("NETRATEL_ACCESS_UI_EVIDENCE_DIR") is not { Length: > 0 } directory) return;
+        if (Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") is not { Length: > 0 } root) return;
+        var directory = Path.Combine(root, "access-administration");
         Directory.CreateDirectory(directory);
         await page.ScreenshotAsync(new() { Path = Path.Combine(directory, name + ".png"), Animations = ScreenshotAnimations.Disabled });
     }
