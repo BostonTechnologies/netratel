@@ -37,6 +37,15 @@ public sealed class McpOperatorPolicyAdministrationEndpointTests
         policyRoute.Metadata.GetOrderedMetadata<IAuthorizeData>()
             .Select(metadata => metadata.Policy)
             .Should().Contain("McpOperatorPolicyAdmin");
+
+        foreach (var route in new[] { "/directory/{tenantId:int}/clients", "/directory/{tenantId:int}/clients/identities", "/directory/{tenantId:int}/tags" })
+        {
+            var picker = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
+                .OfType<RouteEndpoint>()
+                .Single(endpoint => endpoint.RoutePattern.RawText?.TrimEnd('/') == "/api/v2/mcp-operator" + route);
+            picker.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(metadata => metadata.Policy)
+                .Should().Contain("McpOperatorPolicyAdmin").And.Contain("InteractiveAccount");
+        }
     }
 
     [Fact]

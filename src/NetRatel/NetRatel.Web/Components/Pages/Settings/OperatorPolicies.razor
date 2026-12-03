@@ -8,6 +8,7 @@
 @inject IMcpOperatorPolicyApiService PolicyApi
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@inject IDialogService Dialogs
 @inject ILogger<OperatorPolicies> Logger
 
 <PageTitle>MCP operator policies</PageTitle>
@@ -154,40 +155,126 @@
             @if (_editing && _preview is null)
             {
                 <div data-testid="policy-editor">
-                    <MudText Typo="Typo.subtitle1">Identity and access scope</MudText>
-                    <MudText Typo="Typo.body2">Expiry uses an explicit UTC offset. One path or shell per line. Empty previously defined grants stay empty; unchanged limits are preserved.</MudText>
-                    <MudGrid Class="mt-1">
-                        <MudItem xs="12" md="6"><MudTextField Label="Policy name" @bind-Value="_editor.Name" Disabled="_busy" /></MudItem>
-                        <MudItem xs="6" md="3"><MudSelect T="McpOperatorPolicyEffect" Label="Effect" @bind-Value="_editor.Effect" Disabled="_busy">@foreach (var effect in Enum.GetValues<McpOperatorPolicyEffect>()) { <MudSelectItem Value="effect">@effect</MudSelectItem> }</MudSelect></MudItem>
-                        <MudItem xs="6" md="3"><MudNumericField T="int" Label="Priority" @bind-Value="_editor.Priority" Min="-10000" Max="10000" Disabled="_busy" /></MudItem>
-                        <MudItem xs="12" md="4"><MudSelect T="McpOperatorPrincipalSelectorKind" Label="Principal type" Value="_editor.PrincipalKind" ValueChanged="PrincipalKindChanged" Disabled="@(_busy || _editor.IntegrationCredentialId is not null || _editor.ParentPolicyId is not null)">@foreach (var kind in Enum.GetValues<McpOperatorPrincipalSelectorKind>()) { <MudSelectItem Value="kind">@kind</MudSelectItem> }</MudSelect></MudItem>
-                        <MudItem xs="12" md="8"><MudAutocomplete T="string" Label="Principal" Value="_editor.PrincipalValue" ValueChanged="@((string value) => _editor.PrincipalValue = value)" SearchFunc="SearchPrincipalsAsync" ToStringFunc="PrincipalOptionName" Disabled="@(_busy || _editor.IntegrationCredentialId is not null || _editor.ParentPolicyId is not null)" CoerceValue="false" HelperText="Choose a known identity. Unresolved existing values are preserved." /></MudItem>
-                        <MudItem xs="12" md="4"><MudSelect T="McpOperatorTargetSelectorKind" Label="Target selector" @bind-Value="_editor.TargetKind" Disabled="@(_busy || _editExisting)">@foreach (var kind in Enum.GetValues<McpOperatorTargetSelectorKind>()) { <MudSelectItem Value="kind">@kind</MudSelectItem> }</MudSelect></MudItem>
-                        <MudItem xs="12" md="3"><MudAutocomplete T="int?" Label="Tenant" Value="@((int?)_editor.TenantId)" ValueChanged="EditorTenantChangedAsync" SearchFunc="SearchTenantsAsync" ToStringFunc="TenantOptionName" Disabled="@(_busy || _editExisting || _editor.ParentPolicyId is not null || _editor.TargetKind == McpOperatorTargetSelectorKind.ControlPlane)" /></MudItem>
-                        <MudItem xs="12" md="5"><MudAutocomplete T="string" Label="Client" Value="_editor.AgentId" ValueChanged="@((string value) => _editor.AgentId = value)" SearchFunc="SearchClientsAsync" ToStringFunc="ClientOptionName" CoerceValue="false" Disabled="@(_busy || _editExisting || _editor.TargetKind != McpOperatorTargetSelectorKind.ExactAgent)" /></MudItem>
-                        @if (_editor.TargetKind == McpOperatorTargetSelectorKind.ClientTag) { <MudItem xs="12"><MudAutocomplete T="string" Label="Client tag" Value="_editor.ClientTag" ValueChanged="@((string value) => _editor.ClientTag = value)" SearchFunc="SearchTagsAsync" Disabled="@(_busy || _editExisting)" /></MudItem> }
-                        <MudItem xs="12" md="6"><MudSelect T="McpOperatorTargetClassification?" Label="Classification filter" @bind-Value="_editor.Classification" Clearable="true" Disabled="_busy">@foreach (var classification in Enum.GetValues<McpOperatorTargetClassification>().Where(value => value != McpOperatorTargetClassification.Unknown)) { <MudSelectItem T="McpOperatorTargetClassification?" Value="@((McpOperatorTargetClassification?)classification)">@classification</MudSelectItem> }</MudSelect></MudItem>
-                        <MudItem xs="12" md="6"><MudSelect T="McpOperatorOperationFamily" Label="Operation families" MultiSelection="true" @bind-SelectedValues="_editor.Families" Disabled="_busy">@foreach (var family in OperatorPolicyDraftEditor.OperationFamilies) { <MudSelectItem Value="family">@family</MudSelectItem> }</MudSelect></MudItem>
-                        <MudItem xs="12"><MudAutocomplete T="string" @ref="_operationPicker" Label="Add catalog operation" Value="@(string.IsNullOrEmpty(_editor.Operation) ? "" : _editor.Operation)" ValueChanged="AddOperation" SearchFunc="SearchOperationsAsync" CoerceValue="false" Disabled="_busy" ResetValueOnEmptyText="true" />
-                            <MudText Typo="Typo.caption">@(_editor.Operations is null ? "Existing family-wide selection" : $"{_editor.Operations.Count} selected operations")</MudText>
-                            @if (_editor.Operations is { Count: > 0 }) { <MudExpansionPanels Elevation="0"><MudExpansionPanel Text="Inspect selected operations"><MudStack Row="true" Wrap="Wrap.Wrap">@foreach(var op in _editor.Operations) { <MudChip T="string" OnClose="@(() => RemoveOperation(op))">@op</MudChip> }</MudStack></MudExpansionPanel></MudExpansionPanels> }
-                            <MudButton Size="Size.Small" OnClick="@(() => { _editor.Operations = []; _editor.Operation = ""; })" Disabled="_busy">Choose a new operation selection</MudButton>
-                            @if (_editor.TargetKind == McpOperatorTargetSelectorKind.Tenant) {
-                                <MudAutocomplete T="string" @ref="_clientPicker" Label="Add client exception (optional; all clients when empty)" Value="@(string.Empty)" ValueChanged="AddClient" SearchFunc="SearchClientsAsync" ToStringFunc="ClientOptionName" CoerceValue="false" Disabled="_busy" />
-                                <MudStack Row="true" Wrap="Wrap.Wrap">@foreach(var client in _editor.AgentIds ?? []) { <MudChip T="string" OnClose="@(() => RemoveClient(client))">@ClientOptionName(client.ToString())</MudChip> }</MudStack>
-                                <MudSelect T="string" Label="Client tags (optional)" MultiSelection="true" SelectedValues="@(_editor.ClientTags ?? [])" SelectedValuesChanged="@(tags => _editor.ClientTags = tags.Any() ? tags.ToArray() : null)" Disabled="_busy">@foreach(var tag in _directory.Tags.Concat(_editor.ClientTags ?? []).Distinct()) { <MudSelectItem Value="tag">@tag</MudSelectItem> }</MudSelect>
-                            }</MudItem>
-                        <MudItem xs="12"><MudText Typo="Typo.subtitle1" Class="mt-3">Paths and execution bounds</MudText></MudItem>
-                        <MudItem xs="12" md="6"><MudTextField Label="Exact working directories" Lines="3" @bind-Value="_editor.WorkingDirectories" Disabled="_busy" data-testid="policy-working-directories" HelperText="/tmp does not include /tmp/example; add each required directory." /></MudItem>
-                        <MudItem xs="12" md="6"><MudSelect T="string" Label="Allowed shells" MultiSelection="true" SelectedValues="EditorShells" SelectedValuesChanged="@(shells => _editor.Shells = string.Join('\n', shells))" Disabled="_busy">@foreach(var shell in KnownShells) { <MudSelectItem Value="shell">@shell</MudSelectItem> }</MudSelect></MudItem>
-                        <MudItem xs="12" md="6"><MudTextField Label="Read roots" Lines="3" @bind-Value="_editor.ReadRoots" Disabled="_busy" /></MudItem>
-                        <MudItem xs="12" md="6"><MudTextField Label="Write roots" Lines="3" @bind-Value="_editor.WriteRoots" Disabled="_busy" /></MudItem>
-                        <MudItem xs="12"><MudText Typo="Typo.subtitle1" Class="mt-3">Validity and review</MudText></MudItem>
-                        <MudItem xs="12" md="6"><MudTextField Label="Expires at (UTC offset or Z)" @bind-Value="_editor.ExpiresAt" Disabled="_busy" Placeholder="2030-04-01T10:00:00Z" /></MudItem>
-                        <MudItem xs="12" md="6"><MudTextField Label="Review by (UTC offset or Z)" @bind-Value="_editor.ReviewBy" Disabled="_busy" /></MudItem>
-                        <MudItem xs="12"><MudTextField Label="Audit / change reference" @bind-Value="_editor.AuditReference" Disabled="_busy" /></MudItem>
-                    </MudGrid>
-                    <details class="policy-detail-section"><summary>Limits and confirmation requirements</summary><OperatorPolicyLimitsEditor @bind-Value="_editor.Constraints" Disabled="_busy" /></details>
+                    <MudTabs @bind-ActivePanelIndex="_editorPanel" KeepPanelsAlive="true" MinimumTabWidth="0" Elevation="0"
+                             Rounded="true" TabPanelsClass="pt-4" Class="policy-editor-tabs">
+                        <MudTabPanel Text="Identity" Icon="@Icons.Material.Outlined.Key">
+                            <MudGrid Spacing="2">
+                                <MudItem xs="12"><MudTextField Label="Policy name" @bind-Value="_editor.Name" Disabled="_busy" /></MudItem>
+                                <MudItem xs="12" md="4"><MudSelect T="McpOperatorPrincipalSelectorKind" Label="Principal type" Value="_editor.PrincipalKind" ValueChanged="PrincipalKindChanged" Disabled="@(_busy || _editor.IntegrationCredentialId is not null || _editor.ParentPolicyId is not null)">@foreach (var kind in Enum.GetValues<McpOperatorPrincipalSelectorKind>()) { <MudSelectItem Value="kind">@kind</MudSelectItem> }</MudSelect></MudItem>
+                                <MudItem xs="12" md="8"><MudAutocomplete T="string" Label="Principal" Value="_editor.PrincipalValue" ValueChanged="@((string value) => _editor.PrincipalValue = value)" SearchFunc="SearchPrincipalsAsync" ToStringFunc="PrincipalOptionName" Disabled="@(_busy || _editor.IntegrationCredentialId is not null || _editor.ParentPolicyId is not null)" CoerceValue="false" /></MudItem>
+                                <MudItem xs="6" md="4"><MudSelect T="McpOperatorPolicyEffect" Label="Effect" @bind-Value="_editor.Effect" Disabled="_busy">@foreach (var effect in Enum.GetValues<McpOperatorPolicyEffect>()) { <MudSelectItem Value="effect">@effect</MudSelectItem> }</MudSelect></MudItem>
+                                <MudItem xs="6" md="4"><MudNumericField T="int" Label="Priority" @bind-Value="_editor.Priority" Min="-10000" Max="10000" Disabled="_busy" /></MudItem>
+                                <MudItem xs="12" md="4"><MudTextField T="string" Label="Environment" Value="@_editor.Environment.ToString()" ReadOnly="true" /></MudItem>
+                                <MudItem xs="12" md="6"><MudTextField Label="Expires at (UTC offset or Z)" @bind-Value="_editor.ExpiresAt" Disabled="_busy" Placeholder="2030-04-01T10:00:00Z" /></MudItem>
+                                <MudItem xs="12" md="6"><MudTextField Label="Review by (UTC offset or Z)" @bind-Value="_editor.ReviewBy" Disabled="_busy" /></MudItem>
+                                <MudItem xs="12"><MudTextField Label="Audit / change reference" @bind-Value="_editor.AuditReference" Disabled="_busy" /></MudItem>
+                            </MudGrid>
+                        </MudTabPanel>
+
+                        <MudTabPanel Text="Targets" Icon="@Icons.Material.Outlined.Dns">
+                            <MudStack Spacing="3">
+                                <MudGrid Spacing="2">
+                                    <MudItem xs="12" md="6"><MudSelect T="McpOperatorTargetSelectorKind" Label="Target selector" @bind-Value="_editor.TargetKind" Disabled="@(_busy || _editExisting)">@foreach (var kind in Enum.GetValues<McpOperatorTargetSelectorKind>()) { <MudSelectItem Value="kind">@TargetLabel(kind)</MudSelectItem> }</MudSelect></MudItem>
+                                    <MudItem xs="12" md="6"><MudAutocomplete T="int?" Label="Tenant" Value="@((int?)_editor.TenantId)" ValueChanged="EditorTenantChangedAsync" SearchFunc="SearchTenantsAsync" ToStringFunc="TenantOptionName" Disabled="@(_busy || _editExisting || _editor.ParentPolicyId is not null || _editor.TargetKind is McpOperatorTargetSelectorKind.ControlPlane or McpOperatorTargetSelectorKind.DevelopmentEnvironment)" /></MudItem>
+                                </MudGrid>
+                                @if (_editor.TargetKind == McpOperatorTargetSelectorKind.Tenant)
+                                {
+                                    <div>
+                                        <MudText Typo="Typo.subtitle2">Target scope</MudText>
+                                        <MudRadioGroup T="PolicyTenantTargetScope" @bind-Value="_editor.TenantScope" Disabled="_busy">
+                                            <MudStack Spacing="0">
+                                                <MudRadio T="PolicyTenantTargetScope" Value="PolicyTenantTargetScope.AllClients" Dense="true">All clients in this tenant</MudRadio>
+                                                <MudRadio T="PolicyTenantTargetScope" Value="PolicyTenantTargetScope.SelectedClients" Dense="true">Selected clients only</MudRadio>
+                                                <MudRadio T="PolicyTenantTargetScope" Value="PolicyTenantTargetScope.MatchingTags" Dense="true">Clients matching selected tags</MudRadio>
+                                                <MudRadio T="PolicyTenantTargetScope" Value="PolicyTenantTargetScope.ClientsAndTags" Dense="true">Selected clients AND matching tags</MudRadio>
+                                            </MudStack>
+                                        </MudRadioGroup>
+                                    </div>
+                                }
+                                @if (_editor.TargetKind == McpOperatorTargetSelectorKind.ExactAgent || _editor.UsesSelectedClients)
+                                {
+                                    <MudPaper Outlined="true" Elevation="0" Class="pa-3">
+                                        <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                                            <MudText Typo="Typo.subtitle2">@(_editor.TargetKind == McpOperatorTargetSelectorKind.ExactAgent ? "Exact client" : $"Selected clients ({_editor.AgentIds?.Count ?? 0})")</MudText>
+                                            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Dns" OnClick="ChooseClientsAsync"
+                                                       Disabled="@(_busy || _editor.TenantId <= 0 || (_editExisting && _editor.TargetKind == McpOperatorTargetSelectorKind.ExactAgent))">Select clients</MudButton>
+                                        </MudStack>
+                                        @if (_editor.TargetKind == McpOperatorTargetSelectorKind.ExactAgent)
+                                        {
+                                            <MudText Typo="Typo.body2">@ClientOptionName(_editor.AgentId)</MudText>
+                                        }
+                                        else
+                                        {
+                                            <MudStack Row="true" Wrap="Wrap.Wrap">
+                                                @foreach (var client in _editor.AgentIds ?? [])
+                                                {
+                                                    <MudChip T="Guid" Size="Size.Small" OnClose="@(() => _editor.AgentIds = (_editor.AgentIds ?? []).Where(id => id != client).ToArray())" Disabled="_busy" @key="client">@ClientOptionName(client.ToString())</MudChip>
+                                                }
+                                            </MudStack>
+                                        }
+                                    </MudPaper>
+                                }
+                                @if (_editor.UsesMatchingTags)
+                                {
+                                    <MudPaper Outlined="true" Elevation="0" Class="pa-3">
+                                        <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                                            <MudText Typo="Typo.subtitle2">Selected tags (@(_editor.ClientTags?.Count ?? 0))</MudText>
+                                            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="ChooseTagsAsync" Disabled="@(_busy || _editor.TenantId <= 0)">Select tags</MudButton>
+                                        </MudStack>
+                                        <MudStack Row="true" Wrap="Wrap.Wrap">
+                                            @foreach (var tag in _editor.ClientTags ?? [])
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Disabled="_busy" OnClose="@(() => _editor.ClientTags = (_editor.ClientTags ?? []).Where(value => value != tag).ToArray())" @key="tag">@tag</MudChip>
+                                            }
+                                        </MudStack>
+                                        <MudText Typo="Typo.caption">Matches any selected tag in the client's policy target profile.</MudText>
+                                    </MudPaper>
+                                }
+                                @if (_editor.TargetKind == McpOperatorTargetSelectorKind.ClientTag)
+                                {
+                                    <MudAutocomplete T="string" Label="Client tag" Value="_editor.ClientTag" ValueChanged="@((string value) => _editor.ClientTag = value)" SearchFunc="SearchTagsAsync" Disabled="@(_busy || _editExisting)" />
+                                }
+                                <MudSelect T="McpOperatorTargetClassification?" Label="Target classification (optional)" @bind-Value="_editor.Classification" Clearable="true" Disabled="_busy"
+                                           HelperText="A classification filter requires a matching policy target profile.">
+                                    @foreach (var classification in Enum.GetValues<McpOperatorTargetClassification>().Where(value => value != McpOperatorTargetClassification.Unknown))
+                                    {
+                                        <MudSelectItem T="McpOperatorTargetClassification?" Value="@((McpOperatorTargetClassification?)classification)">@classification</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </MudStack>
+                        </MudTabPanel>
+
+                        <MudTabPanel Text="Operations" Icon="@Icons.Material.Outlined.Checklist">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                                <div><MudText Typo="Typo.subtitle2">@(_editor.Effect == McpOperatorPolicyEffect.Allow ? "Allowed operations" : "Denied operations")</MudText><MudText Typo="Typo.body2">@OperationSelectionSummary</MudText></div>
+                                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Search" OnClick="ChooseOperationsAsync" Disabled="_busy">Choose operations</MudButton>
+                            </MudStack>
+                        </MudTabPanel>
+
+                        <MudTabPanel Text="Execution identity" Icon="@Icons.Material.Outlined.Lock">
+                            <MudText Typo="Typo.subtitle2">Existing execution behavior</MudText>
+                            <MudGrid Spacing="2" Class="mt-1">
+                                <MudItem xs="12" md="6"><MudTextField Label="Exact working directories" Lines="3" @bind-Value="_editor.WorkingDirectories" Disabled="_busy" data-testid="policy-working-directories" HelperText="Add each allowed working directory." /></MudItem>
+                                <MudItem xs="12" md="6"><MudSelect T="string" Label="Allowed shells" MultiSelection="true" SelectedValues="EditorShells" SelectedValuesChanged="@(shells => _editor.Shells = string.Join('\n', shells))" Disabled="_busy">@foreach (var shell in KnownShells) { <MudSelectItem Value="shell">@shell</MudSelectItem> }</MudSelect></MudItem>
+                                <MudItem xs="12" md="6"><MudTextField Label="Read roots" Lines="3" @bind-Value="_editor.ReadRoots" Disabled="_busy" /></MudItem>
+                                <MudItem xs="12" md="6"><MudTextField Label="Write roots" Lines="3" @bind-Value="_editor.WriteRoots" Disabled="_busy" /></MudItem>
+                            </MudGrid>
+                            <details class="policy-detail-section"><summary>Limits and confirmation requirements</summary><OperatorPolicyLimitsEditor @bind-Value="_editor.Constraints" Disabled="_busy" /></details>
+                        </MudTabPanel>
+
+                        <MudTabPanel Text="Review" Icon="@Icons.Material.Outlined.VerifiedUser">
+                            <MudSimpleTable Dense="true" Elevation="0">
+                                <tbody>
+                                    <tr><th scope="row">Policy</th><td>@_editor.Name · @_editor.Effect</td></tr>
+                                    <tr><th scope="row">Tenant</th><td>@TenantName(_editor.TenantId)</td></tr>
+                                    <tr><th scope="row">Targets</th><td>@DraftTargetSummary</td></tr>
+                                    <tr><th scope="row">Operations</th><td>@OperationSelectionSummary</td></tr>
+                                    <tr><th scope="row">Execution identity</th><td>Existing execution behavior</td></tr>
+                                    <tr><th scope="row">Expiry</th><td>@_editor.ExpiresAt</td></tr>
+                                </tbody>
+                            </MudSimpleTable>
+                        </MudTabPanel>
+                    </MudTabs>
                 </div>
             }
             @if (_preview is { } preview && _prepared is { } prepared)
@@ -195,8 +282,27 @@
                 <div data-testid="policy-preview-review">
                     <MudText Typo="Typo.h6">Confirm @prepared.Action.ToString().ToLowerInvariant()</MudText>
                     <MudText Typo="Typo.body2">@(prepared.PolicyId is { } id ? $"Policy {id} · expected version {prepared.ExpectedVersion}" : "New policy")</MudText>
-                    @if (prepared.Draft is { } draft) { <PolicyDefinitionView Draft="draft" TenantName="@TenantName(draft.TargetSelector.TenantId)" PrincipalName="@PrincipalName(draft.PrincipalSelector)" ClientNames="@ClientsLabel(draft.TargetSelector)" /> }
+                    @if ((preview.Review?.Proposed ?? prepared.Draft) is { } draft) { <PolicyDefinitionView Draft="draft" TenantName="@TenantName(draft.TargetSelector.TenantId)" PrincipalName="@PrincipalName(draft.PrincipalSelector)" ClientNames="@ClientsLabel(draft.TargetSelector)" /> }
                     else if (_selected is { } current) { <PolicyDefinitionView Draft="@ToDraft(current)" TenantName="@TenantName(current.TargetSelector.TenantId)" PrincipalName="@PrincipalName(current.PrincipalSelector)" ClientNames="@ClientsLabel(current.TargetSelector)" /> }
+                    @if (preview.Review is { } review)
+                    {
+                        <details class="policy-detail-section">
+                            <summary>Catalogue changes · @review.AddedOperations.Count added · @review.RemovedOperations.Count removed</summary>
+                            <MudSimpleTable Dense="true" Elevation="0">
+                                <tbody>
+                                    <tr><th scope="row">Added</th><td>@(review.AddedOperations.Count > 0 ? string.Join(", ", review.AddedOperations) : "None")</td></tr>
+                                    <tr><th scope="row">Removed</th><td>@(review.RemovedOperations.Count > 0 ? string.Join(", ", review.RemovedOperations) : "None")</td></tr>
+                                </tbody>
+                            </MudSimpleTable>
+                        </details>
+                        @if (review.Saved is { } saved)
+                        {
+                            <details class="policy-detail-section">
+                                <summary>Saved policy before this change</summary>
+                                <PolicyDefinitionView Draft="saved" TenantName="@TenantName(saved.TargetSelector.TenantId)" PrincipalName="@PrincipalName(saved.PrincipalSelector)" ClientNames="@ClientsLabel(saved.TargetSelector)" />
+                            </details>
+                        }
+                    }
                     <MudAlert Severity="Severity.Info" Class="mt-3">@StateChangeDescription(prepared.Action) Preview expires @preview.ExpiresAtUtc.ToUniversalTime().ToString("u"). Correlation: @preview.CorrelationId.</MudAlert>
                     <MudCheckBox T="bool" @bind-Value="_confirmed" Label="I reviewed the exact principal, target, bounds and expiry above." Disabled="_busy" data-testid="policy-confirm-checkbox" />
                 </div>
@@ -218,6 +324,10 @@
             else if (_editing)
             {
                 <MudButton OnClick="CancelEditing" Disabled="_busy">Cancel</MudButton>
+                @if (_editExisting)
+                {
+                    <MudButton OnClick="EditPolicy" Disabled="_busy">Reset</MudButton>
+                }
                 <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="PreviewDraftAsync" Disabled="_busy" data-testid="policy-preview">Preview exact change</MudButton>
             }
             else

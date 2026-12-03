@@ -36,7 +36,11 @@ public sealed record ReviewedMcpAccessRequest(string RequestId, string Status, s
 
 /// <summary>Secret-free policy review across transports; the exact saved plan remains the authority.</summary>
 public sealed record ReviewedMcpBasePolicy(int TenantId, string Name, string Effect, string Families,
-    DateTimeOffset ExpiresAtUtc, IReadOnlyList<string> Operations, IReadOnlyDictionary<string, string> Limits);
+    DateTimeOffset ExpiresAtUtc, IReadOnlyList<string> Operations, IReadOnlyDictionary<string, string> Limits)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<Guid>? SelectedClients { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? SelectedTags { get; init; }
+}
 
 public sealed record ReviewedMcpAccessAdmission(ReviewedMcpAccessTarget Target, string RequiredScope,
     IReadOnlyList<string> RequiredRoles, bool ApplicationGrantConfigured, bool TenantVisible, bool? PolicyAllowed,
@@ -67,12 +71,20 @@ public sealed record CredentialMcpAdmission(string CredentialId, DateTimeOffset 
     IReadOnlyList<ReviewedMcpAccessAdmission> EffectiveAdmission, IReadOnlyList<string> RemainingPrerequisites, string NextAction)
 {
     public bool TargetsTruncated { get; init; }
+    public IReadOnlyList<CredentialMcpPolicy> LinkedPolicies { get; init; } = [];
     public IReadOnlyList<CredentialMcpPolicy> MatchingPolicies { get; init; } = [];
     public NetRatel.Infrastructure.Identity.IntegrationCredentialOwner? Owner { get; init; }
 }
 
 public sealed record CredentialMcpPolicy(Guid PolicyId, string Environment, int TenantId, Guid? AgentId,
-    string? Operation, string Effect, DateTimeOffset? ExpiresAtUtc, DateTimeOffset? ReviewByUtc, long Version);
+    string? Operation, string Effect, DateTimeOffset? ExpiresAtUtc, DateTimeOffset? ReviewByUtc, long Version)
+{
+    public string? Name { get; init; }
+    public string? TenantName { get; init; }
+    public string? LifecycleState { get; init; }
+    public Guid? ParentPolicyId { get; init; }
+    public string? TargetScope { get; init; }
+}
 
 /// <summary>The credential authority persists UTC instants at microsecond resolution. Submitted instants are never rounded.</summary>
 public static class ReviewedMcpAccessExpiry

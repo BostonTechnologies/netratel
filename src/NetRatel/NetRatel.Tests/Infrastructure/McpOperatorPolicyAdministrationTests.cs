@@ -80,6 +80,26 @@ public sealed class McpOperatorPolicyAdministrationTests
     }
 
     [Fact]
+    public async Task Empty_operation_snapshot_round_trips_and_removes_the_previous_catalogue_selection()
+    {
+        await using var db = CreateDb();
+        var administration = new McpOperatorPolicyAdministration(db);
+        var actor = "policy-admin@example.test";
+        var original = Draft(new(McpOperatorPrincipalSelectorKind.OidcGroup, "incident-responders")) with { Operation = null };
+        var saved = await administration.CreateAsync(original, actor, Ct);
+        var empty = saved.ToDraft() with { Operations = [] };
+
+        var review = McpOperatorPolicyChangeReview.Compare(saved, empty);
+        var updated = await administration.ReplaceAsync(saved.PolicyId, saved.Version, empty, actor, Ct);
+
+        review.AddedOperations.Should().BeEmpty();
+        review.RemovedOperations.Should().NotBeEmpty();
+        updated.Operations.Should().NotBeNull().And.BeEmpty();
+        updated.OperationFamily.Should().Be(saved.OperationFamily);
+        McpOperatorPolicyChangeReview.Compare(updated, updated.ToDraft()).RemovedOperations.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task PolicyLifecycle_UsesExplicitVersionsAndRetainsDisabledAndRevokedPolicyForAudit()
     {
         await using var db = CreateDb();

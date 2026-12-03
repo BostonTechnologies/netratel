@@ -1,0 +1,78 @@
+@using NetRatel.Application.Operations
+@using NetRatel.Web.Services.OperatorPolicy
+@inject IDialogService Dialogs
+
+<MudStack Spacing="2" Class="mt-3">
+    <MudSelect T="PolicyTenantTargetScope" Label="Target scope" Value="Mode" ValueChanged="ChangeMode"
+               Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="Disabled">
+        <MudSelectItem Value="PolicyTenantTargetScope.AllClients">All clients in this tenant</MudSelectItem>
+        <MudSelectItem Value="PolicyTenantTargetScope.SelectedClients">Selected clients only</MudSelectItem>
+        <MudSelectItem Value="PolicyTenantTargetScope.MatchingTags">Clients matching selected tags</MudSelectItem>
+        <MudSelectItem Value="PolicyTenantTargetScope.ClientsAndTags">Selected clients AND matching tags</MudSelectItem>
+    </MudSelect>
+    @if (Value?.AgentIds is { } clients)
+    {
+        <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center">
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="Disabled" OnClick="ChooseClientsAsync">Select clients</MudButton>
+            <MudText Typo="Typo.body2">@(clients.Count == 0 ? "Select at least one client." : $"{clients.Count} selected clients")</MudText>
+        </MudStack>
+    }
+    @if (Value?.ClientTags is { } tags)
+    {
+        <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center">
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="Disabled" OnClick="ChooseTagsAsync">Select tags</MudButton>
+            <MudText Typo="Typo.body2">@(tags.Count == 0 ? "Select at least one tag." : $"Any of {string.Join(", ", tags)}")</MudText>
+        </MudStack>
+    }
+</MudStack>
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public McpOperatorTargetSelector? Value { get; set; }
+    [Parameter] public EventCallback<McpOperatorTargetSelector> ValueChanged { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+
+    private PolicyTenantTargetScope Mode => (Value?.AgentIds, Value?.ClientTags) switch
+    {
+        (not null, not null) => PolicyTenantTargetScope.ClientsAndTags,
+        (not null, null) => PolicyTenantTargetScope.SelectedClients,
+        (null, not null) => PolicyTenantTargetScope.MatchingTags,
+        _ => PolicyTenantTargetScope.AllClients
+    };
+
+    private Task ChangeMode(PolicyTenantTargetScope scope) => ValueChanged.InvokeAsync(new McpOperatorTargetSelector(McpOperatorTargetSelectorKind.Tenant, TenantId)
+    {
+        AgentIds = scope is PolicyTenantTargetScope.SelectedClients or PolicyTenantTargetScope.ClientsAndTags ? Value?.AgentIds ?? [] : null,
+        ClientTags = scope is PolicyTenantTargetScope.MatchingTags or PolicyTenantTargetScope.ClientsAndTags ? Value?.ClientTags ?? [] : null
+    });
+
+    private async Task ChooseClientsAsync()
+    {
+        if (Disabled || Value is not { AgentIds: { } clients } selector) return;
+        var parameters = new DialogParameters<PolicyClientDialog>
+        {
+            { dialog => dialog.TenantId, TenantId },
+            { dialog => dialog.Clients, clients }
+        };
+        var dialog = await Dialogs.ShowAsync<PolicyClientDialog>("Select clients", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Large, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (!Disabled && ReferenceEquals(Value, selector) && result is { Canceled: false, Data: IReadOnlyList<Guid> picked })
+            await ValueChanged.InvokeAsync(selector with { AgentIds = picked });
+    }
+
+    private async Task ChooseTagsAsync()
+    {
+        if (Disabled || Value is not { ClientTags: { } tags } selector) return;
+        var parameters = new DialogParameters<PolicyTagDialog>
+        {
+            { dialog => dialog.TenantId, TenantId },
+            { dialog => dialog.Tags, tags }
+        };
+        var dialog = await Dialogs.ShowAsync<PolicyTagDialog>("Select target tags", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (!Disabled && ReferenceEquals(Value, selector) && result is { Canceled: false, Data: string[] picked })
+            await ValueChanged.InvokeAsync(selector with { ClientTags = picked });
+    }
+}

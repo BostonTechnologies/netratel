@@ -3,16 +3,22 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using NetRatel.Application.Operations;
 using NetRatel.Shared.Connectivity;
+using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Infrastructure.Identity;
 
 namespace NetRatel.Web.Services.OperatorPolicy;
 
 public enum PolicyChangeAction { Create, Replace, Disable, Revoke, Delete }
-public sealed record PolicyCredentialOption(string Id, string Name, IntegrationCredentialPurpose Purpose);
+public sealed record PolicyCredentialOption(string Id, string Name, IntegrationCredentialPurpose Purpose)
+{
+    public IReadOnlyList<IntegrationPairingGrant> Grants { get; init; } = [];
+    public IReadOnlyList<string> InstancePermissions { get; init; } = [];
+}
 public sealed record PolicyAccountAuthority(string Subject, McpOperatorEnvironment Environment);
 public sealed record PolicyMutationPreview(string PlanToken, string IdempotencyKey, DateTimeOffset ExpiresAtUtc,
     McpOperatorConfirmationClass ConfirmationClass, int TenantId, Guid? AgentId, string CorrelationId)
 {
+    public McpOperatorPolicyChangeReview? Review { get; init; }
     public override string ToString() => $"Policy preview {CorrelationId}, expires {ExpiresAtUtc:O} (credentials redacted)";
 }
 public sealed record PolicyMutationResult(McpOperatorPolicy Policy, bool Replay, string CorrelationId);
@@ -25,6 +31,12 @@ public interface IMcpOperatorPolicyApiService
     Task<McpPolicyConsolidationPlan> ConfirmConsolidationAsync(string credentialId, string planToken, CancellationToken ct = default) => throw new NotSupportedException();
     Task<McpPolicyDirectory> GetDirectoryAsync(string? search, int? tenantId, CancellationToken ct = default) =>
         Task.FromResult(new McpPolicyDirectory([], [], [], [], false));
+    Task<JobNodePageDto> SearchClientsAsync(int tenantId, string search, int page, CancellationToken ct) =>
+        Task.FromResult(new JobNodePageDto([], page, 25, 0, null));
+    Task<IReadOnlyList<JobNodeInventoryDto>> ResolveClientsAsync(int tenantId, IReadOnlyList<Guid> agents, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<JobNodeInventoryDto>>([]);
+    async Task<IReadOnlyList<string>> SearchTagsAsync(int tenantId, string search, CancellationToken ct) =>
+        (await GetDirectoryAsync(search, tenantId, ct)).Tags;
     Task<PolicyAccountAuthority> GetAuthorityAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PolicyCredentialOption>> GetOwnedCredentialsAsync(CancellationToken cancellationToken = default);
     Task<McpOperatorPolicyPage> ListAsync(McpOperatorEnvironment environment, int? tenantId, CancellationToken cancellationToken = default);
@@ -53,6 +65,18 @@ public sealed class McpOperatorPolicyApiService(IHttpClientFactory clients) : IM
     }
     public Task<McpPolicyDirectory> GetDirectoryAsync(string? search, int? tenantId, CancellationToken ct = default) =>
         GetAsync<McpPolicyDirectory>($"/api/v2/mcp-operator/directory?search={Uri.EscapeDataString(search ?? "")}" + (tenantId is { } id ? $"&tenantId={id}" : ""), ct);
+
+    public Task<JobNodePageDto> SearchClientsAsync(int tenantId, string search, int page, CancellationToken ct) =>
+        GetAsync<JobNodePageDto>($"/api/v2/mcp-operator/directory/{tenantId}/clients?search={Uri.EscapeDataString(search)}&page={page}&pageSize=25", ct);
+
+    public async Task<IReadOnlyList<JobNodeInventoryDto>> ResolveClientsAsync(int tenantId, IReadOnlyList<Guid> agents, CancellationToken ct)
+    {
+        using var response = await Client.PostAsJsonAsync($"/api/v2/mcp-operator/directory/{tenantId}/clients/identities", agents, ct).ConfigureAwait(false);
+        return await ReadAsync<JobNodeInventoryDto[]>(response, ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<string>> SearchTagsAsync(int tenantId, string search, CancellationToken ct) =>
+        await GetAsync<string[]>($"/api/v2/mcp-operator/directory/{tenantId}/tags?search={Uri.EscapeDataString(search)}", ct).ConfigureAwait(false);
 
     public Task<PolicyAccountAuthority> GetAuthorityAsync(CancellationToken cancellationToken = default) =>
         GetAsync<PolicyAccountAuthority>($"{BasePath}/manage/self", cancellationToken);

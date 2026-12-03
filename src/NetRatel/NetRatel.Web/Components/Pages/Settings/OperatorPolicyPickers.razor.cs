@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using Microsoft.AspNetCore.WebUtilities;
 using NetRatel.Application.Operations;
+using NetRatel.Shared.Contracts.Jobs;
+using NetRatel.Web.Components.Shared.OperatorPolicy;
 using NetRatel.Web.Services.OperatorPolicy;
 
 namespace NetRatel.Web.Components.Pages.Settings;
@@ -14,7 +16,7 @@ public partial class OperatorPolicies
     private readonly List<(McpOperatorPolicy Policy, PreparedPolicyChange Change, PolicyMutationPreview Preview)> _bulkPlans = [];
     private readonly List<string> _bulkResults = [];
     private bool _bulkOpen, _bulkConfirmed;
-    private MudAutocomplete<string>? _operationPicker, _clientPicker;
+    private readonly Dictionary<Guid, JobNodeInventoryDto> _policyClients = [];
     private string _consolidationCredential = "";
     private McpPolicyConsolidationPlan? _consolidationPlan;
     private bool _consolidationConfirmed;
@@ -46,15 +48,24 @@ public partial class OperatorPolicies
     private string PrincipalName(McpOperatorPrincipalSelector selector) => _directory.Principals.FirstOrDefault(p => p.Kind == selector.Kind && p.Id == selector.Value) is { } p
         ? $"{p.Name} · {p.Detail}" : $"Unresolved {selector.Kind}: {selector.Value}";
     private string PrincipalOptionName(string? value) => string.IsNullOrEmpty(value) ? "" : PrincipalName(new(_editor.PrincipalKind, value));
-    private string ClientOptionName(string? value) => Guid.TryParse(value, out var id) && _directory.Clients.FirstOrDefault(c => c.Id == id) is { } client
-        ? $"{client.Name} · {id.ToString()[..8]}" : string.IsNullOrEmpty(value) ? "" : $"Unresolved client: {value}";
+    private string ClientOptionName(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        if (Guid.TryParse(value, out var id) && _policyClients.TryGetValue(id, out var client))
+            return $"{client.DisplayName} · {id.ToString()[..8]}" + (client.IsEnabled ? "" : $" · {client.UnavailableReason ?? "Unavailable"}");
+        return $"Unresolved client: {value}";
+    }
     private string ClientsLabel(McpOperatorTargetSelector selector)
     {
         if (selector.Kind == McpOperatorTargetSelectorKind.ControlPlane) return "Instance operations";
-        var clients = selector.AgentId is { } id ? ClientOptionName(id.ToString()) :
-            selector.AgentIds is { Count: > 0 } ids ? string.Join(", ", ids.Select(client => ClientOptionName(client.ToString()))) : "All clients in scope";
         var tags = (selector.ClientTag is { } tag ? new[] { tag } : []).Concat(selector.ClientTags ?? []).Distinct().ToArray();
-        return tags.Length == 0 ? clients : clients + " · tags: " + string.Join(", ", tags);
+        if (selector.AgentId is { } id) return ClientOptionName(id.ToString());
+        if (selector.AgentIds is { } ids)
+        {
+            var clients = ids.Count == 0 ? "0 selected clients" : string.Join(", ", ids.Select(client => ClientOptionName(client.ToString())));
+            return tags.Length == 0 ? clients : $"{clients} · AND matching any tag: {string.Join(", ", tags)}";
+        }
+        return tags.Length == 0 ? "All clients in scope" : $"Clients matching any tag: {string.Join(", ", tags)}";
     }
     private IReadOnlyCollection<string> EditorShells => _editor.Shells.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     private IEnumerable<string> KnownShells => McpIntegrationPolicyCatalog.BoundedDefaults.AllowedShells!.Concat(EditorShells).Distinct();
@@ -79,15 +90,9 @@ public partial class OperatorPolicies
         catch (HttpRequestException) { _error = "Could not load the identity directory. Your existing selection is retained."; throw; }
         return _directory.Principals.Where(p => p.Kind == _editor.PrincipalKind && (Match(p.Name, search) || Match(p.Id, search))).Select(p => p.Id);
     }
-    private async Task<IEnumerable<string>> SearchClientsAsync(string search, CancellationToken ct)
-    {
-        await LoadDirectoryAsync(search, _editor.TenantId, ct);
-        return _directory.Clients.Where(c => c.TenantId == _editor.TenantId && Match(c.Name, search)).Select(c => c.Id.ToString());
-    }
     private async Task<IEnumerable<string>> SearchTagsAsync(string search, CancellationToken ct)
     {
-        await LoadDirectoryAsync(search, _editor.TenantId, ct);
-        return _directory.Tags.Where(tag => Match(tag, search));
+        return _editor.TenantId > 0 ? await PolicyApi.SearchTagsAsync(_editor.TenantId, search, ct) : [];
     }
     private static Task<IEnumerable<string>> SearchAdmissionOperations(string search, CancellationToken ct) => Task.FromResult(
         McpOperatorOperationCatalog.Operations.Select(op => op.ToolName + "/" + op.OperationName).Where(op => Match(op, search)));
@@ -98,9 +103,6 @@ public partial class OperatorPolicies
         if (McpOperatorOperationCatalog.Find(tool, operation) is null) return;
         _admissionTool = tool; _admissionOperation = operation;
     }
-    private Task<IEnumerable<string>> SearchOperationsAsync(string search, CancellationToken ct) => Task.FromResult(
-        McpOperatorOperationCatalog.Operations.Where(op => _editor.Families.Contains(op.OperationFamily))
-            .Select(op => op.ToolName + "/" + op.OperationName).Where(op => Match(op, search) && !(_editor.Operations?.Contains(op) ?? false)));
     private static bool Match(string value, string? search) => string.IsNullOrWhiteSpace(search) || value.Contains(search, StringComparison.OrdinalIgnoreCase);
     private void PrincipalKindChanged(McpOperatorPrincipalSelectorKind kind) { _editor.PrincipalKind = kind; _editor.PrincipalValue = ""; }
     private async Task EditorTenantChangedAsync(int? id)
@@ -109,16 +111,90 @@ public partial class OperatorPolicies
         _editor.TenantId = id ?? 0; _editor.AgentId = ""; _editor.AgentIds = null; _editor.ClientTags = null; _editor.ClientTag = "";
         await LoadDirectoryAsync(tenant: id, ct: _lifetime.Token);
     }
-    private async Task AddOperation(string? operation)
+    private async Task ChooseOperationsAsync()
     {
-        if (string.IsNullOrEmpty(operation)) return;
-        var original = _editor.Operations ?? (string.IsNullOrEmpty(_editor.Operation) ? [] : new[] { _editor.Operation });
-        _editor.Operations = original.Append(operation).Distinct().Order().ToArray(); _editor.Operation = "";
-        if (_operationPicker is not null) await _operationPicker.ClearAsync();
+        if (_busy || !_editing) return;
+        var editor = _editor;
+        var credential = editor.PrincipalKind == McpOperatorPrincipalSelectorKind.OAuthClientId
+            ? _credentials.FirstOrDefault(option => option.Id == editor.PrincipalValue) : null;
+        IReadOnlyList<McpOperatorOperationDescriptor> catalogue = credential is not null
+            ? McpIntegrationPolicyCatalog.Supported(editor.TenantId, editor.TenantId == 0 ? credential.InstancePermissions :
+                credential.Grants.Where(grant => grant.TenantId == editor.TenantId).Select(grant => grant.Permission))
+            : editor.IntegrationCredentialId is not null
+                ? McpOperatorOperationCatalog.Operations.Where(op => editor.Families.Contains(op.OperationFamily) &&
+                    (editor.Operations is null || editor.Operations.Contains($"{op.ToolName}/{op.OperationName}"))).ToArray()
+                : McpOperatorOperationCatalog.Operations;
+        var parameters = new DialogParameters<PolicyOperationDialog>
+        {
+            { dialog => dialog.Catalogue, catalogue },
+            { dialog => dialog.Operations, editor.Operations },
+            { dialog => dialog.ExactOperation, editor.Operation },
+            { dialog => dialog.Families, editor.Families.Aggregate(McpOperatorOperationFamily.None, (current, family) => current | family) },
+            { dialog => dialog.IncludeFuture, editor.Constraints.AllOperations && editor.ParentPolicyId is null && editor.Effect == McpOperatorPolicyEffect.Allow },
+            { dialog => dialog.CanIncludeFuture, credential is not null && editor.ParentPolicyId is null && editor.Effect == McpOperatorPolicyEffect.Allow }
+        };
+        var dialog = await Dialogs.ShowAsync<PolicyOperationDialog>("Operation catalogue", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (!_disposed && ReferenceEquals(editor, _editor) && result is { Canceled: false, Data: PolicyOperationDialog.Selection selection })
+            editor.SelectOperations(catalogue, selection.Operations, selection.IncludeFuture);
     }
-    private void RemoveOperation(string operation) => _editor.Operations = (_editor.Operations ?? []).Where(o => o != operation).ToArray();
-    private async Task AddClient(string? value) { if (Guid.TryParse(value, out var id)) { _editor.AgentIds = (_editor.AgentIds ?? []).Append(id).Distinct().ToArray(); if (_clientPicker is not null) await _clientPicker.ClearAsync(); } }
-    private void RemoveClient(Guid id) { var ids = (_editor.AgentIds ?? []).Where(c => c != id).ToArray(); _editor.AgentIds = ids.Length == 0 ? null : ids; }
+    private async Task ChooseClientsAsync()
+    {
+        var editor = _editor;
+        if (_busy || !_editing || editor.TenantId <= 0) return;
+        var single = editor.TargetKind == McpOperatorTargetSelectorKind.ExactAgent;
+        IReadOnlyList<Guid> selected = single ? Guid.TryParse(editor.AgentId, out var id) ? [id] : [] : editor.AgentIds ?? [];
+        var parameters = new DialogParameters<PolicyClientDialog>
+        {
+            { dialog => dialog.TenantId, editor.TenantId },
+            { dialog => dialog.MaximumSelection, single ? 1 : (int?)null },
+            { dialog => dialog.Clients, selected }
+        };
+        var dialog = await Dialogs.ShowAsync<PolicyClientDialog>(single ? "Select client" : "Select clients", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Large, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (_disposed || !ReferenceEquals(editor, _editor) || result is not { Canceled: false, Data: IReadOnlyList<Guid> clients }) return;
+        if (single) editor.AgentId = clients.Count > 0 ? clients[0].ToString("D") : "";
+        else editor.AgentIds = clients;
+        await RunAsync(() => ResolvePolicyClientsAsync(editor.TenantId, clients));
+    }
+
+    private async Task ResolvePolicyClientsAsync(int tenantId, IReadOnlyList<Guid> clients)
+    {
+        if (tenantId <= 0 || clients.Count == 0) return;
+        foreach (var client in await PolicyApi.ResolveClientsAsync(tenantId, clients, _lifetime.Token))
+            _policyClients[client.AgentId] = client;
+    }
+
+    private async Task ChooseTagsAsync()
+    {
+        var editor = _editor;
+        if (_busy || !_editing || editor.TenantId <= 0) return;
+        var parameters = new DialogParameters<PolicyTagDialog>
+        {
+            { dialog => dialog.TenantId, editor.TenantId },
+            { dialog => dialog.Tags, editor.ClientTags ?? [] }
+        };
+        var dialog = await Dialogs.ShowAsync<PolicyTagDialog>("Select target tags", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (!_disposed && ReferenceEquals(editor, _editor) && result is { Canceled: false, Data: string[] tags })
+            editor.ClientTags = tags;
+    }
+
+    private string OperationSelectionSummary => _editor.Constraints.AllOperations && _editor.Effect == McpOperatorPolicyEffect.Allow && _editor.ParentPolicyId is null
+        ? "Current and future eligible catalogue operations"
+        : _editor.Operations is { } operations ? $"{operations.Count} selected operations"
+        : _editor.Operation.Length > 0 ? _editor.Operation : $"Family-wide · {string.Join(", ", _editor.Families)}";
+
+    private string DraftTargetSummary => _editor.TargetKind == McpOperatorTargetSelectorKind.Tenant ? _editor.TenantScope switch
+    {
+        PolicyTenantTargetScope.SelectedClients => $"{_editor.AgentIds?.Count ?? 0} selected clients",
+        PolicyTenantTargetScope.MatchingTags => $"Clients matching any of {_editor.ClientTags?.Count ?? 0} selected tags",
+        PolicyTenantTargetScope.ClientsAndTags => $"{_editor.AgentIds?.Count ?? 0} selected clients AND any of {_editor.ClientTags?.Count ?? 0} selected tags",
+        _ => "All clients in this tenant"
+    } : TargetLabel(_editor.TargetKind);
 
     private async Task NewException()
     {
@@ -126,7 +202,8 @@ public partial class OperatorPolicies
         _editor = OperatorPolicyDraftEditor.From(parent);
         _editor.ParentPolicyId = parent.PolicyId; _editor.IsContainer = false;
         _editor.Name = parent.Name + " · Exception"; _editor.Effect = McpOperatorPolicyEffect.Deny;
-        _editor.Operation = ""; _editor.Operations = []; _editor.AgentIds = null; _editor.ClientTags = null;
+        _editor.Operation = ""; _editor.Operations = [];
+        _editorPanel = 0;
         _editExisting = false; _editing = true; ResetPreview();
         await LoadDirectoryAsync(tenant: parent.TargetSelector.TenantId, ct: _lifetime.Token);
     }
@@ -172,5 +249,17 @@ public partial class OperatorPolicies
         if (query.TryGetValue("policyTenant", out var tenant) && int.TryParse(tenant, out var tenantId) && tenantId >= 0) _tenantFilter = tenantId;
         if (query.TryGetValue("policyEnvironment", out var environment) && Enum.TryParse<McpOperatorEnvironment>(environment, out var env) && Enum.IsDefined(env)) _environment = env;
         if (query.TryGetValue("policyTarget", out var target) && Enum.TryParse<McpOperatorTargetSelectorKind>(target, out var kind) && Enum.IsDefined(kind)) _targetFilter = kind;
+    }
+
+    private async Task OpenLinkedPolicyAsync()
+    {
+        if (_authority is null || _disposed) return;
+        var query = QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query);
+        if (!query.TryGetValue("policyId", out var id) || !Guid.TryParse(id, out var policyId) || policyId == Guid.Empty)
+            return;
+        await SelectAsync(policyId);
+        if (_selected is { } policy && query.TryGetValue("policyVersion", out var version) &&
+            long.TryParse(version, out var linkedVersion) && linkedVersion != policy.Version)
+            _readbackWarning = $"This link referred to version {linkedVersion}. You are viewing version {policy.Version}.";
     }
 }

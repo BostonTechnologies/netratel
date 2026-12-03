@@ -1,0 +1,47 @@
+@using NetRatel.Web.Services.OperatorPolicy
+@inject IMcpOperatorPolicyApiService PolicyApi
+
+<MudDialog>
+    <DialogContent>
+        <MudAutocomplete T="string" @ref="_tagPicker" Label="Search policy target tags" SearchFunc="SearchAsync"
+                         ValueChanged="AddAsync" CoerceValue="false" ResetValueOnEmptyText="true" Variant="Variant.Outlined" />
+        <MudText Typo="Typo.body2" Class="my-2">A client matches when its policy target profile has any selected tag. Membership is evaluated when the policy is used.</MudText>
+        <MudStack Row="true" Wrap="Wrap.Wrap">
+            @foreach (var tag in _tags.Order(StringComparer.Ordinal))
+            {
+                <MudChip T="string" OnClose="@(() => _tags.Remove(tag))" @key="tag">@tag</MudChip>
+            }
+        </MudStack>
+        @if (_tags.Count > 32) { <MudAlert Severity="Severity.Warning">A policy supports up to 32 selected tags.</MudAlert> }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Apply" Disabled="@(_tags.Count > 32)">Apply selection</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public IReadOnlyList<string> Tags { get; set; } = [];
+    private readonly HashSet<string> _tags = new(StringComparer.Ordinal);
+    private MudAutocomplete<string>? _tagPicker;
+
+    protected override void OnInitialized() => _tags.UnionWith(Tags);
+
+    private async Task<IEnumerable<string>> SearchAsync(string query, CancellationToken ct)
+    {
+        var tags = await PolicyApi.SearchTagsAsync(TenantId, query, ct);
+        return tags.Where(tag => !_tags.Contains(tag));
+    }
+
+    private async Task AddAsync(string? tag)
+    {
+        if (string.IsNullOrEmpty(tag)) return;
+        _tags.Add(tag);
+        if (_tagPicker is not null) await _tagPicker.ClearAsync();
+    }
+
+    private void Cancel() => Dialog.Cancel();
+    private void Apply() => Dialog.Close(DialogResult.Ok(_tags.Order(StringComparer.Ordinal).ToArray()));
+}

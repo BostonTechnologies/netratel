@@ -22,6 +22,7 @@ public partial class OperatorPolicies
     private McpOperatorTargetSelectorKind? _targetFilter;
     private int _currentPage;
     private int _pageSize = 10;
+    private int _editorPanel;
     private Guid? _selectedPolicyId;
     private bool _dialogOpen;
     private bool _selectionLoading;
@@ -109,13 +110,13 @@ public partial class OperatorPolicies
         {
             _authority = await PolicyApi.GetAuthorityAsync(_lifetime.Token);
             _environment = _authority.Environment;
-            _policies = (await PolicyApi.ListAsync(_environment, null, _lifetime.Token)).Items;
+            RestoreFilters();
+            _policies = (await PolicyApi.ListAsync(_environment, _tenantFilter, _lifetime.Token)).Items;
             _credentials = await PolicyApi.GetOwnedCredentialsAsync(_lifetime.Token);
             await LoadDirectoryAsync();
-            RestoreFilters();
-            if (_tenantFilter is not null) _policies = (await PolicyApi.ListAsync(_environment, _tenantFilter, _lifetime.Token)).Items;
         });
         _loading = false;
+        await OpenLinkedPolicyAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -206,6 +207,8 @@ public partial class OperatorPolicies
             ? await PolicyApi.GetTargetAsync(policy.TargetSelector.TenantId, agentId, _lifetime.Token) : null;
         if (_disposed) return;
         await LoadDirectoryAsync(tenant: policy.TargetSelector.TenantId, ct: _lifetime.Token);
+        await ResolvePolicyClientsAsync(policy.TargetSelector.TenantId,
+            policy.TargetSelector.AgentId is { } targetId ? [targetId] : policy.TargetSelector.AgentIds ?? []);
         _selected = policy;
         _selectedPolicyId = policy.PolicyId;
         _credentialAdmission = null;
@@ -226,6 +229,7 @@ public partial class OperatorPolicies
         _audits = [];
         _editExisting = false;
         _editing = true;
+        _editorPanel = 0;
         OpenDialog("policy-create");
         _editor = new OperatorPolicyDraftEditor
         {
@@ -243,12 +247,19 @@ public partial class OperatorPolicies
         ClearAcceptedReceipt();
         _error = null;
         _editExisting = _editing = true;
+        _editorPanel = 0;
         _editor = OperatorPolicyDraftEditor.From(_selected);
     }
 
     private async Task PreviewDraftAsync()
     {
         if (_busy || !_editing || _authority is null) return;
+        if (_editor.TargetScopeError is { } validationError)
+        {
+            _error = validationError;
+            _editorPanel = 1;
+            return;
+        }
         await RunAsync(async () =>
         {
             var draft = _editor.Build();

@@ -92,7 +92,7 @@ public static partial class NetRatelOpenApiCatalog
                 new("GET", "/tenant-scopes", "List tenant scopes for credential grants",
                     "Returns tenants the signed-in owner can select for a credential's grants."),
                 new("POST", "/setup/preflight", "Review initial HTTP MCP credential access",
-                    "Validates the signed-in owner's current durable scope permissions and proposed base policies before issuing a credential. Returns 204 when ready and reports missing permissions by scope."),
+                    "Validates the signed-in owner's durable permissions, proposed base policies, and selected client and tag scopes before issuing a credential. Returns 204 when ready."),
                 new("POST", "/setup/{requestId}/acknowledge", "Acknowledge credential setup delivery",
                     "Confirms that the owner stored the issued secret so the protected handoff can be cleared."),
                 new("GET", "/expiry-options", "Read credential expiry options",
