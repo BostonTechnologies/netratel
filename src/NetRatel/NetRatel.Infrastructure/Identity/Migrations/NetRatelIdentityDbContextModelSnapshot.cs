@@ -231,6 +231,12 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
+
                     b.HasKey("Id");
 
                     b.HasIndex("Name")
@@ -289,6 +295,32 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                     b.HasIndex("RoleId", "TenantId");
 
                     b.ToTable("PrincipalRoleAssignments", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.TenantMembership", b =>
+                {
+                    b.Property<string>("PrincipalId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedByPrincipalId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("PrincipalId", "TenantId");
+
+                    b.HasIndex("TenantId", "PrincipalId");
+
+                    b.ToTable("TenantMemberships", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_TenantMemberships_TenantId", "\"TenantId\" > 0");
+                        });
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Identity.Branding.DeploymentBrandingAsset", b =>
@@ -948,6 +980,15 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .IsRequired();
 
                     b.Navigation("Role");
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.TenantMembership", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Identity.ApplicationPrincipal", null)
+                        .WithMany()
+                        .HasForeignKey("PrincipalId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Identity.IntegrationCredentialGrant", b =>

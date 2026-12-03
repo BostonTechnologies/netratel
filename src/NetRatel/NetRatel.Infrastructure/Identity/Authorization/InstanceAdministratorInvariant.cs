@@ -13,12 +13,21 @@ public sealed class InstanceAdministratorInvariant(NetRatelIdentityDbContext db)
     // API processes without adding an in-process ownership assumption.
     private const long AdvisoryLockId = 0x4E6574526174656C;
 
-    public async Task<int> ViableAdministratorCountAsync(CancellationToken cancellationToken)
+    public Task<int> ViableAdministratorCountAsync(CancellationToken cancellationToken) =>
+        CountAsync(null, null, cancellationToken);
+
+    public async Task<bool> HasAdministratorAfterRemovalAsync(string? excludedPrincipalId, string? excludedAssignmentId,
+        CancellationToken cancellationToken) =>
+        await CountAsync(excludedPrincipalId, excludedAssignmentId, cancellationToken).ConfigureAwait(false) > 0;
+
+    private async Task<int> CountAsync(string? excludedPrincipalId, string? excludedAssignmentId,
+        CancellationToken cancellationToken)
     {
         var localAdministrators =
             from user in db.Users
             join principal in db.ApplicationPrincipals on user.PrincipalId equals principal.Id
             where user.IsEnabled && user.IsInstanceAdministrator
+            where principal.Id != excludedPrincipalId
             select principal.Id;
 
         var roleAdministrators =
@@ -26,6 +35,7 @@ public sealed class InstanceAdministratorInvariant(NetRatelIdentityDbContext db)
             join role in db.AccessRoles on assignment.RoleId equals role.Id
             join principal in db.ApplicationPrincipals on assignment.PrincipalId equals principal.Id
             where assignment.TenantId == null && role.IsInstanceAdministratorRole
+            where principal.Id != excludedPrincipalId && assignment.Id != excludedAssignmentId
             where db.Users.Any(user => user.PrincipalId == principal.Id && user.IsEnabled)
                   || (!string.IsNullOrWhiteSpace(principal.ExternalIssuer) &&
                       !string.IsNullOrWhiteSpace(principal.ExternalSubject))

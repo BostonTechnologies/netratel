@@ -12,6 +12,7 @@ public sealed class AccessRole
     public bool IsBuiltIn { get; set; }
     public bool IsInstanceAdministratorRole { get; set; }
     public int DelegationRank { get; set; }
+    public long Revision { get; set; } = 1;
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<AccessRolePermission> Permissions { get; } = new List<AccessRolePermission>();
 }

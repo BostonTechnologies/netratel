@@ -27,6 +27,11 @@
     <!-- Build the actual runner without importing its executable Program type. -->
     <ProjectReference Include="../NetRatel.Pairing.NativeRunner/NetRatel.Pairing.NativeRunner.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../../../docs/operations/authorization-api-routes.tsv" Link="authorization-api-routes.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../docs/operations/authorization-managed-operations.tsv" Link="authorization-managed-operations.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../docs/operations/authorization-web-pages.tsv" Link="authorization-web-pages.tsv" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <Target Name="ResolveNativeProofIntegrationSource" BeforeTargets="GetAssemblyAttributes">
     <!-- Test-only provenance; preserve product PublicSourceRevision and version authority. -->
     <Exec Command="git -C &quot;$(MSBuildProjectDirectory)/../../..&quot; rev-parse HEAD" ConsoleToMSBuild="true" StandardOutputImportance="Low">

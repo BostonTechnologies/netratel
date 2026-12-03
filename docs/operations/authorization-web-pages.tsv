@@ -1,0 +1,43 @@
+Route	Page	Router gate	Page attribute	Data authority
+/	Components/Pages/Home.razor	Signed-in route view		Current API or protocol authorization
+/Error	Components/Pages/Error.razor	Signed-in route view		Current API or protocol authorization
+/_diag/js	Components/Pages/JsInteropSmoke.razor	Signed-in route view		Current API or protocol authorization
+/account/integration-credentials	Components/Pages/IntegrationCredentials.razor	Signed-in route view		Current API or protocol authorization
+/account/security	Components/Pages/AccountSecurity.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Current API or protocol authorization
+/activate	Components/Pages/ActivateLocalAccount.razor	Public layout and API proof flow		Current API or protocol authorization
+/admin/access	Components/Pages/Settings/AccessAdministration.razor	Signed-in route view		Current API or protocol authorization
+/admin/app-settings	Components/Pages/Settings/AppSettings.razor	Signed-in route view		Current API or protocol authorization
+/admin/branding	Components/Pages/Settings/DeploymentBranding.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/admin/operator-policies	Components/Pages/Settings/OperatorPolicies.razor	Signed-in route view		Current API or protocol authorization
+/ai/chat	Components/Pages/AIOps/Chat.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/ai/integration	Components/Pages/AIOps/NetclawConnection.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/ai/ops	Components/Pages/AIOps/Tools.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/ai/prompts	Components/Pages/AIOps/Prompts.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/auth	Components/Pages/Auth.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/clients	Components/Pages/Clients/ClientsPage.razor	Signed-in route view		Current API or protocol authorization
+/clients/mgmt	Components/Pages/Clients/ClientsMgmt/ClientsMgmt.razor	Signed-in route view		Current API or protocol authorization
+/clients/settings	Components/Pages/Clients/ClientSettingsPage.razor	Signed-in route view		Current API or protocol authorization
+/flows	Components/Pages/Flows/FlowsPage.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/flows/connectors	Components/Pages/Flows/RatelDeskConnectors.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/flows/incident-deliveries	Components/Pages/Flows/IncidentDeliveriesPage.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/flows/rateldesk-connectors	Components/Pages/Flows/RatelDeskConnectors.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/jobs	Components/Pages/Jobs/JobsPage.razor	Signed-in route view		Current API or protocol authorization
+/jobs/{JobId:long}/runs/{RunId:long}	Components/Pages/Jobs/JobRunDetails.razor	Signed-in route view		Current API or protocol authorization
+/login	Components/Pages/Login.razor	Public layout and API proof flow		Current API or protocol authorization
+/monitoring	Components/Pages/Monitoring/MonitoringPage.razor	Signed-in route view		Current API or protocol authorization
+/notifications	Components/Pages/Notifications.razor	Signed-in route view		Current API or protocol authorization
+/onboarding	Pages/Onboarding.razor	Signed-in route view		Current API or protocol authorization
+/requests	Components/Pages/Requests.razor	Signed-in route view		Current API or protocol authorization
+/scriptlibrary	Components/ScriptLibrary/ScriptLibrary.razor	Signed-in route view		Current API or protocol authorization
+/search	Components/Pages/GlobalSearchResults.razor	Signed-in route view		Current API or protocol authorization
+/sensors	Components/Pages/Monitoring/SensorsPage.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/setup	Components/Pages/Setup.razor	Public layout and API proof flow		Current API or protocol authorization
+/software-inventory	Components/Pages/Clients/SoftwareInventoryPage.razor	Signed-in route view		Current API or protocol authorization
+/tasks/history	Components/Pages/Tasks/TaskHistory.razor	Signed-in route view		Current API or protocol authorization
+/tasks/new	Components/Pages/Tasks/NewTask.razor	Signed-in route view		Current API or protocol authorization
+/tasks/request/{RequestId}	Components/Pages/Tasks/TaskDetail.razor	Signed-in route view		Current API or protocol authorization
+/tasks/{TaskId:int}	Components/Pages/Tasks/TaskDetail.razor	Signed-in route view		Current API or protocol authorization
+/tenants	Components/Pages/Tenants/TenantsPage.razor	Signed-in route view	Authorize	Current API or protocol authorization
+/tenants/{TenantId:int}/agents	Components/Pages/Tenants/TenantAgentsPage.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Current API or protocol authorization
+/tenants/{TenantId:int}/enrollment	Components/Pages/Tenants/TenantEnrollmentCodes.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Current API or protocol authorization
+/terminal/{SessionId}	Components/Pages/Terminal/Terminal.razor	Signed-in route view		Current API or protocol authorization

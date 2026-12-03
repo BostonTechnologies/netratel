@@ -288,7 +288,8 @@ public static class LocalAuthenticationEndpoints
                 var hasInstanceAdministration = user.IsInstanceAdministrator || await db.PrincipalRoleAssignments
                     .AnyAsync(assignment => assignment.PrincipalId == user.PrincipalId && assignment.TenantId == null && assignment.Role!.IsInstanceAdministratorRole, ct)
                     .ConfigureAwait(false);
-                if (user.IsEnabled && hasInstanceAdministration && await administrators.ViableAdministratorCountAsync(ct).ConfigureAwait(false) <= 1)
+                if (user.IsEnabled && hasInstanceAdministration &&
+                    !await administrators.HasAdministratorAfterRemovalAsync(user.PrincipalId, null, ct).ConfigureAwait(false))
                     return Results.Conflict(new { error = "last_instance_administrator" });
 
                 user.IsEnabled = false;
