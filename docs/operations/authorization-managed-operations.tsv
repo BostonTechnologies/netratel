@@ -1,0 +1,123 @@
+Tool	Operation	Permission	AdditionalPermissions	Mutation	AgentTarget	ApprovalTarget	IdProperty	Scope
+netratel_secrets	connections	secret.browse		False	False	False		Observe
+netratel_secrets	browse	secret.browse		False	False	False	connectionId	Observe
+netratel_secrets	entry	secret.browse		False	False	False	connectionId	Observe
+netratel_secrets	profiles	secret.browse	secret.use, execution.run-as	False	False	False		Observe
+netratel_execution_groups	list	tenant.admin		False	False	False		Admin
+netratel_execution_groups	get	tenant.admin		False	False	False	groupId	Admin
+netratel_execution_groups	create	tenant.admin		True	False	False		Admin
+netratel_execution_groups	update	tenant.admin		True	False	False	groupId	Admin
+netratel_execution_groups	delete	tenant.admin		True	False	False	groupId	Admin
+netratel_execution_groups	membership	tenant.admin		True	False	False	groupId	Admin
+netratel_job_targets	properties	job.manage		False	False	False		Observe
+netratel_job_targets	groups	job.manage		False	False	False		Observe
+netratel_job_targets	group	job.manage		False	False	False	groupId	Observe
+netratel_job_targets	nodes	job.manage		False	False	False		Observe
+netratel_job_targets	identities	job.manage		False	False	False		Observe
+netratel_job_targets	preview	job.manage		False	False	False		Observe
+netratel_job_targets	resolve_preview	job.manage		False	False	False		Observe
+netratel_job_targets	validate	job.manage		False	False	False		Observe
+netratel_jobs	schedule_preview	job.manage		False	False	False		Observe
+netratel_jobs	schedule_get	job.manage		False	False	False		Observe
+netratel_jobs	schedule_occurrences	job.manage		False	False	False		Observe
+netratel_jobs	schedule_update	job.manage		True	False	False		Execute
+netratel_jobs	schedule_activate	job.manage		True	False	False		Execute
+netratel_software	policy	telemetry.read		False	False	False		Observe
+netratel_software	set_policy	tenant.admin		True	False	False		Admin
+netratel_software	status	telemetry.read		False	True	False		Observe
+netratel_software	scan_status	telemetry.read		False	True	False	collectionId	Observe
+netratel_software	snapshot	telemetry.read		False	True	False		Observe
+netratel_software	refresh	client.manage		True	True	False		Execute
+netratel_software	changes	telemetry.read		False	True	False		Observe
+netratel_software	estate_changes	telemetry.read		False	False	False		Observe
+netratel_software	installations	telemetry.read		False	False	False		Observe
+netratel_software	aggregate	telemetry.read		False	False	False		Observe
+netratel_clients	metadata	telemetry.read		False	True	False		Observe
+netratel_clients	set_metadata	client.manage		True	True	False		Execute
+netratel_services	inventory	telemetry.read		False	True	False		Observe
+netratel_services	refresh	telemetry.read		True	True	False		Observe
+netratel_services	control	client.manage		True	True	False		Execute
+netratel_services	operation	client.manage		False	True	False	operationId	Observe
+netratel_monitoring	permissions	monitoring.read		False	False	False		Observe
+netratel_sensors	permissions	sensor.read		False	False	False		Observe
+netratel_sensors	list	sensor.read		False	False	False		Observe
+netratel_sensors	get	sensor.read		False	False	False	sensorId	Observe
+netratel_sensors	summary	sensor.read		False	False	False		Observe
+netratel_sensors	clients	sensor.read		False	False	False		Observe
+netratel_sensors	published_flows	sensor.manage		False	False	False		Write
+netratel_sensors	history	sensor.read		False	False	False	sensorId	Observe
+netratel_sensors	alerts	sensor.read		False	False	False	sensorId	Observe
+netratel_sensors	availability	sensor.read		False	False	False	sensorId	Observe
+netratel_sensors	create	sensor.manage		True	False	False		Write
+netratel_sensors	update	sensor.manage		True	False	False	sensorId	Write
+netratel_sensors	test	sensor.run		True	False	False		Execute
+netratel_sensors	run	sensor.run		True	False	False	sensorId	Execute
+netratel_sensors	pause	sensor.manage		True	False	False	sensorId	Write
+netratel_sensors	resume	sensor.manage		True	False	False	sensorId	Write
+netratel_sensors	clone	sensor.manage		True	False	False	sensorId	Write
+netratel_sensors	delete	sensor.manage		True	False	False	sensorId	Write
+netratel_sensors	target_policies	sensor.target-policy.manage		False	False	False		Write
+netratel_sensors	save_target_policy	sensor.target-policy.manage		True	False	False	policyId	Write
+netratel_sensors	delete_target_policy	sensor.target-policy.manage		True	False	False	policyId	Write
+netratel_monitoring	configuration	monitoring.read		False	False	False		Observe
+netratel_monitoring	summary	monitoring.read		False	False	False		Observe
+netratel_monitoring	series	monitoring.read		False	False	False		Observe
+netratel_monitoring	events	monitoring.read		False	False	False		Observe
+netratel_monitoring	clients	monitoring.read		False	False	False		Observe
+netratel_monitoring	client_series	monitoring.read		False	True	False		Observe
+netratel_monitoring	metrics_catalog	monitoring.read		False	True	False		Observe
+netratel_monitoring	metrics_query	monitoring.read		False	True	False		Observe
+netratel_monitoring	metrics_status	monitoring.read		False	False	False		Observe
+netratel_monitoring	metrics_settings	monitoring.manage		False	False	False		Observe
+netratel_monitoring	save_metrics_settings	monitoring.manage		True	False	False		Write
+netratel_monitoring	published_flows	monitoring.read		False	False	False		Observe
+netratel_monitoring	preview_targets	monitoring.manage		False	False	False		Write
+netratel_monitoring	save_rule	monitoring.manage		True	False	False	ruleId	Write
+netratel_monitoring	save_group	monitoring.manage		True	False	False	groupId	Write
+netratel_monitoring	delete_rule	monitoring.manage		True	False	False	ruleId	Write
+netratel_monitoring	delete_group	monitoring.manage		True	False	False	groupId	Write
+netratel_monitoring	save_silence	monitoring.bypass		True	False	False	bypassId	Write
+netratel_monitoring	delete_silence	monitoring.bypass		True	False	False	bypassId	Write
+netratel_monitoring	acknowledge	monitoring.ack		True	True	False	ruleId	Write
+netratel_monitoring	clear	monitoring.clear		True	True	False	ruleId	Write
+netratel_monitoring	acknowledge_offline	monitoring.ack		True	False	False	ruleId	Write
+netratel_monitoring	clear_offline	monitoring.clear		True	False	False	ruleId	Write
+netratel_flows	list	flow.read		False	False	False		Observe
+netratel_flows	get	flow.read		False	False	False	flowId	Observe
+netratel_flows	template	flow.read		False	False	False		Observe
+netratel_flows	connectors	flow.read		False	False	False		Observe
+netratel_flows	support_groups	flow.read	secret.use	False	False	False	connectorId	Observe
+netratel_flows	test_incident_connector	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
+netratel_flows	incident_deliveries	flow.read		False	False	False		Observe
+netratel_flows	incident_delivery	flow.read		False	False	False		Observe
+netratel_flows	incident_deliveries_resolve	flow.execute	secret.use	True	False	False		Execute
+netratel_flows	set_support_group	flow.edit	flow.read, secret.use	True	False	False	flowId	Write
+netratel_flows	validate_draft_routes	flow.read		False	False	False	flowId	Observe
+netratel_flows	preview_draft_routes	flow.read		False	False	False	flowId	Observe
+netratel_flows	publish_v2	flow.publish		True	False	False	flowId	Write
+netratel_flows	clone_v2	flow.edit		True	False	False	flowId	Write
+netratel_flows	set_enabled_v2	flow.edit		True	False	False	flowId	Write
+netratel_flows	validate	flow.read		False	False	False		Observe
+netratel_flows	dry_run	flow.read		False	False	False		Observe
+netratel_flows	create	flow.edit		True	False	False		Write
+netratel_flows	save_draft	flow.edit		True	False	False	flowId	Write
+netratel_flows	clone	flow.edit		True	False	False	flowId	Write
+netratel_flows	set_enabled	flow.edit		True	False	False	flowId	Write
+netratel_flows	delete	flow.delete		True	False	False	flowId	Write
+netratel_flows	publish	flow.publish		True	False	False	flowId	Write
+netratel_flows	versions	flow.read		False	False	False	flowId	Observe
+netratel_flows	version	flow.read		False	False	False	versionId	Observe
+netratel_flows	runs	flow.read		False	False	False	flowId	Observe
+netratel_flows	run	flow.read		False	False	False	runId	Observe
+netratel_ai	connection	telemetry.read		False	False	False		Observe
+netratel_ai	pair	tenant.admin		True	False	False		Admin
+netratel_ai	test_connection	tenant.admin		True	False	False		Admin
+netratel_ai	set_enabled	tenant.admin		True	False	False		Admin
+netratel_ai	clients	telemetry.read		False	False	False		Observe
+netratel_ai	list	telemetry.read		False	False	False		Observe
+netratel_ai	get	telemetry.read		False	False	False	investigationId	Observe
+netratel_ai	create	client.manage	telemetry.read	True	False	False		Execute
+netratel_ai	send	client.manage	telemetry.read, secret.use	True	False	False	investigationId	Execute
+netratel_ai	respond	client.manage	telemetry.read, secret.use	True	False	True	investigationId	Execute
+netratel_ai	reconcile	client.manage	telemetry.read, secret.use	True	False	False	investigationId	Execute
+netratel_ai	archive	client.manage	telemetry.read	True	False	False	investigationId	Execute

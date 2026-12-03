@@ -51,17 +51,6 @@ public static class NetRatelPermissions
     public const string FlowPublish = "flow.publish";
     public const string FlowExecute = "flow.execute";
 
-    public static IReadOnlySet<string> All { get; } = new[]
-    {
-        TenantAdministration, UserRoleAdministration, ClientManagement,
-        TelemetryRead, MonitoringRead, MonitoringManage, MonitoringAcknowledge,
-        MonitoringClear, MonitoringBypass, MonitoringAllTargets,
-        SensorRead, SensorManage, SensorRun, SensorTargetPolicyManage,
-        ScriptEdit, ScriptExecute, JobManagement, TerminalAccess,
-        FileRead, FileWrite, FileDelete, RemoteSupport, RemoteSupportControl, ComputerUseView, ComputerUseControl,
-        SecretBrowse, SecretUse, SecretReveal, SecretManage, SecretProviderAdministration, CredentialProfileManagement, RunAs,
-        AuditRead, EventDeliveryManage, IntegrationManagement, ArtifactPublication, McpPolicyAdministration, McpDiscoveryRead,
-        McpConnectivityRead, McpConnectivityTest,
-        FlowRead, FlowEdit, FlowDelete, FlowPublish, FlowExecute
-    }.ToFrozenSet(StringComparer.Ordinal);
+    public static IReadOnlySet<string> All { get; } = NetRatelPermissionCatalog.ById.Keys
+        .ToFrozenSet(StringComparer.Ordinal);
 }

@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
 using AwesomeAssertions;
@@ -5,12 +6,30 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Shared.Contracts.Access;
 using Xunit;
 
 namespace NetRatel.Tests.Infrastructure;
 
 public sealed class EffectiveAccessServiceTests
 {
+    [Fact]
+    public void Permission_catalog_covers_each_identifier_and_marks_control_as_sensitive()
+    {
+        var constants = typeof(NetRatelPermissions).GetFields(BindingFlags.Static | BindingFlags.Public)
+            .Where(field => field.IsLiteral && field.FieldType == typeof(string))
+            .Select(field => (string)field.GetRawConstantValue()!);
+        NetRatelPermissionCatalog.Definitions.Select(definition => definition.Id).Should().BeEquivalentTo(constants);
+        NetRatelPermissionCatalog.Definitions.Should().OnlyContain(definition =>
+            !string.IsNullOrWhiteSpace(definition.Label) && !string.IsNullOrWhiteSpace(definition.Description));
+
+        var control = NetRatelPermissionCatalog.ById[NetRatelPermissions.RemoteSupportControl];
+        control.Actions.Should().Be(PermissionAction.Control);
+        control.Sensitivity.Should().Be(PermissionSensitivity.Execution);
+        control.Dependencies.Should().Equal(NetRatelPermissions.RemoteSupport);
+        NetRatelPermissionCatalog.ById[NetRatelPermissions.ArtifactPublication].Scopes.Should().Be(PermissionScope.Instance);
+    }
+
     [Fact]
     public async Task Local_administrator_projects_all_registered_permissions_without_assignments_and_loses_authority_when_disabled()
     {

@@ -1,5 +1,7 @@
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
@@ -17,23 +19,15 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
     public ValueTask DisposeAsync() => _postgres.DisposeAsync();
 
     [Fact]
-    public async Task Identity_schema_is_applied_as_a_versioned_postgres_migration()
+    public async Task Identity_upgrade_preserves_grants_and_backfills_only_known_scoped_memberships()
     {
+        const string priorMigration = "20261130095532_IntegrationCredentialLifecycleAndOwnerProfiles";
         var options = new DbContextOptionsBuilder<NetRatelIdentityDbContext>()
             .UseNpgsql(_postgres.GetConnectionString())
             .Options;
         await using var db = new NetRatelIdentityDbContext(options);
-
-        await db.Database.MigrateAsync();
-
-        (await db.Database.GetAppliedMigrationsAsync())
-            .Should().Contain(migration => migration.EndsWith("AddLocalIdentity", StringComparison.Ordinal));
-        (await db.Database.GetAppliedMigrationsAsync())
-            .Should().Contain(migration => migration.EndsWith("AddScopedAuthorization", StringComparison.Ordinal));
-        (await db.Database.GetAppliedMigrationsAsync())
-            .Should().Contain(migration => migration.EndsWith("AddIntegrationCredentials", StringComparison.Ordinal));
-        (await db.Database.GetAppliedMigrationsAsync())
-            .Should().Contain(migration => migration.EndsWith("AddDeploymentBranding", StringComparison.Ordinal));
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync(priorMigration);
         var localUser = new LocalUser
         {
             Id = "local-admin",
@@ -46,7 +40,43 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
         };
         db.Users.Add(localUser);
         db.ApplicationPrincipals.Add(new ApplicationPrincipal { Id = localUser.PrincipalId, LocalUserId = localUser.Id });
+        db.ApplicationPrincipals.Add(new ApplicationPrincipal
+        {
+            Id = "synthetic-external", ExternalIssuer = "https://identity.example.test", ExternalSubject = "subject-a"
+        });
         await db.SaveChangesAsync();
+
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "AccessRoles" ("Id", "Name", "IsBuiltIn", "IsInstanceAdministratorRole", "DelegationRank", "CreatedAtUtc")
+            VALUES ('historical-observer', 'Historical observer', true, false, 200, now());
+            INSERT INTO "AccessRolePermissions" ("RoleId", "Permission") VALUES ('historical-observer', 'telemetry.read');
+            INSERT INTO "PrincipalRoleAssignments" ("Id", "PrincipalId", "RoleId", "TenantId", "CreatedAtUtc") VALUES
+            ('local-grant', 'principal-local-admin', 'historical-observer', 1, now()),
+            ('duplicate-grant', 'principal-local-admin', 'historical-observer', 1, now()),
+            ('external-grant', 'synthetic-external', 'historical-observer', NULL, now()),
+            ('orphan-grant', 'unknown-principal', 'historical-observer', 2, now());
+            """);
+        await migrator.MigrateAsync();
+        var appliedMigrations = await db.Database.GetAppliedMigrationsAsync();
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddLocalIdentity", StringComparison.Ordinal));
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddScopedAuthorization", StringComparison.Ordinal));
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddIntegrationCredentials", StringComparison.Ordinal));
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddDeploymentBranding", StringComparison.Ordinal));
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddTenantMembershipAndRoleRevision", StringComparison.Ordinal));
+
+        var membership = await db.TenantMemberships.AsNoTracking().SingleAsync();
+        membership.PrincipalId.Should().Be(localUser.PrincipalId);
+        membership.TenantId.Should().Be(1);
+        (await db.PrincipalRoleAssignments.AsNoTracking().CountAsync()).Should().Be(4);
+        var historical = await db.AccessRoles.AsNoTracking().Include(role => role.Permissions)
+            .SingleAsync(role => role.Id == "historical-observer");
+        historical.Revision.Should().Be(1);
+        historical.Permissions.Select(permission => permission.Permission).Should().Equal(NetRatelPermissions.TelemetryRead);
+
+        await migrator.MigrateAsync(priorMigration);
+        (await db.PrincipalRoleAssignments.AsNoTracking().CountAsync()).Should().Be(4);
+        await migrator.MigrateAsync();
+        (await db.TenantMemberships.AsNoTracking().CountAsync()).Should().Be(1);
 
         (await db.Users.SingleAsync()).PrincipalId.Should().Be(localUser.PrincipalId);
 
