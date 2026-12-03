@@ -134,7 +134,10 @@ internal sealed class AgentRemoteSupportV3MediaGatewayService(RemoteSupportV3Run
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
         var attachment = view.AttachMedia(agent, route);
         if (attachment is null)
-            throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support media attachment refused."));
+        {
+            var status = view.IsRetiredMediaRoute(route.RouteEpoch) ? StatusCode.Aborted : StatusCode.PermissionDenied;
+            throw new RpcException(new(status, "Remote Support media attachment refused."));
+        }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(authentication.Token, attachment.MediaToken);
         var stream = new RemoteSupportV3AgentMediaConnection(input, output, stop.Token);

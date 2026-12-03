@@ -179,6 +179,16 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             Assert.Equal("Suspended", suspended.State);
             Assert.Equal(opened.ExpiresAtUtc, suspended.ExpiresAtUtc);
             Assert.NotNull(suspended.ReconnectDeadlineUtc);
+            using var retiredMedia = media.Connect(cancellationToken: ct);
+            var retiredRoute = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+            {
+                await retiredMedia.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia
+                {
+                    Hello = new() { Presence = hello, Route = grant }
+                }, ct);
+                await retiredMedia.ResponseStream.MoveNext(ct);
+            });
+            Assert.Equal(Grpc.Core.StatusCode.Aborted, retiredRoute.StatusCode);
             using var replacementTicket = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
             using var replacementViewer = await ws.ConnectAsync(viewerUri, ct);
             await AttachAsync(replacementViewer, (await replacementTicket.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct))!, ct);

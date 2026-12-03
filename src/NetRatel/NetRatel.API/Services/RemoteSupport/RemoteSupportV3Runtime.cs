@@ -511,6 +511,15 @@ internal sealed class RemoteSupportV3LocalView : IDisposable
         }
     }
 
+    public bool IsRetiredMediaRoute(long epoch)
+    {
+        lock (_gate)
+        {
+            return epoch > 0 && epoch <= RouteEpoch &&
+                (_attachment is not { } attachment || attachment.RouteEpoch != epoch || attachment.MediaToken.IsCancellationRequested);
+        }
+    }
+
     private static void ClearGrant(ref AttachGrant? grant)
     {
         if (grant is null) return;
