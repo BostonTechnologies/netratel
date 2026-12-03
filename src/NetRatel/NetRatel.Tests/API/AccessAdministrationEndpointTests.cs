@@ -126,6 +126,26 @@ public sealed class AccessAdministrationEndpointTests
     }
 
     [Fact]
+    public async Task Delegated_removal_requires_the_roles_permissions_even_when_its_rank_is_lower()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var confidential = Role("sensitive-role", 100, NetRatelPermissions.SecretReveal);
+        identity.AccessRoles.Add(confidential);
+        identity.TenantMemberships.Add(new() { PrincipalId = "member", TenantId = 1 });
+        identity.PrincipalRoleAssignments.Add(new() { Id = "sensitive", PrincipalId = "member", RoleId = confidential.Id, TenantId = 1 });
+        await identity.SaveChangesAsync();
+
+        using var administrator = app.GetTestClient();
+        administrator.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+        using var blocked = await administrator.DeleteAsync("/api/v2/access/principals/member/assignments/sensitive");
+        blocked.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await identity.PrincipalRoleAssignments.AsNoTracking().AnyAsync(assignment => assignment.Id == "sensitive")).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Tenant_membership_discovery_does_not_require_or_supply_a_tenant_role()
     {
         using var app = await BuildAppAsync();

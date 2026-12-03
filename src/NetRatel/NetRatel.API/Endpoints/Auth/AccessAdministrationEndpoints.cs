@@ -205,6 +205,9 @@ public static partial class AccessAdministrationEndpoints
         {
             if (!await CanManageAssignmentsAsync(actor, role: null, tenantId, db, access, ct).ConfigureAwait(false))
                 return Results.Forbid();
+            if (!await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false) &&
+                !await db.TenantMemberships.AnyAsync(member => member.PrincipalId == principalId && member.TenantId == tenantId, ct).ConfigureAwait(false))
+                return Results.Ok(Array.Empty<RoleAssignmentResponse>());
 
             var assignments = await db.PrincipalRoleAssignments.AsNoTracking()
                 .Where(assignment => assignment.PrincipalId == principalId &&
@@ -239,7 +242,7 @@ public static partial class AccessAdministrationEndpoints
             return await administrators.ExecuteDestructiveMutationAsync(async cancellationToken =>
             {
                 var assignment = await db.PrincipalRoleAssignments
-                    .Include(candidate => candidate.Role)
+                    .Include(candidate => candidate.Role).ThenInclude(role => role!.Permissions)
                     .SingleOrDefaultAsync(candidate => candidate.Id == assignmentId && candidate.PrincipalId == principalId, cancellationToken)
                     .ConfigureAwait(false);
                 if (assignment is null)
