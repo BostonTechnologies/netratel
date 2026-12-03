@@ -118,6 +118,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Streams session status as server-sent events to the initiating login while its access remains valid."),
                 new("POST", "/sessions/{sessionId:guid}/viewer-ticket", "Issue an attended viewer ticket",
                     "Issues a short-lived, single-use ticket for the exact session and initiating login. Send it as the first binary message on the browser viewer connection."),
+                new("POST", "/sessions/{sessionId:guid}/control-ticket", "Issue an attended control ticket",
+                    "Issues a short-lived, single-use ticket to the initiating human operator for the active rendered viewer in this tenant and Client. Requires Remote Support access and Remote Support control. The Windows user must separately approve control."),
                 new("POST", "/sessions/{sessionId:guid}/stop", "Stop attended support",
                     "Revokes the initiating operator's session and tells the selected Windows helper to stop sharing."),
         ]),

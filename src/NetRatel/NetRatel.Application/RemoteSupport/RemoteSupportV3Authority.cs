@@ -16,6 +16,8 @@ public sealed record RemoteSupportV3Target(int WindowsSessionId, string LogonFin
 
 public sealed record RemoteSupportV3Route(Guid Owner, long Epoch, DateTimeOffset ExpiresAtUtc);
 
+public sealed record RemoteSupportV3Controller(Guid Id, bool Granted, DateTimeOffset ExpiresAtUtc);
+
 public enum RemoteSupportV3State
 {
     AwaitingConsent,
@@ -45,7 +47,8 @@ public sealed record RemoteSupportV3Session(
     long RouteEpoch = 0,
     RemoteSupportV3Route? Route = null,
     DateTimeOffset? ReconnectDeadlineUtc = null,
-    string? FailureCode = null)
+    string? FailureCode = null,
+    RemoteSupportV3Controller? Controller = null)
 {
     public const int ContractVersion = 3;
     public const int MaxReasonLength = 256;
@@ -63,6 +66,8 @@ public sealed record RemoteSupportV3Policy
 
     public bool Enabled { get; init; }
     public bool SingleReplicaViewOnly { get; init; }
+    public bool SingleReplicaAttendedControl { get; init; }
+    public int[] EnabledControlTenantIds { get; init; } = [];
     public string? ViewerOrigin { get; init; }
     public int[] EnabledTenantIds { get; init; } = [];
     public TimeSpan Lifetime { get; init; } = TimeSpan.FromMinutes(30);
@@ -77,6 +82,10 @@ public sealed record RemoteSupportV3Policy
         RouteLease >= TimeSpan.FromSeconds(2) && RouteLease <= TimeSpan.FromSeconds(15);
 
     public bool Allows(int tenantId) => Enabled && IsValid && tenantId > 0 && EnabledTenantIds?.Contains(tenantId) == true;
+
+    public bool AllowsControl(int tenantId) =>
+        SingleReplicaAttendedControl && !SingleReplicaViewOnly && Allows(tenantId) &&
+        EnabledControlTenantIds?.Contains(tenantId) == true;
 }
 
 public sealed record OpenRemoteSupportV3(
@@ -126,6 +135,23 @@ public sealed record RemoteSupportV3RelayChange(
 public sealed record StopRemoteSupportV3(
     RemoteSupportSessionKey Session, Guid RequestId, RemoteSupportV3Operator Operator, string? ReasonCode = null)
     : RemoteSupportV3Change(Session, RequestId);
+
+public abstract record RemoteSupportV3ControlChange(
+    RemoteSupportSessionKey Session, Guid RequestId, Guid Owner, long Epoch)
+    : RemoteSupportV3Change(Session, RequestId);
+
+public sealed record RequestRemoteSupportV3Control(
+    RemoteSupportSessionKey Session, Guid RequestId, Guid Owner, long Epoch, RemoteSupportV3Operator Operator)
+    : RemoteSupportV3ControlChange(Session, RequestId, Owner, Epoch);
+
+public sealed record DecideRemoteSupportV3Control(
+    RemoteSupportSessionKey Session, Guid RequestId, Guid Owner, long Epoch, Guid ControllerId,
+    RemoteSupportV3Agent Agent, RemoteSupportV3Target Target, bool Allowed)
+    : RemoteSupportV3ControlChange(Session, RequestId, Owner, Epoch);
+
+public sealed record ReleaseRemoteSupportV3Control(
+    RemoteSupportSessionKey Session, Guid RequestId, Guid Owner, long Epoch, Guid ControllerId)
+    : RemoteSupportV3ControlChange(Session, RequestId, Owner, Epoch);
 
 public enum RemoteSupportV3Disposition
 {

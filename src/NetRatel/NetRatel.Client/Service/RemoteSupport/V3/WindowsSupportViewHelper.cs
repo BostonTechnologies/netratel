@@ -16,7 +16,7 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 internal sealed record LocalViewRequest(int SessionId, string TargetLabel, string Operator, string Organization,
-    string Reason, int ConsentTimeoutSeconds, int LifetimeSeconds);
+    string Reason, int ConsentTimeoutSeconds, int LifetimeSeconds, bool InputAvailable = false);
 
 internal enum LocalViewReply : byte
 {
@@ -92,7 +92,9 @@ internal static class WindowsSupportViewHelper
 
             session.CancelAfter(remaining);
             var indicator = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var stopped = RunIndicatorAsync(request, started, indicator, stoppedLocally, session);
+            var control = request.InputAvailable ? new WindowsSupportControlIndicator() : null;
+            var stopped = RunIndicatorAsync(request, started, indicator, stoppedLocally, session, control);
+            var input = Task.CompletedTask;
             try
             {
                 if (await Task.WhenAny(indicator.Task, stopped).WaitAsync(session.Token).ConfigureAwait(false) != indicator.Task)
@@ -105,6 +107,8 @@ internal static class WindowsSupportViewHelper
 
                 var capture = new WindowsSupportCapture();
                 await pipe.WriteAsync(new[] { (byte)LocalViewReply.Allowed }, session.Token).ConfigureAwait(false);
+                if (control is not null)
+                    input = WindowsSupportControlPipe.RunAsync(name, request, capture, control, session.Token);
                 var streaming = RespondToCreditsAsync(pipe, capture, session.Token);
                 if (await Task.WhenAny(streaming, stopped).ConfigureAwait(false) == stopped)
                     await session.CancelAsync().ConfigureAwait(false);
@@ -115,7 +119,7 @@ internal static class WindowsSupportViewHelper
             finally
             {
                 await session.CancelAsync().ConfigureAwait(false);
-                await stopped.ConfigureAwait(false);
+                await Task.WhenAll(stopped, input).ConfigureAwait(false);
             }
         }
         catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception or
@@ -170,9 +174,10 @@ internal static class WindowsSupportViewHelper
     }
 
     private static async Task RunIndicatorAsync(LocalViewRequest request, long started,
-        TaskCompletionSource shown, TaskCompletionSource stoppedLocally, CancellationTokenSource session)
+        TaskCompletionSource shown, TaskCompletionSource stoppedLocally, CancellationTokenSource session,
+        WindowsSupportControlIndicator? control)
     {
-        if (!await WindowsSupportUi.ShowSharingAsync(request, started, shown, session.Token).ConfigureAwait(false)) return;
+        if (!await WindowsSupportUi.ShowSharingAsync(request, started, shown, session.Token, control).ConfigureAwait(false)) return;
         stoppedLocally.TrySetResult();
         await session.CancelAsync().ConfigureAwait(false);
     }

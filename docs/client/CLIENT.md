@@ -292,7 +292,11 @@ The consent prompt and sharing toolbar use native Win32 controls on Windows
 desktop and Windows Server with Desktop Experience. The toolbar opens near the
 top centre of the shared primary display without activating it. Drag its
 caption to reposition it. Closing the toolbar or selecting **Stop sharing**
-ends the session.
+ends the session. For deployments with the attended control canary, an
+operator can request keyboard and mouse control after the first live frame.
+Windows asks separately for approval and shows **Stop control** while the
+lease is active. Stopping control leaves the view open. See the
+[attended control canary setup](../deployment/CONFIGURATION.md#attended-keyboard-and-mouse-canary).
 
 For interactive acceptance, open the support dialog from the card. Select the
 intended unlocked logon, allow consent, verify the first frame and live changes,

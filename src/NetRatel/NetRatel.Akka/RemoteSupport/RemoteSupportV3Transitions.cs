@@ -1,4 +1,5 @@
 using NetRatel.Application.RemoteSupport;
+using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Akka.RemoteSupport;
 
@@ -16,7 +17,7 @@ internal static class RemoteSupportV3Transitions
     public static RemoteSupportV3Commit? Apply(
         RemoteSupportV3Session session, RemoteSupportV3Change change, DateTimeOffset now, RemoteSupportV3Policy policy)
     {
-        if (NextDeadline(session) is not { } deadline ||
+        if (ViewDeadline(session) is not { } deadline ||
             session.Key != change.Session || change.RequestId == Guid.Empty)
             return null;
 
@@ -31,15 +32,21 @@ internal static class RemoteSupportV3Transitions
             _ when now >= deadline || !policy.Allows(session.Key.TenantId) => null,
             RemoteSupportV3AgentChange agent => ApplyAgent(session, agent, now, policy),
             RemoteSupportV3RelayChange relay => ApplyRelay(session, relay, now, policy),
+            RemoteSupportV3ControlChange control => ApplyControl(session, control, now, policy),
             _ => null
         };
 
         return commit is not null && !commit.After.IsTerminal
-            ? commit with { ApplyBeforeUtc = deadline }
+            ? commit with { ApplyBeforeUtc = Earlier(commit.ApplyBeforeUtc ?? deadline, deadline) }
             : commit;
     }
 
-    public static DateTimeOffset? NextDeadline(RemoteSupportV3Session session)
+    public static DateTimeOffset? NextDeadline(RemoteSupportV3Session session) =>
+        ViewDeadline(session) is { } view && session.Controller is { } controller
+            ? Earlier(view, controller.ExpiresAtUtc)
+            : ViewDeadline(session);
+
+    private static DateTimeOffset? ViewDeadline(RemoteSupportV3Session session)
     {
         if (session.IsTerminal)
             return null;
@@ -58,14 +65,20 @@ internal static class RemoteSupportV3Transitions
     public static RemoteSupportV3Commit? Expire(
         RemoteSupportV3Session session, DateTimeOffset now, RemoteSupportV3Policy policy)
     {
-        if (NextDeadline(session) is not { } deadline)
+        if (ViewDeadline(session) is not { } deadline)
             return null;
 
         if (!policy.Allows(session.Key.TenantId))
             return Commit(session, End(session, RemoteSupportV3State.Ended, "feature_disabled"), now,
                 Guid.NewGuid(), "ended", "system", "remote-support-v3");
         if (now < deadline)
-            return null;
+        {
+            return session.Controller is { } controller &&
+                (controller.ExpiresAtUtc <= now || !policy.AllowsControl(session.Key.TenantId))
+                ? Commit(session, session with { Controller = null }, now, Guid.NewGuid(),
+                    "control_expired", "system", "remote-support-v3")
+                : null;
+        }
 
         var (next, audit) = session.State switch
         {
@@ -166,19 +179,54 @@ internal static class RemoteSupportV3Transitions
         return updated is null ? null : Commit(session, updated, now, change.RequestId, audit, "relay", change.Owner.ToString("D"));
     }
 
+    private static RemoteSupportV3Commit? ApplyControl(RemoteSupportV3Session session,
+        RemoteSupportV3ControlChange change, DateTimeOffset now, RemoteSupportV3Policy policy)
+    {
+        if (session.State != RemoteSupportV3State.Viewing || session.Route is not { } route ||
+            route.Owner != change.Owner || route.Epoch != change.Epoch)
+            return null;
+
+        var controller = session.Controller;
+        if (change is ReleaseRemoteSupportV3Control release && controller?.Id == release.ControllerId)
+            return Commit(session, session with { Controller = null }, now, release.RequestId,
+                "control_released", "relay", route.Owner.ToString("D"));
+
+        if (!policy.AllowsControl(session.Key.TenantId))
+            return null;
+
+        return change switch
+        {
+            RequestRemoteSupportV3Control request when request.Operator == session.Operator && controller is null =>
+                Commit(session, session with { Controller = new(request.RequestId, false,
+                    Earlier(now + RemoteSupportV3ControlProtocol.ConsentTimeout, session.ExpiresAtUtc)) },
+                    now, request.RequestId, "control_requested", "operator", request.Operator.Subject),
+            DecideRemoteSupportV3Control decision
+                when controller is { Granted: false } pending && pending.Id == decision.ControllerId &&
+                    pending.ExpiresAtUtc > now && session.Agent == decision.Agent && session.Target == decision.Target =>
+                Commit(session, session with
+                {
+                    Controller = decision.Allowed
+                        ? pending with { Granted = true, ExpiresAtUtc = Earlier(now + RemoteSupportV3ControlProtocol.LeaseLifetime, session.ExpiresAtUtc) }
+                        : null
+                }, now, decision.RequestId, decision.Allowed ? "control_granted" : "control_denied",
+                    "agent", session.Key.AgentId.ToString("D")) with { ApplyBeforeUtc = pending.ExpiresAtUtc },
+            _ => null
+        };
+    }
+
     private static RemoteSupportV3Commit Commit(
         RemoteSupportV3Session before, RemoteSupportV3Session after, DateTimeOffset now,
         Guid requestId, string? audit, string actorKind, string actorId) =>
         new(before, after with { Revision = checked(before.Revision + 1), UpdatedAtUtc = now }, requestId, audit, actorKind, actorId);
 
     private static RemoteSupportV3Session End(RemoteSupportV3Session session, RemoteSupportV3State state, string reason) =>
-        session with { State = state, Route = null, ReconnectDeadlineUtc = null, FailureCode = reason };
+        session with { State = state, Route = null, ReconnectDeadlineUtc = null, FailureCode = reason, Controller = null };
 
     private static RemoteSupportV3Session Suspend(
         RemoteSupportV3Session session, DateTimeOffset since, RemoteSupportV3Policy policy, string reason) =>
         session with
         {
-            State = RemoteSupportV3State.Suspended, Route = null, FailureCode = reason,
+            State = RemoteSupportV3State.Suspended, Route = null, FailureCode = reason, Controller = null,
             ReconnectDeadlineUtc = Earlier(since + policy.ReconnectGrace, session.ExpiresAtUtc)
         };
 

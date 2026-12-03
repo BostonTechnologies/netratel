@@ -34,5 +34,8 @@ public sealed class RemoteSupportSessionRecord
     public long? V3RouteEpoch { get; set; }
     public Guid? V3RouteOwner { get; set; }
     public DateTimeOffset? V3RouteExpiresAtUtc { get; set; }
+    public Guid? V3ControllerId { get; set; }
+    public bool? V3ControllerGranted { get; set; }
+    public DateTimeOffset? V3ControllerExpiresAtUtc { get; set; }
     public DateTimeOffset? V3ReconnectDeadlineUtc { get; set; }
 }

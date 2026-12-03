@@ -1,3 +1,5 @@
+import { bindAttendedControl } from "./remote-support-v3-input.js";
+
 const viewers = new WeakMap();
 const recoveryKey = 'netratel.remote-support.v3';
 const headerLength = 52;
@@ -26,7 +28,7 @@ export function forget(sessionId) {
     }
 }
 
-export function open(canvas, fullscreen, relativePath, owner, recovery, remainingMs) {
+export function open(canvas, fullscreen, relativePath, owner, recovery, remainingMs, controlPath) {
     close(canvas);
     const url = new URL(relativePath, document.baseURI);
     if (url.origin !== location.origin || url.protocol !== 'https:') {
@@ -62,6 +64,8 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     let paint;
     let rendering = false;
     let queued;
+    let rendered;
+    const control = controlPath ? bindAttendedControl(viewer, canvas, controlPath, owner, () => rendered) : null;
 
     function report(next) {
         if (state === next) return;
@@ -72,6 +76,8 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     }
 
     function clearFrame() {
+        control?.release();
+        rendered = undefined;
         paint?.cancel();
         queued = undefined;
         delete canvas.dataset.hasFrame;
@@ -248,7 +254,8 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         if (!peer.canRender || peer.background) return;
         receivedBytes += buffer.byteLength;
         const frame = {
-            peer, buffer, width, height, sequence, route, challenge: message.getBigInt64(44, true), generation: peer.generation
+            peer, buffer, width, height, sequence, route, challenge: message.getBigInt64(44, true), generation: peer.generation,
+            displayGeneration: message.getBigInt64(28, true)
         };
         if (rendering) {
             if (queued) lost(peer);
@@ -293,6 +300,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
             ack.setBigInt64(20, frame.challenge, true);
             frame.peer.socket.send(ack.buffer);
             lastRender = performance.now();
+            rendered = { sequence: frame.sequence, displayGeneration: frame.displayGeneration, at: lastRender };
             firstFrame ??= lastRender - frame.peer.attachedAt;
             renderedFrames++;
             report('connected');
@@ -409,6 +417,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         disposed = true;
         clearTimeout(retryTimer);
         clearInterval(metricsTimer);
+        control?.dispose();
         if (connection) retire(connection);
         window.removeEventListener('pagehide', pageHidden);
         window.removeEventListener('pageshow', pageShown);

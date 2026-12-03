@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
@@ -47,7 +48,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         var system = ActorSystem.Create("remote-support-v3-transport-test");
         try
         {
-            await using var app = await BuildAppAsync(client, agent, system, ct);
+            await using var app = await BuildAppAsync(client, agent, system, ct, attendedControl: true);
             using var http = app.GetTestClient();
             http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
             var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
@@ -66,7 +67,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new GrpcChannelOptions { HttpClient = http });
             var control = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
             using var commands = control.Connect(cancellationToken: ct);
-            var hello = new RemoteSupportV3Presence { Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3 };
+            var hello = new RemoteSupportV3Presence
+            {
+                Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, AttendedInput = true
+            };
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl { Hello = hello }, ct);
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
             {
@@ -90,6 +94,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var opened = Assert.IsType<RemoteSupportV3SessionView>(
                 await response.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct));
             Assert.Equal("AwaitingConsent", opened.State);
+            Assert.True(opened.ControlAvailable);
             var sessionPath = $"{path}/sessions/{opened.Id:D}";
             using var missingInstance = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
             Assert.Equal(HttpStatusCode.NotFound, missingInstance.StatusCode);
@@ -159,6 +164,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             await WriteSnapshotAsync(snapshots, grant, 1, jpeg, ct);
             await ReadSnapshotAsync(viewer, jpeg, ct);
             Assert.Equal("AwaitingFirstFrame", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
+            using var beforeRender = await http.PostAsync($"{sessionPath}/control-ticket", null, ct);
+            Assert.Equal(HttpStatusCode.Conflict, beforeRender.StatusCode);
 
             var paused = RemoteSupportV3ViewerFlow.ResumeMessage(1);
             "NRP3"u8.CopyTo(paused);
@@ -175,6 +182,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             await AcknowledgeAsync(viewer, frame, ct);
             Assert.True(await snapshots.ResponseStream.MoveNext(ct));
             Assert.Equal(3, snapshots.ResponseStream.Current.Sequence);
+            Assert.Equal("Viewing", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
+            await AssertAttendedControlAsync(app, http, ws, sessionPath, channel, commands, hello, ct);
             Assert.Equal("Viewing", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
 
             await CloseViewerAsync(viewer, ct);
@@ -391,7 +400,75 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         return viewer.SendAsync(ack.AsMemory(), WebSocketMessageType.Binary, true, ct);
     }
 
-    private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system, CancellationToken ct)
+    private static async Task AssertAttendedControlAsync(WebApplication app, HttpClient http, WebSocketClient ws,
+        string path, GrpcChannel channel,
+        Grpc.Core.AsyncDuplexStreamingCall<RemoteSupportV3AgentControl, RemoteSupportV3GatewayControl> lifecycle,
+        RemoteSupportV3Presence presence, CancellationToken ct)
+    {
+        var access = Assert.IsType<TestOperatorAccess>(app.Services.GetRequiredService<IEffectiveAccessService>());
+        access.AllowControl = false;
+        using var forbidden = await http.PostAsync(path + "/control-ticket", null, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        access.AllowControl = true;
+
+        using var response = await http.PostAsync(path + "/control-ticket", null, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var ticket = Assert.IsType<RemoteSupportV3ViewerTicket>(await response.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct));
+        using var browser = await ws.ConnectAsync(new Uri($"ws://localhost{path}/control"), ct);
+        var proof = WebEncoders.Base64UrlDecode(ticket.Ticket);
+        await browser.SendAsync(proof.AsMemory(), WebSocketMessageType.Binary, true, ct);
+        Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
+        var offer = Assert.IsType<RemoteSupportV3InputOffer>(lifecycle.ResponseStream.Current.InputOffer);
+        var input = new AgentRemoteSupportV3InputGateway.AgentRemoteSupportV3InputGatewayClient(channel);
+
+        var hello = new RemoteSupportV3InputHello
+        {
+            Presence = presence, ControllerId = offer.ControllerId, SessionId = offer.SessionId,
+            RouteEpoch = offer.RouteEpoch, LocallyApproved = true, AttachGrant = offer.AttachGrant
+        };
+        using (var stale = input.Connect(cancellationToken: ct))
+        {
+            var wrongRoute = hello.Clone();
+            wrongRoute.RouteEpoch++;
+            await stale.RequestStream.WriteAsync(new() { Hello = wrongRoute }, ct);
+            var refusal = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => stale.ResponseStream.MoveNext(ct));
+            Assert.Equal(Grpc.Core.StatusCode.PermissionDenied, refusal.StatusCode);
+        }
+
+        using var controller = input.Connect(cancellationToken: ct);
+        await controller.RequestStream.WriteAsync(new() { Hello = hello }, ct);
+        var active = new byte[4];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browser, active, ct);
+        Assert.Equal("NRC3"u8.ToArray(), active);
+        var packet = new byte[RemoteSupportV3ControlProtocol.EventBytes];
+        BinaryPrimitives.WriteInt64LittleEndian(packet, 1);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(8), 2);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(16), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(34), 0x1e);
+        packet[36] = (byte)RemoteSupportV3InputKind.KeyDown;
+        await browser.SendAsync(packet.AsMemory(), WebSocketMessageType.Binary, true, ct);
+        Assert.True(await controller.ResponseStream.MoveNext(ct));
+        Assert.Equal(packet, controller.ResponseStream.Current.Input.ToByteArray());
+        await controller.RequestStream.WriteAsync(new() { AcknowledgedSequence = 1 }, ct);
+        var acknowledged = new byte[sizeof(long)];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browser, acknowledged, ct);
+        Assert.Equal(1, BinaryPrimitives.ReadInt64LittleEndian(acknowledged));
+
+        await browser.SendAsync(packet.AsMemory(), WebSocketMessageType.Binary, true, ct);
+        Assert.False(await controller.ResponseStream.MoveNext(ct));
+        Assert.Equal(WebSocketMessageType.Close, (await browser.ReceiveAsync(acknowledged.AsMemory(), ct)).MessageType);
+        Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
+        Assert.Equal(offer.ControllerId, lifecycle.ResponseStream.Current.StopControllerId);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var supportSessionId = Guid.ParseExact(offer.SessionId, "D");
+        var transitions = await db.RemoteSupportAuditEvents.Where(row => row.RemoteSupportSessionId == supportSessionId &&
+                row.EventType.StartsWith("control_")).OrderBy(row => row.LifecycleRevision).Select(row => row.EventType).ToArrayAsync(ct);
+        Assert.Equal(["control_requested", "control_granted", "control_released"], transitions);
+    }
+
+    private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system, CancellationToken ct, bool attendedControl = false)
     {
         var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
         var builder = WebApplication.CreateBuilder();
@@ -409,9 +486,12 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         builder.Services.AddSingleton<RemoteSupportV3Admission>();
         builder.Services.AddSingleton<RemoteSupportV3Runtime>();
         builder.Services.AddSingleton<RemoteSupportV3Relay>();
+        builder.Services.AddSingleton<RemoteSupportV3ControlRelay>();
         builder.Services.AddSingleton<IOptionsMonitor<RemoteSupportV3Policy>>(new FixedPolicy(new()
         {
-            Enabled = true, SingleReplicaViewOnly = true, EnabledTenantIds = [client.TenantId], ViewerOrigin = Origin
+            Enabled = true, SingleReplicaViewOnly = !attendedControl, SingleReplicaAttendedControl = attendedControl,
+            EnabledTenantIds = [client.TenantId], EnabledControlTenantIds = attendedControl ? [client.TenantId] : [],
+            ViewerOrigin = Origin
         }));
         builder.Services.AddSingleton<IRemoteSupportV3Authority>(services =>
         {
@@ -466,6 +546,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         app.MapAgentRemoteSupportV3Endpoints();
         app.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
         app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        app.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess");
         await app.StartAsync(ct);
         return app;
     }
@@ -485,8 +566,11 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
 
     private sealed class TestOperatorAccess : IEffectiveAccessService
     {
+        public bool AllowControl { get; set; } = true;
+
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(principal.HasClaim("sub", "test-operator") && permission == NetRatelPermissions.RemoteSupport && tenantId == TenantId);
+            Task.FromResult(principal.HasClaim("sub", "test-operator") && tenantId == TenantId &&
+                (permission == NetRatelPermissions.RemoteSupport || permission == NetRatelPermissions.RemoteSupportControl && AllowControl));
 
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

@@ -15,7 +15,7 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
-internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Action<string> log)
+internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executable, Action<string> log)
 {
     private readonly WindowsSupportTarget _targets = new();
     private RemoteSupportV3WindowsInventory _inventory = new();
@@ -109,6 +109,12 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Media when view?.Id == command.Media.SessionId:
                         if (!view.Grants.Writer.TryWrite(command.Media)) view.Cancel();
+                        break;
+                    case RemoteSupportV3GatewayControl.PayloadOneofCase.InputOffer when view?.Id == command.InputOffer.SessionId:
+                        view.QueueInput(command.InputOffer);
+                        break;
+                    case RemoteSupportV3GatewayControl.PayloadOneofCase.StopControllerId:
+                        view?.StopInput(command.StopControllerId);
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.StopSessionId when view?.Id == command.StopSessionId:
                         log($"Remote Support V3 stop requested by gateway. session={view.Id} epoch={presence.ConnectionEpoch}.");
@@ -236,7 +242,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             var lifetimeSeconds = (int)request.LifetimeSeconds - spentSeconds;
             if (consentSeconds <= 0) return;
             await WindowsSupportViewPipe.WriteRequestAsync(pipe, new(target.SessionId, target.Label, request.OperatorName,
-                request.Organization, request.Reason, consentSeconds, lifetimeSeconds), consent.Token).ConfigureAwait(false);
+                request.Organization, request.Reason, consentSeconds, lifetimeSeconds, request.InputAvailable), consent.Token).ConfigureAwait(false);
             var reply = new byte[1];
             await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
             if (reply[0] != (byte)LocalViewReply.Allowed)
@@ -251,7 +257,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             await ReportAsync(view.Id, RemoteSupportV3AgentStage.AllowView, send, ct).ConfigureAwait(false);
             await ReportAsync(view.Id, RemoteSupportV3AgentStage.Ready, send, ct).ConfigureAwait(false);
             confirmed = true;
-            var stage = await RunApprovedViewAsync(view, helper, pipe, target, presence, accessToken).ConfigureAwait(false);
+            var stage = await RunApprovedViewAsync(view, helper, pipe, pipeName, logonSid, target, presence, accessToken).ConfigureAwait(false);
             if (stage == RemoteSupportV3AgentStage.Stop)
             {
                 log($"Remote Support V3 stopped locally. session={view.Id} epoch={presence.ConnectionEpoch}.");
@@ -282,12 +288,14 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
     }
 
     private async Task<RemoteSupportV3AgentStage> RunApprovedViewAsync(ActiveView view, WindowsSupportProcess helper,
-        Stream pipe, RemoteSupportV3WindowsTarget target, GatewayPresenceSession presence, string accessToken)
+        Stream pipe, string pipeName, System.Security.Principal.SecurityIdentifier logonSid,
+        RemoteSupportV3WindowsTarget target, GatewayPresenceSession presence, string accessToken)
     {
         using var viewing = CancellationTokenSource.CreateLinkedTokenSource(view.Token);
         var exited = helper.Process.WaitForExitAsync(viewing.Token);
         var routes = RunMediaRoutesAsync(view, presence, accessToken, pipe, TargetIsCurrent, viewing.Token);
         var targetWatch = WatchTargetAsync(TargetIsCurrent, viewing.Token);
+        var input = RunControlOffersAsync(view, helper, pipeName, logonSid, target, presence, accessToken, viewing.Token);
         try
         {
             var completed = await Task.WhenAny(exited, routes, targetWatch).ConfigureAwait(false);
@@ -306,7 +314,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         {
             await viewing.CancelAsync().ConfigureAwait(false);
             await Task.WhenAll(ObserveStoppedAsync(exited, viewing.Token), ObserveStoppedAsync(routes, viewing.Token),
-                ObserveStoppedAsync(targetWatch, viewing.Token)).ConfigureAwait(false);
+                ObserveStoppedAsync(targetWatch, viewing.Token), ObserveStoppedAsync(input, viewing.Token)).ConfigureAwait(false);
         }
 
         return helper.Process.HasExited && helper.Process.ExitCode == WindowsSupportViewPipe.LocalStopExitCode
@@ -328,6 +336,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             if (grant.RouteEpoch <= previousEpoch)
                 throw new IOException("The Remote Support route grant is stale.");
             previousEpoch = grant.RouteEpoch;
+            view.BeginMediaRoute(grant.RouteEpoch);
 
             try
             {
@@ -340,6 +349,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
                 // consent or helper. Only the next authenticated grant may use it.
                 log($"Remote Support V3 media route retired ({exception.StatusCode}).");
             }
+            finally { view.EndMediaRoute(); }
         }
     }
 
@@ -356,7 +366,8 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
     {
         Version = RemoteSupportV3Protocol.Version,
         ConnectionId = presence.ConnectionId.ToString("D"),
-        ConnectionEpoch = presence.ConnectionEpoch
+        ConnectionEpoch = presence.ConnectionEpoch,
+        AttendedInput = true
     };
 
     internal static Metadata RpcHeaders(GatewayPresenceSession presence, string accessToken) =>
@@ -366,7 +377,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         Func<RemoteSupportV3AgentControl, CancellationToken, Task> send, CancellationToken ct) =>
         send(new() { Status = new() { SessionId = id, Stage = stage } }, ct);
 
-    private sealed class ActiveView(string id, CancellationToken ct) : IDisposable
+    private sealed partial class ActiveView(string id, CancellationToken ct) : IDisposable
     {
         private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         public string Id { get; } = id;
@@ -379,6 +390,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         public void Dispose()
         {
             Grants.Writer.TryComplete();
+            CompleteInputOffers();
             _stop.Dispose();
         }
     }

@@ -116,6 +116,10 @@
                         <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" />
                     </button>
                     <button type="button" class="support-tool" data-immersive-enter disabled="@(!viewing)">Immersive fullscreen</button>
+                    @if (_session.ControlAvailable)
+                    {
+                        <button type="button" class="support-tool" data-support-control disabled="@(!viewing)">@ControlAction</button>
+                    }
                     @if (!IsTerminal(_session.State))
                     {
                         <MudButton Class="support-end" Color="Color.Error" Variant="Variant.Outlined" Size="Size.Small"
@@ -126,6 +130,11 @@
                 <div class="support-viewport" tabindex="0" aria-label="Remote screen area" data-session-state="@_session.State">
                     <div class="support-immersive-controls" role="group" aria-label="Immersive fullscreen controls">
                         <button type="button" class="support-tool" data-immersive-exit>Exit immersive · Esc</button>
+                        @if (_session.ControlAvailable)
+                        {
+                            <button type="button" class="support-tool" data-support-control disabled="@(!viewing)">@ControlAction</button>
+                            <span class="support-control-state" role="status">@ControlStatus</span>
+                        }
                         <select class="support-tool" aria-label="Immersive zoom" @bind="_zoom">
                             <option value="0">Fit</option>
                             <option value="100">Actual size</option>
@@ -170,7 +179,7 @@
                 </dl>
 
                 <footer class="support-footer">
-                    <span class="support-display"><MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="Size.Small" /> View only</span>
+                    <span class="support-display" role="status"><MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="Size.Small" /> @ControlStatus</span>
                     <details class="support-diagnostics">
                         <summary>Diagnostics</summary>
                         <dl>
@@ -237,6 +246,7 @@
     private bool _loading = true;
     private bool _busy;
     private string _viewerState = "connecting";
+    private string _controlState = "view";
     private bool _viewerInitialized;
     private bool _showHistory;
     private bool _historyLoading;
@@ -246,6 +256,23 @@
     private string ZoomStyle => FormattableString.Invariant($"--support-zoom: {_zoom / 100d}");
     private bool CanRequest => !_busy && _selectedSession > 0 &&
         RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
+
+    private string ControlAction => _controlState switch
+    {
+        "pending" => "Cancel control request",
+        "active" => "Release control",
+        _ => "Request control"
+    };
+
+    private string ControlStatus => _controlState switch
+    {
+        "pending" => "Waiting for Windows approval",
+        "active" => "Remote control active",
+        "declined" => "Control declined or expired",
+        "blocked" => "Windows blocked input. Check the desktop and application privileges.",
+        "unavailable" => "Remote control unavailable",
+        _ => "View only"
+    };
 
     private string SessionStatus
     {
@@ -404,7 +431,8 @@
             await _module.InvokeVoidAsync("open", _closing.Token, _canvas, _fullscreen,
                 RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
                 _reference, new RemoteSupportV3ViewerRecovery(TenantId, AgentId, session.Id, _viewerInstance, HostLabel, TenantLabel),
-                (session.ExpiresAtUtc - DateTimeOffset.UtcNow).TotalMilliseconds);
+                (session.ExpiresAtUtc - DateTimeOffset.UtcNow).TotalMilliseconds,
+                RemoteSupportViewerProxy.ControlPath(TenantId, AgentId, session.Id).TrimStart('/'));
         }
         catch (Exception error) when (error is JSException or OperationCanceledException)
         {
@@ -484,6 +512,33 @@
             return null;
         }
     }
+
+    [JSInvokable]
+    public async Task<string?> GetControlTicketAsync()
+    {
+        if (_disposed || _stopped || _session is not { ControlAvailable: true, State: "Viewing" } session)
+            return null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var ticket = await Api.IssueControlTicketAsync(TenantId, AgentId, session.Id, _viewerInstance, deadline.Token);
+            return ticket.Ticket;
+        }
+        catch (Exception error) when (IsRequestFailure(error))
+        {
+            Logger.LogDebug("Remote Support control ticket refused ({FailureType}).", error.GetType().Name);
+            return null;
+        }
+    }
+
+    [JSInvokable]
+    public Task ControlStateAsync(string state) => InvokeAsync(() =>
+    {
+        if (_disposed || _stopped || state is not ("view" or "pending" or "active" or "declined" or "unavailable" or "blocked")) return;
+        _controlState = state;
+        StateHasChanged();
+    });
 
     [JSInvokable]
     public Task ViewerStateAsync(string state) => InvokeAsync(() =>

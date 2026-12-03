@@ -38,9 +38,14 @@ internal sealed class WindowsSupportCapture : ISupportDesktopCapture
     public uint Width { get; }
     public uint Height { get; }
 
-    public void Capture(Stream jpeg)
+    internal void EnsureCurrent()
     {
         if (ReadPrimaryDisplay() != _display) throw new IOException("The approved display changed.");
+    }
+
+    public void Capture(Stream jpeg)
+    {
+        EnsureCurrent();
 
         using var bitmap = new Bitmap((int)Width, (int)Height, PixelFormat.Format24bppRgb);
         using (var graphics = Graphics.FromImage(bitmap))
@@ -62,7 +67,7 @@ internal sealed class WindowsSupportCapture : ISupportDesktopCapture
             finally { ReleaseDC(IntPtr.Zero, screen); }
         }
 
-        if (ReadPrimaryDisplay() != _display) throw new IOException("The approved display changed.");
+        EnsureCurrent();
         using var parameters = new EncoderParameters(1);
         // The repository already ships the Windows Imaging stack. Start with
         // independent, low-latency JPEG snapshots and measure before tuning.

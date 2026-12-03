@@ -41,9 +41,16 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
         return await ReadAsync<RemoteSupportV3HistoryEntry[]>(response, ct);
     }
 
-    public async Task<RemoteSupportV3ViewerTicket> IssueTicketAsync(int tenant, Guid agent, Guid session, Guid instance, CancellationToken ct)
+    public Task<RemoteSupportV3ViewerTicket> IssueTicketAsync(int tenant, Guid agent, Guid session, Guid instance, CancellationToken ct) =>
+        IssueSessionTicketAsync(tenant, agent, session, instance, "viewer-ticket", ct);
+
+    public Task<RemoteSupportV3ViewerTicket> IssueControlTicketAsync(int tenant, Guid agent, Guid session, Guid instance, CancellationToken ct) =>
+        IssueSessionTicketAsync(tenant, agent, session, instance, "control-ticket", ct);
+
+    private async Task<RemoteSupportV3ViewerTicket> IssueSessionTicketAsync(int tenant, Guid agent, Guid session, Guid instance,
+        string endpoint, CancellationToken ct)
     {
-        using var request = ViewerRequest(HttpMethod.Post, $"{SessionPath(tenant, agent, session)}/viewer-ticket");
+        using var request = ViewerRequest(HttpMethod.Post, $"{SessionPath(tenant, agent, session)}/{endpoint}");
         request.Headers.Add("X-NetRatel-Viewer-Instance", instance.ToString("D"));
         using var response = await _http.SendAsync(request, ct);
         return await ReadAsync<RemoteSupportV3ViewerTicket>(response, ct);

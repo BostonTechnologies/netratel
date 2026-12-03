@@ -17,6 +17,8 @@ internal static class WindowsSupportUi
     private const int PrimaryAction = 100;
     private const int CancelAction = 2;
     private const int Countdown = 101;
+    private const int AccessMode = 102;
+    private const int ReleaseControl = 103;
     private const uint Timer = 1;
     private const uint CloseMessage = 0x0010;
     private const uint CancelMessage = 0x8001; // WM_APP + 1
@@ -26,27 +28,29 @@ internal static class WindowsSupportUi
     private const uint EndEllipsis = 0x4000; // SS_ENDELLIPSIS
     private const uint TabStop = 0x00010000;
 
-    public static Task<LocalViewReply> AskAsync(LocalViewRequest request, long started, CancellationToken ct) =>
+    public static Task<LocalViewReply> AskAsync(LocalViewRequest request, long started, CancellationToken ct, bool control = false) =>
         Task.Run(() =>
         {
             DialogItem[] controls =
             [
                 new(9, 9, 270, 14, 0, Static, StaticText | EndEllipsis, request.Organization),
                 new(9, 25, 270, 12, 0, Static, StaticText, "NetRatel Remote Support"),
-                new(9, 44, 270, 14, 0, Static, StaticText, "Allow remote support?"),
-                new(9, 61, 270, 13, 0, Static, StaticText, "A support technician would like to view your screen."),
+                new(9, 44, 270, 14, 0, Static, StaticText, control ? "Allow remote control?" : "Allow remote support?"),
+                new(9, 61, 270, 13, 0, Static, StaticText, control
+                    ? "Allow this technician to use your keyboard and mouse." : "A support technician would like to view your screen."),
                 new(9, 80, 103, 36, 0, Static, StaticText, "Requested by"),
                 new(112, 80, 167, 36, 0, Static, StaticText, request.Operator),
                 new(9, 119, 103, 36, 0, Static, StaticText, "Support organisation"),
                 new(112, 119, 167, 36, 0, Static, StaticText, request.Organization),
                 new(9, 158, 103, 12, 0, Static, StaticText, "Access"),
-                new(112, 158, 167, 12, 0, Static, StaticText, "View only"),
+                new(112, 158, 167, 12, 0, Static, StaticText, control ? "Remote control" : "View only"),
                 new(9, 177, 270, 12, 0, Static, StaticText, "Reason for connection"),
                 new(9, 191, 270, 51, 0, Static, StaticText, request.Reason),
                 new(9, 245, 270, 13, Countdown, Static, StaticText, ""),
                 new(9, 263, 132, 19, CancelAction, Button, TabStop | 1, "&Deny"),
-                new(148, 263, 131, 19, PrimaryAction, Button, TabStop, "Allow &viewing"),
-                new(9, 289, 270, 13, 0, Static, StaticText, "You can stop sharing your screen at any time.")
+                new(148, 263, 131, 19, PrimaryAction, Button, TabStop, control ? "Allow &control" : "Allow &viewing"),
+                new(9, 289, 270, 13, 0, Static, StaticText, control
+                    ? "You can stop control from the sharing toolbar." : "You can stop sharing your screen at any time.")
             ];
             var action = RunDialog(288, 309, controls, "Request expires in", started, request.ConsentTimeoutSeconds, null, ct);
             return action switch
@@ -57,24 +61,28 @@ internal static class WindowsSupportUi
             };
         }, ct);
 
-    public static Task<bool> ShowSharingAsync(LocalViewRequest request, long started, TaskCompletionSource shown, CancellationToken ct) =>
+    public static Task<bool> ShowSharingAsync(LocalViewRequest request, long started, TaskCompletionSource shown,
+        CancellationToken ct, WindowsSupportControlIndicator? control) =>
         Task.Run(() =>
         {
             if (ct.IsCancellationRequested) return false;
-            DialogItem[] controls =
-            [
-                new(7, 7, 157, 13, 0, Static, StaticText | EndEllipsis, request.Operator),
-                new(170, 7, 46, 13, 0, Static, StaticText, "View only"),
-                new(221, 7, 86, 13, Countdown, Static, StaticText, ""),
-                new(312, 4, 75, 17, PrimaryAction, Button, TabStop | 1, "&Stop sharing")
-            ];
-            var result = RunDialog(394, 25, controls, "Ends in", started, request.LifetimeSeconds, shown, ct,
-                $"{request.Organization} · NetRatel Screen Sharing");
+            var controls = new List<DialogItem>
+            {
+                new(7, 7, 150, 13, 0, Static, StaticText | EndEllipsis, request.Operator),
+                new(161, 7, 62, 13, AccessMode, Static, StaticText, "View only"),
+                new(225, 7, 78, 13, Countdown, Static, StaticText, "")
+            };
+            if (control is not null)
+                controls.Add(new(309, 4, 76, 17, ReleaseControl, Button, TabStop, "Stop &control"));
+            controls.Add(new(control is null ? (short)312 : (short)391, 4, 75, 17, PrimaryAction, Button, TabStop | 1, "&Stop sharing"));
+            var result = RunDialog(control is null ? (short)394 : (short)473, 25, controls, "Ends in", started,
+                request.LifetimeSeconds, shown, ct, $"{request.Organization} · NetRatel Screen Sharing", control);
             return result is PrimaryAction or CancelAction;
         });
 
     private static int RunDialog(short width, short height, IReadOnlyList<DialogItem> controls,
-        string countdownLabel, long started, int seconds, TaskCompletionSource? shown, CancellationToken ct, string title = "NetRatel Remote Support")
+        string countdownLabel, long started, int seconds, TaskCompletionSource? shown, CancellationToken ct, string title = "NetRatel Remote Support",
+        WindowsSupportControlIndicator? control = null)
     {
         var outcome = 0;
         nint Callback(nint window, uint message, nuint wParam, nint lParam)
@@ -88,11 +96,17 @@ internal static class WindowsSupportUi
                 case 0x0113 when wParam == Timer: // WM_TIMER
                     if (!Refresh(window)) _ = DestroyWindow(window);
                     return 1;
+                case 0x0111 when (int)(wParam & 0xffff) == ReleaseControl:
+                    control?.Stop();
+                    _ = Refresh(window);
+                    return 1;
                 case 0x0111 when (int)(wParam & 0xffff) is PrimaryAction or CancelAction: // WM_COMMAND
+                    control?.Stop();
                     if (Refresh(window)) outcome = (int)(wParam & 0xffff);
                     _ = DestroyWindow(window);
                     return 1;
                 case CloseMessage:
+                    control?.Stop();
                     outcome = CancelAction;
                     _ = DestroyWindow(window);
                     return 1;
@@ -113,6 +127,12 @@ internal static class WindowsSupportUi
             var remaining = (int)Math.Ceiling(seconds - Stopwatch.GetElapsedTime(started).TotalSeconds);
             if (ct.IsCancellationRequested || remaining <= 0 || !WindowsSupportCapture.IsDefaultInputDesktop()) return false;
             _ = SetDlgItemText(window, Countdown, $"{countdownLabel} {remaining / 60:00}:{remaining % 60:00}");
+            if (control is not null)
+            {
+                var active = control.IsActive;
+                _ = SetDlgItemText(window, AccessMode, active ? "Remote control" : "View only");
+                _ = ShowWindow(GetDlgItem(window, ReleaseControl), active ? 4 : 0);
+            }
             return true;
         }
 
@@ -124,6 +144,7 @@ internal static class WindowsSupportUi
         try
         {
             using var onCancel = ct.Register(() => _ = PostMessage(window, CancelMessage, 0, 0));
+            using var localInput = control is not null ? WindowsSupportLocalInputPriority.Install(control) : null;
             if (shown is not null &&
                 SystemParametersInfo(0x0030, 0, out var workArea, 0) && // SPI_GETWORKAREA, primary display
                 GetWindowRect(window, out var bounds))
@@ -238,6 +259,9 @@ internal static class WindowsSupportUi
 
     [DllImport("user32.dll")]
     private static extern void PostQuitMessage(int code);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetDlgItem(nint window, int item);
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(nint window, int command);

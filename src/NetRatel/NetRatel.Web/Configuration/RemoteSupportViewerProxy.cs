@@ -8,13 +8,24 @@ internal static class RemoteSupportViewerProxy
 {
     internal const string BrowserRouteId = "remoteSupportV3BrowserRoute";
     internal const string ApiRouteId = "remoteSupportV3ViewerRoute";
+    internal const string ControlBrowserRouteId = "remoteSupportV3ControlBrowserRoute";
+    internal const string ControlApiRouteId = "remoteSupportV3ControlApiRoute";
     internal const string BrowserPrefix = "/remote-support/v3";
-    internal const string BrowserRoutePattern = BrowserPrefix + "/{tenantId:int}/{agentId:guid}/sessions/{sessionId:guid}/viewer";
-    internal const string ApiRoutePattern = "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3/sessions/{sessionId:guid}/viewer";
-    internal const string ApiDestination = "/api/v2/agents/{tenantId}/{agentId}/remote-support/v3/sessions/{sessionId}/viewer";
+    private const string BrowserSessionPattern = BrowserPrefix + "/{tenantId:int}/{agentId:guid}/sessions/{sessionId:guid}";
+    private const string ApiSessionPattern = "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3/sessions/{sessionId:guid}";
+    private const string ApiSessionDestination = "/api/v2/agents/{tenantId}/{agentId}/remote-support/v3/sessions/{sessionId}";
+    internal const string BrowserRoutePattern = BrowserSessionPattern + "/viewer";
+    internal const string ApiRoutePattern = ApiSessionPattern + "/viewer";
+    internal const string ApiDestination = ApiSessionDestination + "/viewer";
+    internal const string ControlBrowserRoutePattern = BrowserSessionPattern + "/control";
+    internal const string ControlApiRoutePattern = ApiSessionPattern + "/control";
+    internal const string ControlApiDestination = ApiSessionDestination + "/control";
 
     public static string BrowserPath(int tenantId, Guid agentId, Guid sessionId) =>
         FormattableString.Invariant($"{BrowserPrefix}/{tenantId}/{agentId:D}/sessions/{sessionId:D}/viewer");
+
+    public static string ControlPath(int tenantId, Guid agentId, Guid sessionId) =>
+        FormattableString.Invariant($"{BrowserPrefix}/{tenantId}/{agentId:D}/sessions/{sessionId:D}/control");
 
     public static IApplicationBuilder UseRemoteSupportViewerScheme(this IApplicationBuilder app) =>
         app.Use((http, next) =>
@@ -90,7 +101,7 @@ internal static class RemoteSupportViewerProxy
     }
 
     private static bool IsViewerRoute(HttpContext http) =>
-        http.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.RouteId is BrowserRouteId or ApiRouteId;
+        http.GetEndpoint()?.Metadata.GetMetadata<RouteModel>()?.Config.RouteId is BrowserRouteId or ApiRouteId or ControlBrowserRouteId or ControlApiRouteId;
 
     private static void Reject(HttpContext http, ILogger logger, int status, string reason)
     {

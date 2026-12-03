@@ -40,7 +40,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 finally { CryptographicOperations.ZeroMemory(bytes); }
             }
 
-            var flow = new RemoteSupportV3ViewerFlow();
+            var flow = attachment.Flow;
             receiver = ReceiveAsync(socket, flow, closed);
             if (!await IsAuthorizedAsync(view, login, closed.Token).ConfigureAwait(false))
             {
@@ -187,7 +187,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 var frame = await media.RequestSnapshotAsync(epoch, sequence, progress.Token).ConfigureAwait(false);
                 var captureMs = (uint)clock.GetElapsedTime(requested).TotalMilliseconds;
                 var challenge = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(sizeof(long)));
-                var acknowledgement = flow.ExpectRender(generation, epoch, sequence, challenge);
+                var acknowledgement = flow.ExpectRender(generation, epoch, sequence, challenge, frame.DisplayGeneration);
                 if (acknowledgement is null)
                 {
                     abandonedFrames++;

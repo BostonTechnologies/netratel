@@ -137,7 +137,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  PairingCutoverMigration, ClientMetadataAndOffboardingMigration, NotificationConnectorsMigration, ClientOperationsAndNetclawMigration, TenantPromptsAndAiFlowContinuationsMigration, LocalClientReleaseDeletionMigration, ExecutionContextAndLifecycleReceiptsMigration, ClientUpdateReconciliationEvidenceMigration, ProtectJobRunInputsMigration, ProtectTaskOutputsMigration, ScopeOrchestrationExecutionAttemptsMigration, PairedCatalogInputPresentationMigration, CallbackTerminalRejectionMigration, RetainJobDefinitionHistoryMigration, ComputerUseSessionsMigration, IntegrationPolicyHierarchyMigration, SoftwareInventoryMigration, ConversationTraceAndScriptPlacementMigration, TenantAndUpdateRetirementMigration, ExecutionAdmissionsMigration, FlowExecutionPinsMigration, ScriptExecutionDispatchMigration, ScriptExecutionReplayMigration, FlowDeletionMigration, FlowDeletionAuditCorrelationMigration, JobTargetPlansMigration, ExecutionGroupsMigration, AgentTenantMetadataMutableMigration, McpReviewedJobAdmissionsAndQuotasMigration, HaGroupWorkerCursorMigration, ManagedAggregateBindingsMigration, AutomationTraceabilityMigration,
                  HistoricalMetricsMigration, ProtectSecretValuesMigration, .. TenantSecretVaultPostgresTests.MigrationIds,
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
-                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration],
+                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
+                 AddAttendedRemoteSupportV3ControllerMigration],
                 "the lower-ID Monitoring, Flow and Connector migrations plus registration and receiver are genuinely unapplied on the authentic preceding schema");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -381,7 +382,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  NativeRefreshExchangeMigration, PairingCutoverMigration, ClientMetadataAndOffboardingMigration, NotificationConnectorsMigration, ClientOperationsAndNetclawMigration, TenantPromptsAndAiFlowContinuationsMigration, LocalClientReleaseDeletionMigration, ExecutionContextAndLifecycleReceiptsMigration, ClientUpdateReconciliationEvidenceMigration, ProtectJobRunInputsMigration, ProtectTaskOutputsMigration, ScopeOrchestrationExecutionAttemptsMigration, PairedCatalogInputPresentationMigration, CallbackTerminalRejectionMigration, RetainJobDefinitionHistoryMigration, ComputerUseSessionsMigration, IntegrationPolicyHierarchyMigration, SoftwareInventoryMigration, ConversationTraceAndScriptPlacementMigration, TenantAndUpdateRetirementMigration, ExecutionAdmissionsMigration, FlowExecutionPinsMigration, ScriptExecutionDispatchMigration, ScriptExecutionReplayMigration, FlowDeletionMigration, FlowDeletionAuditCorrelationMigration, JobTargetPlansMigration, ExecutionGroupsMigration, AgentTenantMetadataMutableMigration, McpReviewedJobAdmissionsAndQuotasMigration, HaGroupWorkerCursorMigration, ManagedAggregateBindingsMigration, AutomationTraceabilityMigration,
                  HistoricalMetricsMigration, ProtectSecretValuesMigration, .. TenantSecretVaultPostgresTests.MigrationIds,
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
-                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration],
+                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
+                 AddAttendedRemoteSupportV3ControllerMigration],
                 "retained lower-ID Flow and Connector plus genuine receiver are unapplied on authentic current149");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -685,7 +687,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  PairingCutoverMigration, ClientMetadataAndOffboardingMigration, NotificationConnectorsMigration, ClientOperationsAndNetclawMigration, TenantPromptsAndAiFlowContinuationsMigration, LocalClientReleaseDeletionMigration, ExecutionContextAndLifecycleReceiptsMigration, ClientUpdateReconciliationEvidenceMigration, ProtectJobRunInputsMigration, ProtectTaskOutputsMigration, ScopeOrchestrationExecutionAttemptsMigration, PairedCatalogInputPresentationMigration, CallbackTerminalRejectionMigration, RetainJobDefinitionHistoryMigration, ComputerUseSessionsMigration, IntegrationPolicyHierarchyMigration, SoftwareInventoryMigration, ConversationTraceAndScriptPlacementMigration, TenantAndUpdateRetirementMigration, ExecutionAdmissionsMigration, FlowExecutionPinsMigration, ScriptExecutionDispatchMigration, ScriptExecutionReplayMigration, FlowDeletionMigration, FlowDeletionAuditCorrelationMigration, JobTargetPlansMigration, ExecutionGroupsMigration, AgentTenantMetadataMutableMigration, McpReviewedJobAdmissionsAndQuotasMigration, HaGroupWorkerCursorMigration, ManagedAggregateBindingsMigration, AutomationTraceabilityMigration,
                  HistoricalMetricsMigration, ProtectSecretValuesMigration, .. TenantSecretVaultPostgresTests.MigrationIds,
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
-                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration]);
+                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
+                 AddAttendedRemoteSupportV3ControllerMigration]);
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
         await AssertMonitoringPresenceAsync(connection, present: true, ct);
@@ -742,7 +745,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
             pending.Concat(TenantSecretVaultPostgresTests.MigrationIds).Append(ManagedJobRunAsGrantsMigration)
                 .Append(RecurringJobSchedulesMigration).Append(IncidentDeliveryRecoveryMigration)
                 .Append(AddSensorsMigration).Append(AddSensorClientTestsMigration).Append(AddRemoteSupportV3LifecycleMigration)
-                .Append(RecordFlowPublicationProvenanceMigration));
+                .Append(RecordFlowPublicationProvenanceMigration)
+                .Append(AddAttendedRemoteSupportV3ControllerMigration));
         // This checks source/snapshot agreement; this staged schema deliberately has pending IDs.
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }
@@ -812,7 +816,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                 [ReceiverEvidenceMigration, PairingCutoverMigration, ClientMetadataAndOffboardingMigration, NotificationConnectorsMigration, ClientOperationsAndNetclawMigration, TenantPromptsAndAiFlowContinuationsMigration, LocalClientReleaseDeletionMigration, ExecutionContextAndLifecycleReceiptsMigration, ClientUpdateReconciliationEvidenceMigration, ProtectJobRunInputsMigration, ProtectTaskOutputsMigration, ScopeOrchestrationExecutionAttemptsMigration, PairedCatalogInputPresentationMigration, CallbackTerminalRejectionMigration, RetainJobDefinitionHistoryMigration, ComputerUseSessionsMigration, IntegrationPolicyHierarchyMigration, SoftwareInventoryMigration, ConversationTraceAndScriptPlacementMigration, TenantAndUpdateRetirementMigration, ExecutionAdmissionsMigration, FlowExecutionPinsMigration, ScriptExecutionDispatchMigration, ScriptExecutionReplayMigration, FlowDeletionMigration, FlowDeletionAuditCorrelationMigration, JobTargetPlansMigration, ExecutionGroupsMigration, AgentTenantMetadataMutableMigration, McpReviewedJobAdmissionsAndQuotasMigration, HaGroupWorkerCursorMigration, ManagedAggregateBindingsMigration, AutomationTraceabilityMigration,
                  HistoricalMetricsMigration, ProtectSecretValuesMigration, .. TenantSecretVaultPostgresTests.MigrationIds,
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
-                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration]);
+                 AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
+                 AddAttendedRemoteSupportV3ControllerMigration]);
         await AssertScopedReceiverSchemaAsync(connection, present: false, ct);
         await AssertPreceding151PreservedAsync(connection, prior, ct);
         await AssertScopedRetainedRowsAsync(connection, connectorBase, connectorRows, ct);

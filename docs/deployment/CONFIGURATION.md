@@ -254,6 +254,48 @@ the deployment, use the previous completed release's digest-pinned Compose image
 and keep the additive database migrations in place. Disable V3 on the Client before
 rolling it back. Use the established Client update rollback process when restoring a previous Client.
 
+### Attended keyboard and mouse canary
+
+Use matching API, Web and Windows x64 Client builds that support attended
+control. Keep one API replica and the existing HTTPS origin, attended viewing
+tenant allowlist, and Client setup. Assign the human operator both
+`remote-support.access` and `remote-support.control` for the designated tenant.
+A viewing grant alone authorizes screen sharing.
+
+Switch the API canary to attended control and explicitly list its test tenant.
+Use the same Compose file arguments as the [viewing canary](#attended-windows-remote-support-v3-canary)
+when recreating the API and Web services with `docker compose up -d api web`.
+
+```yaml
+services:
+  api:
+    environment:
+      RemoteSupport__V3__SingleReplicaViewOnly: "false"
+      RemoteSupport__V3__SingleReplicaAttendedControl: "true"
+      RemoteSupport__V3__EnabledControlTenantIds__0: "42"
+```
+
+Start an approved view in Fleet and wait for a live frame. Choose
+**Request control** in the viewer and approve **Allow control** on the target
+Windows desktop. The viewer and Windows toolbar then identify the controller.
+**Release control** in the viewer or **Stop control** on Windows returns to
+viewing. **Stop sharing** ends the session. Local clicks and key presses
+take priority and release the remote controller.
+
+Control follows the remote Windows keyboard layout and only addresses the
+display you can see. Browser and operating system shortcuts may be reserved.
+The input lease expires after five minutes. Losing browser or viewer focus,
+visible frames, or the connection releases the controller. Request fresh
+approval to resume. Local approval and input run in the existing unlocked
+Windows session.
+
+For a custom ingress, allow WebSocket upgrades on the control path under
+`/remote-support/v3/` to NetRatel.Web and continue routing
+`/netratel.gateway.v1.` over authenticated gRPC to NetRatel.API. To return to
+viewing only, restore `RemoteSupport__V3__SingleReplicaViewOnly: "true"`,
+set `RemoteSupport__V3__SingleReplicaAttendedControl: "false"`, and apply the
+same API Compose settings.
+
 ## RatelDesk connections
 
 Use [RatelDesk pairing](../integrations/rateldesk-pairing.md) to generate a code,

@@ -7452,6 +7452,15 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("V3ConsentDeadlineUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("V3ControllerExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("V3ControllerGranted")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("V3ControllerId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("V3LogonFingerprint")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
