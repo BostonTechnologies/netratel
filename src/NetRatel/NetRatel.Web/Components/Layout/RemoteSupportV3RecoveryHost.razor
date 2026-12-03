@@ -3,7 +3,7 @@
 @using NetRatel.Shared.Contracts.RemoteSupport
 @using NetRatel.Web.Services.RemoteSupport
 @inject IJSRuntime Browser
-@inject RemoteSupportV3ApiService Api
+@inject IServiceProvider Services
 @inject IDialogService Dialogs
 @inject ILogger<RemoteSupportV3RecoveryHost> Logger
 
@@ -55,12 +55,13 @@
 
     private async Task<RemoteSupportV3SessionView> ReadSessionAsync(RemoteSupportV3ViewerRecovery recovery, CancellationToken ct)
     {
+        var api = Services.GetRequiredService<RemoteSupportV3ApiService>();
         var retry = TimeSpan.FromMilliseconds(250);
         while (true)
         {
             using var request = CancellationTokenSource.CreateLinkedTokenSource(ct);
             request.CancelAfter(TimeSpan.FromSeconds(5));
-            try { return await Api.GetSessionAsync(recovery.TenantId, recovery.AgentId, recovery.SessionId, request.Token); }
+            try { return await api.GetSessionAsync(recovery.TenantId, recovery.AgentId, recovery.SessionId, request.Token); }
             catch (Exception error) when (!ct.IsCancellationRequested &&
                 error is HttpRequestException or OperationCanceledException or RemoteSupportV3ApiException { Code: "connection_error" })
             {

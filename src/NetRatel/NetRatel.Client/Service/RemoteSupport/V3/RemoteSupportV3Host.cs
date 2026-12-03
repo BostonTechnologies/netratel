@@ -1,9 +1,12 @@
 using System;
+using System.IO;
 using System.Runtime.Versioning;
+using System.Security;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Win32;
 using NetRatel.Client.Service.Gateway;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
@@ -55,6 +58,7 @@ internal static class RemoteSupportV3Host
     {
         var readiness = ReadConfiguration(setting);
         if (readiness != RemoteSupportV3Readiness.Ready) return (null, readiness);
+        if (!HasInteractiveEdition()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
         using var identity = WindowsIdentity.GetCurrent();
         if (!serviceMode || legacyMode || !identity.IsSystem ||
@@ -69,6 +73,20 @@ internal static class RemoteSupportV3Host
 
         var client = new RemoteSupportV3Client(endpoint, executable!, log);
         return (new(RemoteSupportV3Protocol.ViewCapability, client.RunForPresenceSessionAsync), readiness);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool HasInteractiveEdition()
+    {
+        try
+        {
+            using var version = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            return version?.GetValue("InstallationType") is "Client" or "Server";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return false;
+        }
     }
 
     internal static string ReadConfiguration(string? value)

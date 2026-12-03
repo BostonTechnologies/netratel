@@ -413,6 +413,14 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             return new AkkaRemoteSupportV3Authority(new FixedRegion(router), store, policy, TimeSpan.FromSeconds(3));
         });
         builder.Services.AddGrpc();
+        builder.Services.AddAuthentication("FixtureCookie").AddCookie("FixtureCookie", options =>
+        {
+            options.Events.OnRedirectToAccessDenied = denied =>
+            {
+                denied.Response.StatusCode = (int)HttpStatusCode.Forbidden;
+                return Task.CompletedTask;
+            };
+        });
         builder.Services.AddAuthorization(options =>
         {
             options.AddPolicy("AgentGatewayAccess", policy => policy.RequireClaim("role", "agent"));
