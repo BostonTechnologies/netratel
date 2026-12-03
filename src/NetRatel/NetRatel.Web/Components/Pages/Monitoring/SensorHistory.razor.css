@@ -34,7 +34,7 @@
 }
 .sensor-value-axis { height: 12rem; }
 .sensor-duration-buckets button { display: flex; align-items: end; justify-content: center; flex: 1; min-width: 0; }
-.sensor-duration-buckets button span { display: block; width: 75%; height: var(--height, 0%); border-radius: 2px 2px 0 0; background: var(--mud-palette-primary); }
+.sensor-duration-buckets button span { display: block; width: 75%; height: var(--height, 0%); border-radius: 2px 2px 0 0; background: var(--mud-palette-info); }
 .sensor-duration-buckets button span[data-available="true"] { min-height: 2px; }
 .sensor-duration-buckets button span[data-available="false"] { width: 50%; height: 2px; background: var(--mud-palette-divider); }
 .sensor-duration-buckets button[aria-pressed="true"] span[data-available="true"] { background: var(--mud-palette-warning); }
@@ -53,9 +53,10 @@
 .sensor-history .sensor-diagnostics-filter { padding: .4rem .55rem; background: var(--mud-palette-background); border-radius: .3rem; color: var(--mud-palette-text-primary); }
 .sensor-history table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .85rem; }
 .sensor-history th, .sensor-history td { text-align: start; padding: .35rem .3rem; border-bottom: 1px solid var(--mud-palette-divider); overflow-wrap: anywhere; }
+.sensor-history th:nth-child(2) { width: 23%; }
 .sensor-history small { display: block; color: var(--mud-palette-text-secondary); }
-.sensor-outcome[data-outcome="Up"] { color: var(--mud-palette-success-text); }
-.sensor-outcome[data-outcome="Down"] { color: var(--mud-palette-error-text); }
+.sensor-outcome[data-outcome="Up"] { color: var(--mud-palette-success-darken); }
+.sensor-outcome[data-outcome="Down"] { color: var(--mud-palette-error-darken); }
 @media (max-width: 760px) {
     .sensor-overview, .sensor-duration-layout { grid-template-columns: minmax(0, 1fr); }
     .sensor-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }

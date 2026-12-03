@@ -27,7 +27,7 @@
                         <p>@SensorMetric.ChannelName(threshold.Channel) · @threshold.Direction.ToString().ToLowerInvariant() @SensorMetric.Format(threshold.BreachValue, unit)</p>
                         <p>Recovery threshold @SensorMetric.Format(threshold.RecoveryValue, unit)</p>
                     }
-                    else { <p>Endpoint unavailable</p> }
+                    else { <p>Probe failure</p> }
                     <p>Raise after @condition.BreachCount · Recover after @condition.RecoveryCount polls</p>
                     @foreach (var alert in Alerts.Where(alert => alert.ConditionId == condition.ConditionId))
                     {

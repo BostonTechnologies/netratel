@@ -19,13 +19,19 @@
     {
         <div class="sensor-range-fields">
             <MudForm @ref="_form">
-                <MudDateRangePicker @bind-DateRange="_dates" Label="UTC date range" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                    Editable="true" Clearable="true" AutoClose="true" DateFormat="yyyy-MM-dd" data-testid="sensor-custom-dates" />
+                <div data-testid="sensor-custom-dates">
+                    <MudDateRangePicker @bind-DateRange="_dates" Label="UTC date range" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                        Editable="true" Clearable="true" AutoClose="true" DateFormat="yyyy-MM-dd" />
+                </div>
                 <div class="sensor-range-times">
-                    <MudTimePicker @bind-Time="_start" Label="Start time" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                   Editable="true" Clearable="true" AmPm="false" TimeFormat="HH:mm" data-testid="sensor-custom-start" />
-                    <MudTimePicker @bind-Time="_end" Label="End time (exclusive)" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                   Editable="true" Clearable="true" AmPm="false" TimeFormat="HH:mm" data-testid="sensor-custom-end" />
+                    <div data-testid="sensor-custom-start">
+                        <MudTimePicker @bind-Time="_start" Label="Start time" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                       Editable="true" Clearable="true" AmPm="false" TimeFormat="HH:mm" />
+                    </div>
+                    <div data-testid="sensor-custom-end">
+                        <MudTimePicker @bind-Time="_end" Label="End time (exclusive)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                       Editable="true" Clearable="true" AmPm="false" TimeFormat="HH:mm" />
+                    </div>
                 </div>
             </MudForm>
             <p>Leave the times blank to include both calendar dates in full.</p>

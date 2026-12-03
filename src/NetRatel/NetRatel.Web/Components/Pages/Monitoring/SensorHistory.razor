@@ -122,14 +122,22 @@
     @if (_history is { Items.Count: > 0 } history)
     {
         <table>
-            <thead><tr><th scope="col">Slot (UTC)</th><th scope="col">Outcome</th><th scope="col">Reading</th><th scope="col">Diagnostic</th></tr></thead>
+            <thead><tr><th scope="col">Slot (UTC)</th><th scope="col">Outcome</th><th scope="col">Reading</th></tr></thead>
             <tbody>
                 @foreach (var sample in history.Items)
                 {
+                    var reading = Measurement(sample.Result);
                     <tr @key="sample.PollId">
                         <td>@sample.SlotUtc.UtcDateTime.ToString("dd MMM HH:mm:ss") @if (sample.Trigger == SensorTrigger.Manual) { <small>Manual</small> }</td>
                         <td class="sensor-outcome" data-outcome="@sample.Result.Outcome">@sample.Result.Outcome</td>
-                        <td>@Measurement(sample.Result)</td><td>@FailureText(sample.Result.Failure)</td>
+                        <td>
+                            @if (sample.Result.Failure == SensorFailure.None) { @reading }
+                            else
+                            {
+                                @FailureText(sample.Result.Failure)
+                                @if (reading != "—") { <small>@reading</small> }
+                            }
+                        </td>
                     </tr>
                 }
             </tbody>
@@ -298,6 +306,8 @@
         SensorFailure.CredentialUnavailable => "Credential unavailable",
         SensorFailure.Unsupported => "Probe type unavailable on this executor",
         SensorFailure.MissedDeadline => "Execution deadline elapsed",
+        SensorFailure.TimedOut => "Timed out",
+        SensorFailure.UnexpectedStatus => "Unexpected HTTP status",
         _ => failure.ToString()
     };
 

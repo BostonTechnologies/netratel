@@ -238,7 +238,7 @@
                                         <MudSelectItem T="Guid?" Value="@((Guid?)null)">No flow</MudSelectItem>
                                         @foreach (var flow in _flows)
                                         {
-                                            <MudSelectItem T="Guid?" Value="@flow.PublishedFlowVersionId">@flow.Name · v@flow.Version</MudSelectItem>
+                                            <MudSelectItem T="Guid?" Value="@flow.PublishedFlowVersionId">@($"{flow.Name} · v{flow.Version}")</MudSelectItem>
                                         }
                                         @if (condition.Flow is { } pinned && _flows.All(flow => flow.PublishedFlowVersionId != pinned))
                                         {

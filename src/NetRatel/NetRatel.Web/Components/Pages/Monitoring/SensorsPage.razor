@@ -89,7 +89,7 @@
             </SensorHistory>
         </div>
     }
-    else if (_tenant > 0)
+    else if (_tenant > 0 && SensorId is null)
     {
         <div class="sensor-summary" aria-label="Sensor state">
             <button type="button" aria-pressed="@(_query.State is null ? "true" : "false")" @onclick="@(() => ChangeState(null))">All <strong>@_summary.Sum(item => item.Count)</strong></button>
