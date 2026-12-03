@@ -116,12 +116,10 @@
                         <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" />
                     </button>
                     <button type="button" class="support-tool" data-immersive-enter disabled="@(!viewing)">Immersive fullscreen</button>
-                    @if (_session.ControlAvailable)
-                    {
-                        <button type="button" class="support-tool" data-support-control disabled="@(!viewing)">@ControlAction</button>
-                    }
                     @if (!IsTerminal(_session.State))
                     {
+                        <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
+                                title="@ControlStatus" aria-describedby="@ControlStatusId">@ControlAction</button>
                         <MudButton Class="support-end" Color="Color.Error" Variant="Variant.Outlined" Size="Size.Small"
                                    StartIcon="@Icons.Material.Filled.PowerSettingsNew" OnClick="StopAsync" Disabled="@_busy">End session</MudButton>
                     }
@@ -130,10 +128,11 @@
                 <div class="support-viewport" tabindex="0" aria-label="Remote screen area" data-session-state="@_session.State">
                     <div class="support-immersive-controls" role="group" aria-label="Immersive fullscreen controls">
                         <button type="button" class="support-tool" data-immersive-exit>Exit immersive · Esc</button>
-                        @if (_session.ControlAvailable)
+                        @if (!IsTerminal(_session.State))
                         {
-                            <button type="button" class="support-tool" data-support-control disabled="@(!viewing)">@ControlAction</button>
-                            <span class="support-control-state" role="status">@ControlStatus</span>
+                            <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
+                                    title="@ControlStatus" aria-describedby="@(ControlStatusId + "-immersive")">@ControlAction</button>
+                            <span id="@(ControlStatusId + "-immersive")" class="support-control-state" role="status">@ControlStatus</span>
                         }
                         <select class="support-tool" aria-label="Immersive zoom" @bind="_zoom">
                             <option value="0">Fit</option>
@@ -179,7 +178,8 @@
                 </dl>
 
                 <footer class="support-footer">
-                    <span class="support-display" role="status"><MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="Size.Small" /> @ControlStatus</span>
+                    <span id="@ControlStatusId" class="support-display support-control-status" role="status"
+                          data-control-readiness="@ControlBlocker"><MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="Size.Small" /> @ControlStatus</span>
                     <details class="support-diagnostics">
                         <summary>Diagnostics</summary>
                         <dl>
@@ -243,6 +243,7 @@
     private string? _historySearch;
     private RemoteSupportV3HistoryEntry[]? _history;
     private string? _error;
+    private string? _controlTicketError;
     private bool _loading = true;
     private bool _busy;
     private string _viewerState = "connecting";
@@ -256,6 +257,15 @@
     private string ZoomStyle => FormattableString.Invariant($"--support-zoom: {_zoom / 100d}");
     private bool CanRequest => !_busy && _selectedSession > 0 &&
         RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
+    private string ControlStatusId => $"support-control-status-{_viewerInstance:N}";
+    private bool CanUseControlButton => _controlState is "active" or "pending" || ControlBlocker is null;
+    private string? ControlBlocker => _session switch
+    {
+        { ControlUnavailableReason: { } code } => code,
+        { State: "Viewing", ControlAvailable: true } when _viewerState == "connected" => null,
+        { State: "Viewing", ControlAvailable: false } => "control_status_unavailable",
+        _ => RemoteSupportV3Readiness.ControlSessionNotReady
+    };
 
     private string ControlAction => _controlState switch
     {
@@ -264,14 +274,19 @@
         _ => "Request control"
     };
 
-    private string ControlStatus => _controlState switch
+    private string ControlStatus => (_session, _controlState, ControlBlocker) switch
     {
-        "pending" => "Waiting for Windows approval",
-        "active" => "Remote control active",
-        "declined" => "Control declined or expired",
-        "blocked" => "Windows blocked input. Check the desktop and application privileges.",
-        "unavailable" => "Remote control unavailable",
-        _ => "View only"
+        ({ } session, _, _) when IsTerminal(session.State) => "Session ended",
+        (_, "pending", _) => "Waiting for Windows approval",
+        (_, "active", _) => "Remote control active",
+        (_, _, { } code) => Explain(code),
+        (_, "declined", _) => "Control declined or expired",
+        (_, "blocked", _) => "Windows blocked input. Check the desktop and application privileges.",
+        (_, "focus_required", _) => "Focus this browser window and try again.",
+        (_, "pointer_required", _) => "Use a browser with a mouse or trackpad to request control.",
+        (_, "frame_pending", _) => Explain(RemoteSupportV3Readiness.ControlSessionNotReady),
+        (_, "unavailable", _) => Explain(_controlTicketError ?? "control_request_failed"),
+        _ => "Windows approval is required for control."
     };
 
     private string SessionStatus
@@ -516,8 +531,9 @@
     [JSInvokable]
     public async Task<string?> GetControlTicketAsync()
     {
-        if (_disposed || _stopped || _session is not { ControlAvailable: true, State: "Viewing" } session)
+        if (_disposed || _stopped || ControlBlocker is not null || _session is not { } session)
             return null;
+        _controlTicketError = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         try
@@ -527,6 +543,7 @@
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
+            _controlTicketError = Code(error);
             Logger.LogDebug("Remote Support control ticket refused ({FailureType}).", error.GetType().Name);
             return null;
         }
@@ -535,7 +552,8 @@
     [JSInvokable]
     public Task ControlStateAsync(string state) => InvokeAsync(() =>
     {
-        if (_disposed || _stopped || state is not ("view" or "pending" or "active" or "declined" or "unavailable" or "blocked")) return;
+        if (_disposed || _stopped || state is not ("view" or "pending" or "active" or "declined" or "unavailable" or "blocked" or
+            "focus_required" or "pointer_required" or "frame_pending")) return;
         _controlState = state;
         StateHasChanged();
     });
@@ -619,7 +637,7 @@
     {
         "server_disabled" => "Remote Support V3 is disabled on the API. Enable it for the canary deployment.",
         "tenant_disabled" => "This tenant is outside the Remote Support V3 canary. Check the API tenant allowlist.",
-        "unsupported_topology" => "Remote Support V3 requires one API replica and the SingleReplicaViewOnly setting.",
+        "unsupported_topology" => "Use one API replica and enable the Remote Support V3 canary mode on the API.",
         "invalid_viewer_origin" => "Set the API ViewerOrigin to the public HTTPS origin used to open NetRatel.",
         "viewer_origin_mismatch" => "Open NetRatel at the HTTPS origin configured in the API ViewerOrigin setting.",
         "client_offline" => "The Client is offline.",
@@ -634,6 +652,15 @@
         "client_inventory_pending" => "The Client control connection is ready and is waiting for Windows session inventory.",
         "client_inventory_stale" => "The Windows session inventory is stale. Refresh after the Client publishes its current sessions.",
         "control_gateway_disconnected" => "The Client lost its Remote Support control connection. Wait for it to reconnect, then request a new session.",
+        RemoteSupportV3Readiness.ControlPermissionRequired => "Ask an administrator for the remote-support.control permission in this tenant.",
+        RemoteSupportV3Readiness.ControlPolicyDisabled => "Attended control is disabled on the API. Check the attended control canary settings.",
+        RemoteSupportV3Readiness.ControlTenantDisabled => "Add this tenant to the attended control canary allowlist on the API.",
+        RemoteSupportV3Readiness.ClientInputUnsupported => "This Client supports viewing only. Install a Windows Client build that supports attended control.",
+        RemoteSupportV3Readiness.ControlSessionNotReady => "Wait until the approved Windows view is showing a live frame.",
+        RemoteSupportV3Readiness.ControlSessionRestartRequired => "This view started with control disabled. End it and request a new view.",
+        RemoteSupportV3Readiness.ControlInProgress => "A control request is already in progress for this viewer.",
+        "control_status_unavailable" => "Check that API and Web run matching releases, then refresh the view.",
+        "control_request_failed" => "Control could not start. Check the viewer connection and request control again.",
         "no_active_windows_session" => "Sign in to the Windows desktop you want to view, then refresh.",
         "operator_unauthorized" => "Sign in with a human operator session that has Remote Support access to this Client.",
         "target_changed" => "That Windows session changed. Refresh and select the current session.",

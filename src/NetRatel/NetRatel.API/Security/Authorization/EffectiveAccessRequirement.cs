@@ -17,7 +17,7 @@ public sealed class EffectiveAccessHandler(IEffectiveAccessService access) : Aut
 {
     protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, EffectiveAccessRequirement requirement)
     {
-        if (context.User.Identity?.IsAuthenticated != true)
+        if (context.User.Identity?.IsAuthenticated != true || !NetRatelPermissions.All.Contains(requirement.Permission))
         {
             return;
         }
@@ -25,7 +25,8 @@ public sealed class EffectiveAccessHandler(IEffectiveAccessService access) : Aut
         if (requirement.InstanceScope)
         {
             var instanceSnapshot = await access.GetSnapshotAsync(context.User, tenantId: null).ConfigureAwait(false);
-            if ((instanceSnapshot.IsLegacyOperator && HasLegacyScope(context.User, requirement.LegacyRequiredScope)) || instanceSnapshot.IsInstanceAdministrator)
+            if ((instanceSnapshot.IsLegacyOperator || instanceSnapshot.IsInstanceAdministrator) &&
+                (!instanceSnapshot.IsLegacyOperator || HasLegacyScope(context.User, requirement.LegacyRequiredScope)))
             {
                 context.Succeed(requirement);
             }
@@ -38,8 +39,7 @@ public sealed class EffectiveAccessHandler(IEffectiveAccessService access) : Aut
             ? routeTenantId
             : (int?)null;
         var snapshot = await access.GetSnapshotAsync(context.User, tenantId).ConfigureAwait(false);
-        var authorized = NetRatelPermissions.All.Contains(requirement.Permission) &&
-                         (snapshot.IsLegacyOperator || snapshot.IsInstanceAdministrator || snapshot.Permissions.Contains(requirement.Permission));
+        var authorized = snapshot.Permissions.Contains(requirement.Permission);
         if (authorized && (!snapshot.IsLegacyOperator || HasLegacyScope(context.User, requirement.LegacyRequiredScope)))
         {
             context.Succeed(requirement);

@@ -25,8 +25,14 @@ internal static class AgentRemoteSupportV3Endpoints
             .Produces<RemoteSupportV3Availability>();
         group.MapGet("/inventory", GetInventoryAsync);
         group.MapGet("/history", GetHistoryAsync).Produces<RemoteSupportV3HistoryEntry[]>();
-        group.MapPost("/sessions", OpenAsync).WithMetadata(new RequestSizeLimitAttribute(4096));
-        group.MapGet("/sessions/{sessionId:guid}", GetAsync);
+        group.MapPost("/sessions", OpenAsync).WithMetadata(new RequestSizeLimitAttribute(4096))
+            .WithSummary("Request an attended view")
+            .WithDescription("Requests viewing consent for a Windows session on a Client in the specified tenant. Requires human remote-support.access authority. The response includes attended control readiness, which is independent of consent.")
+            .Produces<RemoteSupportV3SessionView>(StatusCodes.Status202Accepted);
+        group.MapGet("/sessions/{sessionId:guid}", GetAsync)
+            .WithSummary("Get attended support status")
+            .WithDescription("Returns the caller's session state for the specified tenant and Client, including the current attended control blocker. Requires human remote-support.access authority and ownership of the session.")
+            .Produces<RemoteSupportV3SessionView>();
         group.MapGet("/sessions/{sessionId:guid}/events", WatchAsync);
         group.MapPost("/sessions/{sessionId:guid}/viewer-ticket", IssueViewerTicketAsync);
         group.MapPost("/sessions/{sessionId:guid}/control-ticket", IssueControlTicketAsync)
@@ -101,7 +107,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var opened = await runtime.OpenAsync(edge, login, request, organization, ct).ConfigureAwait(false);
         if (opened is { Disposition: RemoteSupportV3Disposition.Applied or RemoteSupportV3Disposition.Duplicate, Session: { } session })
             return Results.Accepted($"{RemoteSupportV3Protocol.AgentPath(tenantId, agentId)}/sessions/{session.Key.RemoteSupportSessionId:D}",
-                ToStatus(session, await CanControlAsync(edge, admission, login, ct).ConfigureAwait(false)));
+                await GetStatusAsync(session, http, admission, runtime, login, ct).ConfigureAwait(false));
 
         return Failure(opened.Disposition == RemoteSupportV3Disposition.TargetBusy ? "target_busy" : "target_changed",
             StatusCodes.Status409Conflict);
@@ -143,8 +149,8 @@ internal static class AgentRemoteSupportV3Endpoints
         if (login is null) return Results.Forbid();
 
         var session = await authority.GetAsync(new(tenantId, agentId, sessionId), login.Operator, ct).ConfigureAwait(false);
-        return session is null ? Results.NotFound() : Results.Ok(ToStatus(session,
-            await CanControlAsync(runtime.FindAgent(new(tenantId, agentId)), admission, login, ct).ConfigureAwait(false)));
+        return session is null ? Results.NotFound() : Results.Ok(
+            await GetStatusAsync(session, http, admission, runtime, login, ct).ConfigureAwait(false));
     }
 
     private static async Task WatchAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
@@ -172,10 +178,9 @@ internal static class AgentRemoteSupportV3Endpoints
         http.Response.Headers["X-Accel-Buffering"] = "no";
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
         RemoteSupportV3SessionView? sent = null;
-        var canControl = await CanControlAsync(runtime.FindAgent(client), admission, login, ct).ConfigureAwait(false);
         while (snapshot is not null)
         {
-            var current = ToStatus(snapshot, canControl && admission.AllowsControl(tenantId));
+            var current = await GetStatusAsync(snapshot, http, admission, runtime, login, ct).ConfigureAwait(false);
             if (current != sent)
             {
                 await http.Response.WriteAsync($"data: {JsonSerializer.Serialize(current, Json)}\n\n", ct).ConfigureAwait(false);
@@ -220,8 +225,8 @@ internal static class AgentRemoteSupportV3Endpoints
     {
         http.Response.Headers.CacheControl = "no-store";
         var client = new ClientKey(tenantId, agentId);
-        var login = await admission.ReadLoginAsync(http).ConfigureAwait(false);
-        if (login is null || !await admission.IsControlAuthorizedAsync(login, client, ct).ConfigureAwait(false))
+        var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
+        if (login is null || !await admission.HasControlPermissionAsync(login, client, ct).ConfigureAwait(false))
             return Results.Forbid();
         if (OriginMismatch(http, admission))
             return Failure("viewer_origin_mismatch", StatusCodes.Status409Conflict);
@@ -229,11 +234,15 @@ internal static class AgentRemoteSupportV3Endpoints
         var view = runtime.FindView(new(tenantId, agentId, sessionId));
         if (view?.Session.Operator != login.Operator ||
             !Guid.TryParseExact(http.Request.Headers["X-NetRatel-Viewer-Instance"].ToString(), "D", out var instance) ||
+            instance != view.ViewerInstance ||
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
             return Results.NotFound();
 
+        if (admission.ControlPolicyBlocker(tenantId) is { } policy)
+            return Failure(policy, StatusCodes.Status403Forbidden);
         var ticket = view.IssueControlTicket(login.Operator, instance);
-        return ticket is null ? Failure("control_unavailable", StatusCodes.Status409Conflict) : Results.Ok(ticket);
+        return ticket is null ? Failure(view.GetControlBlocker(login.Operator) ?? RemoteSupportV3Readiness.ControlSessionNotReady,
+            StatusCodes.Status409Conflict) : Results.Ok(ticket);
     }
 
     private static async Task ControlAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
@@ -259,10 +268,6 @@ internal static class AgentRemoteSupportV3Endpoints
         using var socket = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
         await relay.RunAsync(socket, view, login, ct).ConfigureAwait(false);
     }
-
-    private static Task<bool> CanControlAsync(RemoteSupportV3ControlEdge? edge, RemoteSupportV3Admission admission,
-        RemoteSupportV3Login login, CancellationToken ct) =>
-        edge is { AttendedInput: true } ? admission.IsControlAuthorizedAsync(login, edge.Client, ct) : Task.FromResult(false);
 
     private static async Task<IResult> StopAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, IRemoteSupportV3Authority authority, CancellationToken ct)
@@ -344,10 +349,34 @@ internal static class AgentRemoteSupportV3Endpoints
     private static bool OriginMismatch(HttpContext http, RemoteSupportV3Admission admission) =>
         http.Request.Headers.Origin.ToString() is { Length: > 0 } origin && !admission.AllowsOrigin(origin);
 
-    private static RemoteSupportV3SessionView ToStatus(RemoteSupportV3Session snapshot, bool controlAvailable) => new(
-        snapshot.Key.RemoteSupportSessionId, snapshot.State.ToString(), snapshot.FailureCode,
-        snapshot.ExpiresAtUtc, snapshot.ConsentDeadlineUtc, snapshot.CreatedAtUtc, snapshot.ReconnectDeadlineUtc, snapshot.RouteEpoch,
-        snapshot.IsTerminal ? snapshot.UpdatedAtUtc : null, controlAvailable && !snapshot.IsTerminal);
+    private static async Task<RemoteSupportV3SessionView> GetStatusAsync(RemoteSupportV3Session snapshot, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, RemoteSupportV3Login login, CancellationToken ct)
+    {
+        var blocker = snapshot.IsTerminal ? null : await GetControlBlockerAsync(snapshot, http, admission, runtime, login, ct)
+            .ConfigureAwait(false);
+        return new(snapshot.Key.RemoteSupportSessionId, snapshot.State.ToString(), snapshot.FailureCode,
+            snapshot.ExpiresAtUtc, snapshot.ConsentDeadlineUtc, snapshot.CreatedAtUtc, snapshot.ReconnectDeadlineUtc, snapshot.RouteEpoch,
+            snapshot.IsTerminal ? snapshot.UpdatedAtUtc : null, !snapshot.IsTerminal && blocker is null)
+        {
+            ControlUnavailableReason = blocker
+        };
+    }
+
+    private static async Task<string?> GetControlBlockerAsync(RemoteSupportV3Session snapshot, HttpContext http,
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, RemoteSupportV3Login login, CancellationToken ct)
+    {
+        var client = new ClientKey(snapshot.Key.TenantId, snapshot.Key.AgentId);
+        if (!await admission.HasControlPermissionAsync(login, client, ct).ConfigureAwait(false))
+            return RemoteSupportV3Readiness.ControlPermissionRequired;
+        if (admission.ControlPolicyBlocker(client.TenantId) is { } policy) return policy;
+        var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
+        if (reason is not null) return reason;
+        if (edge is not { AttendedInput: true }) return RemoteSupportV3Readiness.ClientInputUnsupported;
+        var view = runtime.FindView(snapshot.Key);
+        if (snapshot.State != RemoteSupportV3State.Viewing || view is null || view.Edge != edge)
+            return RemoteSupportV3Readiness.ControlSessionNotReady;
+        return view.GetControlBlocker(login.Operator);
+    }
 
     private static IResult Failure(string code, int status) => Results.Problem(statusCode: status,
         extensions: new Dictionary<string, object?> { ["code"] = code });

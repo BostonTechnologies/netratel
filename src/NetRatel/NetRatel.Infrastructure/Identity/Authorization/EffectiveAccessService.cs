@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -41,6 +42,7 @@ public interface IEffectiveAccessService
 public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfiguration configuration, TimeProvider? clock = null) : IEffectiveAccessService
 {
     private const string IntegrationCredentialIdClaimType = "netratel_integration_credential_id";
+    private static readonly IReadOnlySet<string> NoPermissions = FrozenSet<string>.Empty;
 
     public async Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default)
     {
@@ -50,13 +52,23 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         }
 
         var snapshot = await GetSnapshotAsync(principal, tenantId, cancellationToken).ConfigureAwait(false);
-        return snapshot.IsLegacyOperator || snapshot.IsInstanceAdministrator || snapshot.Permissions.Contains(permission);
+        return snapshot.Permissions.Contains(permission);
     }
 
     public async Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default)
     {
-        if (principal.HasClaim("token_use", "netratel_service") || principal.HasClaim("auth_mode", "service"))
-            return new(null, false, false, new HashSet<string>(StringComparer.Ordinal));
+        if (principal.Identity?.IsAuthenticated != true ||
+            principal.HasClaim("token_use", "netratel_service") || principal.HasClaim("auth_mode", "service"))
+            return new(null, false, false, NoPermissions);
+
+        var principalId = principal.FindFirst("netratel_principal_id")?.Value;
+        var localUser = string.IsNullOrWhiteSpace(principalId) ? null : await db.Users.AsNoTracking()
+            .Where(user => user.PrincipalId == principalId)
+            .Select(user => new { user.IsEnabled, user.IsInstanceAdministrator })
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (localUser is { IsEnabled: false })
+            return new(principalId, false, false, NoPermissions);
+
         var hasCredential = principal.HasClaim(x => x.Type == IntegrationCredentialIdClaimType);
         var oidc = principal.Identities.FirstOrDefault(identity => identity.IsAuthenticated && identity.AuthenticationType == "Oidc");
         var adminGroup = ConfiguredAdminGroup();
@@ -67,10 +79,9 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             return new(null, true, true, NetRatelPermissions.All);
         }
 
-        var principalId = principal.FindFirst("netratel_principal_id")?.Value;
         if (string.IsNullOrWhiteSpace(principalId))
         {
-            return new(null, false, false, new HashSet<string>(StringComparer.Ordinal));
+            return new(null, false, false, NoPermissions);
         }
 
         var credentialId = principal.FindFirst(IntegrationCredentialIdClaimType)?.Value;
@@ -83,17 +94,11 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
                 candidate.RevokedAtUtc == null, cancellationToken)
             .ConfigureAwait(false);
         var now = (clock ?? TimeProvider.System).GetUtcNow();
-        if (!string.IsNullOrWhiteSpace(credentialId) &&
+        if (hasCredential &&
             (credential is null || credential.ExpiresAtUtc <= now || credential.OwnerPrincipalId != principalId ||
                 IntegrationCredentialService.AbandonedCompromise(credential, now)))
         {
-            return new(principalId, false, false, new HashSet<string>(StringComparer.Ordinal));
-        }
-
-        if (await db.Users.AsNoTracking().AnyAsync(user =>
-                user.PrincipalId == principalId && !user.IsEnabled, cancellationToken).ConfigureAwait(false))
-        {
-            return new(principalId, false, false, new HashSet<string>(StringComparer.Ordinal));
+            return new(principalId, false, false, NoPermissions);
         }
 
         if (configuredOidcAdministrator && oidc is not null)
@@ -104,14 +109,10 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             var bound = !string.IsNullOrWhiteSpace(issuer) && !string.IsNullOrWhiteSpace(subject) &&
                 await db.ApplicationPrincipals.AsNoTracking().AnyAsync(candidate => candidate.Id == principalId &&
                     candidate.ExternalIssuer == issuer && candidate.ExternalSubject == subject, cancellationToken).ConfigureAwait(false);
-            return new(principalId, false, bound, bound ? NetRatelPermissions.All : new HashSet<string>(StringComparer.Ordinal));
+            return new(principalId, false, bound, bound ? NetRatelPermissions.All : NoPermissions);
         }
 
-        var localInstanceAdministrator = await db.Users
-            .Where(user => user.PrincipalId == principalId && user.IsEnabled)
-            .Select(user => user.IsInstanceAdministrator)
-            .SingleOrDefaultAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var localInstanceAdministrator = localUser is { IsInstanceAdministrator: true };
 
         var externalOperator = false;
         if (principal.Identity?.AuthenticationType == "NetclawSavedAuthority")
@@ -139,13 +140,15 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
 
         var permissions = assignments
             .SelectMany(assignment => assignment.Permissions)
+            .Where(NetRatelPermissions.All.Contains)
             .ToHashSet(StringComparer.Ordinal);
         var assignedInstanceAdministrator = assignments.Any(assignment =>
             assignment.TenantId is null && assignment.IsInstanceAdministratorRole);
+        var administrator = localInstanceAdministrator || assignedInstanceAdministrator || externalOperator;
 
         if (credential is not null)
         {
-            if (localInstanceAdministrator || assignedInstanceAdministrator || externalOperator)
+            if (administrator)
             {
                 permissions = NetRatelPermissions.All.ToHashSet(StringComparer.Ordinal);
             }
@@ -161,7 +164,7 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             return new(principalId, false, false, permissions);
         }
 
-        return new(principalId, false, localInstanceAdministrator || assignedInstanceAdministrator || externalOperator, permissions);
+        return new(principalId, false, administrator, administrator ? NetRatelPermissions.All : permissions);
     }
 
     public async Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default)
@@ -183,8 +186,9 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         }
 
         var credentialId = principal.FindFirst(IntegrationCredentialIdClaimType)?.Value;
-        if (!string.IsNullOrWhiteSpace(credentialId))
+        if (principal.HasClaim(x => x.Type == IntegrationCredentialIdClaimType))
         {
+            if (string.IsNullOrWhiteSpace(credentialId)) return [];
             var candidateTenantIds = await db.IntegrationCredentialGrants.AsNoTracking()
                 .Where(grant => grant.CredentialId == credentialId && grant.Permission == permission)
                 .Select(grant => grant.TenantId)
@@ -202,6 +206,7 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
 
         return await db.PrincipalRoleAssignments.AsNoTracking()
             .Where(assignment => assignment.PrincipalId == instance.PrincipalId && assignment.TenantId != null)
+            .Where(assignment => !db.Users.Any(user => user.PrincipalId == assignment.PrincipalId && !user.IsEnabled))
             .Where(assignment => assignment.Role!.Permissions.Any(rolePermission => rolePermission.Permission == permission))
             .Select(assignment => assignment.TenantId!.Value)
             .Distinct()

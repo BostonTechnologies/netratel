@@ -46,6 +46,13 @@ public static class RemoteSupportV3Readiness
     public const string IntegrityFailed = "integrity_failed";
     public const string InvalidClientConfiguration = "invalid_client_configuration";
     public const string UnsupportedClientVersion = "unsupported_client_version";
+    public const string ControlPermissionRequired = "control_permission_required";
+    public const string ControlPolicyDisabled = "control_policy_disabled";
+    public const string ControlTenantDisabled = "control_tenant_disabled";
+    public const string ClientInputUnsupported = "client_input_unsupported";
+    public const string ControlSessionNotReady = "control_session_not_ready";
+    public const string ControlSessionRestartRequired = "control_session_restart_required";
+    public const string ControlInProgress = "control_in_progress";
     private const string Prefix = "remote-support-v3-status:";
 
     public static string Capability(string code) => Prefix + code;
@@ -78,7 +85,10 @@ public sealed record RemoteSupportV3OpenRequest(
 public sealed record RemoteSupportV3SessionView(
     Guid Id, string State, string? ReasonCode, DateTimeOffset ExpiresAtUtc, DateTimeOffset ConsentDeadlineUtc,
     DateTimeOffset? CreatedAtUtc = null, DateTimeOffset? ReconnectDeadlineUtc = null, long RouteEpoch = 0,
-    DateTimeOffset? EndedAtUtc = null, bool ControlAvailable = false);
+    DateTimeOffset? EndedAtUtc = null, bool ControlAvailable = false)
+{
+    public string? ControlUnavailableReason { get; init; }
+}
 
 public sealed record RemoteSupportV3HistoryEntry(
     Guid Id, string State, string? Reason, string? Outcome, DateTimeOffset StartedAtUtc, DateTimeOffset? EndedAtUtc);

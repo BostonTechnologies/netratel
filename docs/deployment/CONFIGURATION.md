@@ -258,9 +258,10 @@ rolling it back. Use the established Client update rollback process when restori
 
 Use matching API, Web and Windows x64 Client builds that support attended
 control. Keep one API replica and the existing HTTPS origin, attended viewing
-tenant allowlist, and Client setup. Assign the human operator both
-`remote-support.access` and `remote-support.control` for the designated tenant.
-A viewing grant alone authorizes screen sharing.
+tenant allowlist, and Client setup. An authenticated, enabled instance
+administrator already has `remote-support.access` and `remote-support.control`.
+Other human operators need both permissions for the designated tenant. A viewing
+grant alone authorizes screen sharing.
 
 Switch the API canary to attended control and explicitly list its test tenant.
 Use the same Compose file arguments as the [viewing canary](#attended-windows-remote-support-v3-canary)
@@ -278,6 +279,10 @@ services:
 Start an approved view in Fleet and wait for a live frame. Choose
 **Request control** in the viewer and approve **Allow control** on the target
 Windows desktop. The viewer and Windows toolbar then identify the controller.
+If **Request control** is disabled, the viewer explains which permission,
+canary setting, Client capability or session prerequisite needs attention.
+Share the control readiness message, the API, Web and Windows Client versions,
+and whether live viewing works when reporting an issue.
 **Release control** in the viewer or **Stop control** on Windows returns to
 viewing. **Stop sharing** ends the session. Local clicks and key presses
 take priority and release the remote controller.
