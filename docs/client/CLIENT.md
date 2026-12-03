@@ -235,6 +235,25 @@ layout and compares its executable to the SHA-256 in the packaged manifest.
 The same executable launches the view-only helper in the exact chosen Windows
 logon. The signed-in user grants consent and can end sharing locally.
 
+The helper uses native Win32 controls and scales with the Windows DPI context.
+Windows 10 version 1703 or later and equivalent Server builds use per-monitor
+DPI awareness when available. Older eligible builds use system DPI awareness.
+WinUI 3 would add a Windows App SDK dependency and raise the UI's OS floor.
+The native dialogs use the existing self-contained Client and Windows system
+controls. [Windows App SDK system requirements](https://learn.microsoft.com/windows/apps/windows-app-sdk/system-requirements)
+
+| Windows x64 interactive desktop | Runtime eligibility | Phase C native acceptance |
+| --- | --- | --- |
+| Windows 11 | Microsoft-supported release and edition | NOT RUN |
+| Windows 10 | Microsoft-supported LTSC or IoT LTSC editions listed for .NET 10 | NOT RUN |
+| Windows Server 2025, 2022, 2019 or 2016 Desktop Experience | Microsoft-supported release and interactive desktop | NOT RUN |
+| Windows Server 2012 R2 or 2012 with a graphical installation | Requires applicable Microsoft ESU coverage and .NET 10 support | NOT RUN |
+| Windows Server Core and Windows Server 2008/R2 | Outside the V3 interactive desktop scope | NOT RUN |
+
+Verify the specific edition, servicing channel and current support before a
+canary. The Client's runtime eligibility and its graphical desktop acceptance
+are independent. [.NET 10 supported operating systems](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)
+
 From a checkout of the same release, run the following from the repository
 root in an elevated Windows PowerShell session on that Client. The script
 checks the installed artifact, writes the per-service enable option, and restarts

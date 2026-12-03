@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -55,9 +56,10 @@ internal sealed class WindowsSupportProcess : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             try
             {
-                const uint suspendedWithUnicodeEnvironment = 0x00000004 | 0x00000400;
+                // The service and command line use the same console-subsystem image.
+                const uint suspendedWithoutConsole = 0x00000004 | 0x00000400 | 0x08000000;
                 if (!CreateProcessAsUser(token, executable, command, IntPtr.Zero, IntPtr.Zero, false,
-                        suspendedWithUnicodeEnvironment, environment, Environment.SystemDirectory, ref startup, out var child))
+                        suspendedWithoutConsole, environment, Environment.SystemDirectory, ref startup, out var child))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
 
                 using var process = new SafeProcessHandle(child.Process, true);
@@ -68,7 +70,11 @@ internal sealed class WindowsSupportProcess : IDisposable
                     TerminateProcess(process, 1);
                     throw new Win32Exception(error);
                 }
-                return new(Process.GetProcessById(checked((int)child.ProcessId)), job);
+                try { return new(Process.GetProcessById(checked((int)child.ProcessId)), job); }
+                catch (ArgumentException exception)
+                {
+                    throw new IOException("The launched Remote Support helper exited before it could be observed.", exception);
+                }
             }
             finally
             {

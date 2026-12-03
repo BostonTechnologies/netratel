@@ -1,0 +1,74 @@
+@using NetRatel.Web.Components.Dialogs
+@using NetRatel.Web.Services.Authentication
+@using NetRatel.Shared.Contracts.RemoteSupport
+@using NetRatel.Web.Services.RemoteSupport
+@inject IJSRuntime Browser
+@inject IServiceProvider Services
+@inject IDialogService Dialogs
+@inject ILogger<RemoteSupportV3RecoveryHost> Logger
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            await using var module = await Browser.InvokeAsync<IJSObjectReference>("import", timeout.Token,
+                $"./{Assets["js/remote-support-v3-viewer.js"]}");
+            var recovery = await module.InvokeAsync<RemoteSupportV3ViewerRecovery?>("recover", timeout.Token);
+            if (recovery is null || recovery.TenantId <= 0 || recovery.AgentId == Guid.Empty ||
+                recovery.SessionId == Guid.Empty || recovery.ViewerInstance == Guid.Empty) return;
+
+            try
+            {
+                var session = await ReadSessionAsync(recovery, timeout.Token);
+                if (session.State is "Denied" or "Expired" or "Failed" or "Ended")
+                {
+                    await module.InvokeVoidAsync("forget", timeout.Token, recovery.SessionId);
+                    return;
+                }
+
+                await Dialogs.ShowAsync<RemoteSupportV3Dialog>("Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+                {
+                    { dialog => dialog.TenantId, recovery.TenantId },
+                    { dialog => dialog.AgentId, recovery.AgentId },
+                    { dialog => dialog.HostLabel, recovery.HostLabel },
+                    { dialog => dialog.TenantLabel, recovery.TenantLabel },
+                    { dialog => dialog.ResumeSession, session },
+                    { dialog => dialog.ResumeViewerInstance, recovery.ViewerInstance }
+                }, RemoteSupportDialogLauncher.CreateOptions());
+            }
+            catch (Exception error) when (error is ReauthRequiredException or
+                RemoteSupportV3ApiException { Code: "operator_unauthorized" or "session_unavailable" })
+            {
+                await module.InvokeVoidAsync("forget", timeout.Token, recovery.SessionId);
+            }
+        }
+        catch (Exception error) when (error is JSException or OperationCanceledException or HttpRequestException or
+            RemoteSupportV3ApiException or System.Text.Json.JsonException)
+        {
+            Logger.LogDebug("Remote Support V3 could not recover this tab's viewer ({FailureType}).", error.GetType().Name);
+        }
+    }
+
+    private async Task<RemoteSupportV3SessionView> ReadSessionAsync(RemoteSupportV3ViewerRecovery recovery, CancellationToken ct)
+    {
+        var api = Services.GetRequiredService<RemoteSupportV3ApiService>();
+        var retry = TimeSpan.FromMilliseconds(250);
+        while (true)
+        {
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            request.CancelAfter(TimeSpan.FromSeconds(5));
+            try { return await api.GetSessionAsync(recovery.TenantId, recovery.AgentId, recovery.SessionId, request.Token); }
+            catch (Exception error) when (!ct.IsCancellationRequested &&
+                error is HttpRequestException or OperationCanceledException or RemoteSupportV3ApiException { Code: "connection_error" })
+            {
+                Logger.LogDebug("Remote Support V3 reload recovery is waiting for session status ({FailureType}).", error.GetType().Name);
+            }
+            await Task.Delay(retry, ct);
+            retry = TimeSpan.FromMilliseconds(Math.Min(4000, retry.TotalMilliseconds * 2));
+        }
+    }
+}

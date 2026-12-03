@@ -82,14 +82,9 @@ internal static class WindowsSupportViewHelper
                 return await RejectAsync(pipe, LocalViewReply.TargetUnavailable, session.Token).ConfigureAwait(false);
             session.CancelAfter(TimeSpan.FromSeconds(request.ConsentTimeoutSeconds));
             var started = Stopwatch.GetTimestamp();
-            var expires = DateTimeOffset.Now.AddSeconds(request.LifetimeSeconds);
-            var prompt =
-                $"{request.Operator} from {request.Organization} requests to view the primary display in {request.TargetLabel} (Windows session {request.SessionId}).\n\n" +
-                $"Reason: {request.Reason}\n\nView only. This request expires in {request.ConsentTimeoutSeconds} seconds. The session ends by {expires:g}.\n\n" +
-                "Choose Yes to allow viewing or No to deny.";
-            var consent = Task.Run(() => MessageBox(IntPtr.Zero, prompt, "NetRatel Remote Support", Topmost | 0x124));
-            if (await consent.WaitAsync(session.Token).ConfigureAwait(false) != 6)
-                return await RejectAsync(pipe, LocalViewReply.Denied, session.Token).ConfigureAwait(false);
+            var decision = await WindowsSupportUi.AskAsync(request, started, session.Token).ConfigureAwait(false);
+            if (decision != LocalViewReply.Allowed)
+                return await RejectAsync(pipe, decision, session.Token).ConfigureAwait(false);
 
             var remaining = TimeSpan.FromSeconds(request.LifetimeSeconds) - Stopwatch.GetElapsedTime(started);
             if (remaining <= TimeSpan.Zero || !WindowsSupportCapture.IsDefaultInputDesktop())
@@ -97,38 +92,31 @@ internal static class WindowsSupportViewHelper
 
             session.CancelAfter(remaining);
             var indicator = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var stopped = Task.Run(() =>
+            var stopped = RunIndicatorAsync(request, started, indicator, stoppedLocally, session);
+            try
             {
-                if (ShowStop(request, expires, indicator))
+                if (await Task.WhenAny(indicator.Task, stopped).WaitAsync(session.Token).ConfigureAwait(false) != indicator.Task)
                 {
-                    stoppedLocally.TrySetResult();
-                    session.Cancel();
+                    await stopped.ConfigureAwait(false);
+                    return stoppedLocally.Task.IsCompleted
+                        ? WindowsSupportViewPipe.LocalStopExitCode
+                        : await RejectAsync(pipe, LocalViewReply.TargetUnavailable, session.Token).ConfigureAwait(false);
                 }
-            });
-            if (await Task.WhenAny(indicator.Task, stopped).WaitAsync(session.Token).ConfigureAwait(false) != indicator.Task)
-                return stoppedLocally.Task.IsCompleted
-                    ? WindowsSupportViewPipe.LocalStopExitCode
-                    : await RejectAsync(pipe, LocalViewReply.TargetUnavailable, session.Token).ConfigureAwait(false);
 
-            var capture = new WindowsSupportCapture();
-            await pipe.WriteAsync(new[] { (byte)LocalViewReply.Allowed }, session.Token).ConfigureAwait(false);
-            var streaming = RespondToCreditsAsync(pipe, capture, session.Token);
-            if (await Task.WhenAny(streaming, stopped).ConfigureAwait(false) == stopped)
-            {
-                session.Cancel();
-                var exitCode = stoppedLocally.Task.IsCompleted
+                var capture = new WindowsSupportCapture();
+                await pipe.WriteAsync(new[] { (byte)LocalViewReply.Allowed }, session.Token).ConfigureAwait(false);
+                var streaming = RespondToCreditsAsync(pipe, capture, session.Token);
+                if (await Task.WhenAny(streaming, stopped).ConfigureAwait(false) == stopped)
+                    await session.CancelAsync().ConfigureAwait(false);
+                await streaming.ConfigureAwait(false);
+                return stoppedLocally.Task.IsCompleted
                     ? WindowsSupportViewPipe.LocalStopExitCode : WindowsSupportViewPipe.TargetUnavailableExitCode;
-                try { await streaming.ConfigureAwait(false); }
-                catch (Exception exception) when (exception is OperationCanceledException or IOException)
-                {
-                    // Closing the pipe discards any partially written snapshot.
-                    return exitCode;
-                }
-                return exitCode;
             }
-            await streaming.ConfigureAwait(false);
-            return stoppedLocally.Task.IsCompleted
-                ? WindowsSupportViewPipe.LocalStopExitCode : WindowsSupportViewPipe.TargetUnavailableExitCode;
+            finally
+            {
+                await session.CancelAsync().ConfigureAwait(false);
+                await stopped.ConfigureAwait(false);
+            }
         }
         catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception or
             InvalidOperationException or UnauthorizedAccessException or ExternalException or OperationCanceledException or JsonException)
@@ -181,46 +169,11 @@ internal static class WindowsSupportViewHelper
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 
-    private static bool ShowStop(LocalViewRequest request, DateTimeOffset expires, TaskCompletionSource indicator)
+    private static async Task RunIndicatorAsync(LocalViewRequest request, long started,
+        TaskCompletionSource shown, TaskCompletionSource stoppedLocally, CancellationTokenSource session)
     {
-        // CBT activation reports that the native indicator exists on this desktop.
-        // The foreground consent and the visible Stop dialog use the user's token.
-        HookCallback activation = (code, param, data) =>
-        {
-            if (code == 5) indicator.TrySetResult(); // HCBT_ACTIVATE
-            return CallNextHookEx(IntPtr.Zero, code, param, data);
-        };
-        var hook = SetWindowsHookEx(5, activation, IntPtr.Zero, GetCurrentThreadId()); // WH_CBT
-        if (hook == IntPtr.Zero) return false;
-        try
-        {
-            return MessageBox(IntPtr.Zero,
-                $"{request.Operator} can view your primary display until {expires:g}.\n\nChoose OK to stop sharing immediately.",
-                "NetRatel Remote Support · Your screen is being shared", Topmost | 0x40) == 1;
-        }
-        finally
-        {
-            _ = UnhookWindowsHookEx(hook);
-            GC.KeepAlive(activation);
-        }
+        if (!await WindowsSupportUi.ShowSharingAsync(request, started, shown, session.Token).ConfigureAwait(false)) return;
+        stoppedLocally.TrySetResult();
+        await session.CancelAsync().ConfigureAwait(false);
     }
-
-    private const uint Topmost = 0x00040000 | 0x00010000; // MB_TOPMOST | MB_SETFOREGROUND
-    private delegate IntPtr HookCallback(int code, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = CharSet.Unicode)]
-    private static extern int MessageBox(IntPtr window, string text, string title, uint options);
-
-    [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", SetLastError = true)]
-    private static extern IntPtr SetWindowsHookEx(int hook, HookCallback callback, IntPtr module, uint thread);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UnhookWindowsHookEx(IntPtr hook);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
 }

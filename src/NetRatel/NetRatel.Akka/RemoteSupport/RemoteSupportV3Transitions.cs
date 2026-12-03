@@ -24,7 +24,7 @@ internal static class RemoteSupportV3Transitions
         {
             StopRemoteSupportV3 stop when stop.Operator == session.Operator =>
                 Commit(session, End(session, RemoteSupportV3State.Ended,
-                    stop.ReasonCode == "viewer_disconnected" ? stop.ReasonCode : "operator_stop"), now,
+                    stop.ReasonCode is "viewer_disconnected" or "operator_unauthorized" ? stop.ReasonCode : "operator_stop"), now,
                     stop.RequestId, "ended", "operator", stop.Operator.Subject),
             RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } agent =>
                 ApplyAgent(session, agent, now, policy),
@@ -47,10 +47,12 @@ internal static class RemoteSupportV3Transitions
         var deadline = session.State switch
         {
             RemoteSupportV3State.AwaitingConsent => session.ConsentDeadlineUtc,
-            RemoteSupportV3State.Suspended => session.ReconnectDeadlineUtc,
+            RemoteSupportV3State.Preparing => session.ConsentDeadlineUtc + RemoteSupportV3Session.PreparationAllowance,
             _ => session.Route?.ExpiresAtUtc
         };
-        return deadline is { } value ? Earlier(value, session.ExpiresAtUtc) : session.ExpiresAtUtc;
+        var absolute = session.ReconnectDeadlineUtc is { } reconnect
+            ? Earlier(reconnect, session.ExpiresAtUtc) : session.ExpiresAtUtc;
+        return deadline is { } value ? Earlier(value, absolute) : absolute;
     }
 
     public static RemoteSupportV3Commit? Expire(
@@ -68,8 +70,11 @@ internal static class RemoteSupportV3Transitions
         var (next, audit) = session.State switch
         {
             _ when now >= session.ExpiresAtUtc => (End(session, RemoteSupportV3State.Expired, "session_expired"), "expired"),
-            RemoteSupportV3State.AwaitingConsent => (End(session, RemoteSupportV3State.Expired, "consent_timeout"), "expired"),
-            RemoteSupportV3State.Suspended => (End(session, RemoteSupportV3State.Expired, "reconnect_timeout"), "expired"),
+            RemoteSupportV3State.AwaitingConsent when now >= session.ConsentDeadlineUtc =>
+                (End(session, RemoteSupportV3State.Expired, "consent_timeout"), "expired"),
+            _ when session.ReconnectDeadlineUtc <= now =>
+                (End(session, RemoteSupportV3State.Expired, "reconnect_timeout"), "expired"),
+            RemoteSupportV3State.Preparing => (End(session, RemoteSupportV3State.Failed, "preparation_timeout"), "failed"),
             _ when now >= deadline + policy.ReconnectGrace =>
                 (End(session, RemoteSupportV3State.Expired, "reconnect_timeout"), "expired"),
             _ => (Suspend(session, deadline, policy, "owner_lease_expired"), "suspended")
@@ -105,7 +110,7 @@ internal static class RemoteSupportV3Transitions
                 (Suspend(session, now, policy, "target_suspended"), "suspended"),
             (_, RemoteSupportV3AgentAction.Stop) => (End(session, RemoteSupportV3State.Ended, "local_stop"), "ended"),
             (_, RemoteSupportV3AgentAction.Fail) =>
-                (End(session, RemoteSupportV3State.Failed, change.FailureCode is "target_unavailable" or "capture_failed"
+                (End(session, RemoteSupportV3State.Failed, change.FailureCode is "target_unavailable" or "capture_failed" or "control_gateway_disconnected"
                     ? change.FailureCode : "target_failed"), "failed"),
             _ => (null, null)
         };
@@ -120,11 +125,29 @@ internal static class RemoteSupportV3Transitions
             return null;
 
         var deadline = Earlier(now + policy.RouteLease, session.ExpiresAtUtc);
-        if (change.Action == RemoteSupportV3RelayAction.Acquire && session is
-            { State: RemoteSupportV3State.AwaitingFirstFrame, Route: null })
+        if (change.Epoch == 0 && session.Route is null &&
+            session.State is RemoteSupportV3State.AwaitingConsent or RemoteSupportV3State.Preparing or RemoteSupportV3State.AwaitingFirstFrame)
+        {
+            if (change.Action == RemoteSupportV3RelayAction.DetachBeforeRoute)
+            {
+                var detached = session with { ReconnectDeadlineUtc = Earlier(now + policy.ReconnectGrace, session.ExpiresAtUtc) };
+                return Commit(session, detached, now, change.RequestId, "viewer_detached", "relay", change.Owner.ToString("D"));
+            }
+            if (change.Action == RemoteSupportV3RelayAction.ResumeBeforeRoute && session.ReconnectDeadlineUtc.HasValue)
+                return Commit(session, session with { ReconnectDeadlineUtc = null }, now, change.RequestId,
+                    "viewer_reattached", "relay", change.Owner.ToString("D"));
+        }
+
+        if (change.Action == RemoteSupportV3RelayAction.Acquire && session.Route is null &&
+            (session.State == RemoteSupportV3State.AwaitingFirstFrame || session is
+                { State: RemoteSupportV3State.Suspended, FailureCode: "route_disconnected" or "owner_lease_expired" }))
         {
             var epoch = checked(session.RouteEpoch + 1);
-            var next = session with { RouteEpoch = epoch, Route = new(change.Owner, epoch, deadline) };
+            var next = session with
+            {
+                RouteEpoch = epoch, Route = new(change.Owner, epoch, deadline), State = RemoteSupportV3State.AwaitingFirstFrame,
+                ReconnectDeadlineUtc = null, FailureCode = null
+            };
             return Commit(session, next, now, change.RequestId, "route_acquired", "relay", change.Owner.ToString("D"));
         }
 

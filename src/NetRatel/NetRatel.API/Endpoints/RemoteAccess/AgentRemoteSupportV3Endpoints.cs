@@ -1,9 +1,12 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Security;
 using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Application.Presence;
 using NetRatel.Application.RemoteSupport;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Endpoints;
@@ -21,6 +24,7 @@ internal static class AgentRemoteSupportV3Endpoints
         group.MapGet("/capabilities", GetCapabilitiesAsync)
             .Produces<RemoteSupportV3Availability>();
         group.MapGet("/inventory", GetInventoryAsync);
+        group.MapGet("/history", GetHistoryAsync).Produces<RemoteSupportV3HistoryEntry[]>();
         group.MapPost("/sessions", OpenAsync).WithMetadata(new RequestSizeLimitAttribute(4096));
         group.MapGet("/sessions/{sessionId:guid}", GetAsync);
         group.MapGet("/sessions/{sessionId:guid}/events", WatchAsync);
@@ -56,10 +60,17 @@ internal static class AgentRemoteSupportV3Endpoints
             return Results.Ok(new RemoteSupportV3InventoryResponse(false, reason, 0, []));
 
         var inventory = edge.Inventory;
-        return inventory is null || !inventory.IsFresh(clock.GetTimestamp(), clock) || inventory.Targets.Length == 0
-            ? Results.Ok(new RemoteSupportV3InventoryResponse(false, "no_active_windows_session", 0, []))
-            : Results.Ok(new RemoteSupportV3InventoryResponse(true, null, inventory.Generation,
-                inventory.Targets.Select(target => new RemoteSupportV3TargetChoice(target.SessionId, target.Label)).ToArray()));
+        var blocker = inventory switch
+        {
+            null => "client_inventory_pending",
+            _ when !inventory.IsFresh(clock.GetTimestamp(), clock) => "client_inventory_stale",
+            { Targets.Length: 0 } => "no_active_windows_session",
+            _ => null
+        };
+        if (blocker is not null || inventory is null)
+            return Results.Ok(new RemoteSupportV3InventoryResponse(false, blocker, 0, []));
+        return Results.Ok(new RemoteSupportV3InventoryResponse(true, null, inventory.Generation,
+            inventory.Targets.Select(target => new RemoteSupportV3TargetChoice(target.SessionId, target.Label)).ToArray()));
     }
 
     private static async Task<IResult> OpenAsync(int tenantId, Guid agentId, RemoteSupportV3OpenRequest request, HttpContext http,
@@ -72,7 +83,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var organization = await admission.GetAuthorizedOrganizationAsync(login, client, ct).ConfigureAwait(false);
         if (organization is null) return Results.Forbid();
 
-        if (request.RequestId == Guid.Empty || request.WindowsSessionId <= 0 || request.InventoryGeneration <= 0 ||
+        if (request.RequestId == Guid.Empty || request.ViewerInstance == Guid.Empty || request.WindowsSessionId <= 0 || request.InventoryGeneration <= 0 ||
             !RemoteSupportV3Protocol.ValidText(request.Reason, RemoteSupportV3Protocol.MaximumReasonLength))
             return Failure("invalid_request", StatusCodes.Status400BadRequest);
 
@@ -86,6 +97,34 @@ internal static class AgentRemoteSupportV3Endpoints
 
         return Failure(opened.Disposition == RemoteSupportV3Disposition.TargetBusy ? "target_busy" : "target_changed",
             StatusCodes.Status409Conflict);
+    }
+
+    private static async Task<IResult> GetHistoryAsync(int tenantId, Guid agentId, string? search, DateTimeOffset? since,
+        HttpContext http, RemoteSupportV3Admission admission, IEffectiveAccessService access,
+        OrchestratorDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var login = await ReadAuthorizedAsync(http, new(tenantId, agentId), admission, ct).ConfigureAwait(false);
+        if (login is null) return Results.Forbid();
+        if (search is { Length: > 120 }) return Failure("invalid_history_search", StatusCodes.Status400BadRequest);
+
+        var from = clock.GetUtcNow().AddDays(-30);
+        if (since is { } requested && requested > from) from = requested;
+        var sessions = db.RemoteSupportSessions.AsNoTracking().Where(row => row.TenantId == tenantId && row.AgentId == agentId &&
+            row.ContractVersion == RemoteSupportV3Session.ContractVersion && row.CreatedAtUtc >= from);
+        if (!await access.AuthorizeAsync(login.Principal, NetRatelPermissions.TenantAdministration, tenantId, ct).ConfigureAwait(false))
+            sessions = sessions.Where(row => row.InitiatingOperatorId == login.Operator.Subject);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var text = search.Trim();
+            if (Guid.TryParse(text, out var reference)) sessions = sessions.Where(row => row.Id == reference);
+            else sessions = sessions.Where(row => row.V3RequestReason != null && row.V3RequestReason.Contains(text));
+        }
+
+        var results = await sessions.OrderByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id).Take(25)
+            .Select(row => new RemoteSupportV3HistoryEntry(row.Id, row.State, row.V3RequestReason, row.TerminalReasonCode,
+                row.CreatedAtUtc, row.TerminalAtUtc)).ToArrayAsync(ct).ConfigureAwait(false);
+        return Results.Ok(results);
     }
 
     private static async Task<IResult> GetAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
@@ -154,7 +193,14 @@ internal static class AgentRemoteSupportV3Endpoints
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
             return Results.NotFound();
 
-        var ticket = view.IssueViewerTicket(login.Operator);
+        var instanceHeader = http.Request.Headers["X-NetRatel-Viewer-Instance"].ToString();
+        Guid? instance = null;
+        if (instanceHeader.Length > 0)
+        {
+            if (!Guid.TryParseExact(instanceHeader, "D", out var parsed) || parsed == Guid.Empty) return Results.NotFound();
+            instance = parsed;
+        }
+        var ticket = view.IssueViewerTicket(login.Operator, instance);
         return ticket is null ? Results.NotFound() : Results.Ok(ticket);
     }
 
@@ -167,7 +213,7 @@ internal static class AgentRemoteSupportV3Endpoints
 
         var key = new RemoteSupportSessionKey(tenantId, agentId, sessionId);
         var view = runtime.FindView(key);
-        if (view?.Session.Operator == login.Operator) view.StopFromOperator();
+        if (view?.Session.Operator == login.Operator) view.Cancel();
         var result = await authority.ChangeAsync(new StopRemoteSupportV3(key, Guid.NewGuid(), login.Operator), ct).ConfigureAwait(false);
         if (result.Disposition == RemoteSupportV3Disposition.Applied) return Results.NoContent();
 
@@ -199,7 +245,11 @@ internal static class AgentRemoteSupportV3Endpoints
             return;
         }
 
-        using var socket = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        using var socket = await http.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+        {
+            KeepAliveInterval = TimeSpan.FromSeconds(15),
+            KeepAliveTimeout = TimeSpan.FromSeconds(10)
+        }).ConfigureAwait(false);
         await relay.RunAsync(socket, view, login, ct).ConfigureAwait(false);
     }
 
@@ -236,7 +286,7 @@ internal static class AgentRemoteSupportV3Endpoints
 
     private static RemoteSupportV3SessionView ToStatus(RemoteSupportV3Session snapshot) => new(
         snapshot.Key.RemoteSupportSessionId, snapshot.State.ToString(), snapshot.FailureCode,
-        snapshot.ExpiresAtUtc, snapshot.ConsentDeadlineUtc);
+        snapshot.ExpiresAtUtc, snapshot.ConsentDeadlineUtc, snapshot.CreatedAtUtc, snapshot.ReconnectDeadlineUtc, snapshot.RouteEpoch);
 
     private static IResult Failure(string code, int status) => Results.Problem(statusCode: status,
         extensions: new Dictionary<string, object?> { ["code"] = code });

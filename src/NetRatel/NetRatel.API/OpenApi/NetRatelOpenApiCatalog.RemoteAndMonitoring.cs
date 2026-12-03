@@ -108,6 +108,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Checks the tenant canary policy, current Client presence and authenticated V3 control connection. Requires a human operator with Remote Support access to the selected Client."),
                 new("GET", "/inventory", "List attended Windows session targets",
                     "Returns the active session choices and the current inventory generation for the selected Client. Requires human Remote Support access."),
+                new("GET", "/history", "List attended support history for a Client",
+                    "Returns up to 25 sessions from the last 30 days for the selected tenant and Client. Search by session reference or reason and optionally set a later since time. Requires human Remote Support access. Tenant administrators can see all sessions for the Client."),
                 new("POST", "/sessions", "Request attended Windows viewing",
                     "Reserves the selected session in the current inventory generation and asks its Windows user to consent. Supply an idempotency request ID and the reason shown to the user. Requires human Remote Support access."),
                 new("GET", "/sessions/{sessionId:guid}", "Read an attended support session",

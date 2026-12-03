@@ -52,17 +52,23 @@ internal static class RemoteSupportV3MediaWire
 
     public static async Task ReadExactlyOneBinaryMessageAsync(WebSocket socket, Memory<byte> message, CancellationToken ct)
     {
+        if (await ReadViewerMessageAsync(socket, message, ct).ConfigureAwait(false) != message.Length)
+            throw new IOException("The viewer sent an incorrectly sized control message.");
+    }
+
+    internal static async Task<int> ReadViewerMessageAsync(WebSocket socket, Memory<byte> message, CancellationToken ct)
+    {
         var offset = 0;
         while (offset < message.Length)
         {
             var result = await socket.ReceiveAsync(message[offset..], ct).ConfigureAwait(false);
+            if (result.MessageType == WebSocketMessageType.Close) return 0;
             if (result.MessageType != WebSocketMessageType.Binary || result.Count <= 0)
-                throw new IOException("The viewer disconnected or sent an invalid control message.");
+                throw new IOException("The viewer sent an invalid control message.");
             offset += result.Count;
-            if (result.EndOfMessage && offset == message.Length) return;
-            if (result.EndOfMessage) break;
+            if (result.EndOfMessage) return offset;
         }
-        throw new IOException("The viewer sent an incorrectly sized control message.");
+        throw new IOException("The viewer sent an oversized control message.");
     }
 
     // The Windows baseline produces one sequential JPEG scan. Validate its

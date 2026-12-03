@@ -12,14 +12,16 @@ public static class RemoteSupportDialogLauncher
         {
             { dialog => dialog.TenantId, client.TenantId },
             { dialog => dialog.AgentId, client.AgentId },
-            { dialog => dialog.HostLabel, client.HostName }
+            { dialog => dialog.HostLabel, client.HostName },
+            { dialog => dialog.TenantLabel, client.TenantName }
         };
 
     public static DialogOptions CreateOptions() => new()
     {
-        MaxWidth = MaxWidth.ExtraExtraLarge,
+        MaxWidth = MaxWidth.Small,
+        NoHeader = true,
         FullWidth = true,
-        CloseOnEscapeKey = true,
+        CloseOnEscapeKey = false,
         BackdropClick = false
     };
 }

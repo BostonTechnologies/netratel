@@ -49,6 +49,7 @@ public sealed record RemoteSupportV3Session(
 {
     public const int ContractVersion = 3;
     public const int MaxReasonLength = 256;
+    public static readonly TimeSpan PreparationAllowance = TimeSpan.FromSeconds(15);
 
     public bool IsTerminal => State is RemoteSupportV3State.Ended or RemoteSupportV3State.Denied
         or RemoteSupportV3State.Failed or RemoteSupportV3State.Expired;
@@ -65,7 +66,7 @@ public sealed record RemoteSupportV3Policy
     public string? ViewerOrigin { get; init; }
     public int[] EnabledTenantIds { get; init; } = [];
     public TimeSpan Lifetime { get; init; } = TimeSpan.FromMinutes(30);
-    public TimeSpan ConsentTimeout { get; init; } = TimeSpan.FromMinutes(1);
+    public TimeSpan ConsentTimeout { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan ReconnectGrace { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan RouteLease { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -106,7 +107,9 @@ public enum RemoteSupportV3RelayAction
     Acquire,
     Renew,
     FirstRender,
-    Disconnect
+    Disconnect,
+    DetachBeforeRoute,
+    ResumeBeforeRoute
 }
 
 public abstract record RemoteSupportV3Change(RemoteSupportSessionKey Session, Guid RequestId);

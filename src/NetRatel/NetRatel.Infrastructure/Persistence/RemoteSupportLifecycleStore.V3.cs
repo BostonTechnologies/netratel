@@ -145,11 +145,13 @@ public sealed partial class RemoteSupportLifecycleStore
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var preparationCutoff = now - RemoteSupportV3Session.PreparationAllowance;
         return await db.RemoteSupportSessions.AsNoTracking()
             .Where(row => row.TenantId == tenantId && row.AgentId == agentId && row.TargetWindowsSessionId == windowsSessionId &&
                 row.ContractVersion == RemoteSupportV3Session.ContractVersion && row.TerminalAtUtc == null &&
                 (row.ExpiresAtUtc <= now || row.V3ReconnectDeadlineUtc <= now || row.V3RouteExpiresAtUtc <= now ||
-                    (row.State == nameof(RemoteSupportV3State.AwaitingConsent) && row.V3ConsentDeadlineUtc <= now)))
+                    (row.State == nameof(RemoteSupportV3State.AwaitingConsent) && row.V3ConsentDeadlineUtc <= now) ||
+                    (row.State == nameof(RemoteSupportV3State.Preparing) && row.V3ConsentDeadlineUtc <= preparationCutoff)))
             .Select(row => new RemoteSupportSessionKey(row.TenantId, row.AgentId, row.Id))
             .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
     }
