@@ -196,10 +196,13 @@ public sealed class ExecutionGroupPostgresTests(PostgreSqlPersistenceFixture pos
     private static async Task<Guid[]> SeedAsync(OrchestratorDbContext db, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
-        db.Tenants.AddRange(new Tenant { Id = 7, Name = "Synthetic lab", CreatedAtUtc = now, UpdatedAtUtc = now }, new Tenant { Id = 8, Name = "Other synthetic tenant", CreatedAtUtc = now, UpdatedAtUtc = now });
-        var ids = Enumerable.Range(1, 5).Select(_ => Guid.NewGuid()).ToArray();
-        await db.SaveChangesAsync(ct);
         // This seed also runs against the historical execution-group schema.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "Tenants" ("Id","Name","Domains","CreatedAtUtc","UpdatedAtUtc")
+            VALUES (7,'Synthetic lab',ARRAY[]::text[],{now},{now}),
+                   (8,'Other synthetic tenant',ARRAY[]::text[],{now},{now})
+            """, ct);
+        var ids = Enumerable.Range(1, 5).Select(_ => Guid.NewGuid()).ToArray();
         for (var index = 0; index < ids.Length; index++)
         {
             var hostName = $"lab-node-{index + 1:00}";
