@@ -156,6 +156,7 @@ public sealed record ExternalPrincipalAccessDto(string PrincipalId, string Issue
     string? DisplayName = null, string? Email = null)
 {
     public string Label => DisplayName ?? Email ?? Subject;
+    public IReadOnlyList<int> TenantMemberships { get; init; } = [];
 }
 public sealed record LocalAccountActivationDto(string UserId, string Email, string ActivationToken)
 {

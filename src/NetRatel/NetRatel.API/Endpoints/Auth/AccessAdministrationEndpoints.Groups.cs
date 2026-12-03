@@ -11,8 +11,8 @@ public static partial class AccessAdministrationEndpoints
     private static void MapAccessGroups(RouteGroupBuilder group)
     {
         var groups = group.MapGroup("/groups").RequireAuthorization("InteractiveAccount");
-        groups.MapGet("", ListGroupsAsync).Produces<AccessGroupResponse[]>();
-        groups.MapPost("", CreateGroupAsync).Produces<AccessGroupResponse>(StatusCodes.Status201Created);
+        group.MapGet("/groups", ListGroupsAsync).RequireAuthorization("InteractiveAccount").Produces<AccessGroupResponse[]>();
+        group.MapPost("/groups", CreateGroupAsync).RequireAuthorization("InteractiveAccount").Produces<AccessGroupResponse>(StatusCodes.Status201Created);
         groups.MapPut("/{groupId}", RenameGroupAsync).Produces<AccessGroupResponse>();
         groups.MapDelete("/{groupId}", DeleteGroupAsync);
         groups.MapPut("/{groupId}/members/{principalId}", AddGroupMemberAsync).Produces<AccessGroupResponse>();

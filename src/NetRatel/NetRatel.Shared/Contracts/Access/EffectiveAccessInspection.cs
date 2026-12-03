@@ -10,3 +10,5 @@ public sealed record EffectiveAccessInspection(string PrincipalId, int? TenantId
 }
 
 public sealed record EffectiveAccessConstraint(string Permission, IReadOnlyList<string> AdditionalPermissions, string? AdditionalPolicy);
+
+public sealed record EffectiveAccessSubjects(IReadOnlyList<string> PrincipalIds, int? NextOffset);

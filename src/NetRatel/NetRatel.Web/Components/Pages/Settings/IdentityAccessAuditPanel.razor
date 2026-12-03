@@ -1,0 +1,79 @@
+@using NetRatel.Web.Services.Access
+@inject IAccessAdministrationApiService AccessApi
+
+<MudStack Spacing="2">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+        <MudButton Variant="Variant.Outlined" Disabled="@(_loading || _offset == 0)" OnClick="@(() => LoadAsync(_offset - PageSize))">Newer</MudButton>
+        <MudButton Variant="Variant.Outlined" Disabled="@(_loading || _items.Count < PageSize)" OnClick="@(() => LoadAsync(_offset + PageSize))">Older</MudButton>
+        <MudTooltip Text="Refresh audit events">
+            <MudIconButton Icon="@Icons.Material.Outlined.Refresh" aria-label="Refresh audit events" Disabled="_loading" OnClick="@(() => LoadAsync(0))" />
+        </MudTooltip>
+    </MudStack>
+    @if (_loading)
+    {
+        <MudProgressLinear Indeterminate="true" aria-label="Loading access audit" />
+    }
+    @if (_error)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true">The audit log is unavailable. Reading it requires audit and access-administration permissions for this scope.</MudAlert>
+    }
+    else
+    {
+        <MudTable T="IdentityAccessAuditDto" Items="_items" Dense="true" Hover="true" RowsPerPage="PageSize">
+            <HeaderContent><MudTh>Time (UTC)</MudTh><MudTh>Action</MudTh><MudTh>Actor</MudTh><MudTh>Target</MudTh><MudTh>Scope</MudTh><MudTh>Details</MudTh></HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Time (UTC)">@context.OccurredAtUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                <MudTd DataLabel="Action" Style="overflow-wrap:anywhere">@context.Action</MudTd>
+                <MudTd DataLabel="Actor" Style="overflow-wrap:anywhere">@Name(context.ActorPrincipalId)</MudTd>
+                <MudTd DataLabel="Target" Style="overflow-wrap:anywhere">@Name(context.TargetId)</MudTd>
+                <MudTd DataLabel="Scope">@(context.TenantId.HasValue ? $"Tenant {context.TenantId}" : "Instance-wide")</MudTd>
+                <MudTd DataLabel="Details"><MudButton Size="Size.Small" OnClick="@(() => _selected = context)">View change</MudButton></MudTd>
+            </RowTemplate>
+            <NoRecordsContent><MudText>No access changes recorded in this scope.</MudText></NoRecordsContent>
+        </MudTable>
+    }
+    @if (_selected is { } detail)
+    {
+        <MudPaper Outlined="true" Class="pa-3">
+            <MudText Typo="Typo.subtitle1">@detail.Action · Revision @detail.Revision</MudText>
+            @if (detail.Reason is not null)
+            {
+                <MudText Typo="Typo.body2">@detail.Reason</MudText>
+            }
+            <MudGrid Spacing="2" Class="mt-1">
+                <MudItem xs="12" md="6"><MudText Typo="Typo.subtitle2">Before</MudText><pre style="white-space:pre-wrap;overflow-wrap:anywhere">@(detail.Before ?? "—")</pre></MudItem>
+                <MudItem xs="12" md="6"><MudText Typo="Typo.subtitle2">After</MudText><pre style="white-space:pre-wrap;overflow-wrap:anywhere">@(detail.After ?? "—")</pre></MudItem>
+            </MudGrid>
+            <MudButton OnClick="@(() => _selected = null)">Close details</MudButton>
+        </MudPaper>
+    }
+</MudStack>
+
+@code {
+    [Parameter] public int? TenantId { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyDictionary<string, string> Principals { get; set; } = new Dictionary<string, string>();
+    private const int PageSize = 25;
+    private IReadOnlyList<IdentityAccessAuditDto> _items = [];
+    private IdentityAccessAuditDto? _selected;
+    private int _offset;
+    private bool _loading;
+    private bool _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync(0);
+
+    private string Name(string? id) => id is null ? "System" : Principals.GetValueOrDefault(id) ?? id;
+
+    private async Task LoadAsync(int offset)
+    {
+        _loading = true;
+        _error = false;
+        _selected = null;
+        try
+        {
+            _items = await AccessApi.GetIdentityAuditAsync(TenantId, offset, PageSize);
+            _offset = offset;
+        }
+        catch (HttpRequestException) { _error = true; }
+        finally { _loading = false; }
+    }
+}

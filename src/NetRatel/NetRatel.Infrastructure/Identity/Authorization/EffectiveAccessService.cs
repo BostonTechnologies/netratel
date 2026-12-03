@@ -235,26 +235,40 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         var snapshot = await GetSnapshotAsync(principal, tenantId, cancellationToken).ConfigureAwait(false);
         if (snapshot.Permissions.Count == 0) return new(principalId, tenantId, false, []);
 
-        var direct = await DirectAssignments(principalId)
+        var assignments = await DirectAssignments(principalId)
             .Where(assignment => assignment.TenantId == null || assignment.TenantId == tenantId)
-            .SelectMany(assignment => assignment.Role!.Permissions.Select(permission => new EffectiveAccessGrant(
-                permission.Permission, "Direct assignment", assignment.RoleId, assignment.Role.Name, null, null, assignment.TenantId)))
+            .Select(assignment => new
+            {
+                assignment.RoleId,
+                assignment.Role!.Name,
+                assignment.TenantId,
+                Permissions = assignment.Role.Permissions.Select(permission => permission.Permission)
+            })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var grants = assignments.SelectMany(assignment => assignment.Permissions.Select(permission => new EffectiveAccessGrant(
+            permission, "Direct assignment", assignment.RoleId, assignment.Name, null, null, assignment.TenantId))).ToList();
         if (tenantId is int tenant)
         {
-            direct.AddRange(await GroupAssignments(principalId).Where(assignment => assignment.Group!.TenantId == tenant)
-                .SelectMany(assignment => assignment.Role!.Permissions.Select(permission => new EffectiveAccessGrant(
-                    permission.Permission, "Group inheritance", assignment.RoleId, assignment.Role.Name,
-                    assignment.GroupId, assignment.Group!.Name, tenant)))
-                .ToListAsync(cancellationToken).ConfigureAwait(false));
+            var groups = await GroupAssignments(principalId).Where(assignment => assignment.Group!.TenantId == tenant)
+                .Select(assignment => new
+                {
+                    assignment.RoleId,
+                    RoleName = assignment.Role!.Name,
+                    assignment.GroupId,
+                    GroupName = assignment.Group!.Name,
+                    Permissions = assignment.Role.Permissions.Select(permission => permission.Permission)
+                })
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            grants.AddRange(groups.SelectMany(assignment => assignment.Permissions.Select(permission => new EffectiveAccessGrant(
+                permission, "Group inheritance", assignment.RoleId, assignment.RoleName, assignment.GroupId, assignment.GroupName, tenant))));
         }
         if (snapshot.IsInstanceAdministrator)
         {
-            direct.AddRange(snapshot.Permissions.Select(permission => new EffectiveAccessGrant(permission,
+            grants.AddRange(snapshot.Permissions.Select(permission => new EffectiveAccessGrant(permission,
                 "Instance administrator authority", null, null, null, null, null)));
         }
         return new(principalId, tenantId, snapshot.IsInstanceAdministrator,
-            direct.Where(grant => snapshot.Permissions.Contains(grant.Permission))
+            grants.Where(grant => snapshot.Permissions.Contains(grant.Permission))
                 .OrderBy(grant => grant.Permission, StringComparer.Ordinal).ThenBy(grant => grant.Source, StringComparer.Ordinal).ToArray())
         {
             Constraints = snapshot.Permissions.Select(DescribeConstraint)

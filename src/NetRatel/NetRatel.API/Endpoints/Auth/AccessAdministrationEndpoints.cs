@@ -257,13 +257,19 @@ public static partial class AccessAdministrationEndpoints
 
             var principals = db.ApplicationPrincipals.AsNoTracking().Where(principal =>
                 principal.ExternalIssuer != null && principal.ExternalSubject != null);
-            if (tenantId is not null && !await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false))
+            var instanceAdministrator = await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false);
+            if (tenantId is not null && !instanceAdministrator)
                 principals = principals.Where(principal => db.TenantMemberships.Any(membership =>
                     membership.PrincipalId == principal.Id && membership.TenantId == tenantId));
 
             return Results.Ok(await principals.OrderBy(principal => principal.ExternalIssuer).ThenBy(principal => principal.ExternalSubject)
                 .Select(principal => new ExternalPrincipalAccessResponse(principal.Id, principal.ExternalIssuer!, principal.ExternalSubject!,
-                    principal.ExternalDisplayName, principal.ExternalEmail))
+                    principal.ExternalDisplayName, principal.ExternalEmail)
+                {
+                    TenantMemberships = db.TenantMemberships.Where(member => member.PrincipalId == principal.Id &&
+                            (instanceAdministrator || member.TenantId == tenantId)).OrderBy(member => member.TenantId)
+                        .Select(member => member.TenantId).ToArray()
+                })
                 .ToListAsync(ct).ConfigureAwait(false));
         });
 
@@ -369,5 +375,8 @@ public static partial class AccessAdministrationEndpoints
         public IReadOnlyList<int> TenantMemberships { get; init; } = [];
     }
     public sealed record ExternalPrincipalAccessResponse(string PrincipalId, string Issuer, string Subject,
-        string? DisplayName = null, string? Email = null);
+        string? DisplayName = null, string? Email = null)
+    {
+        public IReadOnlyList<int> TenantMemberships { get; init; } = [];
+    }
 }

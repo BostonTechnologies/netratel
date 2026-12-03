@@ -1,0 +1,164 @@
+@using NetRatel.Shared.Contracts.Access
+@using NetRatel.Web.Services.Access
+@inject IAccessAdministrationApiService AccessApi
+
+<MudStack Spacing="2">
+    <MudAutocomplete T="string" Label="Find a user" Value="@_principalId" ValueChanged="InspectAsync" SearchFunc="SearchAsync"
+                     ToStringFunc="PrincipalLabel" Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" />
+    @if (TenantId.HasValue)
+    {
+        <div><MudButton Variant="Variant.Outlined" OnClick="ToggleLookupAsync">Who can access?</MudButton></div>
+    }
+    @if (_showLookup)
+    {
+        <MudPaper Outlined="true" Class="pa-3">
+            <MudText Typo="Typo.body2">Find members of @ScopeName with a selected permission.</MudText>
+            <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                <MudAutocomplete T="string" Label="Find a permission" Value="@_permission" ValueChanged="SelectPermission"
+                                 SearchFunc="SearchPermissionsAsync" ToStringFunc="PermissionLabel" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudButton Variant="Variant.Filled" Disabled="@(_lookupLoading || _permission is null)" OnClick="@(() => FindSubjectsAsync(0))">Find members</MudButton>
+            </MudStack>
+            @if (_lookupFailed)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">The permission lookup is unavailable for this scope.</MudAlert>
+            }
+            @if (_matches is { } matches)
+            {
+                @if (matches.PrincipalIds.Count == 0)
+                {
+                    <MudText Typo="Typo.body2">No matching members on this page.</MudText>
+                }
+                @foreach (var id in matches.PrincipalIds)
+                {
+                    <MudButton OnClick="@(() => InspectAsync(id))">@PrincipalLabel(id)</MudButton>
+                }
+                @if (matches.NextOffset is int next)
+                {
+                    <MudButton Disabled="_lookupLoading" OnClick="@(() => FindSubjectsAsync(next))">Check more members</MudButton>
+                }
+            }
+        </MudPaper>
+    }
+    @if (_loading)
+    {
+        <MudProgressLinear Indeterminate="true" aria-label="Inspecting effective access" />
+    }
+    @if (_failed)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true">Effective access is unavailable for this account in the selected scope.</MudAlert>
+    }
+    @if (_inspection is { } inspection)
+    {
+        <MudText Typo="Typo.body2" Color="Color.Secondary">Grants shown here apply to @ScopeName. Request-time authorization also checks the current session, target and operation policies.</MudText>
+        @if (inspection.IsInstanceAdministrator)
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">Instance administrator</MudChip>
+        }
+        <MudTextField T="string" Label="Filter grants" @bind-Value="_filter" Immediate="true" Clearable="true" Variant="Variant.Outlined" Margin="Margin.Dense" />
+        <MudTable T="EffectiveAccessGrant" Items="@inspection.Grants.Where(MatchesFilter)" Dense="true" Hover="true" RowsPerPage="12">
+            <HeaderContent><MudTh>Permission</MudTh><MudTh>Source</MudTh><MudTh>Scope</MudTh><MudTh>Additional checks</MudTh></HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Permission" Style="overflow-wrap:anywhere">@context.Permission</MudTd>
+                <MudTd DataLabel="Source">
+                    <MudText Typo="Typo.body2">@context.Source</MudText>
+                    <MudText Typo="Typo.caption">@context.RoleName @context.GroupName</MudText>
+                </MudTd>
+                <MudTd DataLabel="Scope">@(context.TenantId.HasValue ? ScopeName : "Instance-wide")</MudTd>
+                <MudTd DataLabel="Additional checks">
+                    @if (inspection.Constraints.FirstOrDefault(item => item.Permission == context.Permission) is { } constraint)
+                    {
+                        <MudText Typo="Typo.body2">@constraint.AdditionalPolicy</MudText>
+                        @foreach (var permission in constraint.AdditionalPermissions)
+                        {
+                            <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere">@permission · @(inspection.Grants.Any(grant => grant.Permission == permission) ? "Granted" : "Required grant missing")</MudText>
+                        }
+                    }
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><MudText>No matching permission grants in this scope.</MudText></NoRecordsContent>
+            <PagerContent><MudTablePager /></PagerContent>
+        </MudTable>
+    }
+</MudStack>
+
+@code {
+    [Parameter] public int? TenantId { get; set; }
+    [Parameter, EditorRequired] public string ScopeName { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyDictionary<string, string> Principals { get; set; } = new Dictionary<string, string>();
+    [Parameter] public string? InitialPrincipalId { get; set; }
+    private EffectiveAccessInspection? _inspection;
+    private string? _principalId;
+    private string? _filter;
+    private bool _loading;
+    private bool _failed;
+    private int _selection;
+    private bool _showLookup;
+    private bool _lookupLoading;
+    private bool _lookupFailed;
+    private IReadOnlyList<NetRatelPermissionDefinition> _definitions = [];
+    private string? _permission;
+    private EffectiveAccessSubjects? _matches;
+
+    protected override Task OnInitializedAsync() => InspectAsync(InitialPrincipalId);
+
+    private string PrincipalLabel(string? id) => id is null ? "" : Principals.GetValueOrDefault(id) ?? id;
+    private string PermissionLabel(string? id) => id is null ? "" : _definitions.FirstOrDefault(item => item.Id == id)?.Label ?? id;
+
+    private Task<IEnumerable<string>> SearchPermissionsAsync(string value, CancellationToken ct) => Task.FromResult(_definitions
+        .Where(item => item.Label.Contains(value ?? "", StringComparison.OrdinalIgnoreCase) || item.Id.Contains(value ?? "", StringComparison.OrdinalIgnoreCase))
+        .Select(item => item.Id));
+
+    private void SelectPermission(string? id)
+    {
+        _permission = id;
+        _matches = null;
+    }
+
+    private async Task ToggleLookupAsync()
+    {
+        _showLookup = !_showLookup;
+        if (!_showLookup || _definitions.Count > 0) return;
+        try { _definitions = await AccessApi.GetPermissionCatalogAsync(TenantId); }
+        catch (HttpRequestException) { _lookupFailed = true; }
+    }
+
+    private async Task FindSubjectsAsync(int offset)
+    {
+        if (TenantId is not int tenant || _permission is not { } permission) return;
+        _lookupLoading = true;
+        _lookupFailed = false;
+        try
+        {
+            var matches = await AccessApi.FindEffectiveSubjectsAsync(tenant, permission, offset);
+            if (_permission == permission) _matches = matches;
+        }
+        catch (HttpRequestException) { _lookupFailed = true; }
+        finally { _lookupLoading = false; }
+    }
+
+    private Task<IEnumerable<string>> SearchAsync(string value, CancellationToken ct) => Task.FromResult(Principals
+        .Where(item => item.Value.Contains(value ?? "", StringComparison.OrdinalIgnoreCase))
+        .OrderBy(item => item.Value).Select(item => item.Key));
+
+    private bool MatchesFilter(EffectiveAccessGrant grant) => string.IsNullOrWhiteSpace(_filter) ||
+        grant.Permission.Contains(_filter, StringComparison.OrdinalIgnoreCase) || grant.Source.Contains(_filter, StringComparison.OrdinalIgnoreCase) ||
+        grant.RoleName?.Contains(_filter, StringComparison.OrdinalIgnoreCase) == true || grant.GroupName?.Contains(_filter, StringComparison.OrdinalIgnoreCase) == true;
+
+    private async Task InspectAsync(string? principalId)
+    {
+        var selection = ++_selection;
+        _principalId = principalId;
+        _inspection = null;
+        _failed = false;
+        _loading = principalId is not null;
+        if (principalId is null) return;
+
+        try
+        {
+            var inspection = await AccessApi.InspectAccessAsync(principalId, TenantId);
+            if (selection == _selection) _inspection = inspection;
+        }
+        catch (HttpRequestException) { if (selection == _selection) _failed = true; }
+        finally { if (selection == _selection) _loading = false; }
+    }
+}

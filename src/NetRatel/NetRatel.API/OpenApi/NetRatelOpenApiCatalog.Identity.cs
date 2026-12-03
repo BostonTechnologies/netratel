@@ -130,6 +130,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Revokes the role from members who inherit it through this group."),
                 new("GET", "/principals/{principalId}/effective", "Inspect a principal's effective grants",
                     "Returns direct, inherited and administrator grant sources in the requested scope."),
+                new("GET", "/effective-subjects", "Find tenant members with a permission",
+                    "Returns matching members from a page of the tenant directory. Requires authority to manage that scope and hold the selected permission."),
                 new("GET", "/principals/{principalId}/assignments", "List a principal's role assignments",
                     "Returns visible assignments for the specified principal. Provide a tenant ID to restrict the query."),
                 new("PUT", "/principals/{principalId}/assignments", "Save a principal's role assignment",

@@ -1600,6 +1600,7 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
 [Route("/requests")]
 [Route("/jobs/42/runs/9")]
 [Route("/account/integration-credentials")]
+[Route("/admin/access")]
 [Route("/admin/operator-policies")]
 public sealed class ClientsManagementFixtureApp : ComponentBase
 {

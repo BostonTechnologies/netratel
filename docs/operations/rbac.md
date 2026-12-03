@@ -85,6 +85,29 @@ for protected operations. Existing accounts and account-creation clients retain
 their compatibility treatment. Third-party onboarding still requires the resource
 authorization checks and coverage specified in #994–#997.
 
+### Roles, groups, effective access and audit
+
+**Roles & permissions** lists protected roles, reusable instance templates and
+roles owned by the selected tenant. Change a custom role in its owning scope.
+The editor previews affected assignments and stages changes until **Apply changes**.
+Category selection includes standard permissions. Select privileged, destructive,
+execution and secret permissions individually. Archiving revokes grants and
+retains their assignment records. Remove all assignments before deleting a role.
+
+**Groups** adds tenant memberships to local groups and assigns eligible roles in
+the same tenant. A group grant stops applying when either membership is removed.
+**Effective access** displays direct, group and administrator grant sources for
+the selected user and scope. The request still checks the target, current session
+and applicable operation policies. **Who can access?** searches members of the
+selected tenant for a permission the caller holds. **Audit** shows recorded changes with before
+and after values, captured reasons and revisions. Audit reads require `audit.read`
+in the selected administration scope.
+
+The PostgreSQL upgrade preserves existing role and direct-assignment rows. Once
+the database contains tenant-owned roles, archived roles or groups, restore a
+pre-upgrade backup to roll back. The previous schema cannot represent these grants
+or preserve their revocation state.
+
 ## Enforcement and change semantics
 
 The API is the authorization authority. Browser navigation is only a

@@ -15,6 +15,7 @@ public partial interface IAccessAdministrationApiService
     Task DeleteGroupAsync(AccessGroupDto group) => throw new NotSupportedException();
     Task ChangeGroupGrantAsync(AccessGroupDto group, string targetId, bool role, bool add) => throw new NotSupportedException();
     Task<EffectiveAccessInspection?> InspectAccessAsync(string principalId, int? tenantId) => Task.FromResult<EffectiveAccessInspection?>(null);
+    Task<EffectiveAccessSubjects?> FindEffectiveSubjectsAsync(int tenantId, string permission, int offset) => Task.FromResult<EffectiveAccessSubjects?>(null);
     Task<IReadOnlyList<IdentityAccessAuditDto>> GetIdentityAuditAsync(int? tenantId, int offset, int limit) => Task.FromResult<IReadOnlyList<IdentityAccessAuditDto>>([]);
 }
 
@@ -52,6 +53,9 @@ public sealed partial class AccessAdministrationApiService
 
     public Task<EffectiveAccessInspection?> InspectAccessAsync(string principalId, int? tenantId) => Client.GetFromJsonAsync<EffectiveAccessInspection>(
         $"/api/v2/access/principals/{Uri.EscapeDataString(principalId)}/effective{Query(tenantId)}");
+
+    public Task<EffectiveAccessSubjects?> FindEffectiveSubjectsAsync(int tenantId, string permission, int offset) => Client.GetFromJsonAsync<EffectiveAccessSubjects>(
+        $"/api/v2/access/effective-subjects?tenantId={tenantId}&permission={Uri.EscapeDataString(permission)}&offset={offset}");
 
     public async Task<IReadOnlyList<IdentityAccessAuditDto>> GetIdentityAuditAsync(int? tenantId, int offset, int limit) =>
         await Client.GetFromJsonAsync<IdentityAccessAuditDto[]>($"/api/v2/access/audit?offset={offset}&limit={limit}{TenantParameter(tenantId)}")

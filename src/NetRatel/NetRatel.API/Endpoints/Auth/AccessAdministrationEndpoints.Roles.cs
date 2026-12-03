@@ -12,7 +12,7 @@ public static partial class AccessAdministrationEndpoints
     private static void MapRoleLifecycle(RouteGroupBuilder group)
     {
         var roles = group.MapGroup("/roles").RequireAuthorization("InteractiveAccount");
-        roles.MapPost("", CreateRoleAsync).Produces<AccessRoleResponse>(StatusCodes.Status201Created);
+        group.MapPost("/roles", CreateRoleAsync).RequireAuthorization("InteractiveAccount").Produces<AccessRoleResponse>(StatusCodes.Status201Created);
         roles.MapPut("/{roleId}", UpdateRoleAsync).Produces<AccessRoleResponse>();
         roles.MapPost("/{roleId}/clone", CloneRoleAsync).Produces<AccessRoleResponse>(StatusCodes.Status201Created);
         roles.MapGet("/{roleId}/impact", ReadRoleImpactAsync).Produces<RoleImpactResponse>();
@@ -20,6 +20,8 @@ public static partial class AccessAdministrationEndpoints
         roles.MapDelete("/{roleId}", DeleteRoleAsync);
         group.MapGet("/principals/{principalId}/effective", InspectEffectiveAccessAsync)
             .RequireAuthorization("InteractiveAccount").Produces<EffectiveAccessInspection>();
+        group.MapGet("/effective-subjects", FindEffectiveSubjectsAsync)
+            .RequireAuthorization("InteractiveAccount").Produces<EffectiveAccessSubjects>();
     }
 
     private static Task<IResult> CreateRoleAsync(CreateAccessRoleRequest request, ClaimsPrincipal actor,
@@ -159,6 +161,31 @@ public static partial class AccessAdministrationEndpoints
         if (!await db.ApplicationPrincipals.AnyAsync(principal => principal.Id == principalId, ct).ConfigureAwait(false)) return Results.NotFound();
         http.Response.Headers.CacheControl = "no-store";
         return Results.Ok(await access.InspectAsync(principalId, tenantId, ct).ConfigureAwait(false));
+    }
+
+    private static async Task<IResult> FindEffectiveSubjectsAsync(int tenantId, string permission, int? offset, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, OrchestratorDbContext tenants, IEffectiveAccessService access, HttpContext http, CancellationToken ct)
+    {
+        if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, ct).ConfigureAwait(false)) return Results.Forbid();
+        if (!NetRatelPermissionCatalog.ById.TryGetValue(permission, out var definition) || (definition.Scopes & PermissionScope.Tenant) == 0)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["permission"] = ["Choose a registered tenant permission."] });
+        if (!await access.AuthorizeAsync(actor, permission, tenantId, ct).ConfigureAwait(false)) return Results.Forbid();
+        if (!await tenants.Tenants.AnyAsync(tenant => tenant.Id == tenantId && tenant.DeletedAtUtc == null, ct).ConfigureAwait(false))
+            return Results.NotFound();
+
+        const int pageSize = 20;
+        var start = Math.Max(offset ?? 0, 0);
+        var members = await db.TenantMemberships.AsNoTracking().Where(member => member.TenantId == tenantId)
+            .OrderBy(member => member.PrincipalId).Select(member => member.PrincipalId).Skip(start).Take(pageSize + 1)
+            .ToArrayAsync(ct).ConfigureAwait(false);
+        var matches = new List<string>();
+        foreach (var principalId in members.Take(pageSize))
+        {
+            var inspection = await access.InspectAsync(principalId, tenantId, ct).ConfigureAwait(false);
+            if (inspection.Grants.Any(grant => grant.Permission == permission)) matches.Add(principalId);
+        }
+        http.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new EffectiveAccessSubjects(matches, members.Length > pageSize && start <= int.MaxValue - pageSize ? start + pageSize : null));
     }
 
     private static async Task<AccessRole?> ReadManageableRoleAsync(string id, int? tenantId, ClaimsPrincipal actor,
