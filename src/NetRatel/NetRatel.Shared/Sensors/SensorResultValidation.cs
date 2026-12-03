@@ -34,5 +34,5 @@ public static class SensorResultValidation
             (!values.ResponseTruncated || values.ResponseBytes == SensorLimits.MaximumResponseBytes);
     }
 
-    private static bool ValidDuration(double? value) => value is null or >= 0 and <= 120000;
+    private static bool ValidDuration(double? value) => value is null or >= 0 and <= SensorLimits.MaximumRecordedDurationMilliseconds;
 }

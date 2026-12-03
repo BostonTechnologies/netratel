@@ -42,8 +42,13 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
             before.Value.ToString(CultureInfo.InvariantCulture)), ct);
     }
 
-    public Task<SensorAvailabilityPoint[]> AvailabilityAsync(int tenant, Guid id, DateTimeOffset from, DateTimeOffset to, CancellationToken ct) =>
-        GetAsync<SensorAvailabilityPoint[]>(Range(Item(tenant, id) + "/availability", from, to), ct);
+    public Task<SensorAvailabilityPoint[]> AvailabilityAsync(int tenant, Guid id, DateTimeOffset from, DateTimeOffset to,
+        CancellationToken ct, int? points = null)
+    {
+        var path = Range(Item(tenant, id) + "/availability", from, to);
+        return GetAsync<SensorAvailabilityPoint[]>(points is { } count
+            ? QueryHelpers.AddQueryString(path, "points", count.ToString(CultureInfo.InvariantCulture)) : path, ct);
+    }
 
     public Task<SensorDefinition> SaveAsync(int tenant, SensorDefinition? before, SensorSettings settings, CancellationToken ct) =>
         before is null ? SendAsync<SensorDefinition>(Root(tenant), HttpMethod.Post, settings, ct) :
@@ -92,6 +97,7 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
                 "sensor_client_capability_required" => "The selected Client does not support this sensor type.",
                 "sensor_published_flow_unavailable" => "Choose a published flow version available in this tenant.",
                 "sensor_policy_target_exists" => "A target policy already exists for this host and execution location. Have a target policy administrator review it.",
+                "sensor_invalid_history_range" => $"Choose a history window of {SensorLimits.RawRetentionDays} days or less with the end after the start.",
                 _ => response.StatusCode switch
                 {
                     HttpStatusCode.Forbidden => "Your account does not have the required permission for this sensor action in this tenant.",

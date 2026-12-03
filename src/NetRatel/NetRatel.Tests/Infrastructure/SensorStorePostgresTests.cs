@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Monitoring;
@@ -101,8 +102,82 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         Assert.False(await restarted.CompleteAsync(first, SensorProbeRunner.Unknown(SensorFailure.Cancelled), clock.Now, default));
         var point = Assert.Single(await restarted.AvailabilityAsync(11, sensor.SensorId, start, clock.Now, 1, default));
         Assert.Equal(5, point.Unknown);
+        Assert.Equal(4, point.CompressedGapCount);
+        Assert.Equal(0, point.DurationSampleCount);
         Assert.Null(point.AvailabilityPercent);
         Assert.Equal(0d, point.CoveragePercent);
+    }
+
+    [Fact]
+    public async Task History_and_percentiles_use_exact_bounds_and_the_eligible_scheduled_population()
+    {
+        await using var db = new OrchestratorDbContext(await DatabaseAsync());
+        var clock = new FixtureClock();
+        var store = new SensorStore(db, clock);
+        var sensor = await store.CreateAsync(11, Settings with { Enabled = false }, Operator, default);
+        var from = clock.Now.AddHours(-2);
+        var to = clock.Now;
+        SensorPollRecord Poll(int minute, double? duration, SensorOutcome outcome = SensorOutcome.Up, SensorTrigger trigger = SensorTrigger.Scheduled)
+        {
+            var stamp = from.AddMinutes(minute);
+            var failure = outcome switch
+            {
+                SensorOutcome.Down => SensorFailure.TimedOut,
+                SensorOutcome.Unknown => SensorFailure.ExecutorUnavailable,
+                _ => SensorFailure.None
+            };
+            var result = new SensorProbeResult(outcome, failure, new(TotalMilliseconds: duration));
+            return new()
+            {
+                TenantId = 11, SensorId = sensor.SensorId, PollId = Guid.NewGuid(), DefinitionRevision = sensor.Revision,
+                SourceKind = SensorSourceKind.Server, Trigger = trigger, SlotUtc = stamp, AdmittedAtUtc = stamp,
+                DeadlineUtc = stamp.AddSeconds(10), LeaseId = Guid.NewGuid(), CompletedAtUtc = stamp, ObservedAtUtc = stamp,
+                Outcome = outcome, TotalMilliseconds = duration, ResultJson = JsonSerializer.Serialize(result, SensorJsonContext.Default.SensorProbeResult)
+            };
+        }
+
+        var first = Poll(0, 10);
+        var latest = Poll(90, 0);
+        var exclusiveEnd = Poll(120, 250);
+        db.SensorPolls.AddRange(latest, Poll(-1, 250), first, Poll(10, 20), Poll(20, 30), Poll(30, 40), Poll(40, 100),
+            Poll(91, null), Poll(92, 500, SensorOutcome.Down), Poll(93, null, SensorOutcome.Unknown),
+            Poll(94, 600, trigger: SensorTrigger.Manual), exclusiveEnd);
+        await db.SaveChangesAsync();
+
+        var buckets = await store.AvailabilityAsync(11, sensor.SensorId, from, to, 2, default);
+        Assert.Equal(from, buckets[0].FromUtc);
+        Assert.Equal(buckets[0].ToExclusiveUtc, buckets[1].FromUtc);
+        Assert.Equal(to, buckets[1].ToExclusiveUtc);
+        Assert.Equal(5, buckets[0].DurationSampleCount);
+        Assert.Equal(1, buckets[1].DurationSampleCount);
+        Assert.Equal(0d, buckets[1].P95Milliseconds);
+        var summary = Assert.Single(await store.AvailabilityAsync(11, sensor.SensorId, from, to, 1, default));
+        Assert.Equal(6, summary.DurationSampleCount);
+        Assert.Equal(0d, summary.LatestDurationMilliseconds);
+        Assert.Equal(25d, summary.P50Milliseconds);
+        Assert.Equal(85d, summary.P95Milliseconds);
+        Assert.Equal(7, summary.Up);
+        Assert.Equal(1, summary.Down);
+        Assert.Equal(1, summary.Unknown);
+
+        var page = await store.HistoryAsync(11, sensor.SensorId, from, to, null, 5, default);
+        Assert.NotNull(page.BeforeOrdinal);
+        var older = await store.HistoryAsync(11, sensor.SensorId, from, to, page.BeforeOrdinal, 10, default);
+        var samples = page.Items.Concat(older.Items).ToArray();
+        Assert.Contains(samples, row => row.Trigger == SensorTrigger.Manual);
+        var ids = samples.Select(row => row.PollId).ToArray();
+        Assert.Equal(10, ids.Distinct().Count());
+        Assert.Contains(first.PollId, ids);
+        Assert.DoesNotContain(exclusiveEnd.PollId, ids);
+        var earlyBucket = await store.HistoryAsync(11, sensor.SensorId, buckets[0].FromUtc, buckets[0].ToExclusiveUtc, null, 5, default);
+        Assert.Equal(5, earlyBucket.Items.Count);
+        Assert.Contains(earlyBucket.Items, row => row.PollId == first.PollId);
+
+        var beforeHistory = from.AddHours(-1);
+        var empty = Assert.Single(await store.AvailabilityAsync(11, sensor.SensorId, beforeHistory.AddDays(-30), beforeHistory, 1, default));
+        Assert.Null(empty.CoveragePercent);
+        Assert.Null(empty.LatestDurationMilliseconds);
+        await Assert.ThrowsAsync<SensorValidationException>(() => store.AvailabilityAsync(11, sensor.SensorId, from.AddDays(-30).AddSeconds(-1), from, 1, default));
     }
 
     [Fact]
@@ -196,16 +271,33 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         var envelope = MonitoringCanonicalFlowEvent.Create(lease.Intent);
         Assert.Equal(flowId, envelope?.FlowVersionId);
         Assert.Null(envelope?.Data?.Sensor?.Origin.Source.AgentId);
+        var receipt = new MonitoringIncidentReceiptDto("fixture-incident", "INC-ABC-DEF-GHJ", "https://support.example.test/incidents/fixture");
+        var flowRun = Guid.NewGuid();
+        Assert.True(await monitoring.CompleteOutboxAsync(new(lease, MonitoringOutboxStatus.Completed,
+            new(flowRun, MonitoringFlowOutcomeKind.PartiallySucceeded, clock.Now, Receipt: receipt)
+            {
+                ActionResults = new(2, 1, 1, 0)
+            }), default));
+        var linked = Assert.Single(await starter.ActiveAlertsAsync(11, definition.SensorId, includeFlow: true, default));
+        Assert.Equal(raised.OccurrenceId, linked.OccurrenceId);
+        Assert.Equal(SensorValidation.DefaultConditionId, linked.ConditionId);
+        Assert.Equal(flowRun, linked.FlowRunId);
+        Assert.Equal(receipt.TrackingNumber, linked.TrackingNumber);
+        Assert.Equal(receipt.IncidentUrl, linked.IncidentUrl);
         await Poll(succeeded);
         await Poll(SensorProbeRunner.Unknown(SensorFailure.ExecutorUnavailable));
         await Poll(succeeded);
         Assert.Null((await monitoring.LoadSeriesAsync(key, default))!.Occurrence!.EndedAtUtc);
         await Poll(succeeded);
         Assert.Equal(MonitoringClosureDisposition.Recovered, (await monitoring.LoadSeriesAsync(key, default))!.Occurrence!.ClosureDisposition);
+        Assert.Empty(await starter.ActiveAlertsAsync(11, definition.SensorId, includeFlow: true, default));
         await Poll(failed);
         await Poll(failed);
         await Poll(failed);
-        Assert.NotEqual(raised.OccurrenceId, (await monitoring.LoadSeriesAsync(key, default))!.Occurrence!.OccurrenceId);
+        var later = Assert.Single(await starter.ActiveAlertsAsync(11, definition.SensorId, includeFlow: true, default));
+        Assert.NotEqual(raised.OccurrenceId, later.OccurrenceId);
+        Assert.Null(later.TrackingNumber);
+        Assert.Null(later.IncidentUrl);
         Assert.Equal(2, await setup.MonitoringFlowOutbox.CountAsync());
     }
 

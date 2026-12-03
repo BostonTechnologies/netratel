@@ -1,0 +1,14 @@
+.sensor-alert-conditions { min-width: 0; padding: .7rem; border: 1px solid var(--mud-palette-divider); border-radius: .5rem; }
+.sensor-alert-conditions h3 { font-size: 1rem; font-weight: 600; margin: 0 0 .45rem; }
+.sensor-alert-conditions p { margin: .2rem 0; font-size: .86rem; color: var(--mud-palette-text-secondary); }
+.sensor-condition-list { list-style: none; margin: 0; padding: 0; }
+.sensor-condition-list li + li, .sensor-previous-condition { border-top: 1px solid var(--mud-palette-divider); margin-top: .55rem; padding-top: .55rem; }
+.sensor-condition-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .2rem .5rem; font-size: .9rem; }
+.sensor-condition-heading strong, .sensor-incident, .sensor-previous-condition { overflow-wrap: anywhere; }
+.sensor-severity { border-radius: 1rem; border: 1px solid currentColor; padding: 0 .4rem; font-size: .75rem; }
+.sensor-severity[data-severity="Critical"] { color: var(--mud-palette-error); }
+.sensor-severity[data-severity="Warning"] { color: var(--mud-palette-warning-darken); }
+.sensor-alert-occurrence { margin-top: .25rem; font-size: .85rem; }
+.sensor-occurrence-actions { display: flex; flex-wrap: wrap; gap: .2rem .55rem; margin-top: .2rem; font-size: .8rem; color: var(--mud-palette-text-secondary); }
+.sensor-alert-conditions a { color: var(--mud-palette-primary); }
+.sensor-alert-navigation { display: inline-block; margin-top: .45rem; font-size: .82rem; }

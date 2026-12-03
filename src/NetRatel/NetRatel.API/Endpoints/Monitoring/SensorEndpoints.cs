@@ -90,15 +90,15 @@ public static class SensorEndpoints
         Document<SensorHistoryPage>(group.MapGet("/{sensorId:guid}/history", (int tenantId, Guid sensorId, DateTimeOffset fromUtc,
             DateTimeOffset toExclusiveUtc, long? beforeOrdinal, int? limit, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.HistoryAsync(tenantId, sensorId, fromUtc, toExclusiveUtc, beforeOrdinal, limit ?? 50, http.User, ct))),
-            Read, "Read retained sensor samples", "Returns a bounded page in the requested UTC range. Use beforeOrdinal to continue the history query.");
+            Read, "Read retained sensor samples", "Returns completed scheduled and manual poll rows in [fromUtc, toExclusiveUtc). Use beforeOrdinal with the same UTC bounds to continue. Compressed schedule gaps do not produce poll rows.");
         Document<SensorAlertLink[]>(group.MapGet("/{sensorId:guid}/alerts", (int tenantId, Guid sensorId, HttpContext http,
             SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.ActiveAlertsAsync(tenantId, sensorId, http.User, ct))), Read, "Read active sensor alerts",
-            "Lists active conditions under Monitoring read permission. Flow links and confirmed incident URLs require Flows read permission.");
+            "Lists active occurrences and their condition IDs under Monitoring read permission. Flow links and confirmed incident tracking numbers and URLs require Flows read permission.");
         Document<SensorAvailabilityPoint[]>(group.MapGet("/{sensorId:guid}/availability", (int tenantId, Guid sensorId, DateTimeOffset fromUtc,
             DateTimeOffset toExclusiveUtc, int? points, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.AvailabilityAsync(tenantId, sensorId, fromUtc, toExclusiveUtc, points ?? 24, http.User, ct))),
-            Read, "Read sensor availability and coverage", "Returns up to 120 time buckets of eligible scheduled polls, known results, and successful latency percentiles.");
+            Read, "Read sensor availability and coverage", "Returns up to 120 buckets in [fromUtc, toExclusiveUtc). Each bucket includes scheduled outcomes and compressed gaps, plus the latest, p50 and p95 total duration and sample count for completed successful scheduled polls with valid durations. Use points=1 for exact range-wide statistics.");
         Document<SensorTargetPolicyDefinition[]>(group.MapGet("/target-policies", (int tenantId, int? offset, int? limit, HttpContext http,
             SensorApiService service, CancellationToken ct) => ExecuteAsync(() => service.ListPoliciesAsync(tenantId, offset ?? 0, limit ?? 20, http.User, ct))),
             Policy, "List approved sensor targets", "Returns up to 100 exact target policies for the selected tenant.");

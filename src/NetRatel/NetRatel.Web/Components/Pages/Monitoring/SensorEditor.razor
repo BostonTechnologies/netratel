@@ -14,7 +14,7 @@
            ContentStyle="display: flex; min-height: 0; overflow: hidden;">
     <DialogContent>
         <NavigationLock ConfirmExternalNavigation="@_dirty" OnBeforeInternalNavigation="BeforeNavigate" />
-        <section class="sensor-editor" aria-label="Sensor setup" @onchange="MarkDirty">
+        <section class="sensor-editor" aria-label="Sensor setup">
             <ol aria-label="Sensor setup steps" class="sensor-steps">
                 @for (var index = 0; index < StepNames.Length; index++)
                 {
@@ -23,194 +23,282 @@
             </ol>
             <div class="sensor-step-content" @key="_step" @ref="_stepContent" tabindex="-1" aria-label="@StepNames[_step]">
                 @if (_error is not null) { <MudAlert Dense="true" Severity="Severity.Error" role="alert">@_error</MudAlert> }
-                @switch (_step)
-                {
-                    case 0:
-                        <div class="sensor-types" aria-label="Sensor type">
-                            @foreach (var kind in Enum.GetValues<SensorKind>())
-                            {
-                                <MudButton Size="Size.Small" Variant="@(kind == _kind ? Variant.Filled : Variant.Outlined)" Color="Color.Primary"
-                                    aria-pressed="@(kind == _kind)" OnClick="@(() => PickKind(kind))">@KindName(kind)</MudButton>
-                            }
-                        </div>
-                        <div class="sensor-fields">
-                            <label>Name<input @bind="_name" maxlength="128" required /></label>
-                            <label>Tags<input @bind="_tags" maxlength="410" placeholder="Comma-separated tags" /></label>
-                            <label class="wide">Description<textarea @bind="_description" maxlength="512" rows="2"></textarea></label>
-                        </div>
-                        break;
-                    case 1:
-                        <div class="sensor-fields">
-                            @if (_kind == SensorKind.Http)
-                            {
-                                <label class="wide">URL<input type="url" @bind="_address" maxlength="2048" placeholder="https://health.example.test/status" /></label>
-                                <label>Method<select @bind="_method"><option value="Get">GET</option><option value="Head">HEAD</option><option value="Post">POST</option></select></label>
-                                <label>Minimum status<input type="number" min="100" max="599" @bind="_minimum" /></label>
-                                <label>Maximum status<input type="number" min="100" max="599" @bind="_maximum" /></label>
-                                <small class="wide">The status range checks HTTP status codes. A response assertion checks the response body.</small>
-                                @if (_method == SensorHttpMethod.Post)
+                <MudForm @ref="_stepForm" Disabled="_busy">
+                    @switch (_step)
+                    {
+                        case 0:
+                            <div class="sensor-types" aria-label="Sensor type">
+                                @foreach (var kind in Enum.GetValues<SensorKind>())
                                 {
-                                    <label class="check wide"><input type="checkbox" @bind="_repeatSafe" /> This POST is approved for repeat-safe monitoring</label>
-                                    <label>Content type<input @bind="_contentType" maxlength="128" placeholder="application/json" /></label>
-                                    <label class="wide">Request payload<textarea @bind="_payload" rows="3" maxlength="8192"></textarea></label>
+                                    <MudButton Size="Size.Small" Variant="@(kind == _kind ? Variant.Filled : Variant.Outlined)" Color="Color.Primary"
+                                        aria-pressed="@(kind == _kind)" OnClick="@(() => PickKind(kind))">@KindName(kind)</MudButton>
                                 }
-                                <details class="wide sensor-advanced" open="@HasAdvancedHttpSettings">
-                                    <summary>Advanced HTTP settings</summary>
-                                    <div class="sensor-fields">
-                                        @if (_method != SensorHttpMethod.Post)
-                                        {
-                                            <label class="check"><input type="checkbox" @bind="_redirects" /> Allow same-origin redirects</label>
-                                        }
-                                        <label class="wide">Additional headers<textarea @bind="_headers" maxlength="7000" rows="2" placeholder="One name and value per line"></textarea></label>
-                                        @if (_method != SensorHttpMethod.Head)
-                                        {
-                                            <label>Response assertion<select @bind="_assertion"><option value="">None</option>
-                                                <option value="TextEquals">Text equals</option><option value="TextContains">Text contains</option><option value="JsonScalarEquals">JSON scalar equals</option>
-                                            </select></label>
-                                            @if (_assertion is not null)
+                            </div>
+                            <div class="sensor-fields">
+                                <MudTextField @bind-Value="_name" @bind-Value:after="MarkDirty" Label="Name" MaxLength="128" Required="true"
+                                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                                <MudTextField @bind-Value="_tags" @bind-Value:after="MarkDirty" Label="Tags" MaxLength="410" HelperText="Optional, separated by commas"
+                                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                                <MudTextField @bind-Value="_description" @bind-Value:after="MarkDirty" Label="Description" MaxLength="512" Lines="2"
+                                              Class="wide" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                            </div>
+                            break;
+                        case 1:
+                            <div class="sensor-fields">
+                                @if (_kind == SensorKind.Http)
+                                {
+                                    <MudTextField @bind-Value="_address" @bind-Value:after="MarkDirty" Label="URL" MaxLength="2048" Required="true"
+                                                  Class="wide" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                                                  Placeholder="https://health.example.test/status" Validation="@((Func<string, string?>)ValidateUrl)" />
+                                    <MudSelect T="SensorHttpMethod" @bind-Value="_method" @bind-Value:after="MarkDirty" Label="Method"
+                                               Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                        <MudSelectItem Value="SensorHttpMethod.Get">GET</MudSelectItem>
+                                        <MudSelectItem Value="SensorHttpMethod.Head">HEAD</MudSelectItem>
+                                        <MudSelectItem Value="SensorHttpMethod.Post">POST</MudSelectItem>
+                                    </MudSelect>
+                                    <MudNumericField T="int?" @bind-Value="_minimum" @bind-Value:after="MarkDirty" Label="Minimum status" Required="true"
+                                                     Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                     Validation="@((Func<int?, string?>)ValidateHttpStatus)" />
+                                    <MudNumericField T="int?" @bind-Value="_maximum" @bind-Value:after="MarkDirty" Label="Maximum status" Required="true"
+                                                     Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                     Validation="@((Func<int?, string?>)ValidateHttpStatus)" />
+                                    @if (_method == SensorHttpMethod.Post)
+                                    {
+                                        <MudCheckBox @bind-Value="_repeatSafe" @bind-Value:after="MarkDirty" Dense="true" Class="wide"
+                                                     Label="This POST is approved for repeat-safe monitoring" />
+                                        <MudTextField @bind-Value="_contentType" @bind-Value:after="MarkDirty" Label="Content type" MaxLength="128"
+                                                      Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Placeholder="application/json" />
+                                        <MudTextField @bind-Value="_payload" @bind-Value:after="MarkDirty" Label="Request payload" MaxLength="8192" Lines="3"
+                                                      Class="wide" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                                    }
+                                    <details class="wide sensor-advanced" open="@HasAdvancedHttpSettings">
+                                        <summary>Advanced HTTP settings</summary>
+                                        <div class="sensor-fields">
+                                            @if (_method != SensorHttpMethod.Post)
                                             {
-                                                <label>Expected value<input @bind="_expected" maxlength="1024" /></label>
-                                                @if (_assertion == SensorAssertionKind.JsonScalarEquals)
-                                                { <label>JSON pointer<input @bind="_jsonPointer" maxlength="256" placeholder="/status" /></label> }
+                                                <MudCheckBox @bind-Value="_redirects" @bind-Value:after="MarkDirty" Dense="true" Class="wide" Label="Allow same-origin redirects" />
                                             }
-                                        }
-                                        <label>Authentication<select @bind="_authentication"><option value="">None</option>
-                                            <option value="Basic">Basic</option><option value="Bearer">Bearer</option><option value="Header">Secret-backed header</option>
-                                        </select></label>
-                                        @if (_authentication is { } auth)
+                                            <MudTextField @bind-Value="_headers" @bind-Value:after="MarkDirty" Label="Additional headers" MaxLength="7000" Lines="2"
+                                                          Class="wide" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HelperText="One name and value per line" />
+                                            @if (_method != SensorHttpMethod.Head)
+                                            {
+                                                <MudSelect T="SensorAssertionKind?" @bind-Value="_assertion" @bind-Value:after="MarkDirty" Label="Response assertion"
+                                                           Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                                    <MudSelectItem T="SensorAssertionKind?" Value="@((SensorAssertionKind?)null)">None</MudSelectItem>
+                                                    <MudSelectItem T="SensorAssertionKind?" Value="@SensorAssertionKind.TextEquals">Text equals</MudSelectItem>
+                                                    <MudSelectItem T="SensorAssertionKind?" Value="@SensorAssertionKind.TextContains">Text contains</MudSelectItem>
+                                                    <MudSelectItem T="SensorAssertionKind?" Value="@SensorAssertionKind.JsonScalarEquals">JSON scalar equals</MudSelectItem>
+                                                </MudSelect>
+                                                @if (_assertion is not null)
+                                                {
+                                                    <MudTextField @bind-Value="_expected" @bind-Value:after="MarkDirty" Label="Expected value" MaxLength="1024"
+                                                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                                                    @if (_assertion == SensorAssertionKind.JsonScalarEquals)
+                                                    {
+                                                        <MudTextField @bind-Value="_jsonPointer" @bind-Value:after="MarkDirty" Label="JSON pointer" MaxLength="256"
+                                                                      Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Placeholder="/status" />
+                                                    }
+                                                }
+                                            }
+                                            <MudSelect T="SensorHttpAuthenticationKind?" @bind-Value="_authentication" @bind-Value:after="MarkDirty" Label="Authentication"
+                                                       Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                                <MudSelectItem T="SensorHttpAuthenticationKind?" Value="@((SensorHttpAuthenticationKind?)null)">None</MudSelectItem>
+                                                <MudSelectItem T="SensorHttpAuthenticationKind?" Value="@SensorHttpAuthenticationKind.Basic">Basic</MudSelectItem>
+                                                <MudSelectItem T="SensorHttpAuthenticationKind?" Value="@SensorHttpAuthenticationKind.Bearer">Bearer</MudSelectItem>
+                                                <MudSelectItem T="SensorHttpAuthenticationKind?" Value="@SensorHttpAuthenticationKind.Header">Secret-backed header</MudSelectItem>
+                                            </MudSelect>
+                                            @if (_authentication is { } auth)
+                                            {
+                                                @if (auth == SensorHttpAuthenticationKind.Basic)
+                                                {
+                                                    <MudTextField @bind-Value="_username" @bind-Value:after="MarkDirty" Label="Username" MaxLength="128" Required="true"
+                                                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                                                }
+                                                @if (auth == SensorHttpAuthenticationKind.Header)
+                                                {
+                                                    <MudTextField @bind-Value="_credentialHeader" @bind-Value:after="MarkDirty" Label="Header name" MaxLength="64" Required="true"
+                                                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                                                }
+                                                <div class="sensor-secret">
+                                                    <MudButton OnClick="PickSecret" Size="Size.Small" Variant="Variant.Outlined">Choose keystore reference</MudButton>
+                                                    <span>@(_secret is null ? "No reference selected" : _secret.Locator)</span>
+                                                </div>
+                                            }
+                                        </div>
+                                    </details>
+                                }
+                                else
+                                {
+                                    <MudTextField @bind-Value="_address" @bind-Value:after="MarkDirty" Label="Hostname or address" MaxLength="254" Required="true"
+                                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Placeholder="health.example.test" />
+                                    @if (_kind is SensorKind.Tcp or SensorKind.Tls)
+                                    {
+                                        <MudNumericField T="int?" @bind-Value="_port" @bind-Value:after="MarkDirty" Label="Port" Required="true"
+                                                         Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                         Validation="@((Func<int?, string?>)ValidatePort)" />
+                                    }
+                                    @if (_kind == SensorKind.Dns)
+                                    {
+                                        <MudSelect T="SensorDnsRecordType" @bind-Value="_dnsType" @bind-Value:after="MarkDirty" Label="Record type"
+                                                   Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                            @foreach (var type in Enum.GetValues<SensorDnsRecordType>())
+                                            {
+                                                <MudSelectItem Value="@type">@type.ToString().ToUpperInvariant()</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                        <MudTextField @bind-Value="_expected" @bind-Value:after="MarkDirty" Label="Expected answer" MaxLength="512"
+                                                      Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HelperText="Optional. A blank checks for any record of the selected type." />
+                                    }
+                                }
+                            </div>
+                            break;
+                        case 2:
+                            <div class="sensor-fields">
+                                <MudSelect T="SensorSourceKind" @bind-Value="_source" @bind-Value:after="MarkDirty" Label="Execution location"
+                                           Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                    <MudSelectItem Value="SensorSourceKind.Server">Server</MudSelectItem>
+                                    <MudSelectItem Value="SensorSourceKind.Client">Client</MudSelectItem>
+                                </MudSelect>
+                                <MudNumericField T="int?" @bind-Value="_interval" @bind-Value:after="MarkDirty" Label="Interval (seconds)" Required="true"
+                                                 Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                 Validation="@((Func<int?, string?>)ValidateInterval)" />
+                                <MudNumericField T="int?" @bind-Value="_timeout" @bind-Value:after="MarkDirty" Label="Timeout (seconds)" Required="true"
+                                                 Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                 Validation="@((Func<int?, string?>)ValidateTimeout)" />
+                                <MudNumericField T="int?" @bind-Value="_freshness" @bind-Value:after="MarkDirty" Label="Freshness (seconds)"
+                                                 Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                 HelperText="Optional. Defaults to twice the interval." Validation="@((Func<int?, string?>)ValidateFreshness)" />
+                                @if (_source == SensorSourceKind.Client)
+                                {
+                                    <div class="wide">
+                                        <MudAutocomplete T="SensorClientOption" Label="Find a Client" Placeholder="Search by name or hostname"
+                                            Value="_client" ValueChanged="ChooseClient" TextChanged="ClientTextChanged" ToStringFunc="@(client => client?.Name)"
+                                            SearchFunc="SearchClients" ItemDisabledFunc="ClientUnsupported" MinCharacters="1" MaxItems="25"
+                                            DebounceInterval="250" MaxLength="128" Strict="false" ResetValueOnEmptyText="true"
+                                            Clearable="true" ShowProgressIndicator="true" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                            <ItemTemplate Context="client">@ClientOption(client)</ItemTemplate>
+                                            <ItemDisabledTemplate Context="client">@ClientOption(client)</ItemDisabledTemplate>
+                                            <NoItemsTemplate><MudText Typo="Typo.body2" Class="pa-3">No matching Clients in this tenant.</MudText></NoItemsTemplate>
+                                        </MudAutocomplete>
+                                        @if (_clientId is not null && _client is null)
                                         {
-                                            @if (auth == SensorHttpAuthenticationKind.Basic) { <label>Username<input @bind="_username" maxlength="128" /></label> }
-                                            @if (auth == SensorHttpAuthenticationKind.Header) { <label>Header name<input @bind="_credentialHeader" maxlength="64" /></label> }
-                                            <div class="sensor-secret"><MudButton OnClick="PickSecret" Size="Size.Small">Choose keystore reference</MudButton>
-                                                <span>@(_secret is null ? "No reference selected" : _secret.Locator)</span></div>
+                                            <small>The previously selected Client is unavailable. Choose a Client to continue.</small>
                                         }
                                     </div>
-                                </details>
-                            }
-                            else
-                            {
-                                <label>Hostname or address<input @bind="_address" maxlength="254" placeholder="health.example.test" /></label>
-                                @if (_kind is SensorKind.Tcp or SensorKind.Tls)
-                                { <label>Port<input type="number" min="1" max="65535" @bind="_port" /></label> }
-                                @if (_kind == SensorKind.Dns)
-                                {
-                                    <label>Record type<select @bind="_dnsType">
-                                        @foreach (var recordType in Enum.GetValues<SensorDnsRecordType>())
-                                        { <option value="@recordType">@recordType.ToString().ToUpperInvariant()</option> }
-                                    </select></label>
-                                    <label>Expected answer<input @bind="_expected" maxlength="512" /></label>
                                 }
-                            }
-                        </div>
-                        break;
-                    case 2:
-                        <div class="sensor-fields">
-                            <label>Execution location<select @bind="_source"><option value="Server">Server</option><option value="Client">Client</option></select></label>
-                            <label>Interval (seconds)<input type="number" min="15" max="86400" @bind="_interval" /></label>
-                            <label>Timeout (seconds)<input type="number" min="1" max="60" @bind="_timeout" /></label>
-                            <label>Freshness (seconds)<input type="number" min="2" max="172800" @bind="_freshness" placeholder="Twice the interval" /></label>
-                            @if (_source == SensorSourceKind.Client)
+                            </div>
+                            break;
+                        case 3:
+                            @if (_conditions.Count == 0)
                             {
-                                <div class="wide">
-                                    <MudAutocomplete T="SensorClientOption" Label="Find a Client" Placeholder="Search by name or hostname"
-                                        Value="_client" ValueChanged="ChooseClient" TextChanged="ClientTextChanged" ToStringFunc="@(client => client?.Name)"
-                                        SearchFunc="SearchClients" ItemDisabledFunc="ClientUnsupported" MinCharacters="1" MaxItems="25"
-                                        DebounceInterval="250" MaxLength="128" Strict="false" ResetValueOnEmptyText="true"
-                                        Clearable="true" ShowProgressIndicator="true" Variant="Variant.Outlined">
-                                        <ItemTemplate Context="client">@ClientOption(client)</ItemTemplate>
-                                        <ItemDisabledTemplate Context="client">@ClientOption(client)</ItemDisabledTemplate>
-                                        <NoItemsTemplate><MudText Typo="Typo.body2" Class="pa-3">No matching Clients in this tenant.</MudText></NoItemsTemplate>
-                                    </MudAutocomplete>
-                                    @if (_clientId is not null && _client is null)
+                                <p>Alerts are optional. Scheduled polls appear in history even with no alert conditions.</p>
+                            }
+                            @foreach (var condition in _conditions)
+                            {
+                                <fieldset class="sensor-fields sensor-condition" @key="condition.Id">
+                                    <legend>@condition.Name</legend>
+                                    <MudTextField @bind-Value="condition.Name" @bind-Value:after="MarkDirty" Label="Name" MaxLength="128" Required="true"
+                                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                                    <MudSelect T="MonitoringSeverity" @bind-Value="condition.Severity" @bind-Value:after="MarkDirty" Label="Severity"
+                                               Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                        @foreach (var severity in Enum.GetValues<MonitoringSeverity>())
+                                        {
+                                            <MudSelectItem Value="@severity">@severity</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                    <MudNumericField T="int?" @bind-Value="condition.BreachCount" @bind-Value:after="MarkDirty" Label="Raise after polls" Required="true"
+                                                     Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                     Validation="@((Func<int?, string?>)ValidatePollCount)" />
+                                    <MudNumericField T="int?" @bind-Value="condition.RecoveryCount" @bind-Value:after="MarkDirty" Label="Recover after polls" Required="true"
+                                                     Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true"
+                                                     Validation="@((Func<int?, string?>)ValidatePollCount)" />
+                                    <MudSelect T="SensorChannel?" @bind-Value="condition.Channel" @bind-Value:after="MarkDirty" Label="Condition"
+                                               Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                        <MudSelectItem T="SensorChannel?" Value="@((SensorChannel?)null)">Availability</MudSelectItem>
+                                        @foreach (var channel in AvailableChannels())
+                                        {
+                                            <MudSelectItem T="SensorChannel?" Value="@channel">@SensorMetric.ChannelName(channel)</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                    @if (condition.Channel is { } selected)
                                     {
-                                        <small>The previously selected Client is unavailable. Choose a Client to continue.</small>
+                                        var unit = SensorMetric.ChannelUnit(selected);
+                                        <MudSelect T="SensorThresholdDirection" @bind-Value="condition.Direction" @bind-Value:after="MarkDirty" Label="Breach direction"
+                                                   Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                            <MudSelectItem Value="SensorThresholdDirection.Above">Above</MudSelectItem>
+                                            <MudSelectItem Value="SensorThresholdDirection.Below">Below</MudSelectItem>
+                                        </MudSelect>
+                                        <MudNumericField T="double?" @bind-Value="condition.BreachValue" @bind-Value:after="MarkDirty" Label="@ThresholdLabel("Breach value", unit)"
+                                                         Required="true" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true" />
+                                        <MudNumericField T="double?" @bind-Value="condition.RecoveryValue" @bind-Value:after="MarkDirty" Label="@ThresholdLabel("Recovery value", unit)"
+                                                         Required="true" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true" />
                                     }
-                                </div>
+                                    <MudSelect T="Guid?" @bind-Value="condition.Flow" @bind-Value:after="MarkDirty" Label="Published flow"
+                                               Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                        <MudSelectItem T="Guid?" Value="@((Guid?)null)">No flow</MudSelectItem>
+                                        @foreach (var flow in _flows)
+                                        {
+                                            <MudSelectItem T="Guid?" Value="@flow.PublishedFlowVersionId">@flow.Name · v@flow.Version</MudSelectItem>
+                                        }
+                                        @if (condition.Flow is { } pinned && _flows.All(flow => flow.PublishedFlowVersionId != pinned))
+                                        {
+                                            <MudSelectItem T="Guid?" Value="@pinned">Current pinned version</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                    <MudButton Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveCondition(condition))">Remove condition</MudButton>
+                                </fieldset>
                             }
-                        </div>
-                        break;
-                    case 3:
-                        @if (_conditions.Count == 0)
-                        {
-                            <p>Alerts are optional. Scheduled polls appear in history even with no alert conditions.</p>
-                        }
-                        @foreach (var condition in _conditions)
-                        {
-                            <fieldset class="sensor-fields sensor-condition" @key="condition.Id">
-                                <legend>@condition.Name</legend>
-                                <label>Name<input @bind="condition.Name" maxlength="128" /></label>
-                                <label>Severity<select @bind="condition.Severity">
-                                    @foreach (var severity in Enum.GetValues<MonitoringSeverity>()) { <option value="@severity">@severity</option> }
-                                </select></label>
-                                <label>Raise after polls<input type="number" min="1" max="20" @bind="condition.BreachCount" /></label>
-                                <label>Recover after polls<input type="number" min="1" max="20" @bind="condition.RecoveryCount" /></label>
-                                <label>Condition<select @bind="condition.Channel"><option value="">Availability</option>
-                                    @foreach (var channel in AvailableChannels()) { <option value="@channel">@ChannelName(channel)</option> }
-                                </select></label>
-                                @if (condition.Channel is not null)
+                            <MudButton Size="Size.Small" Disabled="@(_conditions.Count >= 8)" OnClick="AddCondition">Add condition</MudButton>
+                            @if (_conditions.Count > 0) { <a href="@($"/flows?tenantId={TenantId}")">Open Flows</a> }
+                            break;
+                        default:
+                            <dl>
+                                <dt>Sensor</dt><dd>@_name · @KindName(_kind)</dd>
+                                <dt>Execution</dt><dd>@ExecutionName · every @_interval seconds</dd>
+                                <dt>Target</dt><dd>@_address</dd>
+                                <dt>Alerts</dt><dd>@(_conditions.Count == 0 ? "None" : $"{_conditions.Count} configured")</dd>
+                            </dl>
+                            <MudCheckBox @bind-Value="_enabled" @bind-Value:after="SchedulingChanged" Dense="true"
+                                         Label="Enable scheduled polling" Disabled="@(!Permissions.CanRun || _busy)" />
+                            <div class="sensor-target-review" aria-live="polite">
+                                @if (_busy && _review is null)
                                 {
-                                    <label>Breach direction<select @bind="condition.Direction"><option value="Above">Above</option><option value="Below">Below</option></select></label>
-                                    <label>Breach value<input type="number" step="any" @bind="condition.BreachValue" /></label>
-                                    <label>Recovery value<input type="number" step="any" @bind="condition.RecoveryValue" /></label>
+                                    <p>Checking target approval…</p>
                                 }
-                                <label>Published flow<select @bind="condition.Flow"><option value="">No flow</option>
-                                    @foreach (var flow in _flows) { <option value="@flow.PublishedFlowVersionId">@flow.Name · v@flow.Version</option> }
-                                    @if (condition.Flow is { } pinned && _flows.All(flow => flow.PublishedFlowVersionId != pinned))
-                                    { <option value="@pinned">Current pinned version</option> }
-                                </select></label>
-                                <MudButton Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveCondition(condition))">Remove condition</MudButton>
-                            </fieldset>
-                        }
-                        <MudButton Size="Size.Small" Disabled="@(_conditions.Count >= 8)" OnClick="AddCondition">Add condition</MudButton>
-                        @if (_conditions.Count > 0) { <a href="@($"/flows?tenantId={TenantId}")">Open Flows</a> }
-                        break;
-                    default:
-                        <dl>
-                            <dt>Sensor</dt><dd>@_name · @KindName(_kind)</dd>
-                            <dt>Execution</dt><dd>@ExecutionName · every @_interval seconds</dd>
-                            <dt>Target</dt><dd>@_address</dd>
-                            <dt>Alerts</dt><dd>@(_conditions.Count == 0 ? "None" : $"{_conditions.Count} configured")</dd>
-                        </dl>
-                        <label class="check"><input type="checkbox" @bind="_enabled" disabled="@(!Permissions.CanRun)" /> Enable scheduled polling</label>
-                        <div class="sensor-target-review" aria-live="polite">
-                            @if (_busy && _review is null)
+                                else if (_review is { Approved: true })
+                                {
+                                    <p>Target approved for @ExecutionName.</p>
+                                }
+                                else if (_review?.SuggestedApproval is { } suggestion && Permissions.CanApproveTargets)
+                                {
+                                    <MudAlert Severity="Severity.Info" Dense="true">
+                                        First use requires approval. Approving allows @ExecutionName to reach @suggestion.Host on port @suggestion.Port at its public addresses.
+                                    </MudAlert>
+                                }
+                                else
+                                {
+                                    @if (_review is not null)
+                                    {
+                                        <MudAlert Severity="Severity.Warning" Dense="true">
+                                            Ask a target policy administrator to approve this host and port for @ExecutionName. Private addresses and advanced targets require a configured policy.
+                                        </MudAlert>
+                                    }
+                                    <MudButton Size="Size.Small" OnClick="RefreshTargetReview" Disabled="_busy">Check approval again</MudButton>
+                                }
+                            </div>
+                            @if (Permissions.CanRun && CanSubmit)
                             {
-                                <p>Checking target approval…</p>
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="Test" Disabled="_busy">
+                                    @(_review?.Approved == true ? "Test now" : "Approve and test")
+                                </MudButton>
+                                @if (_test is { } result)
+                                {
+                                    <p role="status">@result.Outcome · @SensorHistory.Measurement(result) · @SensorHistory.FailureText(result.Failure)</p>
+                                }
                             }
-                            else if (_review is { Approved: true })
-                            {
-                                <p>Target approved for @ExecutionName.</p>
-                            }
-                            else if (_review?.SuggestedApproval is { } suggestion && Permissions.CanApproveTargets)
-                            {
-                                <MudAlert Severity="Severity.Info" Dense="true">
-                                    First use requires approval. Approving allows @ExecutionName to reach @suggestion.Host on port @suggestion.Port at its public addresses.
-                                </MudAlert>
-                            }
-                            else if (_review is not null)
-                            {
-                                <MudAlert Severity="Severity.Warning" Dense="true">
-                                    Ask a target policy administrator to approve this host and port for @ExecutionName. Private addresses and advanced targets require a configured policy.
-                                </MudAlert>
-                                <MudButton Size="Size.Small" OnClick="RefreshTargetReview" Disabled="_busy">Check approval again</MudButton>
-                            }
-                            else
-                            {
-                                <MudButton Size="Size.Small" OnClick="RefreshTargetReview" Disabled="_busy">Check approval again</MudButton>
-                            }
-                        </div>
-                        @if (Permissions.CanRun && CanSubmit)
-                        {
-                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="Test" Disabled="_busy">
-                                @(_review?.Approved == true ? "Test now" : "Approve and test")
-                            </MudButton>
-                            @if (_test is { } result)
-                            {
-                                <p role="status">@result.Outcome · @SensorHistory.Measurement(result) · @SensorHistory.FailureText(result.Failure)</p>
-                            }
-                        }
-                        break;
-                }
+                            break;
+                    }
+                </MudForm>
             </div>
         </section>
     </DialogContent>
@@ -247,14 +335,16 @@
     private SensorHttpAuthenticationKind? _authentication;
     private SecretReference? _secret;
     private Guid? _clientId;
-    private int _step, _port = 443, _interval = 60, _timeout = 10, _minimum = 200, _maximum = 299;
-    private int? _freshness;
+    private int _step;
+    private int? _port = 443, _interval = 60, _timeout = 10, _minimum = 200, _maximum = 299, _freshness;
+    private long _draftRevision;
     private bool _enabled, _dirty, _busy, _repeatSafe, _redirects, _flowsLoaded, _focusStep;
-    private string _name = "", _address = "", _expected = "", _tags = "", _headers = "", _jsonPointer = "";
+    private string? _name = "", _address = "", _expected = "", _tags = "", _headers = "", _jsonPointer = "";
     private string? _description, _payload, _contentType, _username, _credentialHeader, _error, _clientText;
     private SensorProbeResult? _test;
     private SensorClientOption? _client;
     private SensorTargetReview? _review;
+    private MudForm? _stepForm;
     private ElementReference _stepContent;
     private MonitoringPublishedFlowDto[] _flows = [];
     private List<ConditionDraft> _conditions = [];
@@ -264,6 +354,7 @@
         Permissions.CanApproveTargets && _review?.SuggestedApproval is not null;
     private bool HasAdvancedHttpSettings => _redirects || !string.IsNullOrWhiteSpace(_headers) ||
         _assertion is not null || _authentication is not null;
+    private string TargetAddress => _address?.Trim() ?? "";
 
     protected override void OnInitialized()
     {
@@ -273,12 +364,12 @@
         _source = settings.Source.Kind; _clientId = settings.Source.AgentId; _enabled = settings.Enabled;
         _interval = settings.PollIntervalSeconds; _timeout = settings.TimeoutSeconds; _freshness = settings.FreshnessSeconds;
         _kind = SensorValidation.Endpoint(settings.Target).Kind;
-        _conditions = settings.Conditions.Select(condition => new ConditionDraft(condition)).ToList();
+        _conditions = settings.Conditions.IsDefaultOrEmpty ? [] : settings.Conditions.Select(condition => new ConditionDraft(condition)).ToList();
         switch (settings.Target)
         {
             case HttpSensorTarget http:
                 _address = http.Url; _method = http.Method; _minimum = http.MinimumStatus; _maximum = http.MaximumStatus;
-                _headers = string.Join('\n', http.Headers.Select(header => header.Name + ": " + header.Value));
+                _headers = http.Headers.IsDefaultOrEmpty ? null : string.Join('\n', http.Headers.Select(header => header.Name + ": " + header.Value));
                 _payload = http.Payload; _contentType = http.ContentType; _repeatSafe = http.RepeatSafePost; _redirects = http.AllowSameOriginRedirects;
                 _assertion = http.Assertion?.Kind; _expected = http.Assertion?.Expected ?? ""; _jsonPointer = http.Assertion?.JsonPointer ?? "";
                 _authentication = http.Authentication?.Kind; _secret = http.Authentication?.Secret;
@@ -293,9 +384,16 @@
 
     private async Task OpenStep(int step)
     {
+        if (_busy) return;
         _error = null;
         if (step > _step)
         {
+            var previousStep = _step;
+            if (_stepForm is { } form)
+            {
+                await form.ValidateAsync();
+                if (!form.IsValid || _step != previousStep) return;
+            }
             try { ValidateStep(); }
             catch (SensorValidationException error) { _error = ConfigurationError(error.Code); return; }
         }
@@ -304,7 +402,11 @@
         switch (step)
         {
             case 2 when _source == SensorSourceKind.Client && _clientId is { } id && _client is null:
-                _client = (await SearchClients(id.ToString("D"), _work.Token)).SingleOrDefault(client => client.AgentId == id);
+                var revision = _draftRevision;
+                var ct = _work.Token;
+                var clients = await SearchClients(id.ToString("D"), ct);
+                if (_step == step && IsCurrent(revision, ct))
+                    _client = clients.SingleOrDefault(client => client.AgentId == id);
                 break;
             case 3 when _conditions.Count > 0:
                 await ReadFlows();
@@ -329,7 +431,7 @@
             case 0 when string.IsNullOrWhiteSpace(_name):
                 throw new SensorValidationException("sensor_invalid_name_or_description");
             case 1:
-                SensorValidation.Normalize(new(_name, new(SensorSourceKind.Server), BuildTarget()) { Conditions = [] });
+                SensorValidation.Normalize(new(_name ?? "", new(SensorSourceKind.Server), BuildTarget()) { Conditions = [] });
                 break;
             case 2:
                 if (_source == SensorSourceKind.Client)
@@ -369,26 +471,30 @@
         {
             var clients = await Api.ClientsAsync(TenantId, search.Trim(), ct);
             ct.ThrowIfCancellationRequested();
-            _error = null;
             return clients;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return []; }
-        catch (HttpRequestException error) when (!ct.IsCancellationRequested)
+        catch (HttpRequestException error)
         {
-            _error = error.Message;
+            if (!ct.IsCancellationRequested) _error = error.Message;
             return [];
         }
     }
 
     private void ChooseClient(SensorClientOption? client)
     {
+        var changed = _clientId != client?.AgentId;
         _client = client;
         _clientId = client?.AgentId;
         _clientText = client?.Name;
-        MarkDirty();
+        if (changed) MarkDirty();
     }
 
-    private void ClientTextChanged(string? text) => _clientText = text;
+    private void ClientTextChanged(string? text)
+    {
+        if (_clientText != text && text != _client?.Name) MarkDirty();
+        _clientText = text;
+    }
 
     private RenderFragment ClientOption(SensorClientOption client) => @<div class="sensor-client-option">
         <strong>@client.Name</strong>
@@ -403,80 +509,92 @@
             { item => item.TenantId, TenantId }, { item => item.Current, _secret }, { item => item.OwnerLifetime, _work.Token }
         };
         var picker = await Dialogs.ShowAsync<SecretPickerDialog>("Choose sensor credential", parameters);
-        if (await picker.Result is { Canceled: false, Data: SecretReference reference })
+        if (await picker.Result is { Canceled: false, Data: SecretReference reference } && !_work.IsCancellationRequested && reference != _secret)
         { _secret = reference; MarkDirty(); }
     }
 
-    private Task RefreshTargetReview() => Perform(async (settings, ct) =>
+    private Task RefreshTargetReview() => Perform(async (settings, revision, ct) =>
     {
         _review = null;
-        _review = await Api.ReviewTargetAsync(TenantId, settings, ct);
+        var review = await Api.ReviewTargetAsync(TenantId, settings, ct);
+        if (IsCurrent(revision, ct)) _review = review;
     });
 
-    private Task Test() => Submit(async (settings, ct) => _test = await Api.TestAsync(TenantId, settings, ct));
-    private Task Save() => Submit(async (settings, ct) =>
+    private Task Test() => Submit(async (settings, revision, ct) =>
+    {
+        var test = await Api.TestAsync(TenantId, settings, ct);
+        if (IsCurrent(revision, ct)) _test = test;
+    });
+
+    private Task Save() => Submit(async (settings, revision, ct) =>
     {
         var saved = await Api.SaveAsync(TenantId, Existing, settings, ct);
+        if (!IsCurrent(revision, ct)) return;
         _dirty = false;
         Dialog.Close(DialogResult.Ok(saved));
     });
 
-    private Task Submit(Func<SensorSettings, CancellationToken, Task> operation) => Perform(async (settings, ct) =>
+    private Task Submit(Func<SensorSettings, long, CancellationToken, Task> operation) => Perform(async (settings, revision, ct) =>
     {
         if (!CanSubmit) return;
-        if (_review?.SuggestedApproval is { } approval)
+        if (_review is { Approved: false, SuggestedApproval: { } approval })
         {
             try { await Api.ApproveTargetAsync(TenantId, approval, ct); }
             catch (SensorApiException error) when (error.Code == "sensor_policy_target_exists")
             {
                 // A different operator may have approved the same target while this dialog was open.
-                _review = await Api.ReviewTargetAsync(TenantId, settings, ct);
-                if (!_review.Approved) throw;
+                if (!IsCurrent(revision, ct)) return;
+                var review = await Api.ReviewTargetAsync(TenantId, settings, ct);
+                if (!review.Approved) throw;
             }
+            if (!IsCurrent(revision, ct)) return;
             _review = new(true);
         }
-        await operation(settings, ct);
+        await operation(settings, revision, ct);
     });
 
-    private async Task Perform(Func<SensorSettings, CancellationToken, Task> operation)
+    private async Task Perform(Func<SensorSettings, long, CancellationToken, Task> operation)
     {
         if (_busy) return;
         var ct = _work.Token;
+        var revision = _draftRevision;
         _busy = true;
         _error = null;
-        try { await operation(Build(), ct); }
+        try { await operation(Build(), revision, ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (SensorValidationException error) { _error = ConfigurationError(error.Code); }
-        catch (SensorApiException error) when (error.Code == "sensor_target_policy_required" && !ct.IsCancellationRequested)
+        catch (HttpRequestException error)
         {
-            _review = null;
+            if (!IsCurrent(revision, ct)) return;
+            if (error is SensorApiException { Code: "sensor_target_policy_required" }) _review = null;
             _error = error.Message;
         }
-        catch (HttpRequestException error) when (!ct.IsCancellationRequested) { _error = error.Message; }
         finally { _busy = false; }
     }
+
+    private bool IsCurrent(long revision, CancellationToken ct) => !ct.IsCancellationRequested && revision == _draftRevision;
 
     private SensorTarget BuildTarget() => _kind switch
     {
         SensorKind.Http => BuildHttp(),
-        SensorKind.Tcp => new TcpSensorTarget(_address.Trim(), _port),
-        SensorKind.Dns => new DnsSensorTarget(_address.Trim(), _dnsType, Empty(_expected)),
-        SensorKind.Icmp => new IcmpSensorTarget(_address.Trim()),
-        _ => new TlsSensorTarget(_address.Trim(), _port)
+        SensorKind.Tcp => new TcpSensorTarget(TargetAddress, RequiredNumber(_port, "sensor_invalid_port")),
+        SensorKind.Dns => new DnsSensorTarget(TargetAddress, _dnsType, Empty(_expected)),
+        SensorKind.Icmp => new IcmpSensorTarget(TargetAddress),
+        _ => new TlsSensorTarget(TargetAddress, RequiredNumber(_port, "sensor_invalid_port"))
     };
 
     private SensorSettings Build(bool includeConditions = true) =>
-        SensorValidation.Normalize(new(_name, new(_source, _source == SensorSourceKind.Client ? _clientId : null), BuildTarget(),
-            _enabled, _interval, _timeout, _freshness, Empty(_description))
+        SensorValidation.Normalize(new(_name ?? "", new(_source, _source == SensorSourceKind.Client ? _clientId : null), BuildTarget(),
+            _enabled, RequiredNumber(_interval, "sensor_invalid_cadence"), RequiredNumber(_timeout, "sensor_invalid_cadence"), _freshness, Empty(_description))
         {
-            Tags = [.._tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)],
+            Tags = [..(_tags?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [])],
             Conditions = includeConditions ? [.._conditions.Select(condition => condition.Build())] : []
         });
 
     private HttpSensorTarget BuildHttp()
     {
         var headers = ImmutableArray.CreateBuilder<SensorHeader>();
-        foreach (var line in _headers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var line in _headers?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [])
         {
             var colon = line.IndexOf(':');
             if (colon <= 0) throw new SensorValidationException("sensor_invalid_http_headers");
@@ -487,9 +605,10 @@
                 kind == SensorHttpAuthenticationKind.Basic ? Empty(_username) : null,
                 kind == SensorHttpAuthenticationKind.Header ? Empty(_credentialHeader) : null) : null;
         var assertion = _method != SensorHttpMethod.Head && _assertion is { } assertionKind
-            ? new SensorHttpAssertion(assertionKind, _expected, assertionKind == SensorAssertionKind.JsonScalarEquals ? _jsonPointer : null) : null;
+            ? new SensorHttpAssertion(assertionKind, _expected ?? "", assertionKind == SensorAssertionKind.JsonScalarEquals ? _jsonPointer ?? "" : null) : null;
         var post = _method == SensorHttpMethod.Post;
-        return new(_address.Trim(), _method, _minimum, _maximum, post ? _payload : null, post ? Empty(_contentType) : null,
+        return new(TargetAddress, _method, RequiredNumber(_minimum, "sensor_invalid_http_status"), RequiredNumber(_maximum, "sensor_invalid_http_status"),
+            post ? _payload : null, post ? Empty(_contentType) : null,
             post && _repeatSafe, assertion, auth, !post && _redirects) { Headers = headers.ToImmutable() };
     }
 
@@ -511,7 +630,19 @@
         await ReadFlows();
     }
     private void RemoveCondition(ConditionDraft condition) { _conditions.Remove(condition); MarkDirty(); }
-    private void MarkDirty() { _dirty = true; _test = null; }
+    private void MarkDirty()
+    {
+        SchedulingChanged();
+        _review = null;
+    }
+
+    private void SchedulingChanged()
+    {
+        _dirty = true;
+        _draftRevision++;
+        _test = null;
+        _error = null;
+    }
     private bool ClientUnsupported(SensorClientOption? client) => client is null ||
         (client.SupportedKinds & SensorLimits.Capability(_kind)) == 0;
     private string ClientState(SensorClientOption client) => ClientUnsupported(client) ? "Sensor type unsupported" :
@@ -530,13 +661,25 @@
             case SensorKind.Tls: yield return SensorChannel.CertificateDaysRemaining; yield return SensorChannel.ConnectMilliseconds; break;
         }
     }
-    private static string ChannelName(SensorChannel channel) => channel switch
+    private static string ThresholdLabel(string label, string unit) => unit.Length == 0 ? label : $"{label} ({unit})";
+    private static T RequiredNumber<T>(T? value, string errorCode) where T : struct =>
+        value ?? throw new SensorValidationException(errorCode);
+
+    private static string? ValidateUrl(string? url)
     {
-        SensorChannel.TotalMilliseconds => "Total duration (ms)", SensorChannel.HeadersMilliseconds => "Time to headers (ms)",
-        SensorChannel.ConnectMilliseconds => "Connect latency (ms)", SensorChannel.RoundTripMilliseconds => "Round trip (ms)",
-        SensorChannel.CertificateDaysRemaining => "Certificate days remaining", SensorChannel.DnsAnswers => "DNS answer count",
-        SensorChannel.HttpStatus => "HTTP response status", _ => "Response bytes"
-    };
+        if (string.IsNullOrEmpty(url)) return null;
+        try { SensorValidation.ParseHttpUrl(url.Trim()); return null; }
+        catch (SensorValidationException) { return "Enter an absolute HTTP or HTTPS URL without credentials, a query or a fragment."; }
+    }
+    private static string? ValidateHttpStatus(int? value) => value is null or >= 100 and <= 599 ? null : "Use an HTTP status from 100 to 599.";
+    private static string? ValidatePort(int? value) => value is null or >= 1 and <= 65535 ? null : "Use a port from 1 to 65535.";
+    private static string? ValidateInterval(int? value) => value is null or >= SensorLimits.MinimumIntervalSeconds and <= SensorLimits.MaximumIntervalSeconds
+        ? null : $"Use an interval from {SensorLimits.MinimumIntervalSeconds} to {SensorLimits.MaximumIntervalSeconds} seconds.";
+    private string? ValidateTimeout(int? value) => value is null || (value is >= 1 and <= SensorLimits.MaximumTimeoutSeconds && value < _interval)
+        ? null : $"Use a timeout from 1 to {SensorLimits.MaximumTimeoutSeconds} seconds, below the poll interval.";
+    private string? ValidateFreshness(int? value) => value is null || value > _timeout && value <= 2 * SensorLimits.MaximumIntervalSeconds
+        ? null : "Use a freshness value greater than the timeout and no longer than two days.";
+    private static string? ValidatePollCount(int? value) => value is null or >= 1 and <= 20 ? null : "Use a poll count from 1 to 20.";
     private static string ConfigurationError(string code) => code switch
     {
         "sensor_invalid_execution_source" => "Choose an execution Client.",
@@ -544,6 +687,8 @@
         "sensor_invalid_cadence" => "Set the timeout below the interval and choose a valid freshness window.",
         "sensor_invalid_name_or_description" => "Enter a sensor name and check the description length.",
         "sensor_invalid_http_headers" => "Use one allowed header name and value per line.",
+        "sensor_invalid_http_status" or "sensor_invalid_http_method_or_status" => "Enter an ordered HTTP status range from 100 to 599.",
+        "sensor_invalid_port" => "Enter a port from 1 to 65535.",
         "sensor_invalid_http_authentication" => "Choose an HTTPS target and an approved keystore reference.",
         "sensor_invalid_repeat_safe_post" => "Confirm repeat safety and check the POST payload and content type.",
         "sensor_invalid_conditions" => "Review the alert counts and threshold values.",
@@ -555,15 +700,17 @@
     {
         public Guid Id { get; } = condition.ConditionId;
         public string Name { get; set; } = condition.Name;
-        public int BreachCount { get; set; } = condition.BreachCount;
-        public int RecoveryCount { get; set; } = condition.RecoveryCount;
+        public int? BreachCount { get; set; } = condition.BreachCount;
+        public int? RecoveryCount { get; set; } = condition.RecoveryCount;
         public MonitoringSeverity Severity { get; set; } = condition.Severity;
         public Guid? Flow { get; set; } = condition.PublishedFlowVersionId;
         public SensorChannel? Channel { get; set; } = condition.Threshold?.Channel;
         public SensorThresholdDirection Direction { get; set; } = condition.Threshold?.Direction ?? SensorThresholdDirection.Above;
-        public double BreachValue { get; set; } = condition.Threshold?.BreachValue ?? 1000;
-        public double RecoveryValue { get; set; } = condition.Threshold?.RecoveryValue ?? 900;
-        public SensorCondition Build() => new(Id, Name, BreachCount, RecoveryCount, Severity,
-            Channel is { } channel ? new(channel, Direction, BreachValue, RecoveryValue) : null, Flow);
+        public double? BreachValue { get; set; } = condition.Threshold?.BreachValue ?? 1000;
+        public double? RecoveryValue { get; set; } = condition.Threshold?.RecoveryValue ?? 900;
+        public SensorCondition Build() => new(Id, Name, RequiredNumber(BreachCount, "sensor_invalid_conditions"),
+            RequiredNumber(RecoveryCount, "sensor_invalid_conditions"), Severity, Channel is { } channel
+                ? new(channel, Direction, RequiredNumber(BreachValue, "sensor_invalid_conditions"),
+                    RequiredNumber(RecoveryValue, "sensor_invalid_conditions")) : null, Flow);
     }
 }

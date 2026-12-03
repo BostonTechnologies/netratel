@@ -1,0 +1,53 @@
+@using NetRatel.Shared.Contracts.Sensors
+
+<MudDialog Visible="Visible" VisibleChanged="VisibleChanged" AriaLabel="@Heading" DefaultFocus="DefaultFocus.FirstChild"
+           Options="Options">
+    <TitleContent><MudText Typo="Typo.h6">@Heading</MudText></TitleContent>
+    <DialogContent>
+        <div class="sensor-history-summary-content">
+        <dl class="sensor-history-summary">
+            <dt>Start (inclusive)</dt><dd>@Window.FromUtc.ToString("dd MMM yyyy HH:mm:ss 'UTC'")</dd>
+            <dt>End (exclusive)</dt><dd>@Window.ToExclusiveUtc.ToString("dd MMM yyyy HH:mm:ss 'UTC'")</dd>
+            @if (Metric is { } metric)
+            {
+                <dt>Definition</dt><dd>@metric.Definition</dd>
+                <dt>Units</dt><dd>@metric.Unit</dd>
+                <dt>Value</dt><dd><strong>@metric.DisplayValue</strong></dd>
+                <dt>Eligible samples</dt><dd>@Count(Point?.DurationSampleCount)</dd>
+            }
+            else if (Point is { } point)
+            {
+                <dt>Availability</dt><dd>@Percentage(point.AvailabilityPercent)</dd>
+                <dt>Coverage</dt><dd>@Percentage(point.CoveragePercent)</dd>
+                <dt>Up / Down / Unknown</dt><dd>@point.Up / @point.Down / @point.Unknown</dd>
+                @if (point.CompressedGapCount is > 0 and var gaps)
+                {
+                    <dt>Compressed gap slots</dt><dd>@gaps</dd>
+                }
+                <dt>Eligible duration samples</dt><dd>@Count(point.DurationSampleCount)</dd>
+                <dt>Latest total duration</dt><dd>@SensorMetric.Format(point.LatestDurationMilliseconds, "ms")</dd>
+                <dt>p50 total duration</dt><dd>@SensorMetric.Format(point.P50Milliseconds, "ms")</dd>
+                <dt>p95 total duration</dt><dd>@SensorMetric.Format(point.P95Milliseconds, "ms")</dd>
+            }
+        </dl>
+        @if (Metric is null && Point?.Expected == 0)
+        {
+            <p role="status">No scheduled poll slots are retained in this bucket.</p>
+        }
+        </div>
+    </DialogContent>
+    <DialogActions><MudButton OnClick="@(() => VisibleChanged.InvokeAsync(false))">Close</MudButton></DialogActions>
+</MudDialog>
+
+@code {
+    private static readonly DialogOptions Options = new() { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true };
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+    [Parameter] public SensorHistoryWindow Window { get; set; }
+    [Parameter] public SensorAvailabilityPoint? Point { get; set; }
+    [Parameter] public SensorMetric? Metric { get; set; }
+
+    private string Heading => Metric is { } metric ? $"{metric.Name} · entire history range" : "Selected bucket";
+    private static string Count(long? count) => count?.ToString("N0") ?? "Unavailable";
+    private static string Percentage(double? value) => value is { } percent ? $"{percent:0.##}%" : "Unavailable";
+}

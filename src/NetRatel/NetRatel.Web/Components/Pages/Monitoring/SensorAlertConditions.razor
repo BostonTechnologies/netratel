@@ -1,0 +1,78 @@
+@using NetRatel.Shared.Contracts.Monitoring
+@using NetRatel.Shared.Contracts.Sensors
+
+<section class="sensor-alert-conditions" aria-labelledby="sensor-alert-conditions-heading">
+    <h3 id="sensor-alert-conditions-heading">Alert conditions</h3>
+    @if (Detail.Settings.Conditions.IsDefaultOrEmpty)
+    {
+        <p>No alert conditions configured.</p>
+        @if (Permissions.CanManage)
+        {
+            <MudButton Size="Size.Small" Color="Color.Primary" OnClick="Edit">Configure alerts</MudButton>
+        }
+    }
+    else
+    {
+        <ul class="sensor-condition-list">
+            @foreach (var condition in Detail.Settings.Conditions)
+            {
+                <li @key="condition.ConditionId">
+                    <div class="sensor-condition-heading">
+                        <strong>@condition.Name</strong>
+                        <span class="sensor-severity" data-severity="@condition.Severity">@condition.Severity</span>
+                    </div>
+                    @if (condition.Threshold is { } threshold)
+                    {
+                        var unit = SensorMetric.ChannelUnit(threshold.Channel);
+                        <p>@SensorMetric.ChannelName(threshold.Channel) · @threshold.Direction.ToString().ToLowerInvariant() @SensorMetric.Format(threshold.BreachValue, unit)</p>
+                        <p>Recovery threshold @SensorMetric.Format(threshold.RecoveryValue, unit)</p>
+                    }
+                    else { <p>Endpoint unavailable</p> }
+                    <p>Raise after @condition.BreachCount · Recover after @condition.RecoveryCount polls</p>
+                    @foreach (var alert in Alerts.Where(alert => alert.ConditionId == condition.ConditionId))
+                    {
+                        @OccurrenceLinks(alert)
+                    }
+                </li>
+            }
+        </ul>
+    }
+    @foreach (var alert in Alerts.Where(alert => Detail.Settings.Conditions.IsDefaultOrEmpty ||
+        Detail.Settings.Conditions.All(condition => condition.ConditionId != alert.ConditionId)))
+    {
+        <div class="sensor-previous-condition" @key="alert.OccurrenceId">
+            <strong>@alert.Condition</strong>
+            @OccurrenceLinks(alert)
+        </div>
+    }
+    @if (Permissions.CanReadAlerts != false)
+    {
+        <a class="sensor-alert-navigation" href="@($"/monitoring?tenantId={Detail.TenantId}&source=Sensors&search={Uri.EscapeDataString(Detail.Settings.Name)}")">View sensor alerts</a>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public SensorDefinition Detail { get; set; } = default!;
+    [Parameter, EditorRequired] public SensorPermissions Permissions { get; set; } = default!;
+    [Parameter] public SensorAlertLink[] Alerts { get; set; } = [];
+    [Parameter] public EventCallback Edit { get; set; }
+
+    private RenderFragment OccurrenceLinks(SensorAlertLink alert) => @<div class="sensor-alert-occurrence" @key="alert.OccurrenceId">
+        @if (alert.IncidentUrl is { } url)
+        {
+            <a class="sensor-incident" href="@url" target="_blank" rel="noopener noreferrer">@(alert.TrackingNumber ?? "Open RatelDesk incident")</a>
+        }
+        else if (alert.TrackingNumber is { } tracking)
+        {
+            <span class="sensor-incident">@tracking</span>
+        }
+        <div class="sensor-occurrence-actions">
+            <a href="@($"/monitoring?tenantId={Detail.TenantId}&alert={alert.OccurrenceId:D}&source=Sensors")" aria-label="@($"View alert for {alert.Condition}")">View alert</a>
+            @if (alert.FlowRunId is { } run)
+            {
+                <a href="@($"/flows?tenantId={Detail.TenantId}&run={run:D}")" aria-label="@($"Flow run for {alert.Condition}")">Flow run</a>
+            }
+            <span>@alert.Phase</span>
+        </div>
+    </div>;
+}

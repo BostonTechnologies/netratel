@@ -20,9 +20,16 @@
 .sensor-state[data-state="Down"] { color: var(--mud-palette-error); }
 .sensor-state[data-state="Degraded"] { color: var(--mud-palette-warning); }
 .sensor-paging { justify-content: end; }
-.sensor-rules { margin: .5rem 0; padding-inline-start: 1.2rem; }
-.sensor-rules span, .sensor-meta { color: var(--mud-palette-text-secondary); }
-.sensor-alerts li { display: flex; flex-wrap: wrap; gap: .25rem .8rem; }
+.sensor-details { border: 1px solid var(--mud-palette-divider); border-radius: .65rem; padding: .75rem; margin-top: .65rem; }
+.sensor-detail-heading { display: flex; align-items: center; gap: .4rem; }
+.sensor-detail-heading h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 1.15rem; font-weight: 650; }
+.sensor-meta { color: var(--mud-palette-text-secondary); font-size: .86rem; gap: .3rem .75rem; margin: .35rem 0 .7rem; }
+.sensor-meta ::deep .mud-tooltip-root { min-width: 0; max-width: 100%; }
+.sensor-meta-item { display: inline-flex; align-items: center; gap: .3rem; overflow-wrap: anywhere; }
+.sensor-meta-item ::deep svg { flex: 0 0 auto; }
+a.sensor-meta-item { color: var(--mud-palette-primary); }
+.sensor-meta-item[data-enabled="true"] { color: var(--mud-palette-success-darken); }
+.sensor-details ::deep :is(a, button):focus-visible { outline: 2px solid var(--mud-palette-primary); outline-offset: 2px; }
 @media (max-width: 760px) {
     .sensor-table, .sensor-table tbody { display: block; }
     .sensor-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

@@ -3,6 +3,7 @@
 @attribute [Authorize]
 @implements IDisposable
 @using NetRatel.Shared.Contracts.Sensors
+@using NetRatel.Shared.Sensors
 @using NetRatel.Web.Components.Shared.Navigation
 @using NetRatel.Web.Services.Monitoring
 @inject SensorApiClient Api
@@ -30,61 +31,63 @@
     }
     else if (_detail is { } detail)
     {
-        <div class="sensor-actions">
-            <a href="@TenantUrl(_tenant)">Back to sensors</a>
-            @if (_permissions.CanManage)
-            {
-                <MudButton Size="Size.Small" OnClick="@(() => OpenEditor(detail))">Edit sensor</MudButton>
-            }
+        <div class="sensor-details">
+            <SensorHistory @key="(_tenant, detail.SensorId)" TenantId="_tenant" SensorId="detail.SensorId">
+                <Header>
+                    <div class="sensor-detail-heading">
+                        <MudTooltip Text="Back to sensors">
+                            <MudIconButton Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small"
+                                           Href="@TenantUrl(_tenant)" aria-label="Back to sensors" />
+                        </MudTooltip>
+                        <h2>@detail.Settings.Name</h2>
+                        @if (_permissions.CanManage)
+                        {
+                            <MudTooltip Text="Edit sensor">
+                                <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" aria-label="Edit sensor"
+                                               OnClick="@(() => OpenEditor(detail))" />
+                            </MudTooltip>
+                        }
+                    </div>
+                    <div class="sensor-meta">
+                        @if (TargetUri(detail) is { } target)
+                        {
+                            <MudTooltip Text="@target.OriginalString">
+                                <a class="sensor-meta-item" href="@target.OriginalString" target="_blank" rel="noopener noreferrer"
+                                   aria-label="@($"Open target {target.OriginalString} in a new tab")">
+                                    <MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Small" aria-hidden="true" />@detail.TargetLabel
+                                </a>
+                            </MudTooltip>
+                        }
+                        else
+                        {
+                            <MudTooltip Text="Configured target">
+                                <span class="sensor-meta-item"><MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Small" aria-hidden="true" />@detail.TargetLabel</span>
+                            </MudTooltip>
+                        }
+                        <MudTooltip Text="Execution location">
+                            <span class="sensor-meta-item">
+                                <MudIcon Icon="@(detail.Settings.Source.Kind == SensorSourceKind.Server ? Icons.Material.Filled.Dns : Icons.Material.Filled.Computer)" Size="Size.Small" aria-hidden="true" />
+                                @ExecutionLocation(detail)
+                            </span>
+                        </MudTooltip>
+                        <MudTooltip Text="Scheduled poll interval">
+                            <span class="sensor-meta-item">
+                                <MudIcon Icon="@Icons.Material.Filled.Schedule" Size="Size.Small" aria-hidden="true" />Every @detail.Settings.PollIntervalSeconds s
+                            </span>
+                        </MudTooltip>
+                        <MudTooltip Text="Scheduled polling state">
+                            <span class="sensor-meta-item" data-enabled="@(detail.Settings.Enabled ? "true" : "false")">
+                                <MudIcon Icon="@(detail.Settings.Enabled ? Icons.Material.Filled.CheckCircleOutline : Icons.Material.Filled.PauseCircleOutline)" Size="Size.Small" aria-hidden="true" />
+                                @(detail.Settings.Enabled ? "Enabled" : "Paused")
+                            </span>
+                        </MudTooltip>
+                    </div>
+                </Header>
+                <AlertConditions>
+                    <SensorAlertConditions Detail="detail" Alerts="_alerts" Permissions="_permissions" Edit="() => OpenEditor(detail)" />
+                </AlertConditions>
+            </SensorHistory>
         </div>
-        <h2>@detail.Settings.Name</h2>
-        <div class="sensor-meta">
-            <span>@detail.TargetLabel</span>
-            <span>@(detail.Settings.Source.Kind == SensorSourceKind.Server ? "Server" : "Client")</span>
-            <span>Every @detail.Settings.PollIntervalSeconds s</span>
-            <span>@(detail.Settings.Enabled ? "Enabled" : "Paused")</span>
-        </div>
-        <div class="sensor-toolbar">
-            <label>Range
-                <select value="@_range" @onchange="RangeChanged">
-                    <option value="1">1 hour</option><option value="24">24 hours</option>
-                    <option value="168">7 days</option><option value="720">30 days</option>
-                </select>
-            </label>
-            <MudButton Size="Size.Small" OnClick="Refresh">Refresh</MudButton>
-        </div>
-        @if (_history is { } history)
-        {
-            <SensorHistory Samples="history.Items" Availability="_availability" />
-            @if (history.BeforeOrdinal is { } before)
-            {
-                <MudButton Size="Size.Small" OnClick="@(() => OpenHistory(before))">Older samples</MudButton>
-            }
-        }
-        @if (!detail.Settings.Conditions.IsDefaultOrEmpty)
-        {
-            <h3>Alert conditions</h3>
-            <ul class="sensor-rules">
-                @foreach (var condition in detail.Settings.Conditions)
-                {
-                    <li><strong>@condition.Name</strong> <span>@condition.Severity · @condition.BreachCount polls to raise · @condition.RecoveryCount to recover</span></li>
-                }
-            </ul>
-            <a href="@($"/monitoring?tenantId={_tenant}&source=Sensors&search={Uri.EscapeDataString(detail.Settings.Name)}")">View sensor alerts</a>
-        }
-        @if (_alerts.Length != 0)
-        {
-            <h3>Active alerts</h3>
-            <ul class="sensor-rules sensor-alerts">
-                @foreach (var alert in _alerts)
-                {
-                    <li><span><a href="@($"/monitoring?tenantId={_tenant}&alert={alert.OccurrenceId:D}&source=Sensors")">@alert.Condition</a> · @alert.Phase</span>
-                        @if (alert.FlowRunId is { } run) { <a href="@($"/flows?tenantId={_tenant}&run={run:D}")">Flow run</a> }
-                        @if (alert.IncidentUrl is { } incident) { <a href="@incident" rel="noopener noreferrer">RatelDesk incident</a> }
-                    </li>
-                }
-            </ul>
-        }
     }
     else if (_tenant > 0)
     {
@@ -200,12 +203,10 @@
     private SensorListPage? _page;
     private SensorStateCount[] _summary = [];
     private SensorDefinition? _detail;
-    private SensorHistoryPage? _history;
-    private SensorAvailabilityPoint[] _availability = [];
     private SensorAlertLink[] _alerts = [];
     private SensorListItem? _delete;
     private bool _loading = true, _working, _editing;
-    private int _tenant, _range = 24;
+    private int _tenant;
     private string? _error, _feedback;
 
     protected override async Task OnInitializedAsync()
@@ -238,9 +239,8 @@
         _read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var ct = _read.Token;
         var tenant = _tenant;
-        _detail = null;
-        _history = null;
-        _availability = [];
+        var sensor = SensorId;
+        if (_detail?.TenantId != tenant || _detail.SensorId != sensor) _detail = null;
         _alerts = [];
         _loading = tenant > 0;
         if (!_loading) return;
@@ -250,15 +250,17 @@
             var permissions = await Api.PermissionsAsync(tenant, ct);
             ct.ThrowIfCancellationRequested();
             _permissions = permissions;
-            if (SensorId is { } id)
+            if (sensor is { } id)
             {
                 var detail = await Api.GetAsync(tenant, id, ct);
                 ct.ThrowIfCancellationRequested();
                 _detail = detail;
-                await ReadHistory(tenant, id, null, ct);
-                var alerts = await Api.AlertsAsync(tenant, id, ct);
-                ct.ThrowIfCancellationRequested();
-                _alerts = alerts;
+                if (permissions.CanReadAlerts != false)
+                {
+                    var alerts = await Api.AlertsAsync(tenant, id, ct);
+                    ct.ThrowIfCancellationRequested();
+                    _alerts = alerts;
+                }
                 return;
             }
             var page = await Api.ListAsync(tenant, _query, ct);
@@ -268,36 +270,26 @@
             _summary = summary;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-        catch (HttpRequestException error) when (!ct.IsCancellationRequested) { _error = error.Message; }
+        catch (HttpRequestException error) { if (!ct.IsCancellationRequested) _error = error.Message; }
         finally { if (!ct.IsCancellationRequested) _loading = false; }
     }
 
-    private async Task ReadHistory(int tenant, Guid id, long? before, CancellationToken ct)
+    private static Uri? TargetUri(SensorDefinition detail)
     {
-        var to = DateTimeOffset.UtcNow;
-        var from = to.AddHours(-_range);
-        var history = await Api.HistoryAsync(tenant, id, from, to, before, ct);
-        var availability = before is null ? await Api.AvailabilityAsync(tenant, id, from, to, ct) : _availability;
-        ct.ThrowIfCancellationRequested();
-        _history = history;
-        _availability = availability;
+        if (detail.Settings.Target is not HttpSensorTarget http) return null;
+        try { return SensorValidation.ParseHttpUrl(http.Url); }
+        catch (SensorValidationException) { return null; }
     }
 
-    private async Task OpenHistory(long before)
-    {
-        if (_detail is not { } detail || _read is null) return;
-        var ct = _read.Token;
-        try { await ReadHistory(_tenant, detail.SensorId, before, ct); }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-        catch (HttpRequestException error) when (!ct.IsCancellationRequested) { _error = error.Message; }
-    }
+    private static string ExecutionLocation(SensorDefinition detail) => detail.Settings.Source.Kind == SensorSourceKind.Server
+        ? "Server" : detail.ClientName is { Length: > 0 } name ? $"Client · {name}" : "Client";
 
     private void ChooseTenant(int tenant) => Navigation.NavigateTo(TenantUrl(tenant));
     private static string TenantUrl(int tenant, Guid? sensor = null) =>
         WorkspaceNavigation.WithTenant("/sensors", tenant) + (sensor is { } id ? $"&sensorId={id:D}" : "");
     private async Task OpenEditor(SensorDefinition? sensor)
     {
-        if (_editing) return;
+        if (_editing || !_permissions.CanManage) return;
         var tenant = _tenant;
         var ct = _lifetime.Token;
         _editing = true;
@@ -361,7 +353,6 @@
     private Task SourceChanged(ChangeEventArgs args) => ChangeQuery(_query with { Source = Enum.TryParse<SensorSourceKind>(args.Value?.ToString(), out var source) ? source : null });
     private Task SortChanged(ChangeEventArgs args) => ChangeQuery(_query with { Sort = Enum.TryParse<SensorSort>(args.Value?.ToString(), out var sort) ? sort : SensorSort.Name });
     private Task PageSizeChanged(ChangeEventArgs args) => ChangeQuery(_query with { PageSize = int.TryParse(args.Value?.ToString(), out var size) ? size : 20 });
-    private Task RangeChanged(ChangeEventArgs args) { _range = int.TryParse(args.Value?.ToString(), out var hours) ? hours : 24; return Refresh(); }
     private Task PageBy(int direction) { _query = _query with { Offset = Math.Max(0, _query.Offset + direction * _query.PageSize) }; return Refresh(); }
     private static string DisplayTime(DateTimeOffset? value) => value?.UtcDateTime.ToString("dd MMM HH:mm 'UTC'") ?? "—";
     public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); _read?.Dispose(); }
