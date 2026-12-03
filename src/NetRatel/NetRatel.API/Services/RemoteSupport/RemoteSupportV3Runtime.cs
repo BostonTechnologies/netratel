@@ -95,7 +95,7 @@ internal sealed class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority
                 Target = target,
                 InventoryGeneration = inventory.Generation,
                 OperatorName = RemoteSupportV3Admission.Label(login.Principal.Identity?.Name, "NetRatel operator"),
-                Organization = RemoteSupportV3Admission.Label(organization, "NetRatel tenant"),
+                Organization = organization,
                 Reason = request.Reason
             };
             var view = new RemoteSupportV3LocalView(opened, edge, consent, request.ViewerInstance, clock);

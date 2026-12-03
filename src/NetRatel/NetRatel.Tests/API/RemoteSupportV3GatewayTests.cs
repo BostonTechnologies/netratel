@@ -19,7 +19,9 @@ using NetRatel.API.Gateway;
 using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Application.Presence;
 using NetRatel.Application.RemoteSupport;
+using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Identity.Branding;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Tests.Infrastructure;
@@ -109,6 +111,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var consent = Assert.IsType<RemoteSupportV3ConsentRequest>(commands.ResponseStream.Current.Request);
             Assert.Equal(2, consent.Target.SessionId);
             Assert.Equal(4, consent.InventoryGeneration);
+            Assert.Equal("Synthetic Support", consent.Organization);
             Assert.Equal("AwaitingConsent", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
             await CloseViewerAsync(initialViewer, ct);
             var detached = (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!;
@@ -223,6 +226,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var entry = Assert.Single(history!);
             Assert.Equal(opened.Id, entry.Id);
             Assert.Equal("local_stop", entry.Outcome);
+            Assert.NotNull(stopped.EndedAtUtc);
+            Assert.Equal(entry.EndedAtUtc, stopped.EndedAtUtc);
             using var otherTenant = await http.GetAsync($"{RemoteSupportV3Protocol.AgentPath(client.TenantId + 1, client.AgentId)}/history", ct);
             Assert.Equal(HttpStatusCode.Forbidden, otherTenant.StatusCode);
         }
@@ -392,6 +397,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection));
+        builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
+        builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
+        builder.Services.Configure<DeploymentBrandingOptions>(builder.Configuration.GetSection(DeploymentBrandingOptions.SectionName));
+        builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddNetRatelRemoteSupportLifecycle();
         builder.Services.AddSingleton(system);
         builder.Services.AddSingleton(TimeProvider.System);

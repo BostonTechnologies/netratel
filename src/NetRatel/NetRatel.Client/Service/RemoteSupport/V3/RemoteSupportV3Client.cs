@@ -24,8 +24,10 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
     public async Task RunForPresenceSessionAsync(GatewayPresenceSession presence, string accessToken, CancellationToken ct)
     {
         var retry = new GatewayReconnectPolicy(TimeProvider.System, Random.Shared.NextDouble, TimeSpan.FromSeconds(120));
+        var attempt = 0L;
         while (!ct.IsCancellationRequested)
         {
+            attempt++;
             retry.BeginAttempt();
             try
             {
@@ -36,7 +38,8 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             {
                 if (ct.IsCancellationRequested) return;
                 var delay = retry.FailureDelay();
-                log($"Remote Support V3 control transport ended ({exception.GetType().Name}); reconnecting in {delay.TotalSeconds:0.###}s.");
+                var classification = exception is RpcException rpc ? rpc.StatusCode.ToString() : exception.GetType().Name;
+                log($"Remote Support V3 control disconnected. epoch={presence.ConnectionEpoch} attempt={attempt} failure={classification} retrySeconds={delay.TotalSeconds:0.###}.");
                 await Task.Delay(delay, ct).ConfigureAwait(false);
             }
         }
@@ -64,7 +67,18 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             while (!stopped.IsCancellationRequested)
             {
                 pendingRead = call.ResponseStream.MoveNext(stopped.Token);
-                if (await Task.WhenAny(pendingRead, publisher).ConfigureAwait(false) == publisher)
+                Task completed;
+                try
+                {
+                    // Inventory is sent every five seconds and acknowledged by the gateway.
+                    completed = await Task.WhenAny(pendingRead, publisher)
+                        .WaitAsync(TimeSpan.FromSeconds(20), stopped.Token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    throw new RpcException(new(StatusCode.DeadlineExceeded, "Remote Support V3 control acknowledgement timed out."));
+                }
+                if (completed == publisher)
                 {
                     await publisher.ConfigureAwait(false);
                     throw new RpcException(new(StatusCode.Unavailable, "Remote Support V3 inventory publisher ended."));
@@ -75,8 +89,9 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
 
                 if (view is not null && view.Completion.IsCompleted)
                 {
-                    await FinishViewAsync(view).ConfigureAwait(false);
+                    var finished = view;
                     view = null;
+                    await FinishViewAsync(finished).ConfigureAwait(false);
                 }
 
                 var command = call.ResponseStream.Current;
@@ -84,7 +99,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
                 {
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Accepted when command.Accepted:
                         retry.Acknowledged();
-                        if (!admitted) log("Remote Support V3 control gateway admitted.");
+                        if (!admitted) log($"Remote Support V3 control gateway admitted. epoch={presence.ConnectionEpoch}.");
                         admitted = true;
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Request when view is null:
@@ -96,11 +111,14 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
                         if (!view.Grants.Writer.TryWrite(command.Media)) view.Cancel();
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.StopSessionId when view?.Id == command.StopSessionId:
+                        log($"Remote Support V3 stop requested by gateway. session={view.Id} epoch={presence.ConnectionEpoch}.");
                         view.Cancel();
-                        await FinishViewAsync(view).ConfigureAwait(false);
-                        view = null;
+                        // Give an immediately queued request a chance to reuse the helper slot,
+                        // while leaving control messages free to progress if cleanup stalls.
+                        await Task.WhenAny(view.Completion, Task.Delay(TimeSpan.FromSeconds(2), stopped.Token)).ConfigureAwait(false);
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Request:
+                        log($"Remote Support V3 previous view is still active or cleaning up. session={view?.Id} epoch={presence.ConnectionEpoch}.");
                         await ReportAsync(command.Request.SessionId, RemoteSupportV3AgentStage.TargetUnavailable,
                             writer.SendAsync, stopped.Token).ConfigureAwait(false);
                         break;
@@ -144,6 +162,7 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
     private async Task PublishInventoryAsync(Func<RemoteSupportV3AgentControl, CancellationToken, Task> send, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        var firstPublication = true;
         do
         {
             var targets = _targets.Enumerate();
@@ -153,8 +172,9 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             var current = new RemoteSupportV3WindowsInventory { Generation = generation, Targets = { targets } };
             Volatile.Write(ref _inventory, current);
             await send(new() { Inventory = current }, ct).ConfigureAwait(false);
-            if (generation != before.Generation)
-                log($"Remote Support V3 inventory refreshed. eligibleSessions={targets.Count}.");
+            if (firstPublication || generation != before.Generation)
+                log($"Remote Support V3 inventory sent. generation={generation} eligibleSessions={targets.Count}.");
+            firstPublication = false;
         } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
     }
 
@@ -233,7 +253,10 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             confirmed = true;
             var stage = await RunApprovedViewAsync(view, helper, pipe, target, presence, accessToken).ConfigureAwait(false);
             if (stage == RemoteSupportV3AgentStage.Stop)
+            {
+                log($"Remote Support V3 stopped locally. session={view.Id} epoch={presence.ConnectionEpoch}.");
                 await ReportAsync(view.Id, stage, send, controlToken).ConfigureAwait(false);
+            }
             else if (!ct.IsCancellationRequested)
                 await ReportAsync(view.Id, stage, send, ct).ConfigureAwait(false);
         }
@@ -241,9 +264,19 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
         catch (Exception exception) when (exception is OperationCanceledException or IOException or RpcException or
             System.ComponentModel.Win32Exception or UnauthorizedAccessException or TimeoutException)
         {
-            log($"Remote Support V3 view ended ({exception.GetType().Name}).");
-            await ReportAsync(view.Id, confirmed ? RemoteSupportV3AgentStage.CaptureFailed : RemoteSupportV3AgentStage.TargetUnavailable,
-                send, ct).ConfigureAwait(false);
+            log($"Remote Support V3 view ended. session={view.Id} epoch={presence.ConnectionEpoch} failure={exception.GetType().Name}.");
+            if (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await ReportAsync(view.Id, confirmed ? RemoteSupportV3AgentStage.CaptureFailed : RemoteSupportV3AgentStage.TargetUnavailable,
+                        send, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    log($"Remote Support V3 failure report superseded by stop. session={view.Id} epoch={presence.ConnectionEpoch}.");
+                }
+            }
         }
         finally { Volatile.Write(ref _helperInUse, 0); }
     }
@@ -260,11 +293,14 @@ internal sealed class RemoteSupportV3Client(Uri endpoint, string executable, Act
             var completed = await Task.WhenAny(exited, routes, targetWatch).ConfigureAwait(false);
             await completed.ConfigureAwait(false);
         }
-        catch (IOException exception) when (!viewing.IsCancellationRequested && !helper.Process.HasExited)
+        catch (IOException exception) when (!viewing.IsCancellationRequested)
         {
             // The local Stop can close the pipe just before its exit is observed.
             log($"Remote Support V3 local capture ended ({exception.GetType().Name}); checking helper exit.");
-            await exited.WaitAsync(TimeSpan.FromSeconds(1), viewing.Token).ConfigureAwait(false);
+            if (!helper.Process.HasExited)
+                await exited.WaitAsync(TimeSpan.FromSeconds(1), viewing.Token).ConfigureAwait(false);
+            if (helper.Process.ExitCode != WindowsSupportViewPipe.LocalStopExitCode)
+                throw;
         }
         finally
         {

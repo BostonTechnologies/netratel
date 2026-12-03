@@ -14,6 +14,7 @@ using NetRatel.Application.Presence;
 using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Identity.Branding;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
@@ -99,10 +100,10 @@ internal sealed class RemoteSupportV3Admission(
         return new(new(Hash(issuer, subject), Hash(issuer, sessionId)), principal, DateTimeOffset.FromUnixTimeSeconds(seconds));
     }
 
-    public async Task<string?> GetAuthorizedOrganizationAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
+    public async Task<bool> IsAuthorizedAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
     {
         if (!client.IsValid || login.ExpiresAtUtc <= clock.GetUtcNow())
-            return null;
+            return false;
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var services = scope.ServiceProvider;
@@ -110,12 +111,12 @@ internal sealed class RemoteSupportV3Admission(
         {
             var users = services.GetRequiredService<UserManager<LocalUser>>();
             var user = await users.FindByIdAsync(login.Operator.Subject).ConfigureAwait(false);
-            if (user is null || !LocalSessionValidator.IsValid(login.Principal, user)) return null;
+            if (user is null || !LocalSessionValidator.IsValid(login.Principal, user)) return false;
         }
 
         var access = services.GetRequiredService<IEffectiveAccessService>();
         if (!await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupport, client.TenantId, ct).ConfigureAwait(false))
-            return null;
+            return false;
 
         var db = services.GetRequiredService<OrchestratorDbContext>();
         return await (
@@ -124,7 +125,15 @@ internal sealed class RemoteSupportV3Admission(
             where agent.Id == client.AgentId && agent.TenantId == client.TenantId && agent.IsEnabled &&
                 agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null && agent.DeletedAtUtc == null &&
                 agent.SupersededByAgentId == null && tenant.DeletedAtUtc == null
-            select tenant.Name).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+            select agent.Id).AnyAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<string> GetSupportOrganizationAsync(CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var branding = scope.ServiceProvider.GetRequiredService<IDeploymentBrandingService>();
+        var effective = await branding.GetEffectiveAsync(ct).ConfigureAwait(false);
+        return Label(effective.OrganizationName.Value, "NetRatel");
     }
 
     public static string Label(string? display, string fallback) =>

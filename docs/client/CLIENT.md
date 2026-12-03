@@ -271,9 +271,12 @@ Use your configured Client log folder if it differs from the installer default.
 The script's package readiness reports the executable and installation checks.
 The running service logs `Remote Support V3 readiness=ready` and
 `Remote Support V3 control gateway admitted`. With an active console or RDP
-logon, look for `Remote Support V3 inventory refreshed. eligibleSessions=`
-with a count greater than zero. This count comes from the Windows sessions the
+logon, look for `Remote Support V3 inventory sent` with an `eligibleSessions`
+count greater than zero. This count comes from the Windows sessions the
 service can target, including an active RDP desktop reached through a gateway.
+For repeated-session failures, use the support session reference from Web
+history and the presence epoch from the Client log to correlate stop, control
+disconnect, retry and inventory events.
 The support dialog shows the current blocker. For an unsafe installation or
 digest mismatch, repair using the official Windows installer or verified
 recovery package. Use an enrolled HTTPS gateway and the
@@ -284,6 +287,12 @@ environment settings still work. The supported script preserves the other servic
 settings, supplies a service-specific override, and disables the legacy Remote
 Desktop POC for that service. Windows retains the override through reboot and the
 registered service update.
+
+The consent prompt and sharing toolbar use native Win32 controls on Windows
+desktop and Windows Server with Desktop Experience. The toolbar opens near the
+top centre of the shared primary display without activating it. Drag its
+caption to reposition it. Closing the toolbar or selecting **Stop sharing**
+ends the session.
 
 For interactive acceptance, open the support dialog from the card. Select the
 intended unlocked logon, allow consent, verify the first frame and live changes,

@@ -80,8 +80,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var client = new ClientKey(tenantId, agentId);
         var login = await admission.ReadLoginAsync(http).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
-        var organization = await admission.GetAuthorizedOrganizationAsync(login, client, ct).ConfigureAwait(false);
-        if (organization is null) return Results.Forbid();
+        if (!await admission.IsAuthorizedAsync(login, client, ct).ConfigureAwait(false)) return Results.Forbid();
 
         if (request.RequestId == Guid.Empty || request.ViewerInstance == Guid.Empty || request.WindowsSessionId <= 0 || request.InventoryGeneration <= 0 ||
             !RemoteSupportV3Protocol.ValidText(request.Reason, RemoteSupportV3Protocol.MaximumReasonLength))
@@ -90,6 +89,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         if (edge is null) return Failure(reason!, StatusCodes.Status409Conflict);
 
+        var organization = await admission.GetSupportOrganizationAsync(ct).ConfigureAwait(false);
         var opened = await runtime.OpenAsync(edge, login, request, organization, ct).ConfigureAwait(false);
         if (opened is { Disposition: RemoteSupportV3Disposition.Applied or RemoteSupportV3Disposition.Duplicate, Session: { } session })
             return Results.Accepted($"{RemoteSupportV3Protocol.AgentPath(tenantId, agentId)}/sessions/{session.Key.RemoteSupportSessionId:D}",
@@ -172,7 +172,7 @@ internal static class AgentRemoteSupportV3Endpoints
                 sent = current;
             }
             if (snapshot.IsTerminal || !await timer.WaitForNextTickAsync(ct).ConfigureAwait(false) ||
-                await admission.GetAuthorizedOrganizationAsync(login, client, ct).ConfigureAwait(false) is null)
+                !await admission.IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
                 return;
 
             snapshot = await authority.GetAsync(key, login.Operator, ct).ConfigureAwait(false);
@@ -257,7 +257,7 @@ internal static class AgentRemoteSupportV3Endpoints
         RemoteSupportV3Admission admission, CancellationToken ct)
     {
         var login = await admission.ReadLoginAsync(http).ConfigureAwait(false);
-        return login is not null && await admission.GetAuthorizedOrganizationAsync(login, client, ct).ConfigureAwait(false) is not null
+        return login is not null && await admission.IsAuthorizedAsync(login, client, ct).ConfigureAwait(false)
             ? login : null;
     }
 
@@ -286,7 +286,8 @@ internal static class AgentRemoteSupportV3Endpoints
 
     private static RemoteSupportV3SessionView ToStatus(RemoteSupportV3Session snapshot) => new(
         snapshot.Key.RemoteSupportSessionId, snapshot.State.ToString(), snapshot.FailureCode,
-        snapshot.ExpiresAtUtc, snapshot.ConsentDeadlineUtc, snapshot.CreatedAtUtc, snapshot.ReconnectDeadlineUtc, snapshot.RouteEpoch);
+        snapshot.ExpiresAtUtc, snapshot.ConsentDeadlineUtc, snapshot.CreatedAtUtc, snapshot.ReconnectDeadlineUtc, snapshot.RouteEpoch,
+        snapshot.IsTerminal ? snapshot.UpdatedAtUtc : null);
 
     private static IResult Failure(string code, int status) => Results.Problem(statusCode: status,
         extensions: new Dictionary<string, object?> { ["code"] = code });
