@@ -90,9 +90,11 @@ public sealed partial class IncidentDeliveryRecovery(OrchestratorDbContext db, I
             row.TenantId == tenant && row.RunId == item.Id.RunId && row.NodeId == item.Id.ActionId, ct);
         var run = await db.FlowRuns.AsNoTracking().SingleOrDefaultAsync(row => row.TenantId == tenant && row.Id == item.Id.RunId, ct);
         var draft = Parse<FlowIncidentActionDraft>(action?.DraftJson);
+        // Execution ingress stores the admission key on the run and the original event ID in the envelope.
         if (action is null || run is null || draft is not { Kind: FlowActionKind.RatelDeskIncident } ||
             draft.TenantId != tenant || draft.RunId != run.Id || draft.ActionNodeId != item.Id.ActionId ||
-            draft.Event.OccurrenceId != run.OccurrenceId || draft.Event.EventId != run.EventId || draft.Event.FlowVersionId != run.FlowVersionId ||
+            draft.Event.OccurrenceId != run.OccurrenceId || (draft.Event.SourceAdmissionKey ?? draft.Event.EventId) != run.EventId ||
+            draft.Event.FlowVersionId != run.FlowVersionId ||
             !visibility.CanReadSource(draft.Event.ExecutionEvent?.SourceKind)) return null;
         var receiver = await db.Set<FlowReceiverEvidenceRecord>().AsNoTracking().SingleOrDefaultAsync(row =>
             row.TenantId == tenant && row.RunId == run.Id && row.NodeId == item.Id.ActionId, ct);

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -80,6 +81,69 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Assert.True(detail.Delivery.DeliveryUncertain);
         Assert.Equal(FlowActionStatus.DeliveryUnknown, detail.Delivery.DeliveryStatus);
         Assert.Equal("Retired integration", Assert.Single(detail.Audit).Reason);
+    }
+
+    [Fact]
+    public async Task Execution_deliveries_can_be_discarded_individually_and_in_a_batch_after_ingress()
+    {
+        var connection = await postgres.CreateOrchestratorDatabaseAsync();
+        var receiver = new Receiver();
+        var clock = new ReviewClock();
+        await using var provider = Services(connection, receiver, clock);
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var ingress = scope.ServiceProvider.GetRequiredService<FlowPersistenceService>();
+        var items = await SeedExecutionFailuresAsync(db, ingress);
+        var recovery = scope.ServiceProvider.GetRequiredService<IncidentDeliveryRecovery>();
+        var queries = scope.ServiceProvider.GetRequiredService<IncidentDeliveryQueries>();
+        Assert.Equal(items.Length, (await queries.CountAsync(Tenant, Operator, default))!.Outstanding);
+
+        var single = new IncidentDeliveryResolutionRequest(Guid.NewGuid(), IncidentDeliveryDecision.Discard,
+            "Retired job delivery", [new(items[0])]);
+        var bulk = new IncidentDeliveryResolutionRequest(Guid.NewGuid(), IncidentDeliveryDecision.Discard,
+            "Retired execution deliveries", items.Skip(1).Select(id => new IncidentDeliverySelection(id)).ToArray());
+        var noSourceAccess = new ClaimsPrincipal(new ClaimsIdentity(
+            [new("netratel_principal_id", "monitoring-operator")], "fixture"));
+        Assert.Equal("delivery-not-found",
+            Assert.Single((await recovery.ReviewAsync(Tenant, noSourceAccess, single, false, default))!).Code);
+        var retry = new IncidentDeliveryResolutionRequest(Guid.NewGuid(), IncidentDeliveryDecision.Retry,
+            "Review a replacement connector", [new(items[0], new(receiver.Replacement.Id, receiver.Replacement.Revision))]);
+        var ready = Assert.Single((await recovery.ReviewAsync(Tenant, Operator, retry, false, default))!);
+        Assert.True(ready.Eligible, ready.Code);
+        clock.UtcNow += FlowLimits.MaximumRetryAge + TimeSpan.FromMinutes(1);
+        var expired = Assert.Single((await recovery.ReviewAsync(Tenant, Operator, retry, false, default))!);
+        Assert.Equal("automatic-replay-horizon-exhausted", expired.Code);
+        Assert.False(expired.Eligible);
+        Assert.Null(expired.PreviewToken);
+
+        foreach (var review in new[] { single, bulk })
+        {
+            var preview = (await recovery.ReviewAsync(Tenant, Operator, review, false, default))!;
+            Assert.All(preview, item =>
+            {
+                Assert.True(item.Eligible, item.Code);
+                Assert.NotNull(item.PreviewToken);
+            });
+            var outcomes = (await recovery.ReviewAsync(Tenant, Operator, WithPreview(review, preview), true, default))!;
+            Assert.Equal(review.Items.Count, outcomes.Count);
+            Assert.All(outcomes, item => Assert.Equal(IncidentDeliveryResolution.Discarded, item.Resolution));
+            foreach (var outcome in outcomes)
+            {
+                var detail = (await queries.DetailAsync(Tenant, outcome.Id, Operator, default))!;
+                Assert.Equal("receiver-preparation-invalid", detail.Delivery.FailureCode);
+                Assert.Equal(FlowActionStatus.Failed, detail.Delivery.DeliveryStatus);
+                Assert.Equal(0, detail.Delivery.AttemptCount);
+                var audit = Assert.Single(detail.Audit);
+                Assert.Equal("operator-1", audit.Actor);
+                Assert.Equal(review.Reason, audit.Reason);
+                Assert.Equal("delivery-discarded", audit.Code);
+            }
+        }
+
+        Assert.Equal(0, (await queries.CountAsync(Tenant, Operator, default))!.Outstanding);
+        Assert.Empty(receiver.Creates);
+        Assert.Equal(0, receiver.ReceiptReads);
+        Assert.Equal(0, receiver.PreparationReads);
     }
 
     [Fact]
@@ -205,16 +269,89 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Items = request.Items.Select((item, index) => item with { PreviewToken = preview[index].PreviewToken }).ToArray()
     };
 
-    private static ServiceProvider Services(string connection, Receiver receiver)
+    private static ServiceProvider Services(string connection, Receiver receiver, TimeProvider? clock = null)
     {
-        var services = new ServiceCollection().AddLogging().AddSingleton(TimeProvider.System)
+        var services = new ServiceCollection().AddLogging().AddSingleton(clock ?? TimeProvider.System)
             .AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection))
-            .AddSingleton<FlowPersistenceService>().AddScoped<IEffectiveAccessService, Access>();
+            .AddSingleton<FlowPersistenceService>().AddScoped<IEffectiveAccessService, Access>()
+            .AddScoped<IFlowExecutionAuthorityVerifier, Access>().AddScoped<FlowExecutionEventAdmission>();
         services.AddRatelDeskConnector().AddRatelDeskReceiverAdapter(new ConfigurationBuilder().Build());
         services.AddSingleton<IRatelDeskConnectorStore>(receiver).AddSingleton<IRatelDeskConnectorBindingStore>(receiver)
             .AddSingleton<IRatelDeskConnectorAuthorization>(receiver).AddSingleton<IRatelDeskOutboundBindingResolver>(receiver)
             .AddSingleton<IRatelDeskReceiverTransport>(receiver).AddSingleton<IRatelDeskConnectorReadiness>(receiver);
         return services.BuildServiceProvider();
+    }
+
+    private static async Task<IncidentDeliveryId[]> SeedExecutionFailuresAsync(OrchestratorDbContext db, FlowPersistenceService ingress)
+    {
+        var draft = RatelDeskReceiverFixture.Draft();
+        var now = DateTimeOffset.UtcNow;
+        var published = now.AddMinutes(-5);
+        var versionId = Guid.NewGuid();
+        var sources = new[] { FlowExecutionSourceKind.Job, FlowExecutionSourceKind.Script, FlowExecutionSourceKind.Request };
+        var trigger = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.ExecutionEvent, "Execution failed", new(0, 0))
+        { ExecutionTrigger = new(sources, [FlowExecutionOutcome.Failed], FlowExecutionScope.AllInTenant) };
+        var mapping = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.MapIncident, "Map failure", new(200, 0))
+        { Mapping = new("Execution failed", "The execution reported a failure.") };
+        var action = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.CreateIncident, "Create incident", new(400, 0))
+        { ConnectorId = draft.ConnectorId, ConnectorRevision = draft.ConnectorRevision };
+        var graph = new FlowGraphDto(2, [trigger, mapping, action],
+            [new(trigger.Id, FlowNodeCatalogue.Event, mapping.Id, FlowNodeCatalogue.Input) { Id = Guid.NewGuid() },
+             new(mapping.Id, FlowNodeCatalogue.Result, action.Id, FlowNodeCatalogue.Input) { Id = Guid.NewGuid() }], new());
+        var graphJson = FlowGraphSerialization.Serialize(graph);
+        var flow = new FlowDefinitionRecord { Id = Guid.NewGuid(), TenantId = Tenant, Name = "Execution failures",
+            Revision = 1, DraftJson = graphJson, Enabled = true, EnabledSinceUtc = published,
+            CreatedAtUtc = published, UpdatedAtUtc = published };
+        db.Tenants.Add(new() { Id = Tenant, Name = "Synthetic tenant" });
+        db.FlowDefinitions.Add(flow);
+        await db.SaveChangesAsync();
+        db.FlowVersions.Add(new() { Id = versionId, FlowId = flow.Id, TenantId = Tenant, VersionNumber = 1,
+            GraphJson = graphJson, ConfigurationHash = FlowGraphSerialization.Hash(graph),
+            PublishedBy = "operator-1", PublishedAtUtc = published,
+            ExecutionAuthorityJson = JsonSerializer.Serialize(new FlowExecutionAuthorityDto("operator-1"), Json) });
+        flow.PublishedVersionId = versionId;
+        flow.PublishedVersionNumber = 1;
+        await db.SaveChangesAsync();
+
+        var items = new List<IncidentDeliveryId>();
+        foreach (var source in sources.Prepend(FlowExecutionSourceKind.Job))
+        {
+            var provenance = source switch
+            {
+                FlowExecutionSourceKind.Job => FlowExecutionEventProvenance.JobTerminalReady,
+                FlowExecutionSourceKind.Script => FlowExecutionEventProvenance.ScriptTerminalCommit,
+                _ => FlowExecutionEventProvenance.RequestStateCommit
+            };
+            var executionId = (101 + items.Count).ToString(CultureInfo.InvariantCulture);
+            var fact = new FlowExecutionEventDto(Guid.NewGuid(), Guid.NewGuid(), Tenant, source, new("42"),
+                executionId, executionId, new(null), FlowExecutionOutcome.Failed, "Failed", now, now) { Provenance = provenance };
+            db.OutboxMessages.Add(new()
+            {
+                Id = fact.EventId, Type = FlowExecutionEventLimits.OutboxType, OccurredUtc = now,
+                Source = provenance, TenantId = Tenant.ToString(CultureInfo.InvariantCulture), EntityId = fact.ExecutionId,
+                PayloadJson = JsonSerializer.Serialize(fact, FlowExecutionEventJsonContext.Default.FlowExecutionEventDto)
+            });
+            await db.SaveChangesAsync();
+            var deliveryId = ExecutionLifecycleSubscriptions.DeliveryId(versionId, trigger.Id, fact.EventId);
+            var admitted = await ingress.EnqueueExecutionAsync(new(Tenant, versionId, fact.EventId, [fact.EventId], deliveryId));
+            Assert.True(admitted.Disposition == FlowIngressDisposition.Enqueued, admitted.Code);
+            var run = await db.FlowRuns.SingleAsync(row => row.Id == admitted.RunId);
+            var envelope = JsonSerializer.Deserialize<FlowEventEnvelope>(run.EventJson, Json)!;
+            Assert.Equal(fact.EventId, envelope.EventId);
+            Assert.NotEqual(run.EventId, envelope.EventId);
+            Assert.Equal(run.EventId, envelope.SourceAdmissionKey);
+
+            run.Status = FlowRunStatus.Failed;
+            run.CompletedAtUtc = DateTimeOffset.UtcNow;
+            var incident = draft with { RunId = run.Id, ActionNodeId = action.Id, Event = envelope,
+                IdempotencyKey = Guid.NewGuid().ToString("N") };
+            db.FlowActions.Add(new() { RunId = run.Id, NodeId = action.Id, TenantId = Tenant, ConnectorRevision = draft.ConnectorRevision,
+                Status = FlowActionStatus.Failed, Code = "receiver-preparation-invalid",
+                DraftJson = JsonSerializer.Serialize(incident, Json), IdempotencyKey = incident.IdempotencyKey });
+            items.Add(new(run.Id, action.Id));
+        }
+        await db.SaveChangesAsync();
+        return items.ToArray();
     }
 
     private static async Task<(IncidentDeliveryId Id, FlowIncidentActionDraft Draft)> SeedAsync(OrchestratorDbContext db, int tenant,
@@ -247,12 +384,26 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         return (new(run, action), draft);
     }
 
-    private sealed class Access : IEffectiveAccessService
+    private sealed class ReviewClock : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
+
+    private sealed class Access : IEffectiveAccessService, IFlowExecutionAuthorityVerifier
     {
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(tenantId == Tenant && (permission is NetRatelPermissions.FlowRead or NetRatelPermissions.MonitoringRead ||
-                principal.FindFirst("netratel_principal_id")?.Value == "operator-1" &&
-                permission is NetRatelPermissions.FlowExecute or NetRatelPermissions.SecretUse));
+            Task.FromResult(tenantId == Tenant && (permission switch
+            {
+                NetRatelPermissions.FlowRead or NetRatelPermissions.MonitoringRead => true,
+                NetRatelPermissions.FlowExecute or NetRatelPermissions.SecretUse =>
+                    principal.FindFirst("netratel_principal_id")?.Value is "operator-1" or "monitoring-operator",
+                NetRatelPermissions.JobManagement or NetRatelPermissions.ScriptExecute =>
+                    principal.FindFirst("netratel_principal_id")?.Value == "operator-1",
+                _ => false
+            }));
+        public Task<bool> AuthorizeAsync(int tenantId, FlowExecutionAuthorityDto authority, CancellationToken cancellationToken = default) =>
+            Task.FromResult(tenantId == Tenant && authority.PrincipalId == "operator-1");
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -269,7 +420,9 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         internal TaskCompletionSource Created { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<RatelDeskReceiverObservation> _heldResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _reads;
+        private int _preparationReads;
         internal int ReceiptReads => _reads;
+        internal int PreparationReads => _preparationReads;
 
         public Task<RatelDeskConnectorState?> GetAsync(int tenantId, Guid id, CancellationToken ct) =>
             Task.FromResult(tenantId == Tenant ? id == _retired.Id ? _retired : id == Replacement.Id ? Replacement : null : null);
@@ -286,10 +439,16 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
             Guid source, CancellationToken ct) => Task.FromResult(RatelDeskReceiverFixture.Peer() with { ConnectorId = connector.Id, SourceInstanceId = source });
         public Task<string> GetBearerAsync(RatelDeskConnectorState current, RatelDeskSemanticPeer peer, string scope, CancellationToken ct) =>
             Task.FromResult("synthetic-bearer");
-        public Task<RatelDeskVerifiedCapability> CapabilitiesAsync(RatelDeskSemanticPeer peer, string bearer, CancellationToken ct) =>
-            Task.FromResult(ReceiverWireValidation.Capability(RatelDeskReceiverFixture.Capability(peer), peer, DateTimeOffset.UtcNow));
-        public Task ValidateTargetsAsync(RatelDeskSemanticPeer peer, RatelDeskVerifiedCapability capability, string bearer, CancellationToken ct) =>
-            Task.CompletedTask;
+        public Task<RatelDeskVerifiedCapability> CapabilitiesAsync(RatelDeskSemanticPeer peer, string bearer, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _preparationReads);
+            return Task.FromResult(ReceiverWireValidation.Capability(RatelDeskReceiverFixture.Capability(peer), peer, DateTimeOffset.UtcNow));
+        }
+        public Task ValidateTargetsAsync(RatelDeskSemanticPeer peer, RatelDeskVerifiedCapability capability, string bearer, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _preparationReads);
+            return Task.CompletedTask;
+        }
         public Task<(bool Available, string Code)> CurrentAsync(RatelDeskConnectorState connector, CancellationToken ct) =>
             Task.FromResult(connector.Configuration.Enabled ? (true, "receiver-ready") : (false, "connector-disabled"));
         public Task<RatelDeskReceiverObservation> LookupAsync(RatelDeskReceiverPreparationV2 prepared, string bearer, CancellationToken ct)
