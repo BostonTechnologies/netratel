@@ -1,11 +1,15 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.Secrets;
 using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Shared.Sensors;
+using NetRatel.Web.Components.Pages.Monitoring;
 using NetRatel.Web.Services.Monitoring;
 using Xunit;
 
@@ -18,17 +22,16 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     [Theory]
     [InlineData(1366, 920, "light", 1)]
     [InlineData(390, 844, "dark", 1)]
-    [InlineData(1920, 1080, "light", 2)]
+    [InlineData(1280, 888, "light", 2)]
     public async Task List_editor_and_detail_reflow_and_preserve_tenant_context(int width, int height, string theme, int zoom)
     {
-        await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
-            services.AddScoped(_ => new SensorApiClient(new SensorFixtureFactory())));
-        await using var context = await browser.Browser.NewContextAsync(new()
+        await using var fixture = await StartSensorsAsync(new());
+        await using var context = zoom == 2 ? await browser.OpenAt200PercentZoomAsync() : await browser.Browser.NewContextAsync(new()
         {
             ViewportSize = new() { Width = width, Height = height },
             ColorScheme = theme == "dark" ? ColorScheme.Dark : ColorScheme.Light
         });
-        var page = await context.NewPageAsync();
+        var page = zoom == 2 ? context.Pages.Single() : await context.NewPageAsync();
         page.SetDefaultTimeout(15000);
         await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
         await Assertions.Expect(page.GetByTestId("signals-workspace-tabs").GetByText("Sensors")).ToHaveAttributeAsync("aria-current", "page");
@@ -38,7 +41,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await page.GetByTestId(mobile ? "mobile-overflow" : "theme-preference-menu").ClickAsync();
         await page.GetByTestId($"{(mobile ? "mobile-theme-option" : "theme-option")}-{theme}").ClickAsync();
         await page.Locator($"html[data-netratel-theme='{theme}']").WaitForAsync();
-        if (zoom == 2) await page.EvaluateAsync("() => document.documentElement.style.zoom = '2'");
+        if (zoom == 2) Assert.True(await page.EvaluateAsync<double>("() => window.devicePixelRatio") >= 2);
         await AssertFitsAsync(page);
         await CaptureAsync(page, "list");
 
@@ -77,8 +80,24 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Poll diagnostics" })).ToBeVisibleAsync();
         await Assertions.Expect(page.GetByRole(AriaRole.Link, new() { Name = "View sensor alerts" })).ToHaveAttributeAsync(
             "href", new System.Text.RegularExpressions.Regex("tenantId=17&source=Sensors"));
+        var target = page.GetByRole(AriaRole.Link, new() { Name = "Open target https://health.example.test/status in a new tab" });
+        await Assertions.Expect(target).ToHaveAttributeAsync("href", "https://health.example.test/status");
+        await Assertions.Expect(target).ToHaveAttributeAsync("target", "_blank");
+        await Assertions.Expect(page.GetByRole(AriaRole.Link, new() { Name = "INC-ABC-DEF-GHJ" })).ToHaveAttributeAsync(
+            "href", "https://support.example.test/incidents/fixture-17");
+        await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Latest, 212 ms, entire history range" })).ToBeEnabledAsync();
         await AssertFitsAsync(page);
         await CaptureAsync(page, "detail");
+        if (zoom == 1)
+        {
+            await page.GetByRole(AriaRole.Group, new() { Name = "p95 total duration buckets in milliseconds" }).GetByRole(AriaRole.Button).Nth(8).ClickAsync();
+            await page.GetByRole(AriaRole.Dialog, new() { Name = "Selected bucket" }).GetByRole(AriaRole.Button, new() { Name = "Close" }).ClickAsync();
+            await Assertions.Expect(page.GetByText("Selected window:", new() { Exact = false })).ToBeVisibleAsync();
+            await CaptureAsync(page, "detail-filtered");
+        }
+        await page.GetByRole(AriaRole.Link, new() { Name = "Back to sensors" }).ClickAsync();
+        await Assertions.Expect(page).ToHaveURLAsync(fixture.BaseAddress + "/sensors?tenantId=17");
+        await page.GetByRole(AriaRole.Link, new() { Name = "Storefront health", Exact = true }).ClickAsync();
         await page.GetByTestId("sensor-tenant").GetByRole(AriaRole.Combobox).ClickAsync();
         await page.GetByRole(AriaRole.Option, new() { Name = "Example warehouse", Exact = true }).ClickAsync();
         await Assertions.Expect(page).ToHaveURLAsync(fixture.BaseAddress + "/sensors?tenantId=18");
@@ -102,12 +121,14 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
 
         async Task CaptureAsync(IPage view, string scenario)
         {
-            if (Environment.GetEnvironmentVariable("NETRATEL_SENSOR_SCREENSHOTS") is not { Length: > 0 } folder) return;
+            var folder = Environment.GetEnvironmentVariable("NETRATEL_SENSOR_SCREENSHOTS") ??
+                Path.Combine(AppContext.BaseDirectory, "TestResults", "playwright", "sensors");
             Directory.CreateDirectory(folder);
             await view.ScreenshotAsync(new()
             {
                 Path = Path.Combine(folder, $"sensors-{scenario}-{width}-{theme}-zoom{100 * zoom}.png"),
-                Animations = ScreenshotAnimations.Disabled
+                Animations = ScreenshotAnimations.Disabled,
+                FullPage = scenario.StartsWith("detail", StringComparison.Ordinal)
             });
         }
     }
@@ -116,8 +137,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     public async Task Wizard_selects_named_clients_and_saves_a_poll_only_server_sensor_before_linking_a_flow()
     {
         var sensors = new SensorFixtureFactory();
-        await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
-            services.AddScoped(_ => new SensorApiClient(sensors)));
+        await using var fixture = await StartSensorsAsync(sensors);
         await using var context = await browser.Browser.NewContextAsync(new()
         {
             ViewportSize = new() { Width = 1366, Height = 920 }
@@ -132,8 +152,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await Button("Next").ClickAsync();
         await dialog.GetByLabel("URL", new() { Exact = true }).FillAsync("https://status.example.test/health");
         await Button("Next").ClickAsync();
-        var location = dialog.GetByLabel("Execution location");
-        await location.SelectOptionAsync("Client");
+        await SelectAsync(page, dialog, "Execution location", "Client");
         var search = dialog.GetByLabel("Find a Client");
         await search.FillAsync("app");
         await page.GetByText("APP-01", new() { Exact = true }).ClickAsync();
@@ -144,9 +163,19 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await Assertions.Expect(dialog.GetByText("APP-01 · every 60 seconds", new() { Exact = true })).ToBeVisibleAsync();
         await Button("Back").ClickAsync();
         await Button("Back").ClickAsync();
-        await location.SelectOptionAsync("Server");
+        await SelectAsync(page, dialog, "Execution location", "Server");
         await Button("Next").ClickAsync();
         await Button("Next").ClickAsync();
+        await Button("Approve and test").ClickAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Status)).ToContainTextAsync("HTTP 200");
+        await Button("Back").ClickAsync();
+        await Button("Back").ClickAsync();
+        await Button("Back").ClickAsync();
+        await dialog.GetByLabel("URL", new() { Exact = true }).FillAsync("https://updated.example.test/status");
+        for (var step = 0; step < 3; step++) await Button("Next").ClickAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Status)).ToHaveCountAsync(0);
+        await Assertions.Expect(Button("Approve and save")).ToBeEnabledAsync();
+        Assert.Equal("status.example.test", sensors.Approval?.Host);
         await Button("Approve and test").ClickAsync();
         await Assertions.Expect(dialog.GetByRole(AriaRole.Status)).ToContainTextAsync("HTTP 200");
         await Button("Save sensor").ClickAsync();
@@ -156,14 +185,14 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         Assert.True(saved.Settings.Enabled);
         Assert.Empty(saved.Settings.Conditions);
         Assert.Equal(SensorSourceKind.Server, saved.Settings.Source.Kind);
-        Assert.Equal("status.example.test", Assert.IsType<SensorTargetApproval>(sensors.Approval).Host);
+        Assert.Equal("updated.example.test", Assert.IsType<SensorTargetApproval>(sensors.Approval).Host);
         Assert.Equal(saved.Settings.Target, sensors.Tested?.Target);
 
         await page.GetByRole(AriaRole.Button, new() { Name = "Edit sensor", Exact = true }).ClickAsync();
         dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Edit sensor" });
         for (var step = 0; step < 3; step++) await Button("Next").ClickAsync();
         await Button("Add condition").ClickAsync();
-        await dialog.GetByLabel("Published flow").SelectOptionAsync(SensorFixtureFactory.FlowId.ToString("D"));
+        await SelectAsync(page, dialog, "Published flow", "Notify operations · v2");
         await Button("Next").ClickAsync();
         await Button("Save sensor").ClickAsync();
         await Assertions.Expect(dialog).ToBeHiddenAsync();
@@ -172,28 +201,320 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         Assert.Equal(SensorFixtureFactory.FlowId, Assert.Single(updated.Settings.Conditions).PublishedFlowVersionId);
     }
 
+    [Theory]
+    [InlineData(SensorKind.Tcp)]
+    [InlineData(SensorKind.Dns)]
+    [InlineData(SensorKind.Icmp)]
+    [InlineData(SensorKind.Tls)]
+    public async Task Wizard_creates_and_edits_an_approved_protocol_with_optional_fields_blank(SensorKind kind)
+    {
+        const string host = "probe.example.test";
+        SensorTarget target = kind switch
+        {
+            SensorKind.Tcp => new TcpSensorTarget(host, 8443),
+            SensorKind.Dns => new DnsSensorTarget(host, SensorDnsRecordType.Aaaa),
+            SensorKind.Icmp => new IcmpSensorTarget(host),
+            _ => new TlsSensorTarget(host, 8443)
+        };
+        var endpoint = SensorValidation.Endpoint(target);
+        var sensors = new SensorFixtureFactory(new(new(SensorSourceKind.Server), endpoint.Protocol, endpoint.Host, endpoint.Port,
+            DnsResolver: kind == SensorKind.Dns ? "192.0.2.53" : null));
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17");
+        await page.GetByRole(AriaRole.Button, new() { Name = "New sensor", Exact = true }).ClickAsync();
+        var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "New sensor" });
+        ILocator Button(string name) => dialog.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
+        await Button(kind.ToString().ToUpperInvariant()).ClickAsync();
+        await dialog.GetByLabel("Name", new() { Exact = true }).FillAsync("Synthetic probe");
+        await Button("Next").ClickAsync();
+        await dialog.GetByLabel("Hostname or address", new() { Exact = true }).FillAsync(host);
+        if (kind is SensorKind.Tcp or SensorKind.Tls) await dialog.GetByLabel("Port", new() { Exact = true }).FillAsync("8443");
+        if (kind == SensorKind.Dns) await SelectAsync(page, dialog, "Record type", "AAAA");
+        await Button("Next").ClickAsync();
+        await Assertions.Expect(dialog.GetByLabel("Freshness (seconds)")).ToHaveValueAsync("");
+        await Button("Next").ClickAsync();
+        await Button("Next").ClickAsync();
+        await Button("Save sensor").ClickAsync();
+        await Assertions.Expect(dialog).ToBeHiddenAsync();
+        var saved = Assert.IsType<SensorDefinition>(sensors.Created);
+        Assert.Equal(target, saved.Settings.Target);
+        Assert.Null(saved.Settings.FreshnessSeconds);
+        await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Synthetic probe", Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Edit sensor", Exact = true }).ClickAsync();
+        dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Edit sensor" });
+        await Button("Next").ClickAsync();
+        await Assertions.Expect(dialog.GetByLabel("Hostname or address", new() { Exact = true })).ToHaveValueAsync(host);
+        for (var step = 0; step < 3; step++) await Button("Next").ClickAsync();
+        await Button("Save sensor").ClickAsync();
+        await Assertions.Expect(dialog).ToBeHiddenAsync();
+        var updated = Assert.IsType<SensorDefinition>(sensors.Created);
+        Assert.Equal(saved.Revision + 1, updated.Revision);
+        Assert.Equal(target, updated.Settings.Target);
+        Assert.Null(updated.Settings.FreshnessSeconds);
+    }
+
+    [Fact]
+    public async Task Wizard_preserves_advanced_post_assertion_and_keystore_reference_on_edit()
+    {
+        var source = new SensorSource(SensorSourceKind.Server);
+        var secret = new SecretReference(1, Guid.NewGuid(), "fixture/sensor", null, SecretVersionMode.LatestAtExecution, null);
+        var target = new HttpSensorTarget("https://health.example.test/status", SensorHttpMethod.Post, 201, 202,
+            "{}", "application/json", RepeatSafePost: true,
+            Assertion: new(SensorAssertionKind.JsonScalarEquals, "\"ready\"", "/state"),
+            Authentication: new(SensorHttpAuthenticationKind.Header, secret, HeaderName: "X-Fixture-Authorization"))
+        { Headers = [new("X-Fixture-Mode", "health")] };
+        var settings = new SensorSettings("Synthetic POST", source, target, Enabled: false, FreshnessSeconds: 120) { Conditions = [] };
+        var approval = new SensorTargetApproval(source, SensorProtocol.Https, "health.example.test", 443, RepeatSafePostPath: "/status")
+        { HttpSecrets = [new(secret, SensorHttpAuthenticationKind.Header, "/status", "X-Fixture-Authorization")] };
+        var sensors = new SensorFixtureFactory(approval, settings);
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17&sensorId=" + sensors.Created!.SensorId);
+        await page.GetByRole(AriaRole.Button, new() { Name = "Edit sensor", Exact = true }).ClickAsync();
+        var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Edit sensor" });
+        var next = dialog.GetByRole(AriaRole.Button, new() { Name = "Next", Exact = true });
+        await next.ClickAsync();
+        await Assertions.Expect(dialog.GetByLabel("Request payload")).ToHaveValueAsync("{}");
+        await Assertions.Expect(dialog.GetByLabel("Additional headers")).ToHaveValueAsync("X-Fixture-Mode: health");
+        await Assertions.Expect(dialog.GetByLabel("JSON pointer")).ToHaveValueAsync("/state");
+        await Assertions.Expect(dialog.GetByText(secret.Locator, new() { Exact = true })).ToBeVisibleAsync();
+        await dialog.GetByLabel("Maximum status").FillAsync("204");
+        await next.ClickAsync();
+        await Assertions.Expect(dialog.GetByLabel("Freshness (seconds)")).ToHaveValueAsync("120");
+        await next.ClickAsync();
+        await next.ClickAsync();
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Save sensor", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog).ToBeHiddenAsync();
+        var saved = Assert.IsType<SensorDefinition>(sensors.Created);
+        var http = Assert.IsType<HttpSensorTarget>(saved.Settings.Target);
+        Assert.Equal(target with { MaximumStatus = 204, Headers = http.Headers }, http);
+        Assert.Equal(Assert.Single(target.Headers), Assert.Single(http.Headers));
+        Assert.Equal(120, saved.Settings.FreshnessSeconds);
+        Assert.False(saved.Settings.Enabled);
+    }
+
+    [Fact]
+    public async Task Read_only_details_show_a_paused_client_target_without_a_browser_link()
+    {
+        var settings = new SensorSettings("Certificate watch", new(SensorSourceKind.Client, Guid.NewGuid()),
+            new TlsSensorTarget("certificate.example.test"), Enabled: false) { Conditions = [] };
+        var sensors = new SensorFixtureFactory(initialSettings: settings, readOnly: true);
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = 390, Height = 844 } });
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17&sensorId=" + sensors.Created!.SensorId);
+        await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Certificate watch" })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByText("Paused", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByText("Client · Fixture Client", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Link, new() { Name = "Open target", Exact = false })).ToHaveCountAsync(0);
+        await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Edit sensor" })).ToHaveCountAsync(0);
+        await Assertions.Expect(page.GetByRole(AriaRole.Link, new() { Name = "View sensor alerts" })).ToHaveCountAsync(0);
+    }
+
+    [Fact]
+    public async Task Bucket_filter_and_cursor_use_returned_bounds_and_metric_inspection_preserves_them()
+    {
+        var sensors = new SensorFixtureFactory();
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = 390, Height = 844 }, HasTouch = true });
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17&sensorId=" + SensorFixtureFactory.SensorId);
+        var available = page.GetByRole(AriaRole.Group, new() { Name = "Availability buckets" }).GetByRole(AriaRole.Button);
+        var bars = page.GetByRole(AriaRole.Group, new() { Name = "p95 total duration buckets in milliseconds" }).GetByRole(AriaRole.Button);
+        var first = available.First;
+        try { await first.WaitForAsync(); }
+        catch (TimeoutException error)
+        {
+            throw new InvalidOperationException(await page.Locator("body").AriaSnapshotAsync() + "\n" +
+                string.Join('\n', fixture.StartupServerDiagnostics.TakeLast(20)), error);
+        }
+        await first.FocusAsync();
+        await first.PressAsync("Enter");
+        var summary = page.GetByRole(AriaRole.Dialog, new() { Name = "Selected bucket" });
+        await Assertions.Expect(summary).ToContainTextAsync("End (exclusive)");
+        await Assertions.Expect(summary).ToContainTextAsync("Compressed gap slots");
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(summary).ToBeHiddenAsync();
+        await Assertions.Expect(first).ToBeFocusedAsync();
+        await Assertions.Expect(first).ToHaveAttributeAsync("aria-pressed", "true");
+        await Assertions.Expect(bars.First).ToHaveAttributeAsync("aria-pressed", "true");
+        await Assertions.Expect(page.GetByText("Manual", new() { Exact = true })).ToBeVisibleAsync();
+        var selected = sensors.HistoryRequests.Last();
+        Assert.Equal(SensorFixtureFactory.Time.AddHours(-24), selected.FromUtc);
+        Assert.Equal(selected.FromUtc.AddHours(1), selected.ToExclusiveUtc);
+
+        await page.GetByRole(AriaRole.Button, new() { Name = "Latest, 212 ms, entire history range" }).TapAsync();
+        var metric = page.GetByRole(AriaRole.Dialog, new() { Name = "Latest · entire history range" });
+        await Assertions.Expect(metric).ToContainTextAsync("212 ms");
+        await metric.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+        await Assertions.Expect(first).ToHaveAttributeAsync("aria-pressed", "true");
+        Assert.Equal(selected, sensors.HistoryRequests.Last());
+        await page.GetByRole(AriaRole.Button, new() { Name = "Older samples" }).ClickAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Older samples" })).ToBeHiddenAsync();
+        Assert.Equal(selected with { BeforeOrdinal = 31 }, sensors.HistoryRequests.Last());
+
+        await bars.Nth(1).TapAsync();
+        await summary.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+        await Assertions.Expect(available.Nth(1)).ToHaveAttributeAsync("aria-pressed", "true");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Clear selection" }).ClickAsync();
+        await Assertions.Expect(page.GetByText("28 Nov 09:59:00", new() { Exact = false })).ToBeVisibleAsync();
+        Assert.Equal(SensorFixtureFactory.Time, sensors.HistoryRequests.Last().ToExclusiveUtc);
+        await Assertions.Expect(available.Nth(1)).ToHaveAttributeAsync("aria-pressed", "false");
+
+        await bars.Nth(21).TapAsync();
+        await Assertions.Expect(summary).ToContainTextAsync("0 ms");
+        await summary.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+        await available.Nth(22).TapAsync();
+        await Assertions.Expect(summary).ToContainTextAsync("No scheduled poll slots are retained");
+        await summary.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+        await Assertions.Expect(page.GetByText("No retained poll samples in this window.")).ToBeVisibleAsync();
+        await AssertFitsAsync(page);
+    }
+
+    [Fact]
+    public async Task An_older_bucket_response_cannot_replace_diagnostics_after_a_range_change()
+    {
+        var sensors = new SensorFixtureFactory();
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17&sensorId=" + SensorFixtureFactory.SensorId);
+        var first = page.GetByRole(AriaRole.Group, new() { Name = "Availability buckets" }).GetByRole(AriaRole.Button).First;
+        await first.ClickAsync();
+        var summary = page.GetByRole(AriaRole.Dialog, new() { Name = "Selected bucket" });
+        await summary.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+        var (requested, release) = sensors.DelayNextHistory();
+        try
+        {
+            await page.GetByRole(AriaRole.Button, new() { Name = "Older samples" }).ClickAsync();
+            await requested.WaitAsync(TimeSpan.FromSeconds(15));
+            await page.GetByRole(AriaRole.Button, new() { Name = "7 days", Exact = true }).ClickAsync();
+            await Assertions.Expect(page.GetByText("28 Nov 09:59:00", new() { Exact = false })).ToBeVisibleAsync();
+            Assert.Equal(SensorFixtureFactory.Time.AddDays(-7), sensors.HistoryRequests.Last().FromUtc);
+        }
+        finally { release.SetResult(); }
+        await Assertions.Expect(page.GetByText("28 Nov 09:59:00", new() { Exact = false })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Clear selection" })).ToHaveCountAsync(0);
+    }
+
+    [Fact]
+    public async Task Custom_window_is_applied_in_utc_and_survives_refresh()
+    {
+        var sensors = new SensorFixtureFactory();
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync(new() { TimezoneId = "America/Los_Angeles" });
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17&sensorId=" + SensorFixtureFactory.SensorId);
+        var toggle = page.GetByRole(AriaRole.Button, new() { Name = "Custom range", Exact = true });
+        await toggle.ClickAsync();
+        var dates = page.GetByTestId("sensor-custom-dates").Locator("input");
+        await dates.First.FillAsync("2026-11-26");
+        await dates.Last.FillAsync("2026-11-27");
+        await dates.Last.PressAsync("Tab");
+        var start = page.GetByTestId("sensor-custom-start").Locator("input");
+        var end = page.GetByTestId("sensor-custom-end").Locator("input");
+        await start.FillAsync("23:00");
+        await end.FillAsync("00:00");
+        await end.PressAsync("Tab");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Apply", Exact = true }).ClickAsync();
+        await Assertions.Expect(page.GetByText("26 Nov 2026 23:00:00 – 27 Nov 2026 00:00:00 UTC")).ToBeVisibleAsync();
+        var window = new SensorRangeQuery(new(2026, 11, 26, 23, 0, 0, TimeSpan.Zero), new(2026, 11, 27, 0, 0, 0, TimeSpan.Zero));
+        Assert.Equal(window, sensors.HistoryRequests.Last());
+        var before = sensors.HistoryRequests.Count;
+        var (refreshed, release) = sensors.DelayNextHistory();
+        try
+        {
+            await page.GetByRole(AriaRole.Button, new() { Name = "Refresh history" }).ClickAsync();
+            await refreshed.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        finally { release.SetResult(); }
+        await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Latest, 212 ms, entire history range" })).ToBeEnabledAsync();
+        Assert.Equal(before + 1, sensors.HistoryRequests.Count);
+        Assert.Equal(window, sensors.HistoryRequests.Last());
+        await toggle.ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+        Assert.Equal(before + 1, sensors.HistoryRequests.Count);
+    }
+
+    [Theory]
+    [InlineData(27, null, null, 29, 0)]
+    [InlineData(28, 8, 10, 28, 10)]
+    [InlineData(27, 23, 0, 28, 0)]
+    public void Drafts_resolve_same_day_multi_day_and_midnight_ranges(int firstDay, int? startHour, int? endHour, int finalDay, int finalHour)
+    {
+        var selectedDates = new MudBlazor.DateRange(new DateTime(2026, 11, firstDay), new DateTime(2026, 11, 28));
+        Assert.True(SensorHistoryWindow.TryCustom(selectedDates, startHour is { } start ? TimeSpan.FromHours(start) : null,
+            endHour is { } end ? TimeSpan.FromHours(end) : null, out var window, out var error), error);
+        Assert.Equal(new DateTimeOffset(2026, 11, firstDay, startHour ?? 0, 0, 0, TimeSpan.Zero), window.FromUtc);
+        Assert.Equal(new DateTimeOffset(2026, 11, finalDay, finalHour, 0, 0, TimeSpan.Zero), window.ToExclusiveUtc);
+    }
+
+    private static Task<ClientsManagementFixtureHost> StartSensorsAsync(SensorFixtureFactory sensors) =>
+        ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddScoped(_ => new SensorApiClient(sensors));
+            services.AddSingleton<TimeProvider>(new SensorFixtureClock());
+        });
+
+    private static async Task SelectAsync(IPage page, ILocator dialog, string label, string option)
+    {
+        await dialog.GetByRole(AriaRole.Combobox, new() { Name = label, Exact = true }).ClickAsync();
+        await page.Locator(".mud-popover-open").GetByText(option, new() { Exact = true }).ClickAsync();
+    }
+
+    private sealed class SensorFixtureClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => SensorFixtureFactory.Time;
+    }
+
     private static async Task AssertFitsAsync(IPage page) =>
         Assert.False(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth > innerWidth + 1"));
 
-    internal sealed class SensorFixtureFactory : IHttpClientFactory
+    internal sealed class SensorFixtureFactory(SensorTargetApproval? initialApproval = null, SensorSettings? initialSettings = null,
+        bool readOnly = false) : IHttpClientFactory
     {
         internal static readonly Guid SensorId = new("71d574fa-949f-46ce-bbda-52953336ddb1");
         internal static readonly Guid FlowId = new("bbaf3f2c-e570-4a91-a252-01d07d87be57");
-        private readonly SyntheticSensors _handler = new();
+        internal static readonly DateTimeOffset Time = new(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
+        private static readonly Guid AvailabilityId = new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a34");
+        private static readonly Guid DurationId = new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a35");
+        private readonly SyntheticSensors _handler = new(initialApproval, initialSettings, readOnly);
         public SensorDefinition? Created => _handler.Created;
         public SensorSettings? Tested => _handler.Tested;
         public SensorTargetApproval? Approval => _handler.Approval;
+        public ConcurrentQueue<SensorRangeQuery> HistoryRequests => _handler.HistoryRequests;
+        public (Task Requested, TaskCompletionSource Release) DelayNextHistory() => _handler.DelayNextHistory();
         public HttpClient CreateClient(string name) => new(_handler, disposeHandler: false) { BaseAddress = new("http://fixtures.example.test") };
 
-        private sealed class SyntheticSensors : HttpMessageHandler
+        private sealed class SyntheticSensors(SensorTargetApproval? initialApproval, SensorSettings? initialSettings,
+            bool readOnly) : HttpMessageHandler
         {
-            private static readonly DateTimeOffset Time = new(2026, 11, 28, 9, 47, 0, TimeSpan.Zero);
             private static readonly SensorSource Server = new(SensorSourceKind.Server);
             private static readonly SensorSource Client = new(SensorSourceKind.Client, new Guid("d82c2787-2d74-4695-a24d-c60d64e82c14"));
             private static readonly Guid CreatedId = new("d1153ccd-2342-4f3c-863b-e5de3c9ae634");
-            public SensorDefinition? Created { get; private set; }
+            public SensorDefinition? Created { get; private set; } = initialSettings is { } settings
+                ? new SensorDefinition(17, CreatedId, 1, 1, settings, SensorValidation.Endpoint(settings.Target).Label, Time, Time)
+                    { ClientName = settings.Source.Kind == SensorSourceKind.Client ? "Fixture Client" : null } : null;
             public SensorSettings? Tested { get; private set; }
-            public SensorTargetApproval? Approval { get; private set; }
+            public SensorTargetApproval? Approval { get; private set; } = initialApproval;
+            public ConcurrentQueue<SensorRangeQuery> HistoryRequests { get; } = new();
+            private TaskCompletionSource? _historyRequested, _releaseHistory;
+
+            public (Task Requested, TaskCompletionSource Release) DelayNextHistory()
+            {
+                _historyRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _releaseHistory = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return (_historyRequested.Task, _releaseHistory);
+            }
             private static readonly SensorProbeResult Healthy = new(SensorOutcome.Up, SensorFailure.None,
                 new(TotalMilliseconds: 31.8, HttpStatus: 200, ResponseBytes: 103));
             private static readonly SensorProbeResult Failed = new(SensorOutcome.Down, SensorFailure.UnexpectedStatus,
@@ -217,7 +538,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 var path = uri.AbsolutePath;
                 object? value;
                 if (path == "/api/v2/sensors/tenants") value = new SensorTenant[] { new(17, "Example operations"), new(18, "Example warehouse") };
-                else if (path.EndsWith("/permissions", StringComparison.Ordinal)) value = new SensorPermissions(true, true, true);
+                else if (path.EndsWith("/permissions", StringComparison.Ordinal)) value = new SensorPermissions(!readOnly, !readOnly, !readOnly) { CanReadAlerts = !readOnly };
                 else if (!path.Contains("/17/", StringComparison.Ordinal)) value = path.EndsWith("/sensors", StringComparison.Ordinal)
                     ? new SensorListPage([], 0, 0, 20) : path.EndsWith("/summary", StringComparison.Ordinal) ? Array.Empty<SensorStateCount>() : null;
                 else if (path.EndsWith("/target-approval", StringComparison.Ordinal))
@@ -253,13 +574,48 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 else if (path.EndsWith("/summary", StringComparison.Ordinal))
                     value = Rows.GroupBy(row => row.State).Select(group => new SensorStateCount(group.Key, group.Count())).ToArray();
                 else if (path.EndsWith("/alerts", StringComparison.Ordinal))
-                    value = new SensorAlertLink[] { new(new("66061446-54e5-4854-a3bf-aacb78aaab32"), "Availability",
-                        MonitoringPhase.Recovering, new("923b674e-5727-4969-b406-b4d6b83eb0ef"), "https://support.example.test/incidents/fixture-17") };
+                    value = path.Contains(SensorId.ToString("D"), StringComparison.Ordinal) ? new SensorAlertLink[]
+                    {
+                        new(new("66061446-54e5-4854-a3bf-aacb78aaab32"), "Availability", MonitoringPhase.Recovering,
+                            new("923b674e-5727-4969-b406-b4d6b83eb0ef"), "https://support.example.test/incidents/fixture-17")
+                        { ConditionId = AvailabilityId, TrackingNumber = "INC-ABC-DEF-GHJ" }
+                    } : Array.Empty<SensorAlertLink>();
                 else if (path.EndsWith("/history", StringComparison.Ordinal))
-                    value = new SensorHistoryPage([new(Guid.NewGuid(), 2, Server, SensorTrigger.Scheduled, Time, Time, Time, Healthy)], null);
+                {
+                    var range = ReadRange(uri);
+                    HistoryRequests.Enqueue(range);
+                    if (Interlocked.Exchange(ref _releaseHistory, null) is { } release)
+                    {
+                        _historyRequested!.SetResult();
+                        await release.Task;
+                    }
+                    if (range.FromUtc == Time.AddHours(-2) && range.ToExclusiveUtc == Time.AddHours(-1))
+                        return Json(new SensorHistoryPage([], null));
+                    var stamp = range.ToExclusiveUtc.AddMinutes(-1);
+                    value = new SensorHistoryPage(
+                    [
+                        new(Guid.NewGuid(), 2, Server, SensorTrigger.Manual, stamp, stamp, stamp, Healthy),
+                        new(Guid.NewGuid(), 2, Server, SensorTrigger.Scheduled, stamp.AddMinutes(-1), stamp, stamp, Failed)
+                    ], range.BeforeOrdinal is null ? 31 : null);
+                }
                 else if (path.EndsWith("/availability", StringComparison.Ordinal))
-                    value = Enumerable.Range(-19, 20).Select(index => new SensorAvailabilityPoint(Time.AddHours(index), Time.AddHours(index + 1),
-                        30, index is -5 or -4 ? 27 : 30, index == -5 ? 3 : 0, 25 + index * .25, 45 + index * .5)).ToArray();
+                {
+                    var range = ReadRange(uri);
+                    var step = (range.ToExclusiveUtc - range.FromUtc) / range.Points;
+                    value = range.Points == 1 ? new SensorAvailabilityPoint[]
+                    {
+                        new(range.FromUtc, range.ToExclusiveUtc, 1380, 1375, 3, 198, 346)
+                        { DurationSampleCount = 1375, CompressedGapCount = 2, LatestDurationMilliseconds = 212 }
+                    } : Enumerable.Range(0, range.Points).Select(index => new SensorAvailabilityPoint(range.FromUtc + step * index,
+                        range.FromUtc + step * (index + 1), index == 22 ? 0 : 60, index switch { 0 => 59, 14 => 56, 22 => 0, _ => 60 },
+                        index == 14 ? 3 : 0, index switch { 21 => 0, 22 => null, _ => 198 },
+                        index switch { 5 => 270, 8 => 540, 9 => 470, 14 => 210, 15 => 355, 21 => 0, 22 => null, _ => 180 + index * 2 })
+                    {
+                        DurationSampleCount = index switch { 0 => 59, 14 => 56, 22 => 0, _ => 60 },
+                        CompressedGapCount = index is 0 or 14 ? 1 : 0,
+                        LatestDurationMilliseconds = index switch { 21 => 0, 22 => null, _ => 212 }
+                    }).ToArray();
+                }
                 else if (path.EndsWith("/" + CreatedId.ToString("D"), StringComparison.Ordinal))
                 {
                     if (request.Method == HttpMethod.Put)
@@ -274,7 +630,11 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                     value = new SensorDefinition(17, SensorId, 2, 1,
                         new("Storefront health", Server, new HttpSensorTarget("https://health.example.test/status"))
                         {
-                            Tags = ["storefront"], Conditions = [new(new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a34"), "Availability")]
+                            Tags = ["storefront"], Conditions =
+                            [
+                                new(AvailabilityId, "Endpoint unavailable", Severity: MonitoringSeverity.Critical),
+                                new(DurationId, "Slow response", Threshold: new(SensorChannel.TotalMilliseconds, SensorThresholdDirection.Above, 1000, 900))
+                            ]
                         },
                         Rows[0].TargetLabel, Time.AddDays(-2), Time.AddHours(-1));
                 else if (path.EndsWith("/sensors", StringComparison.Ordinal))
@@ -283,7 +643,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                     {
                         var settings = (await request.Content!.ReadFromJsonAsync<SensorSettings>(cancellationToken))!;
                         Assert.True(Approval is { } approval && SensorTargetPolicy.Grants(approval, settings.Source, settings.Target));
-                        Created = new(17, CreatedId, 1, 1, settings, "https://status.example.test:443", Time, Time);
+                        Created = new(17, CreatedId, 1, 1, settings, SensorValidation.Endpoint(settings.Target).Label, Time, Time);
                         return Json(Created);
                     }
                     var query = QueryHelpers.ParseQuery(uri.Query);
@@ -297,6 +657,15 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
 
             private static HttpResponseMessage Json(object value) =>
                 new(HttpStatusCode.OK) { Content = JsonContent.Create(value, value.GetType()) };
+
+            private static SensorRangeQuery ReadRange(Uri uri)
+            {
+                var query = QueryHelpers.ParseQuery(uri.Query);
+                return new(DateTimeOffset.Parse(query["fromUtc"].ToString(), CultureInfo.InvariantCulture),
+                    DateTimeOffset.Parse(query["toExclusiveUtc"].ToString(), CultureInfo.InvariantCulture),
+                    long.TryParse(query.GetValueOrDefault("beforeOrdinal"), out var before) ? before : null,
+                    Points: int.TryParse(query.GetValueOrDefault("points"), out var points) ? points : 24);
+            }
         }
     }
 }

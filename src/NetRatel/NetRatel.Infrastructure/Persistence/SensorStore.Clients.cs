@@ -48,17 +48,7 @@ public sealed partial class SensorStore
         var now = await ScheduleTimeAsync(ct).ConfigureAwait(false);
         var agents = db.Agents.AsNoTracking().Where(agent => agent.TenantId == tenantId && agent.DeletedAtUtc == null &&
             agent.RevokedAtUtc == null && agent.IsEnabled && agent.SupersededAtUtc == null);
-        var names = db.Database.SqlQuery<SensorClientName>($"""
-            SELECT a."Id" AS "AgentId", NULLIF(btrim(a."FriendlyName"), '') AS "FriendlyName",
-                   NULLIF(NULLIF(btrim(a."Name"), ''), a."Id"::text) AS "Name",
-                   CASE WHEN jsonb_typeof(device.info -> 'hostName') = 'string'
-                        THEN NULLIF(left(btrim(device.info ->> 'hostName'), 160), '') END AS "HostName"
-            FROM "Agents" a
-            CROSS JOIN LATERAL (
-                SELECT CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb END AS info
-            ) device
-            WHERE a."TenantId" = {tenantId}
-            """);
+        var names = ClientNames(tenantId);
         var directory = from agent in agents
                         join name in names on agent.Id equals name.AgentId
                         select new { Agent = agent, Identity = name };
@@ -96,6 +86,18 @@ public sealed partial class SensorStore
         return rows.Select(row => new SensorClientOption(row.Id, row.Name ?? "Client " + row.Id.ToString("N")[..8],
             row.Version, row.LastSeenUtc, row.Available, checked((uint)row.Supported)) { HostName = row.HostName }).ToArray();
     }
+
+    private IQueryable<SensorClientName> ClientNames(int tenantId) => db.Database.SqlQuery<SensorClientName>($"""
+        SELECT a."Id" AS "AgentId", NULLIF(btrim(a."FriendlyName"), '') AS "FriendlyName",
+               NULLIF(NULLIF(btrim(a."Name"), ''), a."Id"::text) AS "Name",
+               CASE WHEN jsonb_typeof(device.info -> 'hostName') = 'string'
+                    THEN NULLIF(left(btrim(device.info ->> 'hostName'), 160), '') END AS "HostName"
+        FROM "Agents" a
+        CROSS JOIN LATERAL (
+            SELECT CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb END AS info
+        ) device
+        WHERE a."TenantId" = {tenantId}
+        """);
 
     private sealed record SensorClientName(Guid AgentId, string? FriendlyName, string? Name, string? HostName);
 

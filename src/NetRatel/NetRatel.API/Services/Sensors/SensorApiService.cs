@@ -16,7 +16,10 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
         return new(await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false),
             await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false),
-            await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false));
+            await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false))
+        {
+            CanReadAlerts = await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.MonitoringRead, ct).ConfigureAwait(false)
+        };
     }
 
     public async Task<MonitoringPublishedFlowDto[]> PublishedFlowsAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct)
@@ -49,7 +52,7 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
     public async Task<SensorDefinition> GetAsync(int tenantId, Guid sensorId, ClaimsPrincipal actor, CancellationToken ct)
     {
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
-        return await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        return await store.GetDetailsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
     }
 
     public async Task<SensorDefinition> CreateAsync(int tenantId, SensorSettings settings, ClaimsPrincipal actor, CancellationToken ct)

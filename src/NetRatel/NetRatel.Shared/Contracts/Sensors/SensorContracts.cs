@@ -81,14 +81,21 @@ public sealed record SensorSettings(
 }
 
 public sealed record SensorDefinition(int TenantId, Guid SensorId, long Revision, int SchemaVersion,
-    SensorSettings Settings, string TargetLabel, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc);
+    SensorSettings Settings, string TargetLabel, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientName { get; init; }
+}
 
 public sealed record SensorWrite(long ExpectedRevision, SensorSettings Settings);
 public sealed record SensorRevision(long ExpectedRevision);
 public sealed record SensorRangeQuery(DateTimeOffset FromUtc, DateTimeOffset ToExclusiveUtc, long? BeforeOrdinal = null,
     int Limit = 50, int Points = 24);
 public sealed record SensorTenant(int TenantId, string Name);
-public sealed record SensorPermissions(bool CanManage, bool CanRun, bool CanApproveTargets);
+public sealed record SensorPermissions(bool CanManage, bool CanRun, bool CanApproveTargets)
+{
+    public bool? CanReadAlerts { get; init; }
+}
 public sealed record SensorClientOption(Guid AgentId, string Name, string? Version, DateTimeOffset? LastSeenUtc,
     bool Available, uint SupportedKinds)
 {
@@ -149,10 +156,19 @@ public sealed record SensorSample(Guid PollId, long DefinitionRevision, SensorSo
 
 public sealed record SensorHistoryPage(IReadOnlyList<SensorSample> Items, long? BeforeOrdinal);
 public sealed record SensorAlertLink(Guid OccurrenceId, string Condition, MonitoringPhase Phase, Guid? FlowRunId,
-    string? IncidentUrl);
+    string? IncidentUrl)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ConditionId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TrackingNumber { get; init; }
+}
 public sealed record SensorAvailabilityPoint(DateTimeOffset FromUtc, DateTimeOffset ToExclusiveUtc, long Expected,
     long Up, long Down, double? P50Milliseconds, double? P95Milliseconds)
 {
+    public long? DurationSampleCount { get; init; }
+    public double? LatestDurationMilliseconds { get; init; }
+    public long? CompressedGapCount { get; init; }
     public long Unknown => Expected - Up - Down;
     public double? AvailabilityPercent => Up + Down == 0 ? null : Up * 100d / (Up + Down);
     public double? CoveragePercent => Expected == 0 ? null : (Up + Down) * 100d / Expected;
@@ -164,6 +180,7 @@ public static class SensorLimits
     public const int MinimumIntervalSeconds = 15;
     public const int MaximumIntervalSeconds = 86400;
     public const int MaximumTimeoutSeconds = 60;
+    public const int MaximumRecordedDurationMilliseconds = 120000;
     public const int MaximumSensorsPerTenant = 1000;
     public const int MaximumApprovalsPerTenant = 2000;
     public const int MaximumRequestBytes = 8192;

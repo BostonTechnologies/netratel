@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using NetRatel.Application.Monitoring;
 using NetRatel.Infrastructure;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Sensors;
 using Xunit;
 
@@ -12,6 +14,89 @@ using Xunit;
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class SensorAuthorityHttpTests(ApiFactory factory)
 {
+    [Fact]
+    public async Task Alert_references_follow_the_pinned_occurrence_and_both_read_permissions()
+    {
+        string[] grants = [NetRatelPermissions.SensorRead, NetRatelPermissions.MonitoringRead, NetRatelPermissions.FlowRead];
+        await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory, grants, grants);
+        using var credential = authority.CredentialClient();
+        var now = DateTimeOffset.UtcNow;
+        var renamed = new SensorCondition(Guid.NewGuid(), "Current name");
+        var removed = new SensorCondition(Guid.NewGuid(), "Current name");
+        var legacy = new SensorCondition(Guid.NewGuid(), "Legacy URL");
+        var invalid = new SensorCondition(Guid.NewGuid(), "Invalid receipt");
+        var failed = new SensorCondition(Guid.NewGuid(), "Failed delivery");
+        var uncertain = new SensorCondition(Guid.NewGuid(), "Uncertain delivery");
+        SensorDefinition sensor;
+        await using (var scope = authority.Host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            sensor = await new SensorStore(db, TimeProvider.System).CreateAsync(authority.TenantId,
+                new("Fixture health", new(SensorSourceKind.Server), new HttpSensorTarget("https://health.example.test/status"), Enabled: false)
+                { Conditions = [renamed, legacy, invalid, failed, uncertain] }, new("fixture-operator", null), default);
+
+            MonitoringSeriesRecord Active(SensorCondition condition, MonitoringFlowOutcomeKind outcome, MonitoringIncidentReceiptDto? receipt)
+            {
+                var rule = SensorMonitoringRule.Create(sensor, condition, "fixture-operator", null);
+                var key = SensorMonitoringRule.Key(sensor.TenantId, rule.Sensor!.Origin);
+                var evidence = new MonitoringEvidenceDto(new(1, 1), Guid.NewGuid(), now, now, MonitoringEvidenceQuality.Fresh,
+                    MonitoringClassification.Breach, null, 0, null);
+                var occurrence = new MonitoringOccurrenceDto(Guid.NewGuid(), Guid.NewGuid(), now, now, rule, evidence,
+                    MonitoringFlowDispatchDisposition.Completed, FlowOutcome: new(Guid.NewGuid(), outcome, now, Receipt: receipt));
+                var state = new MonitoringSeriesState(key, 1, 1, MonitoringPhase.Firing, MonitoringEvidenceQuality.Fresh,
+                    Occurrence: occurrence, ApplicableBypassIds: []);
+                return new()
+                {
+                    TenantId = sensor.TenantId, RuleId = sensor.SensorId, AgentId = key.AgentId, ResourceKey = key.ResourceKey, StateRevision = 1,
+                    Phase = state.Phase, EvidenceQuality = state.EvidenceQuality, ActiveOccurrenceId = occurrence.OccurrenceId,
+                    LatestOccurrenceId = occurrence.OccurrenceId, StateJson = JsonSerializer.Serialize(state), UpdatedAtUtc = now
+                };
+            }
+
+            db.MonitoringSeries.AddRange(
+                Active(renamed with { Name = "Pinned original" }, MonitoringFlowOutcomeKind.Succeeded, new("fixture-a", "INC-AAA-BBB-CCC", "https://support.example.test/incidents/a")),
+                Active(removed, MonitoringFlowOutcomeKind.Succeeded, new("fixture-b", "INC-DDD-EEE-FFF")),
+                Active(legacy, MonitoringFlowOutcomeKind.Succeeded, new("fixture-c", IncidentUrl: "https://support.example.test/incidents/c")),
+                Active(invalid, MonitoringFlowOutcomeKind.Succeeded, new("fixture-d", "INC-JJJ-KKK-LLL", "http://support.example.test/incidents/d")),
+                Active(failed, MonitoringFlowOutcomeKind.Failed, null),
+                Active(uncertain, MonitoringFlowOutcomeKind.DeliveryUnknown, null));
+            await db.SaveChangesAsync();
+        }
+
+        var route = $"/api/v2/tenants/{sensor.TenantId}/sensors/{sensor.SensorId:D}/alerts";
+        var alerts = (await credential.GetFromJsonAsync<SensorAlertLink[]>(route))!.ToDictionary(alert => alert.ConditionId!.Value);
+        Assert.Equal("Pinned original", alerts[renamed.ConditionId].Condition);
+        Assert.Equal("INC-AAA-BBB-CCC", alerts[renamed.ConditionId].TrackingNumber);
+        Assert.Equal("https://support.example.test/incidents/a", alerts[renamed.ConditionId].IncidentUrl);
+        Assert.Equal("INC-DDD-EEE-FFF", alerts[removed.ConditionId].TrackingNumber);
+        Assert.Null(alerts[removed.ConditionId].IncidentUrl);
+        Assert.NotEqual(alerts[renamed.ConditionId].OccurrenceId, alerts[removed.ConditionId].OccurrenceId);
+        Assert.Null(alerts[legacy.ConditionId].TrackingNumber);
+        Assert.Equal("https://support.example.test/incidents/c", alerts[legacy.ConditionId].IncidentUrl);
+        Assert.Null(alerts[invalid.ConditionId].TrackingNumber);
+        Assert.Null(alerts[invalid.ConditionId].IncidentUrl);
+        Assert.Null(alerts[failed.ConditionId].TrackingNumber);
+        Assert.Null(alerts[failed.ConditionId].IncidentUrl);
+        Assert.Null(alerts[uncertain.ConditionId].TrackingNumber);
+        Assert.Null(alerts[uncertain.ConditionId].IncidentUrl);
+        using var foreign = await credential.GetAsync($"/api/v2/tenants/{authority.ForeignTenantId}/sensors/{sensor.SensorId:D}/alerts");
+        Assert.Equal(HttpStatusCode.Forbidden, foreign.StatusCode);
+
+        await authority.ChangeCurrentAuthorityAsync("grant", NetRatelPermissions.FlowRead);
+        var redacted = (await credential.GetFromJsonAsync<SensorAlertLink[]>(route))!;
+        Assert.Equal(alerts.Count, redacted.Length);
+        Assert.All(redacted, alert =>
+        {
+            Assert.Null(alert.TrackingNumber);
+            Assert.Null(alert.IncidentUrl);
+            Assert.Null(alert.FlowRunId);
+        });
+        await authority.ChangeCurrentAuthorityAsync("grant", NetRatelPermissions.MonitoringRead);
+        Assert.Empty((await credential.GetFromJsonAsync<SensorAlertLink[]>(route))!);
+        await authority.ChangeCurrentAuthorityAsync("grant", NetRatelPermissions.SensorRead);
+        using var denied = await credential.GetAsync(route);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+    }
     [Fact]
     public async Task Tenant_authority_and_target_approval_gate_sensor_configuration()
     {
@@ -100,6 +185,7 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory, grants, grants);
         using var credential = authority.CredentialClient();
         var picked = Guid.NewGuid();
+        Guid sensorId;
         await using (var scope = authority.Host.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -111,6 +197,10 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
                 new Agent { Id = Guid.NewGuid(), TenantId = authority.ForeignTenantId,
                     DeviceInfoJson = """{"hostName":"APP-02"}""", IsEnabled = true });
             await db.SaveChangesAsync();
+            var sensor = await new SensorStore(db, TimeProvider.System).CreateAsync(authority.TenantId,
+                new("Fixture health", new(SensorSourceKind.Client, picked), new HttpSensorTarget("https://health.example.test/status"), Enabled: false)
+                { Conditions = [] }, new("fixture-operator", null), default);
+            sensorId = sensor.SensorId;
         }
         var route = $"/api/v2/tenants/{authority.TenantId}/sensors/clients";
         var match = Assert.Single((await credential.GetFromJsonAsync<SensorClientOption[]>(route + "?search=app"))!);
@@ -118,5 +208,7 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         Assert.Equal("APP-01", match.Name);
         Assert.Equal("APP-01", match.HostName);
         Assert.Equal(match, Assert.Single((await credential.GetFromJsonAsync<SensorClientOption[]>($"{route}?search={picked:D}"))!));
+        var details = await credential.GetFromJsonAsync<SensorDefinition>($"/api/v2/tenants/{authority.TenantId}/sensors/{sensorId:D}");
+        Assert.Equal("APP-01", details?.ClientName);
     }
 }

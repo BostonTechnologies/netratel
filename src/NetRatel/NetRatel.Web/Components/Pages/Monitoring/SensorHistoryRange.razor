@@ -1,0 +1,103 @@
+@using NetRatel.Shared.Contracts.Sensors
+
+<section class="sensor-history-range" aria-labelledby="sensor-range-heading">
+    <h3 id="sensor-range-heading">History range</h3>
+    <div class="sensor-range-presets" aria-label="History presets">
+        @foreach (var (hours, text, label) in Presets)
+        {
+            <MudButton Size="Size.Small" Variant="@(PresetHours == hours ? Variant.Filled : Variant.Text)" Color="Color.Primary"
+                       aria-label="@label" aria-pressed="@Pressed(PresetHours == hours)" OnClick="@(() => SelectPreset(hours))">@text</MudButton>
+        }
+        <MudTooltip Text="Refresh history">
+            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Refresh" aria-label="Refresh history" OnClick="Refresh" />
+        </MudTooltip>
+    </div>
+    <MudButton Class="sensor-custom-toggle" Size="Size.Small" StartIcon="@Icons.Material.Outlined.DateRange"
+               EndIcon="@(_editing ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+               aria-expanded="@Pressed(_editing)" OnClick="ToggleCustom">Custom range</MudButton>
+    @if (_editing)
+    {
+        <div class="sensor-range-fields">
+            <MudForm @ref="_form">
+                <div data-testid="sensor-custom-dates">
+                    <MudDateRangePicker @bind-DateRange="_dates" Label="UTC date range" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                        Editable="true" Clearable="true" AutoClose="true" DateFormat="yyyy-MM-dd" />
+                </div>
+                <div class="sensor-range-times">
+                    <div data-testid="sensor-custom-start">
+                        <MudTimePicker @bind-Time="_start" Label="Start time" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                       Editable="true" Clearable="true" AmPm="false" TimeFormat="HH:mm" />
+                    </div>
+                    <div data-testid="sensor-custom-end">
+                        <MudTimePicker @bind-Time="_end" Label="End time (exclusive)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                       Editable="true" Clearable="true" AmPm="false" TimeFormat="HH:mm" />
+                    </div>
+                </div>
+            </MudForm>
+            <p>Leave the times blank to include both calendar dates in full.</p>
+            @if (_error is not null) { <MudAlert Dense="true" Severity="Severity.Error" role="alert">@_error</MudAlert> }
+            <div class="sensor-range-actions">
+                <MudButton Size="Size.Small" OnClick="@(() => SelectPreset(24))">Reset</MudButton>
+                <MudButton Size="Size.Small" OnClick="ToggleCustom">Cancel</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="ApplyCustom">Apply</MudButton>
+            </div>
+        </div>
+    }
+    <p>Display timezone: UTC</p>
+    <p class="sensor-range-window">@Window.Display</p>
+    <dl>
+        <dt>Availability</dt><dd>@Percentage(Summary?.AvailabilityPercent)</dd>
+        <dt>Coverage</dt><dd>@Percentage(Summary?.CoveragePercent)</dd>
+    </dl>
+</section>
+
+@code {
+    private static readonly (int Hours, string Text, string Label)[] Presets =
+        [(1, "1h", "1 hour"), (24, "24h", "24 hours"), (168, "7d", "7 days"), (720, "30d", "30 days")];
+
+    [Parameter] public int? PresetHours { get; set; }
+    [Parameter] public SensorHistoryWindow Window { get; set; }
+    [Parameter] public SensorAvailabilityPoint? Summary { get; set; }
+    [Parameter] public EventCallback<int> ApplyPreset { get; set; }
+    [Parameter] public EventCallback<SensorHistoryWindow> ApplyWindow { get; set; }
+    [Parameter] public EventCallback Refresh { get; set; }
+
+    private DateRange? _dates;
+    private TimeSpan? _start, _end;
+    private string? _error;
+    private bool _editing;
+    private MudForm? _form;
+
+    private void ToggleCustom()
+    {
+        _editing = !_editing;
+        _error = null;
+        if (!_editing) return;
+
+        var end = Window.ToExclusiveUtc.UtcDateTime;
+        _dates = new(Window.FromUtc.UtcDateTime.Date, end.TimeOfDay == TimeSpan.Zero ? end.Date.AddDays(-1) : end.Date);
+        _start = Window.FromUtc.TimeOfDay == TimeSpan.Zero ? null : new TimeSpan(Window.FromUtc.Hour, Window.FromUtc.Minute, 0);
+        _end = end.TimeOfDay == TimeSpan.Zero ? null : new TimeSpan(end.Hour, end.Minute, 0);
+    }
+
+    private Task SelectPreset(int hours)
+    {
+        _editing = false;
+        return ApplyPreset.InvokeAsync(hours);
+    }
+
+    private async Task ApplyCustom()
+    {
+        if (_form is { } form)
+        {
+            await form.ValidateAsync();
+            if (!form.IsValid || !_editing) return;
+        }
+        if (!SensorHistoryWindow.TryCustom(_dates, _start, _end, out var window, out _error)) return;
+        _editing = false;
+        await ApplyWindow.InvokeAsync(window);
+    }
+
+    private static string Pressed(bool value) => value ? "true" : "false";
+    private static string Percentage(double? value) => value is { } percent ? $"{percent:0.##}%" : "Unavailable";
+}

@@ -74,17 +74,27 @@ public sealed partial class SensorStore
         await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false);
         var rows = await db.MonitoringSeries.AsNoTracking().Where(row => row.TenantId == tenantId && row.RuleId == sensorId &&
             row.ResourceKey.StartsWith(SensorMonitoringRule.ResourcePrefix) && row.ActiveOccurrenceId != null)
-            .OrderBy(row => row.ResourceKey).Select(row => row.StateJson).Take(8).ToArrayAsync(ct).ConfigureAwait(false);
-        return rows.Select(json => JsonSerializer.Deserialize<MonitoringSeriesState>(json))
-            .Where(state => state?.Occurrence?.PinnedRule.Sensor is not null)
-            .Select(state =>
+            .OrderBy(row => row.ResourceKey).Select(row => new { row.ActiveOccurrenceId, row.ResourceKey, row.StateJson })
+            .Take(8).ToArrayAsync(ct).ConfigureAwait(false);
+        var alerts = new List<SensorAlertLink>(rows.Length);
+        foreach (var row in rows)
+        {
+            var state = JsonSerializer.Deserialize<MonitoringSeriesState>(row.StateJson);
+            if (state is not { Occurrence: { EndedAtUtc: null } occurrence } || occurrence.OccurrenceId != row.ActiveOccurrenceId ||
+                occurrence.PinnedRule.Sensor is not { } sensor || state.Series.TenantId != tenantId || state.Series.RuleId != sensorId ||
+                state.Series.ResourceKey != row.ResourceKey || !SensorMonitoringRule.Matches(state.Series, occurrence.PinnedRule))
+                continue;
+
+            var outcome = includeFlow ? occurrence.FlowOutcome : null;
+            var receipt = outcome is { Outcome: MonitoringFlowOutcomeKind.Succeeded or MonitoringFlowOutcomeKind.PartiallySucceeded,
+                Receipt: { } confirmed } && MonitoringContractValidator.TryValidateIncidentReceipt(confirmed, out _) ? confirmed : null;
+            alerts.Add(new(occurrence.OccurrenceId, sensor.Condition.Name, state.Phase, outcome?.FlowRunId, receipt?.IncidentUrl)
             {
-                var occurrence = state!.Occurrence!;
-                var receipt = includeFlow ? occurrence.FlowOutcome?.Receipt : null;
-                return new SensorAlertLink(occurrence.OccurrenceId, occurrence.PinnedRule.Sensor!.Condition.Name,
-                    state.Phase, includeFlow ? occurrence.FlowOutcome?.FlowRunId : null,
-                    receipt is not null && MonitoringContractValidator.TryValidateIncidentReceipt(receipt, out _) ? receipt.IncidentUrl : null);
-            }).ToArray();
+                ConditionId = sensor.Condition.ConditionId,
+                TrackingNumber = receipt?.TrackingNumber
+            });
+        }
+        return alerts.ToArray();
     }
 
     public async Task<SensorHistoryPage> HistoryAsync(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
@@ -117,16 +127,29 @@ public sealed partial class SensorStore
               WHERE {from} + point * {bin} < {until}
             )
             SELECT bins."FromUtc", bins."ToExclusiveUtc", observed.total + gaps.skipped AS "Expected",
-              observed.up AS "Up", observed.down AS "Down", observed.p50 AS "P50Milliseconds", observed.p95 AS "P95Milliseconds"
+              observed.up AS "Up", observed.down AS "Down", durations.p50 AS "P50Milliseconds", durations.p95 AS "P95Milliseconds",
+              durations.samples AS "DurationSampleCount", durations.latest AS "LatestDurationMilliseconds",
+              gaps.skipped AS "CompressedGapCount"
             FROM bins
             CROSS JOIN LATERAL (
               SELECT count(*) AS total, count(*) FILTER (WHERE "Outcome" = 1) AS up,
-                count(*) FILTER (WHERE "Outcome" = 2) AS down,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY "TotalMilliseconds") FILTER (WHERE "Outcome" = 1) AS p50,
-                percentile_cont(0.95) WITHIN GROUP (ORDER BY "TotalMilliseconds") FILTER (WHERE "Outcome" = 1) AS p95
+                count(*) FILTER (WHERE "Outcome" = 2) AS down
               FROM "SensorPolls" WHERE "TenantId" = {tenantId} AND "SensorId" = {sensorId} AND "Trigger" = 0
                 AND "SlotUtc" >= bins."FromUtc" AND "SlotUtc" < bins."ToExclusiveUtc" AND "CompletedAtUtc" IS NOT NULL
             ) AS observed
+            CROSS JOIN LATERAL (
+              WITH eligible AS (
+                SELECT "TotalMilliseconds", "SlotUtc", "Ordinal"
+                FROM "SensorPolls" WHERE "TenantId" = {tenantId} AND "SensorId" = {sensorId} AND "Trigger" = 0
+                  AND "SlotUtc" >= bins."FromUtc" AND "SlotUtc" < bins."ToExclusiveUtc" AND "CompletedAtUtc" IS NOT NULL
+                  AND "Outcome" = 1 AND "TotalMilliseconds" BETWEEN 0 AND {SensorLimits.MaximumRecordedDurationMilliseconds}
+              )
+              SELECT count(*) AS samples,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY "TotalMilliseconds") AS p50,
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY "TotalMilliseconds") AS p95,
+                (SELECT "TotalMilliseconds" FROM eligible ORDER BY "SlotUtc" DESC, "Ordinal" DESC LIMIT 1) AS latest
+              FROM eligible
+            ) AS durations
             CROSS JOIN LATERAL (
               SELECT coalesce(sum(greatest(0,
                   floor(extract(epoch FROM (least("LastSlotUtc", bins."ToExclusiveUtc" - interval '1 microsecond') - "FirstSlotUtc")) / "IntervalSeconds")

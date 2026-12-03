@@ -1,0 +1,18 @@
+.sensor-history-range {
+    border: 1px solid var(--mud-palette-divider);
+    border-radius: .5rem;
+    padding: .7rem;
+    min-width: 0;
+}
+.sensor-history-range h3 { font-size: 1rem; font-weight: 600; margin: 0 0 .4rem; }
+.sensor-range-presets, .sensor-range-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem; }
+.sensor-range-presets ::deep .mud-button { min-width: 2.25rem; padding-inline: .4rem; }
+.sensor-range-presets ::deep .mud-tooltip-root { margin-inline-start: auto; }
+.sensor-history-range ::deep .sensor-custom-toggle { margin: .2rem 0; padding-inline: .3rem; }
+.sensor-range-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); gap: .5rem; }
+.sensor-range-actions { justify-content: flex-end; margin: .35rem 0; }
+.sensor-history-range p { color: var(--mud-palette-text-secondary); font-size: .84rem; margin: .25rem 0; }
+.sensor-range-window { overflow-wrap: anywhere; }
+.sensor-history-range dl { display: grid; grid-template-columns: 1fr auto; gap: .3rem .75rem; border-top: 1px solid var(--mud-palette-divider); margin: .5rem 0 0; padding-top: .5rem; }
+.sensor-history-range dd { margin: 0; font-weight: 600; }
+.sensor-history-range ::deep button:focus-visible { outline: 2px solid var(--mud-palette-primary); outline-offset: 2px; }

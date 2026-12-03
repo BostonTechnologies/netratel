@@ -1,81 +1,302 @@
+@using System.Globalization
 @using NetRatel.Shared.Contracts.Sensors
+@using NetRatel.Web.Services.Monitoring
+@inject SensorApiClient Api
+@inject TimeProvider Clock
+@implements IDisposable
 
-@if (Availability.Length != 0)
-{
-    <section class="sensor-history" aria-labelledby="sensor-availability">
-        <h3 id="sensor-availability">Availability and coverage</h3>
-        <div role="img" aria-label="@CoverageSummary" class="sensor-bins">
-            @foreach (var point in Availability)
+<div class="sensor-overview">
+    <div class="sensor-overview-main">
+        @Header
+        <SensorHistoryRange PresetHours="_presetHours" Window="_window" Summary="_rangeSummary"
+                            ApplyPreset="ApplyPreset" ApplyWindow="ApplyWindow" Refresh="Refresh" />
+    </div>
+    @AlertConditions
+</div>
+<section class="sensor-history" aria-labelledby="sensor-availability">
+    <h3 id="sensor-availability">Availability and coverage</h3>
+    @if (_chartLoading)
+    {
+        <MudProgressLinear Indeterminate="true" aria-label="Loading sensor charts" />
+    }
+    else if (_chartError is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" role="alert">@_chartError</MudAlert>
+    }
+    else if (_points.Length > 0)
+    {
+        <div class="sensor-availability-buckets" role="group" aria-label="Availability buckets">
+            @foreach (var point in _points)
             {
-                <span title="@BucketLabel(point)" data-state="@(point.Expected == 0 || point.Expected == point.Unknown ? "unknown" : point.Down == 0 ? "up" : "down")"></span>
+                var state = AvailabilityState(point);
+                <button @key="point.FromUtc" type="button" data-state="@state" aria-pressed="@Pressed(_selected == point)"
+                        aria-label="@BucketLabel(point, state)" title="@BucketLabel(point, state)" aria-haspopup="dialog"
+                        @onclick="() => SelectBucket(point)"></button>
             }
         </div>
-        <p>@CoverageSummary</p>
-        @if (Availability.Any(point => point.P95Milliseconds is not null))
-        {
-            var max = Availability.Max(point => point.P95Milliseconds ?? 0);
-            <h3>Successful poll duration</h3>
-            <div role="img" aria-label="@($"95th percentile duration by time bucket, highest {max:0.#} milliseconds")" class="sensor-latency">
-                @foreach (var point in Availability)
-                {
-                    <span title="@BucketLabel(point)" style="@($"--height:{Height(point, max)}%")"></span>
-                }
-            </div>
-        }
-    </section>
-}
-<section class="sensor-history" aria-labelledby="sensor-samples">
-    <h3 id="sensor-samples">Poll diagnostics</h3>
-    @if (Samples.Count == 0) { <p role="status">No samples in this range.</p> }
+        <div class="sensor-time-axis" aria-hidden="true">
+            <span>@AxisTime(_window.FromUtc)</span><span>@AxisTime(_window.FromUtc + (_window.ToExclusiveUtc - _window.FromUtc) / 2)</span><span>@AxisTime(_window.ToExclusiveUtc)</span>
+        </div>
+        <p class="sensor-availability-legend">
+            <span><i data-state="Up"></i>Up</span>
+            <span><i data-state="Down"></i>Down polls</span>
+            <span><i data-state="Partial"></i>Partial coverage</span>
+            <span><i data-state="Unknown"></i>Unknown or no slots</span>
+        </p>
+    }
     else
     {
-        <table>
-            <thead><tr><th scope="col">Slot (UTC)</th><th scope="col">Outcome</th><th scope="col">Reading</th><th scope="col">Diagnostic</th></tr></thead>
-            <tbody>
-                @foreach (var sample in Samples)
-                {
-                    <tr @key="sample.PollId"><td>@sample.SlotUtc.UtcDateTime.ToString("dd MMM HH:mm:ss") @if (sample.Trigger == SensorTrigger.Manual) { <small>Manual</small> }</td>
-                        <td>@sample.Result.Outcome</td><td>@Measurement(sample.Result)</td><td>@FailureText(sample.Result.Failure)</td></tr>
-                }
-            </tbody>
-        </table>
+        <p role="status">No retained availability data in this range.</p>
     }
 </section>
 
-@code {
-    [Parameter] public IReadOnlyList<SensorSample> Samples { get; set; } = [];
-    [Parameter] public SensorAvailabilityPoint[] Availability { get; set; } = [];
+<section class="sensor-history" aria-labelledby="sensor-duration">
+    <h3 id="sensor-duration">Successful poll duration</h3>
+    <div class="sensor-duration-layout">
+        <div>
+            @if (_points.Length > 0)
+            {
+                var step = ScaleStep(_points.Max(point => point.P95Milliseconds ?? 0));
+                <div class="sensor-duration-plot">
+                    <div class="sensor-value-axis" aria-hidden="true">
+                        <span>@(step * 3)</span><span>@(step * 2)</span><span>@step</span><span>0</span>
+                    </div>
+                    <div class="sensor-duration-buckets" role="group" aria-label="p95 total duration buckets in milliseconds">
+                        @foreach (var point in _points)
+                        {
+                            var label = $"{SensorHistoryWindow.ForBucket(point).Display}. p95 total duration {SensorMetric.Format(point.P95Milliseconds, "ms")}";
+                            <button @key="point.FromUtc" type="button" aria-pressed="@Pressed(_selected == point)"
+                                    aria-label="@label" title="@label" aria-haspopup="dialog" @onclick="() => SelectBucket(point)">
+                                <span data-available="@Pressed(point.P95Milliseconds is not null)" style="@BarHeight(point, step * 3)"></span>
+                            </button>
+                        }
+                    </div>
+                </div>
+                <div class="sensor-time-axis sensor-duration-time-axis" aria-hidden="true">
+                    <span>@AxisTime(_window.FromUtc)</span><span>@AxisTime(_window.ToExclusiveUtc)</span>
+                </div>
+            }
+            <p>p95 total duration per bucket · milliseconds</p>
+        </div>
+        <div class="sensor-metrics" role="group" aria-label="Duration metrics for the history range">
+            @foreach (var metric in SensorMetric.DurationSummary(_rangeSummary))
+            {
+                <button type="button" aria-label="@($"{metric.Name}, {metric.DisplayValue}, entire history range")"
+                        aria-haspopup="dialog" aria-pressed="@Pressed(_summaryVisible && _metric == metric)"
+                        disabled="@_chartLoading" @onclick="() => InspectMetric(metric)">
+                    <span>@metric.Name</span><strong>@metric.DisplayValue</strong>
+                    <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" aria-hidden="true" />
+                </button>
+            }
+        </div>
+    </div>
+</section>
 
-    private string CoverageSummary
-    {
-        get
+<section class="sensor-history" aria-labelledby="sensor-samples" aria-busy="@Pressed(_diagnosticsLoading)">
+    <div class="sensor-diagnostics-heading">
+        <h3 id="sensor-samples">Poll diagnostics</h3>
+        @if (_selected is not null)
         {
-            var expected = Availability.Sum(point => point.Expected);
-            var up = Availability.Sum(point => point.Up);
-            var known = up + Availability.Sum(point => point.Down);
-            if (expected == 0) return "No eligible completed polls in this range.";
-            var availability = known == 0 ? "Availability unavailable" : $"Availability {up * 100d / known:0.#}%";
-            return $"{availability} · Coverage {known * 100d / expected:0.#}% · {expected - known} unknown slots";
+            <MudButton Size="Size.Small" OnClick="ClearSelection">Clear selection</MudButton>
+        }
+    </div>
+    @if (_selected is not null)
+    {
+        <p class="sensor-diagnostics-filter" role="status">Selected window: @_effectiveWindow.Display · end exclusive</p>
+        @if (_selected.CompressedGapCount is > 0 and var gapCount)
+        {
+            <p>@gapCount scheduled slots were recorded as a compressed gap. These slots have no poll rows.</p>
         }
     }
-    private static string Height(SensorAvailabilityPoint point, double maximum) => point.P95Milliseconds is { } value
-        ? (maximum == 0 ? 2 : Math.Max(2, value * 100 / maximum)).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "0";
-    private static string BucketLabel(SensorAvailabilityPoint point) =>
-        $"{point.FromUtc.UtcDateTime:dd MMM HH:mm} UTC · {point.Up} up, {point.Down} down, {point.Unknown} unknown" +
-        (point.P95Milliseconds is { } value ? $" · p95 {value:0.#} ms" : "");
+    @if (_diagnosticsLoading) { <MudProgressLinear Indeterminate="true" aria-label="Loading poll diagnostics" /> }
+    @if (_diagnosticsError is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" role="alert">@_diagnosticsError</MudAlert>
+    }
+    else if (!_diagnosticsLoading && _history is { Items.Count: 0 })
+    {
+        <p role="status">@(_effectiveWindow.ToExclusiveUtc <= Clock.GetUtcNow().AddDays(-SensorLimits.RawRetentionDays)
+            ? "No poll samples remain for this expired history window."
+            : "No retained poll samples in this window.")</p>
+    }
+    @if (_history is { Items.Count: > 0 } history)
+    {
+        <table>
+            <thead><tr><th scope="col">Slot (UTC)</th><th scope="col">Outcome</th><th scope="col">Reading</th></tr></thead>
+            <tbody>
+                @foreach (var sample in history.Items)
+                {
+                    var reading = Measurement(sample.Result);
+                    <tr @key="sample.PollId">
+                        <td>@sample.SlotUtc.UtcDateTime.ToString("dd MMM HH:mm:ss") @if (sample.Trigger == SensorTrigger.Manual) { <small>Manual</small> }</td>
+                        <td class="sensor-outcome" data-outcome="@sample.Result.Outcome">@sample.Result.Outcome</td>
+                        <td>
+                            @if (sample.Result.Failure == SensorFailure.None) { @reading }
+                            else
+                            {
+                                @FailureText(sample.Result.Failure)
+                                @if (reading != "—") { <small>@reading</small> }
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (history.BeforeOrdinal is { } before)
+        {
+            var window = _effectiveWindow;
+            <MudButton Size="Size.Small" Disabled="@_diagnosticsLoading" OnClick="() => LoadDiagnostics(window, before)">Older samples</MudButton>
+        }
+    }
+</section>
+
+<SensorHistorySummary Visible="_summaryVisible" VisibleChanged="visible => _summaryVisible = visible"
+                      Window="@(_metric is null ? _effectiveWindow : _window)"
+                      Point="@(_metric is null ? _selected : _rangeSummary)" Metric="_metric" />
+
+@code {
+    [Parameter, EditorRequired] public int TenantId { get; set; }
+    [Parameter, EditorRequired] public Guid SensorId { get; set; }
+    [Parameter] public RenderFragment? Header { get; set; }
+    [Parameter] public RenderFragment? AlertConditions { get; set; }
+
+    private CancellationTokenSource? _chartRequest, _diagnosticsRequest;
+    private SensorHistoryWindow _window, _effectiveWindow;
+    private int? _presetHours = 24;
+    private SensorAvailabilityPoint[] _points = [];
+    private SensorAvailabilityPoint? _rangeSummary, _selected;
+    private SensorHistoryPage? _history;
+    private SensorMetric? _metric;
+    private bool _chartLoading, _diagnosticsLoading, _summaryVisible;
+    private string? _chartError, _diagnosticsError;
+
+    protected override Task OnInitializedAsync() => Refresh();
+
+    private Task Refresh() => LoadWindow(_presetHours is { } hours ? SensorHistoryWindow.Preset(hours, Clock.GetUtcNow()) : _window);
+
+    private Task ApplyPreset(int hours)
+    {
+        _presetHours = hours;
+        return Refresh();
+    }
+
+    private Task ApplyWindow(SensorHistoryWindow window)
+    {
+        _presetHours = null;
+        return LoadWindow(window);
+    }
+
+    private Task LoadWindow(SensorHistoryWindow window)
+    {
+        _window = window;
+        _selected = null;
+        _summaryVisible = false;
+        return Task.WhenAll(LoadCharts(window), LoadDiagnostics(window));
+    }
+
+    private async Task LoadCharts(SensorHistoryWindow window)
+    {
+        CancelRequest(_chartRequest);
+        _chartRequest = new();
+        var ct = _chartRequest.Token;
+        _chartLoading = true;
+        _chartError = null;
+        _points = [];
+        _rangeSummary = null;
+        try
+        {
+            var buckets = Api.AvailabilityAsync(TenantId, SensorId, window.FromUtc, window.ToExclusiveUtc, ct);
+            var summary = Api.AvailabilityAsync(TenantId, SensorId, window.FromUtc, window.ToExclusiveUtc, ct, points: 1);
+            await Task.WhenAll(buckets, summary);
+            ct.ThrowIfCancellationRequested();
+            _points = await buckets;
+            _rangeSummary = (await summary).SingleOrDefault();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (HttpRequestException error) { if (!ct.IsCancellationRequested) _chartError = error.Message; }
+        finally { if (!ct.IsCancellationRequested) _chartLoading = false; }
+    }
+
+    private async Task LoadDiagnostics(SensorHistoryWindow window, long? before = null)
+    {
+        if (before is not null && (_diagnosticsLoading || _history?.BeforeOrdinal != before || _effectiveWindow != window)) return;
+        CancelRequest(_diagnosticsRequest);
+        _diagnosticsRequest = new();
+        var ct = _diagnosticsRequest.Token;
+        _effectiveWindow = window;
+        _diagnosticsLoading = true;
+        _diagnosticsError = null;
+        if (before is null) _history = null;
+        try
+        {
+            var page = await Api.HistoryAsync(TenantId, SensorId, window.FromUtc, window.ToExclusiveUtc, before, ct);
+            ct.ThrowIfCancellationRequested();
+            _history = page;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (HttpRequestException error) { if (!ct.IsCancellationRequested) _diagnosticsError = error.Message; }
+        finally { if (!ct.IsCancellationRequested) _diagnosticsLoading = false; }
+    }
+
+    private Task SelectBucket(SensorAvailabilityPoint point)
+    {
+        if (!_points.Contains(point)) return Task.CompletedTask;
+        _metric = null;
+        _summaryVisible = true;
+        if (_selected == point && _diagnosticsError is null) return Task.CompletedTask;
+        _selected = point;
+        return LoadDiagnostics(SensorHistoryWindow.ForBucket(point));
+    }
+
+    private Task ClearSelection()
+    {
+        _selected = null;
+        _summaryVisible = false;
+        return LoadDiagnostics(_window);
+    }
+
+    private void InspectMetric(SensorMetric metric)
+    {
+        _metric = metric;
+        _summaryVisible = true;
+    }
+
+    private string AxisTime(DateTimeOffset instant) =>
+        instant.ToString(_window.ToExclusiveUtc - _window.FromUtc > TimeSpan.FromDays(1) ? "dd MMM HH:mm" : "HH:mm");
+
+    private static string Pressed(bool value) => value ? "true" : "false";
+
+    private static string AvailabilityState(SensorAvailabilityPoint point) =>
+        point.Down > 0 ? "Down" : point.Up == 0 ? "Unknown" : point.Unknown > 0 ? "Partial" : "Up";
+
+    private static string BucketLabel(SensorAvailabilityPoint point, string state) =>
+        $"{SensorHistoryWindow.ForBucket(point).Display}. {state}. {point.Up} up, {point.Down} down, {point.Unknown} unknown.";
+
+    private static double ScaleStep(double maximum)
+    {
+        if (maximum < 3) return 1;
+        var target = maximum / 3;
+        var magnitude = Math.Pow(10, Math.Floor(Math.Log10(target)));
+        return Math.Ceiling(target / magnitude) * magnitude;
+    }
+
+    private static string BarHeight(SensorAvailabilityPoint point, double scale) => point.P95Milliseconds is { } value
+        ? "--height:" + (value / scale * 100).ToString("0.##", CultureInfo.InvariantCulture) + "%" : "";
 
     public static string Measurement(SensorProbeResult? result)
     {
         var measurements = result?.Measurements;
         if (measurements is null) return "—";
         if (measurements.HttpStatus is { } status)
-            return measurements.TotalMilliseconds is { } elapsed ? $"HTTP {status} · {elapsed:0.#} ms" : $"HTTP {status}";
-        if (measurements.CertificateDaysRemaining is { } remaining) return $"{remaining:0.#} days remaining";
-        if (measurements.DnsAnswers is { } answers) return $"{answers} answers";
-        if ((measurements.RoundTripMilliseconds ?? measurements.ConnectMilliseconds ?? measurements.TotalMilliseconds) is { } time)
-            return $"{time:0.#} ms";
+            return measurements.TotalMilliseconds is { } elapsed ? $"HTTP {status} · {elapsed:0.##} ms" : $"HTTP {status}";
+        foreach (var channel in DiagnosticChannels)
+            if (measurements.Value(channel) is { } value) return $"{SensorMetric.ChannelName(channel)} · {SensorMetric.Format(value, SensorMetric.ChannelUnit(channel))}";
         return "—";
     }
+
+    private static readonly SensorChannel[] DiagnosticChannels =
+        [SensorChannel.CertificateDaysRemaining, SensorChannel.DnsAnswers, SensorChannel.RoundTripMilliseconds,
+         SensorChannel.ConnectMilliseconds, SensorChannel.TotalMilliseconds];
 
     public static string FailureText(SensorFailure failure) => failure switch
     {
@@ -85,6 +306,20 @@
         SensorFailure.CredentialUnavailable => "Credential unavailable",
         SensorFailure.Unsupported => "Probe type unavailable on this executor",
         SensorFailure.MissedDeadline => "Execution deadline elapsed",
+        SensorFailure.TimedOut => "Timed out",
+        SensorFailure.UnexpectedStatus => "Unexpected HTTP status",
         _ => failure.ToString()
     };
+
+    private static void CancelRequest(CancellationTokenSource? request)
+    {
+        request?.Cancel();
+        request?.Dispose();
+    }
+
+    public void Dispose()
+    {
+        CancelRequest(_chartRequest);
+        CancelRequest(_diagnosticsRequest);
+    }
 }

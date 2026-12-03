@@ -24,6 +24,16 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
     public async Task<SensorDefinition> GetAsync(int tenantId, Guid sensorId, CancellationToken ct) =>
         Definition(await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false));
 
+    public async Task<SensorDefinition> GetDetailsAsync(int tenantId, Guid sensorId, CancellationToken ct)
+    {
+        var definition = await GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        if (definition.Settings.Source.AgentId is not { } agentId) return definition;
+
+        var clientName = await ClientNames(tenantId).Where(agent => agent.AgentId == agentId)
+            .Select(agent => agent.FriendlyName ?? agent.Name ?? agent.HostName).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        return definition with { ClientName = clientName };
+    }
+
     public async Task<SensorDefinition> CreateAsync(int tenantId, SensorSettings settings, SensorAuthority authority,
         CancellationToken ct)
     {

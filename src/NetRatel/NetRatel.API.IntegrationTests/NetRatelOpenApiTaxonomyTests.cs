@@ -38,6 +38,14 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
         AssertTaxonomy(document.RootElement, factory.Services);
         Assert.DoesNotContain("Development Operator Tools", ReadTagNames(document.RootElement));
         AssertRepresentativeOperations(document.RootElement.GetProperty("paths"));
+        var schemas = document.RootElement.GetProperty("components").GetProperty("schemas");
+        var availability = schemas.GetProperty("SensorAvailabilityPoint").GetProperty("properties");
+        Assert.True(availability.TryGetProperty("latestDurationMilliseconds", out _));
+        Assert.True(availability.TryGetProperty("durationSampleCount", out _));
+        Assert.True(availability.TryGetProperty("compressedGapCount", out _));
+        var links = schemas.GetProperty("SensorAlertLink").GetProperty("properties");
+        Assert.True(links.TryGetProperty("conditionId", out _));
+        Assert.True(links.TryGetProperty("trackingNumber", out _));
 
         using var regenerated = JsonDocument.Parse(await api.GetStringAsync(ApiDocumentPath));
         foreach (var key in new[] { "tags", "x-tagGroups", "paths" })
