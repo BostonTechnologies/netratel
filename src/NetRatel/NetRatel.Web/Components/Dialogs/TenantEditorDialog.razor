@@ -43,6 +43,7 @@
                     <option value="3">HA Groups</option>
                     <option value="4">Metrics</option>
                     <option value="5">Secrets &amp; credentials</option>
+                    @if (IsEditMode) { <option value="6">Remote Support</option> }
                 </select>
             </label>
             <MudForm @ref="_form">
@@ -192,6 +193,15 @@
                             <TenantSecretProviderEditor @key="TenantId" TenantId="TenantId" Active="@(Section == VaultSection)" DraftChanged="VaultDraftChanged" />
                         }
                     </MudTabPanel>
+                    @if (IsEditMode)
+                    {
+                        <MudTabPanel Text="Remote Support">
+                            @if (TenantId > 0 && _remoteSupportOpened)
+                            {
+                                <RemoteSupportSettingsEditor @key="TenantId" TenantId="TenantId" />
+                            }
+                        </MudTabPanel>
+                    }
                 </MudTabs>
             </MudForm>
             }
@@ -210,9 +220,9 @@
 
     <DialogActions>
         <MudButton Variant="Variant.Text" OnClick="CancelAsync" Disabled="@(_metricsSaving || _vaultSaving || _confirmingDrafts)">
-            @(ScopedMetricsTenant is null && Section != VaultSection ? "Cancel tenant changes" : "Close")
+            @(ScopedMetricsTenant is null && Section != VaultSection && Section != RemoteSupportSection ? "Cancel tenant changes" : "Close")
         </MudButton>
-        @if (ScopedMetricsTenant is null)
+        @if (ScopedMetricsTenant is null && Section != RemoteSupportSection)
         {
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SubmitAsync" Disabled="@(_metricsSaving || _vaultSaving || _confirmingDrafts)">
                 @(IsEditMode ? Section == VaultSection ? "Save tenant" : "Save tenant changes" : "Create Tenant")
@@ -235,6 +245,7 @@
     private bool _pinTargetVersion;
     private const int MetricsSection = 4;
     private const int VaultSection = 5;
+    private const int RemoteSupportSection = 6;
     private int _section;
     private int Section
     {
@@ -246,11 +257,13 @@
             _groupsOpened |= value == 3;
             _metricsOpened |= value == MetricsSection;
             _vaultOpened |= value == VaultSection;
+            _remoteSupportOpened |= value == RemoteSupportSection;
         }
     }
     private bool _groupsOpened, _groupDirty, _inventoryOpened;
     private bool _metricsOpened, _metricsDirty, _metricsSaving, _confirmingDrafts;
     private bool _vaultOpened, _vaultDirty, _vaultSaving;
+    private bool _remoteSupportOpened;
     private int TenantId => ScopedMetricsTenant?.TenantId ?? (IsEditMode ? Tenant?.TenantId ?? 0 : 0);
     private RenderFragment MetricsEditor => @<MetricHistorySettingsEditor @key="TenantId" TenantId="TenantId"
         Active="@(ScopedMetricsTenant is not null || Section == MetricsSection)" DraftChanged="MetricsDraftChanged" />;

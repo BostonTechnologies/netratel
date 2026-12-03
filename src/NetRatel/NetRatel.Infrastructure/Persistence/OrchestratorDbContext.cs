@@ -5,6 +5,7 @@ using NetRatel.Infrastructure.Flows;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.ServiceIdentity;
 using NetRatel.Infrastructure.SystemPairing;
+using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Infrastructure.Persistence;
 
@@ -289,6 +290,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
 
         modelBuilder.Entity<Agent>(entity =>
         {
+            entity.Property(x => x.RemoteSupportMode).IsConcurrencyToken();
             entity.ToTable("Agents");
             entity.HasKey(x => x.Id);
             entity.HasQueryFilter(x => x.SupersededAtUtc == null && x.DeletedAtUtc == null);
@@ -1049,6 +1051,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
 
         modelBuilder.Entity<Tenant>(entity =>
         {
+            entity.Property(x => x.RemoteSupportMode).HasDefaultValue(RemoteSupportAccessMode.Disabled).IsConcurrencyToken();
             entity.ToTable("Tenants");
             entity.HasQueryFilter(x => x.DeletedAtUtc == null);
             entity.HasKey(x => x.Id);

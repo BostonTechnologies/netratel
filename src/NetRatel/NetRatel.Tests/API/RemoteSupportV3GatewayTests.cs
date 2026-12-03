@@ -12,17 +12,18 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Akka.RemoteSupport;
 using NetRatel.API.Endpoints;
 using NetRatel.API.Gateway;
 using NetRatel.API.Services.RemoteSupport;
+using NetRatel.Application.Events;
 using NetRatel.Application.Presence;
 using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Identity.Branding;
+using NetRatel.Infrastructure.Events;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Tests.Infrastructure;
@@ -48,9 +49,17 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         var system = ActorSystem.Create("remote-support-v3-transport-test");
         try
         {
-            await using var app = await BuildAppAsync(client, agent, system, ct, attendedControl: true);
+            await using var app = await BuildAppAsync(client, agent, system, ct, RemoteSupportAccessMode.Disabled);
             using var http = app.GetTestClient();
             http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+            var settingsPath = $"/api/v2/tenants/{client.TenantId}/remote-support/settings";
+            var settings = (await http.GetFromJsonAsync<RemoteSupportSettings>(settingsPath, ct))!;
+            Assert.True(settings.HttpsConfigured);
+            Assert.Equal(RemoteSupportAccessMode.Disabled, settings.TenantMode);
+            Assert.Equal(RemoteSupportAccessMode.Disabled, Assert.Single(settings.Devices).EffectiveMode);
+            using (var enabled = await http.PutAsJsonAsync(settingsPath,
+                new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.AttendedControl, settings.TenantMode), ct))
+                Assert.Equal(HttpStatusCode.NoContent, enabled.StatusCode);
             var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
             var presence = Assert.IsType<TestPresence>(app.Services.GetRequiredService<IClientPresenceRouter>());
             presence.Capabilities = [RemoteSupportV3Readiness.Capability(RemoteSupportV3Readiness.IntegrityFailed)];
@@ -97,15 +106,17 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             Assert.False(opened.ControlAvailable);
             Assert.Equal(RemoteSupportV3Readiness.ControlSessionNotReady, opened.ControlUnavailableReason);
             var sessionPath = $"{path}/sessions/{opened.Id:D}";
-            var policy = Assert.IsType<TestPolicy>(app.Services.GetRequiredService<IOptionsMonitor<RemoteSupportV3Policy>>());
-            var enabledPolicy = policy.CurrentValue;
-            policy.CurrentValue = enabledPolicy with { SingleReplicaViewOnly = true };
+            using (var limited = await http.PutAsJsonAsync(settingsPath,
+                new UpdateRemoteSupportSettings(client.AgentId, RemoteSupportAccessMode.ViewOnly, null), ct))
+                Assert.Equal(HttpStatusCode.NoContent, limited.StatusCode);
             Assert.Equal(RemoteSupportV3Readiness.ControlPolicyDisabled,
                 (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
-            policy.CurrentValue = enabledPolicy with { EnabledControlTenantIds = [] };
-            Assert.Equal(RemoteSupportV3Readiness.ControlTenantDisabled,
-                (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
-            policy.CurrentValue = enabledPolicy;
+            using (var stale = await http.PutAsJsonAsync(settingsPath,
+                new UpdateRemoteSupportSettings(client.AgentId, null, RemoteSupportAccessMode.Disabled), ct))
+                Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+            using (var inherited = await http.PutAsJsonAsync(settingsPath,
+                new UpdateRemoteSupportSettings(client.AgentId, null, RemoteSupportAccessMode.ViewOnly), ct))
+                Assert.Equal(HttpStatusCode.NoContent, inherited.StatusCode);
             presence.Capabilities = [];
             Assert.Equal(RemoteSupportV3Readiness.UnsupportedClientVersion,
                 (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
@@ -276,7 +287,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         var system = ActorSystem.Create("remote-support-v3-repeated-requests");
         try
         {
-            await using var app = await BuildAppAsync(client, agent, system, ct, attendedControl: true);
+            await using var app = await BuildAppAsync(client, agent, system, ct, RemoteSupportAccessMode.AttendedControl);
             using var http = app.GetTestClient();
             http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
             var instance = Guid.NewGuid();
@@ -494,7 +505,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         Assert.Equal(["control_requested", "control_granted", "control_released"], transitions);
     }
 
-    private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system, CancellationToken ct, bool attendedControl = false)
+    private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system,
+        CancellationToken ct, RemoteSupportAccessMode initialAccess)
     {
         var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
         var builder = WebApplication.CreateBuilder();
@@ -502,6 +514,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection));
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
+        builder.Configuration["Branding:SiteUrl"] = Origin;
         builder.Services.Configure<DeploymentBrandingOptions>(builder.Configuration.GetSection(DeploymentBrandingOptions.SectionName));
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddNetRatelRemoteSupportLifecycle();
@@ -513,19 +526,15 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         builder.Services.AddSingleton<RemoteSupportV3Runtime>();
         builder.Services.AddSingleton<RemoteSupportV3Relay>();
         builder.Services.AddSingleton<RemoteSupportV3ControlRelay>();
-        builder.Services.AddSingleton<IOptionsMonitor<RemoteSupportV3Policy>>(new TestPolicy(new()
-        {
-            Enabled = true, SingleReplicaViewOnly = !attendedControl, SingleReplicaAttendedControl = attendedControl,
-            EnabledTenantIds = [client.TenantId], EnabledControlTenantIds = attendedControl ? [client.TenantId] : [],
-            ViewerOrigin = Origin
-        }));
+        builder.Services.AddScoped<IEventRecorder, OutboxEventRecorder>();
+        builder.Services.AddSingleton<ICorrelationContext, SettingsCorrelation>();
         builder.Services.AddSingleton<IRemoteSupportV3Authority>(services =>
         {
             var store = services.GetRequiredService<RemoteSupportLifecycleStore>();
-            var policy = services.GetRequiredService<IOptionsMonitor<RemoteSupportV3Policy>>();
-            var props = RemoteSupportSessionActor.V3Props(store, store, () => policy.CurrentValue, TimeSpan.FromSeconds(3), false);
+            var policy = services.GetRequiredService<IRemoteSupportV3PolicySource>();
+            var props = RemoteSupportSessionActor.V3Props(store, store, policy, TimeSpan.FromSeconds(3), false);
             var router = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(store, null, props));
-            return new AkkaRemoteSupportV3Authority(new FixedRegion(router), store, policy, TimeSpan.FromSeconds(3));
+            return new AkkaRemoteSupportV3Authority(new FixedRegion(router), store, TimeSpan.FromSeconds(3));
         });
         builder.Services.AddGrpc();
         builder.Services.AddAuthentication("FixtureCookie").AddCookie("FixtureCookie", options =>
@@ -540,13 +549,19 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         {
             options.AddPolicy("AgentGatewayAccess", policy => policy.RequireClaim("role", "agent"));
             options.AddPolicy("RemoteSupportOperator", policy => policy.RequireAuthenticatedUser());
+            options.AddPolicy("InstanceAdministrator", policy => policy.RequireClaim("sid", OperatorSession));
+            options.AddPolicy("InteractiveAccount", policy => policy.RequireAuthenticatedUser());
         });
 
         var app = builder.Build();
         await using (var scope = app.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-            db.Tenants.Add(new Tenant { Id = client.TenantId, Name = "Synthetic tenant" });
+            db.Tenants.Add(new Tenant
+            {
+                Id = client.TenantId, Name = "Synthetic tenant",
+                RemoteSupportMode = initialAccess
+            });
             db.Agents.Add(new Agent { Id = client.AgentId, TenantId = client.TenantId });
             await db.SaveChangesAsync(ct);
         }
@@ -570,6 +585,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         app.UseWebSockets();
         app.UseAuthorization();
         app.MapAgentRemoteSupportV3Endpoints();
+        app.MapRemoteSupportSettingsEndpoints();
         app.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
         app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess");
         app.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess");
@@ -583,11 +599,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         public Task<IActorRef> GetAsync(CancellationToken cancellationToken = default) => Task.FromResult(router);
     }
 
-    private sealed class TestPolicy(RemoteSupportV3Policy policy) : IOptionsMonitor<RemoteSupportV3Policy>
+    private sealed class SettingsCorrelation : ICorrelationContext
     {
-        public RemoteSupportV3Policy CurrentValue { get; set; } = policy;
-        public RemoteSupportV3Policy Get(string? name) => CurrentValue;
-        public IDisposable? OnChange(Action<RemoteSupportV3Policy, string?> listener) => null;
+        public string? Current => "remote-support-test";
+        public string GetOrCreate() => "remote-support-test";
     }
 
     private sealed class TestOperatorAccess : IEffectiveAccessService

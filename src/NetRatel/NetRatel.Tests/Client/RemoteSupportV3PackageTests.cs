@@ -2,21 +2,12 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NetRatel.Client.Service.RemoteSupport.V3;
-using NetRatel.Shared.Contracts.RemoteSupport;
 using Xunit;
 
 namespace NetRatel.Tests.Client;
 
 public sealed class RemoteSupportV3PackageTests
 {
-    [Theory]
-    [InlineData(null, RemoteSupportV3Readiness.ClientDisabled)]
-    [InlineData("false", RemoteSupportV3Readiness.ClientDisabled)]
-    [InlineData("invalid", RemoteSupportV3Readiness.InvalidClientConfiguration)]
-    [InlineData("true", RemoteSupportV3Readiness.Ready)]
-    public void OnlyExplicitValidEnablementEnablesTheCanary(string? configured, string expected) =>
-        Assert.Equal(expected, RemoteSupportV3Host.ReadConfiguration(configured));
-
     [Fact]
     public void ManifestBindsTheExecutableToThePackagedVersionAndSource()
     {

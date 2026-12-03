@@ -11,11 +11,11 @@ public sealed partial class RemoteSupportSessionActor
     private bool _v3HasReservation;
 
     internal static Props V3Props(
-        IRemoteSupportLifecycleStore legacyStore, IRemoteSupportV3LifecycleStore store, Func<RemoteSupportV3Policy> policy,
+        IRemoteSupportLifecycleStore legacyStore, IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
         TimeSpan operationTimeout, bool clustered) =>
         global::Akka.Actor.Props.Create(() => new RemoteSupportSessionActor(legacyStore, store, policy, operationTimeout, clustered));
 
-    private void RegisterV3(IRemoteSupportV3LifecycleStore store, Func<RemoteSupportV3Policy> policy,
+    private void RegisterV3(IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
         TimeSpan operationTimeout, bool clustered)
     {
         Context.SetReceiveTimeout(TimeSpan.FromMinutes(2));
@@ -26,7 +26,8 @@ public sealed partial class RemoteSupportSessionActor
             deadline.CancelAfter(operationTimeout);
             try
             {
-                replyTo.Tell(await HandleV3Async(message, store, policy(), deadline.Token));
+                var access = await policy.ReadAsync(message.Session.TenantId, message.Session.AgentId, deadline.Token);
+                replyTo.Tell(await HandleV3Async(message, store, access, deadline.Token));
             }
             catch (Exception exception)
             {
@@ -37,7 +38,8 @@ public sealed partial class RemoteSupportSessionActor
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
             deadline.CancelAfter(operationTimeout);
-            await HandleV3Async(new ExpireRemoteSupportV3(message.Session), store, policy(), deadline.Token);
+            var access = await policy.ReadAsync(message.Session.TenantId, message.Session.AgentId, deadline.Token);
+            await HandleV3Async(new ExpireRemoteSupportV3(message.Session), store, access, deadline.Token);
         });
         Receive<ReceiveTimeout>(_ =>
         {
@@ -105,7 +107,7 @@ public sealed partial class RemoteSupportSessionActor
         CancellationToken cancellationToken)
     {
         var request = open.Request;
-        if (!policy.Allows(request.TenantId) || !RemoteSupportV3Transitions.IsValid(request) ||
+        if (!policy.AllowsView || !RemoteSupportV3Transitions.IsValid(request) ||
             open.Session.TenantId != request.TenantId || open.Session.AgentId != request.AgentId)
         {
             return new(RemoteSupportV3Disposition.Rejected);

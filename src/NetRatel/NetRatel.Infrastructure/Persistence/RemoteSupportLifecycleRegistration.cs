@@ -12,6 +12,7 @@ public static class RemoteSupportLifecycleRegistration
         services.TryAddSingleton<RemoteSupportLifecycleStore>();
         services.TryAddSingleton<IRemoteSupportLifecycleStore>(provider => provider.GetRequiredService<RemoteSupportLifecycleStore>());
         services.TryAddSingleton<IRemoteSupportV3LifecycleStore>(provider => provider.GetRequiredService<RemoteSupportLifecycleStore>());
+        services.TryAddSingleton<IRemoteSupportV3PolicySource>(provider => provider.GetRequiredService<RemoteSupportLifecycleStore>());
         return services;
     }
 }

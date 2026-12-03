@@ -202,10 +202,10 @@ internal static class AgentRemoteSupportV3Endpoints
         var client = new ClientKey(tenantId, agentId);
         var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
-        if (OriginMismatch(http, admission))
+        if (await OriginMismatchAsync(http, admission, ct).ConfigureAwait(false))
             return Failure("viewer_origin_mismatch", StatusCodes.Status409Conflict);
         var view = runtime.FindView(new(tenantId, agentId, sessionId));
-        if (!admission.Allows(tenantId) || view is null ||
+        if (!await admission.AllowsViewAsync(client, ct).ConfigureAwait(false) || view is null ||
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
             return Results.NotFound();
 
@@ -228,7 +228,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (login is null || !await admission.HasControlPermissionAsync(login, client, ct).ConfigureAwait(false))
             return Results.Forbid();
-        if (OriginMismatch(http, admission))
+        if (await OriginMismatchAsync(http, admission, ct).ConfigureAwait(false))
             return Failure("viewer_origin_mismatch", StatusCodes.Status409Conflict);
 
         var view = runtime.FindView(new(tenantId, agentId, sessionId));
@@ -238,7 +238,7 @@ internal static class AgentRemoteSupportV3Endpoints
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
             return Results.NotFound();
 
-        if (admission.ControlPolicyBlocker(tenantId) is { } policy)
+        if (await admission.ControlPolicyBlockerAsync(client, ct).ConfigureAwait(false) is { } policy)
             return Failure(policy, StatusCodes.Status403Forbidden);
         var ticket = view.IssueControlTicket(login.Operator, instance);
         return ticket is null ? Failure(view.GetControlBlocker(login.Operator) ?? RemoteSupportV3Readiness.ControlSessionNotReady,
@@ -251,7 +251,7 @@ internal static class AgentRemoteSupportV3Endpoints
         http.Response.Headers.CacheControl = "no-store";
         var client = new ClientKey(tenantId, agentId);
         var login = await admission.ReadLoginAsync(http).ConfigureAwait(false);
-        if (!http.WebSockets.IsWebSocketRequest || !admission.AllowsOrigin(http.Request.Headers.Origin.ToString()) ||
+        if (!http.WebSockets.IsWebSocketRequest || !await admission.AllowsOriginAsync(http.Request.Headers.Origin.ToString(), ct).ConfigureAwait(false) ||
             login is null || !await admission.IsControlAuthorizedAsync(login, client, ct).ConfigureAwait(false))
         {
             http.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -290,7 +290,7 @@ internal static class AgentRemoteSupportV3Endpoints
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, RemoteSupportV3Relay relay, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (!http.WebSockets.IsWebSocketRequest || !admission.AllowsOrigin(http.Request.Headers.Origin.ToString()))
+        if (!http.WebSockets.IsWebSocketRequest || !await admission.AllowsOriginAsync(http.Request.Headers.Origin.ToString(), ct).ConfigureAwait(false))
         {
             http.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -303,7 +303,7 @@ internal static class AgentRemoteSupportV3Endpoints
             return;
         }
         var view = runtime.FindView(new(tenantId, agentId, sessionId));
-        if (!admission.Allows(tenantId) || view?.Session.Operator != login.Operator ||
+        if (!await admission.AllowsViewAsync(client, ct).ConfigureAwait(false) || view?.Session.Operator != login.Operator ||
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
         {
             http.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -335,8 +335,8 @@ internal static class AgentRemoteSupportV3Endpoints
             return (null, code);
         }
 
-        if (admission.PolicyBlocker(client.TenantId) is { } policy) return Blocked(policy);
-        if (OriginMismatch(http, admission)) return Blocked("viewer_origin_mismatch");
+        if (await admission.PolicyBlockerAsync(client, ct).ConfigureAwait(false) is { } policy) return Blocked(policy);
+        if (await OriginMismatchAsync(http, admission, ct).ConfigureAwait(false)) return Blocked("viewer_origin_mismatch");
         var presence = await admission.GetPresenceAsync(client, ct).ConfigureAwait(false);
         if (!presence.IsAuthoritative || presence.Status != ClientPresenceStatus.Online) return Blocked("client_offline");
         if (RemoteSupportV3Readiness.ClientBlocker(presence.Capabilities) is { } clientBlocker)
@@ -346,8 +346,9 @@ internal static class AgentRemoteSupportV3Endpoints
             ? (edge, null) : Blocked("client_gateway_unavailable");
     }
 
-    private static bool OriginMismatch(HttpContext http, RemoteSupportV3Admission admission) =>
-        http.Request.Headers.Origin.ToString() is { Length: > 0 } origin && !admission.AllowsOrigin(origin);
+    private static async Task<bool> OriginMismatchAsync(HttpContext http, RemoteSupportV3Admission admission, CancellationToken ct) =>
+        http.Request.Headers.Origin.ToString() is { Length: > 0 } origin &&
+        !await admission.AllowsOriginAsync(origin, ct).ConfigureAwait(false);
 
     private static async Task<RemoteSupportV3SessionView> GetStatusAsync(RemoteSupportV3Session snapshot, HttpContext http,
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, RemoteSupportV3Login login, CancellationToken ct)
@@ -368,7 +369,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var client = new ClientKey(snapshot.Key.TenantId, snapshot.Key.AgentId);
         if (!await admission.HasControlPermissionAsync(login, client, ct).ConfigureAwait(false))
             return RemoteSupportV3Readiness.ControlPermissionRequired;
-        if (admission.ControlPolicyBlocker(client.TenantId) is { } policy) return policy;
+        if (await admission.ControlPolicyBlockerAsync(client, ct).ConfigureAwait(false) is { } policy) return policy;
         var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         if (reason is not null) return reason;
         if (edge is not { AttendedInput: true }) return RemoteSupportV3Readiness.ClientInputUnsupported;

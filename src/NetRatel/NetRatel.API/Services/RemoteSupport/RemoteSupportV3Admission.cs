@@ -7,7 +7,6 @@ using Akka.Cluster;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using NetRatel.API.Security.Local;
 using NetRatel.Akka.Configuration;
 using NetRatel.Application.Presence;
@@ -26,7 +25,7 @@ internal sealed record RemoteSupportV3Login(RemoteSupportV3Operator Operator, Cl
 }
 
 internal sealed class RemoteSupportV3Admission(
-    IOptionsMonitor<RemoteSupportV3Policy> policy,
+    IRemoteSupportV3PolicySource policy,
     IServiceScopeFactory scopeFactory,
     IClientPresenceRouter presence,
     IConfiguration configuration,
@@ -35,28 +34,40 @@ internal sealed class RemoteSupportV3Admission(
     NetRatelAkkaOptions? akkaOptions = null,
     ActorSystem? actorSystem = null)
 {
-    public bool Allows(int tenantId) => PolicyBlocker(tenantId) is null;
+    public bool TopologySupported => akkaOptions?.Cluster.IsClustered != true ||
+        actorSystem is not null && Cluster.Get(actorSystem).State.Members.Count == 1;
 
-    public string? PolicyBlocker(int tenantId) => PolicyBlocker(tenantId, policy.CurrentValue);
+    public async Task<bool> AllowsViewAsync(ClientKey client, CancellationToken ct) =>
+        await PolicyBlockerAsync(client, ct).ConfigureAwait(false) is null;
 
-    private string? PolicyBlocker(int tenantId, RemoteSupportV3Policy current)
+    public Task<string?> PolicyBlockerAsync(ClientKey client, CancellationToken ct) =>
+        GetPolicyBlockerAsync(client, control: false, ct);
+
+    private async Task<string?> GetPolicyBlockerAsync(ClientKey client, bool control, CancellationToken ct)
     {
-        if (!current.Enabled) return "server_disabled";
-        if (!current.Allows(tenantId)) return "tenant_disabled";
-        if ((!current.SingleReplicaViewOnly && !current.SingleReplicaAttendedControl) ||
-            (akkaOptions?.Cluster.IsClustered == true &&
-             (actorSystem is null || Cluster.Get(actorSystem).State.Members.Count > 1)))
-            return "unsupported_topology";
-        return RemoteSupportV3Protocol.ParseHttpsOrigin(current.ViewerOrigin) is null ? "invalid_viewer_origin" : null;
+        if (!TopologySupported) return "unsupported_topology";
+        var current = await policy.ReadAsync(client.TenantId, client.AgentId, ct).ConfigureAwait(false);
+        if (!current.AllowsView) return "tenant_disabled";
+        if (control && !current.AllowsControl) return RemoteSupportV3Readiness.ControlPolicyDisabled;
+        return await GetViewerOriginAsync(ct).ConfigureAwait(false) is null ? "invalid_viewer_origin" : null;
     }
 
     public void LogBlocker(ClientKey client, string reason) =>
         logger.LogDebug("Remote Support V3 readiness blocked for tenant {TenantId}, agent {AgentId}. Reason={ReadinessCode}",
             client.TenantId, client.AgentId, reason);
 
-    public bool AllowsOrigin(string origin) =>
+    public async Task<bool> AllowsOriginAsync(string origin, CancellationToken ct) =>
         RemoteSupportV3Protocol.ParseHttpsOrigin(origin) is { } candidate &&
-        candidate.Equals(RemoteSupportV3Protocol.ParseHttpsOrigin(policy.CurrentValue.ViewerOrigin));
+        candidate.Equals(await GetViewerOriginAsync(ct).ConfigureAwait(false));
+
+    public async Task<Uri?> GetViewerOriginAsync(CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var branding = scope.ServiceProvider.GetRequiredService<IDeploymentBrandingService>();
+        var effective = await branding.GetEffectiveAsync(ct).ConfigureAwait(false);
+        return Uri.TryCreate(effective.SiteUrl.Value, UriKind.Absolute, out var site)
+            ? RemoteSupportV3Protocol.ParseHttpsOrigin(site.GetLeftPart(UriPartial.Authority)) : null;
+    }
 
     public Task<ClientPresenceSnapshot> GetPresenceAsync(ClientKey client, CancellationToken ct) =>
         presence.GetSnapshotAsync(client, ct);
@@ -129,21 +140,13 @@ internal sealed class RemoteSupportV3Admission(
             select agent.Id).AnyAsync(ct).ConfigureAwait(false);
     }
 
-    public bool AllowsControl(int tenantId) => ControlPolicyBlocker(tenantId) is null;
-
-    public string? ControlPolicyBlocker(int tenantId)
-    {
-        var current = policy.CurrentValue;
-        var blocker = PolicyBlocker(tenantId, current);
-        if (blocker is not null) return blocker;
-        if (current.AllowsControl(tenantId)) return null;
-        return current.SingleReplicaAttendedControl && !current.SingleReplicaViewOnly
-            ? RemoteSupportV3Readiness.ControlTenantDisabled : RemoteSupportV3Readiness.ControlPolicyDisabled;
-    }
+    public Task<string?> ControlPolicyBlockerAsync(ClientKey client, CancellationToken ct) =>
+        GetPolicyBlockerAsync(client, control: true, ct);
 
     public async Task<bool> IsControlAuthorizedAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
     {
-        if (!AllowsControl(client.TenantId) || !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
+        if (await ControlPolicyBlockerAsync(client, ct).ConfigureAwait(false) is not null ||
+            !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
             return false;
 
         return await HasControlPermissionAsync(login, client, ct).ConfigureAwait(false);

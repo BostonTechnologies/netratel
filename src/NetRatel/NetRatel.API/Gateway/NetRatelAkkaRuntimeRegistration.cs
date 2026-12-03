@@ -54,10 +54,6 @@ public static class NetRatelAkkaRuntimeRegistration
                 options.HeartbeatTimeout, options.AskTimeout).Validate();
         });
         services.AddNetRatelClientServicesPersistence();
-        services.AddOptions<RemoteSupportV3Policy>()
-            .Bind(configuration.GetSection(RemoteSupportV3Policy.SectionName))
-            .Validate(policy => policy.IsValid, "Remote Support V3 deadlines are outside the supported bounds.")
-            .ValidateOnStart();
         services.TryAddSingleton<RemoteSupportV3Admission>();
         services.TryAddSingleton<RemoteSupportV3Runtime>();
         services.TryAddSingleton<RemoteSupportV3Relay>();

@@ -226,14 +226,14 @@ V2 follows the enrolled Client's advertised capabilities and platform; provider
 handover remains governed by the `RemoteSupport:Handover` policy. Terminal
 support depends on the Client host's available shell/PTY capabilities.
 
-### Attended Windows support canary
+### Attended Windows support
 
 Install or upgrade the Windows x64 Client using the authorized Fleet installer
 or the supported Client update path. These paths verify the release archive
 before installing it. The LocalSystem service checks the protected install
 layout and compares its executable to the SHA-256 in the packaged manifest.
-The same executable launches the view-only helper in the exact chosen Windows
-logon. The signed-in user grants consent and can end sharing locally.
+The same executable launches the support helper in the exact chosen Windows
+logon after approval. The signed-in user grants consent and can end sharing locally.
 
 The helper uses native Win32 controls and scales with the Windows DPI context.
 Windows 10 version 1703 or later and equivalent Server builds use per-monitor
@@ -250,25 +250,20 @@ controls. [Windows App SDK system requirements](https://learn.microsoft.com/wind
 | Windows Server 2012 R2 or 2012 with a graphical installation | Requires applicable Microsoft ESU coverage and .NET 10 support | NOT RUN |
 | Windows Server Core and Windows Server 2008/R2 | Outside the V3 interactive desktop scope | NOT RUN |
 
-Verify the specific edition, servicing channel and current support before a
-canary. The Client's runtime eligibility and its graphical desktop acceptance
+Verify the specific edition, servicing channel and current support before testing. The Client's runtime eligibility and its graphical desktop acceptance
 are independent. [.NET 10 supported operating systems](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)
 
-From a checkout of the same release, run the following from the repository
-root in an elevated Windows PowerShell session on that Client. The script
-checks the installed artifact, writes the per-service enable option, and restarts
-the Client without a prompt.
+The supported Client service advertises Remote Support automatically. Set the
+tenant and device access in [NetRatel settings](../deployment/CONFIGURATION.md#attended-windows-remote-support).
+To inspect startup and support logs, run the following in PowerShell on the Client.
 
 ```powershell
-& .\tools\testing\Set-RemoteSupportV3Canary.ps1 -Mode Enable
-& .\tools\testing\Set-RemoteSupportV3Canary.ps1 -Mode Check
 Get-ChildItem "$env:ProgramData\NetRatel\logs" -Filter 'netratel-client-*.log' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
     Select-String -Pattern 'Remote Support V3' | Select-Object -Last 10
 ```
 
 Use your configured Client log folder if it differs from the installer default.
-The script's package readiness reports the executable and installation checks.
 The running service logs `Remote Support V3 readiness=ready` and
 `Remote Support V3 control gateway admitted`. With an active console or RDP
 logon, look for `Remote Support V3 inventory sent` with an `eligibleSessions`
@@ -280,23 +275,16 @@ disconnect, retry and inventory events.
 The support dialog shows the current blocker. For an unsafe installation or
 digest mismatch, repair using the official Windows installer or verified
 recovery package. Use an enrolled HTTPS gateway and the
-[API canary configuration](../deployment/CONFIGURATION.md#attended-windows-remote-support-v3-canary).
-
-Existing `NetRatelCLIENT__RemoteSupport__V3__Enabled` process or machine
-environment settings still work. The supported script preserves the other service
-settings, supplies a service-specific override, and disables the legacy Remote
-Desktop POC for that service. Windows retains the override through reboot and the
-registered service update.
+[attended support configuration](../deployment/CONFIGURATION.md#attended-windows-remote-support).
 
 The consent prompt and sharing toolbar use native Win32 controls on Windows
 desktop and Windows Server with Desktop Experience. The toolbar opens near the
 top centre of the shared primary display without activating it. Drag its
 caption to reposition it. Closing the toolbar or selecting **Stop sharing**
-ends the session. For deployments with the attended control canary, an
-operator can request keyboard and mouse control after the first live frame.
+ends the session. An operator with permission can request keyboard and mouse control after the first live frame.
 Windows asks separately for approval and shows **Stop control** while the
 lease is active. Stopping control leaves the view open. See the
-[attended control canary setup](../deployment/CONFIGURATION.md#attended-keyboard-and-mouse-canary).
+[attended control setup](../deployment/CONFIGURATION.md#attended-keyboard-and-mouse-control).
 
 For interactive acceptance, open the support dialog from the card. Select the
 intended unlocked logon, allow consent, verify the first frame and live changes,
@@ -306,11 +294,7 @@ approved tenant. Record results again after restarting the service, rebooting
 Windows, and applying an authorized Client update. Run against the intended
 WAN ingress separately from a local-network check.
 
-Disable Client V3 and restart the service before rollback.
-
-```powershell
-& .\tools\testing\Set-RemoteSupportV3Canary.ps1 -Mode Disable
-```
+Disable Remote Support in the tenant or device settings before rollback.
 
 ### Shared HTTPS gateway routing
 

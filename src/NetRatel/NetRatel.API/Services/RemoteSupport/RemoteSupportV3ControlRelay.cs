@@ -39,13 +39,14 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
 
             using var active = CancellationTokenSource.CreateLinkedTokenSource(closed.Token, attempt.Token, agent.Token);
             active.CancelAfter(agent.Lifetime);
-            var monitor = MonitorAsync(view, login, attempt, active);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var monitor = MonitorAsync(view, login, attempt, started.Task, active);
             try
             {
                 if (!await IsAuthorizedAsync(view, login, active.Token).ConfigureAwait(false)) return;
                 await socket.SendAsync("NRC3"u8.ToArray().AsMemory(), WebSocketMessageType.Binary, true, active.Token)
                     .ConfigureAwait(false);
-                await SendInputAsync(socket, packet, pending, attempt, agent, active.Token).ConfigureAwait(false);
+                await SendInputAsync(socket, packet, pending, attempt, agent, started, active.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -101,7 +102,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
     }
 
     private async Task SendInputAsync(WebSocket socket, byte[] packet, Task<int> received, RemoteSupportV3ControlAttempt attempt,
-        RemoteSupportV3AgentInputConnection agent, CancellationToken ct)
+        RemoteSupportV3AgentInputConnection agent, TaskCompletionSource started, CancellationToken ct)
     {
         using var rate = new TokenBucketRateLimiter(new()
         {
@@ -114,7 +115,8 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         {
             while (!ct.IsCancellationRequested)
             {
-                var size = await received.WaitAsync(RemoteSupportV3ControlProtocol.InputTimeout, clock, ct).ConfigureAwait(false);
+                var timeout = sequence == 0 ? RemoteSupportV3ControlProtocol.ActivationTimeout : RemoteSupportV3ControlProtocol.InputTimeout;
+                var size = await received.WaitAsync(timeout, clock, ct).ConfigureAwait(false);
                 if (size == 0) return;
                 using var permit = rate.AttemptAcquire();
                 if (!permit.IsAcquired || size != packet.Length ||
@@ -134,6 +136,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                 exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
                 await agent.SendAsync(packet, input.Sequence, exchange.Token).ConfigureAwait(false);
                 sequence = input.Sequence;
+                started.TrySetResult();
                 BinaryPrimitives.WriteInt64LittleEndian(acknowledgement, sequence);
                 await socket.SendAsync(acknowledgement.AsMemory(), WebSocketMessageType.Binary, true, exchange.Token).ConfigureAwait(false);
                 received = RemoteSupportV3MediaWire.ReadViewerMessageAsync(socket, packet, ct);
@@ -152,7 +155,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
     }
 
     private async Task MonitorAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login,
-        RemoteSupportV3ControlAttempt attempt, CancellationTokenSource active)
+        RemoteSupportV3ControlAttempt attempt, Task started, CancellationTokenSource active)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
         try
@@ -161,7 +164,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             {
                 using var check = CancellationTokenSource.CreateLinkedTokenSource(active.Token);
                 check.CancelAfter(TimeSpan.FromSeconds(1));
-                if (!attempt.Attachment.Flow.HasFreshRender ||
+                if ((started.IsCompleted && !attempt.Attachment.Flow.HasFreshRender) ||
                     !await IsAuthorizedAsync(view, login, check.Token).ConfigureAwait(false))
                     break;
             }

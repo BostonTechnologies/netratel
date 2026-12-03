@@ -34,7 +34,9 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                 await RunControlAsync(presence, accessToken, retry, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-            catch (Exception exception) when (GatewayReconnectPolicy.IsRecoverable(exception))
+            catch (Exception exception) when (GatewayReconnectPolicy.IsRecoverable(exception) ||
+                exception is RpcException { StatusCode: StatusCode.PermissionDenied, Status.Detail:
+                    "tenant_disabled" or "invalid_viewer_origin" or "unsupported_topology" })
             {
                 if (ct.IsCancellationRequested) return;
                 var delay = retry.FailureDelay();

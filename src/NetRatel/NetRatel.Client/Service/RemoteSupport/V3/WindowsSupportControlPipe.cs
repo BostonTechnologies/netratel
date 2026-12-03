@@ -103,14 +103,14 @@ internal static class WindowsSupportControlPipe
             if (answer != LocalViewReply.Allowed) return;
 
             input.CancelAfter(RemoteSupportV3ControlProtocol.LeaseLifetime);
-            indicator.Begin(input);
             var released = false;
             using (var native = new WindowsSupportInput(capture))
             {
                 var sequence = 0L;
                 while (!input.IsCancellationRequested)
                 {
-                    await read.WaitAsync(RemoteSupportV3ControlProtocol.InputTimeout, input.Token).ConfigureAwait(false);
+                    var timeout = sequence == 0 ? RemoteSupportV3ControlProtocol.ActivationTimeout : RemoteSupportV3ControlProtocol.InputTimeout;
+                    await read.WaitAsync(timeout, input.Token).ConfigureAwait(false);
                     if (packet.AsSpan().IndexOfAnyExcept((byte)0) < 0)
                     {
                         released = true;
@@ -120,6 +120,7 @@ internal static class WindowsSupportControlPipe
                         current.Sequence != sequence + 1 || current.DisplayGeneration != 1)
                         throw new IOException("Remote input does not match this display.");
 
+                    if (sequence == 0) indicator.Begin(input);
                     input.Token.ThrowIfCancellationRequested();
                     try { native.Apply(current); }
                     catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception)

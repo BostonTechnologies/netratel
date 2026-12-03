@@ -5,7 +5,6 @@ using System.Security;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Win32;
 using NetRatel.Client.Service.Gateway;
 using NetRatel.Shared.Contracts.RemoteSupport;
@@ -41,23 +40,20 @@ internal static class RemoteSupportV3Host
         ? WindowsSupportViewHelper.RunAsync(name, token)
         : Task.FromResult(2);
 
-    public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options, IConfiguration configuration,
+    public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options,
         bool serviceMode, bool legacyMode, Action<string> log)
     {
         if (!OperatingSystem.IsWindows()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
-        var result = CreateWindowsExtension(options, configuration[ClientConfigurationLoader.RemoteSupportV3Enabled],
-            serviceMode, legacyMode, log);
+        var result = CreateWindowsExtension(options, serviceMode, legacyMode, log);
         log($"Remote Support V3 readiness={result.Readiness}.");
         return result;
     }
 
     [SupportedOSPlatform("windows")]
     private static (GatewayPresenceExtension? Gateway, string Readiness) CreateWindowsExtension(
-        GatewayClientOptions options, string? setting, bool serviceMode, bool legacyMode, Action<string> log)
+        GatewayClientOptions options, bool serviceMode, bool legacyMode, Action<string> log)
     {
-        var readiness = ReadConfiguration(setting);
-        if (readiness != RemoteSupportV3Readiness.Ready) return (null, readiness);
         if (!HasInteractiveEdition()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
         using var identity = WindowsIdentity.GetCurrent();
@@ -66,7 +62,7 @@ internal static class RemoteSupportV3Host
             return (null, RemoteSupportV3Readiness.InvalidClientConfiguration);
 
         var executable = Environment.ProcessPath;
-        using var image = WindowsSupportPackage.OpenVerified(executable, out readiness);
+        using var image = WindowsSupportPackage.OpenVerified(executable, out var readiness);
         if (image is null) return (null, readiness);
         if (!WindowsSupportPackage.AllowDesktopExecution(image))
             return (null, RemoteSupportV3Readiness.UnsafeInstall);
@@ -89,10 +85,4 @@ internal static class RemoteSupportV3Host
         }
     }
 
-    internal static string ReadConfiguration(string? value)
-    {
-        if (value is null) return RemoteSupportV3Readiness.ClientDisabled;
-        if (!bool.TryParse(value, out var enabled)) return RemoteSupportV3Readiness.InvalidClientConfiguration;
-        return enabled ? RemoteSupportV3Readiness.Ready : RemoteSupportV3Readiness.ClientDisabled;
-    }
 }

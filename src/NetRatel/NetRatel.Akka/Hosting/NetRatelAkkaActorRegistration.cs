@@ -71,7 +71,7 @@ public static class NetRatelAkkaActorRegistration
             var jobObservations = serviceProvider.GetRequiredService<IJobObservationStore>();
             var remoteSupportLifecycle = serviceProvider.GetRequiredService<IRemoteSupportLifecycleStore>();
             var remoteSupportV3Store = serviceProvider.GetService<IRemoteSupportV3LifecycleStore>();
-            var remoteSupportV3Policy = serviceProvider.GetService<IOptionsMonitor<RemoteSupportV3Policy>>();
+            var remoteSupportV3Policy = serviceProvider.GetService<IRemoteSupportV3PolicySource>();
             var servicesStore = serviceProvider.GetRequiredService<IClientServicesStore>();
             var monitoringStore = serviceProvider.GetRequiredService<IMonitoringStore>();
             var monitoringConfiguration = serviceProvider.GetRequiredService<IMonitoringConfigurationStore>();
@@ -147,7 +147,7 @@ public static class NetRatelAkkaActorRegistration
                     if (remoteSupportV3Store is not null && remoteSupportV3Policy is not null)
                     {
                         var props = RemoteSupportSessionActor.V3Props(remoteSupportLifecycle, remoteSupportV3Store,
-                            () => remoteSupportV3Policy.CurrentValue, options.AskTimeout, options.Cluster.IsClustered);
+                            remoteSupportV3Policy, options.AskTimeout, options.Cluster.IsClustered);
                         var shard = options.Cluster.IsClustered
                             ? ClusterSharding.Get(system).Start(RemoteSupportV3MessageExtractor.RegionName,
                                 props, ClusterShardingSettings.Create(system), new RemoteSupportV3MessageExtractor())
@@ -193,7 +193,6 @@ public static class NetRatelAkkaActorRegistration
             new AkkaRemoteSupportV3Authority(
                 serviceProvider.GetRequiredService<IRequiredActor<RemoteSupportV3Region>>(),
                 serviceProvider.GetRequiredService<IRemoteSupportV3LifecycleStore>(),
-                serviceProvider.GetRequiredService<IOptionsMonitor<RemoteSupportV3Policy>>(),
                 serviceProvider.GetRequiredService<NetRatelAkkaOptions>().AskTimeout));
 
         services.AddSingleton<IMonitoringRuntime>(serviceProvider =>

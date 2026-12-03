@@ -3,6 +3,7 @@ const deniedMessage = 0x4e524433; // NRD3
 const maximumQueue = 48;
 const frameFreshnessMs = 2800;
 const inputTimeoutMs = 2500;
+const activationTimeoutMs = 18_000;
 const normalizedMaximum = 65535;
 const move = 1;
 const buttonDown = 2;
@@ -68,6 +69,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         if (!previous) return;
         control = undefined;
         clearTimeout(previous.deadline);
+        clearInterval(previous.activation);
         clearInterval(previous.heartbeat);
         if (previous.socket) {
             previous.socket.onopen = previous.socket.onmessage = previous.socket.onerror = previous.socket.onclose = null;
@@ -80,6 +82,19 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     function freshFrame() {
         const frame = getRenderedFrame();
         return frame && performance.now() - frame.at < frameFreshnessMs ? frame : null;
+    }
+
+    function releaseRunning() {
+        if (control?.active || control?.activating) release();
+    }
+
+    function tryActivate(attempt) {
+        if (control !== attempt || attempt.activating || document.hidden || !document.hasFocus() || !freshFrame()) return;
+        clearInterval(attempt.activation);
+        clearTimeout(attempt.deadline);
+        attempt.activating = true;
+        attempt.queue.push({ kind: heartbeat });
+        flush(attempt);
     }
 
     async function request() {
@@ -111,7 +126,8 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
                 grant.fill(0);
             };
             socket.onerror = () => release('unavailable');
-            socket.onclose = event => release(event?.code === 1008 ? 'blocked' : attempt.active ? 'view' : 'declined');
+            socket.onclose = event => release(event?.code === 1008 ? 'blocked' :
+                attempt.active ? 'view' : attempt.approved ? 'unavailable' : 'expired');
             socket.onmessage = event => receive(attempt, event.data);
         } catch {
             if (control === attempt) release('unavailable');
@@ -121,22 +137,18 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     function receive(attempt, bytes) {
         if (attempt !== control || !(bytes instanceof ArrayBuffer)) return;
         const data = new DataView(bytes);
-        if (!attempt.active && data.byteLength === 4) {
+        if (!attempt.approved && data.byteLength === 4) {
             if (data.getUint32(0) === deniedMessage) {
                 release('declined');
                 return;
             }
-            if (data.getUint32(0) === activeMessage && freshFrame() && document.hasFocus()) {
+            if (data.getUint32(0) === activeMessage) {
                 clearTimeout(attempt.deadline);
-                attempt.active = true;
-                canvas.dataset.controlling = 'true';
-                viewport.focus({ preventScroll: true });
-                report('active');
-                attempt.heartbeat = setInterval(() => {
-                    if (!freshFrame()) release('view');
-                    else if (!attempt.queue.length && !attempt.awaiting) enqueue({ kind: heartbeat });
-                }, 750);
-                enqueue({ kind: heartbeat });
+                attempt.approved = true;
+                report('approved');
+                attempt.deadline = setTimeout(() => release('focus_required'), activationTimeoutMs);
+                attempt.activation = setInterval(() => tryActivate(attempt), 100);
+                tryActivate(attempt);
                 return;
             }
         }
@@ -146,6 +158,21 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         }
         clearTimeout(attempt.deadline);
         attempt.awaiting = false;
+        if (attempt.activating) {
+            if (document.hidden || !document.hasFocus() || !freshFrame()) {
+                release();
+                return;
+            }
+            attempt.activating = false;
+            attempt.active = true;
+            canvas.dataset.controlling = 'true';
+            viewport.focus({ preventScroll: true });
+            report('active');
+            attempt.heartbeat = setInterval(() => {
+                if (!freshFrame()) release();
+                else if (!attempt.queue.length && !attempt.awaiting) enqueue({ kind: heartbeat });
+            }, 750);
+        }
         flush(attempt);
     }
 
@@ -238,7 +265,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         else if (matchMedia('(any-pointer: fine)').matches) void request();
         else report('pointer_required');
     }, options);
-    window.addEventListener('blur', () => release(), options);
+    window.addEventListener('blur', releaseRunning, options);
     viewport.addEventListener('blur', () => { if (control?.active) release(); }, options);
     viewport.addEventListener('keydown', event => key(event, keyDown), options);
     viewport.addEventListener('keyup', event => key(event, keyUp), options);
@@ -252,5 +279,5 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     canvas.addEventListener('pointercancel', () => release(), options);
     canvas.addEventListener('contextmenu', event => { if (control?.active) event.preventDefault(); }, options);
     canvas.addEventListener('wheel', scroll, { ...options, passive: false });
-    return { release, dispose() { release(); handlers.abort(); } };
+    return { release, releaseRunning, dispose() { release(); handlers.abort(); } };
 }

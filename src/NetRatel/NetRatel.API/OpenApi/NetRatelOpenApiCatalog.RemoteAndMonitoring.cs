@@ -102,10 +102,17 @@ public static partial class NetRatelOpenApiCatalog
                 new("GET", "/{sessionId:guid}/negotiation", "Stream remote support negotiation",
                     "Streams negotiation messages for the selected session."),
         ]),
+        new(Tag.RemoteSupport, "/api/v2/tenants/{tenantId:int}/remote-support/settings",
+        [
+            new("GET", "", "Read attended Remote Support settings",
+                "Returns the selected tenant's policy, supported topology, HTTPS setup status and up to 50 scoped devices. Instance administrators can filter devices by name."),
+            new("PUT", "", "Save attended Remote Support settings",
+                "Sets the tenant policy or a device restriction within that tenant. Supply the current mode to detect concurrent edits. A null device mode inherits the tenant policy. Requires an interactive instance administrator."),
+        ]),
         new(Tag.RemoteSupport, "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3",
         [
                 new("GET", "/capabilities", "Check attended Windows viewing availability",
-                    "Checks the tenant canary policy, current Client presence and authenticated V3 control connection. Requires a human operator with Remote Support access to the selected Client."),
+                    "Checks the effective tenant and device policy, current Client presence and authenticated V3 control connection. Requires a human operator with Remote Support access to the selected Client."),
                 new("GET", "/inventory", "List attended Windows session targets",
                     "Returns the active session choices and the current inventory generation for the selected Client. Requires human Remote Support access."),
                 new("GET", "/history", "List attended support history for a Client",

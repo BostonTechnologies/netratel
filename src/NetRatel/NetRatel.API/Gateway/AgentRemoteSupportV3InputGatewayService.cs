@@ -22,7 +22,7 @@ internal sealed class AgentRemoteSupportV3InputGatewayService(RemoteSupportV3Run
 
         var (client, agent) = await RemoteSupportV3GatewayAdmission.RequireAsync(hello.Presence, context, admission)
             .ConfigureAwait(false);
-        if (!admission.AllowsControl(client.TenantId) ||
+        if (await admission.ControlPolicyBlockerAsync(client, context.CancellationToken).ConfigureAwait(false) is not null ||
             runtime.FindView(new(client.TenantId, client.AgentId, sessionId)) is not { } view ||
             view.ClaimControl(agent, controllerId, hello.RouteEpoch, hello.AttachGrant) is not { } attempt)
             throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support input attachment refused."));
@@ -30,8 +30,7 @@ internal sealed class AgentRemoteSupportV3InputGatewayService(RemoteSupportV3Run
         await using var authentication = await AgentGatewayAuthenticationLifetime.AttachAsync(
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(authentication.Token, attempt.Token);
-        var approved = hello.LocallyApproved && attempt.Attachment.Flow.HasFreshRender;
-        var lifetime = await runtime.DecideControlAsync(view, attempt, agent, approved, stop.Token).ConfigureAwait(false);
+        var lifetime = await runtime.DecideControlAsync(view, attempt, agent, hello.LocallyApproved, stop.Token).ConfigureAwait(false);
         if (lifetime is not { } remaining)
         {
             attempt.Connection.TrySetResult(null);

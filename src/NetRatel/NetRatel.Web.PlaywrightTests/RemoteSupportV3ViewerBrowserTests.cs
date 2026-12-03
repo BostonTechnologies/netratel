@@ -60,7 +60,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
     }
 
     [Fact]
-    public async Task Control_waits_for_approval_maps_the_drawn_display_and_stops_on_blur()
+    public async Task Control_keeps_pending_approval_across_blur_and_requires_a_fresh_frame_before_input()
     {
         await using var context = await fixture.Browser.NewContextAsync();
         var page = await context.NewPageAsync();
@@ -73,7 +73,15 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.Keyboard.PressAsync("a");
         Assert.Equal(0, await page.EvaluateAsync<int>("() => sockets[1].messages.length"));
 
+        await page.EvaluateAsync("() => { window.dispatchEvent(new Event('blur')); visibility(true); }");
+        await page.WaitForFunctionAsync("() => viewerState === 'paused'");
+        Assert.Equal("pending", await page.EvaluateAsync<string>("() => controlState"));
         await page.EvaluateAsync("() => approveControl()");
+        await page.WaitForFunctionAsync("() => controlState === 'approved'");
+        Assert.Equal(0, await page.EvaluateAsync<int>("() => sockets[1].messages.length"));
+        await page.EvaluateAsync("() => { visibility(false); resume(2); }");
+        Assert.Equal(0, await page.EvaluateAsync<int>("() => sockets[1].messages.length"));
+        await page.EvaluateAsync("() => frame(1, 2)");
         await page.WaitForFunctionAsync("() => controlState === 'active'");
         var bounds = await page.Locator("canvas").BoundingBoxAsync();
         Assert.NotNull(bounds);
@@ -90,8 +98,8 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.WaitForFunctionAsync("() => controlState === 'view' && sockets[1].readyState === 2");
         await page.Keyboard.UpAsync("a");
         Assert.Equal(0, await page.EvaluateAsync<int>("() => inputEvents(7).length"));
-        await page.EvaluateAsync("() => frame(1, 2)");
-        await page.WaitForFunctionAsync("() => acknowledgements().length === 2");
+        await page.EvaluateAsync("() => frame(1, 3)");
+        await page.WaitForFunctionAsync("() => acknowledgements().length === 3");
         Assert.Equal(2, await page.EvaluateAsync<int>("() => sockets.length"));
     }
 
