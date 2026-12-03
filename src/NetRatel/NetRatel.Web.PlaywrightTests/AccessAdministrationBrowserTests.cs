@@ -61,11 +61,19 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(dialog).ToBeHiddenAsync();
         Assert.Equal(new[] { NetRatelPermissions.FlowEdit, NetRatelPermissions.FlowRead }, api.Saved?.Permissions);
 
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Groups", Exact = true }).ClickAsync();
+        var groups = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Groups", Exact = true });
+        await groups.GetByRole(AriaRole.Button, new() { Name = "Example support group", Exact = true }).ClickAsync();
+        await Assertions.Expect(groups.GetByText("Example analyst", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(groups.GetByText("Example observer", new() { Exact = true })).ToBeVisibleAsync();
+        await CaptureAsync(page, $"access-groups-{width}");
+
         await page.Locator(".access-workspace .mud-tab").GetByText("Users", new() { Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Inspect effective access" }).First.ClickAsync();
-        await Assertions.Expect(page.GetByText("Group inheritance", new() { Exact = true })).ToBeVisibleAsync();
-        await Assertions.Expect(page.GetByLabel("Find a user", new() { Exact = true })).ToHaveValueAsync("Example analyst");
-        await Assertions.Expect(page.GetByText("Example support group", new() { Exact = false })).ToBeVisibleAsync();
+        var inspector = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Effective access", Exact = true });
+        await Assertions.Expect(inspector.GetByText("Group inheritance", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(inspector.GetByLabel("Find a user", new() { Exact = true })).ToHaveValueAsync("Example analyst");
+        await Assertions.Expect(inspector.GetByText("Example support group", new() { Exact = false })).ToBeVisibleAsync();
         await CaptureAsync(page, $"access-inspector-{width}");
 
         await page.Locator(".access-workspace .mud-tab").GetByText("Audit", new() { Exact = true }).ClickAsync();
@@ -108,6 +116,9 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
             Saved = draft;
             return Task.CompletedTask;
         }
+
+        public Task<IReadOnlyList<AccessGroupDto>> GetGroupsAsync(int tenantId) => Task.FromResult<IReadOnlyList<AccessGroupDto>>(
+            [new("example-group", tenantId, "Example support group", 1, ["example-principal"], ["example-role"])]);
 
         public Task<EffectiveAccessInspection?> InspectAccessAsync(string principalId, int? tenantId) =>
             Task.FromResult<EffectiveAccessInspection?>(principalId == "example-principal" ? new(principalId, tenantId, false,
