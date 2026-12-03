@@ -124,14 +124,14 @@
                                 {
                                     <MudTooltip Text="Remove tenant membership">
                                         <MudIconButton Icon="@Icons.Material.Outlined.PersonRemove" aria-label="Remove tenant membership"
-                                                       OnClick="@(() => SetMembershipAsync(context, tenantId, add: false))" />
+                                                       OnClick="@(() => SetMembershipAsync(context.PrincipalId, context.DisplayName, tenantId, add: false))" />
                                     </MudTooltip>
                                 }
                                 else if (_isInstanceAdministrator && _scopeTenantId is int selectedTenant && context.ArchivedAtUtc is null)
                                 {
                                     <MudTooltip Text="Add tenant membership">
                                         <MudIconButton Icon="@Icons.Material.Outlined.PersonAdd" aria-label="Add tenant membership"
-                                                       OnClick="@(() => SetMembershipAsync(context, selectedTenant, add: true))" />
+                                                       OnClick="@(() => SetMembershipAsync(context.PrincipalId, context.DisplayName, selectedTenant, add: true))" />
                                     </MudTooltip>
                                 }
                                 @if (_isInstanceAdministrator && context.ArchivedAtUtc is null)
@@ -164,6 +164,55 @@
                         <NoRecordsContent>No local accounts match this scope and search.</NoRecordsContent>
                         <PagerContent><MudTablePager /></PagerContent>
                     </MudTable>
+                    @if (_externalPrincipals.Count > 0)
+                    {
+                        <MudTextField T="string" Label="Find an OIDC user" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Immediate="true" Clearable="true" @bind-Value="_oidcSearch"
+                                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
+                        <MudTable T="ExternalPrincipalAccessDto" Items="@_externalPrincipals.Where(MatchesOidcSearch)"
+                                  Dense="true" Hover="true" RowsPerPage="10" data-testid="access-oidc-users">
+                            <HeaderContent>
+                                <MudTh>OIDC account</MudTh><MudTh>Status</MudTh><MudTh>Memberships</MudTh><MudTh>Actions</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd DataLabel="OIDC account">
+                                    <MudStack Spacing="0" Class="access-account-identity">
+                                        <MudText Typo="Typo.body2">@context.Label</MudText>
+                                        <MudText Typo="Typo.caption">@context.Email</MudText>
+                                    </MudStack>
+                                </MudTd>
+                                <MudTd DataLabel="Status">Provider managed</MudTd>
+                                <MudTd DataLabel="Memberships">@(context.TenantMemberships.Count == 0 ? "—" : string.Join(", ", context.TenantMemberships.Select(id => ScopeName(id))))</MudTd>
+                                <MudTd DataLabel="Actions">
+                                    <MudTooltip Text="Manage assignments">
+                                        <MudIconButton Icon="@Icons.Material.Outlined.Badge" aria-label="Manage assignments" OnClick="@(() => SelectUserAsync(context.PrincipalId))" />
+                                    </MudTooltip>
+                                    <MudTooltip Text="Inspect effective access">
+                                        <MudIconButton Icon="@Icons.Material.Outlined.Policy" aria-label="Inspect effective access" OnClick="@(() => InspectUser(context.PrincipalId))" />
+                                    </MudTooltip>
+                                    @if (_scopeTenantId is int tenantId)
+                                    {
+                                        @if (context.TenantMemberships.Contains(tenantId))
+                                        {
+                                            <MudTooltip Text="Remove tenant membership">
+                                                <MudIconButton Icon="@Icons.Material.Outlined.PersonRemove" aria-label="Remove tenant membership"
+                                                               OnClick="@(() => SetMembershipAsync(context.PrincipalId, context.Label, tenantId, add: false))" />
+                                            </MudTooltip>
+                                        }
+                                        else if (_isInstanceAdministrator)
+                                        {
+                                            <MudTooltip Text="Add tenant membership">
+                                                <MudIconButton Icon="@Icons.Material.Outlined.PersonAdd" aria-label="Add tenant membership"
+                                                               OnClick="@(() => SetMembershipAsync(context.PrincipalId, context.Label, tenantId, add: true))" />
+                                            </MudTooltip>
+                                        }
+                                    }
+                                </MudTd>
+                            </RowTemplate>
+                            <NoRecordsContent>No OIDC accounts match this search.</NoRecordsContent>
+                            <PagerContent><MudTablePager /></PagerContent>
+                        </MudTable>
+                    }
                 </MudStack>
             </MudTabPanel>
             <MudTabPanel Text="Assignments" Icon="@Icons.Material.Outlined.Badge">
@@ -201,7 +250,7 @@
                         <MudText Typo="Typo.h6">Assignments</MudText>
                         @if (_selectedPrincipalId is null)
                         {
-                            <MudText Color="Color.Secondary">Select a user to edit an independent assignment draft.</MudText>
+                            <MudText Color="Color.Secondary">Select a user to manage role assignments.</MudText>
                         }
                         else
                         {
@@ -403,15 +452,15 @@
         Snackbar.Add("Local account updated.", Severity.Success);
     }
 
-    private async Task SetMembershipAsync(LocalUserAccessDto user, int tenantId, bool add)
+    private async Task SetMembershipAsync(string principalId, string displayName, int tenantId, bool add)
     {
         if (!add && await Dialogs.ShowMessageBoxAsync("Remove tenant membership?",
-                $"Remove {user.DisplayName} and their scoped role assignments from {ScopeName(tenantId)}?",
+                $"Remove {displayName} and their scoped role assignments from {ScopeName(tenantId)}?",
                 yesText: "Remove membership", cancelText: "Cancel") != true) return;
 
         try
         {
-            await AccessApi.SetTenantMembershipAsync(user.PrincipalId, tenantId, add);
+            await AccessApi.SetTenantMembershipAsync(principalId, tenantId, add);
             await LoadScopeAsync();
             Snackbar.Add(add ? "Tenant membership added." : "Tenant membership removed.", Severity.Success);
         }

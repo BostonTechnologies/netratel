@@ -43,6 +43,10 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.Locator(".access-workspace .mud-tabs-panels").EvaluateAsync("panel => panel.scrollTop = panel.scrollHeight");
         var headerAfter = await workspaceHeader.BoundingBoxAsync();
         Assert.Equal(headerBefore!.Y, headerAfter!.Y, precision: 1);
+        var providerUsers = page.GetByTestId("access-oidc-users");
+        await Assertions.Expect(providerUsers.GetByText("Example OIDC operator", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(providerUsers.GetByText("Provider managed", new() { Exact = true })).ToBeVisibleAsync();
+        await CaptureAsync(page, $"access-oidc-users-{width}");
 
         await page.GetByRole(AriaRole.Tab, new() { Name = "Assignments", Exact = true }).ClickAsync();
         var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
@@ -75,7 +79,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await CaptureAsync(page, $"access-groups-{width}");
 
         await page.Locator(".access-workspace .mud-tab").GetByText("Users", new() { Exact = true }).ClickAsync();
-        await page.GetByRole(AriaRole.Button, new() { Name = "Inspect effective access" }).First.ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Inspect effective access", Exact = true }).First.ClickAsync();
         var inspector = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Effective access", Exact = true });
         await Assertions.Expect(inspector.GetByText("Group inheritance", new() { Exact = true })).ToBeVisibleAsync();
         await Assertions.Expect(inspector.GetByLabel("Find a user", new() { Exact = true })).ToHaveValueAsync("Example analyst");
@@ -111,6 +115,12 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
                 new("example-user", "example-principal", "analyst@example.test", "Example analyst", true, false) { TenantMemberships = [42] },
                 new("example-reviewer", "example-reviewer-principal", "reviewer@example.test", "Example reviewer", false, false)
                     { TenantMemberships = [42], ActivationPending = true }
+            ]);
+
+        public Task<IReadOnlyList<ExternalPrincipalAccessDto>> GetExternalPrincipalsAsync(int? tenantId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ExternalPrincipalAccessDto>>([
+                new("example-oidc", "https://login.example.test", "example-subject", "Example OIDC operator", "operator@example.test")
+                    { TenantMemberships = [42] }
             ]);
 
         public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) =>
