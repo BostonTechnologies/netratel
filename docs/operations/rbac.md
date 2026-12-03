@@ -97,9 +97,10 @@ retains their assignment records. Remove all assignments before deleting a role.
 **Groups** adds tenant memberships to local groups and assigns eligible roles in
 the same tenant. A group grant stops applying when either membership is removed.
 **Effective access** displays direct, group and administrator grant sources for
-the selected user and scope. The request still checks the target, current session
-and applicable operation policies. **Who can access?** searches members of the
-selected tenant for a permission the caller holds. **Audit** shows recorded changes with before
+the selected user and scope. OIDC inspection uses the saved unexpired authority
+when available. Each operation checks the target, current session and applicable
+operation policies. **Who can access?** searches members of the selected tenant
+for a permission the caller holds. **Audit** shows recorded changes with before
 and after values, captured reasons and revisions. Audit reads require `audit.read`
 in the selected administration scope.
 

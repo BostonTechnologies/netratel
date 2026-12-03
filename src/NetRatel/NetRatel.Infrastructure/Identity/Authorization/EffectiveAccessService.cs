@@ -280,8 +280,8 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
     private static EffectiveAccessConstraint DescribeConstraint(string permission) => new(permission,
         NetRatelPermissionCatalog.ById[permission].Dependencies ?? [], permission switch
         {
-            NetRatelPermissions.RemoteSupport => "Remote support requires an eligible client, enabled support and a current attended session.",
-            NetRatelPermissions.RemoteSupportControl => "Control also requires tenant canary approval, compatible input capability and separate Windows consent.",
+            NetRatelPermissions.RemoteSupport => "Remote Support requires an eligible Client and a tenant and device policy that allows viewing.",
+            NetRatelPermissions.RemoteSupportControl => "Control requires an effective attended-control policy, a compatible Client with input capability, live frames and separate Windows consent.",
             NetRatelPermissions.ComputerUseControl or NetRatelPermissions.ComputerUseView => "Computer Use applies provider, window, session ownership and review policies.",
             NetRatelPermissions.SensorRun => "Sensor probes require tenant target policy and client eligibility.",
             NetRatelPermissions.JobManagement or NetRatelPermissions.ScriptExecute or NetRatelPermissions.TerminalAccess =>
