@@ -197,7 +197,7 @@
     private bool MatchesSearch(JobNodeInventoryDto node) => string.IsNullOrWhiteSpace(_search) ||
         new[] { node.Hostname, node.Name, node.DisplayName, node.OperatingSystem, node.Architecture, node.AgentId.ToString("D"), string.Join(" ", node.Tags) }
             .Any(value => value?.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) == true);
-    private static JobNodeInventoryDto Unavailable(Guid id) => new(id, "", $"Unavailable node · {id:D}", null, [], null, null, null, false, false, "Metadata unavailable");
+    private static JobNodeInventoryDto Unavailable(Guid id) => new(id, "", "Unavailable node", null, [], null, null, null, false, false, $"Metadata unavailable · {id:D}");
     private static string NodeName(JobNodeInventoryDto node) => !string.IsNullOrWhiteSpace(node.Hostname) ? node.Hostname : node.DisplayName;
     private static string NodeDetails(JobNodeInventoryDto node) => string.Join(" · ", new[]
     {
