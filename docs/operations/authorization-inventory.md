@@ -22,6 +22,10 @@ certifying an operation. A declarative permission and the route policy can be
 one part of a decision. Consult the registration and handler where the route
 uses default authentication, a protocol proof, or a discovery policy. The
 inventory identifies entries with pending handler or regression review.
+Handler reference notes identify permission constants and admission calls to
+inspect at the recorded source, including calls reached from multiple route
+families. Pending entries still require a review of the full decision path,
+its compatibility treatment and its positive and negative regression coverage.
 
 The four v1 telemetry compatibility reads and streams use the instance fallback
 policy. Their per-Client routes filter the projection by a compatibility
