@@ -1,0 +1,139 @@
+@using NetRatel.Application.Operations
+@using NetRatel.Shared.Operations
+
+<MudDialog>
+    <DialogContent>
+        <MudTextField T="string" Label="Search operations" @bind-Value="_search" Immediate="true"
+                      Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
+        <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Class="my-2">
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetSelection(Matching, true))" Disabled="@(!Matching.Any())">
+                @(string.IsNullOrWhiteSpace(_search) ? "Select all current operations" : "Select all matching")
+            </MudButton>
+            <MudButton Size="Size.Small" OnClick="@(() => SetSelection(Matching, false))" Disabled="@(!Matching.Any())">
+                @(string.IsNullOrWhiteSpace(_search) ? "Clear all" : "Clear matching")
+            </MudButton>
+            <MudCheckBox T="bool" Label="Selected only" @bind-Value="_selectedOnly" Size="Size.Small" />
+        </MudStack>
+        <MudText Typo="Typo.caption" aria-live="polite">@(_eligible.Count(_selected.Contains)) of @_eligible.Count eligible operations selected</MudText>
+        <MudList T="string" Dense="true">
+            @foreach (var group in Visible.GroupBy(operation => operation.OperationFamily).OrderBy(group => group.Key))
+            {
+                var operations = group.ToArray();
+                var family = group.Key;
+                var count = operations.Count(operation => _selected.Contains(OperationId(operation)));
+                var expanded = _expanded.TryGetValue(family, out var open) ? open : !string.IsNullOrWhiteSpace(_search);
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" @key="family">
+                    <MudCheckBox T="bool?" Value="@(count == 0 ? false : count == operations.Length ? true : (bool?)null)"
+                                 ValueChanged="@((bool? _) => SetSelection(operations, count != operations.Length))"
+                                 Label="@($"{family} ({count}/{operations.Length})")" Size="Size.Small" />
+                    <MudIconButton Icon="@(expanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                   OnClick="@(() => _expanded[family] = !expanded)" Size="Size.Small"
+                                   aria-expanded="@expanded.ToString().ToLowerInvariant()" aria-label="@($"Operations in {family}")" />
+                </MudStack>
+                @if (expanded)
+                {
+                    <MudStack Spacing="0" Class="ml-6">
+                        @foreach (var operation in operations)
+                        {
+                            var id = OperationId(operation);
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="1" @key="id">
+                                <MudCheckBox T="bool" Value="@_selected.Contains(id)" ValueChanged="@(value => SetSelection([operation], value))"
+                                             Label="@id" Size="Size.Small" />
+                                <MudText Typo="Typo.caption">@operation.RequiredScope · @operation.ConfirmationClass</MudText>
+                            </MudStack>
+                        }
+                    </MudStack>
+                }
+            }
+        </MudList>
+        @if (!Visible.Any())
+        {
+            <MudText Typo="Typo.body2">No eligible operations match this view.</MudText>
+        }
+        @if (_historical.Count > 0)
+        {
+            <MudExpansionPanels Elevation="0" Class="mt-3">
+                <MudExpansionPanel Text="Saved identifiers outside the available catalogue">
+                    @foreach (var id in _historical)
+                    {
+                        <MudCheckBox T="bool" Value="@_selected.Contains(id)" ValueChanged="@(value => SetSelected(id, value))"
+                                     Label="@id" Size="Size.Small" @key="id" />
+                    }
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+        }
+        @if (CanIncludeFuture)
+        {
+            <MudDivider Class="my-3" />
+            <MudCheckBox T="bool" Label="Include future eligible catalogue operations" @bind-Value="_includeFuture"
+                         Disabled="@(!AllEligibleSelected)" />
+            <MudText Typo="Typo.caption">Select the full current catalogue to extend this policy to future eligible operations.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Apply" Disabled="@(!Changed)">Apply selection</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<McpOperatorOperationDescriptor> Catalogue { get; set; } = [];
+    [Parameter] public IReadOnlyList<string>? Operations { get; set; }
+    [Parameter] public string? ExactOperation { get; set; }
+    [Parameter] public McpOperatorOperationFamily Families { get; set; }
+    [Parameter] public bool IncludeFuture { get; set; }
+    [Parameter] public bool CanIncludeFuture { get; set; }
+
+    public sealed record Selection(string[] Operations, bool IncludeFuture);
+
+    private readonly HashSet<string> _selected = new(StringComparer.Ordinal);
+    private readonly Dictionary<McpOperatorOperationFamily, bool> _expanded = [];
+    private HashSet<string> _eligible = new(StringComparer.Ordinal);
+    private HashSet<string> _initial = new(StringComparer.Ordinal);
+    private IReadOnlyList<string> _historical = [];
+    private string? _search;
+    private bool _selectedOnly, _includeFuture;
+    private bool AllEligibleSelected => _eligible.Count > 0 && _eligible.IsSubsetOf(_selected);
+    private bool Changed => _includeFuture != IncludeFuture || !_selected.SetEquals(_initial);
+    private IEnumerable<McpOperatorOperationDescriptor> Matching => Catalogue.DistinctBy(OperationId).Where(MatchesSearch);
+    private IEnumerable<McpOperatorOperationDescriptor> Visible => Matching.Where(operation => !_selectedOnly || _selected.Contains(OperationId(operation)));
+
+    protected override void OnInitialized()
+    {
+        _eligible = Catalogue.Select(OperationId).ToHashSet(StringComparer.Ordinal);
+        _includeFuture = IncludeFuture;
+        _selected.UnionWith(IncludeFuture ? _eligible :
+            ExactOperation is { Length: > 0 } exact ? new[] { exact } :
+            Operations ?? Catalogue.Where(operation => Families.HasFlag(operation.OperationFamily)).Select(OperationId).ToArray());
+        // Phase pairs imply their canonical operation. Recompute these IDs on Apply
+        // so removing a preview or confirm phase removes its derived selection.
+        var derived = McpIntegrationPolicyCatalog.WithCanonicalPolicyOperations(_selected.Where(_eligible.Contains))
+            .Except(_eligible, StringComparer.Ordinal);
+        _selected.ExceptWith(derived);
+        _initial = new(_selected, StringComparer.Ordinal);
+        _historical = _initial.Except(_eligible, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string OperationId(McpOperatorOperationDescriptor operation) => $"{operation.ToolName}/{operation.OperationName}";
+    private bool MatchesSearch(McpOperatorOperationDescriptor operation) => string.IsNullOrWhiteSpace(_search) ||
+        OperationId(operation).Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        operation.OperationName.Replace('_', ' ').Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        operation.OperationFamily.ToString().Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private void SetSelection(IEnumerable<McpOperatorOperationDescriptor> operations, bool selected)
+    {
+        foreach (var operation in operations) SetSelected(OperationId(operation), selected);
+    }
+
+    private void SetSelected(string id, bool selected)
+    {
+        if (selected) _selected.Add(id);
+        else _selected.Remove(id);
+        if (!AllEligibleSelected) _includeFuture = false;
+    }
+
+    private void Cancel() => Dialog.Cancel();
+    private void Apply() => Dialog.Close(DialogResult.Ok(new Selection(_selected.Order(StringComparer.Ordinal).ToArray(), _includeFuture)));
+}

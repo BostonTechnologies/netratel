@@ -4,6 +4,8 @@
 @inject IHttpClientFactory HttpClients
 
 <section class="node-picker" aria-label="Node selection" data-testid="job-node-picker">
+    @if (!AlwaysExpanded)
+    {
     <div class="node-picker-summary">
         <MudIcon Icon="@Icons.Material.Outlined.Dns" Size="Size.Small" />
         <strong>@Label (@_selected.Count)</strong>
@@ -12,6 +14,7 @@
         </MudTooltip>
         @if (MaximumSelection == 1) { <span class="node-picker-hint">Choose one node</span> }
     </div>
+    }
     @if (_expanded)
     {
         <div class="node-picker-editor">
@@ -65,6 +68,9 @@
     [Parameter] public int? MaximumSelection { get; set; }
     [Parameter] public string Label { get; set; } = "Nodes";
     [Parameter] public bool ForCredentialProfiles { get; set; }
+    [Parameter] public bool AlwaysExpanded { get; set; }
+    [Parameter] public Func<int, string, int, CancellationToken, Task<JobNodePageDto>>? SearchNodes { get; set; }
+    [Parameter] public Func<int, IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyList<JobNodeInventoryDto>>>? ResolveNodes { get; set; }
     private const int PageSize = 25;
     private JobTargetsApiClient Api => _api ??= new(HttpClients);
     private JobTargetsApiClient? _api;
@@ -80,6 +86,8 @@
     private string? _error;
     private readonly CancellationTokenSource _dispose = new();
     private long _generation;
+
+    protected override void OnInitialized() => _expanded = AlwaysExpanded;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -120,7 +128,8 @@
                 {
                     try
                     {
-                        var found = await Api.GetNodeIdentitiesAsync(TenantId, batch, _dispose.Token, ForCredentialProfiles);
+                        var found = ResolveNodes is { } resolve ? await resolve(TenantId, batch, _dispose.Token) :
+                            await Api.GetNodeIdentitiesAsync(TenantId, batch, _dispose.Token, ForCredentialProfiles);
                         if (generation != _generation) return;
                         foreach (var node in found) _identities[node.AgentId] = node;
                     }
@@ -136,7 +145,8 @@
             }
             else
             {
-                var result = await Api.GetNodesAsync(TenantId, _search, _page, Environment, _dispose.Token, ForCredentialProfiles);
+                var result = SearchNodes is { } search ? await search(TenantId, _search, _page, _dispose.Token) :
+                    await Api.GetNodesAsync(TenantId, _search, _page, Environment, _dispose.Token, ForCredentialProfiles);
                 if (generation != _generation) return;
                 _total = result.TotalCount; _items = result.Items;
                 foreach (var node in _items) _identities[node.AgentId] = node;
@@ -185,9 +195,9 @@
     private Task PreviousAsync() { _page = Math.Max(1, _page - 1); return ReloadAsync(); }
     private Task NextAsync() { _page++; return ReloadAsync(); }
     private bool MatchesSearch(JobNodeInventoryDto node) => string.IsNullOrWhiteSpace(_search) ||
-        new[] { node.Hostname, node.Name, node.DisplayName, node.OperatingSystem, node.Architecture, string.Join(" ", node.Tags) }
+        new[] { node.Hostname, node.Name, node.DisplayName, node.OperatingSystem, node.Architecture, node.AgentId.ToString("D"), string.Join(" ", node.Tags) }
             .Any(value => value?.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) == true);
-    private static JobNodeInventoryDto Unavailable(Guid id) => new(id, "", "Unavailable node", null, [], null, null, null, false, false, "Metadata unavailable");
+    private static JobNodeInventoryDto Unavailable(Guid id) => new(id, "", "Unavailable node", null, [], null, null, null, false, false, $"Metadata unavailable · {id:D}");
     private static string NodeName(JobNodeInventoryDto node) => !string.IsNullOrWhiteSpace(node.Hostname) ? node.Hostname : node.DisplayName;
     private static string NodeDetails(JobNodeInventoryDto node) => string.Join(" · ", new[]
     {

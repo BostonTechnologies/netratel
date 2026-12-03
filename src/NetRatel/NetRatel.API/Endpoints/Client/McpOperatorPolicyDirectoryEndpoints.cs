@@ -2,12 +2,16 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc;
+using NetRatel.API.Services.Jobs;
+using NetRatel.Application.Jobs;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.ServiceIdentity;
+using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Operations;
+using NetRatel.Shared.Contracts.Jobs;
 
 namespace NetRatel.API.Endpoints.Client;
 
@@ -15,6 +19,35 @@ public static class McpOperatorPolicyDirectoryEndpoints
 {
     public static void MapPolicyDirectory(this RouteGroupBuilder group)
     {
+        var clients = group.MapGroup("/directory/{tenantId:int}/clients").RequireAuthorization("InteractiveAccount");
+        clients.MapGet("", (int tenantId, string? search, int? page, int? pageSize, HttpContext http,
+            [FromServices] JobTargetApiService nodes, CancellationToken ct) =>
+            ReadClientDirectoryAsync(http, () => nodes.ReadNodesAsync(tenantId, search, page ?? 1, pageSize ?? 25, null, ct)))
+            .Produces<JobNodePageDto>().ProducesProblem(StatusCodes.Status400BadRequest);
+        clients.MapPost("/identities", (int tenantId, [FromBody] IReadOnlyList<Guid> ids, HttpContext http,
+            [FromServices] IJobNodeDirectory nodes, CancellationToken ct) =>
+            ReadClientDirectoryAsync(http, () =>
+            {
+                if (ids.Count > 100 || ids.Any(id => id == Guid.Empty))
+                    throw new JobTargetValidationException("target_identity_batch_invalid", "Select up to 100 exact client identities.");
+                return nodes.ReadAsync(tenantId, ids.ToHashSet(), true, ct);
+            })).Produces<IReadOnlyList<JobNodeInventoryDto>>().ProducesProblem(StatusCodes.Status400BadRequest);
+        group.MapGet("/directory/{tenantId:int}/tags", (int tenantId, string? search, HttpContext http,
+            [FromServices] OrchestratorDbContext db, CancellationToken ct) => ReadClientDirectoryAsync(http, async () =>
+        {
+            if (tenantId <= 0 || search?.Length > 128)
+                throw new JobTargetValidationException("target_tag_search_invalid", "Select a tenant and enter up to 128 search characters.");
+            var profiles = await db.McpOperatorTargetProfiles.AsNoTracking().Where(profile => profile.TenantId == tenantId)
+                .OrderBy(profile => profile.AgentId).Take(JobNodeFilterEvaluator.MaximumCandidates + 1)
+                .ToArrayAsync(ct).ConfigureAwait(false);
+            if (profiles.Length > JobNodeFilterEvaluator.MaximumCandidates)
+                throw new JobTargetValidationException("target_inventory_capacity_exceeded", "The tenant exceeds the policy tag directory capacity.");
+            var query = search?.Trim() ?? "";
+            return profiles.SelectMany(profile => McpOperatorTargetFacts.Read(tenantId, profile.AgentId, profile).Tags?.AsEnumerable() ?? [])
+                .Where(tag => tag.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(100).ToArray();
+        })).RequireAuthorization("InteractiveAccount").Produces<string[]>().ProducesProblem(StatusCodes.Status400BadRequest);
+
         group.MapGet("/directory", async (string? search, int? tenantId, HttpContext http,
             [FromServices] OrchestratorDbContext db, [FromServices] NetRatelIdentityDbContext identity, CancellationToken ct) =>
         {
@@ -60,5 +93,18 @@ public static class McpOperatorPolicyDirectoryEndpoints
                     .DistinctBy(p => (p.Kind, p.Id)).OrderBy(p => p.Name).ToArray(), tags,
                 tenants.Length > 100 || clients.Length > 100 || credentials.Length > 100 || users.Length > 100 || services.Length > 100 || external.Length == 500 || tagsJson.Length == 500));
         }).RequireAuthorization("InteractiveAccount");
+    }
+
+    private static async Task<IResult> ReadClientDirectoryAsync<T>(HttpContext http, Func<Task<T>> read)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            return Results.Ok(await read().ConfigureAwait(false));
+        }
+        catch (JobTargetValidationException error)
+        {
+            return Results.Problem(statusCode: error.StatusCode, title: error.Code, detail: error.Message);
+        }
     }
 }

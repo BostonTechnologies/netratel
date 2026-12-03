@@ -80,6 +80,15 @@ public sealed class OperatorPolicyDialogFocusTests(ClientsManagementBrowserFixtu
         var create = page.GetByTestId("policy-create");
         await create.ClickAsync();
         await Assertions.Expect(page.GetByTestId("policy-editor")).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Operations", Exact = true }).ClickAsync();
+        var chooseOperations = page.GetByRole(AriaRole.Button, new() { Name = "Choose operations", Exact = true });
+        await chooseOperations.ClickAsync();
+        var catalogue = page.GetByRole(AriaRole.Dialog, new() { Name = "Operation catalogue", Exact = true });
+        await catalogue.GetByRole(AriaRole.Textbox, new() { Name = "Search operations" }).FillAsync("client_series");
+        await catalogue.GetByRole(AriaRole.Button, new() { Name = "Select all matching" }).ClickAsync();
+        await catalogue.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+        await Assertions.Expect(catalogue).ToHaveCountAsync(0);
+        await Assertions.Expect(chooseOperations).ToBeFocusedAsync();
         await page.Locator(".policy-dialog-body").FocusAsync();
         await page.Keyboard.PressAsync("Escape");
         await Assertions.Expect(dialog).ToHaveCountAsync(0);

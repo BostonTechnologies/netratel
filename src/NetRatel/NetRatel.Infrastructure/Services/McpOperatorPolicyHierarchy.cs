@@ -25,9 +25,9 @@ public sealed partial class McpOperatorPolicyAdministration
 
     private async Task ValidateHierarchyAsync(McpOperatorPolicyDraft draft, CancellationToken ct)
     {
-        if (draft.Operations is { } operations && (operations.Count is 0 or > 512 ||
+        if (draft.Operations is { } operations && (operations.Count > 512 ||
             operations.Distinct(StringComparer.Ordinal).Count() != operations.Count || operations.Any(o => !IsSafeValue(o, 256))))
-            throw new ArgumentException("Select a bounded, nonempty set of catalog operations.");
+            throw new ArgumentException("Select up to 512 distinct catalog operation identifiers.");
         if (draft.TargetSelector.AgentIds is { } agents)
         {
             if (draft.TargetSelector.Kind != McpOperatorTargetSelectorKind.Tenant || agents.Count is 0 or > 100 ||

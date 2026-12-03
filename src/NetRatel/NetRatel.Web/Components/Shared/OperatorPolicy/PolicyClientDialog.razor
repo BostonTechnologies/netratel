@@ -1,0 +1,31 @@
+@using NetRatel.Web.Components.Pages.Jobs
+@using NetRatel.Web.Services.OperatorPolicy
+@inject IMcpOperatorPolicyApiService PolicyApi
+
+<MudDialog>
+    <DialogContent>
+        <JobNodePicker TenantId="TenantId" @bind-Value="_clients" MaximumSelection="@MaximumSelection"
+                       SearchNodes="PolicyApi.SearchClientsAsync" ResolveNodes="PolicyApi.ResolveClientsAsync"
+                       AlwaysExpanded="true" Label="Selected clients" />
+        @if (_clients.Count > 100)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">A policy supports up to 100 explicitly selected clients.</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Apply" Disabled="@(_clients.Count > 100)">Apply selection</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public int? MaximumSelection { get; set; }
+    [Parameter] public IReadOnlyList<Guid> Clients { get; set; } = [];
+    private IReadOnlyList<Guid> _clients = [];
+
+    protected override void OnInitialized() => _clients = Clients.ToArray();
+    private void Cancel() => Dialog.Cancel();
+    private void Apply() => Dialog.Close(DialogResult.Ok(_clients));
+}

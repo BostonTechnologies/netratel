@@ -29,6 +29,59 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
     }
 
     [Fact]
+    public void Linked_policy_opens_the_exact_id_even_when_another_tenant_uses_the_same_name()
+    {
+        var api = new PolicyApi();
+        var linked = api.Policy with
+        {
+            PolicyId = Guid.NewGuid(),
+            TargetSelector = new(McpOperatorTargetSelectorKind.Tenant, 54),
+            Version = 2
+        };
+        api.ExtraPolicies = [linked];
+        var page = RenderPage(api,
+            $"/admin/operator-policies?policyId={linked.PolicyId:D}&policyTenant=54&policyEnvironment=Production&policyVersion=1");
+
+        page.WaitForAssertion(() => _dialogs.Find("[data-testid='selected-policy']").TextContent.Should().Contain(linked.PolicyId.ToString()));
+        _dialogs.Find("[data-testid='policy-readback-warning']").TextContent.Should().Contain("version 2");
+        api.ListScopes.Should().ContainSingle().Which.Tenant.Should().Be(54);
+        api.Previewed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Empty_restricted_client_scope_does_not_become_tenant_wide()
+    {
+        var editor = OperatorPolicyDraftEditor.From(new PolicyApi().Policy);
+        editor.TargetKind = McpOperatorTargetSelectorKind.Tenant;
+        editor.TenantScope = PolicyTenantTargetScope.ClientsAndTags;
+        editor.AgentIds = [];
+        editor.ClientTags = ["database"];
+
+        var target = editor.Build().TargetSelector;
+
+        target.AgentIds.Should().NotBeNull().And.BeEmpty();
+        target.ClientTags.Should().Equal("database");
+        editor.TargetScopeError.Should().Be("Select at least one client for this target scope.");
+    }
+
+    [Fact]
+    public void Selecting_a_catalogue_snapshot_preserves_the_policy_bounds_and_exact_expiry()
+    {
+        var policy = new PolicyApi().Policy with { ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1).AddTicks(50) };
+        var editor = OperatorPolicyDraftEditor.From(policy);
+        var operation = McpOperatorOperationCatalog.Operations.First(item => item.OperationFamily == policy.OperationFamily);
+        var id = $"{operation.ToolName}/{operation.OperationName}";
+
+        editor.SelectOperations([operation], [id], includeFuture: false);
+        var draft = editor.Build();
+
+        draft.Operations.Should().Equal(id);
+        draft.Constraints.Should().BeEquivalentTo(policy.Constraints);
+        draft.ExpiresAtUtc.Should().Be(policy.ExpiresAtUtc);
+        draft.TargetSelector.Should().BeEquivalentTo(policy.TargetSelector);
+    }
+
+    [Fact]
     public void Exact_directory_edit_preserves_other_bounds_and_keeps_plan_credentials_out_of_markup()
     {
         var api = new PolicyApi();
@@ -236,12 +289,13 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
         _dialogs.FindAll("[role='dialog']").Should().BeEmpty();
     }
 
-    private IRenderedComponent<OperatorPolicies> RenderPage(PolicyApi api)
+    private IRenderedComponent<OperatorPolicies> RenderPage(PolicyApi api, string? initialUrl = null)
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
         JSInterop.SetupModule("./js/operator-policy-dialog.js").Mode = JSRuntimeMode.Loose;
         Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
         Services.AddSingleton<IMcpOperatorPolicyApiService>(api);
+        if (initialUrl is not null) Services.GetRequiredService<NavigationManager>().NavigateTo(initialUrl);
         SetRendererInfo(new RendererInfo("Server", true));
         _dialogs = Render<MudDialogProvider>();
         return Render<OperatorPolicies>();

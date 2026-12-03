@@ -1,6 +1,7 @@
 @using NetRatel.Application.Operations
 @using NetRatel.Web.Components.Shared.OperatorPolicy
 @using NetRatel.Web.Services
+@inject IDialogService Dialogs
 
 <MudPaper Outlined="true" Elevation="0" Class="pa-4 mb-3" data-testid="integration-base-policy">
     <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
@@ -8,24 +9,22 @@
         <MudChip T="string" Color="Color.Primary" Variant="Variant.Outlined">@Value.Effect · @(Value.ExistingPolicyId is null ? "New base policy" : $"{Value.LifecycleState} v{Value.ExpectedVersion}")</MudChip>
     </MudStack>
     <MudStack Row="true" Wrap="Wrap.Wrap" Class="my-3">
-        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@(() => Preset(false))" Disabled="Disabled" data-testid="policy-preset-all">All access</MudButton>
-        <MudButton Variant="Variant.Text" OnClick="@(() => Preset(true))" Disabled="Disabled">Read only</MudButton>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ChooseOperationsAsync" Disabled="Disabled">Choose operations</MudButton>
+        <MudButton Variant="Variant.Text" OnClick="@(() => SelectCurrent(false))" Disabled="Disabled" data-testid="policy-preset-all">All current operations</MudButton>
+        <MudButton Variant="Variant.Text" OnClick="@(() => SelectCurrent(true))" Disabled="Disabled">Read only</MudButton>
     </MudStack>
     <MudGrid Spacing="2">
         <MudItem xs="12" md="8"><MudTextField T="string" Label="Base policy name" Value="Value.Name" ValueChanged="@((string name) => Change(Value with { Name = name }))" Variant="Variant.Outlined" Disabled="Disabled" /></MudItem>
         <MudItem xs="12" md="4"><MudSelect T="McpOperatorPolicyEffect" Label="Effect" Value="Value.Effect" ValueChanged="@(effect => Change(Value with { Effect = effect }))" Variant="Variant.Outlined" Disabled="Disabled">@foreach(var effect in Enum.GetValues<McpOperatorPolicyEffect>()) { <MudSelectItem Value="effect">@effect</MudSelectItem> }</MudSelect></MudItem>
-        <MudItem xs="12" md="6"><MudSelect T="McpOperatorOperationFamily" Label="Operation families" MultiSelection="true" SelectedValues="SelectedFamilies" SelectedValuesChanged="ChangeFamilies" Variant="Variant.Outlined" Disabled="Disabled">@foreach(var family in AvailableFamilies) { <MudSelectItem Value="family">@family</MudSelectItem> }</MudSelect></MudItem>
+        <MudItem xs="12" md="6"><MudText Typo="Typo.subtitle2">Operation selection</MudText><MudText Typo="Typo.body2">@(Value.Constraints.AllOperations && Value.Effect == McpOperatorPolicyEffect.Allow ? "Current and future eligible catalogue operations" : Value.Operations is { } operations ? $"{operations.Count} selected operations" : $"Family-wide · {Value.Families}")</MudText></MudItem>
         <MudItem xs="12" md="6"><MudTextField T="string" Label="Exact policy expiry (UTC)" Value="@_expiryText" ValueChanged="ChangeExpiry" Variant="Variant.Outlined" Disabled="Disabled" HelperText="Must be no later than the credential expiry." /></MudItem>
     </MudGrid>
     @if (_expiryError is not null) { <MudAlert Severity="Severity.Error">@_expiryError</MudAlert> }
     @if (Value.Families == McpOperatorOperationFamily.None || Value.Operations is { Count: 0 })
     {
-        <MudAlert Severity="Severity.Warning">Choose a supported operation family or an access preset for @ScopeName. None of the current policy operations fit the selected permissions.</MudAlert>
+        <MudAlert Severity="Severity.Warning">Choose operations covered by the selected permissions for @ScopeName.</MudAlert>
     }
     <MudExpansionPanels Elevation="0" Class="mt-3" MultiExpansion="true">
-        <MudExpansionPanel Text="Inspect supported operations">
-            <MudStack Row="true" Wrap="Wrap.Wrap">@foreach(var operation in Supported.Where(op => Value.Families.HasFlag(op.OperationFamily) && (Value.Operations is null || Value.Operations.Contains(op.ToolName + "/" + op.OperationName)))) { <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@operation.ToolName/@operation.OperationName</MudChip> }</MudStack>
-        </MudExpansionPanel>
         <MudExpansionPanel Text="Paths, shells and limits">
             @if (Value.Constraints.Unrestricted)
             {
@@ -58,24 +57,50 @@
     private DateTimeOffset _lastExpiry;
     protected override void OnParametersSet() { if (_expiryText is null || _lastExpiry != Value.ExpiresAtUtc) { _expiryText = IntegrationCredentialExpiry.Display(Value.ExpiresAtUtc); _lastExpiry = Value.ExpiresAtUtc; } }
     private IReadOnlyList<McpOperatorOperationDescriptor> Supported => McpIntegrationPolicyCatalog.Supported(Value.TenantId, Permissions);
-    private IEnumerable<McpOperatorOperationFamily> AvailableFamilies => Supported.Select(op => op.OperationFamily).Distinct();
-    private IReadOnlyCollection<McpOperatorOperationFamily> SelectedFamilies => AvailableFamilies.Where(f => Value.Families.HasFlag(f)).ToArray();
     private Task Change(McpIntegrationPolicy policy) => ValueChanged.InvokeAsync(policy);
     private Task ChangeLimits(McpOperatorConstraints limits) => Change(Value with { Constraints = limits with { Unrestricted = false, AllOperations = false, FullPermissionCatalog = false, PermissionCatalogSnapshot = null } });
-    private Task ChangeFamilies(IReadOnlyCollection<McpOperatorOperationFamily> families)
+    private async Task ChooseOperationsAsync()
     {
-        var selected = families.Aggregate(McpOperatorOperationFamily.None, (f, next) => f | next);
-        var allowed = McpIntegrationPolicyCatalog.OperationsFor(Supported, selected).ToHashSet(StringComparer.Ordinal);
-        var newlySelected = McpIntegrationPolicyCatalog.OperationsFor(Supported, selected & ~Value.Families);
-        var operations = Value.Operations?.Where(allowed.Contains).Concat(newlySelected).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        return Change(Value with { Families = selected, Operations = operations, Constraints = Value.Constraints with { AllOperations = false, FullPermissionCatalog = false, PermissionCatalogSnapshot = null } });
+        var policy = Value;
+        var catalogue = Supported;
+        var parameters = new DialogParameters<PolicyOperationDialog>
+        {
+            { dialog => dialog.Catalogue, catalogue },
+            { dialog => dialog.Operations, policy.Operations },
+            { dialog => dialog.Families, policy.Families },
+            { dialog => dialog.IncludeFuture, policy.Constraints.AllOperations && policy.Effect == McpOperatorPolicyEffect.Allow },
+            { dialog => dialog.CanIncludeFuture, policy.Effect == McpOperatorPolicyEffect.Allow }
+        };
+        var dialog = await Dialogs.ShowAsync<PolicyOperationDialog>("Operation catalogue", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (!Disabled && ReferenceEquals(policy, Value) && result is { Canceled: false, Data: PolicyOperationDialog.Selection selection })
+        {
+            var selected = catalogue.Where(operation => selection.Operations.Contains($"{operation.ToolName}/{operation.OperationName}")).ToArray();
+            await ChangeOperations(selected, selection.Operations, selection.IncludeFuture, preserveHistoricalFamilies: true);
+        }
     }
-    private Task Preset(bool readOnly) => Change(Value with {
-        Name = Value.Name[..(Value.Name.LastIndexOf(" · ", StringComparison.Ordinal) is var index && index >= 0 ? index : Value.Name.Length)] + (readOnly ? " · Read only" : " · All access"),
-        Effect = McpOperatorPolicyEffect.Allow, Operations = null,
-        Families = Supported.Where(op => !readOnly || op.ConfirmationClass == McpOperatorConfirmationClass.None && op.OperationFamily is
-            McpOperatorOperationFamily.Observability or McpOperatorOperationFamily.FileRead or McpOperatorOperationFamily.ScriptsRead or McpOperatorOperationFamily.AutomationRead or McpOperatorOperationFamily.TerminalRead)
-            .Aggregate(McpOperatorOperationFamily.None, (f, op) => f | op.OperationFamily), Constraints = readOnly ? McpIntegrationPolicyCatalog.BoundedDefaults : McpIntegrationPolicyCatalog.AllAccessLimits });
+
+    private Task SelectCurrent(bool readOnly)
+    {
+        var catalogue = Supported.Where(operation => !readOnly || operation.ConfirmationClass == McpOperatorConfirmationClass.None &&
+            operation.OperationFamily is McpOperatorOperationFamily.Observability or McpOperatorOperationFamily.FileRead or
+                McpOperatorOperationFamily.ScriptsRead or McpOperatorOperationFamily.AutomationRead or McpOperatorOperationFamily.TerminalRead).ToArray();
+        return ChangeOperations(catalogue, catalogue.Select(operation => $"{operation.ToolName}/{operation.OperationName}").ToArray(), false, preserveHistoricalFamilies: false);
+    }
+
+    private Task ChangeOperations(IReadOnlyList<McpOperatorOperationDescriptor> selected, IReadOnlyList<string> operations, bool includeFuture, bool preserveHistoricalFamilies)
+    {
+        var families = McpIntegrationPolicyCatalog.FamiliesFor(selected);
+        if (preserveHistoricalFamilies && selected.Select(operation => $"{operation.ToolName}/{operation.OperationName}").Distinct().Count() != operations.Count)
+            families |= Value.Families;
+        return Change(Value with
+        {
+            Families = families,
+            Operations = includeFuture ? null : McpIntegrationPolicyCatalog.WithCanonicalPolicyOperations(operations),
+            Constraints = Value.Constraints with { AllOperations = includeFuture, FullPermissionCatalog = false, PermissionCatalogSnapshot = null }
+        });
+    }
     private async Task ChangeExpiry(string text) {
         _expiryText = text;
         if (IntegrationCredentialExpiry.ParseUtcInstant(text) is not { } expiry) { _expiryError = "Enter an exact UTC expiry ending in Z."; _lastExpiry = default; await Change(Value with { ExpiresAtUtc = default }); return; }

@@ -3,6 +3,8 @@ using NetRatel.Application.Operations;
 
 namespace NetRatel.Web.Services.OperatorPolicy;
 
+public enum PolicyTenantTargetScope { AllClients, SelectedClients, MatchingTags, ClientsAndTags }
+
 /// <summary>Editable fields preserve every existing bound when an exact directory grant is changed.</summary>
 public sealed class OperatorPolicyDraftEditor
 {
@@ -22,6 +24,14 @@ public sealed class OperatorPolicyDraftEditor
     public IReadOnlyList<string>? Operations { get; set; }
     public IReadOnlyList<Guid>? AgentIds { get; set; }
     public IReadOnlyList<string>? ClientTags { get; set; }
+    public PolicyTenantTargetScope TenantScope { get; set; } = PolicyTenantTargetScope.SelectedClients;
+    public bool UsesSelectedClients => TargetKind == McpOperatorTargetSelectorKind.Tenant &&
+        TenantScope is PolicyTenantTargetScope.SelectedClients or PolicyTenantTargetScope.ClientsAndTags;
+    public bool UsesMatchingTags => TargetKind == McpOperatorTargetSelectorKind.Tenant &&
+        TenantScope is PolicyTenantTargetScope.MatchingTags or PolicyTenantTargetScope.ClientsAndTags;
+    public string? TargetScopeError => UsesSelectedClients && AgentIds is not { Count: > 0 }
+        ? "Select at least one client for this target scope."
+        : UsesMatchingTags && ClientTags is not { Count: > 0 } ? "Select at least one tag for this target scope." : null;
     public Guid? ParentPolicyId { get; set; }
     public string? IntegrationCredentialId { get; set; }
     public string? Resource { get; set; }
@@ -48,6 +58,13 @@ public sealed class OperatorPolicyDraftEditor
         ReadRoots = Lines(policy.Constraints.ReadRoots), WriteRoots = Lines(policy.Constraints.WriteRoots), Shells = Lines(policy.Constraints.AllowedShells),
         ExpiresAt = Instant(policy.ExpiresAtUtc), ReviewBy = Instant(policy.ReviewByUtc), AuditReference = policy.AuditReference ?? "",
         Operations = policy.Operations, AgentIds = policy.TargetSelector.AgentIds, ClientTags = policy.TargetSelector.ClientTags,
+        TenantScope = (policy.TargetSelector.AgentIds, policy.TargetSelector.ClientTags) switch
+        {
+            (not null, not null) => PolicyTenantTargetScope.ClientsAndTags,
+            (not null, null) => PolicyTenantTargetScope.SelectedClients,
+            (null, not null) => PolicyTenantTargetScope.MatchingTags,
+            _ => PolicyTenantTargetScope.AllClients
+        },
         ParentPolicyId = policy.ParentPolicyId, IntegrationCredentialId = policy.IntegrationCredentialId, Resource = policy.Resource, IsContainer = policy.IsContainer,
         Constraints = policy.Constraints, originalFamilies = policy.OperationFamily, originalOperation = policy.Operation
     };
@@ -57,7 +74,11 @@ public sealed class OperatorPolicyDraftEditor
         var selector = new McpOperatorTargetSelector(TargetKind,
             TargetKind is McpOperatorTargetSelectorKind.ControlPlane or McpOperatorTargetSelectorKind.DevelopmentEnvironment ? 0 : TenantId,
             TargetKind == McpOperatorTargetSelectorKind.ExactAgent ? Guid.Parse(AgentId) : null,
-            TargetKind == McpOperatorTargetSelectorKind.ClientTag ? ClientTag.Trim() : null) { AgentIds = AgentIds, ClientTags = ClientTags };
+            TargetKind == McpOperatorTargetSelectorKind.ClientTag ? ClientTag.Trim() : null)
+        {
+            AgentIds = UsesSelectedClients ? AgentIds ?? [] : null,
+            ClientTags = UsesMatchingTags ? ClientTags ?? [] : null
+        };
         var constraints = Constraints.Unrestricted && new[] { WorkingDirectories, ReadRoots, WriteRoots, Shells }.Any(value => !string.IsNullOrWhiteSpace(value))
             ? Constraints with { Unrestricted = false, AllOperations = false, FullPermissionCatalog = false, PermissionCatalogSnapshot = null } : Constraints;
         var selectedFamilies = Families.Aggregate(McpOperatorOperationFamily.None, (value, family) => value | family);
@@ -73,6 +94,22 @@ public sealed class OperatorPolicyDraftEditor
                 ParentPolicyId = ParentPolicyId, IntegrationCredentialId = IntegrationCredentialId, Resource = Resource,
                 Operations = Operations, IsContainer = IsContainer
             };
+    }
+
+    public void SelectOperations(IReadOnlyList<McpOperatorOperationDescriptor> catalogue, IReadOnlyList<string> operations, bool includeFuture)
+    {
+        var ids = operations.ToHashSet(StringComparer.Ordinal);
+        var selected = catalogue.Where(operation => ids.Contains($"{operation.ToolName}/{operation.OperationName}")).ToArray();
+        var families = McpIntegrationPolicyCatalog.FamiliesFor(selected);
+        // A retained historical ID still needs its saved family filter.
+        if (ids.Count == 0 || selected.Select(operation => $"{operation.ToolName}/{operation.OperationName}").Distinct().Count() != ids.Count)
+            families |= Families.Aggregate(McpOperatorOperationFamily.None, (current, family) => current | family);
+        Families = OperationFamilies.Where(family => families.HasFlag(family)).ToArray();
+        Operation = "";
+        Operations = includeFuture ? null : McpIntegrationPolicyCatalog.WithCanonicalPolicyOperations(operations);
+        Constraints = Constraints with { AllOperations = includeFuture, FullPermissionCatalog = false, PermissionCatalogSnapshot = null };
+        originalFamilies = families;
+        originalOperation = null;
     }
 
     public static McpOperatorOperationFamily[] OperationFamilies { get; } = Enum.GetValues<McpOperatorOperationFamily>()
