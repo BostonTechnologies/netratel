@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Operations;
 using Xunit;
@@ -44,6 +45,7 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
         AssertTaxonomy(document.RootElement, factory.Services);
         AssertAuthorizationInventory(factory.Services, includeDevelopment: false);
         AssertManagedOperationInventory();
+        AssertMcpOperatorOperationInventory();
         var recordedPages = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "authorization-web-pages.tsv"))
             .Skip(1).Select(line => line.Split('\t', 2)[0]).ToHashSet(StringComparer.Ordinal);
         var webPages = typeof(WebEntryPoint).Assembly.GetTypes()
@@ -166,6 +168,20 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
             Assert.Contains(operation.Permission, NetRatelPermissions.All);
             Assert.All(operation.AdditionalPermissions, permission => Assert.Contains(permission, NetRatelPermissions.All));
         });
+    }
+
+    private static void AssertMcpOperatorOperationInventory()
+    {
+        var recorded = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "authorization-mcp-operator-operations.tsv")).Skip(1);
+        var actual = McpOperatorOperationCatalog.Operations
+            .Where(operation => ManagedOperationCatalog.Find(operation.ToolName, operation.OperationName) is null)
+            .OrderBy(operation => operation.ToolName, StringComparer.Ordinal)
+            .ThenBy(operation => operation.OperationName, StringComparer.Ordinal)
+            .Select(operation => string.Join('\t', operation.ToolName, operation.OperationName, operation.OperationFamily,
+                McpOperationAccessScopeNames.Canonical(operation.RequiredScope), operation.MinimumRole, operation.ConfirmationClass,
+                operation.RequiresIdempotency));
+
+        Assert.Equal(actual, recorded);
     }
 
     private static void AssertTaxonomy(JsonElement document, IServiceProvider services)
