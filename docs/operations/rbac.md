@@ -28,6 +28,12 @@ secret use/reveal, audit, integrations, artifact publication, and MCP policy
 administration. The catalog inserts only missing roles at startup; it never
 rewrites an existing role or custom role during an upgrade.
 
+An authenticated, enabled instance administrator has every registered interactive
+application permission, including permissions introduced by an upgrade. The
+effective-access response at `/api/v2/access/self` includes those permissions
+without requiring additional role assignments. Integration credentials have
+only their explicit grants intersected with their owner's current authority.
+
 Custom roles use the same fixed permission vocabulary. Their creator must not
 delegate permissions beyond the creator's active scoped authority. Assignments
 are explicit principal-to-role-to-tenant records; a null tenant is an

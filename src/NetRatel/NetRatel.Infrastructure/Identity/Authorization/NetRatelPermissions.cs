@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+
 namespace NetRatel.Infrastructure.Identity.Authorization;
 
 /// <summary>Stable permission vocabulary for product authorization.</summary>
@@ -49,7 +51,7 @@ public static class NetRatelPermissions
     public const string FlowPublish = "flow.publish";
     public const string FlowExecute = "flow.execute";
 
-    public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
+    public static IReadOnlySet<string> All { get; } = new[]
     {
         TenantAdministration, UserRoleAdministration, ClientManagement,
         TelemetryRead, MonitoringRead, MonitoringManage, MonitoringAcknowledge,
@@ -61,5 +63,5 @@ public static class NetRatelPermissions
         AuditRead, EventDeliveryManage, IntegrationManagement, ArtifactPublication, McpPolicyAdministration, McpDiscoveryRead,
         McpConnectivityRead, McpConnectivityTest,
         FlowRead, FlowEdit, FlowDelete, FlowPublish, FlowExecute
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 }

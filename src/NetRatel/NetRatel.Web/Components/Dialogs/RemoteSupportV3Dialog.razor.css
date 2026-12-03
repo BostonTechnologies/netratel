@@ -207,6 +207,10 @@
     padding-top: 0.55rem;
 }
 
+.support-control-status {
+    white-space: normal;
+}
+
 .support-diagnostics {
     min-width: 0;
     text-align: end;

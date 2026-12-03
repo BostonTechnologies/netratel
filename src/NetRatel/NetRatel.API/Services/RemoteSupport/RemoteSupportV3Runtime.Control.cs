@@ -73,7 +73,7 @@ internal sealed partial class RemoteSupportV3LocalView
     {
         lock (_gate)
         {
-            if (!CanRequestControl(actor) || instance != ViewerInstance) return null;
+            if (ControlBlocker(actor) is not null || instance != ViewerInstance) return null;
             ClearGrant(ref _controlGrant);
             _controlGrant = AttachGrant.Create(_clock, RouteEpoch);
             return new(WebEncoders.Base64UrlEncode(_controlGrant.Bytes));
@@ -84,7 +84,7 @@ internal sealed partial class RemoteSupportV3LocalView
     {
         lock (_gate)
         {
-            if (!CanRequestControl(actor) || _attachment is not { } attachment ||
+            if (ControlBlocker(actor) is not null || _attachment is not { } attachment ||
                 _controlGrant?.Matches(ticket, _clock, RouteEpoch) != true)
                 return null;
 
@@ -94,11 +94,21 @@ internal sealed partial class RemoteSupportV3LocalView
         }
     }
 
-    private bool CanRequestControl(RemoteSupportV3Operator actor) =>
-        Edge.AttendedInput && !Token.IsCancellationRequested && actor == Session.Operator &&
-        _controller is null && ViewerInstance.HasValue &&
-        _attachment is { RouteEpoch: > 0 } attachment && attachment.RouteEpoch == RouteEpoch &&
-        !attachment.MediaToken.IsCancellationRequested && attachment.Flow.HasFreshRender;
+    public string? GetControlBlocker(RemoteSupportV3Operator actor)
+    {
+        lock (_gate) return ControlBlocker(actor);
+    }
+
+    private string? ControlBlocker(RemoteSupportV3Operator actor)
+    {
+        if (!Edge.AttendedInput) return RemoteSupportV3Readiness.ClientInputUnsupported;
+        if (!Consent.InputAvailable) return RemoteSupportV3Readiness.ControlSessionRestartRequired;
+        if (_controller is not null) return RemoteSupportV3Readiness.ControlInProgress;
+        return !Token.IsCancellationRequested && actor == Session.Operator && ViewerInstance.HasValue &&
+            _attachment is { RouteEpoch: > 0 } attachment && attachment.RouteEpoch == RouteEpoch &&
+            !attachment.MediaToken.IsCancellationRequested && attachment.Flow.HasFreshRender
+            ? null : RemoteSupportV3Readiness.ControlSessionNotReady;
+    }
 
     public RemoteSupportV3ControlAttempt? ClaimControl(RemoteSupportV3Agent agent, Guid controllerId, long epoch, ByteString proof)
     {

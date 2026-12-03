@@ -74,7 +74,9 @@ public sealed class EffectiveAccessAuthorizationHandlerTests
         snapshot.PrincipalId.Should().Be("principal-a");
         snapshot.IsInstanceAdministrator.Should().BeTrue();
         snapshot.IsLegacyOperator.Should().BeFalse();
+        snapshot.Permissions.Should().BeEquivalentTo(NetRatelPermissions.All);
         (await EvaluateAsync(handler, requirement, admin, 10)).Should().BeTrue();
+        (await EvaluateAsync(handler, new EffectiveAccessRequirement("unregistered.permission", instanceScope: true), admin, 10)).Should().BeFalse();
         (await EvaluateAsync(handler, requirement, Browser("different-operator"), 10)).Should().BeFalse();
     }
 

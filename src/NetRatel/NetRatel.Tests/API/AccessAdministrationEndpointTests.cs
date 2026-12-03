@@ -29,6 +29,24 @@ namespace NetRatel.Tests.API;
 public sealed class AccessAdministrationEndpointTests
 {
     [Fact]
+    public async Task Access_self_returns_all_registered_permissions_for_an_unassigned_local_administrator()
+    {
+        using var app = await BuildAppAsync();
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.Users.Add(new LocalUser { Id = "admin", PrincipalId = "admin-principal", IsEnabled = true, IsInstanceAdministrator = true });
+        await identity.SaveChangesAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "admin-principal");
+
+        var summary = await client.GetFromJsonAsync<AccessAdministrationEndpoints.EffectiveAccessSummary>("/api/v2/access/self");
+
+        summary.Should().NotBeNull();
+        summary!.IsInstanceAdministrator.Should().BeTrue();
+        summary.Permissions.Should().BeEquivalentTo(NetRatelPermissions.All);
+    }
+
+    [Fact]
     public async Task Tenant_administrator_can_assign_a_lower_rank_role_in_its_own_tenant()
     {
         using var app = await BuildAppAsync();

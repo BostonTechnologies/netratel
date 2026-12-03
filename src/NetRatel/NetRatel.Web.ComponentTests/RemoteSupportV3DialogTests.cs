@@ -49,6 +49,33 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.False(provider.Find("[data-test='request-support-view']").HasAttribute("disabled"));
     }
 
+    [Fact]
+    public async Task View_only_session_shows_the_server_control_blocker_instead_of_hiding_the_action()
+    {
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 },
+                { dialog => dialog.AgentId, Guid.NewGuid() },
+                { dialog => dialog.HostLabel, "Fixture desktop" },
+                { dialog => dialog.ResumeViewerInstance, Guid.NewGuid() },
+                { dialog => dialog.ResumeSession, new RemoteSupportV3SessionView(Guid.NewGuid(), "Viewing", null,
+                    DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow)
+                    { ControlUnavailableReason = RemoteSupportV3Readiness.ControlTenantDisabled } }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+
+        provider.WaitForAssertion(() =>
+        {
+            var action = provider.Find("[aria-label='Viewer controls'] [data-support-control]");
+            Assert.Equal("Request control", action.TextContent);
+            Assert.True(action.HasAttribute("disabled"));
+            var status = provider.Find($"#{action.GetAttribute("aria-describedby")}");
+            Assert.Equal(RemoteSupportV3Readiness.ControlTenantDisabled, status.GetAttribute("data-control-readiness"));
+            Assert.Contains("canary allowlist", status.TextContent);
+        });
+    }
+
     private sealed class InventoryClientFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(new Inventory()) { BaseAddress = new Uri("https://netratel.example") };
@@ -57,6 +84,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         {
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/events", StringComparison.Ordinal))
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(string.Empty) });
                 Assert.EndsWith("/inventory", request.RequestUri!.AbsolutePath);
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {

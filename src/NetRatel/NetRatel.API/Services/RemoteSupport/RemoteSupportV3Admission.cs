@@ -37,9 +37,10 @@ internal sealed class RemoteSupportV3Admission(
 {
     public bool Allows(int tenantId) => PolicyBlocker(tenantId) is null;
 
-    public string? PolicyBlocker(int tenantId)
+    public string? PolicyBlocker(int tenantId) => PolicyBlocker(tenantId, policy.CurrentValue);
+
+    private string? PolicyBlocker(int tenantId, RemoteSupportV3Policy current)
     {
-        var current = policy.CurrentValue;
         if (!current.Enabled) return "server_disabled";
         if (!current.Allows(tenantId)) return "tenant_disabled";
         if ((!current.SingleReplicaViewOnly && !current.SingleReplicaAttendedControl) ||
@@ -128,13 +129,29 @@ internal sealed class RemoteSupportV3Admission(
             select agent.Id).AnyAsync(ct).ConfigureAwait(false);
     }
 
-    public bool AllowsControl(int tenantId) => Allows(tenantId) && policy.CurrentValue.AllowsControl(tenantId);
+    public bool AllowsControl(int tenantId) => ControlPolicyBlocker(tenantId) is null;
+
+    public string? ControlPolicyBlocker(int tenantId)
+    {
+        var current = policy.CurrentValue;
+        var blocker = PolicyBlocker(tenantId, current);
+        if (blocker is not null) return blocker;
+        if (current.AllowsControl(tenantId)) return null;
+        return current.SingleReplicaAttendedControl && !current.SingleReplicaViewOnly
+            ? RemoteSupportV3Readiness.ControlTenantDisabled : RemoteSupportV3Readiness.ControlPolicyDisabled;
+    }
 
     public async Task<bool> IsControlAuthorizedAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
     {
         if (!AllowsControl(client.TenantId) || !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
             return false;
 
+        return await HasControlPermissionAsync(login, client, ct).ConfigureAwait(false);
+    }
+
+    // Status callers use this after establishing the caller's access to the view.
+    public async Task<bool> HasControlPermissionAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
+    {
         await using var scope = scopeFactory.CreateAsyncScope();
         var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
         return await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupportControl, client.TenantId, ct)

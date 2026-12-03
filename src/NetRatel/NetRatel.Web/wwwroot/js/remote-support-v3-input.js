@@ -83,7 +83,14 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     }
 
     async function request() {
-        if (document.hidden || !document.hasFocus() || !freshFrame()) return;
+        if (document.hidden || !document.hasFocus()) {
+            report('focus_required');
+            return;
+        }
+        if (!freshFrame()) {
+            report('frame_pending');
+            return;
+        }
         const attempt = { sequence: 0n, queue: [], pressedButtons: new Set() };
         control = attempt;
         report('pending');
@@ -229,6 +236,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         if (!button || button.disabled) return;
         if (control) release();
         else if (matchMedia('(any-pointer: fine)').matches) void request();
+        else report('pointer_required');
     }, options);
     window.addEventListener('blur', () => release(), options);
     viewport.addEventListener('blur', () => { if (control?.active) release(); }, options);

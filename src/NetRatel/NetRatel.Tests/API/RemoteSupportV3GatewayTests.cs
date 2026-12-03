@@ -94,8 +94,27 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var opened = Assert.IsType<RemoteSupportV3SessionView>(
                 await response.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct));
             Assert.Equal("AwaitingConsent", opened.State);
-            Assert.True(opened.ControlAvailable);
+            Assert.False(opened.ControlAvailable);
+            Assert.Equal(RemoteSupportV3Readiness.ControlSessionNotReady, opened.ControlUnavailableReason);
             var sessionPath = $"{path}/sessions/{opened.Id:D}";
+            var policy = Assert.IsType<TestPolicy>(app.Services.GetRequiredService<IOptionsMonitor<RemoteSupportV3Policy>>());
+            var enabledPolicy = policy.CurrentValue;
+            policy.CurrentValue = enabledPolicy with { SingleReplicaViewOnly = true };
+            Assert.Equal(RemoteSupportV3Readiness.ControlPolicyDisabled,
+                (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
+            policy.CurrentValue = enabledPolicy with { EnabledControlTenantIds = [] };
+            Assert.Equal(RemoteSupportV3Readiness.ControlTenantDisabled,
+                (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
+            policy.CurrentValue = enabledPolicy;
+            presence.Capabilities = [];
+            Assert.Equal(RemoteSupportV3Readiness.UnsupportedClientVersion,
+                (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
+            presence.Capabilities = [RemoteSupportV3Protocol.ViewCapability];
+            using (var events = await http.GetAsync($"{sessionPath}/events", HttpCompletionOption.ResponseHeadersRead, ct))
+            using (var stream = new StreamReader(await events.Content.ReadAsStreamAsync(ct)))
+            {
+                Assert.Contains(RemoteSupportV3Readiness.ControlSessionNotReady, (await stream.ReadLineAsync(ct))!);
+            }
             using var missingInstance = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
             Assert.Equal(HttpStatusCode.NotFound, missingInstance.StatusCode);
             http.DefaultRequestHeaders.Add("X-NetRatel-Viewer-Instance", viewerInstance.ToString("D"));
@@ -182,7 +201,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             await AcknowledgeAsync(viewer, frame, ct);
             Assert.True(await snapshots.ResponseStream.MoveNext(ct));
             Assert.Equal(3, snapshots.ResponseStream.Current.Sequence);
-            Assert.Equal("Viewing", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
+            var viewing = (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!;
+            Assert.Equal("Viewing", viewing.State);
+            Assert.True(viewing.ControlAvailable);
+            Assert.Null(viewing.ControlUnavailableReason);
             await AssertAttendedControlAsync(app, http, ws, sessionPath, channel, commands, hello, ct);
             Assert.Equal("Viewing", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
 
@@ -254,7 +276,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         var system = ActorSystem.Create("remote-support-v3-repeated-requests");
         try
         {
-            await using var app = await BuildAppAsync(client, agent, system, ct);
+            await using var app = await BuildAppAsync(client, agent, system, ct, attendedControl: true);
             using var http = app.GetTestClient();
             http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
             var instance = Guid.NewGuid();
@@ -299,6 +321,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                         new RemoteSupportV3OpenRequest(Guid.NewGuid(), 2, generation, "Verify repeatable cleanup", instance), ct);
                     Assert.Equal(HttpStatusCode.Accepted, opened.StatusCode);
                     var session = (await opened.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct))!;
+                    Assert.Equal(RemoteSupportV3Readiness.ClientInputUnsupported, session.ControlUnavailableReason);
                     var sessionPath = $"{path}/sessions/{session.Id:D}";
                     using var ticket = await http.PostAsync($"{sessionPath}/viewer-ticket", null, ct);
                     using var viewer = await ws.ConnectAsync(new Uri($"ws://localhost{sessionPath}/viewer"), ct);
@@ -407,6 +430,9 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     {
         var access = Assert.IsType<TestOperatorAccess>(app.Services.GetRequiredService<IEffectiveAccessService>());
         access.AllowControl = false;
+        var viewOnly = (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(path, ct))!;
+        Assert.False(viewOnly.ControlAvailable);
+        Assert.Equal(RemoteSupportV3Readiness.ControlPermissionRequired, viewOnly.ControlUnavailableReason);
         using var forbidden = await http.PostAsync(path + "/control-ticket", null, ct);
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         access.AllowControl = true;
@@ -487,7 +513,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         builder.Services.AddSingleton<RemoteSupportV3Runtime>();
         builder.Services.AddSingleton<RemoteSupportV3Relay>();
         builder.Services.AddSingleton<RemoteSupportV3ControlRelay>();
-        builder.Services.AddSingleton<IOptionsMonitor<RemoteSupportV3Policy>>(new FixedPolicy(new()
+        builder.Services.AddSingleton<IOptionsMonitor<RemoteSupportV3Policy>>(new TestPolicy(new()
         {
             Enabled = true, SingleReplicaViewOnly = !attendedControl, SingleReplicaAttendedControl = attendedControl,
             EnabledTenantIds = [client.TenantId], EnabledControlTenantIds = attendedControl ? [client.TenantId] : [],
@@ -557,10 +583,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         public Task<IActorRef> GetAsync(CancellationToken cancellationToken = default) => Task.FromResult(router);
     }
 
-    private sealed class FixedPolicy(RemoteSupportV3Policy policy) : IOptionsMonitor<RemoteSupportV3Policy>
+    private sealed class TestPolicy(RemoteSupportV3Policy policy) : IOptionsMonitor<RemoteSupportV3Policy>
     {
-        public RemoteSupportV3Policy CurrentValue => policy;
-        public RemoteSupportV3Policy Get(string? name) => policy;
+        public RemoteSupportV3Policy CurrentValue { get; set; } = policy;
+        public RemoteSupportV3Policy Get(string? name) => CurrentValue;
         public IDisposable? OnChange(Action<RemoteSupportV3Policy, string?> listener) => null;
     }
 

@@ -12,6 +12,58 @@ namespace NetRatel.Tests.Infrastructure;
 public sealed class EffectiveAccessServiceTests
 {
     [Fact]
+    public async Task Local_administrator_projects_all_registered_permissions_without_assignments_and_loses_authority_when_disabled()
+    {
+        await using var db = CreateDb();
+        var admin = new LocalUser { Id = "local-admin", PrincipalId = "principal-a", IsEnabled = true, IsInstanceAdministrator = true };
+        db.Users.Add(admin);
+        var assigned = Role("Synthetic viewer", NetRatelPermissions.RemoteSupport);
+        db.AccessRoles.Add(assigned);
+        await db.SaveChangesAsync();
+        var access = new EffectiveAccessService(db, Configuration());
+        var principal = Principal(admin.PrincipalId);
+
+        var snapshot = await access.GetSnapshotAsync(principal, tenantId: null);
+        snapshot.IsInstanceAdministrator.Should().BeTrue();
+        snapshot.Permissions.Should().BeEquivalentTo(NetRatelPermissions.All);
+        (await access.AuthorizeAsync(principal, NetRatelPermissions.RemoteSupportControl, 42)).Should().BeTrue();
+        (await access.AuthorizeAsync(principal, "unsupported.permission", 42)).Should().BeFalse();
+
+        admin.IsEnabled = false;
+        db.PrincipalRoleAssignments.Add(new() { PrincipalId = admin.PrincipalId, RoleId = assigned.Id, TenantId = 42 });
+        await db.SaveChangesAsync();
+        (await access.GetSnapshotAsync(principal, 42)).Permissions.Should().BeEmpty();
+        (await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.RemoteSupport)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Oidc_administrator_projects_registered_permissions_from_a_historical_role_without_reseeding()
+    {
+        await using var db = CreateDb();
+        var external = new ApplicationPrincipal
+        {
+            Id = "external-admin", ExternalIssuer = "https://identity.example.test", ExternalSubject = "synthetic-admin"
+        };
+        var role = Role("InstanceAdministrator", NetRatelPermissions.RemoteSupport);
+        role.IsBuiltIn = true;
+        role.IsInstanceAdministratorRole = true;
+        db.ApplicationPrincipals.Add(external);
+        db.AccessRoles.Add(role);
+        db.PrincipalRoleAssignments.Add(new() { PrincipalId = external.Id, RoleId = role.Id });
+        await db.SaveChangesAsync();
+        var identity = new ClaimsPrincipal(new ClaimsIdentity([
+            new("iss", external.ExternalIssuer), new("sub", external.ExternalSubject), new("netratel_principal_id", external.Id)
+        ], "Oidc"));
+        var access = new EffectiveAccessService(db, Configuration());
+
+        var snapshot = await access.GetSnapshotAsync(identity, 42);
+        snapshot.IsInstanceAdministrator.Should().BeTrue();
+        snapshot.Permissions.Should().BeEquivalentTo(NetRatelPermissions.All);
+        (await access.AuthorizeAsync(identity, NetRatelPermissions.RemoteSupportControl, 42)).Should().BeTrue();
+        role.Permissions.Should().ContainSingle().Which.Permission.Should().Be(NetRatelPermissions.RemoteSupport);
+    }
+
+    [Fact]
     public async Task Saved_job_authority_rehydrates_only_current_validated_external_roles_and_attenuates_credentials()
     {
         await using var db = CreateDb();
