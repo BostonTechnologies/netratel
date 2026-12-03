@@ -3,12 +3,18 @@ extern alias WebHost;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Shared.Operations;
 using Xunit;
 using Yarp.ReverseProxy.Forwarder;
 using WebEntryPoint = WebHost::NetRatel.Web.Configuration.WebGatewayOptions;
@@ -36,6 +42,16 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
         using var document = JsonDocument.Parse(await api.GetStringAsync(ApiDocumentPath));
 
         AssertTaxonomy(document.RootElement, factory.Services);
+        AssertAuthorizationInventory(factory.Services, includeDevelopment: false);
+        AssertManagedOperationInventory();
+        var recordedPages = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "authorization-web-pages.tsv"))
+            .Skip(1).Select(line => line.Split('\t', 2)[0]).ToHashSet(StringComparer.Ordinal);
+        var webPages = typeof(WebEntryPoint).Assembly.GetTypes()
+            .SelectMany(type => type.GetCustomAttributes(typeof(RouteAttribute), inherit: false).OfType<RouteAttribute>())
+            .Select(route => route.Template).ToHashSet(StringComparer.Ordinal);
+        Assert.True(recordedPages.SetEquals(webPages),
+            $"Update Web page authorization inventory. Added: {string.Join(", ", webPages.Except(recordedPages))}. " +
+            $"Removed: {string.Join(", ", recordedPages.Except(webPages))}.");
         Assert.DoesNotContain("Development Operator Tools", ReadTagNames(document.RootElement));
         AssertRepresentativeOperations(document.RootElement.GetProperty("paths"));
         var schemas = document.RootElement.GetProperty("components").GetProperty("schemas");
@@ -75,6 +91,7 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
         using var dev = development.CreateClient();
         using var document = JsonDocument.Parse(await dev.GetStringAsync(ApiDocumentPath));
         AssertTaxonomy(document.RootElement, development.Services);
+        AssertAuthorizationInventory(development.Services, includeDevelopment: true);
 
         using var prod = factory.CreateClient();
         using var production = JsonDocument.Parse(await prod.GetStringAsync(ApiDocumentPath));
@@ -107,6 +124,48 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
             Assert.True(paths.TryGetProperty(path, out _), $"Development route missing from generated OpenAPI: {path}");
             Assert.False(production.RootElement.GetProperty("paths").TryGetProperty(path, out _), $"Development route leaked into Production OpenAPI: {path}");
         }
+    }
+
+    private static void AssertAuthorizationInventory(IServiceProvider services, bool includeDevelopment)
+    {
+        var recorded = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "authorization-api-routes.tsv"))
+            .Skip(1).Select(line => line.Split('\t'))
+            .Where(columns => includeDevelopment || columns[0] == "Production")
+            .Select(columns => (Method: columns[2], Route: columns[3], Policy: columns[5]))
+            .ToHashSet();
+        var actual = new HashSet<(string Method, string Route, string Policy)>();
+        foreach (var endpoint in services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>())
+        {
+            var authorization = endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>();
+            var policy = endpoint.Metadata.GetMetadata<IAllowAnonymous>() is not null
+                ? "AllowAnonymous. Review protocol proof or public exposure"
+                : authorization.Count == 0
+                    ? "Fallback policy"
+                    : string.Join(", ", authorization.Select(item => item.Policy ?? "Default authenticated policy").Distinct());
+            foreach (var method in endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["*"])
+                actual.Add((method, endpoint.RoutePattern.RawText ?? "", policy));
+        }
+
+        Assert.True(recorded.SetEquals(actual),
+            $"Authorization inventory differs from registered routes. Add or update: {string.Join(", ", actual.Except(recorded))}. " +
+            $"Review or remove: {string.Join(", ", recorded.Except(actual))}.");
+    }
+
+    private static void AssertManagedOperationInventory()
+    {
+        var recorded = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "authorization-managed-operations.tsv"))
+            .Skip(1).Select(line => line.Split('\t'))
+            .Select(columns => (Tool: columns[0], Operation: columns[1], Permission: columns[2], Additional: columns[3]))
+            .ToHashSet();
+        var actual = ManagedOperationCatalog.Operations.Select(operation =>
+            (operation.Tool, operation.Operation, operation.Permission, Additional: string.Join(", ", operation.AdditionalPermissions)))
+            .ToHashSet();
+        Assert.True(recorded.SetEquals(actual), "Update the managed operation inventory when a tool or permission changes.");
+        Assert.All(ManagedOperationCatalog.Operations, operation =>
+        {
+            Assert.Contains(operation.Permission, NetRatelPermissions.All);
+            Assert.All(operation.AdditionalPermissions, permission => Assert.Contains(permission, NetRatelPermissions.All));
+        });
     }
 
     private static void AssertTaxonomy(JsonElement document, IServiceProvider services)

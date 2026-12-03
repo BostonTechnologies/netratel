@@ -22,6 +22,7 @@ using NetRatel.API.Security.Authorization;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Access;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -93,6 +94,65 @@ public sealed class AccessAdministrationEndpointTests
         response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
         var tenants = await response.Content.ReadFromJsonAsync<List<AccessAdministrationEndpoints.AccessTenantResponse>>();
         tenants.Should().BeEquivalentTo([new AccessAdministrationEndpoints.AccessTenantResponse(1, "Tenant A")]);
+    }
+
+    [Fact]
+    public async Task Tenant_membership_discovery_does_not_require_or_supply_a_tenant_role()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.TenantMemberships.Add(new() { PrincipalId = "member", TenantId = 2, CreatedAtUtc = DateTimeOffset.UtcNow });
+        await identity.SaveChangesAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "member");
+
+        var tenants = await client.GetFromJsonAsync<AccessAdministrationEndpoints.AccessTenantResponse[]>("/api/v2/access/self/tenants");
+        tenants.Should().BeEquivalentTo([new AccessAdministrationEndpoints.AccessTenantResponse(2, "Tenant B")]);
+        using var denied = await client.GetAsync("/api/v2/access/permissions?tenantId=2");
+        denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task Tenant_permission_catalog_is_limited_to_the_callers_effective_scope()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+
+        var definitions = await client.GetFromJsonAsync<NetRatelPermissionDefinition[]>("/api/v2/access/permissions?tenantId=1");
+        definitions!.Select(item => item.Id)
+            .Should().BeEquivalentTo([NetRatelPermissions.TelemetryRead, NetRatelPermissions.UserRoleAdministration]);
+        using var otherTenant = await client.GetAsync("/api/v2/access/permissions?tenantId=2");
+        otherTenant.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var instance = await client.GetAsync("/api/v2/access/permissions");
+        instance.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task Removing_a_redundant_role_preserves_the_only_local_administrators_direct_authority()
+    {
+        using var app = await BuildAppAsync();
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var admin = new LocalUser { Id = "admin", PrincipalId = "admin-principal", IsEnabled = true, IsInstanceAdministrator = true };
+        var role = Role("instance-role", 1000, NetRatelPermissions.UserRoleAdministration);
+        role.IsBuiltIn = true;
+        role.IsInstanceAdministratorRole = true;
+        identity.ApplicationPrincipals.Add(new() { Id = admin.PrincipalId, LocalUserId = admin.Id });
+        identity.Users.Add(admin);
+        identity.AccessRoles.Add(role);
+        identity.PrincipalRoleAssignments.Add(new() { Id = "redundant", PrincipalId = admin.PrincipalId, RoleId = role.Id });
+        await identity.SaveChangesAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", admin.PrincipalId);
+
+        using var deletion = await client.DeleteAsync("/api/v2/access/principals/admin-principal/assignments/redundant");
+
+        deletion.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await new InstanceAdministratorInvariant(identity).ViableAdministratorCountAsync(TestContext.Current.CancellationToken)).Should().Be(1);
     }
 
     [Fact]

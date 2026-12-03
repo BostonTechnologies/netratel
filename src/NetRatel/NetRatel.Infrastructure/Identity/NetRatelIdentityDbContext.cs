@@ -18,6 +18,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
     public DbSet<AccessRole> AccessRoles => Set<AccessRole>();
     public DbSet<AccessRolePermission> AccessRolePermissions => Set<AccessRolePermission>();
     public DbSet<PrincipalRoleAssignment> PrincipalRoleAssignments => Set<PrincipalRoleAssignment>();
+    public DbSet<TenantMembership> TenantMemberships => Set<TenantMembership>();
     public DbSet<IntegrationPairingRequest> IntegrationPairingRequests => Set<IntegrationPairingRequest>();
     public DbSet<HttpHostSetupRequest> HttpHostSetupRequests => Set<HttpHostSetupRequest>();
     public DbSet<IntegrationCredential> IntegrationCredentials => Set<IntegrationCredential>();
@@ -77,6 +78,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(role => role.Id).HasMaxLength(32);
             entity.Property(role => role.Name).HasMaxLength(128).IsRequired();
             entity.Property(role => role.Description).HasMaxLength(512);
+            entity.Property(role => role.Revision).HasDefaultValue(1L).IsConcurrencyToken();
             entity.HasIndex(role => role.Name).IsUnique();
             entity.HasIndex(role => new { role.IsBuiltIn, role.DelegationRank });
         });
@@ -107,6 +109,16 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
                 .WithMany()
                 .HasForeignKey(assignment => assignment.RoleId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<TenantMembership>(entity =>
+        {
+            entity.ToTable("TenantMemberships", table => table.HasCheckConstraint("CK_TenantMemberships_TenantId", "\"TenantId\" > 0"));
+            entity.HasKey(membership => new { membership.PrincipalId, membership.TenantId });
+            entity.Property(membership => membership.PrincipalId).HasMaxLength(32);
+            entity.Property(membership => membership.CreatedByPrincipalId).HasMaxLength(32);
+            entity.HasIndex(membership => new { membership.TenantId, membership.PrincipalId });
+            entity.HasOne<ApplicationPrincipal>().WithMany().HasForeignKey(membership => membership.PrincipalId);
         });
 
         builder.Entity<HttpHostSetupRequest>(entity =>

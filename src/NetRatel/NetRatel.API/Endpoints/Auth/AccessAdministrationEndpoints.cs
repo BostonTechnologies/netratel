@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Endpoints.Auth;
 
@@ -26,8 +27,26 @@ public static class AccessAdministrationEndpoints
             return Results.Ok(new EffectiveAccessSummary(
                 snapshot.PrincipalId,
                 snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator,
-                snapshot.Permissions.OrderBy(permission => permission).ToArray()));
+                snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray()));
         }).RequireAuthorization();
+
+        app.MapGet("/api/v2/access/self/tenants", async (
+            ClaimsPrincipal principal, NetRatelIdentityDbContext db, OrchestratorDbContext tenants,
+            HttpContext http, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            var principalId = principal.FindFirst("netratel_principal_id")?.Value;
+            if (string.IsNullOrWhiteSpace(principalId)) return Results.Forbid();
+
+            var membership = await db.TenantMemberships.AsNoTracking()
+                .Where(entry => entry.PrincipalId == principalId)
+                .Select(entry => entry.TenantId).ToArrayAsync(ct).ConfigureAwait(false);
+            return Results.Ok(await tenants.Tenants.AsNoTracking()
+                .Where(tenant => membership.Contains(tenant.Id) && tenant.DeletedAtUtc == null)
+                .OrderBy(tenant => tenant.Name)
+                .Select(tenant => new AccessTenantResponse(tenant.Id, tenant.Name))
+                .ToArrayAsync(ct).ConfigureAwait(false));
+        }).RequireAuthorization("InteractiveAccount").Produces<AccessTenantResponse[]>();
 
         var group = app.MapGroup("/api/v2/access")
             .WithTags("Access administration")
@@ -84,7 +103,8 @@ public static class AccessAdministrationEndpoints
                     role.IsBuiltIn,
                     role.IsInstanceAdministratorRole,
                     role.DelegationRank,
-                    role.Permissions.OrderBy(permission => permission.Permission).Select(permission => permission.Permission).ToArray()))
+                    role.Permissions.OrderBy(permission => permission.Permission).Select(permission => permission.Permission).ToArray())
+                { Revision = role.Revision })
                 .ToListAsync(ct)
                 .ConfigureAwait(false);
             if (await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false))
@@ -108,6 +128,22 @@ public static class AccessAdministrationEndpoints
 
             return Results.Ok(assignable);
         });
+
+        group.MapGet("/permissions", async (int? tenantId, ClaimsPrincipal actor, NetRatelIdentityDbContext db,
+            IEffectiveAccessService access, CancellationToken ct) =>
+        {
+            if (tenantId is <= 0 || !await CanManageAssignmentsAsync(actor, role: null, tenantId, db, access, ct).ConfigureAwait(false))
+                return Results.Forbid();
+
+            var snapshot = await access.GetSnapshotAsync(actor, tenantId, ct).ConfigureAwait(false);
+            var scope = tenantId.HasValue ? PermissionScope.Tenant : PermissionScope.Instance;
+            return Results.Ok(NetRatelPermissionCatalog.Definitions
+                .Where(permission => (permission.Scopes & scope) != 0 && snapshot.Permissions.Contains(permission.Id))
+                .OrderBy(permission => permission.Category)
+                .ThenBy(permission => permission.Label, StringComparer.Ordinal)
+                .ToArray());
+        }).RequireAuthorization("InteractiveAccount").Produces<NetRatelPermissionDefinition[]>()
+          .Produces(StatusCodes.Status403Forbidden);
 
         group.MapPost("/roles", async (
             [FromBody] CreateAccessRoleRequest request,
@@ -188,6 +224,9 @@ public static class AccessAdministrationEndpoints
             IEffectiveAccessService access,
             CancellationToken ct) =>
         {
+            if (!await CanManageAssignmentsAsync(actor, role: null, request.TenantId, identityDb, access, ct).ConfigureAwait(false))
+                return Results.Forbid();
+
             if (!await identityDb.ApplicationPrincipals.AnyAsync(principal => principal.Id == principalId, ct).ConfigureAwait(false))
             {
                 return Results.NotFound();
@@ -207,6 +246,11 @@ public static class AccessAdministrationEndpoints
 
             if (!await CanManageAssignmentsAsync(actor, role, request.TenantId, identityDb, access, ct).ConfigureAwait(false))
                 return Results.Forbid();
+
+            if (request.TenantId.HasValue && (role.IsInstanceAdministratorRole || role.Permissions.Any(permission =>
+                    !NetRatelPermissionCatalog.ById.TryGetValue(permission.Permission, out var definition) ||
+                    (definition.Scopes & PermissionScope.Tenant) == 0)))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["roleId"] = ["This role contains authority unavailable at tenant scope."] });
 
             if (await identityDb.PrincipalRoleAssignments.AnyAsync(assignment => assignment.PrincipalId == principalId && assignment.RoleId == role.Id && assignment.TenantId == request.TenantId, ct).ConfigureAwait(false))
             {
@@ -248,7 +292,7 @@ public static class AccessAdministrationEndpoints
                     return Results.Forbid();
 
                 if (assignment.TenantId is null && assignment.Role!.IsInstanceAdministratorRole &&
-                    await administrators.ViableAdministratorCountAsync(cancellationToken).ConfigureAwait(false) <= 1)
+                    !await administrators.HasAdministratorAfterRemovalAsync(null, assignment.Id, cancellationToken).ConfigureAwait(false))
                     return Results.Conflict(new { error = "last_instance_administrator" });
 
                 db.PrincipalRoleAssignments.Remove(assignment);
@@ -301,7 +345,8 @@ public static class AccessAdministrationEndpoints
 
     private static AccessRoleResponse ToResponse(AccessRole role) => new(
         role.Id, role.Name, role.Description, role.IsBuiltIn, role.IsInstanceAdministratorRole,
-        role.DelegationRank, role.Permissions.Select(permission => permission.Permission).OrderBy(permission => permission).ToArray());
+        role.DelegationRank, role.Permissions.Select(permission => permission.Permission).OrderBy(permission => permission).ToArray())
+        { Revision = role.Revision };
 
     private static async Task<bool> IsInstanceAdministratorAsync(
         ClaimsPrincipal actor,
@@ -352,7 +397,10 @@ public static class AccessAdministrationEndpoints
     public sealed record EffectiveAccessSummary(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions);
     public sealed record AssignRoleRequest(string RoleId, int? TenantId);
     public sealed record AccessTenantResponse(int TenantId, string Name);
-    public sealed record AccessRoleResponse(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions);
+    public sealed record AccessRoleResponse(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions)
+    {
+        public long Revision { get; init; }
+    }
     public sealed record RoleAssignmentResponse(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
     public sealed record LocalUserAccessResponse(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator);
     public sealed record ExternalPrincipalAccessResponse(string PrincipalId, string Issuer, string Subject,

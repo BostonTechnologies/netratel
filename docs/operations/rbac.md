@@ -39,6 +39,18 @@ delegate permissions beyond the creator's active scoped authority. Assignments
 are explicit principal-to-role-to-tenant records; a null tenant is an
 instance-wide assignment. Removing the last instance administrator is rejected.
 
+The application catalog provides action, scope and sensitivity metadata through
+`GET /api/v2/access/permissions`. Pass `tenantId` for the assignable tenant
+catalog visible to the caller. The integration credential catalog keeps its
+own grant allowlist and uses the application catalog's labels and descriptions.
+Existing persisted roles and grants retain their original permission identifiers.
+See the [authorization inventory](authorization-inventory.md) for route coverage.
+
+`GET /api/v2/access/self/tenants` lists active tenant memberships independently
+of tenant administration. The upgrade derives memberships from existing
+positive tenant assignments linked to stable principals. Membership alone
+provides tenant discovery. Resource operations still require authorized grants.
+
 ## Enforcement and change semantics
 
 The API is the authorization authority. Browser navigation is only a
