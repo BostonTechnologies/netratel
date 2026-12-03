@@ -31,7 +31,8 @@ internal sealed partial class RemoteSupportV3Client
             catch (Exception error) when (error is IOException or RpcException or OperationCanceledException or
                 System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidOperationException)
             {
-                log($"Remote Support V3 input ended. session={view.Id} epoch={presence.ConnectionEpoch} failure={error.GetType().Name}.");
+                var failure = error is RpcException rpc ? rpc.StatusCode.ToString() : error.GetType().Name;
+                log($"Remote Support V3 input ended. session={view.Id} epoch={presence.ConnectionEpoch} failure={failure}.");
             }
             finally { view.CompleteInput(request); }
         }
@@ -105,7 +106,7 @@ internal sealed partial class RemoteSupportV3Client
         while (!ct.IsCancellationRequested)
         {
             using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
+            exchange.CancelAfter(sequence == 0 ? RemoteSupportV3ControlProtocol.ActivationTimeout : RemoteSupportV3ControlProtocol.InputTimeout);
             if (!await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false)) return;
             var packet = stream.ResponseStream.Current.Input.Memory;
             if (!RemoteSupportV3ControlProtocol.TryRead(packet.Span, out var input) ||

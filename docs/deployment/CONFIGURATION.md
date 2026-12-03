@@ -165,38 +165,27 @@ Explorer from the folder menu to see the allowed directories available on a
 client. A disk shortcut or manually entered path must fall inside an allowed
 directory.
 
-### Attended Windows Remote Support V3 canary
+### Attended Windows Remote Support
 
-Use matching API, Web and Windows x64 Client releases that contain the V3 viewer.
-The first canary supports one API replica, one viewer per session and the chosen
-Windows user's primary display. It requires an unlocked, connected Windows
-desktop. Use the designated test tenant with an operator who has
-`remote-support.access` on the Client. V3 defaults to off.
+Deploy matching API, Web and Windows x64 Client releases and apply the bundled
+database migration. Remove the retired Remote Support V3 entries from the API
+and Client environment overrides when upgrading. Existing and new tenants
+start with Remote Support disabled.
 
-Add the following to the deployed Compose configuration. Replace the example
-tenant ID and origin with the test tenant ID and the exact public Web HTTPS origin.
-Run this with one API replica. V3 rejects API cluster membership with multiple
-members. In a standalone deployment, the setting declares the number of replicas.
+1. Confirm **Admin → Branding → Site URL** uses the public HTTPS URL operators
+   use to open NetRatel. The standard HTTPS Compose install supplies this URL.
+2. Open **Tenants → Edit tenant → Remote Support** as an instance administrator.
+   Select **View only** or **View and request control**, then **Save tenant access**.
+3. Devices inherit the tenant policy. Select a device to view or restrict its
+   access independently. The tenant mode is the maximum allowed access.
+4. Wait for the Windows Client's authenticated support connection and session
+   inventory in Fleet.
 
-```yaml
-services:
-  api:
-    environment:
-      RemoteSupport__V3__Enabled: "true"
-      RemoteSupport__V3__SingleReplicaViewOnly: "true"
-      RemoteSupport__V3__EnabledTenantIds__0: "42"
-      RemoteSupport__V3__ViewerOrigin: "https://netratel.example.com"
-```
-
-The API defaults to a two-minute consent window, a 30-minute absolute session
-lifetime and up to 60 seconds to recover a lost viewer transport. Set
-`RemoteSupport__V3__ConsentTimeout`, `RemoteSupport__V3__Lifetime` and
-`RemoteSupport__V3__ReconnectGrace` as .NET time spans to adjust them within the
-policy limits. A paused tab keeps the original consent and session deadlines.
-
-Use the release's digest-pinned images and the existing migration and Compose
-override files. Run `docker compose up -d api web` from the deployed Compose
-directory with those same file arguments to apply the new images and settings.
+Use one API replica, one viewer per session and an unlocked, connected Windows
+desktop. The view has a two-minute consent window, a 30-minute session limit and
+up to 60 seconds for viewer transport recovery. Setting **Tenant access** or
+**Device access** to **Disabled** revokes affected active views. Choosing
+**View only** ends active control while keeping approved viewing available.
 
 Use the existing enrolled gRPC HTTPS route under `/netratel.gateway.v1.`.
 Route the browser's `/remote-support/v3/` requests to NetRatel.Web on the same
@@ -209,7 +198,7 @@ Web accepts `X-Forwarded-Proto: wss` from a trusted TLS proxy. The API validates
 the viewer's exact configured origin and one-use ticket. Keep the API backends
 and their h2c listener on the private proxy network.
 
-Follow the [Windows Client canary setup](../client/CLIENT.md#attended-windows-support-canary).
+Follow the [Windows Client setup](../client/CLIENT.md#attended-windows-support).
 Open the headset icon on the online Client card or grid row, select the Windows
 session, enter a reason and choose **Request view**. The browser connects its
 viewer before Windows receives the consent request. On the selected Windows
@@ -248,58 +237,33 @@ local Stop, a helper crash and a forced control stream failure. Verify that
 presence, jobs, terminal and file operations continue and that Windows reclaims
 the helper after each session. [Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902)
 
-End active views, set `RemoteSupport__V3__Enabled: "false"`, and recreate the
-API with `docker compose up -d api` to disable admission. If rolling back
-the deployment, use the previous completed release's digest-pinned Compose images
-and keep the additive database migrations in place. Disable V3 on the Client before
-rolling it back. Use the established Client update rollback process when restoring a previous Client.
+For rollback, disable the relevant tenant or device in Remote Support settings.
+Then use the previous completed release's digest-pinned images and keep the
+additive database migration. Follow the established Client rollback process.
 
-### Attended keyboard and mouse canary
+### Attended keyboard and mouse control
 
-Use matching API, Web and Windows x64 Client builds that support attended
-control. Keep one API replica and the existing HTTPS origin, attended viewing
-tenant allowlist, and Client setup. An authenticated, enabled instance
-administrator already has `remote-support.access` and `remote-support.control`.
-Other human operators need both permissions for the designated tenant. A viewing
-grant alone authorizes screen sharing.
-
-Switch the API canary to attended control and explicitly list its test tenant.
-Use the same Compose file arguments as the [viewing canary](#attended-windows-remote-support-v3-canary)
-when recreating the API and Web services with `docker compose up -d api web`.
-
-```yaml
-services:
-  api:
-    environment:
-      RemoteSupport__V3__SingleReplicaViewOnly: "false"
-      RemoteSupport__V3__SingleReplicaAttendedControl: "true"
-      RemoteSupport__V3__EnabledControlTenantIds__0: "42"
-```
+On a tenant and device set to **View and request control**, use an existing
+instance administrator or a human operator with `remote-support.access` and
+`remote-support.control` for that tenant. Other operators can use an assigned
+role created through [Access administration](../operations/rbac.md).
 
 Start an approved view in Fleet and wait for a live frame. Choose
-**Request control** in the viewer and approve **Allow control** on the target
-Windows desktop. The viewer and Windows toolbar then identify the controller.
-If **Request control** is disabled, the viewer explains which permission,
-canary setting, Client capability or session prerequisite needs attention.
-Share the control readiness message, the API, Web and Windows Client versions,
-and whether live viewing works when reporting an issue.
-**Release control** in the viewer or **Stop control** on Windows returns to
-viewing. **Stop sharing** ends the session. Local clicks and key presses
-take priority and release the remote controller.
+**Request control** and have the Windows user choose **Allow control**.
+Return focus to the viewer. Input activates once the viewer has a fresh frame
+and receives the Client's input acknowledgement. The approved request has
+a short window to return to the viewer. **Release control** or Windows
+**Stop control** returns to viewing. **Stop sharing** ends the session.
 
-Control follows the remote Windows keyboard layout and only addresses the
-display you can see. Browser and operating system shortcuts may be reserved.
-The input lease expires after five minutes. Losing browser or viewer focus,
-visible frames, or the connection releases the controller. Request fresh
-approval to resume. Local approval and input run in the existing unlocked
-Windows session.
+Control uses the remote primary display and Windows keyboard layout. Local
+clicks and key presses, lost viewer focus or frames, and a broken connection
+release active control. The lease lasts up to five minutes. Request a new
+local approval to resume. Start a retest in an ordinary app such as Notepad.
 
-For a custom ingress, allow WebSocket upgrades on the control path under
-`/remote-support/v3/` to NetRatel.Web and continue routing
-`/netratel.gateway.v1.` over authenticated gRPC to NetRatel.API. To return to
-viewing only, restore `RemoteSupport__V3__SingleReplicaViewOnly: "true"`,
-set `RemoteSupport__V3__SingleReplicaAttendedControl: "false"`, and apply the
-same API Compose settings.
+If the button is disabled or approval fails, record the control status,
+session reference and matching API, Web and Windows Client versions. Verify
+that the shared HTTPS ingress routes both viewer WebSocket paths to Web
+and the gateway service namespace to API.
 
 ## RatelDesk connections
 

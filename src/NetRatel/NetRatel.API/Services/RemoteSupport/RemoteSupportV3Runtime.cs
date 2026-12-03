@@ -12,8 +12,7 @@ namespace NetRatel.API.Services.RemoteSupport;
 internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority, IRemoteSupportV3LifecycleStore store,
     RemoteSupportV3Admission admission, TimeProvider clock, ILogger<RemoteSupportV3Runtime> logger)
 {
-    // The single-replica canary keeps admission deliberately small until
-    // throughput, Windows and multi-replica ownership measurements exist.
+    // Viewer, helper and connection limits apply to the single-replica relay.
     private const int MaximumViews = 8;
     private const int MaximumTenantViews = 2;
     private const int MaximumAgentEdges = 128;
@@ -63,7 +62,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         {
             var inventory = edge.Inventory;
             var target = inventory?.Targets.SingleOrDefault(item => item.SessionId == request.WindowsSessionId);
-            if (edge.Token.IsCancellationRequested || !admission.Allows(edge.Client.TenantId) ||
+            if (edge.Token.IsCancellationRequested || !await admission.AllowsViewAsync(edge.Client, ct).ConfigureAwait(false) ||
                 inventory is null || !inventory.IsFresh(clock.GetTimestamp(), clock) ||
                 request.InventoryGeneration != inventory.Generation || target is null)
                 return new(RemoteSupportV3Disposition.Rejected);
@@ -97,7 +96,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                 OperatorName = RemoteSupportV3Admission.Label(login.Principal.Identity?.Name, "NetRatel operator"),
                 Organization = organization,
                 Reason = request.Reason,
-                InputAvailable = edge.AttendedInput && admission.AllowsControl(edge.Client.TenantId)
+                InputAvailable = edge.AttendedInput
             };
             var view = new RemoteSupportV3LocalView(opened, edge, consent, request.ViewerInstance, clock);
             bool added;

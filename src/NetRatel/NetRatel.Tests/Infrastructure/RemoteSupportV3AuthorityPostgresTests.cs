@@ -27,17 +27,14 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
             var open = Request();
             var key = Key(open);
             var policy = new RemoteSupportV3Policy();
-            var props = RemoteSupportSessionActor.V3Props(store, store, () => policy, TimeSpan.FromSeconds(5), clustered: false);
+            var props = RemoteSupportSessionActor.V3Props(store, store, new TestPolicySource(() => policy), TimeSpan.FromSeconds(5), clustered: false);
             var authority = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(store, null, props));
             var start = new OpenRemoteSupportV3ByKey(key, open);
             Task<RemoteSupportV3Result> Ask(RemoteSupportV3Envelope message) =>
                 authority.Ask<RemoteSupportV3Result>(message, TimeSpan.FromSeconds(8), token);
 
             Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(start)).Disposition);
-            policy = CanaryPolicy(open.TenantId) with
-            {
-                SingleReplicaAttendedControl = true, EnabledControlTenantIds = [open.TenantId]
-            };
+            policy = new(RemoteSupportAccessMode.AttendedControl);
             Assert.Equal(RemoteSupportV3State.AwaitingConsent, (await Ask(start)).Session?.State);
             Assert.Equal(RemoteSupportV3Disposition.Duplicate, (await Ask(start)).Disposition);
             Assert.Null((await Ask(new GetRemoteSupportV3(key with { TenantId = key.TenantId + 1 }, open.Operator))).Session);
@@ -125,7 +122,7 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
         var store = services.GetRequiredService<IRemoteSupportV3LifecycleStore>();
         var request = Request();
         var now = await store.GetTimeAsync(token);
-        var policy = CanaryPolicy(request.TenantId);
+        var policy = new RemoteSupportV3Policy(RemoteSupportAccessMode.ViewOnly);
         var first = Candidate(request, now, policy);
         var second = Candidate(request with { RequestId = Guid.NewGuid() }, now, policy);
         var opened = await Task.WhenAll(store.OpenAsync(first, token), store.OpenAsync(second, token));
@@ -167,7 +164,11 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
         new(41, Guid.NewGuid(), Guid.NewGuid(), new("operator-a", "login-a"),
             new(Guid.NewGuid(), 7), new(3, new string('A', 64), 4), "Display test");
 
-    private static RemoteSupportV3Policy CanaryPolicy(int tenant) => new() { Enabled = true, EnabledTenantIds = [tenant] };
+    private sealed class TestPolicySource(Func<RemoteSupportV3Policy> current) : IRemoteSupportV3PolicySource
+    {
+        public Task<RemoteSupportV3Policy> ReadAsync(int tenantId, Guid agentId, CancellationToken cancellationToken) =>
+            Task.FromResult(current());
+    }
 
     private static RemoteSupportSessionKey Key(OpenRemoteSupportV3 request) =>
         new(request.TenantId, request.AgentId, AkkaRemoteSupportV3Authority.SessionId(request));

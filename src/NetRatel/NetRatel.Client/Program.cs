@@ -122,7 +122,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
     // Keep packaged defaults separate from explicit deployment configuration. The client
     // loader uses this distinction to preserve a supported installation's legacy file.
     var packagedDefaults = ClientConfigurationLoader.BuildPackagedDefaults(appBaseDir, dotnetEnvironment);
-    var deploymentOverrides = ClientConfigurationLoader.BuildDeploymentOverrides(IsWindowsServiceMode(cliArgs));
+    var deploymentOverrides = ClientConfigurationLoader.BuildDeploymentOverrides();
     var configuration = ClientConfigurationLoader.BuildEffectiveConfiguration(
         packagedDefaults,
         deploymentOverrides,
@@ -467,7 +467,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         ? new AgentRemoteSupportGatewayClient(gatewayOptions,
             message => LogManager.WriteLog($"[Gateway] {message}"))
         : null;
-    var (viewOnlyGateway, remoteSupportReadiness) = RemoteSupportV3Host.CreateExtension(gatewayOptions, configuration,
+    var (viewOnlyGateway, remoteSupportReadiness) = RemoteSupportV3Host.CreateExtension(gatewayOptions,
         IsWindowsServiceMode(cliArgs), remoteDesktopPocEnabled, message => LogManager.WriteLog($"[Gateway] {message}"));
     var computerUseOptions = configuration.GetSection("ComputerUse").Get<ComputerUseOptions>() ?? new();
     if (string.IsNullOrWhiteSpace(configuration["ComputerUse:CuaDriverPath"]))

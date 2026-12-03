@@ -821,6 +821,10 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<string>("PublicKeyFingerprint")
                         .HasColumnType("text");
 
+                    b.Property<short?>("RemoteSupportMode")
+                        .IsConcurrencyToken()
+                        .HasColumnType("smallint");
+
                     b.Property<DateTimeOffset?>("RevokedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -8643,6 +8647,12 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<short>("RemoteSupportMode")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0);
 
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");

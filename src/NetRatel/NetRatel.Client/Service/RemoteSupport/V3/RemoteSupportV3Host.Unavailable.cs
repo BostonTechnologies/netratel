@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Configuration;
 using NetRatel.Client.Service.Gateway;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
@@ -20,6 +19,6 @@ internal static class RemoteSupportV3Host
     public static Task<int> RunHelperAsync(string name, CancellationToken token) => Task.FromResult(2);
 
     public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options,
-        IConfiguration configuration, bool serviceMode, bool legacyMode, Action<string> log) =>
+        bool serviceMode, bool legacyMode, Action<string> log) =>
         (null, RemoteSupportV3Readiness.UnsupportedOs);
 }

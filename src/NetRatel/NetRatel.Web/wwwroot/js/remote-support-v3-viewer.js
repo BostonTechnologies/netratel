@@ -75,8 +75,9 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         owner.invokeMethodAsync('ViewerStateAsync', next).catch(() => {});
     }
 
-    function clearFrame() {
-        control?.release();
+    function clearFrame(preserveApproval = false) {
+        if (preserveApproval) control?.releaseRunning();
+        else control?.release();
         rendered = undefined;
         paint?.cancel();
         queued = undefined;
@@ -114,7 +115,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         peer.background = background;
         if (background) {
             report('paused');
-            clearFrame();
+            clearFrame(true);
         } else if (peer.confirmed) {
             report('resuming');
         }

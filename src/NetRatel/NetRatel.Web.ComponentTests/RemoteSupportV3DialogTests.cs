@@ -72,7 +72,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             Assert.True(action.HasAttribute("disabled"));
             var status = provider.Find($"#{action.GetAttribute("aria-describedby")}");
             Assert.Equal(RemoteSupportV3Readiness.ControlTenantDisabled, status.GetAttribute("data-control-readiness"));
-            Assert.Contains("canary allowlist", status.TextContent);
+            Assert.Contains("tenant or device", status.TextContent);
         });
     }
 

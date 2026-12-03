@@ -48,7 +48,7 @@ public sealed partial class RemoteSupportSessionActor : ReceiveActor, IWithTimer
 
     public RemoteSupportSessionActor(
         IRemoteSupportLifecycleStore store, IRemoteSupportV3LifecycleStore? v3Store,
-        Func<RemoteSupportV3Policy>? v3Policy, TimeSpan operationTimeout, bool clustered)
+        IRemoteSupportV3PolicySource? v3Policy, TimeSpan operationTimeout, bool clustered)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
 

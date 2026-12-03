@@ -24,6 +24,7 @@ public static class ApiEndpointRegistrationExtensions
         app.MapAgentGatewayEndpoints();
         app.MapAgentRemoteSupportV2Endpoints();
         app.MapAgentRemoteSupportV3Endpoints();
+        app.MapRemoteSupportSettingsEndpoints();
         app.MapSignalRAuthorityEndpoints();
         app.MapOperationsLogEndpoints();
 

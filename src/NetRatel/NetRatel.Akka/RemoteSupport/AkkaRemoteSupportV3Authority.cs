@@ -4,7 +4,6 @@ using System.Text;
 using Akka.Actor;
 using Akka.Cluster.Sharding;
 using Akka.Hosting;
-using Microsoft.Extensions.Options;
 using NetRatel.Application.RemoteSupport;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
@@ -42,11 +41,11 @@ internal sealed class RemoteSupportV3MessageExtractor : IMessageExtractor
 
 internal sealed class AkkaRemoteSupportV3Authority(
     IRequiredActor<RemoteSupportV3Region> router, IRemoteSupportV3LifecycleStore store,
-    IOptionsMonitor<RemoteSupportV3Policy> options, TimeSpan timeout) : IRemoteSupportV3Authority
+    TimeSpan timeout) : IRemoteSupportV3Authority
 {
     public async Task<RemoteSupportV3Result> OpenAsync(OpenRemoteSupportV3 request, CancellationToken cancellationToken)
     {
-        if (!options.CurrentValue.Allows(request.TenantId) || !RemoteSupportV3Transitions.IsValid(request))
+        if (!RemoteSupportV3Transitions.IsValid(request))
             return new(RemoteSupportV3Disposition.Rejected);
 
         var session = new RemoteSupportSessionKey(request.TenantId, request.AgentId, SessionId(request));

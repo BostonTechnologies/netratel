@@ -29,7 +29,7 @@ internal static class RemoteSupportV3Transitions
                     stop.RequestId, "ended", "operator", stop.Operator.Subject),
             RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } agent =>
                 ApplyAgent(session, agent, now, policy),
-            _ when now >= deadline || !policy.Allows(session.Key.TenantId) => null,
+            _ when now >= deadline || !policy.AllowsView => null,
             RemoteSupportV3AgentChange agent => ApplyAgent(session, agent, now, policy),
             RemoteSupportV3RelayChange relay => ApplyRelay(session, relay, now, policy),
             RemoteSupportV3ControlChange control => ApplyControl(session, control, now, policy),
@@ -68,13 +68,13 @@ internal static class RemoteSupportV3Transitions
         if (ViewDeadline(session) is not { } deadline)
             return null;
 
-        if (!policy.Allows(session.Key.TenantId))
+        if (!policy.AllowsView)
             return Commit(session, End(session, RemoteSupportV3State.Ended, "feature_disabled"), now,
                 Guid.NewGuid(), "ended", "system", "remote-support-v3");
         if (now < deadline)
         {
             return session.Controller is { } controller &&
-                (controller.ExpiresAtUtc <= now || !policy.AllowsControl(session.Key.TenantId))
+                (controller.ExpiresAtUtc <= now || !policy.AllowsControl)
                 ? Commit(session, session with { Controller = null }, now, Guid.NewGuid(),
                     "control_expired", "system", "remote-support-v3")
                 : null;
@@ -191,7 +191,7 @@ internal static class RemoteSupportV3Transitions
             return Commit(session, session with { Controller = null }, now, release.RequestId,
                 "control_released", "relay", route.Owner.ToString("D"));
 
-        if (!policy.AllowsControl(session.Key.TenantId))
+        if (!policy.AllowsControl)
             return null;
 
         return change switch

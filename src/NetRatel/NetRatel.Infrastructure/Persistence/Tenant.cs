@@ -1,3 +1,5 @@
+using NetRatel.Shared.Contracts.RemoteSupport;
+
 namespace NetRatel.Infrastructure.Persistence;
 
 public sealed class Tenant
@@ -12,6 +14,7 @@ public sealed class Tenant
     public bool AutoUpdate { get; set; }
     public string AutoUpdateChannel { get; set; } = "stable";
     public string? AutoUpdateTargetVersion { get; set; }
+    public RemoteSupportAccessMode RemoteSupportMode { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
     // Retain the tenant identity for immutable history and revoked authority.

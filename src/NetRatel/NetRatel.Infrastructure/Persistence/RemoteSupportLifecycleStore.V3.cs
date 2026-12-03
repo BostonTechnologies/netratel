@@ -5,9 +5,24 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Infrastructure.Persistence;
 
-public sealed partial class RemoteSupportLifecycleStore
+public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3PolicySource
 {
     private const string V3ActiveTargetConstraint = "UX_RemoteSupportV3_ActiveTarget";
+
+    public async Task<RemoteSupportV3Policy> ReadAsync(int tenantId, Guid agentId, CancellationToken cancellationToken)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var modes = await (
+            from agent in db.Agents.AsNoTracking()
+            join tenant in db.Tenants.AsNoTracking() on agent.TenantId equals tenant.Id
+            where agent.TenantId == tenantId && agent.Id == agentId && tenant.DeletedAtUtc == null &&
+                agent.IsEnabled && agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null &&
+                agent.DeletedAtUtc == null && agent.SupersededByAgentId == null
+            select new { Tenant = tenant.RemoteSupportMode, Device = agent.RemoteSupportMode })
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        return modes is null ? new() : new(RemoteSupportV3Policy.EffectiveMode(modes.Tenant, modes.Device));
+    }
 
     public async Task<DateTimeOffset> GetTimeAsync(CancellationToken cancellationToken)
     {

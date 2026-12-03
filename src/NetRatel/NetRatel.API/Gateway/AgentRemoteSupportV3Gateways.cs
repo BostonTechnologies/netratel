@@ -22,7 +22,7 @@ internal static class RemoteSupportV3GatewayAdmission
             throw new RpcException(new(StatusCode.InvalidArgument, "Invalid Remote Support presence envelope."));
 
         var client = new ClientKey(identity.TenantId, identity.AgentId);
-        if (admission.PolicyBlocker(client.TenantId) is { } blocker)
+        if (await admission.PolicyBlockerAsync(client, context.CancellationToken).ConfigureAwait(false) is { } blocker)
         {
             admission.LogBlocker(client, blocker);
             throw new RpcException(new(StatusCode.PermissionDenied, blocker));
@@ -89,8 +89,8 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
                     break;
                 }
                 var frame = input.Current;
-                if (!admission.Allows(client.TenantId))
-                    throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support control is disabled by policy."));
+                if (await admission.PolicyBlockerAsync(client, edge.Token).ConfigureAwait(false) is { } blocker)
+                    throw new RpcException(new(StatusCode.PermissionDenied, blocker));
                 if (frame.Status is { } status)
                 {
                     if (!RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, edge.Token).ConfigureAwait(false), agent))

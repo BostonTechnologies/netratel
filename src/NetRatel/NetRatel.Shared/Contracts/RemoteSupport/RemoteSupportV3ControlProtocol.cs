@@ -7,6 +7,7 @@ public static class RemoteSupportV3ControlProtocol
     public const int EventBytes = 37;
     public const int NormalizedMaximum = ushort.MaxValue;
     public static readonly TimeSpan ConsentTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan ActivationTimeout = TimeSpan.FromSeconds(20);
     public static readonly TimeSpan LeaseLifetime = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan FreshFrame = TimeSpan.FromSeconds(3);
     public static readonly TimeSpan InputTimeout = TimeSpan.FromSeconds(3);

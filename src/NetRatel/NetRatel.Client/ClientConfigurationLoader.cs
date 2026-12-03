@@ -35,21 +35,11 @@ internal static class ClientConfigurationLoader
         return builder.Build();
     }
 
-    internal const string RemoteSupportV3Enabled = "RemoteSupport:V3:Enabled";
-
-    internal static IConfiguration BuildDeploymentOverrides(bool windowsService = false)
-    {
-        var builder = new ConfigurationBuilder();
-        // SCM can retain an old machine environment block across service restarts.
-        if (OperatingSystem.IsWindows() && windowsService &&
-            Environment.GetEnvironmentVariable("NetRatelCLIENT__RemoteSupport__V3__Enabled", EnvironmentVariableTarget.Machine) is { } enabled)
-            builder.AddInMemoryCollection([new(RemoteSupportV3Enabled, enabled)]);
-
-        return builder
+    internal static IConfiguration BuildDeploymentOverrides() =>
+        new ConfigurationBuilder()
             .AddEnvironmentVariables(prefix: "NetRatelCLIENT__")
             .AddEnvironmentVariables()
             .Build();
-    }
 
     internal static IConfiguration BuildEffectiveConfiguration(
         IConfiguration? packagedDefaults,

@@ -60,16 +60,8 @@ public sealed record RemoteSupportV3Session(
     public override string ToString() => $"RemoteSupportV3Session ({State}, revision {Revision})";
 }
 
-public sealed record RemoteSupportV3Policy
+public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = RemoteSupportAccessMode.Disabled)
 {
-    public const string SectionName = "RemoteSupport:V3";
-
-    public bool Enabled { get; init; }
-    public bool SingleReplicaViewOnly { get; init; }
-    public bool SingleReplicaAttendedControl { get; init; }
-    public int[] EnabledControlTenantIds { get; init; } = [];
-    public string? ViewerOrigin { get; init; }
-    public int[] EnabledTenantIds { get; init; } = [];
     public TimeSpan Lifetime { get; init; } = TimeSpan.FromMinutes(30);
     public TimeSpan ConsentTimeout { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan ReconnectGrace { get; init; } = TimeSpan.FromSeconds(60);
@@ -81,11 +73,18 @@ public sealed record RemoteSupportV3Policy
         ReconnectGrace >= TimeSpan.Zero && ReconnectGrace <= TimeSpan.FromSeconds(60) &&
         RouteLease >= TimeSpan.FromSeconds(2) && RouteLease <= TimeSpan.FromSeconds(15);
 
-    public bool Allows(int tenantId) => Enabled && IsValid && tenantId > 0 && EnabledTenantIds?.Contains(tenantId) == true;
+    public bool AllowsView => IsValid && Mode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl;
+    public bool AllowsControl => IsValid && Mode == RemoteSupportAccessMode.AttendedControl;
 
-    public bool AllowsControl(int tenantId) =>
-        SingleReplicaAttendedControl && !SingleReplicaViewOnly && Allows(tenantId) &&
-        EnabledControlTenantIds?.Contains(tenantId) == true;
+    public static RemoteSupportAccessMode EffectiveMode(RemoteSupportAccessMode tenant, RemoteSupportAccessMode? device) =>
+        Enum.IsDefined(tenant) && (device is null || Enum.IsDefined(device.Value))
+            ? (RemoteSupportAccessMode)Math.Min((short)tenant, (short)(device ?? tenant))
+            : RemoteSupportAccessMode.Disabled;
+}
+
+public interface IRemoteSupportV3PolicySource
+{
+    Task<RemoteSupportV3Policy> ReadAsync(int tenantId, Guid agentId, CancellationToken cancellationToken);
 }
 
 public sealed record OpenRemoteSupportV3(
