@@ -23,6 +23,7 @@ internal static class WindowsSupportUi
     private const uint Static = 0x0082;
     private const uint Button = 0x0080;
     private const uint StaticText = 0x0080; // SS_NOPREFIX
+    private const uint EndEllipsis = 0x4000; // SS_ENDELLIPSIS
     private const uint TabStop = 0x00010000;
 
     public static Task<LocalViewReply> AskAsync(LocalViewRequest request, long started, CancellationToken ct) =>
@@ -30,22 +31,24 @@ internal static class WindowsSupportUi
         {
             DialogItem[] controls =
             [
-                new(7, 7, 274, 13, 0, Static, StaticText, "Allow remote support?"),
-                new(7, 24, 274, 13, 0, Static, StaticText, "A support technician would like to view your screen."),
-                new(7, 44, 67, 12, 0, Static, StaticText, "Requested by"),
-                new(77, 44, 204, 24, 0, Static, StaticText, request.Operator),
-                new(7, 70, 67, 12, 0, Static, StaticText, "Organisation"),
-                new(77, 70, 204, 24, 0, Static, StaticText, request.Organization),
-                new(7, 96, 67, 12, 0, Static, StaticText, "Access"),
-                new(77, 96, 204, 12, 0, Static, StaticText, "View only"),
-                new(7, 112, 274, 12, 0, Static, StaticText, "Reason for connection"),
-                new(7, 126, 274, 51, 0, Static, StaticText, request.Reason),
-                new(7, 180, 274, 13, Countdown, Static, StaticText, ""),
-                new(7, 197, 274, 13, 0, Static, StaticText, "You can stop sharing your screen at any time."),
-                new(116, 215, 78, 17, CancelAction, Button, TabStop | 1, "&Deny"),
-                new(200, 215, 81, 17, PrimaryAction, Button, TabStop, "Allow &viewing")
+                new(9, 9, 270, 14, 0, Static, StaticText | EndEllipsis, request.Organization),
+                new(9, 25, 270, 12, 0, Static, StaticText, "NetRatel Remote Support"),
+                new(9, 44, 270, 14, 0, Static, StaticText, "Allow remote support?"),
+                new(9, 61, 270, 13, 0, Static, StaticText, "A support technician would like to view your screen."),
+                new(9, 80, 103, 36, 0, Static, StaticText, "Requested by"),
+                new(112, 80, 167, 36, 0, Static, StaticText, request.Operator),
+                new(9, 119, 103, 36, 0, Static, StaticText, "Support organisation"),
+                new(112, 119, 167, 36, 0, Static, StaticText, request.Organization),
+                new(9, 158, 103, 12, 0, Static, StaticText, "Access"),
+                new(112, 158, 167, 12, 0, Static, StaticText, "View only"),
+                new(9, 177, 270, 12, 0, Static, StaticText, "Reason for connection"),
+                new(9, 191, 270, 51, 0, Static, StaticText, request.Reason),
+                new(9, 245, 270, 13, Countdown, Static, StaticText, ""),
+                new(9, 263, 132, 19, CancelAction, Button, TabStop | 1, "&Deny"),
+                new(148, 263, 131, 19, PrimaryAction, Button, TabStop, "Allow &viewing"),
+                new(9, 289, 270, 13, 0, Static, StaticText, "You can stop sharing your screen at any time.")
             ];
-            var action = RunDialog(288, 240, controls, "Request expires in", started, request.ConsentTimeoutSeconds, null, ct);
+            var action = RunDialog(288, 309, controls, "Request expires in", started, request.ConsentTimeoutSeconds, null, ct);
             return action switch
             {
                 PrimaryAction => LocalViewReply.Allowed,
@@ -60,17 +63,18 @@ internal static class WindowsSupportUi
             if (ct.IsCancellationRequested) return false;
             DialogItem[] controls =
             [
-                new(7, 7, 218, 14, 0, Static, StaticText, "Sharing your screen · View only"),
-                new(7, 23, 218, 26, 0, Static, StaticText, request.Operator),
-                new(7, 51, 218, 14, Countdown, Static, StaticText, ""),
-                new(141, 69, 84, 17, PrimaryAction, Button, TabStop | 1, "&Stop sharing")
+                new(7, 7, 157, 13, 0, Static, StaticText | EndEllipsis, request.Operator),
+                new(170, 7, 46, 13, 0, Static, StaticText, "View only"),
+                new(221, 7, 86, 13, Countdown, Static, StaticText, ""),
+                new(312, 4, 75, 17, PrimaryAction, Button, TabStop | 1, "&Stop sharing")
             ];
-            var result = RunDialog(232, 93, controls, "Sharing ends in", started, request.LifetimeSeconds, shown, ct);
+            var result = RunDialog(394, 25, controls, "Ends in", started, request.LifetimeSeconds, shown, ct,
+                $"{request.Organization} · NetRatel Screen Sharing");
             return result is PrimaryAction or CancelAction;
         });
 
     private static int RunDialog(short width, short height, IReadOnlyList<DialogItem> controls,
-        string countdownLabel, long started, int seconds, TaskCompletionSource? shown, CancellationToken ct)
+        string countdownLabel, long started, int seconds, TaskCompletionSource? shown, CancellationToken ct, string title = "NetRatel Remote Support")
     {
         var outcome = 0;
         nint Callback(nint window, uint message, nuint wParam, nint lParam)
@@ -113,13 +117,20 @@ internal static class WindowsSupportUi
         }
 
         DialogCallback callback = Callback;
-        var window = CreateDialogIndirectParam(GetModuleHandle(null), BuildTemplate(width, height, controls, shown is null),
+        var window = CreateDialogIndirectParam(GetModuleHandle(null), BuildTemplate(width, height, controls, shown is null, title),
             0, callback, 0);
         if (window == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
 
         try
         {
             using var onCancel = ct.Register(() => _ = PostMessage(window, CancelMessage, 0, 0));
+            if (shown is not null &&
+                SystemParametersInfo(0x0030, 0, out var workArea, 0) && // SPI_GETWORKAREA, primary display
+                GetWindowRect(window, out var bounds))
+            {
+                var x = Math.Max(workArea.Left, workArea.Left + (workArea.Right - workArea.Left - (bounds.Right - bounds.Left)) / 2);
+                _ = SetWindowPos(window, 0, x, workArea.Top + 8, 0, 0, 0x0015); // NOSIZE | NOZORDER | NOACTIVATE
+            }
             _ = ShowWindow(window, shown is null ? 5 : 4); // SW_SHOW / SW_SHOWNOACTIVATE
             if (shown is null) _ = SetForegroundWindow(window);
             else if (IsWindowVisible(window)) shown.TrySetResult();
@@ -140,13 +151,14 @@ internal static class WindowsSupportUi
         }
     }
 
-    private static byte[] BuildTemplate(short width, short height, IReadOnlyList<DialogItem> controls, bool centered)
+    private static byte[] BuildTemplate(short width, short height, IReadOnlyList<DialogItem> controls, bool centered, string title)
     {
         using var stream = new MemoryStream();
         using var template = new BinaryWriter(stream, Encoding.Unicode);
         const uint dialogStyle = 0x80c800c0; // WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT
         template.Write(dialogStyle | (centered ? 0x0800u : 0u)); // DS_CENTER
-        template.Write(0x00000008u); // WS_EX_TOPMOST
+        // The toolbar keeps its native caption for dragging and closing.
+        template.Write(centered ? 0x00000008u : 0x08000088u); // TOPMOST, plus NOACTIVATE and TOOLWINDOW
         template.Write((ushort)controls.Count);
         template.Write((short)(centered ? 0 : 8));
         template.Write((short)(centered ? 0 : 8));
@@ -154,7 +166,7 @@ internal static class WindowsSupportUi
         template.Write(height);
         template.Write((ushort)0); // No menu or custom window class.
         template.Write((ushort)0);
-        WriteText("NetRatel Remote Support");
+        WriteText(title);
         template.Write((ushort)9);
         WriteText("Segoe UI");
 
@@ -184,6 +196,12 @@ internal static class WindowsSupportUi
 
     private readonly record struct DialogItem(short X, short Y, short Width, short Height, ushort Id, uint Class, uint Style, string Text);
     private delegate nint DialogCallback(nint window, uint message, nuint wParam, nint lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowRect
+    {
+        internal int Left, Top, Right, Bottom;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowMessage
@@ -223,6 +241,15 @@ internal static class WindowsSupportUi
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(nint window, int command);
+
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    private static extern bool SystemParametersInfo(uint action, uint parameter, out WindowRect value, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint window, out WindowRect bounds);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint window);

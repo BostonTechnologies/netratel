@@ -12,12 +12,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
     {
         await using var context = await fixture.Browser.NewContextAsync();
         var page = await context.NewPageAsync();
-        var script = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "remote-support-v3-viewer.js"),
-            TestContext.Current.CancellationToken);
-        await page.RouteAsync("https://viewer.example/**", route => route.Request.Url.EndsWith("/viewer.js", StringComparison.Ordinal)
-            ? route.FulfillAsync(new() { ContentType = "text/javascript", Body = script })
-            : route.FulfillAsync(new() { ContentType = "text/html", Body = Harness }));
-        await page.GotoAsync("https://viewer.example/");
+        await OpenHarnessAsync(page);
 
         await page.WaitForFunctionAsync("() => viewerState === 'connected'");
         await page.EvaluateAsync("() => { haltPaint = true; frame(1, 1); }");
@@ -40,8 +35,47 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         Assert.Equal(2, await page.EvaluateAsync<int>("() => ticketCount"));
     }
 
+    [Fact]
+    public async Task Immersive_exit_returns_to_workspace_without_reconnecting()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await OpenHarnessAsync(page);
+        await page.WaitForFunctionAsync("() => viewerState === 'connected'");
+
+        await page.GetByRole(AriaRole.Button, new() { Name = "Fullscreen workspace" }).ClickAsync();
+        await page.WaitForFunctionAsync("() => document.fullscreenElement === document.querySelector('.support-viewer')");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Immersive fullscreen" }).ClickAsync();
+        await Assertions.Expect(page.Locator(".support-viewer.support-immersive")).ToBeVisibleAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(page.Locator(".support-viewer.support-immersive")).ToHaveCountAsync(0);
+        Assert.True(await page.EvaluateAsync<bool>("""
+            () => document.fullscreenElement === document.querySelector('.support-viewer') ||
+                document.querySelector('.support-workspace-expanded') !== null
+            """));
+
+        await page.EvaluateAsync("() => frame(1, 1)");
+        await page.WaitForFunctionAsync("() => acknowledgements().length === 1");
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => sockets.length"));
+    }
+
+    private static async Task OpenHarnessAsync(IPage page)
+    {
+        var script = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "remote-support-v3-viewer.js"),
+            TestContext.Current.CancellationToken);
+        await page.RouteAsync("https://viewer.example/**", route => route.Request.Url.EndsWith("/viewer.js", StringComparison.Ordinal)
+            ? route.FulfillAsync(new() { ContentType = "text/javascript", Body = script })
+            : route.FulfillAsync(new() { ContentType = "text/html", Body = Harness }));
+        await page.GotoAsync("https://viewer.example/");
+    }
+
     private const string Harness = """
-        <section class="support-viewer"><canvas></canvas><button>Fullscreen</button></section>
+        <section class="support-viewer">
+            <canvas></canvas>
+            <button>Fullscreen workspace</button>
+            <button data-immersive-enter>Immersive fullscreen</button>
+            <button data-immersive-exit>Exit immersive</button>
+        </section>
         <script type="module">
         import { open } from './viewer.js';
         Object.assign(window, { sockets: [], viewerState: '', haltPaint: false, failNextTicket: false, ticketCount: 0 });
