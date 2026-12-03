@@ -144,6 +144,38 @@ public sealed class AccessAdministrationEndpointTests
     }
 
     [Fact]
+    public async Task Delegated_invitation_creates_membership_only_for_the_intended_account_once()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.Users.Add(new LocalUser { Id = "invited-user", PrincipalId = "member", EmailConfirmed = true, NormalizedEmail = "MEMBER@EXAMPLE.TEST" });
+        await identity.SaveChangesAsync();
+        using var administrator = app.GetTestClient();
+        administrator.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+        var request = new AccessAdministrationEndpoints.IssueMembershipInvitationRequest("member@example.test");
+        using var foreign = await administrator.PostAsJsonAsync("/api/v2/access/tenants/2/invitations", request);
+        foreign.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var issued = await administrator.PostAsJsonAsync("/api/v2/access/tenants/1/invitations", request);
+        issued.StatusCode.Should().Be(HttpStatusCode.Created);
+        var invitation = await issued.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.MembershipInvitationResponse>();
+        var redeem = new AccessAdministrationEndpoints.RedeemMembershipInvitationRequest(invitation!.Token);
+        using var forwarded = await administrator.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
+        forwarded.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        using var recipient = app.GetTestClient();
+        recipient.DefaultRequestHeaders.Add("X-NetRatel-Principal", "member");
+        using var accepted = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
+        accepted.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var replay = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
+        replay.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await identity.TenantMemberships.AsNoTracking().AnyAsync(member => member.PrincipalId == "member" && member.TenantId == 1)).Should().BeTrue();
+        (await identity.PrincipalRoleAssignments.AsNoTracking().AnyAsync(assignment => assignment.PrincipalId == "member")).Should().BeFalse();
+        (await identity.IdentityAccessAuditEvents.AsNoTracking().AnyAsync(entry => entry.After != null && entry.After.Contains(invitation.Token))).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Tenant_permission_catalog_is_limited_to_the_callers_effective_scope()
     {
         using var app = await BuildAppAsync();

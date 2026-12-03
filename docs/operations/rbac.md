@@ -60,6 +60,12 @@ Issue another handoff if the original expires. Reissuing an activation or
 recovering a password invalidates older handoffs. Share only the token and the
 appropriate activation or recovery link with the intended user.
 
+In a tenant scope, a delegated administrator can issue an invitation for an
+existing local account. The recipient signs in to that account and enters the
+code at `/account/tenant-invitation` within three days. Issuance does not search
+the installation's user directory. Redemption creates tenant membership only.
+Assign roles separately from the tenant's **Assignments** tab.
+
 For password or MFA recovery, provide an audit reason and the acting administrator's
 local password and configured authenticator code. An OIDC administrator may use
 a current, verified MFA sign-in with an authentication time within five minutes.

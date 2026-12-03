@@ -54,6 +54,7 @@ public static partial class AccessAdministrationEndpoints
             .RequireAuthorization("AccessAdministration");
         group.AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
         MapTenantMemberships(group);
+        MapMembershipInvitations(app, group);
 
         group.MapGet("/tenants", async (
             ClaimsPrincipal actor,

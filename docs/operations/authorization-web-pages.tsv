@@ -4,6 +4,7 @@ Route	Page	Router gate	Page attribute	Data authority
 /_diag/js	Components/Pages/JsInteropSmoke.razor	Signed-in route view		Current API or protocol authorization
 /account/integration-credentials	Components/Pages/IntegrationCredentials.razor	Signed-in route view		Current API or protocol authorization
 /account/security	Components/Pages/AccountSecurity.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Current API or protocol authorization
+/account/tenant-invitation	Components/Pages/Settings/AcceptTenantInvitation.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Local account and one-time invitation proof
 /activate	Components/Pages/ActivateLocalAccount.razor	Public layout and API proof flow		Current API or protocol authorization
 /admin/access	Components/Pages/Settings/AccessAdministration.razor	Signed-in route view		Current API or protocol authorization
 /admin/app-settings	Components/Pages/Settings/AppSettings.razor	Signed-in route view		Current API or protocol authorization

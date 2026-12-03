@@ -1,0 +1,50 @@
+@page "/account/tenant-invitation"
+@rendermode InteractiveServer
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using NetRatel.Web.Services.Access
+@inject IAccessAdministrationApiService AccessApi
+
+<PageTitle>Accept tenant invitation</PageTitle>
+<MudContainer MaxWidth="MaxWidth.Small" Class="mt-4">
+    <MudPaper Outlined="true" Class="pa-4">
+        <MudStack Spacing="3">
+            <MudText Typo="Typo.h5" HtmlTag="h1">Accept tenant invitation</MudText>
+            @if (_tenant is not null)
+            {
+                <MudAlert Severity="Severity.Success">You are now a member of @_tenant.Name.</MudAlert>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2">Sign in with the local account that received the invitation. Your tenant administrator can assign roles after you join.</MudText>
+                <MudTextField T="string" Label="Invitation code" InputType="InputType.Password" Variant="Variant.Outlined" @bind-Value="_code" />
+                <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_working || string.IsNullOrWhiteSpace(_code))"
+                           OnClick="AcceptAsync">Accept invitation</MudButton>
+                @if (_error)
+                {
+                    <MudAlert Severity="Severity.Error">This invitation is unavailable for your signed-in account. Check the account or request a fresh code.</MudAlert>
+                }
+            }
+        </MudStack>
+    </MudPaper>
+</MudContainer>
+
+@code {
+    private string? _code;
+    private AccessTenantDto? _tenant;
+    private bool _working;
+    private bool _error;
+
+    private async Task AcceptAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_code)) return;
+        _working = true;
+        _error = false;
+        try { _tenant = await AccessApi.RedeemTenantInvitationAsync(_code); }
+        catch (HttpRequestException) { _error = true; }
+        finally
+        {
+            _code = null;
+            _working = false;
+        }
+    }
+}

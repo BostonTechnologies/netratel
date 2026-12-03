@@ -42,8 +42,28 @@
     }
     else
     {
-        <MudTabs Class="access-workspace-tabs" KeepPanelsAlive="true" PanelClass="pa-3" @bind-ActivePanelIndex="_activeTab">
+        <MudTabs Class="access-workspace-tabs" KeepPanelsAlive="true" TabPanelsClass="pa-3" @bind-ActivePanelIndex="_activeTab">
             <MudTabPanel Text="Users" Icon="@Icons.Material.Outlined.Person">
+                @if (_scopeTenantId is not null)
+                {
+                    <MudPaper Class="pa-3 mb-3" Outlined="true">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                            <MudTextField T="string" Label="Invite an existing local account" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                          InputType="InputType.Email" @bind-Value="_invitationEmail" />
+                            <MudButton Variant="Variant.Outlined" Disabled="@(_issuingInvitation || string.IsNullOrWhiteSpace(_invitationEmail))"
+                                       OnClick="IssueTenantInvitationAsync">Create invitation</MudButton>
+                        </MudStack>
+                        @if (_invitation is not null)
+                        {
+                            <MudText Typo="Typo.body2" Class="mt-2">Share the code privately with the recipient. They can use it once at
+                                <MudLink Href="/account/tenant-invitation">Accept tenant invitation</MudLink> before @_invitation.ExpiresAtUtc.ToString("u").
+                            </MudText>
+                            <MudTextField T="string" Label="Invitation code" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                          ReadOnly="true" Value="_invitation.Token" />
+                            <MudButton OnClick="@(() => _invitation = null)">Clear code</MudButton>
+                        }
+                    </MudPaper>
+                }
                 @if (_isInstanceAdministrator)
                 {
             <MudPaper Class="pa-3">
@@ -251,6 +271,9 @@
     private string? _newEmail;
     private LocalAccountActivationDto? _activation;
     private bool _activationIsRecovery;
+    private string? _invitationEmail;
+    private TenantMembershipInvitationDto? _invitation;
+    private bool _issuingInvitation;
     private long _selectionVersion;
 
     protected override async Task OnInitializedAsync()
@@ -423,11 +446,30 @@
     private async Task OnScopeChangedAsync(int? tenantId)
     {
         _scopeTenantId = tenantId;
+        _invitationEmail = null;
+        _invitation = null;
         _selectedPrincipalId = null;
         _assignments = [];
         _draftRoleId = null;
         ++_selectionVersion;
         await LoadScopeAsync();
+    }
+
+    private async Task IssueTenantInvitationAsync()
+    {
+        if (_scopeTenantId is not int tenantId || string.IsNullOrWhiteSpace(_invitationEmail)) return;
+        _invitation = null;
+        _issuingInvitation = true;
+        try
+        {
+            var invitation = await AccessApi.InviteTenantMemberAsync(tenantId, _invitationEmail);
+            if (_scopeTenantId == tenantId) _invitation = invitation;
+        }
+        catch (HttpRequestException)
+        {
+            Snackbar.Add("Could not issue the invitation. Check the email and your tenant access.", Severity.Error);
+        }
+        finally { _issuingInvitation = false; }
     }
 
     private async Task LoadScopeAsync()

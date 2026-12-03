@@ -22,6 +22,10 @@ public interface IAccessAdministrationApiService
     Task RemoveAssignmentAsync(string principalId, string assignmentId, CancellationToken cancellationToken = default);
     Task SetTenantMembershipAsync(string principalId, int tenantId, bool add, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
+    Task<TenantMembershipInvitationDto> InviteTenantMemberAsync(int tenantId, string email, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+    Task<AccessTenantDto> RedeemTenantInvitationAsync(string token, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
 }
 
 public sealed class AccessAdministrationApiService(IHttpClientFactory clients) : IAccessAdministrationApiService
@@ -107,10 +111,30 @@ public sealed class AccessAdministrationApiService(IHttpClientFactory clients) :
         response.EnsureSuccessStatusCode();
     }
 
+    public async Task<TenantMembershipInvitationDto> InviteTenantMemberAsync(int tenantId, string email, CancellationToken cancellationToken = default)
+    {
+        using var response = await Client.PostAsJsonAsync($"/api/v2/access/tenants/{tenantId}/invitations", new { email }, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<TenantMembershipInvitationDto>(cancellationToken).ConfigureAwait(false)
+            ?? throw new HttpRequestException("The tenant-invitation handoff was missing from the response.");
+    }
+
+    public async Task<AccessTenantDto> RedeemTenantInvitationAsync(string token, CancellationToken cancellationToken = default)
+    {
+        using var response = await Client.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", new { token }, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<AccessTenantDto>(cancellationToken).ConfigureAwait(false)
+            ?? throw new HttpRequestException("The tenant membership was missing from the response.");
+    }
+
     private static string Query(int? tenantId) => tenantId is int id ? $"?tenantId={id}" : string.Empty;
 }
 
 public sealed record AccessTenantDto(int TenantId, string Name);
+public sealed record TenantMembershipInvitationDto(string Token, DateTimeOffset ExpiresAtUtc)
+{
+    public override string ToString() => nameof(TenantMembershipInvitationDto);
+}
 public sealed record AccessRoleDto(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions)
 {
     public long? Revision { get; init; }
