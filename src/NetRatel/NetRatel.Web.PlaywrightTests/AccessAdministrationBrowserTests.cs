@@ -47,9 +47,13 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(providerUsers.GetByText("Example OIDC operator", new() { Exact = true })).ToBeVisibleAsync();
         await Assertions.Expect(providerUsers.GetByText("Provider managed", new() { Exact = true })).ToBeVisibleAsync();
         await CaptureAsync(page, $"access-oidc-users-{width}");
+        await page.GetByLabel("Search OIDC accounts", new() { Exact = true }).FillAsync("unmatched-synthetic-operator");
+        await Assertions.Expect(providerUsers.GetByText("Example OIDC operator", new() { Exact = true })).ToHaveCountAsync(0);
 
         await page.GetByRole(AriaRole.Tab, new() { Name = "Assignments", Exact = true }).ClickAsync();
         var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
+        await Assertions.Expect(assignments.GetByLabel("Find an OIDC user", new() { Exact = true })).ToHaveValueAsync("");
+        await Assertions.Expect(assignments.GetByTestId("access-user-example-oidc")).ToBeVisibleAsync();
         await assignments.GetByTestId("access-user-example-principal").ClickAsync();
         await Assertions.Expect(assignments.GetByTestId("access-assignment-scope")).ToHaveTextAsync("Example tenant");
         await CaptureAsync(page, $"access-assignments-{width}");
