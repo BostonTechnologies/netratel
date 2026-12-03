@@ -126,14 +126,15 @@ public static partial class IntegrationCredentialEndpoints
         });
 
         group.MapPost("/setup/preflight", async (CreateIntegrationCredentialRequest request, ClaimsPrincipal principal,
-            [FromServices] IntegrationSetupService setup, HttpContext context, CancellationToken ct) =>
+            [FromServices] IntegrationSetupService setup, IHostEnvironment environment, HttpContext context, CancellationToken ct) =>
         {
             if (PrincipalId(principal) is null || !IsCookieMutationValidated(principal, context)) return Results.Forbid();
             if (request.Policies is null) return Results.BadRequest();
             context.Response.Headers.CacheControl = "no-store";
             try
             {
-                await setup.ReviewAsync(principal, ToCreateRequest(request), request.Policies, ct).ConfigureAwait(false);
+                await setup.ReviewAsync(principal, ToCreateRequest(request), request.Policies, ct,
+                    environment.IsDevelopment() ? McpOperatorEnvironment.Development : McpOperatorEnvironment.Production).ConfigureAwait(false);
                 return Results.NoContent();
             }
             catch (IntegrationCredentialGrantValidationException error) { return InvalidGrant(context, error); }

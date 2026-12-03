@@ -36,22 +36,41 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
     {
         var connection = await InitializeAsync();
         var protection = new EphemeralDataProtectionProvider();
+        var selected = Enumerable.Range(1, 4).Select(index => new Agent
+        {
+            Id = Guid.NewGuid(), TenantId = 701, Name = $"SQL-{index:D2}",
+            CreatedAtUtc = DateTimeOffset.UtcNow, Status = AgentStatus.Active, IsEnabled = true
+        }).ToArray();
+        var foreignId = Guid.NewGuid();
         await using (var seed = Open(connection, protection))
         {
             seed.App.Tenants.AddRange(Enumerable.Range(703, 3).Select(id => new Tenant { Id = id, Name = $"Synthetic tenant {id}" }));
+            seed.App.Agents.AddRange(selected);
+            seed.App.Agents.Add(new Agent { Id = foreignId, TenantId = 702, Name = "Other tenant", CreatedAtUtc = DateTimeOffset.UtcNow, Status = AgentStatus.Active, IsEnabled = true });
             await seed.App.SaveChangesAsync();
         }
         var permissions = IntegrationPermissionCatalog.Delegable.Select(permission => permission.Id).ToArray();
         var request = new IntegrationCredentialCreateRequest("Customer connection", IntegrationCredentialPurpose.HttpMcp, ExactExpiry(),
             Enumerable.Range(701, 5).SelectMany(id => permissions.Select(permission => new IntegrationCredentialGrantRequest(id, permission))).ToArray(), Resource, permissions);
         var requestId = Guid.NewGuid().ToString("N");
+        var selector = new McpOperatorTargetSelector(McpOperatorTargetSelectorKind.Tenant, 701)
+        { AgentIds = selected.Select(client => client.Id).ToArray(), ClientTags = ["Database"] };
+        var scopedPlan = Plan(request).Select(policy => policy.TenantId == 701 ? policy with { TargetSelector = selector } : policy).ToArray();
         var body = new IntegrationCredentialEndpoints.CreateIntegrationCredentialRequest(request.Name, request.Purpose, request.ExpiresAtUtc,
-            request.Grants, Resource, request.InstancePermissions, requestId, Plan(request), true);
+            request.Grants, Resource, request.InstancePermissions, requestId, scopedPlan, true);
         await using var host = await StartAccountApiAsync(connection, protection);
         using var client = IntegrationCredentialAccessEndpointTests.AccountClient(host, owner: Owner);
         const string path = "/api/v2/account/integration-credentials/";
         using var preflight = await client.PostAsJsonAsync(path + "setup/preflight", body);
         Assert.Equal(HttpStatusCode.NoContent, preflight.StatusCode);
+        foreach (var unusable in new[] { selector with { AgentIds = [] }, selector with { AgentIds = [foreignId] } })
+        {
+            var invalidPlan = scopedPlan.Select(policy => policy.TenantId == 701 ? policy with { TargetSelector = unusable } : policy).ToArray();
+            using var rejected = await client.PostAsJsonAsync(path, body with { Policies = invalidPlan });
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+            using var rejection = await rejected.Content.ReadFromJsonAsync<JsonDocument>();
+            Assert.Equal("integration_policy_target_invalid", rejection!.RootElement.GetProperty("code").GetString());
+        }
         using var invalid = await client.PostAsJsonAsync(path, body with { SetupRequestId = "invalid-setup-id" });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var problem = await invalid.Content.ReadFromJsonAsync<JsonDocument>();
@@ -75,6 +94,10 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
         Assert.Equal(new[] { 0, 701, 702, 703, 704, 705 }, await readback.App.McpOperatorPolicies
             .Where(policy => policy.IntegrationCredentialId == credential.CredentialId && policy.ParentPolicyId == null)
             .OrderBy(policy => policy.TenantId).Select(policy => policy.TenantId).ToArrayAsync());
+        var scoped = await readback.App.McpOperatorPolicies.SingleAsync(policy =>
+            policy.IntegrationCredentialId == credential.CredentialId && policy.TenantId == 701);
+        Assert.Equal(selector.AgentIds, scoped.AgentIds);
+        Assert.Equal(selector.ClientTags, scoped.ClientTags);
         Assert.Null((await readback.Identity.IntegrationSetupAttempts.SingleAsync()).ProtectedDelivery);
     }
 
