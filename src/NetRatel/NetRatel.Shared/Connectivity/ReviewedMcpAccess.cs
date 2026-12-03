@@ -67,12 +67,20 @@ public sealed record CredentialMcpAdmission(string CredentialId, DateTimeOffset 
     IReadOnlyList<ReviewedMcpAccessAdmission> EffectiveAdmission, IReadOnlyList<string> RemainingPrerequisites, string NextAction)
 {
     public bool TargetsTruncated { get; init; }
+    public IReadOnlyList<CredentialMcpPolicy> LinkedPolicies { get; init; } = [];
     public IReadOnlyList<CredentialMcpPolicy> MatchingPolicies { get; init; } = [];
     public NetRatel.Infrastructure.Identity.IntegrationCredentialOwner? Owner { get; init; }
 }
 
 public sealed record CredentialMcpPolicy(Guid PolicyId, string Environment, int TenantId, Guid? AgentId,
-    string? Operation, string Effect, DateTimeOffset? ExpiresAtUtc, DateTimeOffset? ReviewByUtc, long Version);
+    string? Operation, string Effect, DateTimeOffset? ExpiresAtUtc, DateTimeOffset? ReviewByUtc, long Version)
+{
+    public string? Name { get; init; }
+    public string? TenantName { get; init; }
+    public string? LifecycleState { get; init; }
+    public Guid? ParentPolicyId { get; init; }
+    public string? TargetScope { get; init; }
+}
 
 /// <summary>The credential authority persists UTC instants at microsecond resolution. Submitted instants are never rounded.</summary>
 public static class ReviewedMcpAccessExpiry

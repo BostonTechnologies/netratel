@@ -76,8 +76,23 @@ public sealed partial class IntegrationPairingService
         if (targets.Count == 0) missing.Add("No catalogued read sample was selected; inspect an exact operation and target through the reviewed access flow.");
         if (truncated) missing.Add("Only the first 32 named read samples are shown. Select exact targets to inspect additional admission.");
         var matchingIds = admissions.SelectMany(x => x.MatchingPolicies).Distinct().ToArray();
-        var policies = await applicationDb.McpOperatorPolicies.AsNoTracking().Where(x => matchingIds.Contains(x.Id))
-            .OrderBy(x => x.Id).ToArrayAsync(ct).ConfigureAwait(false);
+        var policies = await applicationDb.McpOperatorPolicies.AsNoTracking()
+            .Where(x => x.IntegrationCredentialId == credential.Id || matchingIds.Contains(x.Id))
+            .OrderBy(x => x.TenantId).ThenBy(x => x.ParentPolicyId).ThenBy(x => x.Name).ThenBy(x => x.Id)
+            .ToArrayAsync(ct).ConfigureAwait(false);
+        var policyTenants = policies.Select(x => x.TenantId).Where(x => x > 0).Distinct().ToArray();
+        var tenantNames = await applicationDb.Tenants.AsNoTracking().Where(x => policyTenants.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, x => x.Name, ct).ConfigureAwait(false);
+        CredentialMcpPolicy DescribePolicy(McpOperatorPolicyRecord policy) => new(
+            policy.Id, policy.Environment.ToString(), policy.TenantId, policy.AgentId, policy.Operation,
+            policy.Effect.ToString(), policy.ExpiresAtUtc, policy.ReviewByUtc, policy.Version)
+        {
+            Name = policy.Name,
+            TenantName = policy.TenantId == 0 ? "Server / instance" : tenantNames.GetValueOrDefault(policy.TenantId),
+            LifecycleState = policy.LifecycleState.ToString(),
+            ParentPolicyId = policy.ParentPolicyId,
+            TargetScope = DescribePolicyTarget(policy)
+        };
         missing.Add("This bounded view covers only its named operations. Dispatch rechecks current authority, tenant policy, readiness and capability.");
         return new CredentialMcpAdmission(credential.Id, clock.GetUtcNow(), state, authentication, credential.Resource!, instance, environment.ToString(),
             credential.ExpiresAtUtc, credential.Grants.Select(x => new IntegrationPairingGrant(x.TenantId, x.Permission)).ToArray(),
@@ -86,10 +101,22 @@ public sealed partial class IntegrationPairingService
         {
             TargetsTruncated = truncated,
             Owner = await ApplicationPrincipalResolver.DescribeAsync(db, owner, ct).ConfigureAwait(false),
-            MatchingPolicies = policies.Select(x => new CredentialMcpPolicy(x.Id, x.Environment.ToString(), x.TenantId, x.AgentId,
-                x.Operation, x.Effect.ToString(), x.ExpiresAtUtc, x.ReviewByUtc, x.Version)).ToArray()
+            LinkedPolicies = policies.Where(x => x.IntegrationCredentialId == credential.Id).Select(DescribePolicy).ToArray(),
+            MatchingPolicies = policies.Where(x => matchingIds.Contains(x.Id)).Select(DescribePolicy).ToArray()
         };
     }
+
+    private static string DescribePolicyTarget(McpOperatorPolicyRecord policy) => policy.TargetSelectorKind switch
+    {
+        McpOperatorTargetSelectorKind.ControlPlane => "Instance operations",
+        McpOperatorTargetSelectorKind.DevelopmentEnvironment => "Development environment",
+        McpOperatorTargetSelectorKind.ExactAgent => "Exact client",
+        McpOperatorTargetSelectorKind.ClientTag => "Matching client tag",
+        _ when policy.AgentIds is { } clients && policy.ClientTags is { } tags => $"{clients.Length} selected clients AND {tags.Length} tags",
+        _ when policy.AgentIds is { } clients => $"{clients.Length} selected clients",
+        _ when policy.ClientTags is { } tags => $"Matching any of {tags.Length} tags",
+        _ => "All clients in tenant"
+    };
 
     private async Task<IReadOnlyList<ReviewedMcpAccessTarget>> DefaultAdmissionTargetsAsync(IntegrationCredentialSummary credential, CancellationToken ct)
     {

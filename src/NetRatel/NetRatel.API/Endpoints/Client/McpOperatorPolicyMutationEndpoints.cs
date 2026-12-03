@@ -104,7 +104,10 @@ public static class McpOperatorPolicyMutationEndpoints
                 plan.ConfirmationClass,
                 target.TenantId,
                 target.AgentId,
-                context.CorrelationId));
+                context.CorrelationId)
+            {
+                Review = context.InstanceAccount is null ? null : McpOperatorPolicyChangeReview.Compare(null, request.Policy)
+            });
         })
         .Produces<McpOperatorPolicyCreatePreview>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest)
@@ -426,7 +429,11 @@ public static class McpOperatorPolicyMutationEndpoints
             return Failure("operator_policy_rejected", target.TenantId, target.AgentId, context.CorrelationId, StatusCodes.Status409Conflict, ReplaceOperation);
         }
 
-        return Results.Ok(await CreatePreviewAsync(decision, payloadHash, target, context, confirmations, cancellationToken).ConfigureAwait(false));
+        var preview = await CreatePreviewAsync(decision, payloadHash, target, context, confirmations, cancellationToken).ConfigureAwait(false);
+        return Results.Ok(preview with
+        {
+            Review = context.InstanceAccount is null ? null : McpOperatorPolicyChangeReview.Compare(policy, request.Policy!)
+        });
     }
 
     private static async Task<IResult> ConfirmReplaceAsync(
@@ -1695,7 +1702,11 @@ public sealed record McpOperatorPolicyCreatePreview(
     McpOperatorConfirmationClass ConfirmationClass,
     int TenantId,
     Guid? AgentId,
-    string CorrelationId);
+    string CorrelationId)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public McpOperatorPolicyChangeReview? Review { get; init; }
+}
 
 public sealed record McpOperatorPolicyCreateResult(
     McpOperatorPolicy Policy,
@@ -1709,7 +1720,11 @@ public sealed record McpOperatorPolicyMutationPreview(
     McpOperatorConfirmationClass ConfirmationClass,
     int TenantId,
     Guid? AgentId,
-    string CorrelationId);
+    string CorrelationId)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public McpOperatorPolicyChangeReview? Review { get; init; }
+}
 
 public sealed record McpOperatorPolicyMutationResult(
     McpOperatorPolicy Policy,
