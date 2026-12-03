@@ -22,6 +22,36 @@ certifying an operation. A declarative permission and the route policy can be
 one part of a decision. Consult the registration and handler where the route
 uses default authentication, a protocol proof, or a discovery policy. The
 inventory identifies entries with pending handler or regression review.
+Handler reference notes identify permission constants and admission calls to
+inspect at the recorded source, including calls reached from multiple route
+families. Pending entries still require a review of the full decision path,
+its compatibility treatment and its positive and negative regression coverage.
+Request references identify the test files that exercise a matching HTTP method
+and path. Check their assertions before marking authorization coverage complete.
+
+The four v1 telemetry compatibility reads and streams use the instance fallback
+policy. Their per-Client routes filter the projection by a compatibility
+identifier after admission. The v2 tenant/Client telemetry routes enforce the
+tenant grant and current Client separately. Keep the v1 compatibility policy
+and verify resource-scoped snapshots and stream revocation in #996.
+
+For the native gateway, `AgentGatewayAccess` requires an authenticated Agent
+identity resolvable to a tenant and Client. The registered unary and streaming
+methods map to their services in the route inventory. Uninstall completion
+authenticates its operation receipt because the native identity is revoked
+during removal. Discovery, version and branding routes project public
+metadata. The public-looking pairing, enrollment, activation and token routes
+use their protocol-specific proofs. The Development system-token exchange
+also checks its environment and explicit enablement independently of route
+registration.
+
+Global search resolves permissions for each result type. Script discovery
+requires instance `script.edit`. Automation references scope a native request,
+job or Flow before grouping and counting matches. The operations dashboard
+counts across an authorized tenant, and its recent jobs query also requires
+`job.manage` for that tenant. Test classes in the inventory document the
+covered authorization, query shape and compatibility behavior for these
+families. Typed resource filtering and exact target links remain in #994–#997.
 
 ## Entry points and exceptions
 
