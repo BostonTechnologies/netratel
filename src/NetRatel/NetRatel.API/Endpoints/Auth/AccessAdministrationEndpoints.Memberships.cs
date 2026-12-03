@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
-using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Endpoints.Auth;
 
@@ -59,10 +58,23 @@ public static partial class AccessAdministrationEndpoints
                     return Results.Forbid();
             }
 
+            var groups = await db.AccessGroupMemberships.Include(membership => membership.Group).Where(membership =>
+                membership.PrincipalId == principalId && membership.Group!.TenantId == tenantId).ToListAsync(token).ConfigureAwait(false);
+            var groupIds = groups.Select(group => group.GroupId).ToArray();
+            var groupRoles = await db.AccessRoles.Include(role => role.Permissions).Where(role => db.AccessGroupRoleAssignments.Any(assignment =>
+                groupIds.Contains(assignment.GroupId) && assignment.RoleId == role.Id)).ToListAsync(token).ConfigureAwait(false);
+            foreach (var role in groupRoles)
+            {
+                if (!await CanManageAssignmentsAsync(actor, role, tenantId, db, access, token).ConfigureAwait(false))
+                    return Results.Forbid();
+            }
+            foreach (var group in groups) group.Group!.Revision++;
+            db.AccessGroupMemberships.RemoveRange(groups);
             db.PrincipalRoleAssignments.RemoveRange(assignments);
             db.TenantMemberships.Remove(member);
             IdentityAccessAudit.Record(db, http, clock, principalId, tenantId, "membership.removed",
-                new { tenantId, RoleIds = assignments.Select(assignment => assignment.RoleId).ToArray() }, null, 1);
+                new { tenantId, RoleIds = assignments.Select(assignment => assignment.RoleId).ToArray(),
+                    GroupIds = groupIds }, null, 1);
             await db.SaveChangesAsync(token).ConfigureAwait(false);
             return Results.NoContent();
         }, ct).ConfigureAwait(false);
@@ -90,10 +102,8 @@ public static partial class AccessAdministrationEndpoints
                 .SingleOrDefaultAsync(candidate => candidate.Id == request.RoleId, token).ConfigureAwait(false);
             if (role is null) return Results.NotFound();
             if (!await CanManageAssignmentsAsync(actor, role, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
-            if (request.ExpectedRoleRevision is long revision && role.Revision != revision) return Results.Conflict(new { error = "role_changed" });
-            if (tenantId.HasValue && (role.IsInstanceAdministratorRole || role.Permissions.Any(permission =>
-                    !NetRatelPermissionCatalog.ById.TryGetValue(permission.Permission, out var definition) ||
-                    (definition.Scopes & PermissionScope.Tenant) == 0)))
+            if (role.ArchivedAtUtc.HasValue || request.ExpectedRoleRevision is long revision && role.Revision != revision) return Results.Conflict(new { error = "role_changed" });
+            if (tenantId.HasValue && !SupportsTenant(role))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["roleId"] = ["This role contains authority unavailable at tenant scope."] });
 
             if (await db.PrincipalRoleAssignments.AnyAsync(assignment => assignment.PrincipalId == principalId &&

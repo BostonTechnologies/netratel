@@ -204,11 +204,79 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                     b.ToTable("ApplicationPrincipals", (string)null);
                 });
 
+            modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.AccessGroup", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
+
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("AccessGroups", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AccessGroups_TenantId", "\"TenantId\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.AccessGroupMembership", b =>
+                {
+                    b.Property<string>("GroupId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("PrincipalId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("GroupId", "PrincipalId");
+
+                    b.HasIndex("PrincipalId");
+
+                    b.ToTable("AccessGroupMemberships", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.AccessGroupRoleAssignment", b =>
+                {
+                    b.Property<string>("GroupId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("RoleId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("GroupId", "RoleId");
+
+                    b.HasIndex("RoleId");
+
+                    b.ToTable("AccessGroupRoleAssignments", (string)null);
+                });
+
             modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.AccessRole", b =>
                 {
                     b.Property<string>("Id")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("ArchivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -237,12 +305,19 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasColumnType("bigint")
                         .HasDefaultValue(1L);
 
+                    b.Property<int?>("TenantId")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Name")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NULL");
 
                     b.HasIndex("IsBuiltIn", "DelegationRank");
+
+                    b.HasIndex("TenantId", "Name")
+                        .IsUnique();
 
                     b.ToTable("AccessRoles", (string)null);
                 });
@@ -1058,6 +1133,42 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.AccessGroupMembership", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Identity.Authorization.AccessGroup", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("NetRatel.Infrastructure.Identity.ApplicationPrincipal", null)
+                        .WithMany()
+                        .HasForeignKey("PrincipalId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Group");
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.AccessGroupRoleAssignment", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Identity.Authorization.AccessGroup", "Group")
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("NetRatel.Infrastructure.Identity.Authorization.AccessRole", "Role")
+                        .WithMany()
+                        .HasForeignKey("RoleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Group");
+
+                    b.Navigation("Role");
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Identity.Authorization.AccessRolePermission", b =>

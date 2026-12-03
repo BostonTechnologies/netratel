@@ -1,0 +1,171 @@
+using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
+using NetRatel.Infrastructure.Identity;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+
+namespace NetRatel.API.Endpoints.Auth;
+
+public static partial class AccessAdministrationEndpoints
+{
+    private static void MapAccessGroups(RouteGroupBuilder group)
+    {
+        var groups = group.MapGroup("/groups").RequireAuthorization("InteractiveAccount");
+        group.MapGet("/groups", ListGroupsAsync).RequireAuthorization("InteractiveAccount").Produces<AccessGroupResponse[]>();
+        group.MapPost("/groups", CreateGroupAsync).RequireAuthorization("InteractiveAccount").Produces<AccessGroupResponse>(StatusCodes.Status201Created);
+        groups.MapPut("/{groupId}", RenameGroupAsync).Produces<AccessGroupResponse>();
+        groups.MapDelete("/{groupId}", DeleteGroupAsync);
+        groups.MapPut("/{groupId}/members/{principalId}", AddGroupMemberAsync).Produces<AccessGroupResponse>();
+        groups.MapDelete("/{groupId}/members/{principalId}", RemoveGroupMemberAsync).Produces<AccessGroupResponse>();
+        groups.MapPut("/{groupId}/roles/{roleId}", AssignGroupRoleAsync).Produces<AccessGroupResponse>();
+        groups.MapDelete("/{groupId}/roles/{roleId}", RemoveGroupRoleAsync).Produces<AccessGroupResponse>();
+    }
+
+    private static async Task<IResult> ListGroupsAsync(int tenantId, ClaimsPrincipal actor, NetRatelIdentityDbContext db,
+        IEffectiveAccessService access, CancellationToken ct)
+    {
+        if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, ct).ConfigureAwait(false)) return Results.Forbid();
+        return Results.Ok(await db.AccessGroups.AsNoTracking().Where(group => group.TenantId == tenantId).OrderBy(group => group.Name)
+            .Select(group => new AccessGroupResponse(group.Id, group.TenantId, group.Name, group.Revision,
+                db.AccessGroupMemberships.Where(member => member.GroupId == group.Id).Select(member => member.PrincipalId).ToArray(),
+                db.AccessGroupRoleAssignments.Where(assignment => assignment.GroupId == group.Id).Select(assignment => assignment.RoleId).ToArray()))
+            .ToArrayAsync(ct).ConfigureAwait(false));
+    }
+
+    private static Task<IResult> CreateGroupAsync(CreateGroupRequest request, ClaimsPrincipal actor, NetRatelIdentityDbContext db,
+        OrchestratorDbContext app, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, CancellationToken ct) => invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            if (!await CanManageAssignmentsAsync(actor, null, request.TenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+            if (!await app.Tenants.AnyAsync(tenant => tenant.Id == request.TenantId && tenant.DeletedAtUtc == null, token).ConfigureAwait(false))
+                return Results.NotFound();
+            if (request.Name?.Trim() is not { Length: > 0 and <= 128 } name) return InvalidGroupName();
+            if (await db.AccessGroups.AnyAsync(group => group.TenantId == request.TenantId && group.Name == name, token).ConfigureAwait(false))
+                return Results.Conflict(new { error = "group_name_exists" });
+            var group = new AccessGroup { Name = name, TenantId = request.TenantId };
+            db.AccessGroups.Add(group);
+            var response = new AccessGroupResponse(group.Id, group.TenantId, group.Name, group.Revision, [], []);
+            IdentityAccessAudit.Record(db, http, clock, group.Id, group.TenantId, "group.created", null, response, group.Revision);
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            return Results.Created($"/api/v2/access/groups?tenantId={group.TenantId}", response);
+        }, ct);
+
+    private static Task<IResult> RenameGroupAsync(string groupId, UpdateGroupRequest request, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, CancellationToken ct) => ChangeGroupAsync(groupId, request.TenantId, request.ExpectedRevision, "group.updated",
+            actor, db, access, invariant, http, clock, async (group, token) =>
+            {
+                if (request.Name?.Trim() is not { Length: > 0 and <= 128 } name) return InvalidGroupName();
+                if (await db.AccessGroups.AnyAsync(candidate => candidate.TenantId == group.TenantId && candidate.Id != group.Id &&
+                        candidate.Name == name, token).ConfigureAwait(false)) return Results.Conflict(new { error = "group_name_exists" });
+                group.Name = name;
+                return null;
+            }, ct);
+
+    private static Task<IResult> DeleteGroupAsync(string groupId, int tenantId, long expectedRevision, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, CancellationToken ct) => ChangeGroupAsync(groupId, tenantId, expectedRevision, "group.deleted",
+            actor, db, access, invariant, http, clock, (group, _) =>
+            {
+                db.AccessGroups.Remove(group);
+                return Task.FromResult<IResult?>(null);
+            }, ct, delete: true);
+
+    private static Task<IResult> AddGroupMemberAsync(string groupId, string principalId, int tenantId, long expectedRevision, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, CancellationToken ct) => ChangeGroupMemberAsync(groupId, principalId, tenantId, expectedRevision, true, actor, db, access, invariant, http, clock, ct);
+
+    private static Task<IResult> RemoveGroupMemberAsync(string groupId, string principalId, int tenantId, long expectedRevision, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, CancellationToken ct) => ChangeGroupMemberAsync(groupId, principalId, tenantId, expectedRevision, false, actor, db, access, invariant, http, clock, ct);
+
+    private static Task<IResult> ChangeGroupMemberAsync(string groupId, string principalId, int tenantId, long expectedRevision, bool add,
+        ClaimsPrincipal actor, NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct) => ChangeGroupAsync(groupId, tenantId, expectedRevision,
+            add ? "group.member-added" : "group.member-removed", actor, db, access, invariant, http, clock, async (_, token) =>
+            {
+                var membership = await db.AccessGroupMemberships.FindAsync([groupId, principalId], token).ConfigureAwait(false);
+                if (!add)
+                {
+                    if (membership is not null) db.AccessGroupMemberships.Remove(membership);
+                    return null;
+                }
+                if (actor.FindFirst("netratel_principal_id")?.Value == principalId &&
+                    !await IsInstanceAdministratorAsync(actor, access, token).ConfigureAwait(false)) return Results.Forbid();
+                if (!await db.TenantMemberships.AnyAsync(member => member.TenantId == tenantId && member.PrincipalId == principalId, token).ConfigureAwait(false) ||
+                    await db.Users.AnyAsync(user => user.PrincipalId == principalId && user.ArchivedAtUtc != null, token).ConfigureAwait(false))
+                    return Results.NotFound();
+                if (membership is null) db.AccessGroupMemberships.Add(new() { GroupId = groupId, PrincipalId = principalId });
+                return null;
+            }, ct);
+
+    private static Task<IResult> AssignGroupRoleAsync(string groupId, string roleId, int tenantId, long expectedRevision, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, CancellationToken ct) => ChangeGroupRoleAsync(groupId, roleId, tenantId, expectedRevision, true, actor, db, access, invariant, http, clock, ct);
+
+    private static Task<IResult> RemoveGroupRoleAsync(string groupId, string roleId, int tenantId, long expectedRevision, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, CancellationToken ct) => ChangeGroupRoleAsync(groupId, roleId, tenantId, expectedRevision, false, actor, db, access, invariant, http, clock, ct);
+
+    private static Task<IResult> ChangeGroupRoleAsync(string groupId, string roleId, int tenantId, long expectedRevision, bool add,
+        ClaimsPrincipal actor, NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
+        HttpContext http, TimeProvider clock, CancellationToken ct) => ChangeGroupAsync(groupId, tenantId, expectedRevision,
+            add ? "group.role-assigned" : "group.role-removed", actor, db, access, invariant, http, clock, async (_, token) =>
+            {
+                var assignment = await db.AccessGroupRoleAssignments.FindAsync([groupId, roleId], token).ConfigureAwait(false);
+                if (!add)
+                {
+                    if (assignment is not null) db.AccessGroupRoleAssignments.Remove(assignment);
+                    return null;
+                }
+                var role = await ReadVisibleRoleAsync(roleId, tenantId, actor, db, access, token).ConfigureAwait(false);
+                if (role is null) return Results.NotFound();
+                if (role.ArchivedAtUtc.HasValue || !SupportsTenant(role)) return InvalidRole();
+                var actorId = actor.FindFirst("netratel_principal_id")?.Value;
+                if (!await IsInstanceAdministratorAsync(actor, access, token).ConfigureAwait(false) &&
+                    await db.AccessGroupMemberships.AnyAsync(member => member.GroupId == groupId && member.PrincipalId == actorId, token).ConfigureAwait(false))
+                    return Results.Forbid();
+                if (assignment is null) db.AccessGroupRoleAssignments.Add(new() { GroupId = groupId, RoleId = roleId });
+                return null;
+            }, ct);
+
+    private static async Task<IResult> ChangeGroupAsync(string groupId, int tenantId, long expectedRevision, string action, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
+        TimeProvider clock, Func<AccessGroup, CancellationToken, Task<IResult?>> change, CancellationToken ct, bool delete = false)
+    {
+        return await invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+            var group = await db.AccessGroups.SingleOrDefaultAsync(group => group.Id == groupId && group.TenantId == tenantId, token).ConfigureAwait(false);
+            if (group is null) return Results.NotFound();
+            if (group.Revision != expectedRevision) return Results.Conflict(new { error = "group_changed" });
+            var roles = await db.AccessRoles.Include(role => role.Permissions).Where(role => db.AccessGroupRoleAssignments.Any(assignment =>
+                assignment.GroupId == groupId && assignment.RoleId == role.Id)).ToListAsync(token).ConfigureAwait(false);
+            foreach (var role in roles)
+            {
+                if (!await CanManageAssignmentsAsync(actor, role, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+            }
+            var before = await GroupResponseAsync(group, db, token).ConfigureAwait(false);
+            if (await change(group, token).ConfigureAwait(false) is { } rejected) return rejected;
+            if (!delete) group.Revision++;
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            var after = delete ? null : await GroupResponseAsync(group, db, token).ConfigureAwait(false);
+            IdentityAccessAudit.Record(db, http, clock, groupId, tenantId, action, before, after, group.Revision);
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            return delete ? Results.NoContent() : Results.Ok(after);
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<AccessGroupResponse> GroupResponseAsync(AccessGroup group, NetRatelIdentityDbContext db, CancellationToken ct) =>
+        new(group.Id, group.TenantId, group.Name, group.Revision,
+            await db.AccessGroupMemberships.Where(member => member.GroupId == group.Id).Select(member => member.PrincipalId).OrderBy(id => id)
+                .ToArrayAsync(ct).ConfigureAwait(false),
+            await db.AccessGroupRoleAssignments.Where(assignment => assignment.GroupId == group.Id).Select(assignment => assignment.RoleId).OrderBy(id => id)
+                .ToArrayAsync(ct).ConfigureAwait(false));
+
+    private static IResult InvalidGroupName() => Results.ValidationProblem(new Dictionary<string, string[]> { ["name"] = ["Use a group name of 1 to 128 characters."] });
+
+    public sealed record CreateGroupRequest(int TenantId, string Name);
+    public sealed record UpdateGroupRequest(int TenantId, string Name, long ExpectedRevision);
+    public sealed record AccessGroupResponse(string Id, int TenantId, string Name, long Revision, IReadOnlyList<string> PrincipalIds, IReadOnlyList<string> RoleIds);
+}

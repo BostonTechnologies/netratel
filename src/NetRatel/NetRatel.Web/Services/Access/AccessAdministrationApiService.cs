@@ -2,7 +2,7 @@ using System.Net.Http.Json;
 
 namespace NetRatel.Web.Services.Access;
 
-public interface IAccessAdministrationApiService
+public partial interface IAccessAdministrationApiService
 {
     Task<IReadOnlyList<AccessTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default);
@@ -28,7 +28,7 @@ public interface IAccessAdministrationApiService
         throw new NotSupportedException();
 }
 
-public sealed class AccessAdministrationApiService(IHttpClientFactory clients) : IAccessAdministrationApiService
+public sealed partial class AccessAdministrationApiService(IHttpClientFactory clients) : IAccessAdministrationApiService
 {
     private HttpClient Client => clients.CreateClient("OrchestratorApi");
 
@@ -138,6 +138,8 @@ public sealed record TenantMembershipInvitationDto(string Token, DateTimeOffset 
 public sealed record AccessRoleDto(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions)
 {
     public long? Revision { get; init; }
+    public int? TenantId { get; init; }
+    public DateTimeOffset? ArchivedAtUtc { get; init; }
 }
 public sealed record EffectiveAccessSummaryDto(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions);
 public sealed record RoleAssignmentDto(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
@@ -154,6 +156,7 @@ public sealed record ExternalPrincipalAccessDto(string PrincipalId, string Issue
     string? DisplayName = null, string? Email = null)
 {
     public string Label => DisplayName ?? Email ?? Subject;
+    public IReadOnlyList<int> TenantMemberships { get; init; } = [];
 }
 public sealed record LocalAccountActivationDto(string UserId, string Email, string ActivationToken)
 {

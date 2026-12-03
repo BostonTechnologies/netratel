@@ -47,6 +47,9 @@
                 @if (canAdministerAccess)
                 {
                     <MudNavLink Href="/admin/access" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.AdminPanelSettings" aria-label="Access" title="Access">Access</MudNavLink>
+                }
+                @if (canAdministerBranding)
+                {
                     <MudNavLink Href="/admin/branding" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.BrandingWatermark" aria-label="Branding" title="Branding">Branding</MudNavLink>
                 }
                 <AuthorizeView Roles="Operator" Context="adminAuthState">
@@ -70,6 +73,7 @@
     private string? currentUrl;
     private string? userName;
     private bool canAdministerAccess;
+    private bool canAdministerBranding;
     private bool canAdministerPolicies;
     private bool canReadFlows;
     private bool canReadMonitoring;
@@ -119,13 +123,13 @@
             try
             {
                 var access = await AccessApi.GetSelfAsync();
-                canAdministerAccess = access.IsInstanceAdministrator;
+                canAdministerBranding = access.IsInstanceAdministrator;
                 canAdministerPolicies = access.IsInstanceAdministrator || access.Permissions.Contains("mcp.policy.admin");
+                canAdministerAccess = access.IsInstanceAdministrator || (await AccessApi.GetTenantsAsync()).Count > 0;
             }
             catch (HttpRequestException)
             {
-                canAdministerAccess = false;
-                canAdministerPolicies = false;
+                canAdministerAccess = canAdministerBranding;
             }
         }
         try { var monitoring = Services.GetService<NetRatel.Web.Services.Monitoring.IMonitoringApiService>(); canReadMonitoring = authState.User.Identity?.IsAuthenticated == true && monitoring is not null && (await monitoring.GetTenantsAsync()).Count > 0; }

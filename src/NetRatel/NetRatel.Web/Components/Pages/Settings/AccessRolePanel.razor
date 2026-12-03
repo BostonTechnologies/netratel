@@ -1,0 +1,121 @@
+@using NetRatel.Web.Services.Access
+@inject IAccessAdministrationApiService AccessApi
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Class="mb-2">
+    <MudTextField T="string" Label="Find a role" @bind-Value="_search" Immediate="true" Clearable="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
+    <MudButton StartIcon="@Icons.Material.Outlined.Add" Variant="Variant.Filled" Color="Color.Primary"
+               OnClick="@(() => EditAsync(null, false))">New role</MudButton>
+</MudStack>
+
+<MudTable T="AccessRoleDto" Items="@Roles.Where(MatchesSearch)" Dense="true" Hover="true" RowsPerPage="10">
+    <HeaderContent>
+        <MudTh>Role</MudTh><MudTh>Scope</MudTh><MudTh>Authority</MudTh><MudTh>Actions</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="Role">
+            <MudText Typo="Typo.body2">@context.Name</MudText>
+            <MudText Typo="Typo.caption" Color="Color.Secondary">@context.Description</MudText>
+        </MudTd>
+        <MudTd DataLabel="Scope">@(context.TenantId.HasValue ? "Tenant-owned" : "Instance template")</MudTd>
+        <MudTd DataLabel="Authority">
+            @if (context.IsInstanceAdministratorRole)
+            {
+                <MudText Typo="Typo.body2">All registered permissions</MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2">@context.Permissions.Count permissions · Rank @context.DelegationRank</MudText>
+            }
+            @if (context.IsBuiltIn || context.ArchivedAtUtc is not null)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@(context.IsBuiltIn ? "Protected" : "Archived")</MudChip>
+            }
+        </MudTd>
+        <MudTd DataLabel="Actions">
+            <MudStack Row="true" Wrap="Wrap.Wrap" Spacing="0">
+                <MudTooltip Text="@(CanEdit(context) ? "Edit permissions" : "View permissions")">
+                    <MudIconButton Icon="@(CanEdit(context) ? Icons.Material.Outlined.Edit : Icons.Material.Outlined.Visibility)" Size="Size.Small"
+                                   aria-label="@(CanEdit(context) ? "Edit permissions" : "View permissions")" OnClick="@(() => EditAsync(context, false))" />
+                </MudTooltip>
+                @if (context.ArchivedAtUtc is null && !context.IsInstanceAdministratorRole)
+                {
+                    <MudTooltip Text="Clone role">
+                        <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" Size="Size.Small" aria-label="Clone role" OnClick="@(() => EditAsync(context, true))" />
+                    </MudTooltip>
+                }
+                @if (CanManage(context))
+                {
+                    <MudMenu Icon="@Icons.Material.Outlined.MoreVert" Size="Size.Small" aria-label="Role actions">
+                        @if (context.ArchivedAtUtc is null)
+                        {
+                            <MudMenuItem Icon="@Icons.Material.Outlined.Archive" OnClick="@(() => RetireAsync(context, true))">Archive role</MudMenuItem>
+                        }
+                        <MudMenuItem Icon="@Icons.Material.Outlined.DeleteOutline" OnClick="@(() => RetireAsync(context, false))">Delete role</MudMenuItem>
+                    </MudMenu>
+                }
+            </MudStack>
+        </MudTd>
+    </RowTemplate>
+    <NoRecordsContent><MudText>No matching roles.</MudText></NoRecordsContent>
+    <PagerContent><MudTablePager /></PagerContent>
+</MudTable>
+
+@code {
+    [Parameter] public int? TenantId { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<AccessRoleDto> Roles { get; set; } = [];
+    [Parameter] public EventCallback RolesChanged { get; set; }
+    private string? _search;
+
+    private bool MatchesSearch(AccessRoleDto role) => string.IsNullOrWhiteSpace(_search) ||
+        role.Name.Contains(_search, StringComparison.OrdinalIgnoreCase) || role.Description?.Contains(_search, StringComparison.OrdinalIgnoreCase) == true;
+
+    private bool CanManage(AccessRoleDto role) => !role.IsBuiltIn && role.TenantId == TenantId;
+    private bool CanEdit(AccessRoleDto role) => CanManage(role) && role.ArchivedAtUtc is null;
+
+    private async Task EditAsync(AccessRoleDto? role, bool clone)
+    {
+        var parameters = new DialogParameters<AccessRoleEditorDialog>
+        {
+            { editor => editor.TenantId, TenantId }, { editor => editor.Role, role }, { editor => editor.Clone, clone },
+            { editor => editor.ReadOnly, role is not null && !clone && !CanEdit(role) }
+        };
+        var title = clone ? "Clone role" : role is null ? "New role" : CanEdit(role) ? "Edit role" : "Role permissions";
+        var dialog = await Dialogs.ShowAsync<AccessRoleEditorDialog>(title, parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true });
+        if (await dialog.Result is not { Canceled: false }) return;
+        await RolesChanged.InvokeAsync();
+        Snackbar.Add("Role saved.", Severity.Success);
+    }
+
+    private async Task RetireAsync(AccessRoleDto role, bool archive)
+    {
+        try
+        {
+            var impact = await AccessApi.GetRoleImpactAsync(role);
+            if (impact is null || impact.Revision != role.Revision)
+            {
+                Snackbar.Add("The role changed. Refresh the list and try again.", Severity.Warning);
+                return;
+            }
+            if (!archive && (impact.DirectAssignments > 0 || impact.GroupAssignments > 0))
+            {
+                Snackbar.Add($"Remove {impact.DirectAssignments} direct and {impact.GroupAssignments} group assignments before deleting this role.", Severity.Warning);
+                return;
+            }
+            var verb = archive ? "Archive" : "Delete";
+            if (await Dialogs.ShowMessageBoxAsync($"{verb} role?",
+                    $"{verb} {role.Name}? This affects {impact.DirectAssignments} direct and {impact.GroupAssignments} group assignments.",
+                    yesText: verb, cancelText: "Cancel") != true) return;
+            await AccessApi.RetireRoleAsync(role, archive);
+            await RolesChanged.InvokeAsync();
+            Snackbar.Add(archive ? "Role archived." : "Role deleted.", Severity.Success);
+        }
+        catch (HttpRequestException)
+        {
+            Snackbar.Add("The role changed or is outside your authority. Refresh the list and try again.", Severity.Error);
+        }
+    }
+}
