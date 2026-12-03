@@ -12,7 +12,9 @@ using NetRatel.Web.Services.Pairing;
 using NetRatel.Shared.SystemPairing;
 using NetRatel.Shared.Connectivity;
 using NetRatel.Infrastructure.Identity;
+using NetRatel.Application.Operations;
 using NetRatel.Web.Components.Shared.Integrations;
+using NetRatel.Web.Components.Shared.OperatorPolicy;
 using Xunit;
 
 namespace NetRatel.Web.ComponentTests;
@@ -42,11 +44,17 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
         dialogs.FindComponents<IntegrationBasePolicyEditor>().Should().HaveCount(3);
         dialogs.FindComponents<MudTextField<string>>().Where(field => field.Instance.Label == "Base policy name")
             .Select(field => field.Instance.Value).Should().OnlyContain(name => name!.StartsWith("Synthetic HTTP connection"));
+        var targetEditor = dialogs.FindComponents<PolicySetupTargetsEditor>().Single(target => target.Instance.TenantId == 17);
+        var selected = new McpOperatorTargetSelector(McpOperatorTargetSelectorKind.Tenant, 17)
+        { AgentIds = [Guid.NewGuid()], ClientTags = ["Database"] };
+        await targetEditor.InvokeAsync(() => targetEditor.Instance.ValueChanged.InvokeAsync(selected));
         await page.InvokeAsync(() => Call(page.Instance, "Next")); page.Render();
         var review = dialogs.FindComponent<IntegrationSetupReview>();
         review.Instance.Name.Should().Be("Synthetic HTTP connection");
         review.Instance.Scopes.Select(scope => scope.Name).Should().Contain(["Tenant choice 17", "Tenant choice 18", "Server / instance"]);
         review.Instance.Policies.Should().HaveCount(3);
+        review.Instance.Policies.Single(policy => policy.TenantId == 17).TargetSelector.Should().BeEquivalentTo(selected);
+        review.Markup.Should().Contain(selected.AgentIds![0].ToString("D")).And.Contain("AND match any tag");
         review.Markup.Should().Contain("newly enrolled clients").And.Contain("no profile is required")
             .And.Contain("Any accessible path").And.Contain("retain their required confirmations");
         var steps = dialogs.Find(".mud-stepper-nav").TextContent;
