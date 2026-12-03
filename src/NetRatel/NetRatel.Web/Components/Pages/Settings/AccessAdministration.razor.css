@@ -1,0 +1,30 @@
+.access-workspace {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - var(--mud-appbar-height, 64px) - 1.5rem);
+    min-height: 0;
+}
+
+.access-workspace-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .75rem 1.5rem;
+    padding-block: .25rem .75rem;
+}
+
+.access-workspace-header ::deep .mud-input-control {
+    max-width: 24rem;
+    min-width: min(15rem, 100%);
+}
+
+.access-workspace ::deep .access-workspace-tabs {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.access-workspace ::deep .mud-tabs-panels {
+    overflow-y: auto;
+    min-height: 0;
+}

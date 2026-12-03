@@ -19,6 +19,8 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
     public DbSet<AccessRolePermission> AccessRolePermissions => Set<AccessRolePermission>();
     public DbSet<PrincipalRoleAssignment> PrincipalRoleAssignments => Set<PrincipalRoleAssignment>();
     public DbSet<TenantMembership> TenantMemberships => Set<TenantMembership>();
+    public DbSet<TenantMembershipInvitation> TenantMembershipInvitations => Set<TenantMembershipInvitation>();
+    public DbSet<IdentityAccessAuditEvent> IdentityAccessAuditEvents => Set<IdentityAccessAuditEvent>();
     public DbSet<IntegrationPairingRequest> IntegrationPairingRequests => Set<IntegrationPairingRequest>();
     public DbSet<HttpHostSetupRequest> HttpHostSetupRequests => Set<HttpHostSetupRequest>();
     public DbSet<IntegrationCredential> IntegrationCredentials => Set<IntegrationCredential>();
@@ -52,6 +54,8 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(user => user.IsEnabled).HasDefaultValue(true);
             entity.Property(user => user.IsInstanceAdministrator).HasDefaultValue(false);
             entity.Property(user => user.AuthorizationRevision).HasDefaultValue(0L);
+            entity.Property(user => user.ActivationPending).HasDefaultValue(false);
+            entity.Property(user => user.RequiresExplicitAuthorization).HasDefaultValue(false);
             entity.HasIndex(user => user.PrincipalId).IsUnique();
             entity.HasIndex(user => user.IsEnabled);
         });
@@ -119,6 +123,26 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(membership => membership.CreatedByPrincipalId).HasMaxLength(32);
             entity.HasIndex(membership => new { membership.TenantId, membership.PrincipalId });
             entity.HasOne<ApplicationPrincipal>().WithMany().HasForeignKey(membership => membership.PrincipalId);
+        });
+
+        builder.Entity<TenantMembershipInvitation>(entity =>
+        {
+            entity.HasKey(invitation => invitation.Id);
+            entity.Property(invitation => invitation.IssuerPrincipalId).HasMaxLength(32);
+            entity.Property(invitation => invitation.TokenDigest).HasMaxLength(64);
+            entity.Property(invitation => invitation.RecipientDigest).HasMaxLength(64);
+            entity.HasIndex(invitation => invitation.TokenDigest).IsUnique();
+        });
+
+        builder.Entity<IdentityAccessAuditEvent>(entity =>
+        {
+            entity.ToTable("IdentityAccessAuditEvents");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.ActorPrincipalId).HasMaxLength(32);
+            entity.Property(item => item.TargetId).HasMaxLength(450);
+            entity.Property(item => item.Action).HasMaxLength(64);
+            entity.Property(item => item.Reason).HasMaxLength(512);
+            entity.HasIndex(item => new { item.TenantId, item.OccurredAtUtc });
         });
 
         builder.Entity<HttpHostSetupRequest>(entity =>

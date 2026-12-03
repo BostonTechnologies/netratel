@@ -17,6 +17,10 @@ public sealed class LocalUser : IdentityUser
     public bool IsInstanceAdministrator { get; set; }
 
     public DateTimeOffset? DisabledAtUtc { get; set; }
+    public bool ActivationPending { get; set; }
+    public bool RequiresExplicitAuthorization { get; set; }
+    public DateTimeOffset? ArchivedAtUtc { get; set; }
+    public DateTimeOffset? LastSignInAtUtc { get; set; }
 
     /// <summary>Invalidates browser sessions and access projections when changed.</summary>
     public long AuthorizationRevision { get; set; }

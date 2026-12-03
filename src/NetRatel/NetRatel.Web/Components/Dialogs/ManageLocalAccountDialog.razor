@@ -1,0 +1,109 @@
+@using NetRatel.Web.Services.Access
+@inject IAccessAdministrationApiService AccessApi
+
+<MudDialog>
+    <DialogContent>
+        <MudStack Spacing="2">
+            <MudText Typo="Typo.subtitle1">@User.DisplayName</MudText>
+            <MudText Typo="Typo.body2">@User.Email</MudText>
+            @if (Action == LocalAccountAction.EditProfile)
+            {
+                <MudTextField T="string" Label="Display name" @bind-Value="_name" Variant="Variant.Outlined" MaxLength="256" Required="true" />
+                <MudTextField T="string" Label="Email" @bind-Value="_email" Variant="Variant.Outlined" InputType="InputType.Email" MaxLength="256" Required="true" />
+            }
+            else
+            {
+                <MudText Typo="Typo.body2">@ActionDescription</MudText>
+                <MudTextField T="string" Label="Audit reason" @bind-Value="_reason" Variant="Variant.Outlined" MaxLength="512" Required="@Recovery" />
+            }
+            @if (Recovery)
+            {
+                <MudTextField T="string" Label="Your local password" @bind-Value="_password" Variant="Variant.Outlined" InputType="InputType.Password" />
+                <MudTextField T="string" Label="Your authenticator code" @bind-Value="_code" Variant="Variant.Outlined" InputType="InputType.Password" />
+            }
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => Dialog.Cancel())" Disabled="@_busy">Cancel</MudButton>
+        <MudButton Disabled="@(_busy || Recovery && string.IsNullOrWhiteSpace(_reason))" OnClick="ApplyAsync"
+                   Variant="Variant.Filled" Color="@(Action is LocalAccountAction.Disable or LocalAccountAction.Archive ? Color.Error : Color.Primary)">
+            @(Action == LocalAccountAction.EditProfile ? "Save profile" : ActionLabel(Action))
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    [Parameter, EditorRequired] public LocalUserAccessDto User { get; set; } = default!;
+    [Parameter] public LocalAccountAction Action { get; set; }
+    private string? _name;
+    private string? _email;
+    private string? _reason;
+    private string? _password;
+    private string? _code;
+    private string? _error;
+    private bool _busy;
+    private bool Recovery => Action is LocalAccountAction.PasswordRecovery or LocalAccountAction.MfaRecovery;
+
+    public static string ActionLabel(LocalAccountAction action) => action switch
+    {
+        LocalAccountAction.EditProfile => "Edit profile",
+        LocalAccountAction.Enable => "Enable account",
+        LocalAccountAction.Disable => "Disable account",
+        LocalAccountAction.Archive => "Archive account",
+        LocalAccountAction.RevokeSessions => "Revoke sessions",
+        LocalAccountAction.ReissueActivation => "Reissue activation",
+        LocalAccountAction.PasswordRecovery => "Issue password recovery",
+        LocalAccountAction.MfaRecovery => "Recover MFA",
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
+    };
+
+    private string ActionDescription => Action switch
+    {
+        LocalAccountAction.Enable => "Restore sign-in using the account's current grants.",
+        LocalAccountAction.Disable => "Suspend sign-in and end the account's current sessions.",
+        LocalAccountAction.Archive => "End access and retain the account for audit history.",
+        LocalAccountAction.RevokeSessions => "Require a fresh sign-in and expire outstanding handoffs.",
+        LocalAccountAction.ReissueActivation => "Replace the outstanding activation handoff with a new one.",
+        LocalAccountAction.PasswordRecovery => "Issue a one-time handoff using your local password and MFA, or a recent OIDC MFA sign-in.",
+        LocalAccountAction.MfaRecovery => "Clear the account's authenticator and recovery codes using your local password and MFA, or a recent OIDC MFA sign-in.",
+        _ => ""
+    };
+
+    protected override void OnInitialized()
+    {
+        _name = User.DisplayName;
+        _email = User.Email;
+    }
+
+    private async Task ApplyAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await AccessApi.ChangeLocalAccountAsync(User.UserId, Action,
+                new(User.Revision, _reason, _name, _email, _password, _code));
+            Dialog.Close(DialogResult.Ok<LocalAccountActivationDto?>(result));
+        }
+        catch (HttpRequestException failure)
+        {
+            _error = failure.StatusCode switch
+            {
+                System.Net.HttpStatusCode.Forbidden => "Check your authority and current authentication proof.",
+                System.Net.HttpStatusCode.Conflict => "Refresh the account. This change may conflict with account status or administrator protection.",
+                _ => "Check the account details and try again."
+            };
+        }
+        finally
+        {
+            _password = null;
+            _code = null;
+            _busy = false;
+        }
+    }
+}

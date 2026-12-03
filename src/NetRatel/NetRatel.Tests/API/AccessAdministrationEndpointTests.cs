@@ -52,6 +52,10 @@ public sealed class AccessAdministrationEndpointTests
     {
         using var app = await BuildAppAsync();
         await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.TenantMemberships.Add(new() { PrincipalId = "member", TenantId = 1, CreatedAtUtc = DateTimeOffset.UtcNow });
+        await identity.SaveChangesAsync();
         var client = app.GetTestClient();
         client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
 
@@ -60,6 +64,31 @@ public sealed class AccessAdministrationEndpointTests
             new AccessAdministrationEndpoints.AssignRoleRequest("operator", 1));
 
         response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Delegation_cannot_assign_roles_to_the_actor_or_to_principals_outside_the_tenant()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.TenantMemberships.AddRange(
+            new TenantMembership { PrincipalId = "tenant-admin", TenantId = 1, CreatedAtUtc = DateTimeOffset.UtcNow },
+            new TenantMembership { PrincipalId = "member", TenantId = 2, CreatedAtUtc = DateTimeOffset.UtcNow });
+        await identity.SaveChangesAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+        var granting = new AccessAdministrationEndpoints.AssignRoleRequest("operator", 1);
+
+        using var self = await client.PutAsJsonAsync("/api/v2/access/principals/tenant-admin/assignments", granting);
+        using var unrelated = await client.PutAsJsonAsync("/api/v2/access/principals/member/assignments", granting);
+        using var undisclosed = await client.PutAsJsonAsync("/api/v2/access/principals/missing/assignments", granting);
+
+        self.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        unrelated.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        undisclosed.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await identity.IdentityAccessAuditEvents.AsNoTracking().CountAsync()).Should().Be(0);
     }
 
     [Fact]
@@ -97,6 +126,26 @@ public sealed class AccessAdministrationEndpointTests
     }
 
     [Fact]
+    public async Task Delegated_removal_requires_the_roles_permissions_even_when_its_rank_is_lower()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var confidential = Role("sensitive-role", 100, NetRatelPermissions.SecretReveal);
+        identity.AccessRoles.Add(confidential);
+        identity.TenantMemberships.Add(new() { PrincipalId = "member", TenantId = 1 });
+        identity.PrincipalRoleAssignments.Add(new() { Id = "sensitive", PrincipalId = "member", RoleId = confidential.Id, TenantId = 1 });
+        await identity.SaveChangesAsync();
+
+        using var administrator = app.GetTestClient();
+        administrator.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+        using var blocked = await administrator.DeleteAsync("/api/v2/access/principals/member/assignments/sensitive");
+        blocked.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await identity.PrincipalRoleAssignments.AsNoTracking().AnyAsync(assignment => assignment.Id == "sensitive")).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Tenant_membership_discovery_does_not_require_or_supply_a_tenant_role()
     {
         using var app = await BuildAppAsync();
@@ -112,6 +161,38 @@ public sealed class AccessAdministrationEndpointTests
         tenants.Should().BeEquivalentTo([new AccessAdministrationEndpoints.AccessTenantResponse(2, "Tenant B")]);
         using var denied = await client.GetAsync("/api/v2/access/permissions?tenantId=2");
         denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task Delegated_invitation_creates_membership_only_for_the_intended_account_once()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.Users.Add(new LocalUser { Id = "invited-user", PrincipalId = "member", EmailConfirmed = true, NormalizedEmail = "MEMBER@EXAMPLE.TEST" });
+        await identity.SaveChangesAsync();
+        using var administrator = app.GetTestClient();
+        administrator.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+        var request = new AccessAdministrationEndpoints.IssueMembershipInvitationRequest("member@example.test");
+        using var foreign = await administrator.PostAsJsonAsync("/api/v2/access/tenants/2/invitations", request);
+        foreign.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var issued = await administrator.PostAsJsonAsync("/api/v2/access/tenants/1/invitations", request);
+        issued.StatusCode.Should().Be(HttpStatusCode.Created);
+        var invitation = await issued.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.MembershipInvitationResponse>();
+        var redeem = new AccessAdministrationEndpoints.RedeemMembershipInvitationRequest(invitation!.Token);
+        using var forwarded = await administrator.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
+        forwarded.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        using var recipient = app.GetTestClient();
+        recipient.DefaultRequestHeaders.Add("X-NetRatel-Principal", "member");
+        using var accepted = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
+        accepted.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var replay = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
+        replay.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await identity.TenantMemberships.AsNoTracking().AnyAsync(member => member.PrincipalId == "member" && member.TenantId == 1)).Should().BeTrue();
+        (await identity.PrincipalRoleAssignments.AsNoTracking().AnyAsync(assignment => assignment.PrincipalId == "member")).Should().BeFalse();
+        (await identity.IdentityAccessAuditEvents.AsNoTracking().AnyAsync(entry => entry.After != null && entry.After.Contains(invitation.Token))).Should().BeFalse();
     }
 
     [Fact]

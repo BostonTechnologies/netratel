@@ -4,6 +4,7 @@ Route	Page	Router gate	Page attribute	Data authority
 /_diag/js	Components/Pages/JsInteropSmoke.razor	Signed-in route view		Current API or protocol authorization
 /account/integration-credentials	Components/Pages/IntegrationCredentials.razor	Signed-in route view		Current API or protocol authorization
 /account/security	Components/Pages/AccountSecurity.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Current API or protocol authorization
+/account/tenant-invitation	Components/Pages/Settings/AcceptTenantInvitation.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Local account and one-time invitation proof
 /activate	Components/Pages/ActivateLocalAccount.razor	Public layout and API proof flow		Current API or protocol authorization
 /admin/access	Components/Pages/Settings/AccessAdministration.razor	Signed-in route view		Current API or protocol authorization
 /admin/app-settings	Components/Pages/Settings/AppSettings.razor	Signed-in route view		Current API or protocol authorization
@@ -27,6 +28,7 @@ Route	Page	Router gate	Page attribute	Data authority
 /monitoring	Components/Pages/Monitoring/MonitoringPage.razor	Signed-in route view		Current API or protocol authorization
 /notifications	Components/Pages/Notifications.razor	Signed-in route view		Current API or protocol authorization
 /onboarding	Pages/Onboarding.razor	Signed-in route view		Current API or protocol authorization
+/recover-account	Components/Pages/ActivateLocalAccount.razor	Public layout and API proof flow	Microsoft.AspNetCore.Authorization.AllowAnonymous	Current API or protocol authorization
 /requests	Components/Pages/Requests.razor	Signed-in route view		Current API or protocol authorization
 /scriptlibrary	Components/ScriptLibrary/ScriptLibrary.razor	Signed-in route view		Current API or protocol authorization
 /search	Components/Pages/GlobalSearchResults.razor	Signed-in route view		Current API or protocol authorization

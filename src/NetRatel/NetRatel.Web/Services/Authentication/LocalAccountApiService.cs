@@ -9,6 +9,7 @@ namespace NetRatel.Web.Services.Authentication;
 public interface ILocalAccountApiService
 {
     Task ActivateAsync(LocalAccountActivationRequest request, CancellationToken cancellationToken = default);
+    Task RecoverAsync(LocalAccountActivationRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     Task ChangePasswordAsync(LocalPasswordChangeRequest request, CancellationToken cancellationToken = default);
     Task<LocalSecurityStatus> GetSecurityStatusAsync(CancellationToken cancellationToken = default);
     Task<AuthenticatorSetup> BeginTwoFactorSetupAsync(string currentPassword, CancellationToken cancellationToken = default);
@@ -23,6 +24,13 @@ public sealed class LocalAccountApiService(IHttpClientFactory clients) : ILocalA
         using var response = await clients.CreateClient("SystemApiNoAuth")
             .PostAsJsonAsync("/api/v2/local-auth/activate", request, cancellationToken)
             .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public async Task RecoverAsync(LocalAccountActivationRequest request, CancellationToken cancellationToken = default)
+    {
+        using var response = await clients.CreateClient("SystemApiNoAuth")
+            .PostAsJsonAsync("/api/v2/local-auth/recover", request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
     }
 
@@ -73,7 +81,10 @@ public sealed class LocalAccountApiService(IHttpClientFactory clients) : ILocalA
     private sealed record RecoveryCodesResponse(IReadOnlyList<string> RecoveryCodes);
 }
 
-public sealed record LocalAccountActivationRequest(string Email, string ActivationToken, string NewPassword);
+public sealed record LocalAccountActivationRequest(string Email, string ActivationToken, string NewPassword)
+{
+    public override string ToString() => nameof(LocalAccountActivationRequest);
+}
 public sealed record LocalPasswordChangeRequest(string CurrentPassword, string NewPassword);
 public sealed record LocalTwoFactorDisableRequest(string CurrentPassword, string Code);
 public sealed record AuthenticatorSetup(string SharedKey, string AuthenticatorUri);

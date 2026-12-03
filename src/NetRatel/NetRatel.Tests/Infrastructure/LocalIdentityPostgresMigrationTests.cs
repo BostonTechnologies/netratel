@@ -28,25 +28,15 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
         await using var db = new NetRatelIdentityDbContext(options);
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync(priorMigration);
-        var localUser = new LocalUser
-        {
-            Id = "local-admin",
-            UserName = "admin@example.test",
-            NormalizedUserName = "ADMIN@EXAMPLE.TEST",
-            Email = "admin@example.test",
-            NormalizedEmail = "ADMIN@EXAMPLE.TEST",
-            PrincipalId = "principal-local-admin",
-            DisplayName = "Local Administrator"
-        };
-        db.Users.Add(localUser);
-        db.ApplicationPrincipals.Add(new ApplicationPrincipal { Id = localUser.PrincipalId, LocalUserId = localUser.Id });
-        db.ApplicationPrincipals.Add(new ApplicationPrincipal
-        {
-            Id = "synthetic-external", ExternalIssuer = "https://identity.example.test", ExternalSubject = "subject-a"
-        });
-        await db.SaveChangesAsync();
-
+        const string principalId = "principal-local-admin";
         await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "LocalUsers" ("Id", "PrincipalId", "DisplayName", "UserName", "NormalizedUserName", "Email", "NormalizedEmail",
+                "EmailConfirmed", "PhoneNumberConfirmed", "TwoFactorEnabled", "LockoutEnabled", "AccessFailedCount")
+            VALUES ('local-admin', 'principal-local-admin', 'Local Administrator', 'admin@example.test', 'ADMIN@EXAMPLE.TEST', 'admin@example.test',
+                'ADMIN@EXAMPLE.TEST', true, false, false, false, 0);
+            INSERT INTO "ApplicationPrincipals" ("Id", "LocalUserId", "CreatedAtUtc") VALUES ('principal-local-admin', 'local-admin', now());
+            INSERT INTO "ApplicationPrincipals" ("Id", "ExternalIssuer", "ExternalSubject", "CreatedAtUtc")
+            VALUES ('synthetic-external', 'https://identity.example.test', 'subject-a', now());
             INSERT INTO "AccessRoles" ("Id", "Name", "IsBuiltIn", "IsInstanceAdministratorRole", "DelegationRank", "CreatedAtUtc")
             VALUES ('historical-observer', 'Historical observer', true, false, 200, now());
             INSERT INTO "AccessRolePermissions" ("RoleId", "Permission") VALUES ('historical-observer', 'telemetry.read');
@@ -63,9 +53,10 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddIntegrationCredentials", StringComparison.Ordinal));
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddDeploymentBranding", StringComparison.Ordinal));
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddTenantMembershipAndRoleRevision", StringComparison.Ordinal));
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddLocalAccountLifecycleAndAccessAudit", StringComparison.Ordinal));
 
         var membership = await db.TenantMemberships.AsNoTracking().SingleAsync();
-        membership.PrincipalId.Should().Be(localUser.PrincipalId);
+        membership.PrincipalId.Should().Be(principalId);
         membership.TenantId.Should().Be(1);
         (await db.PrincipalRoleAssignments.AsNoTracking().CountAsync()).Should().Be(4);
         var historical = await db.AccessRoles.AsNoTracking().Include(role => role.Permissions)
@@ -78,14 +69,17 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
         await migrator.MigrateAsync();
         (await db.TenantMemberships.AsNoTracking().CountAsync()).Should().Be(1);
 
-        (await db.Users.SingleAsync()).PrincipalId.Should().Be(localUser.PrincipalId);
+        var migratedUser = await db.Users.SingleAsync();
+        migratedUser.PrincipalId.Should().Be(principalId);
+        migratedUser.IsEnabled.Should().BeTrue();
+        migratedUser.RequiresExplicitAuthorization.Should().BeFalse();
 
         var access = new EffectiveAccessService(db, new ConfigurationBuilder().AddInMemoryCollection().Build());
         await access.ReconcileBuiltInRolesAsync();
         (await db.AccessRoles.CountAsync(role => role.IsBuiltIn)).Should().BeGreaterThan(0);
 
         var credentials = new IntegrationCredentialService(db);
-        var created = await credentials.CreateAsync(localUser.PrincipalId, new(
+        var created = await credentials.CreateAsync(principalId, new(
             "Postgres verification",
             IntegrationCredentialPurpose.Api,
             DateTimeOffset.UtcNow.AddDays(7),

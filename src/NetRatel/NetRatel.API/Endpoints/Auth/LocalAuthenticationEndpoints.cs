@@ -15,7 +15,7 @@ using NetRatel.Infrastructure.Identity.Authorization;
 namespace NetRatel.API.Endpoints.Auth;
 
 /// <summary>Local-account operations. There is intentionally no anonymous registration or reset route.</summary>
-public static class LocalAuthenticationEndpoints
+public static partial class LocalAuthenticationEndpoints
 {
     private const string ChallengeCookie = "NetRatel.Local.LoginChallenge";
     private static readonly TimeSpan ChallengeLifetime = TimeSpan.FromMinutes(5);
@@ -224,109 +224,25 @@ public static class LocalAuthenticationEndpoints
             return Results.NoContent();
         }).RequireAuthorization(LocalAuthenticationOptions.LocalUserPolicy).RequireRateLimiting("local-security");
 
-        group.MapPost("/users", async (
-            [FromBody] CreateLocalAccountRequest request,
-            UserManager<LocalUser> users,
-            NetRatelIdentityDbContext db) =>
-        {
-            if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.DisplayName))
-            {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["account"] = ["Display name and email are required."] });
-            }
-
-            var principal = new ApplicationPrincipal();
-            var user = new LocalUser
-            {
-                UserName = request.Email.Trim(),
-                Email = request.Email.Trim(),
-                DisplayName = request.DisplayName.Trim(),
-                PrincipalId = principal.Id,
-                IsInstanceAdministrator = false
-            };
-            db.ApplicationPrincipals.Add(principal);
-            var created = await users.CreateAsync(user).ConfigureAwait(false);
-            if (!created.Succeeded)
-            {
-                return Results.BadRequest(new { error = "account_create_failed" });
-            }
-
-            principal.LocalUserId = user.Id;
-            await db.SaveChangesAsync().ConfigureAwait(false);
-            var activationToken = await users.GeneratePasswordResetTokenAsync(user).ConfigureAwait(false);
-            return Results.Created($"/api/v2/local-auth/users/{user.Id}", new ActivationResponse(user.Id, user.Email!, activationToken));
-        }).RequireAuthorization("InstanceAdministrator");
-
-        group.MapPost("/activate", async (
-            [FromBody] ActivateLocalAccountRequest request,
-            UserManager<LocalUser> users) =>
-        {
-            var user = await users.FindByEmailAsync(request.Email.Trim()).ConfigureAwait(false);
-            if (user is null || !user.IsEnabled)
-            {
-                return Results.BadRequest(new { error = "activation_failed" });
-            }
-
-            var reset = await users.ResetPasswordAsync(user, request.ActivationToken, request.NewPassword).ConfigureAwait(false);
-            if (!reset.Succeeded)
-            {
-                return Results.BadRequest(new { error = "activation_failed" });
-            }
-
-            user.EmailConfirmed = true;
-            await InvalidateSessionsAsync(users, user).ConfigureAwait(false);
-            return Results.NoContent();
-        }).AllowAnonymous().RequireRateLimiting("local-login");
-
-        group.MapPost("/users/{userId}/disable", async (string userId, NetRatelIdentityDbContext db, InstanceAdministratorInvariant administrators, CancellationToken cancellationToken) =>
-        {
-            return await administrators.ExecuteDestructiveMutationAsync(async ct =>
-            {
-                var user = await db.Users.SingleOrDefaultAsync(candidate => candidate.Id == userId, ct).ConfigureAwait(false);
-                if (user is null)
-                    return Results.NotFound();
-
-                var hasInstanceAdministration = user.IsInstanceAdministrator || await db.PrincipalRoleAssignments
-                    .AnyAsync(assignment => assignment.PrincipalId == user.PrincipalId && assignment.TenantId == null && assignment.Role!.IsInstanceAdministratorRole, ct)
-                    .ConfigureAwait(false);
-                if (user.IsEnabled && hasInstanceAdministration &&
-                    !await administrators.HasAdministratorAfterRemovalAsync(user.PrincipalId, null, ct).ConfigureAwait(false))
-                    return Results.Conflict(new { error = "last_instance_administrator" });
-
-                user.IsEnabled = false;
-                user.DisabledAtUtc = DateTimeOffset.UtcNow;
-                user.AuthorizationRevision++;
-                user.SecurityStamp = Guid.NewGuid().ToString("N");
-                await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                return Results.NoContent();
-            }, cancellationToken).ConfigureAwait(false);
-        }).RequireAuthorization("InstanceAdministrator");
-
-        group.MapPost("/users/{userId}/enable", async (string userId, UserManager<LocalUser> users) =>
-        {
-            var user = await users.FindByIdAsync(userId).ConfigureAwait(false);
-            if (user is null)
-            {
-                return Results.NotFound();
-            }
-
-            user.IsEnabled = true;
-            user.DisabledAtUtc = null;
-            await InvalidateSessionsAsync(users, user).ConfigureAwait(false);
-            return Results.NoContent();
-        }).RequireAuthorization("InstanceAdministrator");
+        MapLocalAccountAdministration(group);
 
         return app;
     }
 
     private static async Task CompleteLoginAsync(HttpContext context, UserManager<LocalUser> users, LocalUser user, bool rememberMe, LocalAuthenticationOptions options)
     {
-        await users.ResetAccessFailedCountAsync(user).ConfigureAwait(false);
+        user.LastSignInAtUtc = DateTimeOffset.UtcNow;
+        if (user.AccessFailedCount > 0)
+            await users.ResetAccessFailedCountAsync(user).ConfigureAwait(false);
+        else
+            await users.UpdateAsync(user).ConfigureAwait(false);
         var claims = new[]
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id),
             new Claim(ClaimTypes.Name, string.IsNullOrWhiteSpace(user.DisplayName) ? user.Email ?? user.Id : user.DisplayName),
             new Claim(ClaimTypes.Email, user.Email ?? string.Empty),
             new Claim("auth_mode", "local"),
+            new Claim("netratel_explicit_access", user.RequiresExplicitAuthorization ? "true" : "false"),
             new Claim("security_stamp", user.SecurityStamp ?? string.Empty),
             new Claim("authorization_revision", user.AuthorizationRevision.ToString(CultureInfo.InvariantCulture)),
             new Claim(LocalPrincipalClaimsTransformation.PrincipalIdClaimType, user.PrincipalId)
@@ -414,10 +330,20 @@ public static class LocalAuthenticationEndpoints
     public sealed record CurrentPasswordRequest(string CurrentPassword);
     public sealed record TwoFactorCodeRequest(string Code);
     public sealed record DisableTwoFactorRequest(string CurrentPassword, string Code);
-    public sealed record CreateLocalAccountRequest(string DisplayName, string Email);
-    public sealed record ActivateLocalAccountRequest(string Email, string ActivationToken, string NewPassword);
+    public sealed record CreateLocalAccountRequest(string DisplayName, string Email)
+    {
+        public int? TenantId { get; init; }
+        public bool RequireExplicitPermissions { get; init; }
+    }
+    public sealed record ActivateLocalAccountRequest(string Email, string ActivationToken, string NewPassword)
+    {
+        public override string ToString() => nameof(ActivateLocalAccountRequest);
+    }
     public sealed record LocalAccountResponse(string UserId, string PrincipalId, string DisplayName, string Email);
-    public sealed record ActivationResponse(string UserId, string Email, string ActivationToken);
+    public sealed record ActivationResponse(string UserId, string Email, string ActivationToken)
+    {
+        public override string ToString() => nameof(ActivationResponse);
+    }
     public sealed record AuthenticatorSetupResponse(string SharedKey, string AuthenticatorUri);
     public sealed record LocalSecurityStatusResponse(bool TwoFactorEnabled, int MinimumPassphraseLength);
     public sealed record RecoveryCodesResponse(IReadOnlyList<string> RecoveryCodes);
