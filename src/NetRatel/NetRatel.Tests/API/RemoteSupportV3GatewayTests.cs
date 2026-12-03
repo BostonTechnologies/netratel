@@ -226,6 +226,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var entry = Assert.Single(history!);
             Assert.Equal(opened.Id, entry.Id);
             Assert.Equal("local_stop", entry.Outcome);
+            Assert.NotNull(stopped.EndedAtUtc);
+            Assert.Equal(entry.EndedAtUtc, stopped.EndedAtUtc);
             using var otherTenant = await http.GetAsync($"{RemoteSupportV3Protocol.AgentPath(client.TenantId + 1, client.AgentId)}/history", ct);
             Assert.Equal(HttpStatusCode.Forbidden, otherTenant.StatusCode);
         }
