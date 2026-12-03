@@ -27,6 +27,7 @@ Route	Page	Router gate	Page attribute	Data authority
 /monitoring	Components/Pages/Monitoring/MonitoringPage.razor	Signed-in route view		Current API or protocol authorization
 /notifications	Components/Pages/Notifications.razor	Signed-in route view		Current API or protocol authorization
 /onboarding	Pages/Onboarding.razor	Signed-in route view		Current API or protocol authorization
+/recover-account	Components/Pages/ActivateLocalAccount.razor	Public layout and API proof flow	Microsoft.AspNetCore.Authorization.AllowAnonymous	Current API or protocol authorization
 /requests	Components/Pages/Requests.razor	Signed-in route view		Current API or protocol authorization
 /scriptlibrary	Components/ScriptLibrary/ScriptLibrary.razor	Signed-in route view		Current API or protocol authorization
 /search	Components/Pages/GlobalSearchResults.razor	Signed-in route view		Current API or protocol authorization

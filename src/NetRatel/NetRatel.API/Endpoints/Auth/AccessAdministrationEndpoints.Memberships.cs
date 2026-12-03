@@ -1,0 +1,114 @@
+using System.Security.Claims;
+using Microsoft.EntityFrameworkCore;
+using NetRatel.Infrastructure.Identity;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Access;
+
+namespace NetRatel.API.Endpoints.Auth;
+
+public static partial class AccessAdministrationEndpoints
+{
+    private static void MapTenantMemberships(RouteGroupBuilder group)
+    {
+        group.MapPut("/tenants/{tenantId:int}/members/{principalId}", AddMembershipAsync)
+            .RequireAuthorization("InstanceAdministrator", "InteractiveAccount");
+        group.MapDelete("/tenants/{tenantId:int}/members/{principalId}", RemoveMembershipAsync)
+            .RequireAuthorization("InteractiveAccount");
+    }
+
+    private static async Task<IResult> AddMembershipAsync(int tenantId, string principalId, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, OrchestratorDbContext app, InstanceAdministratorInvariant invariant,
+        IEffectiveAccessService access, HttpContext http, TimeProvider clock, CancellationToken ct)
+    {
+        return await invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            if (!await IsInstanceAdministratorAsync(actor, access, token).ConfigureAwait(false)) return Results.Forbid();
+            if (!await app.Tenants.AsNoTracking().AnyAsync(tenant => tenant.Id == tenantId && tenant.DeletedAtUtc == null, token).ConfigureAwait(false) ||
+                !await db.ApplicationPrincipals.AsNoTracking().AnyAsync(principal => principal.Id == principalId, token).ConfigureAwait(false))
+                return Results.NotFound();
+            if (await db.Users.AnyAsync(user => user.PrincipalId == principalId && user.ArchivedAtUtc != null, token).ConfigureAwait(false))
+                return Results.Conflict(new { error = "account_archived" });
+            if (await db.TenantMemberships.AnyAsync(member => member.TenantId == tenantId && member.PrincipalId == principalId, token).ConfigureAwait(false))
+                return Results.NoContent();
+
+            var membership = new TenantMembership { TenantId = tenantId, PrincipalId = principalId, CreatedAtUtc = clock.GetUtcNow(),
+                CreatedByPrincipalId = actor.FindFirst("netratel_principal_id")?.Value };
+            db.TenantMemberships.Add(membership);
+            IdentityAccessAudit.Record(db, http, clock, principalId, tenantId, "membership.added", null, new { tenantId }, 1);
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            return Results.NoContent();
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> RemoveMembershipAsync(int tenantId, string principalId, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, InstanceAdministratorInvariant invariant, IEffectiveAccessService access,
+        HttpContext http, TimeProvider clock, CancellationToken ct)
+    {
+        return await invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+            var member = await db.TenantMemberships.SingleOrDefaultAsync(candidate =>
+                candidate.PrincipalId == principalId && candidate.TenantId == tenantId, token).ConfigureAwait(false);
+            if (member is null) return Results.NoContent();
+            var assignments = await db.PrincipalRoleAssignments.Include(assignment => assignment.Role)!.ThenInclude(role => role!.Permissions)
+                .Where(assignment => assignment.PrincipalId == principalId && assignment.TenantId == tenantId).ToListAsync(token).ConfigureAwait(false);
+            foreach (var assignment in assignments)
+            {
+                if (!await CanManageAssignmentsAsync(actor, assignment.Role, tenantId, db, access, token).ConfigureAwait(false))
+                    return Results.Forbid();
+            }
+
+            db.PrincipalRoleAssignments.RemoveRange(assignments);
+            db.TenantMemberships.Remove(member);
+            IdentityAccessAudit.Record(db, http, clock, principalId, tenantId, "membership.removed",
+                new { tenantId, RoleIds = assignments.Select(assignment => assignment.RoleId).ToArray() }, null, 1);
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            return Results.NoContent();
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> AssignRoleAsync(string principalId, AssignRoleRequest request, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, OrchestratorDbContext app, InstanceAdministratorInvariant invariant,
+        IEffectiveAccessService access, HttpContext http, TimeProvider clock, CancellationToken ct)
+    {
+        return await invariant.ExecuteDestructiveMutationAsync(async token =>
+        {
+            var tenantId = request.TenantId;
+            if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+            var instanceAdmin = await IsInstanceAdministratorAsync(actor, access, token).ConfigureAwait(false);
+            if (!instanceAdmin && (principalId == actor.FindFirst("netratel_principal_id")?.Value ||
+                !await db.TenantMemberships.AnyAsync(member => member.PrincipalId == principalId && member.TenantId == tenantId, token).ConfigureAwait(false)))
+                return Results.Forbid();
+            if (!await db.ApplicationPrincipals.AnyAsync(principal => principal.Id == principalId, token).ConfigureAwait(false)) return Results.NotFound();
+            if (await db.Users.AnyAsync(user => user.PrincipalId == principalId && user.ArchivedAtUtc != null, token).ConfigureAwait(false))
+                return Results.Conflict(new { error = "account_archived" });
+            if (tenantId is int tenant && !await app.Tenants.AnyAsync(candidate => candidate.Id == tenant && candidate.DeletedAtUtc == null, token).ConfigureAwait(false))
+                return Results.NotFound();
+
+            var role = await db.AccessRoles.Include(candidate => candidate.Permissions)
+                .SingleOrDefaultAsync(candidate => candidate.Id == request.RoleId, token).ConfigureAwait(false);
+            if (role is null) return Results.NotFound();
+            if (!await CanManageAssignmentsAsync(actor, role, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+            if (request.ExpectedRoleRevision is long revision && role.Revision != revision) return Results.Conflict(new { error = "role_changed" });
+            if (tenantId.HasValue && (role.IsInstanceAdministratorRole || role.Permissions.Any(permission =>
+                    !NetRatelPermissionCatalog.ById.TryGetValue(permission.Permission, out var definition) ||
+                    (definition.Scopes & PermissionScope.Tenant) == 0)))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["roleId"] = ["This role contains authority unavailable at tenant scope."] });
+
+            if (await db.PrincipalRoleAssignments.AnyAsync(assignment => assignment.PrincipalId == principalId &&
+                    assignment.RoleId == role.Id && assignment.TenantId == tenantId, token).ConfigureAwait(false))
+                return Results.NoContent();
+            var assignment = new PrincipalRoleAssignment
+            {
+                PrincipalId = principalId, RoleId = role.Id, TenantId = tenantId, CreatedAtUtc = clock.GetUtcNow(),
+                CreatedByPrincipalId = actor.FindFirst("netratel_principal_id")?.Value
+            };
+            db.PrincipalRoleAssignments.Add(assignment);
+            var response = new RoleAssignmentResponse(assignment.Id, principalId, role.Id, role.Name, tenantId, assignment.CreatedAtUtc);
+            IdentityAccessAudit.Record(db, http, clock, principalId, tenantId, "assignment.created", null, response, role.Revision);
+            await db.SaveChangesAsync(token).ConfigureAwait(false);
+            return Results.Created($"/api/v2/access/principals/{principalId}/assignments/{assignment.Id}", response);
+        }, ct).ConfigureAwait(false);
+    }
+}

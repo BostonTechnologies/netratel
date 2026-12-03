@@ -51,6 +51,34 @@ of tenant administration. The upgrade derives memberships from existing
 positive tenant assignments linked to stable principals. Membership alone
 provides tenant discovery. Resource operations still require authorized grants.
 
+## Local account lifecycle
+
+In **Admin → Access → Users**, select the tenant scope for membership or the
+instance scope to manage accounts across the installation. An instance administrator
+can create an account pending activation and deliver the handoff privately.
+Issue another handoff if the original expires. Reissuing an activation or
+recovering a password invalidates older handoffs. Share only the token and the
+appropriate activation or recovery link with the intended user.
+
+For password or MFA recovery, provide an audit reason and the acting administrator's
+local password and configured authenticator code. An OIDC administrator may use
+a current, verified MFA sign-in with an authentication time within five minutes.
+Password recovery preserves the account's MFA. MFA recovery revokes the authenticator,
+recovery codes and browser sessions. Archive revokes sessions and retains the identity
+and audit history.
+
+To mark an existing local recovery account as the guard, set
+`Authorization__LocalGuardPrincipalId` on the API to that account's stable
+principal ID. The API prevents disabling, archiving and delegated recovery of
+that account. The last-administrator check also applies independently of the
+guard designation. Local-cookie administration mutations use the
+`X-NetRatel-Account-Request: 1` header, which the Web client supplies.
+
+Accounts created in the Web workspace require an explicit authorization policy
+for protected operations. Existing accounts and account-creation clients retain
+their compatibility treatment. Third-party onboarding still requires the resource
+authorization checks and coverage specified in #994–#997.
+
 ## Enforcement and change semantics
 
 The API is the authorization authority. Browser navigation is only a

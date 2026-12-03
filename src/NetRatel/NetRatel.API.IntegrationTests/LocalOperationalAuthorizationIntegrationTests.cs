@@ -22,6 +22,7 @@ public sealed class LocalOperationalAuthorizationIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         using var anonymous = factory.CreateClient();
         using var administrator = await factory.CreateLocalAdministratorClientAsync(TimeSpan.FromSeconds(45));
+        administrator.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
         using var unprivileged = await CreateUnprivilegedLocalClientAsync(factory, administrator, timeout.Token);
         var tenantId = await ReadOpenApiTenantIdAsync(administrator, timeout.Token);
         using var agent = factory.CreateClient();
@@ -90,6 +91,7 @@ public sealed class LocalOperationalAuthorizationIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         using var anonymous = factory.CreateClient();
         using var administrator = await factory.CreateLocalAdministratorClientAsync(TimeSpan.FromSeconds(30));
+        administrator.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
         using var unprivileged = await CreateUnprivilegedLocalClientAsync(factory, administrator, timeout.Token);
         var tenantId = await ReadOpenApiTenantIdAsync(administrator, timeout.Token);
         using var agent = factory.CreateClient();
@@ -135,6 +137,7 @@ public sealed class LocalOperationalAuthorizationIntegrationTests
         await using var factoryOwner = (IAsyncDisposable)factory;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         using var administrator = await factory.CreateLocalAdministratorClientAsync(TimeSpan.FromSeconds(45));
+        administrator.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
         var ownTenantId = await CreateTenantAsync(administrator, "Terminal access tenant", timeout.Token);
         var foreignTenantId = await CreateTenantAsync(administrator, "Foreign terminal tenant", timeout.Token);
         var operatorEmail = $"terminal-operator-{Guid.NewGuid():N}@example.test";

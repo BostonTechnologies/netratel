@@ -1,4 +1,5 @@
 @page "/activate"
+@page "/recover-account"
 @attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
 @rendermode InteractiveServer
 
@@ -7,14 +8,14 @@
 @inject ILocalAccountApiService LocalAccountApi
 @inject NavigationManager Navigation
 
-<PageTitle>Activate local account</PageTitle>
+<PageTitle>@Title</PageTitle>
 
 <MudContainer MaxWidth="MaxWidth.Small" Class="mt-8">
     @if (_interactiveReady) { <span hidden data-testid="local-activation-client-ready"></span> }
     <MudPaper Class="pa-5" data-testid="local-account-activation-page">
-        <MudText Typo="Typo.h4">Activate local account</MudText>
+        <MudText Typo="Typo.h4">@Title</MudText>
         <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-4">
-            Enter the one-time handoff supplied by your administrator, then choose your passphrase. This does not create a new account.
+            Enter the one-time handoff from your administrator and choose your passphrase.
         </MudText>
         @if (!string.IsNullOrWhiteSpace(_error))
         {
@@ -22,10 +23,10 @@
         }
         <MudStack Spacing="2">
             <MudTextField Label="Email" InputType="InputType.Email" @bind-Value="_email" Required="true" data-testid="activation-email" />
-            <MudTextField Label="Activation token" InputType="InputType.Password" @bind-Value="_activationToken" Required="true" data-testid="activation-token" />
+            <MudTextField Label="@(Recovering ? "Recovery token" : "Activation token")" InputType="InputType.Password" @bind-Value="_activationToken" Required="true" data-testid="activation-token" />
             <MudTextField Label="New passphrase" InputType="InputType.Password" @bind-Value="_newPassword" Required="true" data-testid="activation-password" />
             <MudTextField Label="Confirm passphrase" InputType="InputType.Password" @bind-Value="_confirmPassword" Required="true" data-testid="activation-confirm-password" />
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_activating || !CanActivate)" OnClick="ActivateAsync" data-testid="activate-local-account">Activate account</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_activating || !CanActivate)" OnClick="ActivateAsync" data-testid="activate-local-account">@(Recovering ? "Set new passphrase" : "Activate account")</MudButton>
         </MudStack>
     </MudPaper>
 </MudContainer>
@@ -45,6 +46,8 @@
     private string? _confirmPassword;
     private string? _error;
     private bool _activating;
+    private bool Recovering => new Uri(Navigation.Uri).AbsolutePath.EndsWith("/recover-account", StringComparison.OrdinalIgnoreCase);
+    private string Title => Recovering ? "Recover local account" : "Activate local account";
 
     private bool CanActivate => !string.IsNullOrWhiteSpace(_email) && !string.IsNullOrWhiteSpace(_activationToken) &&
         !string.IsNullOrWhiteSpace(_newPassword) && string.Equals(_newPassword, _confirmPassword, StringComparison.Ordinal);
@@ -54,14 +57,16 @@
         _error = null;
         if (!CanActivate)
         {
-            _error = "Provide the activation handoff and matching passphrases.";
+            _error = "Provide the one-time handoff and matching passphrases.";
             return;
         }
 
         _activating = true;
         try
         {
-            await LocalAccountApi.ActivateAsync(new LocalAccountActivationRequest(_email!, _activationToken!, _newPassword!));
+            var handoff = new LocalAccountActivationRequest(_email!, _activationToken!, _newPassword!);
+            if (Recovering) await LocalAccountApi.RecoverAsync(handoff);
+            else await LocalAccountApi.ActivateAsync(handoff);
             _activationToken = null;
             _newPassword = null;
             _confirmPassword = null;
@@ -69,7 +74,7 @@
         }
         catch (HttpRequestException)
         {
-            _error = "Activation could not be completed. Check the email and one-time handoff, then try again.";
+            _error = "Check the email and one-time handoff, then try again.";
         }
         finally
         {

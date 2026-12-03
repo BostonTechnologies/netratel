@@ -536,7 +536,9 @@ builder.Services.AddAuthorization(options =>
     // native-agent paths keep the established default policy unchanged.
     options.DefaultPolicy = new AuthorizationPolicyBuilder("Bearer")
         .RequireAuthenticatedUser()
-        .RequireAssertion(context => IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(context.User))
+        .RequireAssertion(async context => IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(context.User) &&
+            (!context.User.HasClaim("netratel_explicit_access", "true") ||
+             await HasInstanceAdministratorOrLegacyOperatorAsync(context).ConfigureAwait(false)))
         .Build();
 
     AiAgentSelfStatusEndpoints.AddHttpHostSelfStatusPolicy(options);

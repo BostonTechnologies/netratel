@@ -50,7 +50,7 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
-        var access = new DelayedAccessAdministrationApiService();
+        var access = new DelayedAccessAdministrationApiService { InstanceAdministrator = true };
         Services.AddSingleton<IAccessAdministrationApiService>(access);
 
         var cut = Render<AccessAdministration>();
@@ -190,7 +190,9 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         }
 
         public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new EffectiveAccessSummaryDto(null, false, []));
+            Task.FromResult(new EffectiveAccessSummaryDto(null, InstanceAdministrator, []));
+
+        public bool InstanceAdministrator { get; init; }
 
         public Task<IReadOnlyList<LocalUserAccessDto>> GetUsersAsync(int? tenantId, CancellationToken cancellationToken = default)
         {

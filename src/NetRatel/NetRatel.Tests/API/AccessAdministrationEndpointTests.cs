@@ -52,6 +52,10 @@ public sealed class AccessAdministrationEndpointTests
     {
         using var app = await BuildAppAsync();
         await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.TenantMemberships.Add(new() { PrincipalId = "member", TenantId = 1, CreatedAtUtc = DateTimeOffset.UtcNow });
+        await identity.SaveChangesAsync();
         var client = app.GetTestClient();
         client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
 
@@ -60,6 +64,31 @@ public sealed class AccessAdministrationEndpointTests
             new AccessAdministrationEndpoints.AssignRoleRequest("operator", 1));
 
         response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Delegation_cannot_assign_roles_to_the_actor_or_to_principals_outside_the_tenant()
+    {
+        using var app = await BuildAppAsync();
+        await SeedAsync(app.Services);
+        await using var scope = app.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        identity.TenantMemberships.AddRange(
+            new TenantMembership { PrincipalId = "tenant-admin", TenantId = 1, CreatedAtUtc = DateTimeOffset.UtcNow },
+            new TenantMembership { PrincipalId = "member", TenantId = 2, CreatedAtUtc = DateTimeOffset.UtcNow });
+        await identity.SaveChangesAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+        var granting = new AccessAdministrationEndpoints.AssignRoleRequest("operator", 1);
+
+        using var self = await client.PutAsJsonAsync("/api/v2/access/principals/tenant-admin/assignments", granting);
+        using var unrelated = await client.PutAsJsonAsync("/api/v2/access/principals/member/assignments", granting);
+        using var undisclosed = await client.PutAsJsonAsync("/api/v2/access/principals/missing/assignments", granting);
+
+        self.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        unrelated.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        undisclosed.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await identity.IdentityAccessAuditEvents.AsNoTracking().CountAsync()).Should().Be(0);
     }
 
     [Fact]

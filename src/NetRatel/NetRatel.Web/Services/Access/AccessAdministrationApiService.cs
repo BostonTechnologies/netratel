@@ -11,9 +11,17 @@ public interface IAccessAdministrationApiService
     Task<IReadOnlyList<ExternalPrincipalAccessDto>> GetExternalPrincipalsAsync(int? tenantId, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<ExternalPrincipalAccessDto>>([]);
     Task<LocalAccountActivationDto> CreateLocalUserAsync(string displayName, string email, CancellationToken cancellationToken = default);
+    Task<LocalAccountActivationDto> CreateLocalUserAsync(string displayName, string email, int? tenantId, CancellationToken cancellationToken = default) =>
+        CreateLocalUserAsync(displayName, email, cancellationToken);
+    Task<LocalAccountActivationDto?> ChangeLocalAccountAsync(string userId, LocalAccountAction action,
+        LocalAccountChangeDto request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     Task<IReadOnlyList<RoleAssignmentDto>> GetAssignmentsAsync(string principalId, int? tenantId, CancellationToken cancellationToken = default);
     Task AssignAsync(string principalId, string roleId, int? tenantId, CancellationToken cancellationToken = default);
+    Task AssignAsync(string principalId, string roleId, int? tenantId, long? expectedRoleRevision, CancellationToken cancellationToken = default) =>
+        AssignAsync(principalId, roleId, tenantId, cancellationToken);
     Task RemoveAssignmentAsync(string principalId, string assignmentId, CancellationToken cancellationToken = default);
+    Task SetTenantMembershipAsync(string principalId, int tenantId, bool add, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
 }
 
 public sealed class AccessAdministrationApiService(IHttpClientFactory clients) : IAccessAdministrationApiService
@@ -36,20 +44,60 @@ public sealed class AccessAdministrationApiService(IHttpClientFactory clients) :
     public async Task<IReadOnlyList<ExternalPrincipalAccessDto>> GetExternalPrincipalsAsync(int? tenantId, CancellationToken cancellationToken = default) =>
         await Client.GetFromJsonAsync<List<ExternalPrincipalAccessDto>>($"/api/v2/access/external-principals{Query(tenantId)}", cancellationToken).ConfigureAwait(false) ?? [];
 
-    public async Task<LocalAccountActivationDto> CreateLocalUserAsync(string displayName, string email, CancellationToken cancellationToken = default)
+    public Task<LocalAccountActivationDto> CreateLocalUserAsync(string displayName, string email, CancellationToken cancellationToken = default) =>
+        CreateLocalUserAsync(displayName, email, null, cancellationToken);
+
+    public async Task<LocalAccountActivationDto> CreateLocalUserAsync(string displayName, string email, int? tenantId, CancellationToken cancellationToken = default)
     {
-        var response = await Client.PostAsJsonAsync("/api/v2/local-auth/users", new { displayName, email }, cancellationToken).ConfigureAwait(false);
+        using var response = await Client.PostAsJsonAsync("/api/v2/local-auth/users", new { displayName, email, tenantId, requireExplicitPermissions = true }, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<LocalAccountActivationDto>(cancellationToken).ConfigureAwait(false)
             ?? throw new HttpRequestException("The local-account activation handoff was missing from the response.");
     }
 
+    public async Task<LocalAccountActivationDto?> ChangeLocalAccountAsync(string userId, LocalAccountAction action,
+        LocalAccountChangeDto change, CancellationToken cancellationToken = default)
+    {
+        var path = $"/api/v2/local-auth/users/{Uri.EscapeDataString(userId)}";
+        var suffix = action switch
+        {
+            LocalAccountAction.EditProfile => "",
+            LocalAccountAction.Enable => "/enable",
+            LocalAccountAction.Disable => "/disable",
+            LocalAccountAction.Archive => "/archive",
+            LocalAccountAction.RevokeSessions => "/revoke-sessions",
+            LocalAccountAction.ReissueActivation => "/activation",
+            LocalAccountAction.PasswordRecovery => "/password-recovery",
+            LocalAccountAction.MfaRecovery => "/mfa-recovery",
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        var method = action == LocalAccountAction.EditProfile ? HttpMethod.Put : HttpMethod.Post;
+        using var request = new HttpRequestMessage(method, path + suffix) { Content = JsonContent.Create(change) };
+        using var response = await Client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return action is LocalAccountAction.ReissueActivation or LocalAccountAction.PasswordRecovery
+            ? await response.Content.ReadFromJsonAsync<LocalAccountActivationDto>(cancellationToken).ConfigureAwait(false)
+            : null;
+    }
+
     public async Task<IReadOnlyList<RoleAssignmentDto>> GetAssignmentsAsync(string principalId, int? tenantId, CancellationToken cancellationToken = default) =>
         await Client.GetFromJsonAsync<List<RoleAssignmentDto>>($"/api/v2/access/principals/{Uri.EscapeDataString(principalId)}/assignments{Query(tenantId)}", cancellationToken).ConfigureAwait(false) ?? [];
 
-    public async Task AssignAsync(string principalId, string roleId, int? tenantId, CancellationToken cancellationToken = default)
+    public Task AssignAsync(string principalId, string roleId, int? tenantId, CancellationToken cancellationToken = default) =>
+        AssignAsync(principalId, roleId, tenantId, null, cancellationToken);
+
+    public async Task AssignAsync(string principalId, string roleId, int? tenantId, long? expectedRoleRevision, CancellationToken cancellationToken = default)
     {
-        var response = await Client.PutAsJsonAsync($"/api/v2/access/principals/{Uri.EscapeDataString(principalId)}/assignments", new { roleId, tenantId }, cancellationToken).ConfigureAwait(false);
+        using var response = await Client.PutAsJsonAsync($"/api/v2/access/principals/{Uri.EscapeDataString(principalId)}/assignments",
+            new { roleId, tenantId, expectedRoleRevision }, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public async Task SetTenantMembershipAsync(string principalId, int tenantId, bool add, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(add ? HttpMethod.Put : HttpMethod.Delete,
+            $"/api/v2/access/tenants/{tenantId}/members/{Uri.EscapeDataString(principalId)}");
+        using var response = await Client.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
     }
 
@@ -63,13 +111,38 @@ public sealed class AccessAdministrationApiService(IHttpClientFactory clients) :
 }
 
 public sealed record AccessTenantDto(int TenantId, string Name);
-public sealed record AccessRoleDto(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions);
+public sealed record AccessRoleDto(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions)
+{
+    public long? Revision { get; init; }
+}
 public sealed record EffectiveAccessSummaryDto(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions);
 public sealed record RoleAssignmentDto(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
-public sealed record LocalUserAccessDto(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator);
+public sealed record LocalUserAccessDto(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator)
+{
+    public bool ActivationPending { get; init; }
+    public DateTimeOffset? ArchivedAtUtc { get; init; }
+    public DateTimeOffset? LastSignInAtUtc { get; init; }
+    public long Revision { get; init; }
+    public bool IsGuardAccount { get; init; }
+    public IReadOnlyList<int> TenantMemberships { get; init; } = [];
+}
 public sealed record ExternalPrincipalAccessDto(string PrincipalId, string Issuer, string Subject,
     string? DisplayName = null, string? Email = null)
 {
     public string Label => DisplayName ?? Email ?? Subject;
 }
-public sealed record LocalAccountActivationDto(string UserId, string Email, string ActivationToken);
+public sealed record LocalAccountActivationDto(string UserId, string Email, string ActivationToken)
+{
+    public override string ToString() => nameof(LocalAccountActivationDto);
+}
+
+public enum LocalAccountAction
+{
+    EditProfile, Enable, Disable, Archive, RevokeSessions, ReissueActivation, PasswordRecovery, MfaRecovery
+}
+
+public sealed record LocalAccountChangeDto(long ExpectedRevision, string? Reason, string? DisplayName, string? Email,
+    string? CurrentPassword, string? AuthenticatorCode)
+{
+    public override string ToString() => nameof(LocalAccountChangeDto);
+}

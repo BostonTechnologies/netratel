@@ -321,6 +321,7 @@ public sealed class BootstrapLegacyAdoptionPostgresTests : IAsyncLifetime
                 .RequireAuthenticatedUser()
                 .AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.UserRoleAdministration, instanceScope: true)));
             options.AddPolicy("AccessAdministration", policy => policy.RequireAuthenticatedUser());
+            options.AddPolicy("InteractiveAccount", policy => policy.RequireAuthenticatedUser());
         });
         builder.Services.AddRateLimiter(options =>
         {
@@ -329,6 +330,7 @@ public sealed class BootstrapLegacyAdoptionPostgresTests : IAsyncLifetime
                 _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1) }));
         });
         builder.Services.AddSingleton(new LocalAuthenticationOptions(mode, true, "NetRatel.Local"));
+        builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseNpgsql(connectionString));
         builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connectionString));
         builder.Services.Configure<IdentityOptions>(options =>
@@ -365,6 +367,8 @@ public sealed class BootstrapLegacyAdoptionPostgresTests : IAsyncLifetime
             .Single(header => header.StartsWith("NetRatel.Local=", StringComparison.Ordinal)).Split(';', 2)[0];
         client.DefaultRequestHeaders.Remove("Cookie");
         client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", cookie).Should().BeTrue();
+        if (!client.DefaultRequestHeaders.Contains("X-NetRatel-Account-Request"))
+            client.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
     }
 
     [Theory]

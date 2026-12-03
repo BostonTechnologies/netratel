@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.API.Security;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
@@ -14,7 +15,7 @@ namespace NetRatel.API.Endpoints.Auth;
 /// assignments. The browser editor consumes these routes, but the API remains
 /// the authoritative boundary for every mutation.
 /// </summary>
-public static class AccessAdministrationEndpoints
+public static partial class AccessAdministrationEndpoints
 {
     public static IEndpointRouteBuilder MapAccessAdministrationEndpoints(this IEndpointRouteBuilder app)
     {
@@ -28,7 +29,7 @@ public static class AccessAdministrationEndpoints
                 snapshot.PrincipalId,
                 snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator,
                 snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray()));
-        }).RequireAuthorization();
+        }).RequireAuthorization("InteractiveAccount");
 
         app.MapGet("/api/v2/access/self/tenants", async (
             ClaimsPrincipal principal, NetRatelIdentityDbContext db, OrchestratorDbContext tenants,
@@ -51,6 +52,8 @@ public static class AccessAdministrationEndpoints
         var group = app.MapGroup("/api/v2/access")
             .WithTags("Access administration")
             .RequireAuthorization("AccessAdministration");
+        group.AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
+        MapTenantMemberships(group);
 
         group.MapGet("/tenants", async (
             ClaimsPrincipal actor,
@@ -150,6 +153,8 @@ public static class AccessAdministrationEndpoints
             ClaimsPrincipal actor,
             NetRatelIdentityDbContext db,
             IEffectiveAccessService access,
+            HttpContext http,
+            TimeProvider clock,
             CancellationToken ct) =>
         {
             if (!await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false))
@@ -190,9 +195,10 @@ public static class AccessAdministrationEndpoints
             }
 
             db.AccessRoles.Add(role);
+            IdentityAccessAudit.Record(db, http, clock, role.Id, null, "role.created", null, ToResponse(role), role.Revision);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
             return Results.Created($"/api/v2/access/roles/{role.Id}", ToResponse(role));
-        });
+        }).RequireAuthorization("InteractiveAccount");
 
         group.MapGet("/principals/{principalId}/assignments", async (string principalId, int? tenantId, ClaimsPrincipal actor, NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct) =>
         {
@@ -215,60 +221,8 @@ public static class AccessAdministrationEndpoints
             return Results.Ok(assignments);
         });
 
-        group.MapPut("/principals/{principalId}/assignments", async (
-            string principalId,
-            [FromBody] AssignRoleRequest request,
-            ClaimsPrincipal actor,
-            NetRatelIdentityDbContext identityDb,
-            OrchestratorDbContext appDb,
-            IEffectiveAccessService access,
-            CancellationToken ct) =>
-        {
-            if (!await CanManageAssignmentsAsync(actor, role: null, request.TenantId, identityDb, access, ct).ConfigureAwait(false))
-                return Results.Forbid();
-
-            if (!await identityDb.ApplicationPrincipals.AnyAsync(principal => principal.Id == principalId, ct).ConfigureAwait(false))
-            {
-                return Results.NotFound();
-            }
-
-            var role = await identityDb.AccessRoles.Include(candidate => candidate.Permissions)
-                .SingleOrDefaultAsync(candidate => candidate.Id == request.RoleId, ct).ConfigureAwait(false);
-            if (role is null)
-            {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["roleId"] = ["The role does not exist."] });
-            }
-
-            if (request.TenantId is int tenantId && !await appDb.Tenants.AnyAsync(tenant => tenant.Id == tenantId, ct).ConfigureAwait(false))
-            {
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["tenantId"] = ["The tenant does not exist."] });
-            }
-
-            if (!await CanManageAssignmentsAsync(actor, role, request.TenantId, identityDb, access, ct).ConfigureAwait(false))
-                return Results.Forbid();
-
-            if (request.TenantId.HasValue && (role.IsInstanceAdministratorRole || role.Permissions.Any(permission =>
-                    !NetRatelPermissionCatalog.ById.TryGetValue(permission.Permission, out var definition) ||
-                    (definition.Scopes & PermissionScope.Tenant) == 0)))
-                return Results.ValidationProblem(new Dictionary<string, string[]> { ["roleId"] = ["This role contains authority unavailable at tenant scope."] });
-
-            if (await identityDb.PrincipalRoleAssignments.AnyAsync(assignment => assignment.PrincipalId == principalId && assignment.RoleId == role.Id && assignment.TenantId == request.TenantId, ct).ConfigureAwait(false))
-            {
-                return Results.NoContent();
-            }
-
-            var assignment = new PrincipalRoleAssignment
-            {
-                PrincipalId = principalId,
-                RoleId = role.Id,
-                TenantId = request.TenantId,
-                CreatedByPrincipalId = actor.FindFirst("netratel_principal_id")?.Value
-            };
-            identityDb.PrincipalRoleAssignments.Add(assignment);
-            await identityDb.SaveChangesAsync(ct).ConfigureAwait(false);
-            return Results.Created($"/api/v2/access/principals/{principalId}/assignments/{assignment.Id}",
-                new RoleAssignmentResponse(assignment.Id, assignment.PrincipalId, role.Id, role.Name, assignment.TenantId, assignment.CreatedAtUtc));
-        });
+        group.MapPut("/principals/{principalId}/assignments", AssignRoleAsync)
+            .RequireAuthorization("InteractiveAccount");
 
         group.MapDelete("/principals/{principalId}/assignments/{assignmentId}", async (
             string principalId,
@@ -277,6 +231,8 @@ public static class AccessAdministrationEndpoints
             NetRatelIdentityDbContext db,
             InstanceAdministratorInvariant administrators,
             IEffectiveAccessService access,
+            HttpContext http,
+            TimeProvider clock,
             CancellationToken ct) =>
         {
             return await administrators.ExecuteDestructiveMutationAsync(async cancellationToken =>
@@ -289,35 +245,54 @@ public static class AccessAdministrationEndpoints
                     return Results.NotFound();
 
                 if (!await CanManageAssignmentsAsync(actor, assignment.Role, assignment.TenantId, db, access, cancellationToken).ConfigureAwait(false))
-                    return Results.Forbid();
+                    return Results.NotFound();
 
-                if (assignment.TenantId is null && assignment.Role!.IsInstanceAdministratorRole &&
-                    !await administrators.HasAdministratorAfterRemovalAsync(null, assignment.Id, cancellationToken).ConfigureAwait(false))
-                    return Results.Conflict(new { error = "last_instance_administrator" });
+                if (assignment.TenantId is null && assignment.Role!.IsInstanceAdministratorRole)
+                {
+                    if (LocalAuthenticationEndpoints.IsGuardAccount(http, assignment.PrincipalId))
+                        return Results.Conflict(new { error = "protected_guard_account" });
+                    if (!await administrators.HasAdministratorAfterRemovalAsync(null, assignment.Id, cancellationToken).ConfigureAwait(false))
+                        return Results.Conflict(new { error = "last_instance_administrator" });
+                }
 
                 db.PrincipalRoleAssignments.Remove(assignment);
+                IdentityAccessAudit.Record(db, http, clock, assignment.PrincipalId, assignment.TenantId, "assignment.removed",
+                    new { assignment.Id, assignment.RoleId }, null, assignment.Role!.Revision);
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 return Results.NoContent();
             }, ct).ConfigureAwait(false);
-        });
+        }).RequireAuthorization("InteractiveAccount");
 
-        group.MapGet("/users", async (int? tenantId, ClaimsPrincipal actor, UserManager<LocalUser> users, NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct) =>
+        group.MapGet("/users", async (int? tenantId, ClaimsPrincipal actor, UserManager<LocalUser> users, NetRatelIdentityDbContext db,
+            IEffectiveAccessService access, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!await CanManageAssignmentsAsync(actor, role: null, tenantId, db, access, ct).ConfigureAwait(false))
                 return Results.Forbid();
 
+            var instanceAdministrator = await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false);
             var response = users.Users.AsNoTracking();
-            if (tenantId is not null && !await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false))
+            if (tenantId is not null && !instanceAdministrator)
             {
-                var memberPrincipalIds = db.PrincipalRoleAssignments.AsNoTracking()
-                    .Where(assignment => assignment.TenantId == tenantId)
-                    .Select(assignment => assignment.PrincipalId);
+                var memberPrincipalIds = db.TenantMemberships.AsNoTracking()
+                    .Where(membership => membership.TenantId == tenantId)
+                    .Select(membership => membership.PrincipalId);
                 response = response.Where(user => memberPrincipalIds.Contains(user.PrincipalId));
             }
 
+            var guardPrincipalId = configuration["Authorization:LocalGuardPrincipalId"];
             var result = await response
                 .OrderBy(user => user.Email)
-                .Select(user => new LocalUserAccessResponse(user.Id, user.PrincipalId, user.Email!, user.DisplayName, user.IsEnabled, user.IsInstanceAdministrator))
+                .Select(user => new LocalUserAccessResponse(user.Id, user.PrincipalId, user.Email!, user.DisplayName, user.IsEnabled, user.IsInstanceAdministrator)
+                {
+                    ActivationPending = user.ActivationPending || user.PasswordHash == null && !user.EmailConfirmed,
+                    ArchivedAtUtc = user.ArchivedAtUtc,
+                    LastSignInAtUtc = user.LastSignInAtUtc,
+                    Revision = user.AuthorizationRevision,
+                    IsGuardAccount = instanceAdministrator && user.PrincipalId == guardPrincipalId,
+                    TenantMemberships = db.TenantMemberships.Where(member => member.PrincipalId == user.PrincipalId &&
+                            (instanceAdministrator || member.TenantId == tenantId))
+                        .OrderBy(member => member.TenantId).Select(member => member.TenantId).ToArray()
+                })
                 .ToListAsync(ct)
                 .ConfigureAwait(false);
             return Results.Ok(result);
@@ -331,8 +306,8 @@ public static class AccessAdministrationEndpoints
             var principals = db.ApplicationPrincipals.AsNoTracking().Where(principal =>
                 principal.ExternalIssuer != null && principal.ExternalSubject != null);
             if (tenantId is not null && !await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false))
-                principals = principals.Where(principal => db.PrincipalRoleAssignments.Any(assignment =>
-                    assignment.PrincipalId == principal.Id && assignment.TenantId == tenantId));
+                principals = principals.Where(principal => db.TenantMemberships.Any(membership =>
+                    membership.PrincipalId == principal.Id && membership.TenantId == tenantId));
 
             return Results.Ok(await principals.OrderBy(principal => principal.ExternalIssuer).ThenBy(principal => principal.ExternalSubject)
                 .Select(principal => new ExternalPrincipalAccessResponse(principal.Id, principal.ExternalIssuer!, principal.ExternalSubject!,
@@ -340,7 +315,23 @@ public static class AccessAdministrationEndpoints
                 .ToListAsync(ct).ConfigureAwait(false));
         });
 
+        group.MapGet("/audit", ReadIdentityAuditAsync).RequireAuthorization("InteractiveAccount").Produces<IdentityAccessAuditEvent[]>();
+
         return app;
+    }
+
+    private static async Task<IResult> ReadIdentityAuditAsync(int? tenantId, int? offset, int? limit,
+        ClaimsPrincipal actor, NetRatelIdentityDbContext db, IEffectiveAccessService access, HttpContext http, CancellationToken ct)
+    {
+        if (!await CanManageAssignmentsAsync(actor, null, tenantId, db, access, ct).ConfigureAwait(false) ||
+            !await access.AuthorizeAsync(actor, NetRatelPermissions.AuditRead, tenantId, ct).ConfigureAwait(false))
+            return Results.Forbid();
+        http.Response.Headers.CacheControl = "no-store";
+        var entries = await db.IdentityAccessAuditEvents.AsNoTracking()
+            .Where(item => tenantId == null || item.TenantId == tenantId)
+            .OrderByDescending(item => item.OccurredAtUtc).ThenByDescending(item => item.Id)
+            .Skip(Math.Clamp(offset ?? 0, 0, 10_000)).Take(Math.Clamp(limit ?? 50, 1, 100)).ToArrayAsync(ct).ConfigureAwait(false);
+        return Results.Ok(entries);
     }
 
     private static AccessRoleResponse ToResponse(AccessRole role) => new(
@@ -395,14 +386,25 @@ public static class AccessAdministrationEndpoints
 
     public sealed record CreateAccessRoleRequest(string? Name, string? Description, int DelegationRank, int? TenantId, IReadOnlyList<string>? Permissions);
     public sealed record EffectiveAccessSummary(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions);
-    public sealed record AssignRoleRequest(string RoleId, int? TenantId);
+    public sealed record AssignRoleRequest(string RoleId, int? TenantId)
+    {
+        public long? ExpectedRoleRevision { get; init; }
+    }
     public sealed record AccessTenantResponse(int TenantId, string Name);
     public sealed record AccessRoleResponse(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions)
     {
         public long Revision { get; init; }
     }
     public sealed record RoleAssignmentResponse(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
-    public sealed record LocalUserAccessResponse(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator);
+    public sealed record LocalUserAccessResponse(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator)
+    {
+        public bool ActivationPending { get; init; }
+        public DateTimeOffset? ArchivedAtUtc { get; init; }
+        public DateTimeOffset? LastSignInAtUtc { get; init; }
+        public long Revision { get; init; }
+        public bool IsGuardAccount { get; init; }
+        public IReadOnlyList<int> TenantMemberships { get; init; } = [];
+    }
     public sealed record ExternalPrincipalAccessResponse(string PrincipalId, string Issuer, string Subject,
         string? DisplayName = null, string? Email = null);
 }
