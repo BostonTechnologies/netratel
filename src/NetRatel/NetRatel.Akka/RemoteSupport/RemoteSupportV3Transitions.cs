@@ -123,7 +123,8 @@ internal static class RemoteSupportV3Transitions
                 (Suspend(session, now, policy, "target_suspended"), "suspended"),
             (_, RemoteSupportV3AgentAction.Stop) => (End(session, RemoteSupportV3State.Ended, "local_stop"), "ended"),
             (_, RemoteSupportV3AgentAction.Fail) =>
-                (End(session, RemoteSupportV3State.Failed, change.FailureCode is "target_unavailable" or "capture_failed" or "control_gateway_disconnected"
+                (End(session, RemoteSupportV3State.Failed, change.FailureCode is "target_unavailable" or "capture_failed" or
+                    "control_gateway_disconnected" or "windows_desktop_unavailable" or "windows_logon_changed"
                     ? change.FailureCode : "target_failed"), "failed"),
             _ => (null, null)
         };

@@ -113,6 +113,15 @@ not establish deployment acceptance.
 
 ## Owner-operated promotion
 
+Record the requested feature issues and implementation PRs when planning a
+release. Before allocating a beta, check current `main`, existing tags,
+release drafts and active release runs. Before promoting, verify each claimed
+feature's merged commit with `git merge-base --is-ancestor <commit> <tag>`.
+For a squash, verify the equivalent code and targeted tests at the exact tag
+and record the merged commit. Check the paths that deliver the feature and
+record any missing scope before release. List functional PASS, FAIL and NOT RUN
+results separately from distribution verification. [Release scope tracking](https://github.com/BostonTechnologies/netratel/issues/1029)
+
 Edit `Directory.Build.props` to set the product version, merge the reviewed
 source, and create the matching `v<version>` tag. The tag-triggered `Release build`
 workflow builds and tests the deliverables but does not publish them.

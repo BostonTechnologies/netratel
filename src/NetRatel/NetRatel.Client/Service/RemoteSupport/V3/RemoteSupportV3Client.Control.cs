@@ -28,11 +28,10 @@ internal sealed partial class RemoteSupportV3Client
                 await RunControlAsync(helper, pipeName, logonSid, target, request.Offer, presence, accessToken, stop.Token)
                     .ConfigureAwait(false);
             }
-            catch (Exception error) when (error is IOException or RpcException or OperationCanceledException or
-                System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception error)
             {
-                var failure = error is RpcException rpc ? rpc.StatusCode.ToString() : error.GetType().Name;
-                log($"Remote Support V3 input ended. session={view.Id} controller={request.Offer.ControllerId} routeEpoch={request.Offer.RouteEpoch} connectionEpoch={presence.ConnectionEpoch} failure={failure}.");
+                if (!GatewayFailure.IsOwnerCancellation(error, stop.Token))
+                    log($"Remote Support V3 input failed. session={view.Id} controller={request.Offer.ControllerId} routeEpoch={request.Offer.RouteEpoch} connectionEpoch={presence.ConnectionEpoch} failure={GatewayFailure.Describe(error)}.");
             }
             finally { view.CompleteInput(request); }
         }
@@ -105,7 +104,9 @@ internal sealed partial class RemoteSupportV3Client
         var verifiedAt = Stopwatch.GetTimestamp();
         var result = new byte[1];
         var phase = "gateway_read";
+        var attempted = 0;
         var applied = 0;
+        var acknowledged = 0;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -130,6 +131,8 @@ internal sealed partial class RemoteSupportV3Client
                 }
 
                 phase = "helper_write";
+                var realInput = input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp;
+                if (realInput) attempted++;
                 await pipe.WriteAsync(packet, exchange.Token).ConfigureAwait(false);
                 phase = "helper_ack";
                 await pipe.ReadExactlyAsync(result, exchange.Token).ConfigureAwait(false);
@@ -142,15 +145,16 @@ internal sealed partial class RemoteSupportV3Client
                 }
                 if (result[0] != WindowsSupportControlPipe.Applied)
                     throw new IOException("The interactive desktop did not acknowledge remote input.");
-                if (input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp)
-                    applied++;
+                if (realInput) applied++;
                 phase = "gateway_ack";
                 await stream.RequestStream.WriteAsync(new() { AcknowledgedSequence = input.Sequence }, exchange.Token).ConfigureAwait(false);
+                if (realInput) acknowledged++;
             }
         }
         finally
         {
-            log($"Remote Support V3 native input totals. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} applied={applied} lastStage={phase} cancelled={ct.IsCancellationRequested}.");
+            var severity = phase == "desktop_refused" || attempted != acknowledged ? "Warning: " : string.Empty;
+            log($"{severity}Remote Support V3 native input totals. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} attempted={attempted} applied={applied} acknowledged={acknowledged} lastStage={phase} cancelled={ct.IsCancellationRequested}.");
         }
     }
 
@@ -165,9 +169,24 @@ internal sealed partial class RemoteSupportV3Client
             if (reply[0] != WindowsSupportControlPipe.Released)
                 log("Remote Support V3 helper did not confirm input release.");
         }
-        catch (Exception error) when (error is IOException or OperationCanceledException)
+        catch (Exception error)
         {
-            log($"Remote Support V3 input pipe ended before release acknowledgement ({error.GetType().Name}).");
+            log($"Warning: Remote Support V3 input pipe ended before release acknowledgement. failure={GatewayFailure.Describe(error)}.");
+        }
+    }
+
+    private async Task ObserveInputCancellationAsync(Task cancellation, string session)
+    {
+        var observed = ObserveAsync();
+        await Task.WhenAny(observed, Task.Delay(TimeSpan.FromMilliseconds(500))).ConfigureAwait(false);
+
+        async Task ObserveAsync()
+        {
+            try { await cancellation.ConfigureAwait(false); }
+            catch (Exception error)
+            {
+                log($"Remote Support V3 input cancellation failed. session={session} failure={GatewayFailure.Describe(error)}.");
+            }
         }
     }
 
@@ -185,12 +204,12 @@ internal sealed partial class RemoteSupportV3Client
             lock (_inputGate) _mediaEpoch = epoch;
         }
 
-        public void EndMediaRoute()
+        public Task EndMediaRouteAsync()
         {
             lock (_inputGate)
             {
                 _mediaEpoch = 0;
-                _input?.Cancel();
+                return _input?.CancelAsync() ?? Task.CompletedTask;
             }
         }
 
@@ -211,11 +230,11 @@ internal sealed partial class RemoteSupportV3Client
             }
         }
 
-        public void StopInput(string id)
+        public Task StopInputAsync(string id)
         {
             lock (_inputGate)
             {
-                if (_input?.Offer.ControllerId == id) _input.Cancel();
+                return _input?.Offer.ControllerId == id ? _input.CancelAsync() : Task.CompletedTask;
             }
         }
 
@@ -241,7 +260,7 @@ internal sealed partial class RemoteSupportV3Client
 
         public RemoteSupportV3InputOffer Offer { get; } = offer;
         public CancellationToken Token => _stop.Token;
-        public void Cancel() => _stop.Cancel();
+        public Task CancelAsync() => _stop.CancelAsync();
         public void Dispose() => _stop.Dispose();
     }
 }

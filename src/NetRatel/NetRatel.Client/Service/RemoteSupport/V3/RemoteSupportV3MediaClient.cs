@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,9 +18,9 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
-[SupportedOSPlatform("windows")]
 internal static class RemoteSupportV3MediaClient
 {
+    [SupportedOSPlatform("windows")]
     public static async Task RunAsync(Uri endpoint, GatewayPresenceSession presence, string accessToken,
         RemoteSupportV3MediaGrant grant, Stream capture, Func<bool> targetIsCurrent, CancellationToken ct)
     {
@@ -37,6 +38,16 @@ internal static class RemoteSupportV3MediaClient
             Hello = new() { Presence = RemoteSupportV3Client.ToHello(presence), Route = grant }
         }, ct).ConfigureAwait(false);
 
+        await RunCaptureStreamAsync(grant.RouteEpoch, capture, targetIsCurrent,
+            async () => await call.ResponseStream.MoveNext(ct).ConfigureAwait(false) ? call.ResponseStream.Current : null,
+            frame => call.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia { Frame = frame }, ct), ct)
+            .ConfigureAwait(false);
+    }
+
+    internal static async Task RunCaptureStreamAsync(long routeEpoch, Stream capture, Func<bool> targetIsCurrent,
+        Func<Task<RemoteSupportV3RenderCredit?>> readCredit, Func<RemoteSupportV3Jpeg, Task> writeFrame,
+        CancellationToken ct)
+    {
         var system = ActorSystem.Create("NetRatelSupportView");
         try
         {
@@ -45,10 +56,9 @@ internal static class RemoteSupportV3MediaClient
             // only after the preceding snapshot was rendered. The helper has no queue.
             var (kill, completion) = Source.UnfoldAsync<long, RemoteSupportV3Jpeg>(0, async previous =>
                 {
-                    if (!await call.ResponseStream.MoveNext(ct).ConfigureAwait(false))
+                    if (await readCredit().ConfigureAwait(false) is not { } credit)
                         return Option<(long, RemoteSupportV3Jpeg)>.None;
-                    var credit = call.ResponseStream.Current;
-                    if (credit.RouteEpoch != grant.RouteEpoch || credit.Sequence != previous + 1 || !targetIsCurrent())
+                    if (credit.RouteEpoch != routeEpoch || credit.Sequence != previous + 1 || !targetIsCurrent())
                         throw new IOException("The capture credit or exact target is no longer valid.");
 
                     var frame = await CaptureAsync(capture, credit, ct).ConfigureAwait(false);
@@ -58,13 +68,19 @@ internal static class RemoteSupportV3MediaClient
                 .ViaMaterialized(KillSwitches.Single<RemoteSupportV3Jpeg>(), Keep.Right)
                 .SelectAsync(1, async frame =>
                 {
-                    await call.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia { Frame = frame }, ct).ConfigureAwait(false);
+                    await writeFrame(frame).ConfigureAwait(false);
                     return frame.Sequence;
                 })
                 .ToMaterialized(Sink.Ignore<long>(), Keep.Both)
                 .Run(materializer);
             using var cancel = ct.Register(() => kill.Abort(new OperationCanceledException(ct)));
             await completion.ConfigureAwait(false);
+        }
+        catch (AggregateException error) when (error.Flatten().InnerExceptions is [var failure])
+        {
+            // UnfoldAsync forwards the task's AggregateException. Keep the original
+            // pipe or gRPC exception and its throw site for the owning view.
+            ExceptionDispatchInfo.Throw(failure);
         }
         finally { await system.Terminate().ConfigureAwait(false); }
     }

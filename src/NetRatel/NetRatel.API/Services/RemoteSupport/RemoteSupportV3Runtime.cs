@@ -125,10 +125,11 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
 
         var key = new RemoteSupportSessionKey(edge.Client.TenantId, edge.Client.AgentId, id);
         var view = FindView(key);
-        // A local Stop can arrive just after the media call closes. Preserve
-        // the exact current agent's ability to record the terminal action.
+        // A terminal report can arrive just after the media call closes.
+        // Preserve the disposition for the exact authenticated agent fence.
         var session = view?.Session;
-        if (session is null && update.Stage == RemoteSupportV3AgentStage.Stop)
+        if (session is null && update.Stage is RemoteSupportV3AgentStage.Stop or
+            RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed)
             session = await store.GetAsync(key, ct).ConfigureAwait(false);
         if (session?.Agent != edge.Agent)
         {
@@ -148,10 +149,14 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             _ => (RemoteSupportV3AgentAction?)null
         };
         if (action is null) return;
-        var failure = update.Stage switch
+        var failure = (update.Stage, update.EndReason) switch
         {
-            RemoteSupportV3AgentStage.TargetUnavailable => "target_unavailable",
-            RemoteSupportV3AgentStage.CaptureFailed => "capture_failed",
+            (RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed,
+                RemoteSupportV3ViewEndReason.DesktopUnavailable) => "windows_desktop_unavailable",
+            (RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed,
+                RemoteSupportV3ViewEndReason.LogonChanged) => "windows_logon_changed",
+            (RemoteSupportV3AgentStage.TargetUnavailable, _) => "target_unavailable",
+            (RemoteSupportV3AgentStage.CaptureFailed, _) => "capture_failed",
             _ => null
         };
         var result = await authority.ChangeAsync(new RemoteSupportV3AgentChange(key, Guid.NewGuid(),
@@ -161,8 +166,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             view.UpdateDeadline(snapshot);
             RemoteSupportV3Diagnostics.Lifecycle.Add(1, new KeyValuePair<string, object?>("stage", update.Stage.ToString()));
         }
-        logger.LogDebug("Remote Support V3 session {SessionId} reported {Stage} on connection {ConnectionId}, epoch {ConnectionEpoch}: {Disposition}.",
-            id, update.Stage, edge.Agent.ConnectionId, edge.Agent.ConnectionEpoch, result.Disposition);
+        logger.LogDebug("Remote Support V3 session {SessionId} reported {Stage}, end reason {EndReason}, on connection {ConnectionId}, epoch {ConnectionEpoch}: {Disposition}.",
+            id, update.Stage, update.EndReason, edge.Agent.ConnectionId, edge.Agent.ConnectionEpoch, result.Disposition);
         if (action == RemoteSupportV3AgentAction.Ready && result.Session is { State: RemoteSupportV3State.AwaitingFirstFrame } ready)
             view?.MarkReady(ready);
     }

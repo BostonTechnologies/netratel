@@ -57,9 +57,14 @@ internal sealed class WindowsSupportTarget
         }
     }
 
-    public SafeAccessTokenHandle? OpenMatchingToken(RemoteSupportV3WindowsTarget target, out SecurityIdentifier? logonSid)
+    public SafeAccessTokenHandle? OpenMatchingToken(RemoteSupportV3WindowsTarget target, out SecurityIdentifier? logonSid) =>
+        OpenMatchingToken(target, out logonSid, out _);
+
+    public SafeAccessTokenHandle? OpenMatchingToken(RemoteSupportV3WindowsTarget target,
+        out SecurityIdentifier? logonSid, out bool logonChanged)
     {
         logonSid = null;
+        logonChanged = false;
         var token = OpenActiveToken(target.SessionId);
         if (token is null) return null;
 
@@ -70,6 +75,7 @@ internal sealed class WindowsSupportTarget
             return token;
         }
 
+        logonChanged = logon is not null;
         token.Dispose();
         return null;
     }
