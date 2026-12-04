@@ -5,7 +5,7 @@ namespace NetRatel.Akka.RemoteSupport;
 /// <summary>Routes V3 session metadata to the shard region or the single-node authority.</summary>
 public sealed class RemoteSupportSessionRouterActor : ReceiveActor
 {
-    private RemoteSupportSessionRouterActor(IActorRef? shardRegion, Props entity)
+    public RemoteSupportSessionRouterActor(IActorRef? shardRegion, Props entity)
     {
         Receive<RemoteSupportV3Envelope>(message =>
         {

@@ -62,8 +62,9 @@ public sealed class McpOperatorRemoteSupportEndpointTests
     public async Task Policy_revocation_before_read_returns_actionable_403()
     {
         using var app = await BuildAsync(new RecordingAdmission("target_policy_missing"));
-        var client = app.GetTestClient(); Delegate(app, client, "inventory", Agent);
-        var response = await client.GetAsync(Root + "/inventory");
+        using var client = app.GetTestClient();
+        Delegate(app, client, "presence", Agent);
+        using var response = await client.GetAsync(Root + "/presence");
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var json = await response.Content.ReadAsStringAsync();
         json.Should().Contain("target_policy_missing").And.Contain("netratel.mcp.observe");

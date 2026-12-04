@@ -19,7 +19,7 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
         TimeSpan operationTimeout, bool clustered) =>
         global::Akka.Actor.Props.Create(() => new RemoteSupportSessionActor(store, policy, operationTimeout, clustered));
 
-    private RemoteSupportSessionActor(IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
+    public RemoteSupportSessionActor(IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
         TimeSpan operationTimeout, bool clustered)
     {
         Context.SetReceiveTimeout(TimeSpan.FromMinutes(2));
