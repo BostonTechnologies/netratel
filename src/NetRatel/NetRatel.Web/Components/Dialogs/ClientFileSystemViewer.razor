@@ -22,7 +22,7 @@
                     <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ArrowUpward" OnClick="GoUpAsync" Disabled="_loading || _mutating || !CanGoUp">Up</MudButton>
                     @if (IsGatewayClient)
                     {
-                        <MudButton OnClick="ShowRootsAsync" Disabled="_loading || _mutating">Allowed folders</MudButton>
+                        <MudButton OnClick="ShowRootsAsync" Disabled="_loading || _mutating">Volumes</MudButton>
                     }
                     <MudTextField @bind-Value="_currentPath" Label="Remote path" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" OnKeyDown="HandlePathKeyDownAsync" Disabled="_loading || _mutating" Class="flex-grow-1" data-testid="file-explorer-path" />
                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" Color="Color.Primary" OnClick="RefreshAsync" Disabled="_loading || _mutating" aria-label="Refresh directory" />
@@ -74,7 +74,7 @@
                 }
                 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="file-explorer-location">
                     <MudIcon Icon="@Icons.Material.Filled.FolderOpen" />
-                    <MudText Typo="Typo.body2" data-testid="file-explorer-location">@(_showRoots ? "Allowed folders" : _currentPath)</MudText>
+                    <MudText Typo="Typo.body2" data-testid="file-explorer-location">@(_showRoots ? "Volumes" : _currentPath)</MudText>
                 </MudStack>
                 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
                     <MudTextField @bind-Value="_filter" Placeholder="Filter files and folders..." Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" Class="flex-grow-1" data-testid="file-explorer-filter" />
@@ -97,7 +97,7 @@
             {
                 <div class="file-explorer-state" data-testid="file-explorer-empty">
                     <MudIcon Icon="@Icons.Material.Filled.FolderOff" Size="Size.Large" />
-                    <MudText Typo="Typo.subtitle1">@(_showRoots ? "No allowed folders are available on this client." : "This directory is empty.")</MudText>
+                    <MudText Typo="Typo.subtitle1">@(_showRoots ? "No remote volumes are available on this client." : "This directory is empty.")</MudText>
                 </div>
             }
             else if (FilteredEntries.Count == 0)
