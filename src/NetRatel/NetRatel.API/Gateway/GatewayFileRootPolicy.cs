@@ -16,6 +16,20 @@ internal static class GatewayFileRootPolicy
             .Distinct(StringComparer.Ordinal).ToArray();
     }
 
+    // The client resolves these candidates against its own native filesystem.
+    // Never enumerate the API host's drives. Existing file-roots-v1 agents
+    // already resolve each candidate to an existing physical directory.
+    public static IReadOnlyList<string> NativeVolumeCandidates { get; } =
+        new[] { "/" }.Concat(Enumerable.Range('A', 26).Select(drive => $"{(char)drive}:\\")).ToArray();
+
+    public static string[] AdmitInteractivePath(string path, IReadOnlyList<string>? approved = null)
+    {
+        if (!RemoteFilePath.TryNormalizeDirectory(path, out var candidate))
+            return [];
+        var nativeRoot = RemoteFilePath.IsWindows(candidate) ? candidate[..3] : "/";
+        return AdmitPath(candidate, [nativeRoot], approved is { Count: > 0 } ? approved : null);
+    }
+
     public static string[] AdmitPath(string path, IReadOnlyList<string> configured,
         IReadOnlyList<string>? approved = null)
     {
