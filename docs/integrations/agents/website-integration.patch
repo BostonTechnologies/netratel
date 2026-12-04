@@ -1,0 +1,299 @@
+diff --git a/astro.config.mjs b/astro.config.mjs
+--- a/astro.config.mjs
++++ b/astro.config.mjs
+@@ -56,26 +56,27 @@
+         item('Manage clients', 'guides/clients'), item('Inventory & health', 'guides/inventory'),
+         item('Software inventory', 'guides/software-inventory'),
+         item('Scripts', 'guides/scripts'), item('Jobs & schedules', 'guides/jobs'),
+-        item('High-availability jobs', 'guides/high-availability-jobs'),
+-        item('Terminals & services', 'guides/terminal-and-services'), item('Files & logs', 'guides/files-and-logs'),
+-        item('Monitoring', 'guides/monitoring'), item('Alert flows', 'guides/flows'), item('Notifications', 'guides/notifications'),
+-        item('Client updates', 'guides/updates'), item('Windows computer use', 'guides/computer-use'),
+-      ] },
+-      { label: 'Secrets & credentials', collapsed: true, items: [
+-        item('Tenant secrets & credentials', 'guides/secrets-and-credentials'),
+-        item('Local storage & key-ring setup', 'integrations/secret-providers/local-encrypted-storage'),
+-        item('Azure Key Vault', 'integrations/secret-providers/azure-key-vault'),
+-        item('OpenBao KV v2', 'integrations/secret-providers/openbao'),
+-        item('Infisical', 'integrations/secret-providers/infisical'),
+-      ] },
+-      { label: 'Integrations & AI', collapsed: true, items: [
+-        item('Choose an integration', 'integrations/overview'), item('Integration credentials', 'integrations/credentials'),
+-        item('HTTP MCP', 'integrations/http-mcp'), item('stdio MCP', 'integrations/stdio'),
+-        item('Operator policies', 'integrations/operator-policies'), item('Netclaw & AI Ops', 'integrations/netclaw'), item('RatelDesk', 'integrations/rateldesk'),
+-      ] },
+-      { label: 'Reference & support', collapsed: true, items: [
+-        item('Product specification', 'reference/product-specification'),
+-        item('Architecture', 'reference/architecture'), item('Command-line interface', 'reference/cli'),
++        item('High-availability jobs', 'guides/high-availability-jobs'), item('Job targets and request history', 'guides/execution-targets'),
++        item('Terminals & services', 'guides/terminal-and-services'), item('Files & logs', 'guides/files-and-logs'),
++        item('Monitoring', 'guides/monitoring'), item('Live telemetry', 'guides/live-telemetry'),
++        item('Historical metrics', 'guides/historical-metrics'), item('Synthetic sensors', 'guides/sensors'), item('Alert flows', 'guides/flows'), item('RatelDesk incident delivery', 'guides/incident-delivery'), item('Notifications', 'guides/notifications'),
++        item('Client updates', 'guides/updates'), item('Windows computer use', 'guides/computer-use'), item('Attended Windows remote support', 'guides/attended-remote-support'),
++      ] },
++      { label: 'Secrets & credentials', collapsed: true, items: [
++        item('Tenant secrets & credentials', 'guides/secrets-and-credentials'),
++        item('Local storage & key-ring setup', 'integrations/secret-providers/local-encrypted-storage'),
++        item('Azure Key Vault', 'integrations/secret-providers/azure-key-vault'),
++        item('OpenBao KV v2', 'integrations/secret-providers/openbao'),
++        item('Infisical', 'integrations/secret-providers/infisical'),
++      ] },
++      { label: 'Integrations & AI', collapsed: true, items: [
++        item('Choose an integration', 'integrations/overview'), item('Agent downloads and onboarding', 'integrations/agents'), item('Integration credentials', 'integrations/credentials'),
++        item('HTTP MCP', 'integrations/http-mcp'), item('stdio MCP', 'integrations/stdio'),
++        item('Operator policies', 'integrations/operator-policies'), item('Netclaw & AI Ops', 'integrations/netclaw'), item('RatelDesk', 'integrations/rateldesk'),
++      ] },
++      { label: 'Reference & support', collapsed: true, items: [
++        item('Product specification', 'reference/product-specification'),
++        item('Architecture', 'reference/architecture'), item('Command-line interface', 'reference/cli'), item('REST API and MCP reference', 'reference/api-reference'),
+         item('Configuration', 'reference/configuration'), item('Security model', 'reference/security'),
+         item('Backup & restore', 'guides/backup-and-restore'), item('Troubleshooting', 'guides/troubleshooting'),
+       ] },
+diff --git a/src/content/docs/docs/guides/monitoring.md b/src/content/docs/docs/guides/monitoring.md
+--- a/src/content/docs/docs/guides/monitoring.md
++++ b/src/content/docs/docs/guides/monitoring.md
+@@ -47,3 +47,5 @@
+ Reading or deleting an item under **Notifications** does not acknowledge or resolve its monitoring occurrence.
+ 
+ [Monitoring reference](https://github.com/BostonTechnologies/netratel/blob/main/docs/operations/MONITORING.md)
++
++For a connected computer, use [Live telemetry](/docs/guides/live-telemetry/). For a retained range, use [Historical metrics](/docs/guides/historical-metrics/). For reachability and endpoint latency, use [Synthetic sensors](/docs/guides/sensors/).
+diff --git a/src/content/docs/docs/integrations/http-mcp.md b/src/content/docs/docs/integrations/http-mcp.md
+--- a/src/content/docs/docs/integrations/http-mcp.md
++++ b/src/content/docs/docs/integrations/http-mcp.md
+@@ -89,3 +89,5 @@
+ | Service cannot reach the API | Host service identity, selected API URL, DNS and TLS. |
+ 
+ [Detailed host settings](https://github.com/BostonTechnologies/netratel/blob/main/docs/mcp-http/configuration.md) · [Host recovery and storage](https://github.com/BostonTechnologies/netratel/blob/main/docs/mcp-http/hosting-reference.md)
++
++For client setup and the downloadable skill and agent packages, see [Agent downloads and onboarding](/docs/integrations/agents/).
+diff --git a/src/content/docs/docs/integrations/netclaw.md b/src/content/docs/docs/integrations/netclaw.md
+--- a/src/content/docs/docs/integrations/netclaw.md
++++ b/src/content/docs/docs/integrations/netclaw.md
+@@ -82,3 +82,5 @@
+ If a turn shows **Outcome unconfirmed**, choose **Recover session** to read the saved remote history. Recovery does not resend the question. Review any pending approval and its exact proposed action before responding.
+ 
+ [AI Ops reference](https://github.com/BostonTechnologies/netratel/blob/main/docs/integrations/netclaw-ai-operations.md) · [Netclaw credential and isolation setup](https://github.com/BostonTechnologies/netratel/blob/main/docs/integrations/netclaw-http-mcp.md)
++
++See [Agent downloads and onboarding](/docs/integrations/agents/) for the NetRatel skills and native NetClaw subagent definitions.
+diff --git a/src/content/docs/docs/integrations/overview.md b/src/content/docs/docs/integrations/overview.md
+--- a/src/content/docs/docs/integrations/overview.md
++++ b/src/content/docs/docs/integrations/overview.md
+@@ -47,3 +47,5 @@
+ For actions that return a preview, review it before confirming. After submission, follow the returned task or operation ID until it reports an outcome; a queued response means work has been accepted, not completed.
+ 
+ [CLI and interface reference](https://github.com/BostonTechnologies/netratel/blob/main/docs/integrations/CLI_AND_MCP.md)
++
++[Agent downloads and onboarding](/docs/integrations/agents/) includes the supported installation layouts and a scoped first read.
+diff --git a/src/content/docs/docs/integrations/stdio.md b/src/content/docs/docs/integrations/stdio.md
+--- a/src/content/docs/docs/integrations/stdio.md
++++ b/src/content/docs/docs/integrations/stdio.md
+@@ -92,3 +92,5 @@
+ The Windows package also includes a protected launcher for existing DPAPI credentials. Use the [Windows migration procedure](https://github.com/BostonTechnologies/netratel/blob/main/docs/integrations/http-mcp-bridge.md#retain-an-existing-windows-dpapi-credential) when retaining an encrypted credential from another launcher.
+ 
+ [Tooling configuration reference](https://github.com/BostonTechnologies/netratel/blob/main/docs/integrations/configuration.md)
++
++See [Agent downloads and onboarding](/docs/integrations/agents/) for the portable skills and specialist definitions.
+diff --git a/src/content/docs/docs/guides/jobs.md b/src/content/docs/docs/guides/jobs.md
+--- a/src/content/docs/docs/guides/jobs.md
++++ b/src/content/docs/docs/guides/jobs.md
+@@ -124,3 +124,5 @@
+ 
+ - [Job execution and target contracts](https://github.com/BostonTechnologies/netratel/blob/e46bdea5f3bfc217c5e1be270018ad910af9f46b/docs/operations/JOBS.md)
+ - [Job editor implementation](https://github.com/BostonTechnologies/netratel/blob/e46bdea5f3bfc217c5e1be270018ad910af9f46b/src/NetRatel/NetRatel.Web/Components/Pages/Jobs/JobEditDialog.razor)
++
++See [Job execution targets and request history](/docs/guides/execution-targets/) to review Clients and reconcile per-node outcomes.
+diff --git a/src/content/docs/docs/guides/flows.md b/src/content/docs/docs/guides/flows.md
+--- a/src/content/docs/docs/guides/flows.md
++++ b/src/content/docs/docs/guides/flows.md
+@@ -42,3 +42,5 @@
+ Flows support a bounded path through supported nodes. For scheduled command execution, use [Jobs](/docs/guides/jobs/).
+ 
+ [Flow reference](https://github.com/BostonTechnologies/netratel/blob/main/docs/operations/FLOWS.md)
++
++Follow [RatelDesk incident delivery](/docs/guides/incident-delivery/) to verify a queue, preview a route or reconcile a failed delivery.
+diff --git a/src/content/docs/docs/integrations/rateldesk.md b/src/content/docs/docs/integrations/rateldesk.md
+--- a/src/content/docs/docs/integrations/rateldesk.md
++++ b/src/content/docs/docs/integrations/rateldesk.md
+@@ -61,3 +61,5 @@
+ [System pairing reference](https://github.com/BostonTechnologies/netratel/blob/main/docs/integrations/rateldesk-pairing.md)
+ 
+ [NetRatel request-definition contract](https://github.com/BostonTechnologies/netratel/blob/main/src/NetRatel/NetRatel.API/Endpoints/Internal/InternalEndpoints.Authoring.cs) · [RatelDesk request builder](https://github.com/BostonTechnologies/rateldesk/blob/487052fab83d8d81cb41ae5b073fd75ab61e42ae/src/HelpDesk.NewWeb/Components/Pages/Admin/Requests/RequestFormBuilder.razor)
++
++See [RatelDesk incident delivery](/docs/guides/incident-delivery/) for verified support groups and failed-delivery review.
+diff --git a/src/content/docs/docs/index.mdx b/src/content/docs/docs/index.mdx
+--- a/src/content/docs/docs/index.mdx
++++ b/src/content/docs/docs/index.mdx
+@@ -30,7 +30,7 @@
+ | Connect a password vault | [Tenant secrets](/docs/guides/secrets-and-credentials/) · [Azure Key Vault](/docs/integrations/secret-providers/azure-key-vault/) · [OpenBao](/docs/integrations/secret-providers/openbao/) |
+ | Investigate a machine | [Terminals and services](/docs/guides/terminal-and-services/) · [Files and logs](/docs/guides/files-and-logs/) |
+ | Respond to alerts | [Monitoring](/docs/guides/monitoring/) · [Flows](/docs/guides/flows/) · [Notifications](/docs/guides/notifications/) |
+-| Work with an assistant | [Netclaw and AI Ops](/docs/integrations/netclaw/) · [Operator policies](/docs/integrations/operator-policies/) |
++| Work with an assistant | [Agent downloads and onboarding](/docs/integrations/agents/) · [Netclaw and AI Ops](/docs/integrations/netclaw/) · [Operator policies](/docs/integrations/operator-policies/) |
+ | Maintain the installation | [Server upgrades](/docs/deployment/upgrades/) · [Client updates](/docs/guides/updates/) · [Backup and restore](/docs/guides/backup-and-restore/) |
+ | Look up a setting or command | [Configuration](/docs/reference/configuration/) · [CLI](/docs/reference/cli/) |
+ 
+diff --git a/src/content/docs/docs/integrations/credentials.md b/src/content/docs/docs/integrations/credentials.md
+--- a/src/content/docs/docs/integrations/credentials.md
++++ b/src/content/docs/docs/integrations/credentials.md
+@@ -24,7 +24,8 @@
+ 2. Under **Server access**, select the required instance permissions. **Discover MCP capabilities** (`mcp.discovery.read`) supports discovery and authentication-status checks.
+ 3. Under **Tenant access**, choose **Add tenant**, select the tenant by name and ID, and select its permissions. Repeat only for the tenants this connection needs.
+ 4. Under **Policies**, review one base policy per tenant and the separate Server access base. Choose **Read only**, **All access** within the selected grants, or narrower operation families and limits.
+-5. Review the connection, expiry, all grants and policy bounds. Explicitly approve creation.
++5. In builds with **Target scope**, open it on the tenant policy to select exact Clients, matching tags, or their intersection. Review paths and operation limits as applicable.
++6. Review the connection, exact expiry, all grants, targets and policy bounds. Explicitly approve creation. The approved policies and credential are saved together before secret delivery.
+ 6. Store the one-time secret in the consumer's protected configuration and choose **I stored the secret** within five minutes.
+ 
+ New setup saves the credential and approved base policies together. Policy expiry cannot exceed credential expiry. Creating or changing policies requires the corresponding policy-administration authority.
+diff --git a/src/content/docs/docs/integrations/operator-policies.md b/src/content/docs/docs/integrations/operator-policies.md
+--- a/src/content/docs/docs/integrations/operator-policies.md
++++ b/src/content/docs/docs/integrations/operator-policies.md
+@@ -20,7 +20,7 @@
+ ## Change the allowed bounds
+ 
+ 1. Inspect the current policy and its version.
+-2. Select **Edit** and change only the required operations, targets, paths, limits or expiry.
++2. Select **Edit** and change only the required scope. The revised editor groups settings into **Identity**, **Targets**, **Operations**, **Execution identity** and **Review**. In **Targets**, stage exact Clients or tags and review their intersection. In **Operations**, check the current catalogue selection and any future operation intent.
+ 3. Choose **Preview exact change**.
+ 4. Read the complete proposed result, acknowledge the review and confirm.
+ 5. Check the saved version and audit readback.
+diff --git a/src/content/docs/docs/guides/secrets-and-credentials.md b/src/content/docs/docs/guides/secrets-and-credentials.md
+--- a/src/content/docs/docs/guides/secrets-and-credentials.md
++++ b/src/content/docs/docs/guides/secrets-and-credentials.md
+@@ -94,51 +94,56 @@
+ 
+ A credential profile records an account, secret references and the exact clients where that account is approved. The profile editor supports Windows password accounts and Unix privileged local accounts.
+ 
+-:::note[Account switching]
+-You can save and manage these profiles. Launching a job or terminal as a saved account, job **Run as** admission and terminal account handover aren't available yet. Jobs and default terminals report the observed client service account. Supplying a secret input doesn't change that account.
+-:::
+-
+-1. In **Secrets & credentials**, select **Credentials**.
+-2. Select the plus icon labelled **Add credential profile**. This requires `credential.profile.manage` and `secret.use`.
+-3. Enter **Display name** and choose **Identity mode**.
+-4. Enter a **Public username**, or enable **Select a username reference** and choose the corresponding secret.
+-5. Complete the account details below.
+-6. Enter **Allowed client IDs**, separated by spaces or commas. Use the current client IDs found below, not hostnames or the tenant ID.
+-7. Select **Jobs**, **Terminals**, or both to record the intended scope. Select **Save credential profile**.
+-
+-| Identity mode | Account details |
+-| --- | --- |
+-| **Windows password logon** | Optional **Windows domain**, a **Choose password reference** selection and the **Approved account SID** |
+-| **Unix privileged local account** | The **Approved account UID**, entered as a numeric UID. This mode doesn't use a domain or password reference |
+-
+-If username and password are fields of the same OpenBao entry, choose different fields from the same version selection. Saving a profile checks its client targets and reference metadata. It doesn't test an operating-system logon.
+-
+-### Find client IDs and account IDs
+-
+-From a workstation with the [NetRatel CLI configured](/docs/reference/cli/), search the tenant's client directory:
+-
+-```sh
+-netratel job-targets nodes --tenant-id 7 \
+-  --body '{"search":"worker-01","page":1,"pageSize":50}'
+-```
+-
+-Replace `7` with your tenant ID and `worker-01` with the computer name. This read needs `job.manage` and CLI policy access to the intended clients. Match the returned hostname and copy its `agentId` into **Allowed client IDs**. Repeat for each computer. A profile accepts up to 1,000 exact clients. It doesn't automatically include later enrollments.
+-
+-On Windows, sign in as the account the profile should represent and run this in that account's command prompt or PowerShell session:
+-
+-```powershell
+-whoami /user
+-```
+-
+-Copy the SID into **Approved account SID**. The command reports the account running it. A terminal opened by the NetRatel service reports that service account's SID. Local accounts with the same username on different computers can have different SIDs, so use separate profiles for different account IDs.
+-
+-On each Unix client, look up the intended local account:
+-
+-```sh
+-id -u automation
+-```
+-
+-Replace `automation` with the username. Copy the number into **Approved account UID** and check that it identifies the intended account on every allowed client.
++:::note[Account switching preview]
++On supported preview builds, select **Run as** in the job's **Execution** tab or use the account picker in an eligible terminal. Configure the job and terminal defaults independently in **Edit client**. Use a profile explicitly approved for the Client and operation. The operator needs the corresponding Run as access and `secret.use`. A protected job input supplies a value to the job and leaves the execution account unchanged.
++:::
++
++1. In **Secrets & credentials**, select **Credentials**.
++2. Select the plus icon labelled **Add credential profile**. This requires `credential.profile.manage` and `secret.use`.
++3. Enter **Display name** and choose **Identity mode**.
++4. Enter a **Public username**, or enable **Select a username reference** and choose the corresponding secret.
++5. Complete the account details below.
++6. Enter **Allowed client IDs**, separated by spaces or commas. Use the current client IDs found below, not hostnames or the tenant ID.
++7. Select **Jobs**, **Terminals**, or both to record the intended scope. Select **Save credential profile**.
++
++| Identity mode | Account details |
++| --- | --- |
++| **Windows password logon** | Optional **Windows domain**, a **Choose password reference** selection and the **Approved account SID** |
++| **Unix privileged local account** | The **Approved account UID**, entered as a numeric UID. This mode doesn't use a domain or password reference |
++
++If username and password are fields of the same OpenBao entry, choose different fields from the same version selection. Saving a profile checks its client targets and reference metadata. It doesn't test an operating-system logon.
++
++### Find client IDs and account IDs
++
++From a workstation with the [NetRatel CLI configured](/docs/reference/cli/), search the tenant's client directory:
++
++```sh
++netratel job-targets nodes --tenant-id 7 \
++  --body '{"search":"worker-01","page":1,"pageSize":50}'
++```
++
++Replace `7` with your tenant ID and `worker-01` with the computer name. This read needs `job.manage` and CLI policy access to the intended clients. Match the returned hostname and copy its `agentId` into **Allowed client IDs**. Repeat for each computer. A profile accepts up to 1,000 exact clients. It doesn't automatically include later enrollments.
++
++On Windows, sign in as the account the profile should represent and run this in that account's command prompt or PowerShell session:
++
++```powershell
++whoami /user
++```
++
++Copy the SID into **Approved account SID**. The command reports the account running it. A terminal opened by the NetRatel service reports that service account's SID. Local accounts with the same username on different computers can have different SIDs, so use separate profiles for different account IDs.
++
++On each Unix client, look up the intended local account:
++
++```sh
++id -u automation
++```
++
++Replace `automation` with the username. Copy the number into **Approved account UID** and check that it identifies the intended account on every allowed client.
++
++
++### Run as a saved account
++
++Windows uses native logon rights appropriate to a job or interactive terminal. Unix privileged-local mode requires a root-run Client with native execution support and a local account with the required group access. Choose a login-capable account for an interactive terminal. Launch a small authorized test and verify the reported account. A failed terminal account switch leaves the original session available. Use a supported deployment topology for the Web/API key-ring setup.
+ 
+ ## Rotate a connection or a secret
+ 
+diff --git a/src/content/docs/docs/reference/product-specification.md b/src/content/docs/docs/reference/product-specification.md
+--- a/src/content/docs/docs/reference/product-specification.md
++++ b/src/content/docs/docs/reference/product-specification.md
+@@ -54,7 +54,7 @@
+ 
+ The preview tenant vault supports [Local encrypted storage](/docs/integrations/secret-providers/local-encrypted-storage/), [Azure Key Vault](/docs/integrations/secret-providers/azure-key-vault/), [OpenBao KV v2](/docs/integrations/secret-providers/openbao/) and [Infisical](/docs/integrations/secret-providers/infisical/). External connections can read existing values without copying them into Local storage. Provider permissions determine whether NetRatel can also create, change or delete upstream entries.
+ 
+-Bash and PowerShell jobs can use protected provider inputs. Each run selects exact secret versions at its first physical dispatch. Saved credential profiles record approved accounts and clients, but account switching for jobs and terminals isn't implemented. [Set up secrets and credential profiles](/docs/guides/secrets-and-credentials/) explains the controls and execution behavior.
++Bash and PowerShell jobs can use protected provider inputs. Each run selects exact secret versions at its first physical dispatch. Saved credential profiles scope accounts to approved Clients. Eligible preview builds support job **Run as** and terminal account switching using the matching permissions and native Client support. [Set up secrets and credential profiles](/docs/guides/secrets-and-credentials/) explains the controls and execution behavior.
+ 
+ ## Integrations and AI
+ 
+diff --git a/src/version.json b/src/version.json
+--- a/src/version.json
++++ b/src/version.json
+@@ -12,6 +12,18 @@
+       "sourceRef": "v0.1.7-beta.1",
+       "sourceCommit": "b8a3722fde83da9744c8f49a24230a827a43a226",
+       "status": "Preview. Saved-account execution and terminal handover are not implemented. Standard Compose shares an API/Web key ring, but Web does not configure certificate unwrapping. The enrollment guide excludes that deployment until a supported change is available."
++    },
++    {
++      "topic": "Synthetic sensors, incident delivery and bounded workspaces",
++      "sourceRef": "v0.1.7-beta.24",
++      "sourceCommit": "e3fd75ccc0280f0e5b23c1a21559acfab6ae5df9",
++      "status": "Sensors, retained polling history, flow routing and run/requests review documented from the released source. Selected HTTP MCP operation schemas verified."
++    },
++    {
++      "topic": "Credential target review, saved accounts, policy editor and Remote Support V3",
++      "sourceRef": "v0.1.7-beta.26",
++      "sourceCommit": "123f9d223140b6c9b0f3b52d33068b07414da779",
++      "status": "Saved account and operator review workflows checked against tagged source. V3 viewing and separately consented control are opt-in Windows canaries. Live installed and WAN acceptance remains pending."
+     }
+   ]
+ }
