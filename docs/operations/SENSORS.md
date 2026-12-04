@@ -88,7 +88,9 @@ For rollback, pause active sensors and account for outstanding incident deliveri
 
 ## Owner acceptance in a disposable tenant
 
-1. Approve a synthetic HTTP endpoint for **Server** execution and a second private fixture for one enrolled **Client**. Confirm that the selected Client advertises sensor protocol v1 and that the server cannot reach the private fixture.
+For a first-use retest, start with zero matching target policies. Create one sensor each for HTTP, HTTPS, TCP, DNS, ICMP, and TLS using controlled fixtures. Repeat for **Server** and one enrolled **Client** that supports these probes. Use a 60-second interval and leave **Alerts** empty. For DNS, use an approved resolver reachable from the chosen location and leave the A expectation blank. On **Review**, confirm the exact destination before using **Approve and test**. Look for HTTP status, TCP connect time, DNS answer count, ICMP round-trip time, and TLS certificate days remaining. Save, wait for a scheduled poll or choose **Run now**, and confirm a retained sample in **Poll diagnostics**. Reopen the sensor and save a name change. Repeat the DNS check for the configured public site through the approved resolver.
+
+1. Create a synthetic HTTP endpoint sensor for **Server** execution and a second private fixture sensor for one enrolled **Client**. For an isolation check, use a fixture the Server cannot reach.
 2. Create the two sensors. On each, use **Test now** and confirm the result appears in the wizard. Check that history and Active alerts are empty. Enable both and check that ordinary polls fill history, availability, and latency under their selected locations.
 3. Bind the server sensor's availability condition to a published alert flow with an approved RatelDesk support group. Switch the fixture to HTTP 503. After three known failures, record the occurrence, flow run, accepted incident, and assigned group. Keep the fixture failing and check that the IDs stay the same.
 4. Restore HTTP 200. Confirm recovery after two known successes and verify that the existing RatelDesk ticket stays open. Switch back to HTTP 503 and verify a new occurrence and accepted incident.

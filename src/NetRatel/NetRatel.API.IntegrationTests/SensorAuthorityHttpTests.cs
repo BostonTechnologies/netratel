@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Monitoring;
+using NetRatel.Application.Operations;
 using NetRatel.Infrastructure;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
@@ -249,9 +250,22 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         Assert.Equal("sensor_dns_resolver_required", (await Review(settings)).Reason);
         var original = settings with { Target = target with { Resolver = "8.8.8.8" } };
         var first = Assert.IsType<SensorTargetApproval>((await Review(original)).SuggestedApproval);
-        using var managed = await credential.PostAsJsonAsync("/api/v2/mcp/operator/application/netratel_sensors/review_target",
-            new { request = new { tenantId = authority.TenantId, data = new SensorTargetReviewRequest(original) } });
-        managed.EnsureSuccessStatusCode();
+        const string operation = "netratel_sensors/review_target";
+        const string managedRoute = "/api/v2/mcp/operator/application/" + operation;
+        var request = new { request = new { tenantId = authority.TenantId, data = new SensorTargetReviewRequest(original) } };
+        using var unreviewed = await credential.PostAsJsonAsync(managedRoute, request);
+        Assert.Equal(HttpStatusCode.Forbidden, unreviewed.StatusCode);
+        await using (var scope = authority.Host.Services.CreateAsyncScope())
+        {
+            var operations = scope.ServiceProvider.GetRequiredService<IMcpOperatorPolicyAdministration>();
+            var family = McpOperatorOperationCatalog.Find("netratel_sensors", "review_target")!.OperationFamily;
+            await operations.CreateAsync(new("Synthetic sensor tooling policy", McpOperatorEnvironment.Production,
+                McpOperatorPolicyEffect.Allow, 0, new(McpOperatorPrincipalSelectorKind.OAuthClientId, authority.CredentialId),
+                new(McpOperatorTargetSelectorKind.Tenant, authority.TenantId), null, family, operation,
+                new McpOperatorConstraints(), DateTimeOffset.UtcNow.AddHours(1), null), "fixture-reviewer", default);
+        }
+        using var managed = await credential.PostAsJsonAsync(managedRoute, request);
+        Assert.True(managed.IsSuccessStatusCode, await managed.Content.ReadAsStringAsync());
         var managedReview = Assert.IsType<SensorTargetReview>(await managed.Content.ReadFromJsonAsync<SensorTargetReview>());
         var managedApproval = Assert.IsType<SensorTargetApproval>(managedReview.SuggestedApproval);
         Assert.Equal((first.Source, first.Protocol, first.Host, first.DnsResolver),
