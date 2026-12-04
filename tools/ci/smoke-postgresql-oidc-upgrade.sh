@@ -3,6 +3,7 @@ set -euo pipefail
 
 harness_tools="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="${NETRATEL_UPGRADE_SOURCE_ROOT:-$(cd "$harness_tools/../.." && pwd)}"
+browser_project="${NETRATEL_UPGRADE_BROWSER_TEST_ROOT:-$root}/src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj"
 cd "$root"
 source "$root/tools/ci/chromium-nss-trust.sh"
 source "$root/tools/ci/oidc-smoke-claims.sh"
@@ -245,7 +246,7 @@ run_browser_oidc_smoke() {
     NODE_EXTRA_CA_CERTS="$smoke_ca_certificate_path" \
     NETRATEL_BROWSER_SMOKE_EXPECTED_VERSION="$expected_version" \
     NETRATEL_BROWSER_SMOKE_EXPECT_CURRENT_SHELL="$expect_current_shell" \
-    dotnet test --project src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj \
+    dotnet test --project "$browser_project" \
       --configuration Release --no-build \
       --filter-class NetRatel.Web.PlaywrightTests.OidcComposeBrowserSmokeTests \
       --results-directory TestResults/postgresql-oidc --report-trx --report-trx-filename "$report_name"
@@ -931,9 +932,9 @@ openssl pkcs12 -export -out "$tls_bundle_path" -inkey "$tls_key_path" -in "$tls_
 chmod 0644 "$agent_key_path" "$tls_key_path" "$tls_certificate_path" "$tls_bundle_path" "$smoke_ca_certificate_path"
 
 stage="building the OIDC browser probe"
-dotnet restore src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj
-dotnet build src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj --configuration Release --no-restore
-pwsh src/NetRatel/NetRatel.Web.PlaywrightTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
+dotnet restore "$browser_project"
+dotnet build "$browser_project" --configuration Release --no-restore
+pwsh "$(dirname "$browser_project")/bin/Release/net10.0/playwright.ps1" install --with-deps chromium
 
 stage="starting published ${legacy_version} PostgreSQL/OIDC images"
 configure_images "$legacy_api_image" "$legacy_migrations_image" "$legacy_web_image"
@@ -942,10 +943,11 @@ active_compose=("${legacy_compose[@]}")
 wait_for_migrations
 curl --retry 20 --retry-connrefused --fail --silent --show-error "http://127.0.0.1:${NETRATEL_OIDC_TEST_PORT}/isalive" >/dev/null
 wait_for_web
+stage="seeding the existing ${legacy_version} PostgreSQL OIDC principal fixture"
+seed_historical_oidc_principal
 stage="authenticating through the published ${legacy_version} OIDC browser journey"
 run_browser_oidc_smoke "$legacy_version" "$prior_expect_current_shell" previous-release-browser.trx
 stage="recording an existing ${legacy_version} PostgreSQL OIDC principal fixture"
-seed_historical_oidc_principal
 legacy_principal_count="$(durable_oidc_principal_count)"
 [[ "$legacy_principal_count" == 1 ]] || { echo "The historical PostgreSQL fixture did not retain exactly one external issuer/subject principal." >&2; exit 1; }
 stage="enrolling and authenticating a published ${legacy_version} Client"

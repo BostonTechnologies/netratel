@@ -184,14 +184,14 @@ jobs:
           python3 tools/ci/measure-stdio-publish.py --source . \
             --state-root "$RUNNER_TEMP/stdio-assessment" --evidence TestResults/stdio-assessment
       - name: Restore and build selected test assembly
-        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser' || inputs.suite == 'upgrade-oidc'
+        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
         shell: bash
         run: |
           set -euo pipefail
           case "$SUITE" in
             pairing) project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj ;;
             gateway|mcp-campaign) project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj ;;
-            browser|upgrade-oidc) project=src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj ;;
+            browser) project=src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj ;;
           esac
           dotnet restore "$project"
           dotnet build "$project" --configuration Release --no-restore
@@ -449,7 +449,11 @@ jobs:
           set -euo pipefail
           case "$SUITE" in
             upgrade-local) bash tools/ci/smoke-postgresql-local-upgrade.sh ;;
-            upgrade-oidc) NETRATEL_UPGRADE_SOURCE_ROOT="$GITHUB_WORKSPACE" bash native-upgrade-tooling/tools/ci/smoke-postgresql-oidc-upgrade.sh ;;
+            upgrade-oidc)
+              NETRATEL_UPGRADE_SOURCE_ROOT="$GITHUB_WORKSPACE" \
+              NETRATEL_UPGRADE_BROWSER_TEST_ROOT="$GITHUB_WORKSPACE/native-upgrade-tooling" \
+                bash native-upgrade-tooling/tools/ci/smoke-postgresql-oidc-upgrade.sh
+              ;;
           esac
       - name: Run selected source or release-image OIDC deployment
         if: (inputs.suite == 'deployment' && inputs.deployment_profile != 'http-host-setup' && inputs.deployment_profile != 'local' && inputs.deployment_profile != 'hybrid') || inputs.suite == 'release-images'

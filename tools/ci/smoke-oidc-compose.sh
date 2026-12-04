@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="${NETRATEL_COMPOSE_SMOKE_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+tooling_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="${NETRATEL_COMPOSE_SMOKE_SOURCE_ROOT:-$tooling_root}"
 cd "$root"
 source "$root/tools/ci/chromium-nss-trust.sh"
 source "$root/tools/ci/oidc-smoke-claims.sh"
@@ -144,15 +145,16 @@ wait_for_status() {
 }
 
 run_browser_oidc_smoke() {
+  local browser_project="$tooling_root/src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj"
   local playwright_script proxy_address authorization_boundaries
   proxy_address="$(docker compose --project-name "$project" "${compose_args[@]}" port web-proxy 9444)"
   authorization_boundaries=false
   if [[ "$auth_environment" == Production ]]; then
     authorization_boundaries=true
   fi
-  dotnet restore src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj
-  dotnet build src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj --configuration Release --no-restore
-  playwright_script="src/NetRatel/NetRatel.Web.PlaywrightTests/bin/Release/net10.0/playwright.ps1"
+  dotnet restore "$browser_project"
+  dotnet build "$browser_project" --configuration Release --no-restore
+  playwright_script="$(dirname "$browser_project")/bin/Release/net10.0/playwright.ps1"
   [[ -f "$playwright_script" ]] || {
     echo "Playwright install script was not produced by the browser-smoke build." >&2
     return 1
@@ -170,7 +172,7 @@ run_browser_oidc_smoke() {
     XDG_DATA_HOME="$chromium_nss_xdg_data_home" \
     SSL_CERT_FILE="$trust_bundle_path" \
     NODE_EXTRA_CA_CERTS="$smoke_ca_certificate_path" \
-    dotnet test --project src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj \
+    dotnet test --project "$browser_project" \
       --configuration Release --no-build \
       --filter-class NetRatel.Web.PlaywrightTests.OidcComposeBrowserSmokeTests \
       --results-directory TestResults/oidc-compose --report-trx --report-trx-filename oidc-browser.trx
