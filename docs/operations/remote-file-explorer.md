@@ -6,7 +6,7 @@ Basic retains listing/navigation, folder creation, empty-folder deletion, stream
 
 ## Access and operations
 
-Every request checks tenant/agent identity and effective `file.read`, `file.write` and `file.delete` grants, including valid instance administrators. Move/replace require write and delete. Granular file grants do not also require the Operator role. MCP keeps its separate admission policy.
+Every request checks tenant/agent identity and effective `file.read`, `file.write` and `file.delete` grants, including valid instance administrators. Move/replace require write and delete. Granular file grants do not also require the Operator role. MCP keeps its separate admission policy. Signed-in local and OIDC users with file access can browse native volumes and ordinary paths without configuring `NetRatel:FileGateway:AllowedRoots`; MCP/noninteractive callers remain constrained by that setting and their existing policies. Agent protected paths and filesystem safety checks remain in force.
 
 Full intersects permissions with negotiated capabilities: `file-roots-v1`, `file-stat-v1`, `file-create-v1`, `file-move-entry-v1`, `file-delete-recursive-v1`, `file-read-range-v1`, `file-write-conditional-v1`, and existing folder/read/write/delete capabilities. Unsupported commands are disabled. Older clients retain Basic and supported Full browsing; new previews/commands need the corresponding capability. Update the native client for the complete workspace.
 
