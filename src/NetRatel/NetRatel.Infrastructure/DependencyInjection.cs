@@ -25,6 +25,7 @@ using NetRatel.Infrastructure.Services;
 using NetRatel.Infrastructure.Secrets;
 using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Shared.Operations;
+using Npgsql;
 
 namespace NetRatel.Infrastructure;
 
@@ -34,16 +35,30 @@ public static class DependencyInjection
     {
         var database = NetRatelDatabaseConfigurationResolver.Resolve(configuration);
 
+        services.AddLogging();
+        services.AddSingleton(database);
+        services.AddSingleton<DatabaseAvailabilityLoggerFactory>();
+        services.AddSingleton(_ => new NpgsqlDataSourceBuilder(database.ConnectionString)
+        {
+            Name = "netratel.application"
+        }.Build());
         services.AddScoped<DomainEventsToOutboxInterceptor>();
         services.AddScoped<DatabaseCommandMetricsInterceptor>();
+        services.AddSingleton<DatabaseCheckoutMetricsInterceptor>();
         services.AddDbContext<OrchestratorDbContext>((sp, options) =>
         {
-            ConfigureProvider(options, database);
+            options.UseNpgsql(sp.GetRequiredService<NpgsqlDataSource>());
+            options.UseLoggerFactory(sp.GetRequiredService<DatabaseAvailabilityLoggerFactory>());
             options.AddInterceptors(
                 sp.GetRequiredService<DomainEventsToOutboxInterceptor>(),
-                sp.GetRequiredService<DatabaseCommandMetricsInterceptor>());
+                sp.GetRequiredService<DatabaseCommandMetricsInterceptor>(),
+                sp.GetRequiredService<DatabaseCheckoutMetricsInterceptor>());
         });
-        services.AddDbContext<NetRatelIdentityDbContext>(options => ConfigureProvider(options, database));
+        services.AddDbContext<NetRatelIdentityDbContext>((sp, options) => options
+            .UseNpgsql(sp.GetRequiredService<NpgsqlDataSource>())
+            .UseLoggerFactory(sp.GetRequiredService<DatabaseAvailabilityLoggerFactory>())
+            .AddInterceptors(sp.GetRequiredService<DatabaseCommandMetricsInterceptor>(),
+                sp.GetRequiredService<DatabaseCheckoutMetricsInterceptor>()));
         services.AddScoped<IApplicationPrincipalResolver, ApplicationPrincipalResolver>();
         services.AddScoped<IEffectiveAccessService, EffectiveAccessService>();
         services.AddScoped<IIntegrationCredentialService, IntegrationCredentialService>();
@@ -135,11 +150,6 @@ public static class DependencyInjection
         services.AddScoped<OidcSigningService>();
 
         return services;
-    }
-
-    private static void ConfigureProvider(DbContextOptionsBuilder options, NetRatelDatabaseConfiguration database)
-    {
-        options.UseNpgsql(database.ConnectionString);
     }
 
     public static async Task MigrateNetRatelInfrastructureAsync(this IServiceProvider services, CancellationToken ct = default)

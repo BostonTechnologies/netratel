@@ -36,10 +36,13 @@ The default tenant policy is enabled, every seven days. The **Software Inventory
 tab beside **Auto Update** in tenant settings changes the interval in hours,
 days, weeks or calendar months. The minimum is one hour, the maximum is one year
 (52 weeks or 12 months). Stable positive jitter adds up to 10% to the interval.
-Healthy agents check for work every 5–7 seconds; transport failures back off to
-20–29 seconds. Polling does not itself cause collection: the server issues work
-only when due or explicitly requested. There are no client-level overrides.
-Disabling scheduling still permits an explicit authorized refresh.
+Upgraded agents jitter their first request and reconcile at a server-advised
+interval of 60–300 seconds while idle. An authenticated control connection can
+wake the agent for a manual refresh. Offline agents, older clients and missed
+hints reconcile on the next successful work request. Older clients retain their
+existing polling cadence, subject to the API's inventory admission limit.
+The server issues durable work when due or explicitly requested. Disabling
+scheduled collection still permits an explicit authorized refresh.
 
 Opening a client dialog loads the saved snapshot independently of scan status and
 refresh requests. It does not wait for a new collection before displaying saved
@@ -130,8 +133,10 @@ include name, version, publisher, OS, source, client ID, last-attempt status and
 30-minute freshness. The UI provides a searchable client-name/hostname picker,
 not a UUID input. General search includes software and client identity metadata.
 Tenant, client, name/version, publisher and source/OS indexes support queries;
-prevalence uses a database aggregate. CSV streams one tenant-bound query and
-quotes cells while neutralizing spreadsheet formula prefixes. **Export
+prevalence uses a database aggregate. CSV fetches tenant-bound batches and
+releases each database reader before streaming the batch. Changes during a
+long export can appear in later batches. CSV quotes cells while neutralizing
+spreadsheet formula prefixes. **Export
 installations** uses the selected filters and exports all matching installation
 entries, independent of the currently displayed page or software grouping.
 
@@ -173,6 +178,12 @@ Client base: `/api/v2/agents/{tenantId}/{agentId}/software-inventory`.
 
 Agent-only endpoints: `POST /api/v2/agent/software-inventory/work` and `/chunks`.
 Their bodies do not accept a tenant or agent override.
+An idle work response supplies optional `nextPollAfterSeconds` guidance in
+addition to the existing policy, collection ID and due time. Each request
+revalidates the enrolled agent and tenant. HTTP 429 signals inventory admission
+pressure and HTTP 503 signals database unavailability. Both can include
+`Retry-After` in seconds or HTTP-date format. Upgraded agents observe this
+guidance within their bounded exponential backoff and retain queued chunks.
 
 ## MCP and common client
 

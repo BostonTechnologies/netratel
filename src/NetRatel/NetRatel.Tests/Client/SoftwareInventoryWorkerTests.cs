@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using AwesomeAssertions;
 using NetRatel.Client.Service.Gateway;
@@ -98,6 +99,63 @@ public sealed class SoftwareInventoryWorkerTests
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
     }
+
+    [Fact]
+    public async Task Overload_headers_space_retries_and_keep_the_pending_chunk_until_acknowledged()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "netratel-software-" + Guid.NewGuid().ToString("N"));
+        var session = new GatewayPresenceSession(7, Guid.NewGuid(), 1, Guid.NewGuid());
+        var id = Guid.NewGuid();
+        var clock = new FastClock();
+        var collector = new Collector();
+        var workRequests = 0;
+        var uploads = 0;
+        var pending = Path.Combine(directory, "software-inventory", "7-" + session.AgentId.ToString("N"), "pending.json");
+        try
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var http = new HttpClient(new Handler(async (request, ct) =>
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/work"))
+                {
+                    if (++workRequests == 1) return Json(new SoftwareScanWork(new(), id, null));
+                    Assert.False(File.Exists(pending));
+                    stop.Cancel();
+                    throw new OperationCanceledException(ct);
+                }
+                Assert.True(File.Exists(pending));
+                var chunk = await request.Content!.ReadFromJsonAsync<SoftwareChunkUpload>(cancellationToken: ct);
+                Assert.Equal(id, chunk!.CollectionId);
+                return ++uploads switch
+                {
+                    1 => new(HttpStatusCode.TooManyRequests) { Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(40)) } },
+                    2 => new(HttpStatusCode.ServiceUnavailable) { Headers = { RetryAfter = new RetryConditionHeaderValue(clock.GetUtcNow().AddSeconds(75)) } },
+                    3 => Json(new SoftwareChunkAcknowledgement(id, chunk.Index + 1, true, "Complete")),
+                    _ => Json(new SoftwareChunkAcknowledgement(id, chunk.Index, true, "Complete"))
+                };
+            })) { BaseAddress = new Uri("https://api.example") };
+            await new SoftwareInventoryWorker(http, directory, _ => { }, collector, clock: clock).RunAsync(session, "fixture", stop.Token);
+            Assert.Equal(4, uploads);
+            Assert.Equal(1, collector.Calls);
+            Assert.Contains(clock.Delays, delay => delay >= TimeSpan.FromSeconds(40) && delay < TimeSpan.FromSeconds(54));
+            Assert.Contains(clock.Delays, delay => delay >= TimeSpan.FromSeconds(75) && delay <= TimeSpan.FromSeconds(100));
+            Assert.Contains(clock.Delays, delay => delay >= TimeSpan.FromSeconds(20) && delay < TimeSpan.FromSeconds(27));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    private sealed class FastClock : TimeProvider
+    {
+        public List<TimeSpan> Delays { get; } = [];
+        public override DateTimeOffset GetUtcNow() => new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Delays.Add(dueTime);
+            return TimeProvider.System.CreateTimer(callback, state, TimeSpan.FromMilliseconds(1), period);
+        }
+    }
+
     private static HttpResponseMessage Json<T>(T data) => new(HttpStatusCode.OK) { Content = JsonContent.Create(data) };
     private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {

@@ -6,6 +6,11 @@ using System.Text.Json;
 
 namespace NetRatel.Shared.Contracts.SoftwareInventory;
 
+public static class SoftwareInventoryControl
+{
+    public const string WorkAvailableCapability = "software-inventory-work-v1";
+}
+
 public sealed record SoftwareInventoryPolicy(bool Enabled = true, int Interval = 7, string Unit = "days")
 {
     public void Validate()
@@ -60,7 +65,8 @@ public sealed record SoftwareScanDto(Guid CollectionId, string Status, DateTimeO
     DateTimeOffset? StartedAtUtc = null);
 public sealed record SoftwareInventoryStatus(int TenantId, Guid AgentId, DateTimeOffset? LastSuccessfulScanUtc,
     DateTimeOffset? NextDueUtc, SoftwareScanDto? LatestScan, SoftwareInventoryPolicy Policy, bool CanRefresh = false);
-public sealed record SoftwareScanWork(SoftwareInventoryPolicy Policy, Guid? CollectionId, DateTimeOffset? NextDueUtc);
+public sealed record SoftwareScanWork(SoftwareInventoryPolicy Policy, Guid? CollectionId, DateTimeOffset? NextDueUtc,
+    int? NextPollAfterSeconds = null);
 public sealed record SoftwareRefreshRequest(bool Force = true);
 public sealed record SoftwareChunkUpload(Guid CollectionId, int Index, int Count, bool Complete,
     string Os, DateTimeOffset DetectedAtUtc, IReadOnlyList<string> Errors, string Payload);
