@@ -10,6 +10,7 @@ const attachedMagic = 0x4e524833; // NRH3
 const pauseMagic = 0x4e525033; // NRP3
 const resumeMagic = 0x4e525633; // NRV3
 const telemetryMagic = 0x4e525433; // NRT3
+const qualityMagic = 0x4e525133; // NRQ3
 const recoveryBudgetMs = 60_000;
 
 export function recover() {
@@ -43,6 +44,9 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
 
     const context = canvas.getContext('2d', { alpha: false });
     const viewer = canvas.closest('.support-viewer') ?? canvas;
+    const qualitySelectors = [...viewer.querySelectorAll('[data-support-quality]')];
+    if (qualitySelectors.length) url.searchParams.set('quality', '1');
+    let quality = 0;
     const metrics = new Map([...viewer.querySelectorAll('[data-support-metric]')]
         .map(element => [element.dataset.supportMetric, element]));
     const lifetime = performance.now() + Math.max(0, remainingMs);
@@ -128,12 +132,29 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         }
     }
 
+    function sendQuality(peer = connection) {
+        if (!peer?.qualityEnabled || peer.socket.readyState !== WebSocket.OPEN) return;
+        const message = new DataView(new ArrayBuffer(5));
+        message.setUint32(0, qualityMagic);
+        message.setUint8(4, quality);
+        peer.socket.send(message.buffer);
+    }
+
+    function qualityChanged(event) {
+        const selected = Number(event.currentTarget.value);
+        if (!Number.isInteger(selected) || selected < 0 || selected > 3) return;
+        quality = selected;
+        for (const selector of qualitySelectors) selector.value = String(quality);
+        sendQuality();
+    }
+
     function retire(peer) {
         if (peer !== connection) return;
         connection = undefined;
         clearTimeout(peer.handshake);
         peer.socket.onopen = peer.socket.onmessage = peer.socket.onclose = peer.socket.onerror = null;
         if (peer.socket.readyState < WebSocket.CLOSING) peer.socket.close();
+        for (const selector of qualitySelectors) selector.hidden = true;
         clearFrame();
     }
 
@@ -210,8 +231,12 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
 
         const message = new DataView(buffer);
         const kind = message.getUint32(0);
-        if (kind === attachedMagic && buffer.byteLength === 4 && !peer.confirmed) {
+        if (kind === attachedMagic && !peer.confirmed &&
+            (buffer.byteLength === 4 || buffer.byteLength === 5 && message.getUint8(4) === 1)) {
             peer.confirmed = true;
+            peer.qualityEnabled = buffer.byteLength === 5;
+            for (const selector of qualitySelectors) selector.hidden = !peer.qualityEnabled;
+            if (quality !== 0) sendQuality(peer);
             peer.attachedAt = performance.now();
             clearTimeout(peer.handshake);
             attempt = 0;
@@ -435,6 +460,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         immersiveExit?.removeEventListener('click', exitImmersive);
         viewer.removeEventListener('keydown', immersiveKey, true);
         document.removeEventListener('fullscreenchange', fullscreenChanged);
+        for (const selector of qualitySelectors) selector.removeEventListener('change', qualityChanged);
         viewer.classList.remove('support-immersive', 'support-workspace-expanded');
         if (document.fullscreenElement === viewer) document.exitFullscreen?.().catch(() => {});
         delete canvas.dataset.viewerState;
@@ -451,6 +477,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     immersiveExit?.addEventListener('click', exitImmersive);
     viewer.addEventListener('keydown', immersiveKey, true);
     document.addEventListener('fullscreenchange', fullscreenChanged);
+    for (const selector of qualitySelectors) selector.addEventListener('change', qualityChanged);
     report('connecting');
     void connect();
 }

@@ -14,6 +14,7 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
     private RenderedFrame? _latest;
     private RenderedFrame? _previous;
     private long _lastRenderedSequence;
+    private RemoteSupportV3Quality? _quality;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     public bool HasFreshRender
@@ -24,6 +25,16 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
     public long LastRenderedSequence
     {
         get { lock (_gate) return _lastRenderedSequence; }
+    }
+
+    public RemoteSupportV3Quality? Quality
+    {
+        get { lock (_gate) return _quality; }
+    }
+
+    public void EnableQualitySelection()
+    {
+        lock (_gate) _quality = RemoteSupportV3Quality.Automatic;
     }
 
     public bool AllowsInput(RemoteSupportV3Input input)
@@ -70,6 +81,14 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
     {
         lock (_gate)
         {
+            if (message.Length == 5 && message.Span[..4].SequenceEqual("NRQ3"u8))
+            {
+                if (_quality is null || message.Span[4] > (byte)RemoteSupportV3Quality.HighClarity)
+                    throw new IOException("Invalid viewer quality selection.");
+                _quality = (RemoteSupportV3Quality)message.Span[4];
+                return;
+            }
+
             if (message.Length == VisibilityMessageBytes)
             {
                 var pause = message.Span[..4].SequenceEqual("NRP3"u8);

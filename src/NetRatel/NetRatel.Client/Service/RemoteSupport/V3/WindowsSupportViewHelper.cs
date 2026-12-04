@@ -144,7 +144,7 @@ internal static class WindowsSupportViewHelper
         return WindowsSupportViewPipe.TargetUnavailableExitCode;
     }
 
-    private static async Task RespondToCreditsAsync(Stream pipe, ISupportDesktopCapture capture, CancellationToken ct)
+    private static async Task RespondToCreditsAsync(Stream pipe, WindowsSupportCapture capture, CancellationToken ct)
     {
         var request = new byte[1];
         var header = new byte[WindowsSupportViewPipe.FrameHeaderBytes];
@@ -155,16 +155,18 @@ internal static class WindowsSupportViewHelper
             while (!ct.IsCancellationRequested)
             {
                 await pipe.ReadExactlyAsync(request, ct).ConfigureAwait(false);
-                if (request[0] != WindowsSupportViewPipe.Capture) throw new IOException("Invalid capture credit.");
+                var quality = request[0] - WindowsSupportViewPipe.Capture;
+                if (quality is < 0 or > (int)RemoteSupportV3Quality.HighClarity)
+                    throw new IOException("Invalid capture credit.");
 
                 jpeg.SetLength(0);
                 jpeg.Position = 0;
                 var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                capture.Capture(jpeg);
+                var dimensions = capture.Capture(jpeg, (RemoteSupportV3Quality)quality);
                 ct.ThrowIfCancellationRequested();
                 BinaryPrimitives.WriteInt32LittleEndian(header, checked((int)jpeg.Length));
-                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), capture.Width);
-                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), capture.Height);
+                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), dimensions.Width);
+                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), dimensions.Height);
                 BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(12), timestamp);
                 await pipe.WriteAsync(header, ct).ConfigureAwait(false);
                 await pipe.WriteAsync(buffer.AsMemory(0, (int)jpeg.Length), ct).ConfigureAwait(false);

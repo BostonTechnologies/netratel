@@ -18,7 +18,8 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
     private static readonly TimeSpan FirstFrameTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan FrameProgressTimeout = TimeSpan.FromSeconds(8);
 
-    public async Task RunAsync(WebSocket socket, RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken stopping)
+    public async Task RunAsync(WebSocket socket, RemoteSupportV3LocalView view, RemoteSupportV3Login login, bool qualityRequested,
+        CancellationToken stopping)
     {
         using var activity = RemoteSupportV3Diagnostics.Activity.StartActivity("remote_support.viewer");
         activity?.SetTag("support.session.id", view.Session.Key.RemoteSupportSessionId);
@@ -41,6 +42,8 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
             }
 
             var flow = attachment.Flow;
+            var qualityEnabled = qualityRequested && view.Edge.AdaptiveCapture;
+            if (qualityEnabled) flow.EnableQualitySelection();
             receiver = ReceiveAsync(socket, flow, closed);
             if (!await IsAuthorizedAsync(view, login, closed.Token).ConfigureAwait(false))
             {
@@ -52,7 +55,8 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
             {
                 using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
                 confirmation.CancelAfter(HandshakeTimeout);
-                await socket.SendAsync("NRH3"u8.ToArray().AsMemory(), WebSocketMessageType.Binary, true, confirmation.Token)
+                var message = qualityEnabled ? "NRH3\u0001"u8.ToArray() : "NRH3"u8.ToArray();
+                await socket.SendAsync(message.AsMemory(), WebSocketMessageType.Binary, true, confirmation.Token)
                     .ConfigureAwait(false);
             }
 
@@ -176,6 +180,10 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
         var renderAckMs = 0u;
         var abandonedFrames = 0u;
         var recordedAbandoned = 0u;
+        var adaptiveQuality = new RemoteSupportV3AdaptiveQuality();
+        byte[]? lastRenderedJpegDigest = null;
+        var lastRenderedAt = 0L;
+        var lastRenderedGeneration = -1L;
         // One snapshot at a time. A visibility transition may abandon this
         // credit, but only an exact render acknowledgement commits readiness.
         var (kill, completion) = Source.UnfoldAsync<long, long>(0, async previous =>
@@ -185,8 +193,22 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 using var progress = CancellationTokenSource.CreateLinkedTokenSource(active.Token);
                 progress.CancelAfter(rendered ? FrameProgressTimeout : FirstFrameTimeout);
                 var requested = clock.GetTimestamp();
-                var frame = await media.RequestSnapshotAsync(epoch, sequence, progress.Token).ConfigureAwait(false);
+                var qualitySelection = flow.Quality;
+                var quality = qualitySelection == RemoteSupportV3Quality.Automatic
+                    ? adaptiveQuality.Current : qualitySelection ?? RemoteSupportV3Quality.Automatic;
+                var settings = RemoteSupportV3QualitySettings.For(quality);
+                var frame = await media.RequestSnapshotAsync(epoch, sequence, quality, progress.Token).ConfigureAwait(false);
                 var captureMs = (uint)clock.GetElapsedTime(requested).TotalMilliseconds;
+                var jpegDigest = qualitySelection.HasValue ? SHA256.HashData(frame.Jpeg.Span) : null;
+                if (jpegDigest is not null && lastRenderedJpegDigest is not null &&
+                    generation == lastRenderedGeneration && clock.GetElapsedTime(lastRenderedAt) < TimeSpan.FromSeconds(1.25) &&
+                    jpegDigest.AsSpan().SequenceEqual(lastRenderedJpegDigest))
+                {
+                    RemoteSupportV3Diagnostics.DuplicateFrames.Add(1);
+                    await Task.Delay(Pace(settings, frame.Jpeg.Length, TimeSpan.FromMilliseconds(500)), clock, active.Token)
+                        .ConfigureAwait(false);
+                    return Option<(long, long)>.Create((sequence, sequence));
+                }
                 var challenge = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(sizeof(long)));
                 var acknowledgement = flow.ExpectRender(generation, epoch, sequence, challenge, frame.DisplayGeneration);
                 if (acknowledgement is null)
@@ -218,6 +240,11 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 if (await acknowledgement.WaitAsync(progress.Token).ConfigureAwait(false))
                 {
                     renderAckMs = (uint)clock.GetElapsedTime(sending).TotalMilliseconds;
+                    lastRenderedJpegDigest = jpegDigest;
+                    lastRenderedAt = clock.GetTimestamp();
+                    lastRenderedGeneration = generation;
+                    if (qualitySelection == RemoteSupportV3Quality.Automatic)
+                        adaptiveQuality.Observe(captureMs + renderAckMs, frame.Jpeg.Length);
                     if (!rendered)
                     {
                         var render = await runtime.RouteAsync(view, epoch, RemoteSupportV3RelayAction.FirstRender, progress.Token)
@@ -230,7 +257,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 }
                 else abandonedFrames++;
 
-                var pace = TimeSpan.FromSeconds(Math.Max(0.2, frame.Jpeg.Length / 1_000_000d));
+                var pace = Pace(settings, frame.Jpeg.Length, TimeSpan.Zero);
                 await Task.Delay(pace, clock, active.Token).ConfigureAwait(false);
                 return Option<(long, long)>.Create((sequence, sequence));
             })
@@ -244,6 +271,10 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
             RemoteSupportV3Diagnostics.AbandonedFrames.Add(abandonedFrames - recordedAbandoned);
         }
     }
+
+    private static TimeSpan Pace(RemoteSupportV3QualitySettings settings, int bytes, TimeSpan minimum) =>
+        TimeSpan.FromSeconds(Math.Max(minimum.TotalSeconds, Math.Max(1.0 / settings.FramesPerSecond,
+            (double)bytes / settings.BytesPerSecond)));
 
     private static byte[] Telemetry(uint renderAckMs, uint captureMs, uint abandonedFrames)
     {

@@ -50,7 +50,8 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
             .ConfigureAwait(false);
         await using var authentication = await AgentGatewayAuthenticationLifetime.AttachAsync(
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
-        using var edge = runtime.RegisterAgent(client, agent, authentication.Token, input.Current.Hello.ForegroundInput) ??
+        using var edge = runtime.RegisterAgent(client, agent, authentication.Token,
+            input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture) ??
             throw new RpcException(new(StatusCode.ResourceExhausted, "Remote Support control admission is unavailable."));
 
         var writer = WriteCommandsAsync(edge, output);

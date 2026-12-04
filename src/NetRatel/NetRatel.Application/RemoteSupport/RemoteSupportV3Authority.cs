@@ -52,6 +52,8 @@ public sealed record RemoteSupportV3Session(
 {
     public const int ContractVersion = 3;
     public const int MaxReasonLength = 256;
+    public const int MaximumActiveSessions = 8;
+    public const int MaximumActiveSessionsPerTenant = 2;
     public static readonly TimeSpan PreparationAllowance = TimeSpan.FromSeconds(15);
 
     public bool IsTerminal => State is RemoteSupportV3State.Ended or RemoteSupportV3State.Denied
@@ -171,7 +173,8 @@ public enum RemoteSupportV3Disposition
     Missing,
     Rejected,
     Conflict,
-    TargetBusy
+    TargetBusy,
+    CapacityReached
 }
 
 public sealed record RemoteSupportV3Result(

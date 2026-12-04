@@ -98,6 +98,23 @@ Published `0.1.7-beta.12` baseline from `35bf7eb2a492087db8782cc164c47891605f275
 
 All four SPDX inventories contain SIPSorcery, SIPSorceryMedia.Abstractions, SIPSorceryMedia.FFmpeg (LGPL-2.1-only in the published SPDX), FFmpeg.AutoGen and System.Drawing.Common. The exact V3 archive, package graph, startup, installed/extracted bytes and idle CPU/RSS comparison are **NOT RUN**. [#442](https://github.com/BostonTechnologies/netratel/issues/442) recorded 80–100% host CPU with duplicate V2 same-session helpers. Reproduce that operational case with a packaged V3 candidate and verify single ownership, teardown and bounded retries. [#493](https://github.com/BostonTechnologies/netratel/issues/493) and [#486](https://github.com/BostonTechnologies/netratel/issues/486) retain the untrimmed client while native and AOT behavior remain separately gated.
 
+## Managed Windows Server access evaluation
+
+Windows Remote Desktop Services can establish a new authenticated Windows
+session on an enrolled Server Desktop Experience host. RD Gateway supports an
+HTTPS entry point and policies that authorize the connecting user and the exact
+destination separately. The session host remains on the private network and
+applies its normal Windows account authentication and session policy. Evaluate
+RDS licensing for the intended host and usage. [RDS roles](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-roles) · [Gateway resource policy](https://learn.microsoft.com/en-us/windows/win32/termserv/win32-tsgatewayresourceauthorizationpolicy) · [Licensing](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-client-access-license)
+
+The managed pilot remains unavailable until a gateway integration can enforce
+each NetRatel tenant, device and operator grant at connection time, bind the
+authorized Windows session to its lease and revoke that session independently.
+Acceptance requires an enrolled test server with no interactive user, step-up
+authentication, an ordinary Windows account sign-in, administration, explicit
+sign-out, and a revoke and expiry test. The attended helper stays scoped to an
+already logged-on, consenting user. [Managed pilot](https://github.com/BostonTechnologies/netratel/issues/969)
+
 ## Capability and evidence gates
 
 | Candidate scope | Acceptance status at ADR |

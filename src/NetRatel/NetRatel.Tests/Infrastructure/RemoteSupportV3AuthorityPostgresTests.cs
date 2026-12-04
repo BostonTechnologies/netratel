@@ -115,6 +115,29 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
     }
 
     [Fact]
+    public async Task Independent_requests_share_tenant_and_global_admission_limits()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var services = await CreateStoreAsync(token);
+        var store = services.GetRequiredService<IRemoteSupportV3LifecycleStore>();
+        var now = await store.GetTimeAsync(token);
+        var policy = new RemoteSupportV3Policy(RemoteSupportAccessMode.ViewOnly);
+        var tenant = await Task.WhenAll(Enumerable.Range(0, 4)
+            .Select(_ => store.OpenAsync(Candidate(Request(), now, policy), token)));
+        Assert.Equal(RemoteSupportV3Session.MaximumActiveSessionsPerTenant,
+            tenant.Count(result => result.Disposition == RemoteSupportV3Disposition.Applied));
+        Assert.Equal(2, tenant.Count(result => result.Disposition == RemoteSupportV3Disposition.CapacityReached));
+
+        var remaining = await Task.WhenAll(Enumerable.Range(50, 12)
+            .Select(id => store.OpenAsync(Candidate(Request() with { TenantId = id }, now, policy), token)));
+        Assert.Equal(RemoteSupportV3Session.MaximumActiveSessions - RemoteSupportV3Session.MaximumActiveSessionsPerTenant,
+            remaining.Count(result => result.Disposition == RemoteSupportV3Disposition.Applied));
+        Assert.Equal(6, remaining.Count(result => result.Disposition == RemoteSupportV3Disposition.CapacityReached));
+        var admitted = tenant.First(result => result.Disposition == RemoteSupportV3Disposition.Applied).Session!;
+        Assert.Equal(RemoteSupportV3Disposition.Duplicate, (await store.OpenAsync(admitted, token)).Disposition);
+    }
+
+    [Fact]
     public async Task Concurrent_reservation_and_lifecycle_commit_each_have_one_winner()
     {
         var token = TestContext.Current.CancellationToken;

@@ -8,6 +8,7 @@ namespace NetRatel.Infrastructure.Persistence;
 public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3PolicySource
 {
     private const string V3ActiveTargetConstraint = "UX_RemoteSupportV3_ActiveTarget";
+    private const long V3AdmissionLock = 5640016163497726771L;
 
     public async Task<RemoteSupportV3Policy> ReadAsync(int tenantId, Guid agentId, CancellationToken cancellationToken)
     {
@@ -43,6 +44,30 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        // Serialize only admission. Owner renewal, input, and media never take this lock.
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({V3AdmissionLock})", cancellationToken)
+            .ConfigureAwait(false);
+        var existing = await FindV3DuplicateAsync(db, candidate, cancellationToken).ConfigureAwait(false);
+        if (existing is not null) return existing;
+        var now = await GetDatabaseTimeAsync(db, cancellationToken).ConfigureAwait(false);
+        if (now >= candidate.ConsentDeadlineUtc) return new(RemoteSupportV3Disposition.Rejected);
+
+        var active = await db.RemoteSupportSessions.AsNoTracking()
+            .Where(row => row.ContractVersion == RemoteSupportV3Session.ContractVersion &&
+                row.TerminalAtUtc == null && row.ExpiresAtUtc > now &&
+                (row.V3RouteExpiresAtUtc == null || row.V3RouteExpiresAtUtc > now) &&
+                (row.V3ReconnectDeadlineUtc == null || row.V3ReconnectDeadlineUtc > now) &&
+                (row.State != nameof(RemoteSupportV3State.AwaitingConsent) || row.V3ConsentDeadlineUtc > now) &&
+                (row.State != nameof(RemoteSupportV3State.Preparing) ||
+                    row.V3ConsentDeadlineUtc > now - RemoteSupportV3Session.PreparationAllowance))
+            .Select(row => row.TenantId)
+            .Take(RemoteSupportV3Session.MaximumActiveSessions)
+            .ToArrayAsync(cancellationToken).ConfigureAwait(false);
+        if (active.Length >= RemoteSupportV3Session.MaximumActiveSessions ||
+            active.Count(tenantId => tenantId == candidate.Key.TenantId) >= RemoteSupportV3Session.MaximumActiveSessionsPerTenant)
+            return new(RemoteSupportV3Disposition.CapacityReached);
+
         var row = new RemoteSupportSessionRecord
         {
             Id = candidate.Key.RemoteSupportSessionId,
@@ -74,6 +99,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         try
         {
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return new(RemoteSupportV3Disposition.Applied, candidate);
         }
         catch (DbUpdateException exception) when (
@@ -81,22 +107,26 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
             DatabaseExceptionClassifier.IsUniqueViolation(exception, OpenRequestConstraint) ||
             DatabaseExceptionClassifier.IsUniqueViolation(exception, "PK_RemoteSupportSessions"))
         {
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
             db.ChangeTracker.Clear();
-            var existing = await V3Rows(db, candidate.Key).AsNoTracking()
-                .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-            if (existing is not null)
-            {
-                var snapshot = ToV3Session(existing);
-                return snapshot.OpenRequestId == candidate.OpenRequestId && snapshot.Operator == candidate.Operator &&
-                    snapshot.Target == candidate.Target && snapshot.Reason == candidate.Reason
-                    ? new(RemoteSupportV3Disposition.Duplicate, snapshot)
-                    : new(RemoteSupportV3Disposition.Rejected);
-            }
-
-            return DatabaseExceptionClassifier.IsUniqueViolation(exception, V3ActiveTargetConstraint)
+            return await FindV3DuplicateAsync(db, candidate, cancellationToken).ConfigureAwait(false) ??
+                (DatabaseExceptionClassifier.IsUniqueViolation(exception, V3ActiveTargetConstraint)
                 ? new(RemoteSupportV3Disposition.TargetBusy)
-                : new(RemoteSupportV3Disposition.Conflict);
+                : new(RemoteSupportV3Disposition.Conflict));
         }
+    }
+
+    private static async Task<RemoteSupportV3Result?> FindV3DuplicateAsync(OrchestratorDbContext db,
+        RemoteSupportV3Session candidate, CancellationToken cancellationToken)
+    {
+        var existing = await V3Rows(db, candidate.Key).AsNoTracking()
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (existing is null) return null;
+        var snapshot = ToV3Session(existing);
+        return snapshot.OpenRequestId == candidate.OpenRequestId && snapshot.Operator == candidate.Operator &&
+            snapshot.Target == candidate.Target && snapshot.Reason == candidate.Reason
+            ? new(RemoteSupportV3Disposition.Duplicate, snapshot)
+            : new(RemoteSupportV3Disposition.Rejected);
     }
 
     public async Task<RemoteSupportV3Result> CommitAsync(RemoteSupportV3Commit commit, CancellationToken cancellationToken)
