@@ -30,7 +30,7 @@
                 <MudButton Disabled="@_busy" OnClick="NavigateAsync">Go</MudButton>
                 <MudButton Disabled="@_busy" OnClick="RefreshAsync" StartIcon="@Icons.Material.Filled.Refresh">Refresh</MudButton>
                 <MudButton Disabled="@_busy" OnClick="UpAsync">Up</MudButton>
-                <MudButton Disabled="@_busy" OnClick="VolumesAsync">Allowed folders</MudButton>
+                <MudButton Disabled="@_busy" OnClick="VolumesAsync">Volumes</MudButton>
                 <MudButton OnClick="@(() => _view = _view == MudExFileGridView.Details ? MudExFileGridView.Tiles : MudExFileGridView.Details)">Details / tiles</MudButton>
             </MudStack>
             <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
@@ -140,7 +140,7 @@
                     <MudTabs><MudTabPanel Text="Preview">@PreviewContent(true)</MudTabPanel><MudTabPanel Text="Details">@DetailsContent()</MudTabPanel></MudTabs>
                 </MudHidden>
                 </div>
-                <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere">Browsing: @(_currentPath ?? "Allowed folders")</MudText>
+                <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere">Browsing: @(_currentPath ?? "Volumes")</MudText>
                 <MudText Typo="Typo.caption">@_selected.Count selected · immediate directory only · listing limit 4,096 · Full is read-only for file contents</MudText>
             }
         </div>
