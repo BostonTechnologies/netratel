@@ -58,6 +58,22 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.True(editor.Find("button[aria-label='Save tenant access']").HasAttribute("disabled"));
     }
 
+    [Fact]
+    public async Task Forbidden_save_keeps_the_unsaved_selection_and_shows_the_permission_error()
+    {
+        _clients.ForbidSave = true;
+        var editor = Render<RemoteSupportSettingsEditor>(parameters => parameters.Add(component => component.TenantId, 7));
+        Assert.Contains(editor.FindComponents<MudTooltip>(), tooltip => tooltip.Instance.Text == "Save tenant access");
+        await editor.InvokeAsync(() => editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.ValueChanged
+            .InvokeAsync(RemoteSupportAccessMode.AllDevicesViewOnly));
+        await editor.Find("button[aria-label='Save tenant access']").ClickAsync(new MouseEventArgs());
+
+        Assert.Contains("An instance administrator can manage Remote Support settings.", editor.Find("[role='status']").TextContent);
+        Assert.Null(_clients.Update);
+        Assert.Equal(RemoteSupportAccessMode.AllDevicesViewOnly, editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.Value);
+        Assert.False(editor.Find("button[aria-label='Save tenant access']").HasAttribute("disabled"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -162,6 +178,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     {
         public Guid TargetId { get; set; }
         public bool IsAdministrator { get; set; }
+        public bool ForbidSave { get; set; }
         public UpdateRemoteSupportSettings? Update { get; private set; }
         public HttpClient CreateClient(string name) => new(new Inventory(this)) { BaseAddress = new Uri("https://netratel.example") };
 
@@ -181,6 +198,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 {
                     if (request.Method == HttpMethod.Put)
                     {
+                        if (state.ForbidSave) return new(HttpStatusCode.Forbidden);
                         state.Update = await request.Content!.ReadFromJsonAsync<UpdateRemoteSupportSettings>(cancellationToken);
                         return new(HttpStatusCode.NoContent);
                     }
