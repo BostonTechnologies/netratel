@@ -353,6 +353,40 @@ the enrolled device and resulting Windows session. The
 [architecture decision](../adr/0008-attended-remote-support.md#remote-access-modes)
 describes the two paths and their acceptance criteria.
 
+### Dedicated managed desktop pilot
+
+Enable the pilot only after the installed Windows checks in
+[#913](https://github.com/BostonTechnologies/netratel/issues/913). Set
+`RemoteSupportV3__EnableManagedDesktopPilot=true` on the API and, with
+customer approval, `NetRatelCLIENT__RemoteSupportV3__ManagedDesktopOptIn=true`
+in the LocalSystem service environment on each designated Windows workstation.
+Set `NetRatelCLIENT__RemoteSupportV3__ManagedDesktopAccountSid` to its dedicated
+local or domain account SID. Read the SID on the workstation using `whoami /user`
+while signed in to that dedicated account. The Client checks the SID locally
+and publishes eligibility for matching logons. The pilot and device opt-in
+settings default to off.
+
+In Fleet, open Remote Support for that workstation and open its support settings.
+Sign in as an instance administrator through OIDC with recent MFA. Select the
+approved active Windows logon, enter the customer approval record reference and
+set the expiry and permitted operations. Sign-out or a change of Client service
+instance requires a new enrollment for the next logon. Revoking enrollment ends
+the associated managed view.
+
+An operator needs `remote-support.managed-desktop` for viewing and
+`remote-support.managed-desktop-control` for keyboard and mouse, and the
+enrollment must allow control. The trusted OIDC identity must have the
+`mfa` authentication method and an `auth_time` within the last five minutes.
+Choose **Managed desktop** in Fleet and enter the support reason. The helper
+shows the managed sharing indicator with local Stop before capturing. Opening
+or renewing the view checks the current enrolled logon and active operator.
+Windows secure desktop remains outside this mode.
+
+This mode uses an existing interactive logon on an enrolled dedicated
+workstation. Managed sign-in after reboot requires a separately authorized
+Windows session provider. [Managed desktop pilot](https://github.com/BostonTechnologies/netratel/issues/1022) ·
+[Managed Windows sign-in](https://github.com/BostonTechnologies/netratel/issues/969)
+
 ## RatelDesk connections
 
 Use [RatelDesk pairing](../integrations/rateldesk-pairing.md) to generate a code,

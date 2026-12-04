@@ -4,6 +4,7 @@ using Bunit;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
+using MudBlazor.Extensions;
 using MudBlazor.Services;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.RemoteSupport;
@@ -155,6 +156,32 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Managed_desktop_opens_the_enrolled_target_from_its_own_inventory()
+    {
+        _clients.ManagedDesktop = true;
+        _clients.TargetId = Guid.NewGuid();
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 },
+                { dialog => dialog.AgentId, _clients.TargetId },
+                { dialog => dialog.HostLabel, "Dedicated fixture desktop" }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ViewPolicyDisabled}']")));
+
+        await provider.InvokeAsync(() => provider.FindComponent<MudSelect<RemoteSupportV3AccessMode>>().Instance.ValueChanged
+            .InvokeAsync(RemoteSupportV3AccessMode.ManagedDesktop));
+        Assert.Equal(8, provider.FindComponent<MudSelect<int>>().Instance.GetState(select => select.Value));
+        await provider.InvokeAsync(() => provider.FindComponent<MudTextField<string>>().Instance.ValueChanged.InvokeAsync("Inspect the dedicated display"));
+        await provider.Find("[data-test='request-support-view']").ClickAsync(new MouseEventArgs());
+        var request = Assert.IsType<RemoteSupportV3OpenRequest>(_clients.Open);
+        Assert.Equal(RemoteSupportV3AccessMode.ManagedDesktop, request.AccessMode);
+        Assert.Equal(8, request.WindowsSessionId);
+        Assert.Equal(12, request.InventoryGeneration);
+    }
+
+    [Fact]
     public async Task View_only_session_shows_the_server_control_blocker_instead_of_hiding_the_action()
     {
         var provider = Render<MudDialogProvider>();
@@ -186,6 +213,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         public Guid TargetId { get; set; }
         public bool IsAdministrator { get; set; }
         public bool ForbidSave { get; set; }
+        public bool ManagedDesktop { get; set; }
+        public RemoteSupportV3OpenRequest? Open { get; private set; }
         public UpdateRemoteSupportSettings? Update { get; private set; }
         public HttpClient CreateClient(string name) => new(new Inventory(this)) { BaseAddress = new Uri("https://netratel.example") };
 
@@ -194,6 +223,15 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 var uri = request.RequestUri!;
+                if (uri.AbsolutePath.EndsWith("/sessions", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
+                {
+                    state.Open = await request.Content!.ReadFromJsonAsync<RemoteSupportV3OpenRequest>(cancellationToken);
+                    return Json(new RemoteSupportV3SessionView(Guid.NewGuid(), "Ended", "operator_stop",
+                        DateTimeOffset.UtcNow.AddMinutes(1), DateTimeOffset.UtcNow)
+                    {
+                        AccessMode = state.Open!.AccessMode
+                    });
+                }
                 if (uri.AbsolutePath.EndsWith("/events", StringComparison.Ordinal))
                     return new(HttpStatusCode.OK) { Content = new StringContent(string.Empty) };
                 if (uri.AbsolutePath == "/api/v2/access/self")
@@ -228,6 +266,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 return Json(inventory with
                 {
                     CanManagePolicy = state.IsAdministrator,
+                    ManagedDesktop = state.ManagedDesktop ? new(8, "Enrolled fixture logon") : null,
+                    ManagedDesktopInventoryGeneration = state.ManagedDesktop ? 12 : 0,
                     UnavailableModes = state.IsAdministrator
                         ? [
                             new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable),

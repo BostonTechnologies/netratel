@@ -1,3 +1,4 @@
+using System.Text.Json;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Application.RemoteSupport;
@@ -55,6 +56,7 @@ public sealed record RemoteSupportV3Session(
     public const int MaximumActiveSessions = 8;
     public const int MaximumActiveSessionsPerTenant = 2;
     public static readonly TimeSpan PreparationAllowance = TimeSpan.FromSeconds(15);
+    public Guid? ManagedDesktopEnrollmentId { get; init; }
 
     public bool IsTerminal => State is RemoteSupportV3State.Ended or RemoteSupportV3State.Denied
         or RemoteSupportV3State.Failed or RemoteSupportV3State.Expired;
@@ -68,6 +70,7 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
     public TimeSpan ConsentTimeout { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan ReconnectGrace { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan RouteLease { get; init; } = TimeSpan.FromSeconds(10);
+    public RemoteSupportV3ManagedDesktopEnrollment? ManagedDesktop { get; init; }
 
     public bool IsValid =>
         Lifetime >= TimeSpan.FromMinutes(1) && Lifetime <= TimeSpan.FromMinutes(30) &&
@@ -77,6 +80,13 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
 
     public bool AllowsView => IsValid && Mode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl;
     public bool AllowsControl => IsValid && Mode == RemoteSupportAccessMode.AttendedControl;
+    public bool AllowsViewFor(Guid? enrollmentId, RemoteSupportV3Target target, DateTimeOffset now) =>
+        enrollmentId is { } id ? IsValid && ManagedDesktop?.Matches(id, target, now) == true : AllowsView;
+
+    public bool AllowsControlFor(RemoteSupportV3Session session, DateTimeOffset now) =>
+        session.ManagedDesktopEnrollmentId is { } id
+            ? IsValid && ManagedDesktop is { AllowControl: true } enrollment && enrollment.Matches(id, session.Target, now)
+            : AllowsControl;
 
     public static bool IsDeviceMode(RemoteSupportAccessMode mode) => mode is
         RemoteSupportAccessMode.Disabled or RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl;
@@ -96,6 +106,35 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
     }
 }
 
+public sealed record RemoteSupportV3ManagedDesktopEnrollment(Guid Id, int WindowsSessionId, string LogonFingerprint,
+    bool AllowControl, DateTimeOffset ExpiresAtUtc)
+{
+    public const string PilotSetting = "RemoteSupportV3:EnableManagedDesktopPilot";
+
+    public bool Matches(Guid id, RemoteSupportV3Target target, DateTimeOffset now) =>
+        id != Guid.Empty && Id == id && now < ExpiresAtUtc && WindowsSessionId == target.WindowsSessionId &&
+        LogonFingerprint == target.LogonFingerprint;
+
+    public static RemoteSupportV3ManagedDesktopEnrollment? Read(string? json)
+    {
+        if (json is not { Length: > 0 and <= 1024 }) return null;
+        try
+        {
+            var enrollment = JsonSerializer.Deserialize<RemoteSupportV3ManagedDesktopEnrollment>(json);
+            return enrollment is { WindowsSessionId: > 0 } &&
+                enrollment.Id != Guid.Empty && RemoteSupportV3Protocol.ValidFingerprint(enrollment.LogonFingerprint)
+                ? enrollment : null;
+        }
+        catch (JsonException)
+        {
+            // An incomplete or corrupt enrollment grants no access.
+            return null;
+        }
+    }
+
+    public override string ToString() => nameof(RemoteSupportV3ManagedDesktopEnrollment);
+}
+
 public interface IRemoteSupportV3PolicySource
 {
     Task<RemoteSupportV3Policy> ReadAsync(int tenantId, Guid agentId, CancellationToken cancellationToken);
@@ -110,6 +149,7 @@ public sealed record OpenRemoteSupportV3(
     RemoteSupportV3Target Target,
     string Reason)
 {
+    public Guid? ManagedDesktopEnrollmentId { get; init; }
     public override string ToString() => nameof(OpenRemoteSupportV3);
 }
 
@@ -121,7 +161,8 @@ public enum RemoteSupportV3AgentAction
     Suspend,
     Reconnect,
     Stop,
-    Fail
+    Fail,
+    ManagedReady
 }
 
 public enum RemoteSupportV3RelayAction

@@ -7,6 +7,7 @@ using Akka.Cluster;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.API.Security;
 using NetRatel.API.Security.Local;
 using NetRatel.Akka.Configuration;
 using NetRatel.Application.Presence;
@@ -42,6 +43,17 @@ internal sealed class RemoteSupportV3Admission(
 
     public Task<string?> PolicyBlockerAsync(ClientKey client, CancellationToken ct) =>
         GetPolicyBlockerAsync(client, control: false, ct);
+
+    public bool ManagedDesktopPilotEnabled => bool.TryParse(configuration[RemoteSupportV3ManagedDesktopEnrollment.PilotSetting],
+        out var enabled) && enabled;
+
+    public async Task<string?> GatewayPolicyBlockerAsync(ClientKey client, bool managedCapable, CancellationToken ct)
+    {
+        var blocker = await PolicyBlockerAsync(client, ct).ConfigureAwait(false);
+        if (blocker == RemoteSupportV3Readiness.ViewPolicyDisabled && managedCapable && ManagedDesktopPilotEnabled)
+            return await GetViewerOriginAsync(ct).ConfigureAwait(false) is null ? "invalid_viewer_origin" : null;
+        return blocker;
+    }
 
     private async Task<string?> GetPolicyBlockerAsync(ClientKey client, bool control, CancellationToken ct)
     {
@@ -151,6 +163,43 @@ internal sealed class RemoteSupportV3Admission(
 
         return await HasControlPermissionAsync(login, client, ct).ConfigureAwait(false);
     }
+
+    public async Task<RemoteSupportV3ManagedDesktopEnrollment?> GetManagedDesktopEnrollmentAsync(
+        RemoteSupportV3Login login, ClientKey client, bool control, CancellationToken ct)
+    {
+        if (!ManagedDesktopPilotEnabled || !HasManagedStepUp(login) ||
+            !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
+            return null;
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
+        if (!await access.AuthorizeAsync(login.Principal, control ? NetRatelPermissions.RemoteSupportManagedDesktopControl
+                : NetRatelPermissions.RemoteSupportManagedDesktop, client.TenantId, ct).ConfigureAwait(false))
+            return null;
+
+        var current = await policy.ReadAsync(client.TenantId, client.AgentId, ct).ConfigureAwait(false);
+        return current.ManagedDesktop is { } enrolled && enrolled.ExpiresAtUtc > clock.GetUtcNow() &&
+            (!control || enrolled.AllowControl) ? enrolled : null;
+    }
+
+    public bool HasManagedStepUp(RemoteSupportV3Login login) => OidcStepUp.HasRecentMfa(login.Principal, clock);
+
+    public async Task<bool> IsSessionAuthorizedAsync(RemoteSupportV3Login login, ClientKey client,
+        RemoteSupportV3Session session, bool control, CancellationToken ct)
+    {
+        if (session.ManagedDesktopEnrollmentId is not { } id)
+            return control ? await IsControlAuthorizedAsync(login, client, ct).ConfigureAwait(false) :
+                await AllowsViewAsync(client, ct).ConfigureAwait(false) && await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false);
+
+        var enrollment = await GetManagedDesktopEnrollmentAsync(login, client, control, ct).ConfigureAwait(false);
+        return enrollment?.Matches(id, session.Target, clock.GetUtcNow()) == true;
+    }
+
+    public async Task<bool> AllowsAgentControlAsync(ClientKey client, RemoteSupportV3Session session, CancellationToken ct) =>
+        session.ManagedDesktopEnrollmentId is { }
+            ? (await policy.ReadAsync(client.TenantId, client.AgentId, ct).ConfigureAwait(false))
+                .AllowsControlFor(session, clock.GetUtcNow())
+            : await ControlPolicyBlockerAsync(client, ct).ConfigureAwait(false) is null;
 
     // Status callers use this after establishing the caller's access to the view.
     public async Task<bool> HasControlPermissionAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)

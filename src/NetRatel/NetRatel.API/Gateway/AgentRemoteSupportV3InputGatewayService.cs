@@ -22,15 +22,18 @@ internal sealed class AgentRemoteSupportV3InputGatewayService(RemoteSupportV3Run
 
         var (client, agent) = await RemoteSupportV3GatewayAdmission.RequireAsync(hello.Presence, context, admission)
             .ConfigureAwait(false);
-        if (await admission.ControlPolicyBlockerAsync(client, context.CancellationToken).ConfigureAwait(false) is not null ||
-            runtime.FindView(new(client.TenantId, client.AgentId, sessionId)) is not { } view ||
+        if (runtime.FindView(new(client.TenantId, client.AgentId, sessionId)) is not { } view ||
+            !await admission.AllowsAgentControlAsync(client, view.Session, context.CancellationToken).ConfigureAwait(false) ||
             view.ClaimControl(agent, controllerId, hello.RouteEpoch, hello.AttachGrant) is not { } attempt)
             throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support input attachment refused."));
 
         await using var authentication = await AgentGatewayAuthenticationLifetime.AttachAsync(
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(authentication.Token, attempt.Token);
-        var lifetime = await runtime.DecideControlAsync(view, attempt, agent, hello.LocallyApproved, stop.Token).ConfigureAwait(false);
+        var allowed = view.Session.ManagedDesktopEnrollmentId is { } enrolled
+            ? !hello.LocallyApproved && hello.ManagedDesktopEnrollmentId == enrolled.ToString("D")
+            : hello.LocallyApproved && hello.ManagedDesktopEnrollmentId.Length == 0;
+        var lifetime = await runtime.DecideControlAsync(view, attempt, agent, allowed, stop.Token).ConfigureAwait(false);
         if (lifetime is not { } remaining)
         {
             attempt.Connection.TrySetResult(null);

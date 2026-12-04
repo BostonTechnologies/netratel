@@ -392,6 +392,116 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     }
 
     [Fact]
+    public async Task ManagedDesktopRequiresSeparateEnrollmentAndRevokesItsExactGatewayView()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(20));
+        var ct = budget.Token;
+        var client = new ClientKey(TenantId, Guid.NewGuid());
+        var agent = new RemoteSupportV3Agent(Guid.NewGuid(), 13);
+        var system = ActorSystem.Create("managed-desktop-enrollment-test");
+        try
+        {
+            await using var app = await BuildAppAsync(client, agent, system, ct, RemoteSupportAccessMode.Disabled,
+                managedDesktop: true);
+            var access = Assert.IsType<TestOperatorAccess>(app.Services.GetRequiredService<IEffectiveAccessService>());
+            using var http = app.GetTestClient();
+            http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+            var instance = Guid.NewGuid();
+            http.DefaultRequestHeaders.Add("X-NetRatel-Viewer-Instance", instance.ToString("D"));
+            var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
+            var enrollmentPath = path + "/managed-desktop-enrollment";
+            using var channel = GrpcChannel.ForAddress(http.BaseAddress!, new GrpcChannelOptions { HttpClient = http });
+            var gateway = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
+            using var control = gateway.Connect(cancellationToken: ct);
+            var inventory = new RemoteSupportV3WindowsInventory { Generation = 1 };
+            inventory.Targets.Add(new RemoteSupportV3WindowsTarget
+            {
+                SessionId = 2, Label = "Dedicated test desktop", LogonFingerprint = new string('A', 64),
+                ManagedDesktopEligible = true
+            });
+            inventory.Targets.Add(new RemoteSupportV3WindowsTarget { SessionId = 3, Label = "Other test desktop", LogonFingerprint = new string('B', 64) });
+            await control.RequestStream.WriteAsync(new()
+            {
+                Hello = new()
+                {
+                    Version = 3, ConnectionId = agent.ConnectionId.ToString("D"),
+                    ConnectionEpoch = (ulong)agent.ConnectionEpoch, ManagedDesktop = true
+                }
+            }, ct);
+            await PublishInventoryAsync();
+            var enrollmentRequest = new RemoteSupportV3EnrollDesktopRequest(2, inventory.Generation,
+                "TEST-APPROVAL", true, DateTimeOffset.UtcNow.AddHours(1), null);
+            using (var denied = await http.PutAsJsonAsync(enrollmentPath, enrollmentRequest, ct))
+                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            http.DefaultRequestHeaders.Add("X-Test-Step-Up", "mfa");
+            using (var otherAccount = await http.PutAsJsonAsync(enrollmentPath, enrollmentRequest with { WindowsSessionId = 3 }, ct))
+                Assert.Equal(HttpStatusCode.Conflict, otherAccount.StatusCode);
+            using (var created = await http.PutAsJsonAsync(enrollmentPath, enrollmentRequest, ct))
+            {
+                Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+                var enrollment = Assert.IsType<RemoteSupportV3DesktopEnrollmentView>(
+                    await created.Content.ReadFromJsonAsync<RemoteSupportV3DesktopEnrollmentView>(ct));
+
+                using (var noRole = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(2), ct))
+                    Assert.Equal(HttpStatusCode.Conflict, noRole.StatusCode);
+                access.AllowManagedDesktop = true;
+                using (var otherLogon = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(3), ct))
+                    Assert.Equal(HttpStatusCode.Conflict, otherLogon.StatusCode);
+                using var opened = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(2), ct);
+                Assert.Equal(HttpStatusCode.Accepted, opened.StatusCode);
+                var session = Assert.IsType<RemoteSupportV3SessionView>(
+                    await opened.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct));
+                Assert.Equal(RemoteSupportV3AccessMode.ManagedDesktop, session.AccessMode);
+                Assert.Equal("Preparing", session.State);
+                var sessionPath = $"{path}/sessions/{session.Id:D}";
+                using var ticket = await http.PostAsync(sessionPath + "/viewer-ticket", null, ct);
+                var ws = app.GetTestServer().CreateWebSocketClient();
+                ws.ConfigureRequest = request =>
+                {
+                    request.Headers.Origin = Origin;
+                    request.Headers["X-Test-Login"] = OperatorSession;
+                    request.Headers["X-Test-Step-Up"] = "mfa";
+                };
+                using var viewer = await ws.ConnectAsync(new Uri($"ws://localhost{sessionPath}/viewer"), ct);
+                await AttachAsync(viewer, (await ticket.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct))!, ct);
+                Assert.True(await control.ResponseStream.MoveNext(ct));
+                var request = Assert.IsType<RemoteSupportV3ConsentRequest>(control.ResponseStream.Current.Request);
+                Assert.Equal(enrollment.Id.ToString("D"), request.ManagedDesktopEnrollmentId);
+                await control.RequestStream.WriteAsync(new()
+                {
+                    Status = new() { SessionId = request.SessionId, Stage = RemoteSupportV3AgentStage.ManagedReady }
+                }, ct);
+                Assert.True(await control.ResponseStream.MoveNext(ct));
+                Assert.NotNull(control.ResponseStream.Current.Media);
+
+                using var revoked = await http.DeleteAsync($"{enrollmentPath}?expectedEnrollmentId={enrollment.Id:D}", ct);
+                Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+                Assert.True(await control.ResponseStream.MoveNext(ct));
+                Assert.Equal(request.SessionId, control.ResponseStream.Current.StopSessionId);
+                await PublishInventoryAsync();
+                var after = await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>(path + "/inventory", ct);
+                Assert.False(after!.Available);
+                Assert.Null(after.ManagedDesktop);
+            }
+
+            RemoteSupportV3OpenRequest OpenRequest(int session) =>
+                new(Guid.NewGuid(), session, inventory.Generation, "Verify managed access", instance)
+                {
+                    AccessMode = RemoteSupportV3AccessMode.ManagedDesktop
+                };
+
+            async Task PublishInventoryAsync()
+            {
+                await control.RequestStream.WriteAsync(new() { Inventory = inventory }, ct);
+                Assert.True(await control.ResponseStream.MoveNext(ct));
+                Assert.True(control.ResponseStream.Current.Accepted);
+            }
+        }
+        finally { await system.Terminate(); }
+    }
+
+    [Fact]
     public async Task TwentyRequestsReleaseTheTargetAndAReplacementControlStreamUsesTheSamePresence()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -691,7 +801,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     }
 
     private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system,
-        CancellationToken ct, RemoteSupportAccessMode initialAccess)
+        CancellationToken ct, RemoteSupportAccessMode initialAccess, bool managedDesktop = false)
     {
         var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
         var builder = WebApplication.CreateBuilder();
@@ -700,6 +810,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
         builder.Configuration["Branding:SiteUrl"] = Origin;
+        builder.Configuration[RemoteSupportV3ManagedDesktopEnrollment.PilotSetting] = managedDesktop ? "true" : "false";
         builder.Services.Configure<DeploymentBrandingOptions>(builder.Configuration.GetSection(DeploymentBrandingOptions.SectionName));
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddNetRatelRemoteSupportLifecycle();
@@ -760,11 +871,19 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                     new("tenant_id", client.TenantId.ToString()), new("scope", "netratel:connect")
                 ], "TestAgent"));
             else if (http.Request.Headers.TryGetValue("X-Test-Login", out var login))
-                http.User = new(new ClaimsIdentity(
+            {
+                var identity = new ClaimsIdentity(
                 [
                     new("sub", "test-operator"), new("iss", Origin), new("sid", login.ToString()),
                     new("exp", DateTimeOffset.UtcNow.AddMinutes(10).ToUnixTimeSeconds().ToString())
-                ], "Oidc"));
+                ], "Oidc");
+                if (managedDesktop && http.Request.Headers["X-Test-Step-Up"] == "mfa")
+                {
+                    identity.AddClaim(new("amr", "mfa"));
+                    identity.AddClaim(new("auth_time", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()));
+                }
+                http.User = new(identity);
+            }
             await next();
         });
         app.UseWebSockets();
@@ -793,10 +912,13 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private sealed class TestOperatorAccess : IEffectiveAccessService
     {
         public bool AllowControl { get; set; } = true;
+        public bool AllowManagedDesktop { get; set; }
 
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult(principal.HasClaim("sub", "test-operator") && tenantId == TenantId &&
-                (permission == NetRatelPermissions.RemoteSupport || permission == NetRatelPermissions.RemoteSupportControl && AllowControl));
+                (permission == NetRatelPermissions.RemoteSupport || permission == NetRatelPermissions.RemoteSupportControl && AllowControl ||
+                    permission is NetRatelPermissions.RemoteSupportManagedDesktop or NetRatelPermissions.RemoteSupportManagedDesktopControl &&
+                    AllowManagedDesktop));
 
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

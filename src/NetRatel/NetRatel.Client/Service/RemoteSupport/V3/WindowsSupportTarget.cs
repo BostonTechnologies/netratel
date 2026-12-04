@@ -12,7 +12,7 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsSupportTarget
+internal sealed class WindowsSupportTarget(SecurityIdentifier? managedDesktopAccount = null)
 {
     private const int TokenLogonSid = 28;
     private const int InsufficientBuffer = 122;
@@ -44,7 +44,8 @@ internal sealed class WindowsSupportTarget
                     SessionId = session.Id,
                     Label = RemoteSupportV3Protocol.ValidText(label, RemoteSupportV3Protocol.MaximumLabelLength)
                         ? label! : $"Windows session {session.Id}",
-                    LogonFingerprint = Fingerprint(session.Id, logon)
+                    LogonFingerprint = Fingerprint(session.Id, logon),
+                    ManagedDesktopEligible = managedDesktopAccount?.Equals(logon.UserSid) == true
                 });
             }
 

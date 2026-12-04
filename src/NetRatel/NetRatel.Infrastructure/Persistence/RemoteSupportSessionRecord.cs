@@ -26,6 +26,7 @@ public sealed class RemoteSupportSessionRecord
     public DateTimeOffset? TerminalAtUtc { get; set; }
     public string? TerminalReasonCode { get; set; }
     public string? V3OperatorLoginSession { get; set; }
+    public Guid? V3ManagedDesktopEnrollmentId { get; set; }
     public string? V3LogonFingerprint { get; set; }
     public string? V3RequestReason { get; set; }
     public Guid? V3AgentConnectionId { get; set; }

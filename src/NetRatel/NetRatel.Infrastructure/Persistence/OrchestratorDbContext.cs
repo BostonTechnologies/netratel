@@ -291,6 +291,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         modelBuilder.Entity<Agent>(entity =>
         {
             entity.Property(x => x.RemoteSupportMode).IsConcurrencyToken();
+            entity.Property(x => x.ManagedDesktopEnrollmentJson).HasMaxLength(1024).IsConcurrencyToken();
             entity.ToTable("Agents");
             entity.HasKey(x => x.Id);
             entity.HasQueryFilter(x => x.SupersededAtUtc == null && x.DeletedAtUtc == null);

@@ -22,7 +22,7 @@ internal static class RemoteSupportV3MediaClient
 {
     [SupportedOSPlatform("windows")]
     public static async Task RunAsync(Uri endpoint, GatewayPresenceSession presence, string accessToken,
-        RemoteSupportV3MediaGrant grant, Stream capture, Func<bool> targetIsCurrent, CancellationToken ct)
+        RemoteSupportV3MediaGrant grant, Stream capture, Func<bool> targetIsCurrent, bool managedDesktop, CancellationToken ct)
     {
         if (grant.RouteEpoch <= 0 || grant.Grant.Length != RemoteSupportV3Protocol.GrantBytes)
             throw new IOException("Invalid Remote Support route grant.");
@@ -35,7 +35,7 @@ internal static class RemoteSupportV3MediaClient
         using var call = client.Connect(RemoteSupportV3Client.RpcHeaders(presence, accessToken), cancellationToken: ct);
         await call.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia
         {
-            Hello = new() { Presence = RemoteSupportV3Client.ToHello(presence), Route = grant }
+            Hello = new() { Presence = RemoteSupportV3Client.ToHello(presence, managedDesktop), Route = grant }
         }, ct).ConfigureAwait(false);
 
         await RunCaptureStreamAsync(grant.RouteEpoch, capture, targetIsCurrent,

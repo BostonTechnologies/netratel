@@ -22,7 +22,7 @@ internal static class RemoteSupportV3GatewayAdmission
             throw new RpcException(new(StatusCode.InvalidArgument, "Invalid Remote Support presence envelope."));
 
         var client = new ClientKey(identity.TenantId, identity.AgentId);
-        if (await admission.PolicyBlockerAsync(client, context.CancellationToken).ConfigureAwait(false) is { } blocker)
+        if (await admission.GatewayPolicyBlockerAsync(client, hello.ManagedDesktop, context.CancellationToken).ConfigureAwait(false) is { } blocker)
         {
             admission.LogBlocker(client, blocker);
             throw new RpcException(new(StatusCode.PermissionDenied, blocker));
@@ -51,7 +51,7 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
         await using var authentication = await AgentGatewayAuthenticationLifetime.AttachAsync(
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
         using var edge = runtime.RegisterAgent(client, agent, authentication.Token,
-            input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture) ??
+            input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture, input.Current.Hello.ManagedDesktop) ??
             throw new RpcException(new(StatusCode.ResourceExhausted, "Remote Support control admission is unavailable."));
 
         logger.LogDebug("Remote Support V3 registered control connection {ConnectionId}, epoch {ConnectionEpoch}.",
@@ -92,7 +92,7 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
                     break;
                 }
                 var frame = input.Current;
-                if (await admission.PolicyBlockerAsync(client, edge.Token).ConfigureAwait(false) is { } blocker)
+                if (await admission.GatewayPolicyBlockerAsync(client, edge.ManagedDesktop, edge.Token).ConfigureAwait(false) is { } blocker)
                     throw new RpcException(new(StatusCode.PermissionDenied, blocker));
                 if (frame.Status is { } status)
                 {

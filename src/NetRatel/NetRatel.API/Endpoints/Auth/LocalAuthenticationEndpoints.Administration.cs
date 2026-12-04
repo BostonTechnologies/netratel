@@ -243,10 +243,7 @@ public static partial class LocalAuthenticationEndpoints
                     NormalizeAuthenticatorCode(request.AuthenticatorCode)).ConfigureAwait(false));
         }
 
-        var oidc = http.User.Identities.FirstOrDefault(identity => identity.IsAuthenticated && identity.AuthenticationType == "Oidc");
-        var now = clock.GetUtcNow().ToUnixTimeSeconds();
-        return oidc?.HasClaim("amr", "mfa") == true && long.TryParse(oidc.FindFirst("auth_time")?.Value, out var issued) &&
-            issued <= now && issued >= now - 300;
+        return OidcStepUp.HasRecentMfa(http.User, clock);
     }
 
     private static async Task<ActivationResponse> HandoffAsync(UserManager<LocalUser> users, LocalUser user, string purpose, HttpContext http)

@@ -809,6 +809,11 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastTokenIssuedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ManagedDesktopEnrollmentJson")
+                        .IsConcurrencyToken()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
                     b.Property<string>("MtlsThumbprint")
                         .HasColumnType("text");
 
@@ -7468,6 +7473,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<string>("V3LogonFingerprint")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("V3ManagedDesktopEnrollmentId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("V3OperatorLoginSession")
                         .HasMaxLength(256)

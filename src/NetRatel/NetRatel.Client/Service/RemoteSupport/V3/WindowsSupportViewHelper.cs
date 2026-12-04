@@ -17,14 +17,19 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 internal sealed record LocalViewRequest(int SessionId, string TargetLabel, string Operator, string Organization,
-    string Reason, int ConsentTimeoutSeconds, int LifetimeSeconds, bool InputAvailable = false);
+    string Reason, int ConsentTimeoutSeconds, int LifetimeSeconds, bool InputAvailable = false,
+    string ManagedDesktopEnrollmentId = "")
+{
+    public bool IsManagedDesktop => ManagedDesktopEnrollmentId.Length != 0;
+}
 
 internal enum LocalViewReply : byte
 {
     Allowed = 1,
     Denied,
     TargetUnavailable,
-    DesktopUnavailable
+    DesktopUnavailable,
+    ManagedAllowed
 }
 
 internal static class WindowsSupportViewPipe
@@ -87,8 +92,9 @@ internal static class WindowsSupportViewHelper
                 return await RejectAsync(pipe, LocalViewReply.DesktopUnavailable, session.Token).ConfigureAwait(false);
             session.CancelAfter(TimeSpan.FromSeconds(request.ConsentTimeoutSeconds));
             var started = Stopwatch.GetTimestamp();
-            var decision = await WindowsSupportUi.AskAsync(request, started, session.Token).ConfigureAwait(false);
-            if (decision != LocalViewReply.Allowed)
+            var decision = request.IsManagedDesktop ? LocalViewReply.ManagedAllowed
+                : await WindowsSupportUi.AskAsync(request, started, session.Token).ConfigureAwait(false);
+            if (decision is not (LocalViewReply.Allowed or LocalViewReply.ManagedAllowed))
                 return await RejectAsync(pipe, decision, session.Token).ConfigureAwait(false);
 
             var remaining = TimeSpan.FromSeconds(request.LifetimeSeconds) - Stopwatch.GetElapsedTime(started);
@@ -114,7 +120,8 @@ internal static class WindowsSupportViewHelper
                 }
 
                 var capture = new WindowsSupportCapture();
-                await pipe.WriteAsync(new[] { (byte)LocalViewReply.Allowed }, session.Token).ConfigureAwait(false);
+                // The persistent indicator must be visible before either mode can capture.
+                await pipe.WriteAsync(new[] { (byte)decision }, session.Token).ConfigureAwait(false);
                 if (control is not null)
                     input = WindowsSupportControlPipe.RunAsync(name, request, capture, control, session.Token);
                 streaming = RespondToCreditsAsync(pipe, capture, session.Token);
@@ -148,6 +155,8 @@ internal static class WindowsSupportViewHelper
 
     private static bool IsValid(LocalViewRequest request, int sessionId) =>
         request.SessionId == sessionId && request.ConsentTimeoutSeconds is > 0 and <= 1800 &&
+        (request.ManagedDesktopEnrollmentId == string.Empty ||
+         Guid.TryParseExact(request.ManagedDesktopEnrollmentId, "D", out var enrollment) && enrollment != Guid.Empty) &&
         request.LifetimeSeconds is > 0 and <= 1800 &&
         RemoteSupportV3Protocol.ValidText(request.TargetLabel, RemoteSupportV3Protocol.MaximumLabelLength) &&
         RemoteSupportV3Protocol.ValidText(request.Operator, RemoteSupportV3Protocol.MaximumLabelLength) &&

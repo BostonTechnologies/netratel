@@ -41,20 +41,20 @@ internal static class RemoteSupportV3Host
         : Task.FromResult(2);
 
     public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options,
-        bool serviceMode, Action<string> log)
+        bool serviceMode, Action<string> log, string? managedDesktopAccountSid)
     {
         if (!OperatingSystem.IsWindows()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
-        var result = CreateWindowsExtension(options, serviceMode, log);
+        var result = CreateWindowsExtension(options, serviceMode, log, managedDesktopAccountSid);
         log($"Remote Support V3 readiness={result.Readiness}.");
         return result;
     }
 
     [SupportedOSPlatform("windows")]
     private static (GatewayPresenceExtension? Gateway, string Readiness) CreateWindowsExtension(
-        GatewayClientOptions options, bool serviceMode, Action<string> log)
+        GatewayClientOptions options, bool serviceMode, Action<string> log, string? managedDesktopAccountSid)
     {
-        if (GetWindowsInstallationBlocker() is { } blocker) return (null, blocker);
+        if (GetWindowsInstallationBlocker(out var workstation) is { } blocker) return (null, blocker);
 
         using var identity = WindowsIdentity.GetCurrent();
         if (!serviceMode || !identity.IsSystem ||
@@ -67,17 +67,39 @@ internal static class RemoteSupportV3Host
         if (!WindowsSupportPackage.AllowDesktopExecution(image))
             return (null, RemoteSupportV3Readiness.UnsafeInstall);
 
-        var client = new RemoteSupportV3Client(endpoint, executable!, log);
+        var account = workstation && OperatingSystem.IsWindowsVersionAtLeast(10)
+            ? ReadManagedAccount(managedDesktopAccountSid) : null;
+        if (managedDesktopAccountSid is not null && account is null)
+            log("Warning: Remote Support V3 managed desktop requires a dedicated account SID on a supported workstation.");
+        var client = new RemoteSupportV3Client(endpoint, executable!, log, account);
         return (new(RemoteSupportV3Protocol.ViewCapability, client.RunForPresenceSessionAsync), readiness);
     }
 
     [SupportedOSPlatform("windows")]
-    private static string? GetWindowsInstallationBlocker()
+    private static SecurityIdentifier? ReadManagedAccount(string? value)
     {
+        if (value is not { Length: > 0 and <= 184 }) return null;
+        try
+        {
+            var sid = new SecurityIdentifier(value);
+            return sid.IsAccountSid() ? sid : null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string? GetWindowsInstallationBlocker(out bool workstation)
+    {
+        workstation = false;
         try
         {
             using var version = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-            return version?.GetValue("InstallationType") switch
+            var installation = version?.GetValue("InstallationType");
+            workstation = installation is "Client";
+            return installation switch
             {
                 "Client" or "Server" => null,
                 string { Length: > 0 } => RemoteSupportV3Readiness.UnsupportedWindowsInstallation,

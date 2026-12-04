@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.Versioning;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -15,9 +16,11 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
-internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executable, Action<string> log)
+internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executable, Action<string> log,
+    SecurityIdentifier? managedDesktopAccount)
 {
-    private readonly WindowsSupportTarget _targets = new();
+    private readonly WindowsSupportTarget _targets = new(managedDesktopAccount);
+    private bool ManagedDesktopEnabled { get; } = managedDesktopAccount is not null;
     private RemoteSupportV3WindowsInventory _inventory = new();
     private int _helperInUse;
 
@@ -58,7 +61,8 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         var control = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
         using var call = control.Connect(RpcHeaders(presence, accessToken), cancellationToken: stopped.Token);
         using var writer = new RemoteSupportV3ControlWriter(call.RequestStream, stopped.Token);
-        await writer.SendAsync(new() { Hello = ToHello(presence) }, stopped.Token).ConfigureAwait(false);
+        var hello = ToHello(presence, ManagedDesktopEnabled);
+        await writer.SendAsync(new() { Hello = hello }, stopped.Token).ConfigureAwait(false);
         var publisher = PublishInventoryAsync(writer.SendAsync, presence, stopped.Token);
         ActiveView? view = null;
         Task<bool>? pendingRead = null;
@@ -109,7 +113,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Request when view is null:
                         var request = command.Request;
-                        view = new(request.SessionId, stopped.Token);
+                        view = new(request.SessionId, request.ManagedDesktopEnrollmentId, stopped.Token);
                         view.Completion = RunViewAsync(view, request, presence, accessToken, writer.SendAsync, stopped.Token);
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Media when view?.Id == command.Media.SessionId:
@@ -274,6 +278,10 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
     {
         var ct = view.Token;
         var inventory = Volatile.Read(ref _inventory);
+        var managed = view.ManagedDesktopEnrollmentId.Length > 0;
+        if (managed && (!ManagedDesktopEnabled || request.Target?.ManagedDesktopEligible != true ||
+            !Guid.TryParseExact(view.ManagedDesktopEnrollmentId, "D", out var enrollment) || enrollment == Guid.Empty))
+            return (RemoteSupportV3AgentStage.TargetUnavailable, new(RemoteSupportV3ViewEndReason.AccessRefused));
         if (request.Target is not { } target || request.InventoryGeneration != inventory.Generation ||
             !inventory.Targets.Contains(target) || !Guid.TryParseExact(view.Id, "D", out var id) || id == Guid.Empty ||
             request.LifetimeSeconds is 0 or > 1800 || request.ConsentTimeoutSeconds is 0 or > 1800 ||
@@ -317,7 +325,8 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
             return (RemoteSupportV3AgentStage.TargetUnavailable, new(RemoteSupportV3ViewEndReason.Cancelled));
 
         await WindowsSupportViewPipe.WriteRequestAsync(pipe, new(target.SessionId, target.Label, request.OperatorName,
-            request.Organization, request.Reason, consentSeconds, lifetimeSeconds, request.InputAvailable), consent.Token).ConfigureAwait(false);
+            request.Organization, request.Reason, consentSeconds, lifetimeSeconds, request.InputAvailable,
+            view.ManagedDesktopEnrollmentId), consent.Token).ConfigureAwait(false);
         var reply = new byte[1];
         await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
         switch ((LocalViewReply)reply[0])
@@ -326,15 +335,18 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                 return (RemoteSupportV3AgentStage.DenyView, new(RemoteSupportV3ViewEndReason.Unspecified));
             case LocalViewReply.DesktopUnavailable:
                 return (RemoteSupportV3AgentStage.TargetUnavailable, new(RemoteSupportV3ViewEndReason.DesktopUnavailable));
-            case LocalViewReply.Allowed:
+            case LocalViewReply.Allowed when !managed:
+            case LocalViewReply.ManagedAllowed when managed:
                 break;
             default:
                 return (RemoteSupportV3AgentStage.TargetUnavailable, new(RemoteSupportV3ViewEndReason.HelperUnavailable));
         }
 
         consent.Token.ThrowIfCancellationRequested();
-        await ReportAsync(view.Id, RemoteSupportV3AgentStage.AllowView, send, ct).ConfigureAwait(false);
-        await ReportAsync(view.Id, RemoteSupportV3AgentStage.Ready, send, ct).ConfigureAwait(false);
+        if (!managed)
+            await ReportAsync(view.Id, RemoteSupportV3AgentStage.AllowView, send, ct).ConfigureAwait(false);
+        await ReportAsync(view.Id, managed ? RemoteSupportV3AgentStage.ManagedReady : RemoteSupportV3AgentStage.Ready,
+            send, ct).ConfigureAwait(false);
         var outcome = await RunApprovedViewAsync(view, helper, pipe, pipeName, logonSid, target, presence, accessToken).ConfigureAwait(false);
         return outcome.Reason switch
         {
@@ -378,7 +390,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
 
             try
             {
-                await RemoteSupportV3MediaClient.RunAsync(endpoint, presence, accessToken, grant, pipe, targetIsCurrent, ct)
+                await RemoteSupportV3MediaClient.RunAsync(endpoint, presence, accessToken, grant, pipe, targetIsCurrent, ManagedDesktopEnabled, ct)
                     .ConfigureAwait(false);
             }
             catch (RpcException exception) when (!ct.IsCancellationRequested && GatewayReconnectPolicy.IsRecoverable(exception))
@@ -400,13 +412,14 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         }
     }
 
-    internal static RemoteSupportV3Presence ToHello(GatewayPresenceSession presence) => new()
+    internal static RemoteSupportV3Presence ToHello(GatewayPresenceSession presence, bool managedDesktop) => new()
     {
         Version = RemoteSupportV3Protocol.Version,
         ConnectionId = presence.ConnectionId.ToString("D"),
         ConnectionEpoch = presence.ConnectionEpoch,
         ForegroundInput = true,
-        AdaptiveCapture = true
+        AdaptiveCapture = true,
+        ManagedDesktop = managedDesktop
     };
 
     internal static Metadata RpcHeaders(GatewayPresenceSession presence, string accessToken) =>
@@ -432,10 +445,11 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         }
     }
 
-    private sealed partial class ActiveView(string id, CancellationToken ct) : IDisposable
+    private sealed partial class ActiveView(string id, string managedDesktopEnrollmentId, CancellationToken ct) : IDisposable
     {
         private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         public string Id { get; } = id;
+        public string ManagedDesktopEnrollmentId { get; } = managedDesktopEnrollmentId;
         public CancellationToken Token => _stop.Token;
         public Channel<RemoteSupportV3MediaGrant> Grants { get; } = Channel.CreateBounded<RemoteSupportV3MediaGrant>(
             new BoundedChannelOptions(1) { SingleReader = true, SingleWriter = true });

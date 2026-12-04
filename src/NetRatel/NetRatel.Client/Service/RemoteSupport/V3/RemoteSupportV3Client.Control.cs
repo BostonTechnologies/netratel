@@ -59,7 +59,8 @@ internal sealed partial class RemoteSupportV3Client
         var reply = new byte[1];
         await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
         log($"Remote Support V3 input consent reply. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} decision={(LocalViewReply)reply[0]}.");
-        var allowed = reply[0] == (byte)LocalViewReply.Allowed;
+        var managed = offer.ManagedDesktopEnrollmentId.Length > 0;
+        var allowed = (LocalViewReply)reply[0] == (managed ? LocalViewReply.ManagedAllowed : LocalViewReply.Allowed);
         using var channel = GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
         {
             MaxSendMessageSize = 1024,
@@ -76,11 +77,12 @@ internal sealed partial class RemoteSupportV3Client
             {
                 Hello = new()
                 {
-                    Presence = ToHello(presence),
+                    Presence = ToHello(presence, ManagedDesktopEnabled),
                     SessionId = offer.SessionId,
                     ControllerId = offer.ControllerId,
                     RouteEpoch = offer.RouteEpoch,
-                    LocallyApproved = allowed,
+                    LocallyApproved = allowed && !managed,
+                    ManagedDesktopEnrollmentId = allowed && managed ? offer.ManagedDesktopEnrollmentId : string.Empty,
                     AttachGrant = offer.AttachGrant
                 }
             }, consent.Token).ConfigureAwait(false);
@@ -216,6 +218,7 @@ internal sealed partial class RemoteSupportV3Client
         public void QueueInput(RemoteSupportV3InputOffer offer)
         {
             if (offer.RouteEpoch <= 0 || offer.ConsentTimeoutSeconds is 0 or > 30 ||
+                offer.ManagedDesktopEnrollmentId != ManagedDesktopEnrollmentId ||
                 offer.AttachGrant.Length != RemoteSupportV3Protocol.GrantBytes ||
                 !Guid.TryParseExact(offer.ControllerId, "D", out var id) || id == Guid.Empty)
                 return;

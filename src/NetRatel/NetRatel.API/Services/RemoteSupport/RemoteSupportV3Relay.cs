@@ -130,9 +130,8 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
     }
 
     private async Task<bool> IsAuthorizedAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken ct) =>
-        !view.Edge.Token.IsCancellationRequested &&
-        await admission.AllowsViewAsync(view.Edge.Client, ct).ConfigureAwait(false) &&
-        await admission.IsAuthorizedAsync(login, view.Edge.Client, ct).ConfigureAwait(false) &&
+        !view.Edge.Token.IsCancellationRequested && view.HasCurrentManagedTarget() &&
+        await admission.IsSessionAuthorizedAsync(login, view.Edge.Client, view.Session, control: false, ct).ConfigureAwait(false) &&
         RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(view.Edge.Client, ct).ConfigureAwait(false), view.Edge.Agent);
 
     private async Task RenewAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, long epoch, TimeSpan duration,

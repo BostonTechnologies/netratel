@@ -112,16 +112,30 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
         CancellationToken cancellationToken)
     {
         var request = open.Request;
-        if (!policy.AllowsView || !RemoteSupportV3Transitions.IsValid(request) ||
+        if (!RemoteSupportV3Transitions.IsValid(request) ||
             open.Session.TenantId != request.TenantId || open.Session.AgentId != request.AgentId)
         {
             return new(RemoteSupportV3Disposition.Rejected);
         }
 
         var now = await store.GetTimeAsync(cancellationToken);
+        if (!policy.AllowsViewFor(request.ManagedDesktopEnrollmentId, request.Target, now))
+            return new(RemoteSupportV3Disposition.Rejected);
+        var managed = request.ManagedDesktopEnrollmentId.HasValue;
+        var expires = now + policy.Lifetime;
+        var readyBy = now + policy.ConsentTimeout;
+        if (managed && policy.ManagedDesktop is { } enrollment)
+        {
+            // The managed authorization ends with the exact enrollment.
+            expires = new[] { enrollment.ExpiresAtUtc, now.AddMinutes(5), expires }.Min();
+            readyBy = expires < now.AddSeconds(30) ? expires : now.AddSeconds(30);
+        }
         var candidate = new RemoteSupportV3Session(open.Session, request.RequestId, request.Operator, request.Agent,
-            request.Target, request.Reason, RemoteSupportV3State.AwaitingConsent, 2,
-            now, now, now + policy.Lifetime, now + policy.ConsentTimeout);
+            request.Target, request.Reason, managed ? RemoteSupportV3State.Preparing : RemoteSupportV3State.AwaitingConsent,
+            2, now, now, expires, readyBy)
+        {
+            ManagedDesktopEnrollmentId = request.ManagedDesktopEnrollmentId
+        };
         var result = await store.OpenAsync(candidate, cancellationToken);
         if (result is { Disposition: RemoteSupportV3Disposition.Duplicate, Session: { } replay })
         {

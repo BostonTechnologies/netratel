@@ -28,7 +28,8 @@ internal sealed partial class RemoteSupportV3Runtime
                 RouteEpoch = attempt.Epoch,
                 ControllerId = attempt.Id.ToString("D"),
                 ConsentTimeoutSeconds = (uint)remaining.TotalSeconds,
-                AttachGrant = attempt.AgentGrant()
+                AttachGrant = attempt.AgentGrant(),
+                ManagedDesktopEnrollmentId = view.Session.ManagedDesktopEnrollmentId?.ToString("D") ?? string.Empty
             }
         });
     }
@@ -114,7 +115,7 @@ internal sealed partial class RemoteSupportV3LocalView
         if (!Edge.AttendedInput) return RemoteSupportV3Readiness.ClientInputUnsupported;
         if (!Consent.InputAvailable) return RemoteSupportV3Readiness.ControlSessionRestartRequired;
         if (_controller is not null) return RemoteSupportV3Readiness.ControlInProgress;
-        return !Token.IsCancellationRequested && actor == Session.Operator && ViewerInstance.HasValue &&
+        return !Token.IsCancellationRequested && HasCurrentManagedTarget() && actor == Session.Operator && ViewerInstance.HasValue &&
             _attachment is { RouteEpoch: > 0 } attachment && attachment.RouteEpoch == RouteEpoch &&
             !attachment.MediaToken.IsCancellationRequested && attachment.Flow.HasFreshRender
             ? null : RemoteSupportV3Readiness.ControlSessionNotReady;
@@ -124,7 +125,7 @@ internal sealed partial class RemoteSupportV3LocalView
     {
         lock (_gate)
         {
-            if (agent != Session.Agent || _controller is not { } attempt || attempt.Token.IsCancellationRequested ||
+            if (agent != Session.Agent || !HasCurrentManagedTarget() || _controller is not { } attempt || attempt.Token.IsCancellationRequested ||
                 RouteEpoch != epoch || attempt.Epoch != epoch || attempt.Id != controllerId ||
                 _attachment != attempt.Attachment || !attempt.ClaimAgent(proof))
                 return null;

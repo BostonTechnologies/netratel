@@ -223,7 +223,8 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
     }
 
     private async Task<bool> IsAuthorizedAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken ct) =>
-        await admission.IsControlAuthorizedAsync(login, view.Edge.Client, ct).ConfigureAwait(false) &&
+        view.HasCurrentManagedTarget() &&
+        await admission.IsSessionAuthorizedAsync(login, view.Edge.Client, view.Session, control: true, ct).ConfigureAwait(false) &&
         RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(view.Edge.Client, ct).ConfigureAwait(false), view.Edge.Agent);
 
     private async Task ObserveReadAsync(Task read)
