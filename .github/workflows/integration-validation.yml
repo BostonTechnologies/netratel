@@ -259,7 +259,7 @@ jobs:
             --report-trx --report-trx-filename bridge.trx
           python3 tools/ci/verify-mtp-trx.py TestResults/mcp-campaign/bridge.trx
       - name: Install requested browser
-        if: inputs.suite == 'browser' || inputs.suite == 'upgrade-oidc'
+        if: inputs.suite == 'browser'
         run: pwsh src/NetRatel/NetRatel.Web.PlaywrightTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
       - name: Run ordinary browser and UX acceptance
         if: inputs.suite == 'browser'
