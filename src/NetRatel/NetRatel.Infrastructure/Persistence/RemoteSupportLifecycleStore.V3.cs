@@ -53,10 +53,10 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         var now = await GetDatabaseTimeAsync(db, cancellationToken).ConfigureAwait(false);
         if (now >= candidate.ConsentDeadlineUtc) return new(RemoteSupportV3Disposition.Rejected);
 
+        // An expired route can be reacquired while the same session is recoverable.
         var active = await db.RemoteSupportSessions.AsNoTracking()
             .Where(row => row.ContractVersion == RemoteSupportV3Session.ContractVersion &&
                 row.TerminalAtUtc == null && row.ExpiresAtUtc > now &&
-                (row.V3RouteExpiresAtUtc == null || row.V3RouteExpiresAtUtc > now) &&
                 (row.V3ReconnectDeadlineUtc == null || row.V3ReconnectDeadlineUtc > now) &&
                 (row.State != nameof(RemoteSupportV3State.AwaitingConsent) || row.V3ConsentDeadlineUtc > now) &&
                 (row.State != nameof(RemoteSupportV3State.Preparing) ||

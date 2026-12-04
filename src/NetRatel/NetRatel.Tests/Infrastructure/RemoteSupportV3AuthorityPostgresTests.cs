@@ -135,6 +135,17 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
         Assert.Equal(6, remaining.Count(result => result.Disposition == RemoteSupportV3Disposition.CapacityReached));
         var admitted = tenant.First(result => result.Disposition == RemoteSupportV3Disposition.Applied).Session!;
         Assert.Equal(RemoteSupportV3Disposition.Duplicate, (await store.OpenAsync(admitted, token)).Disposition);
+
+        await using var scope = services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        Assert.Equal(1, await db.RemoteSupportSessions.Where(row => row.Id == admitted.Key.RemoteSupportSessionId)
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(row => row.State, nameof(RemoteSupportV3State.Viewing))
+                .SetProperty(row => row.V3RouteOwner, Guid.NewGuid())
+                .SetProperty(row => row.V3RouteEpoch, 1L)
+                .SetProperty(row => row.V3RouteExpiresAtUtc, now.AddSeconds(-1)), token));
+        var beyondCapacity = Candidate(Request() with { TenantId = 80 }, now, policy);
+        Assert.Equal(RemoteSupportV3Disposition.CapacityReached, (await store.OpenAsync(beyondCapacity, token)).Disposition);
     }
 
     [Fact]
