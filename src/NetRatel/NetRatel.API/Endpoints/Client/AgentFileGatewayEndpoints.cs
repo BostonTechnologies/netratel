@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
 using NetRatel.API.Gateway;
+using NetRatel.API.Middleware;
+using NetRatel.API.Security.Authorization;
+using NetRatel.API.Security.Local;
 using NetRatel.Akka.Observability;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
@@ -58,7 +61,10 @@ public static partial class AgentFileGatewayEndpoints
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            var entries = await sessions.ListAsync(new ClientKey(tenantId, agentId), path, pageSize ?? DefaultPageSize, cancellationToken).ConfigureAwait(false);
+            var target = new ClientKey(tenantId, agentId);
+            var entries = await (IsInteractiveFileAccount(http)
+                ? sessions.ListAsync(target, path, pageSize ?? DefaultPageSize, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.ListAsync(target, path, pageSize ?? DefaultPageSize, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             var capabilities = sessions.GetAvailability(new ClientKey(tenantId, agentId))?.NegotiatedCapabilities ?? [];
             var canWrite = HasPermission(authorization.Access!, NetRatelPermissions.FileWrite);
@@ -146,7 +152,10 @@ public static partial class AgentFileGatewayEndpoints
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            operation = await sessions.ReadAsync(new ClientKey(tenantId, agentId), path, cancellationToken).ConfigureAwait(false);
+            var target = new ClientKey(tenantId, agentId);
+            operation = await (IsInteractiveFileAccount(context)
+                ? sessions.ReadAsync(target, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.ReadAsync(target, path, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             response.StatusCode = StatusCodes.Status200OK;
             response.ContentType = "application/octet-stream";
@@ -221,7 +230,10 @@ public static partial class AgentFileGatewayEndpoints
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            await sessions.WriteAsync(new ClientKey(tenantId, agentId), path, http.Request.Body, cancellationToken).ConfigureAwait(false);
+            var target = new ClientKey(tenantId, agentId);
+            await (IsInteractiveFileAccount(http)
+                ? sessions.WriteAsync(target, path, http.Request.Body, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.WriteAsync(target, path, http.Request.Body, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             return Results.Ok(new GatewayFileSystemWriteResponse(tenantId, agentId, path, Authority));
         }
@@ -290,7 +302,7 @@ public static partial class AgentFileGatewayEndpoints
             var target = new ClientKey(tenantId, agentId);
             // The selected existing parent is the physical boundary for a UI/CLI
             // folder operation. The native agent resolves links at that machine.
-            var policy = new GatewayFileAccessPolicy([parent]);
+            var policy = new GatewayFileAccessPolicy([parent]) { UseNativeRoots = IsInteractiveFileAccount(http) };
             if (operation == "create_directory")
                 await sessions.CreateDirectoryAsync(target, path, policy, cancellationToken).ConfigureAwait(false);
             else
@@ -331,6 +343,18 @@ public static partial class AgentFileGatewayEndpoints
         return agent is null || agent.TenantId != tenantId || agent.AgentId != agentId || agent.DeletedAtUtc is not null
             ? (null, Results.NotFound()) : (access, null);
     }
+
+    // The transport mode is selected solely from authenticated server-side
+    // identity, after target RBAC. No path, header or request body can opt in.
+    private static bool IsInteractiveFileAccount(HttpContext http) =>
+        IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(http.User) &&
+        !http.Items.ContainsKey(McpOperatorDelegationMiddleware.HttpContextItemKey) &&
+        !http.User.HasClaim("auth_mode", "machine_token") &&
+        !http.User.HasClaim("token_use", "system") &&
+        !http.User.HasClaim("idtyp", "app") &&
+        !http.User.HasClaim(claim => claim.Type == "agent_id") &&
+        http.User.Identities.ToArray() is [var identity] && identity.IsAuthenticated &&
+        (identity.AuthenticationType == "Oidc" || identity.AuthenticationType == LocalAuthenticationOptions.Scheme);
 
     private static bool HasPermission(EffectiveAccessSnapshot access, string permission) =>
         access.IsLegacyOperator || access.IsInstanceAdministrator || access.Permissions.Contains(permission);
