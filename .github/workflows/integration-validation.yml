@@ -184,14 +184,14 @@ jobs:
           python3 tools/ci/measure-stdio-publish.py --source . \
             --state-root "$RUNNER_TEMP/stdio-assessment" --evidence TestResults/stdio-assessment
       - name: Restore and build selected test assembly
-        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser' || inputs.suite == 'upgrade-oidc'
+        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
         shell: bash
         run: |
           set -euo pipefail
           case "$SUITE" in
             pairing) project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj ;;
             gateway|mcp-campaign) project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj ;;
-            browser|upgrade-oidc) project=src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj ;;
+            browser) project=src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj ;;
           esac
           dotnet restore "$project"
           dotnet build "$project" --configuration Release --no-restore
@@ -259,7 +259,7 @@ jobs:
             --report-trx --report-trx-filename bridge.trx
           python3 tools/ci/verify-mtp-trx.py TestResults/mcp-campaign/bridge.trx
       - name: Install requested browser
-        if: inputs.suite == 'browser' || inputs.suite == 'upgrade-oidc'
+        if: inputs.suite == 'browser'
         run: pwsh src/NetRatel/NetRatel.Web.PlaywrightTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
       - name: Run ordinary browser and UX acceptance
         if: inputs.suite == 'browser'
@@ -432,6 +432,14 @@ jobs:
               for name in ("api", "migrations", "web", "client"):
                   env.write(f"NETRATEL_UPGRADE_PRIOR_{name.upper()}_IMAGE={prior['images'][name]}\n")
           PY
+      - name: Check out separately pinned acceptance tooling
+        if: inputs.suite == 'release-images' || inputs.suite == 'upgrade-oidc' || (inputs.suite == 'native-client' && inputs.measurement_verify_run != '')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: native-upgrade-tooling
+          fetch-depth: 0
+          persist-credentials: false
       - name: Run the selected PostgreSQL upgrade helper
         if: inputs.suite == 'upgrade-local' || inputs.suite == 'upgrade-oidc'
         env:
@@ -441,14 +449,20 @@ jobs:
           set -euo pipefail
           case "$SUITE" in
             upgrade-local) bash tools/ci/smoke-postgresql-local-upgrade.sh ;;
-            upgrade-oidc) bash tools/ci/smoke-postgresql-oidc-upgrade.sh ;;
+            upgrade-oidc)
+              NETRATEL_UPGRADE_SOURCE_ROOT="$GITHUB_WORKSPACE" \
+              NETRATEL_UPGRADE_BROWSER_TEST_ROOT="$GITHUB_WORKSPACE/native-upgrade-tooling" \
+                bash native-upgrade-tooling/tools/ci/smoke-postgresql-oidc-upgrade.sh
+              ;;
           esac
       - name: Run selected source or release-image OIDC deployment
         if: (inputs.suite == 'deployment' && inputs.deployment_profile != 'http-host-setup' && inputs.deployment_profile != 'local' && inputs.deployment_profile != 'hybrid') || inputs.suite == 'release-images'
         env:
           NETRATEL_SMOKE_AUTH_ENVIRONMENT: Production
           GH_TOKEN: ${{ inputs.suite == 'deployment' && inputs.deployment_profile == 'oidc' && github.token || '' }}
-        run: bash tools/ci/smoke-oidc-compose.sh
+          NETRATEL_COMPOSE_SMOKE_SOURCE_ROOT: ${{ github.workspace }}
+          OIDC_SMOKE_TOOLING: ${{ inputs.suite == 'release-images' && 'native-upgrade-tooling' || '.' }}
+        run: bash "$OIDC_SMOKE_TOOLING/tools/ci/smoke-oidc-compose.sh"
       - name: Run current-source Local or Hybrid browser deployment
         if: inputs.suite == 'deployment' && (inputs.deployment_profile == 'local' || inputs.deployment_profile == 'hybrid')
         env:
@@ -470,13 +484,6 @@ jobs:
       - name: Run selected published HTTP MCP image smoke
         if: inputs.suite == 'release-images'
         run: bash tools/ci/smoke-mcp-http-image.sh
-      - name: Check out separately pinned native service acceptance tooling
-        if: inputs.suite == 'native-client' && inputs.measurement_verify_run != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: native-upgrade-tooling
-          fetch-depth: 0
       - name: Verify ordinary Actions candidate and prepare exact-source upgrade images
         if: inputs.suite == 'native-client' && inputs.measurement_verify_run != ''
         env:

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+tooling_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="${NETRATEL_COMPOSE_SMOKE_SOURCE_ROOT:-$tooling_root}"
 cd "$root"
 source "$root/tools/ci/chromium-nss-trust.sh"
 source "$root/tools/ci/oidc-smoke-claims.sh"
@@ -60,6 +61,9 @@ gateway_presence_response_path="$(mktemp)"
 command_response_path="$(mktemp)"
 source_images_override_path=""
 client_volume="${project}-client-state"
+client_protection_volume="${project}-client-protection"
+client_mounts=(--volume "${client_volume}:/var/lib/netratel" \
+  --volume "${client_protection_volume}:/etc/netratel/agent-protection")
 gateway_client="${project}-gateway-client"
 inventory_state_directory=/var/lib/netratel/state
 software_inventory_collection_id=
@@ -141,15 +145,16 @@ wait_for_status() {
 }
 
 run_browser_oidc_smoke() {
+  local browser_project="$tooling_root/src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj"
   local playwright_script proxy_address authorization_boundaries
   proxy_address="$(docker compose --project-name "$project" "${compose_args[@]}" port web-proxy 9444)"
   authorization_boundaries=false
   if [[ "$auth_environment" == Production ]]; then
     authorization_boundaries=true
   fi
-  dotnet restore src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj
-  dotnet build src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj --configuration Release --no-restore
-  playwright_script="src/NetRatel/NetRatel.Web.PlaywrightTests/bin/Release/net10.0/playwright.ps1"
+  dotnet restore "$browser_project"
+  dotnet build "$browser_project" --configuration Release --no-restore
+  playwright_script="$(dirname "$browser_project")/bin/Release/net10.0/playwright.ps1"
   [[ -f "$playwright_script" ]] || {
     echo "Playwright install script was not produced by the browser-smoke build." >&2
     return 1
@@ -167,7 +172,7 @@ run_browser_oidc_smoke() {
     XDG_DATA_HOME="$chromium_nss_xdg_data_home" \
     SSL_CERT_FILE="$trust_bundle_path" \
     NODE_EXTRA_CA_CERTS="$smoke_ca_certificate_path" \
-    dotnet test --project src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj \
+    dotnet test --project "$browser_project" \
       --configuration Release --no-build \
       --filter-class NetRatel.Web.PlaywrightTests.OidcComposeBrowserSmokeTests \
       --results-directory TestResults/oidc-compose --report-trx --report-trx-filename oidc-browser.trx
@@ -187,7 +192,7 @@ cleanup() {
   fi
   docker rm -f "$gateway_client" >/dev/null 2>&1 || true
   docker compose --project-name "$project" "${compose_args[@]}" down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
-  docker volume rm "$client_volume" >/dev/null 2>&1 || true
+  docker volume rm "$client_volume" "$client_protection_volume" >/dev/null 2>&1 || true
   cleanup_chromium_nss_trust || true
   unlink "$key_path" 2>/dev/null || true
   unlink "$cookie_jar" 2>/dev/null || true
@@ -371,10 +376,11 @@ start_gateway_client() {
   fi
   docker rm -f "$gateway_client" >/dev/null 2>&1 || true
   docker run --detach --name "$gateway_client" --network "${project}_default" \
-    --volume "${client_volume}:/var/lib/netratel" \
+    "${client_mounts[@]}" \
     --volume "${trust_bundle_path}:/run/netratel-smoke/ca-bundle.pem:ro" \
     --env SSL_CERT_FILE=/run/netratel-smoke/ca-bundle.pem \
     --env NetRatel_CLIENT_LOG_DIR=/var/lib/netratel/logs \
+    --env NetRatelCLIENT__NetRatel__Logging__MinimumLevel=Information \
     --env NetRatelCLIENT__Client__ApiBaseUrl=http://api:9222 \
     --env NetRatelCLIENT__Gateway__Endpoint=https://gateway:443 \
     "${inventory_configuration[@]}" \
@@ -1183,21 +1189,22 @@ enrollment_code="$(jq -r '.enrollmentCode // empty' <<<"$enrollment_response")"
 [[ -n "$enrollment_code" ]] || { echo "Compose smoke could not issue a short-lived enrollment code." >&2; exit 1; }
 
 docker volume create "$client_volume" >/dev/null
-# Docker creates named volumes as root-owned.  Prepare the disposable state
-# volume once so the published image still runs under its normal unprivileged
-# `netratel` account for enrollment, token renewal, and gateway presence.
-docker run --rm --user 0:0 --volume "${client_volume}:/var/lib/netratel" \
-  --entrypoint /bin/sh "$client_image" -c 'chown -R netratel:netratel /var/lib/netratel'
+docker volume create "$client_protection_volume" >/dev/null
+# Keep the protection key outside the agent state and carry it across container recreation.
+docker run --rm --user 0:0 "${client_mounts[@]}" --entrypoint /bin/sh "$client_image" -ceu '
+  chmod 700 /etc/netratel/agent-protection
+  chown -R netratel:netratel /var/lib/netratel /etc/netratel/agent-protection
+'
 stage="enrolling the disposable Client"
 if [[ "$mode" == source && -n "${NETRATEL_SOURCE_STACK_IMAGES:-}" ]]; then
   python3 tools/ci/record-stack-image-comparison.py readiness-start --results "$(dirname "$NETRATEL_SOURCE_STACK_IMAGES")"
 fi
-docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+docker run --rm --network "${project}_default" "${client_mounts[@]}" \
   "$client_image" --api http://api:9222 --enroll "$enrollment_code"
 record_client_acceptance enrollment
 stage="validating disposable Client authentication"
 set +e
-auth_check_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+auth_check_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
   "$client_image" --api http://api:9222 --auth-check 2>&1)"
 auth_check_status=$?
 set -e
@@ -1285,7 +1292,7 @@ docker rm -f "$gateway_client" >/dev/null
 if [[ -n "${NETRATEL_CLIENT_ARCHIVE_EVIDENCE:-}" ]]; then
   stage="validating persisted Client identity after restart"
   set +e
-  restart_auth_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  restart_auth_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$client_image" --api http://api:9222 --auth-check 2>&1)"
   restart_auth_status=$?
   set -e

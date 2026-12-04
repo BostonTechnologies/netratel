@@ -391,8 +391,9 @@ public sealed class OidcComposeBrowserSmokeTests
                     Assert.Equal(0, await page.Locator(".netratel-appbar-brand").CountAsync());
                     if (width >= 800)
                     {
-                        foreach (var heading in new[] { "Command", "Estate", "Signals" })
+                        foreach (var heading in new[] { "Command", "Signals" })
                             Assert.True(await page.Locator(".nav-section-heading", new PageLocatorOptions { HasText = heading }).IsVisibleAsync());
+                        await Assertions.Expect(navigation.GetByRole(AriaRole.Link, new() { Name = "Fleet", Exact = true })).ToBeVisibleAsync();
                     }
                 }
                 else if (width < 800)

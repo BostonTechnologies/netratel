@@ -3,6 +3,7 @@ set -euo pipefail
 
 harness_tools="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="${NETRATEL_UPGRADE_SOURCE_ROOT:-$(cd "$harness_tools/../.." && pwd)}"
+browser_project="${NETRATEL_UPGRADE_BROWSER_TEST_ROOT:-$root}/src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj"
 cd "$root"
 source "$root/tools/ci/chromium-nss-trust.sh"
 source "$root/tools/ci/oidc-smoke-claims.sh"
@@ -34,7 +35,12 @@ stage="initializing ${legacy_version} PostgreSQL/OIDC upgrade smoke"
 active_compose=()
 legacy_principal_count=""
 client_volume="${project}-client-state"
+client_protection_volume="${project}-client-protection"
+client_mounts=(--volume "${client_volume}:/var/lib/netratel" \
+  --volume "${client_protection_volume}:/etc/netratel/agent-protection")
 native_directory="$(mktemp -d)"
+native_protection_directory="$native_directory/protection"
+native_protection_key="$native_protection_directory/credential.key"
 native_user_created=false
 native_image_container=""
 upgrade_tenant_id=""
@@ -43,7 +49,6 @@ client_unit="netratel-client.service"
 updater_unit="netratel-update.service"
 native_services_installed=false
 native_acceptance_evidence="${NETRATEL_NATIVE_UPGRADE_EVIDENCE:-}"
-prior_expect_current_shell=false
 
 if [[ -n "$native_acceptance_evidence" ]]; then
   prior_expect_current_shell="${NETRATEL_UPGRADE_PRIOR_EXPECT_CURRENT_SHELL:?set NETRATEL_UPGRADE_PRIOR_EXPECT_CURRENT_SHELL}"
@@ -64,10 +69,34 @@ if (shell['sourceSha'] != publication['publicCommit'] or type(shell['expectCurre
         str(shell['expectCurrentShell']).lower() != os.environ['NETRATEL_UPGRADE_PRIOR_EXPECT_CURRENT_SHELL']):
     raise ValueError('Prior browser shell differs from its authenticated source classification')
 PY
+else
+  prior_revision="$(git rev-parse --verify "refs/tags/${legacy_version}^{commit}")"
+  mkdir -p TestResults/postgresql-oidc
+  python3 - "$harness_tools" "$prior_revision" > TestResults/postgresql-oidc/prior-browser-shell.json <<'PY'
+import json
+from pathlib import Path
+import runpy
+import sys
+classifier = runpy.run_path(str(Path(sys.argv[1]) / "prepare-native-upgrade-acceptance.py"))
+print(json.dumps(classifier["classify_prior_browser_shell"](Path.cwd(), sys.argv[2]), indent=2))
+PY
+  prior_expect_current_shell="$(jq -r .expectCurrentShell TestResults/postgresql-oidc/prior-browser-shell.json)"
 fi
 
 [[ -s "$bundle" ]] || { echo "NETRATEL_UPGRADE_COMPOSE_BUNDLE is missing: $bundle" >&2; exit 1; }
 [[ -s "$candidate_client_archive" ]] || { echo "The candidate Linux Client archive is missing." >&2; exit 1; }
+candidate_client_sha="$(awk -v name="${candidate_client_archive##*/}" '
+  $2 == name { count++; digest = $1 }
+  END { if (count != 1) exit 1; print digest }
+' "$(dirname "$candidate_client_archive")/SHA256SUMS")" || {
+  echo "The candidate Client archive requires exactly one checksum entry." >&2
+  exit 1
+}
+if [[ ! "$candidate_client_sha" =~ ^[0-9a-f]{64}$ ]] ||
+  ! printf '%s  %s\n' "$candidate_client_sha" "$candidate_client_archive" | sha256sum --check --status; then
+  echo "The candidate Client archive checksum is invalid." >&2
+  exit 1
+fi
 tar -xzf "$bundle" -C "$bundle_extract_directory"
 [[ -f "$bundle_extract_directory/compose.images.yaml" ]] || { echo "The extracted release bundle is missing compose.images.yaml." >&2; exit 1; }
 
@@ -105,7 +134,7 @@ cleanup() {
     "$smoke_ca_key_path" "$smoke_ca_certificate_path" "$tls_request_path" "$tls_extensions_path" 2>/dev/null || true
   unlink "${smoke_ca_certificate_path}.srl" 2>/dev/null || true
   unlink "$cookie_jar" 2>/dev/null || true
-  docker volume rm "$client_volume" >/dev/null 2>&1 || true
+  docker volume rm "$client_volume" "$client_protection_volume" >/dev/null 2>&1 || true
   if [[ -n "$native_image_container" ]]; then
     docker rm "$native_image_container" >/dev/null 2>&1 || true
   fi
@@ -229,7 +258,7 @@ run_browser_oidc_smoke() {
     NODE_EXTRA_CA_CERTS="$smoke_ca_certificate_path" \
     NETRATEL_BROWSER_SMOKE_EXPECTED_VERSION="$expected_version" \
     NETRATEL_BROWSER_SMOKE_EXPECT_CURRENT_SHELL="$expect_current_shell" \
-    dotnet test --project src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj \
+    dotnet test --project "$browser_project" \
       --configuration Release --no-build \
       --filter-class NetRatel.Web.PlaywrightTests.OidcComposeBrowserSmokeTests \
       --results-directory TestResults/postgresql-oidc --report-trx --report-trx-filename "$report_name"
@@ -340,12 +369,15 @@ enroll_legacy_client() {
   }
 
   docker volume create "$client_volume" >/dev/null
-  docker run --rm --user 0:0 --volume "${client_volume}:/var/lib/netratel" \
-    --entrypoint /bin/sh "$legacy_client_image" -c 'chown -R netratel:netratel /var/lib/netratel'
-  docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  docker volume create "$client_protection_volume" >/dev/null
+  docker run --rm --user 0:0 "${client_mounts[@]}" --entrypoint /bin/sh "$legacy_client_image" -ceu '
+    chmod 700 /etc/netratel/agent-protection
+    chown -R netratel:netratel /var/lib/netratel /etc/netratel/agent-protection
+  '
+  docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$legacy_client_image" --api http://api:9222 --enroll "$enrollment_code" >/dev/null
   set +e
-  auth_check_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  auth_check_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$legacy_client_image" --api http://api:9222 --auth-check 2>&1)"
   auth_check_status=$?
   set -e
@@ -359,7 +391,7 @@ enroll_legacy_client() {
 verify_legacy_client_after_upgrade() {
   local auth_check_output auth_check_status
   set +e
-  auth_check_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  auth_check_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$legacy_client_image" --api http://api:9222 --auth-check 2>&1)"
   auth_check_status=$?
   set -e
@@ -371,7 +403,7 @@ verify_legacy_client_after_upgrade() {
 }
 
 verify_native_legacy_client_after_upgrade() {
-  local machine_identity native_status agent_path identity_path
+  local native_status agent_path identity_path
   if id netratel >/dev/null 2>&1 || [[ -e /var/lib/netratel ]]; then
     echo "The disposable runner already has a netratel account or state directory." >&2
     return 1
@@ -380,37 +412,54 @@ verify_native_legacy_client_after_upgrade() {
   native_user_created=true
   chmod 755 "$native_directory"
   mkdir -p "$native_directory/app" "$native_directory/state"
+  sudo install -d -m 0700 -o netratel -g netratel "$native_protection_directory"
   native_image_container="$(docker create "$legacy_client_image")"
   docker cp "${native_image_container}:/app/." "$native_directory/app/"
   docker rm "$native_image_container" >/dev/null
   native_image_container=""
   sudo chown -R netratel:netratel "$native_directory/app"
   docker run --rm --volume "${client_volume}:/source:ro" \
-    --volume "${native_directory}/state:/target" alpine:3.22 \
-    sh -ceu 'cp -a /source/. /target/'
+    --volume "${client_protection_volume}:/protection-source:ro" \
+    --volume "${native_directory}/state:/target" \
+    --volume "${native_protection_directory}:/protection-target" alpine:3.22 sh -ceu '
+      cp -a /source/. /target/
+      if [ -e /protection-source/credential.key ]; then
+        test -f /protection-source/credential.key
+        test ! -L /protection-source/credential.key
+        umask 077
+        cp /protection-source/credential.key /protection-target/credential.key
+      fi
+    '
   agent_path="$(sudo find "$native_directory/state" -type f -name agent.dat -print -quit)"
   identity_path="$(sudo find "$native_directory/state" -type f -name .netratel-credential-machine-id -print -quit)"
-  [[ -n "$agent_path" && -n "$identity_path" ]] && sudo test -s "$agent_path" && sudo test -s "$identity_path" || {
-    echo "The published client state lacks an agent credential or persistent machine identity." >&2
-    echo "Credential candidates: $(sudo find "$native_directory/state" -type f -name agent.dat | wc -l); identity candidates: $(sudo find "$native_directory/state" -type f -name .netratel-credential-machine-id | wc -l)." >&2
+  [[ -n "$agent_path" ]] && sudo test -s "$agent_path" || {
+    echo "The published client state lacks its agent credential." >&2
     return 1
   }
   sudo cp "$agent_path" /var/lib/netratel/agent.dat
-  sudo cp "$identity_path" /var/lib/netratel/.netratel-credential-machine-id
-  sudo chown -R netratel:netratel /var/lib/netratel
-  machine_identity="$(sudo python3 - "$identity_path" <<'PY'
+  if [[ -n "$identity_path" ]]; then
+    sudo cp "$identity_path" /var/lib/netratel/.netratel-credential-machine-id
+    upgrade_machine_identity="$(sudo python3 - "$identity_path" <<'PY'
 from pathlib import Path
 import sys
 print(Path(sys.argv[1]).read_text(encoding="utf-8-sig").strip())
 PY
 )"
-  [[ -n "$machine_identity" ]] || {
-    echo "The persisted client machine identity is empty." >&2
-    return 1
-  }
-  upgrade_machine_identity="$machine_identity"
+  fi
+  sudo chown -R netratel:netratel /var/lib/netratel
+  if sudo test -e "$native_protection_key"; then
+    sudo chown netratel:netratel "$native_protection_key"
+  else
+    [[ -n "$upgrade_machine_identity" ]] || {
+      echo "The published client lacks its protection key or legacy machine identity." >&2
+      return 1
+    }
+    # A prior Client without a separate key can migrate its credentials during the update.
+    sudo -u netratel sh -ceu 'umask 077; head -c 32 /dev/urandom > "$1"' sh "$native_protection_key"
+  fi
   if sudo -u netratel env HOME=/var/lib/netratel \
-      "NetRatel_CREDENTIAL_MACHINE_ID=${machine_identity}" \
+      "NetRatel_CREDENTIAL_MACHINE_ID=$upgrade_machine_identity" \
+      "NetRatel_CREDENTIAL_PROTECTION_KEY_FILE=$native_protection_key" \
       "$native_directory/app/NetRatel.Client" --api "$api_url" --auth-check \
       >"$native_directory/native-auth-check.log" 2>&1; then
     native_status=0
@@ -460,10 +509,6 @@ exercise_server_offered_client_update() {
     return 1
   }
 
-  (
-    cd "$(dirname "$candidate_client_archive")"
-    sha256sum --check --status SHA256SUMS
-  ) || { echo "The candidate Client archive checksum is invalid." >&2; return 1; }
   candidate_zip="$native_directory/candidate-update.zip"
   python3 - "$candidate_client_archive" "$candidate_zip" <<'PY'
 import pathlib, shutil, stat, sys, tarfile, zipfile
@@ -506,11 +551,9 @@ PY
   install -m 0755 "$native_directory/app/updater/netratel-update.sh" "$updater_path"
   tar -xOzf "$candidate_client_archive" netratel-client-linux-x64/updater/repair-linux-updater.py \
     > "$native_directory/repair-linux-updater.py"
-  candidate_sha="$(sha256sum "$candidate_client_archive")"
-  candidate_sha="${candidate_sha%% *}"
   sudo install -d -o netratel -g netratel /var/lib/netratel/update
   sudo python3 "$native_directory/repair-linux-updater.py" \
-    --archive "$candidate_client_archive" --sha256 "$candidate_sha" \
+    --archive "$candidate_client_archive" --sha256 "$candidate_client_sha" \
     --updater "$updater_path" --lock /var/lib/netratel/update/update.lock
   ln -s "$native_directory/app" "$client_root/current"
   [[ ! -e /etc/sudoers.d/netratel-upgrade-smoke && ! -L /etc/sudoers.d/netratel-upgrade-smoke &&
@@ -545,6 +588,7 @@ netratel ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block --no-ask-passw
 SUDOERS
   sudo chmod 0440 /etc/sudoers.d/netratel-upgrade-smoke
   sudo visudo -cf /etc/sudoers.d/netratel-upgrade-smoke >/dev/null
+  # The app copied from the image defaults to container state. Point both services at the native update directory.
   sudo tee "/etc/systemd/system/$client_unit" >/dev/null <<UNIT
 [Unit]
 Description=Disposable NetRatel published Client upgrade smoke
@@ -565,10 +609,13 @@ Environment=DOTNET_ENVIRONMENT=Production
 Environment=DOTNET_RUNNING_IN_CONTAINER=false
 Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=$native_directory/bundle
 Environment=NetRatel_CREDENTIAL_MACHINE_ID=$upgrade_machine_identity
+Environment=NetRatel_CREDENTIAL_PROTECTION_KEY_FILE=$native_protection_key
 Environment=NetRatel_CLIENT_LOG_DIR=$native_directory/logs
+Environment=NetRatelCLIENT__NetRatel__Logging__MinimumLevel=Information
 Environment=NetRatelCLIENT__Client__ApiBaseUrl=$api_url
 Environment=NetRatelCLIENT__Client__AutoUpdate__Mode=Service
 Environment=NetRatelCLIENT__Client__AutoUpdate__Channel=$update_channel
+Environment=NetRatelCLIENT__Client__AutoUpdate__StateDirectory=/var/lib/netratel/update
 Environment=NetRatelCLIENT__Gateway__Endpoint=https://127.0.0.1:$NETRATEL_GATEWAY_TEST_PORT
 Environment=SSL_CERT_FILE=$smoke_ca_certificate_path
 
@@ -894,9 +941,9 @@ openssl pkcs12 -export -out "$tls_bundle_path" -inkey "$tls_key_path" -in "$tls_
 chmod 0644 "$agent_key_path" "$tls_key_path" "$tls_certificate_path" "$tls_bundle_path" "$smoke_ca_certificate_path"
 
 stage="building the OIDC browser probe"
-dotnet restore src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj
-dotnet build src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj --configuration Release --no-restore
-pwsh src/NetRatel/NetRatel.Web.PlaywrightTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
+dotnet restore "$browser_project"
+dotnet build "$browser_project" --configuration Release --no-restore
+pwsh "$(dirname "$browser_project")/bin/Release/net10.0/playwright.ps1" install --with-deps chromium
 
 stage="starting published ${legacy_version} PostgreSQL/OIDC images"
 configure_images "$legacy_api_image" "$legacy_migrations_image" "$legacy_web_image"
@@ -905,10 +952,11 @@ active_compose=("${legacy_compose[@]}")
 wait_for_migrations
 curl --retry 20 --retry-connrefused --fail --silent --show-error "http://127.0.0.1:${NETRATEL_OIDC_TEST_PORT}/isalive" >/dev/null
 wait_for_web
+stage="seeding the existing ${legacy_version} PostgreSQL OIDC principal fixture"
+seed_historical_oidc_principal
 stage="authenticating through the published ${legacy_version} OIDC browser journey"
 run_browser_oidc_smoke "$legacy_version" "$prior_expect_current_shell" previous-release-browser.trx
 stage="recording an existing ${legacy_version} PostgreSQL OIDC principal fixture"
-seed_historical_oidc_principal
 legacy_principal_count="$(durable_oidc_principal_count)"
 [[ "$legacy_principal_count" == 1 ]] || { echo "The historical PostgreSQL fixture did not retain exactly one external issuer/subject principal." >&2; exit 1; }
 stage="enrolling and authenticating a published ${legacy_version} Client"
