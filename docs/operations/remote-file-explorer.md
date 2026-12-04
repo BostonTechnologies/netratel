@@ -88,6 +88,10 @@ Pinned compatible packages are MudBlazor.Extensions 9.13.1, MudBlazor 9.14.0, Co
 
 ## Disposable owner retest
 
+Use matching Web and API builds with the existing shared authentication key ring. Connect a Windows and a Linux client that advertise protected-path support. Test a local account and an OIDC account where both sign-in methods are enabled. Use an instance administrator and a tenant-scoped account that has `file.read` on the test client.
+
+With `NetRatel:FileGateway:AllowedRoots` empty, open **Clients**, select the folder menu, then choose **Basic** and **Full**. Check **Volumes** for the client's available Windows drives or Unix `/`. Open a disposable directory through the tree or listing, type its absolute path, and navigate using Up and the Full breadcrumbs. Repeat with the API configured to allow only an unrelated directory. The same interactive paths should open in both cases.
+
 In a test Linux client's terminal:
 
 ```bash

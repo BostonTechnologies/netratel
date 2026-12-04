@@ -80,6 +80,7 @@ public static partial class AgentFileGatewayEndpoints
 
         var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
         var client = new ClientKey(tenantId, agentId);
+        var useNativeRoots = IsInteractiveFileAccount(http);
         var outcomes = new List<GatewayFileSystemMutationResult>();
         var stop = false;
         foreach (var item in items)
@@ -90,7 +91,7 @@ public static partial class AgentFileGatewayEndpoints
                 continue;
             }
             RemoteFilePath.TryGetDirectoryParent(item.Path, out var parent);
-            var policy = new GatewayFileAccessPolicy([parent]) { UseNativeRoots = IsInteractiveFileAccount(http) };
+            var policy = new GatewayFileAccessPolicy([parent]) { UseNativeRoots = useNativeRoots };
             using var activity = NetRatelAkkaTelemetry.StartAuthorityActivity(Feature, Authority, request.Operation, environment.EnvironmentName);
             activity?.SetTag("file.batch.items", items.Count);
             activity?.SetTag("enduser.id", http.User.Identity?.Name);

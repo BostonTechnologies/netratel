@@ -157,6 +157,8 @@ for Basic and Full Explorer. The gateway admits the selected native volume
 and the client enforces filesystem permissions, protected paths and link/root
 safety checks. No server folder allowlist is required for interactive accounts.
 Open the folder menu and select Basic or Full to browse the client's volumes.
+The Web and API services use the shared authentication key ring from the
+standard deployment to verify OIDC Web session credentials.
 
 For MCP and other noninteractive credential callers, set
 `NetRatel:FileGateway:AllowedRoots` on the API to the absolute directories

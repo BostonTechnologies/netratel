@@ -67,7 +67,8 @@ public sealed class FileGatewayOpenApiTests
             ("get", "/file", "FileReader"),
             ("put", "/file", "FileWriter"),
             ("post", "/directory", "FileWriter"),
-            ("delete", "/directory", "FileDeleter")
+            ("delete", "/directory", "FileDeleter"),
+            ("post", "/entries", AgentFileGatewayEndpoints.EntryMutationPolicy)
         })
         {
             var route = "/api/v2/agents/{tenantId:int}/{agentId:guid}/filesystem" + suffix;
@@ -83,8 +84,10 @@ public sealed class FileGatewayOpenApiTests
             var requirements = operation["security"]!.AsArray();
             requirements.Should().OnlyContain(requirement => requirement != null && requirement.AsObject().Count == 1,
                 "supported authentication schemes are independent alternatives");
+            string[] schemes = policy == AgentFileGatewayEndpoints.EntryMutationPolicy
+                ? ["Bearer", "LocalSession"] : ["Bearer", "LocalSession", "IntegrationCredential"];
             requirements.SelectMany(requirement => requirement!.AsObject().Select(pair => pair.Key))
-                .Should().BeEquivalentTo(["Bearer", "LocalSession", "IntegrationCredential"]);
+                .Should().BeEquivalentTo(schemes);
         }
     }
 

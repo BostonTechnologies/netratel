@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using NetRatel.Web.Services.Authentication;
 using Microsoft.Extensions.Logging;
+using NetRatel.ServiceDefaults;
 
 namespace NetRatel.Web.Services;
 
@@ -20,7 +21,8 @@ public sealed class UploadsApiClient : IDisposable, IUploadsApiClient
     public UploadsApiClient(
         WebGatewayOptions gatewayOptions,
         OperatorApiCredentialProvider credentials,
-        ILogger<TokenAuthorizationHandler> tokenLogger)
+        ILogger<TokenAuthorizationHandler> tokenLogger,
+        FileBrowserOidcCredential fileBrowserCredential)
     {
         // Base transport
         var sockets = new SocketsHttpHandler
@@ -33,7 +35,7 @@ public sealed class UploadsApiClient : IDisposable, IUploadsApiClient
 
         // Streaming bodies are sent once. A redirect is surfaced to the caller;
         // it must never buffer/reissue an upload or an uncertain mutation.
-        var authorized = new TokenAuthorizationHandler(tokenLogger)
+        var authorized = new TokenAuthorizationHandler(tokenLogger, fileBrowserCredential)
         {
             InnerHandler = sockets
         };

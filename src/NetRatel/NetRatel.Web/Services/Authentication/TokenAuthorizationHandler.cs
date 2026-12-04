@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
+using NetRatel.ServiceDefaults;
 
 namespace NetRatel.Web.Services.Authentication;
 
 /// <summary>Projects the request-scoped credential onto an API request for API-side validation.</summary>
-public sealed class TokenAuthorizationHandler(ILogger<TokenAuthorizationHandler> logger) : DelegatingHandler
+public sealed class TokenAuthorizationHandler(ILogger<TokenAuthorizationHandler> logger,
+    FileBrowserOidcCredential? fileBrowserCredential = null) : DelegatingHandler
 {
     private static readonly TimeSpan TokenRefreshBuffer = TimeSpan.FromMinutes(5);
 
@@ -39,7 +41,11 @@ public sealed class TokenAuthorizationHandler(ILogger<TokenAuthorizationHandler>
             {
                 request.Headers.Remove("Cookie");
                 request.Headers.Remove("X-NetRatel-Account-Request");
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential.Value);
+                var token = credential.IsOidcBrowserSession && fileBrowserCredential is not null &&
+                            FileBrowserOidcCredential.IsFileApiPath(request.RequestUri?.AbsolutePath)
+                    ? fileBrowserCredential.Wrap(credential.Value)
+                    : credential.Value;
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
             else
             {

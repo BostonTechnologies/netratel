@@ -450,7 +450,9 @@ recursively delete contents. Filesystem roots, approved roots, and final
 symlink/junction targets are protected from directory mutations.
 
 File operations use the following canonical tenant permissions, including
-their corresponding preview and confirmation operations:
+their corresponding preview and confirmation operations. CLI and stdio MCP
+file requests retain configured gateway roots and operation policy. A Web File
+Browser session uses its signed-in account's tenant and client RBAC.
 
 | Operation | Required application permissions |
 | --- | --- |

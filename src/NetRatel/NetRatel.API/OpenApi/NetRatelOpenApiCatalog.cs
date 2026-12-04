@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 using NetRatel.API.Endpoints;
+using NetRatel.API.Endpoints.Client;
 using NetRatel.API.Endpoints.Monitoring;
 using NetRatel.API.Endpoints.SystemPairing;
 using NetRatel.API.Security.Authorization;
@@ -38,6 +39,7 @@ public static partial class NetRatelOpenApiCatalog
             ["HttpHostSelfStatus"] = ["M2M", ServiceIdentityAuthenticationHandler.SchemeName],
             ["LocalUser"] = LocalSessionSchemes,
             ["InteractiveAccount"] = InteractiveAccountSchemes,
+            [AgentFileGatewayEndpoints.EntryMutationPolicy] = InteractiveAccountSchemes,
             ["ClientArtifactsUpload"] = ArtifactUploadSchemes,
             ["HealthRead"] = ArtifactUploadSchemes,
             ["ClientArtifactsDownload"] = ArtifactDownloadSchemes,

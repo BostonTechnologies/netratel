@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using NetRatel.API.Gateway;
 using NetRatel.API.Middleware;
+using NetRatel.API.Security;
 using NetRatel.API.Security.Authorization;
 using NetRatel.API.Security.Local;
 using NetRatel.Akka.Observability;
@@ -16,6 +18,7 @@ namespace NetRatel.API.Endpoints.Client;
 /// </summary>
 public static partial class AgentFileGatewayEndpoints
 {
+    internal const string EntryMutationPolicy = "FileEntryMutator";
     private const int DefaultPageSize = 128;
     private const string Authority = "akka";
     private const string Feature = "file-browser";
@@ -23,7 +26,8 @@ public static partial class AgentFileGatewayEndpoints
     public static IEndpointRouteBuilder MapAgentFileGatewayEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v2/agents/{tenantId:int}/{agentId:guid}/filesystem")
-            .WithTags("Gateway Filesystem");
+            .WithTags("Gateway Filesystem")
+            .AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
 
         group.MapGet("", ListAsync).RequireAuthorization("FileReader");
         group.MapGet("/file", ReadAsync).RequireAuthorization("FileReader");
@@ -32,11 +36,16 @@ public static partial class AgentFileGatewayEndpoints
         group.MapDelete("/directory", DeleteDirectoryAsync).RequireAuthorization("FileDeleter");
         group.MapGet("/stat", StatEntryAsync).RequireAuthorization("FileReader");
         group.MapGet("/roots", RootsAsync).RequireAuthorization("FileReader");
-        group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization();
+        group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization(EntryMutationPolicy);
         group.MapMethods("/content", ["GET", "HEAD"], ReadContentAsync).RequireAuthorization("FileReader");
         group.MapPut("/content", WriteContentAsync).RequireAuthorization("FileWriter");
         return app;
     }
+
+    // The handler checks the operation-specific grants after binding the batch.
+    internal static void ConfigureEntryMutationPolicy(AuthorizationPolicyBuilder policy) =>
+        policy.RequireAuthenticatedUser().RequireAssertion(context =>
+            IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(context.User));
 
     private static async Task<IResult> ListAsync(
         int tenantId,
@@ -335,6 +344,10 @@ public static partial class AgentFileGatewayEndpoints
     private static async Task<(EffectiveAccessSnapshot? Access, IResult? Rejection)> AuthorizeTargetAsync(
         int tenantId, Guid agentId, string permission, HttpContext http, IServiceProvider services, CancellationToken cancellationToken)
     {
+        if (http.Items.ContainsKey(McpOperatorDelegationMiddleware.HttpContextItemKey) ||
+            http.User.HasClaim("integration_credential_purpose", "http_mcp"))
+            return (null, Results.Forbid());
+
         var access = await services.GetRequiredService<IEffectiveAccessService>()
             .GetSnapshotAsync(http.User, tenantId, cancellationToken).ConfigureAwait(false);
         if (!HasPermission(access, permission)) return (null, Results.Forbid());
@@ -344,17 +357,15 @@ public static partial class AgentFileGatewayEndpoints
             ? (null, Results.NotFound()) : (access, null);
     }
 
-    // The transport mode is selected solely from authenticated server-side
-    // identity, after target RBAC. No path, header or request body can opt in.
     private static bool IsInteractiveFileAccount(HttpContext http) =>
         IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(http.User) &&
-        !http.Items.ContainsKey(McpOperatorDelegationMiddleware.HttpContextItemKey) &&
         !http.User.HasClaim("auth_mode", "machine_token") &&
         !http.User.HasClaim("token_use", "system") &&
         !http.User.HasClaim("idtyp", "app") &&
         !http.User.HasClaim(claim => claim.Type == "agent_id") &&
         http.User.Identities.ToArray() is [var identity] && identity.IsAuthenticated &&
-        (identity.AuthenticationType == "Oidc" || identity.AuthenticationType == LocalAuthenticationOptions.Scheme);
+        (identity.AuthenticationType == LocalAuthenticationOptions.Scheme ||
+         identity.AuthenticationType == "Oidc" && FileBrowserOidcAuthentication.HasSessionProof(http));
 
     private static bool HasPermission(EffectiveAccessSnapshot access, string permission) =>
         access.IsLegacyOperator || access.IsInstanceAdministrator || access.Permissions.Contains(permission);

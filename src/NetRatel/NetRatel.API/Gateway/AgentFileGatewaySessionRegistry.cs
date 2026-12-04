@@ -574,11 +574,9 @@ internal sealed class AgentFileGatewaySession(
     {
         RequireCapability("file-roots-v1");
         var entries = await ListCoreAsync("roots", "/", 128, accessPolicy, cancellationToken).ConfigureAwait(false);
-        // On existing agents, a foreign-platform candidate can resolve relative
-        // to the process directory (or duplicate the current Windows drive).
-        // Only return actual native volume roots, never such relative results.
+        // Accept only canonical volume roots from the existing roots response.
         return accessPolicy?.UseNativeRoots == true
-            ? entries.Where(entry => entry.IsDirectory && RemoteFilePath.IsRoot(entry.FullPath))
+            ? entries.Where(entry => entry.IsDirectory && GatewayFileRootPolicy.NativeVolumeCandidates.Contains(entry.FullPath, StringComparer.Ordinal))
                 .DistinctBy(entry => entry.FullPath, StringComparer.OrdinalIgnoreCase).ToArray()
             : entries;
     }

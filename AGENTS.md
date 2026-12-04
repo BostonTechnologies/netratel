@@ -23,6 +23,10 @@ the PR. See the [tooling guide](docs/integrations/dotnet-skills.md).
 
 The upstream specialist agents are assistant-specific and are not installed as part of this Codex skill copy.
 
+## Interactive filesystem authorization
+
+Interactive human filesystem access is governed by effective RBAC and authorized tenant/client targeting. MCP and noninteractive filesystem path restrictions must not be imposed on interactive human users. Introducing an additional interactive filesystem authorization prerequisite requires explicit owner approval.
+
 ## Flow Editor configuration
 
 - Keep node settings sidebars to compact summaries and simple fields. Use responsive, searchable, fullscreen-compatible management dialogs for large catalogues, multi-select sets and repeated complex forms. Stage changes locally with explicit Apply and Cancel.
