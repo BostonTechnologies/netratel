@@ -87,7 +87,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         return;
     }
 
-    if (OperatingSystem.IsWindows() && cliArgs.Any(argument => NetRatelWindowsServiceHost.RetiredSupportCommands.Contains(argument, StringComparer.OrdinalIgnoreCase)))
+    if (OperatingSystem.IsWindows() && cliArgs.Any(argument => RemoteDesktopUserHelperConstants.RetiredCommands.Contains(argument, StringComparer.OrdinalIgnoreCase)))
     {
         Console.Error.WriteLine("Remote Support V2 is retired. Use attended Remote Support in Fleet.");
         Environment.ExitCode = 2;
@@ -600,19 +600,6 @@ static Task<(bool IsValid, string Message)> ValidateApiBaseUrlAsync(string apiBa
         "ApiBaseUrl must be an absolute HTTP(S) URL without credentials."));
 }
 
-static string? GetArgValue(string[] args, string key)
-{
-    for (var i = 0; i < args.Length - 1; i++)
-    {
-        if (string.Equals(args[i], key, StringComparison.OrdinalIgnoreCase))
-        {
-            return args[i + 1];
-        }
-    }
-
-    return null;
-}
-
 static string ResolveExecutableDirectory(string fallback)
 {
     var processPath = Environment.ProcessPath;
@@ -833,20 +820,6 @@ else
 [SupportedOSPlatform("windows")]
 public sealed class NetRatelWindowsServiceHost : ServiceBase
 {
-    public static readonly string[] RetiredSupportCommands =
-    [
-        RemoteDesktopUserHelperConstants.RegistrationCommand,
-        "--remote-desktop-user-helper",
-        "--remote-desktop-helper",
-        "--remote-desktop-diagnostics",
-        "--remote-support-console-helper",
-        "--remote-support-session-inventory",
-        "--remote-support-helper-fix",
-        "--remote-support-firewall-fix",
-        "--remote-support-enable-software-sas",
-        "--sas-self-test"
-    ];
-
     public static readonly string[] UtilityArgs =
     [
         "--enroll",
@@ -859,7 +832,7 @@ public sealed class NetRatelWindowsServiceHost : ServiceBase
         RemoteSupportV3Host.LogonProbeCommand,
         RemoteSupportV3Host.HelperCommand,
         ClientOffboardingHelper.Command,
-        .. RetiredSupportCommands
+        .. RemoteDesktopUserHelperConstants.RetiredCommands
     ];
 
     private readonly Func<CancellationToken, Task> _runAsync;

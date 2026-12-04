@@ -17,7 +17,21 @@ internal static class RemoteDesktopUserHelperConstants
     public const string FullPipePath = @"\\.\pipe\netratel-remote-desktop-user-helper";
     public const string TaskName = "NetRatel.RemoteDesktop.UserHelper";
     public const string RunValueName = "NetRatel.RemoteDesktop.UserHelper";
-    public const string RegistrationCommand = "--register-remote-desktop-helper-task";
+    private const string RegistrationCommand = "--register-remote-desktop-helper-task";
+
+    internal static readonly string[] RetiredCommands =
+    [
+        RegistrationCommand,
+        "--remote-desktop-user-helper",
+        "--remote-desktop-helper",
+        "--remote-desktop-diagnostics",
+        "--remote-support-console-helper",
+        "--remote-support-session-inventory",
+        "--remote-support-helper-fix",
+        "--remote-support-firewall-fix",
+        "--remote-support-enable-software-sas",
+        "--sas-self-test"
+    ];
 }
 
 [SupportedOSPlatform("windows")]
