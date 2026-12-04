@@ -41,7 +41,7 @@ public sealed class RemoteFileStructureManager(GatewayFileSystemApiService gatew
             if (roots.Entries.Count > 0)
                 return roots.Entries.Select(entry => Node(entry)).ToHashSet();
 
-            RootsError = "No allowed folders are available on this client.";
+            RootsError = "No remote volumes are available on this client.";
         }
         catch (GatewayFileRootsException exception) when (exception.Code == "capability_unavailable" && CurrentPath.Length > 0)
         {
