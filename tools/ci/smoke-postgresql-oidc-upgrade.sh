@@ -48,7 +48,6 @@ client_unit="netratel-client.service"
 updater_unit="netratel-update.service"
 native_services_installed=false
 native_acceptance_evidence="${NETRATEL_NATIVE_UPGRADE_EVIDENCE:-}"
-prior_expect_current_shell=false
 
 if [[ -n "$native_acceptance_evidence" ]]; then
   prior_expect_current_shell="${NETRATEL_UPGRADE_PRIOR_EXPECT_CURRENT_SHELL:?set NETRATEL_UPGRADE_PRIOR_EXPECT_CURRENT_SHELL}"
@@ -69,6 +68,18 @@ if (shell['sourceSha'] != publication['publicCommit'] or type(shell['expectCurre
         str(shell['expectCurrentShell']).lower() != os.environ['NETRATEL_UPGRADE_PRIOR_EXPECT_CURRENT_SHELL']):
     raise ValueError('Prior browser shell differs from its authenticated source classification')
 PY
+else
+  prior_revision="$(git rev-parse --verify "refs/tags/${legacy_version}^{commit}")"
+  mkdir -p TestResults/postgresql-oidc
+  python3 - "$harness_tools" "$prior_revision" > TestResults/postgresql-oidc/prior-browser-shell.json <<'PY'
+import json
+from pathlib import Path
+import runpy
+import sys
+classifier = runpy.run_path(str(Path(sys.argv[1]) / "prepare-native-upgrade-acceptance.py"))
+print(json.dumps(classifier["classify_prior_browser_shell"](Path.cwd(), sys.argv[2]), indent=2))
+PY
+  prior_expect_current_shell="$(jq -r .expectCurrentShell TestResults/postgresql-oidc/prior-browser-shell.json)"
 fi
 
 [[ -s "$bundle" ]] || { echo "NETRATEL_UPGRADE_COMPOSE_BUNDLE is missing: $bundle" >&2; exit 1; }
