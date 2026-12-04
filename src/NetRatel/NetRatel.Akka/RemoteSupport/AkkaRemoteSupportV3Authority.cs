@@ -11,7 +11,7 @@ namespace NetRatel.Akka.RemoteSupport;
 
 internal sealed class RemoteSupportV3Region;
 
-internal abstract record RemoteSupportV3Envelope(RemoteSupportSessionKey Session) : IRemoteSupportSessionEnvelope;
+internal abstract record RemoteSupportV3Envelope(RemoteSupportSessionKey Session);
 
 internal sealed record OpenRemoteSupportV3ByKey(RemoteSupportSessionKey Session, OpenRemoteSupportV3 Request)
     : RemoteSupportV3Envelope(Session);

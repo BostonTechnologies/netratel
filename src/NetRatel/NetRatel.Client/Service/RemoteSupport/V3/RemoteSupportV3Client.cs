@@ -369,7 +369,8 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         Version = RemoteSupportV3Protocol.Version,
         ConnectionId = presence.ConnectionId.ToString("D"),
         ConnectionEpoch = presence.ConnectionEpoch,
-        ForegroundInput = true
+        ForegroundInput = true,
+        AdaptiveCapture = true
     };
 
     internal static Metadata RpcHeaders(GatewayPresenceSession presence, string accessToken) =>

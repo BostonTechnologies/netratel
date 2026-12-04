@@ -12,13 +12,17 @@ internal sealed class RemoteSupportV3AgentMediaConnection(
 {
     public CancellationToken Token => authenticated;
 
-    public async Task<RemoteSupportV3Jpeg> RequestSnapshotAsync(long epoch, long sequence, CancellationToken ct)
+    public async Task<RemoteSupportV3Jpeg> RequestSnapshotAsync(long epoch, long sequence, RemoteSupportV3Quality quality,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        await output.WriteAsync(new() { RouteEpoch = epoch, Sequence = sequence }, ct).ConfigureAwait(false);
+        await output.WriteAsync(new() { RouteEpoch = epoch, Sequence = sequence, Quality = (uint)quality }, ct).ConfigureAwait(false);
         if (!await input.MoveNext(ct).ConfigureAwait(false) || input.Current.Frame is not { } frame ||
             !RemoteSupportV3MediaWire.Accepts(frame, epoch, sequence))
             throw new IOException("The Client did not return a valid snapshot for its credit.");
+        var settings = RemoteSupportV3QualitySettings.For(quality);
+        if (frame.Width > settings.Width || frame.Height > settings.Height)
+            throw new IOException("The Client exceeded the requested capture dimensions.");
         return frame;
     }
 }

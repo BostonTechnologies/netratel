@@ -651,8 +651,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         {
             var store = services.GetRequiredService<RemoteSupportLifecycleStore>();
             var policy = services.GetRequiredService<IRemoteSupportV3PolicySource>();
-            var props = RemoteSupportSessionActor.V3Props(store, store, policy, TimeSpan.FromSeconds(3), false);
-            var router = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(store, null, props));
+            var props = RemoteSupportSessionActor.V3Props(store, policy, TimeSpan.FromSeconds(3), false);
+            var router = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(null, props));
             return new AkkaRemoteSupportV3Authority(new FixedRegion(router), store, TimeSpan.FromSeconds(3));
         });
         builder.Services.AddGrpc();

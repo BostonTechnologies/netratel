@@ -26,6 +26,7 @@ message RemoteSupportV3Presence {
   bool attended_input = 4;
   // Supports explicit foreground activation and a non-terminal input pause.
   bool foreground_input = 5;
+  bool adaptive_capture = 6;
 }
 
 message RemoteSupportV3AgentControl {
@@ -116,6 +117,7 @@ message RemoteSupportV3Jpeg {
 message RemoteSupportV3RenderCredit {
   int64 route_epoch = 1;
   int64 sequence = 2;
+  uint32 quality = 3;
 }
 
 message RemoteSupportV3InputOffer {

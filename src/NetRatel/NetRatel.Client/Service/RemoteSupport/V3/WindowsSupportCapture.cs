@@ -11,43 +11,26 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
-internal interface ISupportDesktopCapture
-{
-    void Capture(Stream jpeg);
-    uint Width { get; }
-    uint Height { get; }
-}
-
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsSupportCapture : ISupportDesktopCapture
+internal sealed class WindowsSupportCapture
 {
-    private readonly PrimaryDisplay _display;
+    private readonly PrimaryDisplay _display = ReadPrimaryDisplay();
     private readonly ImageCodecInfo _encoder = ImageCodecInfo.GetImageEncoders()
         .Single(encoder => encoder.FormatID == ImageFormat.Jpeg.Guid);
-
-    public WindowsSupportCapture()
-    {
-        _display = ReadPrimaryDisplay();
-        var scale = Math.Min(1, Math.Min(1920d / _display.Width, 1080d / _display.Height));
-        Width = (uint)Math.Max(1, (int)(_display.Width * scale));
-        Height = (uint)Math.Max(1, (int)(_display.Height * scale));
-        if (!RemoteSupportV3Protocol.ValidDimensions(Width, Height))
-            throw new IOException("The display size is unsupported.");
-    }
-
-    public uint Width { get; }
-    public uint Height { get; }
 
     internal void EnsureCurrent()
     {
         if (ReadPrimaryDisplay() != _display) throw new IOException("The approved display changed.");
     }
 
-    public void Capture(Stream jpeg)
+    public (uint Width, uint Height) Capture(Stream jpeg, RemoteSupportV3Quality quality)
     {
         EnsureCurrent();
-
-        using var bitmap = new Bitmap((int)Width, (int)Height, PixelFormat.Format24bppRgb);
+        var settings = RemoteSupportV3QualitySettings.For(quality);
+        var scale = Math.Min(1, Math.Min((double)settings.Width / _display.Width, (double)settings.Height / _display.Height));
+        var width = Math.Max(1, (int)(_display.Width * scale));
+        var height = Math.Max(1, (int)(_display.Height * scale));
+        using var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
         using (var graphics = Graphics.FromImage(bitmap))
         {
             var screen = GetDC(IntPtr.Zero);
@@ -58,7 +41,7 @@ internal sealed class WindowsSupportCapture : ISupportDesktopCapture
                 try
                 {
                     if (SetStretchBltMode(target, 4) == 0 ||
-                        !StretchBlt(target, 0, 0, (int)Width, (int)Height, screen, _display.Left, _display.Top,
+                        !StretchBlt(target, 0, 0, width, height, screen, _display.Left, _display.Top,
                             _display.Width, _display.Height, 0x00CC0020 | 0x40000000))
                         throw new Win32Exception(Marshal.GetLastWin32Error());
                 }
@@ -69,10 +52,9 @@ internal sealed class WindowsSupportCapture : ISupportDesktopCapture
 
         EnsureCurrent();
         using var parameters = new EncoderParameters(1);
-        // The repository already ships the Windows Imaging stack. Start with
-        // independent, low-latency JPEG snapshots and measure before tuning.
-        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 70L);
+        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, settings.JpegQuality);
         bitmap.Save(jpeg, _encoder, parameters);
+        return ((uint)width, (uint)height);
     }
 
     public static void EnterPhysicalPixelCoordinates()

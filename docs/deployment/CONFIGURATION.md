@@ -237,6 +237,17 @@ transport time covers the round trip between the relay and Client, including
 capture and JPEG encoding. Record measurements and any failed or unrun scenario
 with the exact released artifact identity. [Acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
 
+Matching Web, API and Client versions expose **Streaming quality** in the viewer
+toolbar. **Automatic** changes the capture size, JPEG quality and pacing based
+on recent frame bytes and acknowledgements. **Low bandwidth**, **Balanced**
+and **High clarity** hold the selected profile. The viewer still receives
+independent JPEG frames, with periodic fresh render acknowledgements when
+identical frames are skipped.
+
+The relay admits up to two active support sessions per tenant and eight overall.
+PostgreSQL applies these limits across concurrent requests. A capacity refusal
+leaves existing sessions active and releases the requesting operator to try again.
+
 For an online Client with an unavailable support control connection, correlate
 the browser session reference with Web and API logs. Look for a Client control
 transport end, a new gateway admission and fresh Windows inventory. Exercise at
@@ -246,9 +257,25 @@ local Stop, a helper crash and a forced control stream failure. Verify that
 presence, jobs, terminal and file operations continue and that Windows reclaims
 the helper after each session. [Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902)
 
-For rollback, disable the relevant tenant or device in Remote Support settings.
-Then use the previous completed release's digest-pinned images and keep the
-additive database migration. Follow the established Client rollback process.
+### Upgrade from Remote Support V2
+
+Upgrade Web, API and the Windows Client together. Older Clients can retain
+presence, jobs, terminal and file access. Install a V3-capable Windows Client
+before enabling attended support in the tenant editor. The legacy HTTP surface
+returns HTTP 410 with `remote_support_upgrade_required`. V2 streaming gRPC
+services are unsupported.
+
+Remove the obsolete `RemoteSupport:Ice` settings and the
+`NETRATEL_REMOTE_DESKTOP_POC_ENABLED` service environment override. The
+installed Client removes its legacy helper startup entries and WebRTC firewall
+rules tied to the installed Client executable. Review and retire any external
+Coturn service or credentials through your deployment's change process.
+Historical session and audit rows stay in PostgreSQL.
+
+For rollback, disable Remote Support for the relevant tenants and devices.
+Clear the legacy POC environment override before starting the older Client.
+Use the previous completed release's digest-pinned images, retain the additive
+database migrations and follow the established Client rollback process.
 
 ### Attended keyboard and mouse control
 

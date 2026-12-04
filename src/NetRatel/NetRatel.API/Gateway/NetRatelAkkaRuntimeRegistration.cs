@@ -163,13 +163,6 @@ public static class NetRatelAkkaRuntimeRegistration
         services.TryAddSingleton<IAgentJobGatewaySessionRegistry>(serviceProvider =>
             serviceProvider.GetRequiredService<AgentJobGatewaySessionRegistry>());
 
-        services.TryAddSingleton<RemoteSupportV2PreparationRegistry>();
-        services.TryAddSingleton<IRemoteSupportV2PreparationRegistry>(serviceProvider =>
-            serviceProvider.GetRequiredService<RemoteSupportV2PreparationRegistry>());
-        services.TryAddSingleton<RemoteSupportV2AgentEdgeRegistry>();
-        services.TryAddSingleton<IRemoteSupportV2AgentEdgeRegistry>(serviceProvider =>
-            serviceProvider.GetRequiredService<RemoteSupportV2AgentEdgeRegistry>());
-
         services.TryAddSingleton<TerminalTimingRecorder>();
         services.TryAddSingleton<AgentTerminalSessionRegistry>();
         services.TryAddSingleton<IAgentTerminalSessionRegistry>(serviceProvider =>
@@ -224,10 +217,6 @@ public static class NetRatelAkkaRuntimeRegistration
         endpoints.MapGrpcService<AgentControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentFileGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentLogGatewayService>().RequireAuthorization("AgentGatewayAccess");
-        // The service carries the existing V2 lifecycle, preparation, and edge
-        // RPCs together with compatible protocol frames used by existing agents.
-        endpoints.MapGrpcService<AgentRemoteSupportGatewayService>().RequireAuthorization("AgentGatewayAccess");
-        endpoints.MapGrpcService<AgentRemoteSupportPreparationGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess");

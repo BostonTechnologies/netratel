@@ -126,6 +126,36 @@ public sealed class RemoteSupportV3WireTests
     }
 
     [Fact]
+    public void QualitySelectionRequiresNegotiationAndRejectsUnknownProfiles()
+    {
+        var flow = new RemoteSupportV3ViewerFlow();
+        var request = "NRQ3\u0001"u8.ToArray();
+        Assert.Null(flow.Quality);
+        Assert.Throws<IOException>(() => flow.Receive(request));
+        flow.EnableQualitySelection();
+        Assert.Equal(RemoteSupportV3Quality.Automatic, flow.Quality);
+        flow.Receive(request);
+        Assert.Equal(RemoteSupportV3Quality.LowBandwidth, flow.Quality);
+        request[4] = 4;
+        Assert.Throws<IOException>(() => flow.Receive(request));
+        Assert.Equal(RemoteSupportV3Quality.LowBandwidth, flow.Quality);
+    }
+
+    [Fact]
+    public void AutomaticQualityLowersQuicklyAndRequiresSustainedHeadroomToRecover()
+    {
+        var quality = new RemoteSupportV3AdaptiveQuality();
+        quality.Observe(400, 200_000);
+        Assert.Equal(RemoteSupportV3Quality.Balanced, quality.Current);
+        quality.Observe(400, 200_000);
+        Assert.Equal(RemoteSupportV3Quality.LowBandwidth, quality.Current);
+        for (var frame = 0; frame < 5; frame++) quality.Observe(100, 20_000);
+        Assert.Equal(RemoteSupportV3Quality.LowBandwidth, quality.Current);
+        quality.Observe(100, 20_000);
+        Assert.Equal(RemoteSupportV3Quality.Balanced, quality.Current);
+    }
+
+    [Fact]
     public async Task PauseAbandonsThePendingFrameUntilASeparateResumeGeneration()
     {
         var ct = TestContext.Current.CancellationToken;

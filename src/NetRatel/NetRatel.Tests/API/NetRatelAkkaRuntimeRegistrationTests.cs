@@ -120,7 +120,7 @@ public sealed class NetRatelAkkaRuntimeRegistrationTests
         enabled.RuntimeServices.Should().Contain(typeof(IClientTelemetryRouter));
         enabled.RuntimeServices.Should().Contain(typeof(IClientCommandRouter));
         enabled.RuntimeServices.Should().Contain(typeof(IJobRuntimeRouter));
-        enabled.RuntimeServices.Should().Contain(typeof(IRemoteSupportLifecycleRouter));
+        enabled.RuntimeServices.Should().Contain(typeof(IRemoteSupportV3Authority));
         enabled.RuntimeServices.Should().Contain(typeof(IAgentTerminalSessionRegistry));
         enabled.RuntimeServices.Should().Contain(typeof(IRealtimeFanoutSink));
         enabled.HostedServiceDescriptorCount.Should().BeGreaterThanOrEqualTo(6);

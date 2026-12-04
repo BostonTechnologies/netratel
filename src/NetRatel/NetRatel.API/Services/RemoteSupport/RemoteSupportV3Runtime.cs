@@ -13,8 +13,6 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     RemoteSupportV3Admission admission, TimeProvider clock, ILogger<RemoteSupportV3Runtime> logger)
 {
     // Viewer, helper and connection limits apply to the single-replica relay.
-    private const int MaximumViews = 8;
-    private const int MaximumTenantViews = 2;
     private const int MaximumAgentEdges = 128;
 
     private readonly ConcurrentDictionary<ClientKey, RemoteSupportV3ControlEdge> _agents = new();
@@ -22,7 +20,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     private readonly object _registry = new();
     private readonly Guid _ownerId = Guid.NewGuid();
 
-    public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct, bool attendedInput = false)
+    public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
+        bool attendedInput = false, bool adaptiveCapture = false)
     {
         RemoteSupportV3ControlEdge? previous;
         RemoteSupportV3ControlEdge edge;
@@ -35,7 +34,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             }
             else if (_agents.Count >= MaximumAgentEdges) return null;
 
-            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput);
+            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput, adaptiveCapture);
             _agents[client] = edge;
         }
         previous?.Cancel();
@@ -82,7 +81,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                 }
             }
 
-            if (!CanAdmit(edge.Client.TenantId)) return new(RemoteSupportV3Disposition.TargetBusy);
+            if (!CanAdmit(edge.Client.TenantId)) return new(RemoteSupportV3Disposition.CapacityReached);
             var result = await authority.OpenAsync(new(edge.Client.TenantId, edge.Client.AgentId, request.RequestId, login.Operator,
                 edge.Agent, new(target.SessionId, target.LogonFingerprint, inventory.Generation), request.Reason), ct).ConfigureAwait(false);
             if (result is not { Disposition: RemoteSupportV3Disposition.Applied, Session: { } opened })
@@ -235,7 +234,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     }
 
     private bool CanAdmit(int tenantId) =>
-        _views.Count < MaximumViews && _views.Keys.Count(key => key.TenantId == tenantId) < MaximumTenantViews;
+        _views.Count < RemoteSupportV3Session.MaximumActiveSessions &&
+        _views.Keys.Count(key => key.TenantId == tenantId) < RemoteSupportV3Session.MaximumActiveSessionsPerTenant;
 
     private async Task OwnViewAsync(RemoteSupportV3LocalView view)
     {
@@ -281,17 +281,20 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     private readonly Channel<RemoteSupportV3GatewayControl> _messages = Channel.CreateBounded<RemoteSupportV3GatewayControl>(4);
     private RemoteSupportV3Inventory? _inventory;
 
-    public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct, bool attendedInput = false)
+    public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
+        bool attendedInput = false, bool adaptiveCapture = false)
     {
         Client = client;
         Agent = agent;
         AttendedInput = attendedInput;
+        AdaptiveCapture = adaptiveCapture;
         _stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Token = _stopping.Token;
     }
 
     public ClientKey Client { get; }
     public bool AttendedInput { get; }
+    public bool AdaptiveCapture { get; }
     public RemoteSupportV3Agent Agent { get; }
     public CancellationToken Token { get; }
     public SemaphoreSlim OpenLock { get; } = new(1);

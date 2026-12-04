@@ -1,9 +1,4 @@
-using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
-using System.Threading.Channels;
 using Microsoft.AspNetCore.Mvc;
-using NetRatel.API.Gateway;
 using NetRatel.API.Middleware;
 using NetRatel.API.Services;
 using NetRatel.Application.Operations;
@@ -11,7 +6,7 @@ using NetRatel.Application.Presence;
 
 namespace NetRatel.API.Endpoints.Client;
 
-/// <summary>Signed operator adapter over the existing V2 presence and preparation projections.</summary>
+/// <summary>Preserves signed presence reads and reports unavailable V2 inventory operations.</summary>
 public static class McpOperatorRemoteSupportEndpoints
 {
     private const string Tool = "netratel_remote_support_v2";
@@ -21,104 +16,43 @@ public static class McpOperatorRemoteSupportEndpoints
         var group = app.MapGroup("/api/v2/mcp/operator/agents/{tenantId:int}/{agentId:guid}/remote-support")
             .WithTags("MCP Operator Remote Support").RequireAuthorization("M2MOnly");
         group.MapGet("/{operation}", ReadAsync);
-        group.MapPost("/refresh-inventory/preview", PreviewRefreshAsync);
-        group.MapPost("/refresh-inventory/confirm", ConfirmRefreshAsync);
+        group.MapPost("/refresh-inventory/preview", RetiredRefreshAsync);
+        group.MapPost("/refresh-inventory/confirm", RetiredRefreshAsync);
         return app;
     }
 
     private static async Task<IResult> ReadAsync(int tenantId, Guid agentId, string operation,
         HttpContext http, IHostEnvironment environment, IMcpOperatorRouteAdmission admission,
-        [FromServices] IClientPresenceRouter presence,
-        [FromServices] IRemoteSupportV2PreparationRegistry preparation, TimeProvider timeProvider, CancellationToken cancellationToken)
+        [FromServices] IClientPresenceRouter presence, CancellationToken cancellationToken)
     {
+        http.Response.Headers.CacheControl = "no-store";
         if (operation is not ("presence" or "capabilities" or "inventory")) return Results.NotFound();
         var (context, failure) = await AdmitAsync(operation, tenantId, agentId, http, environment, admission, cancellationToken);
         if (failure is not null) return failure;
+        if (operation != "presence") return Failure("remote_support_upgrade_required", context!);
+
         try
         {
             await admission.RecordAcceptedAsync(context!.Request, cancellationToken);
-            var target = new ClientKey(tenantId, agentId);
-            if (operation == "presence")
-            {
-                var snapshot = await presence.GetSnapshotAsync(target, cancellationToken);
-                return Results.Ok(new { tenantId, agentId, status = snapshot.Status.ToString(), context.CorrelationId });
-            }
-            var now = timeProvider.GetUtcNow();
-            if (operation == "capabilities")
-            {
-                var snapshot = preparation.GetCapabilities(target);
-                return Results.Ok(new { tenantId, agentId, hasSnapshot = snapshot is not null,
-                    transportAvailable = snapshot?.IsFresh(now) == true,
-                    fresh = snapshot?.IsFresh(now) == true, snapshot, context.CorrelationId });
-            }
-            var inventory = preparation.GetInventory(target);
-            return Results.Ok(new { tenantId, agentId, hasSnapshot = inventory is not null,
-                transportAvailable = preparation.GetCapabilities(target)?.IsFresh(now) == true,
-                fresh = inventory?.IsFresh(now) == true, receivedAtUtc = inventory?.ReceivedAtUtc,
-                projectionExpiresAtUtc = inventory?.ExpiresAtUtc, snapshot = inventory?.Snapshot, context.CorrelationId });
+            var snapshot = await presence.GetSnapshotAsync(new(tenantId, agentId), cancellationToken);
+            return Results.Ok(new { tenantId, agentId, status = snapshot.Status.ToString(), context.CorrelationId });
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context!); }
     }
 
-    private static async Task<IResult> PreviewRefreshAsync(int tenantId, Guid agentId, HttpContext http,
-        IHostEnvironment environment, IMcpOperatorRouteAdmission admission, IMcpOperatorConfirmationService confirmations,
-        CancellationToken cancellationToken)
+    private static async Task<IResult> RetiredRefreshAsync(int tenantId, Guid agentId, HttpContext http,
+        IHostEnvironment environment, IMcpOperatorRouteAdmission admission, CancellationToken cancellationToken)
     {
+        http.Response.Headers.CacheControl = "no-store";
         var (context, failure) = await AdmitAsync("refresh_inventory", tenantId, agentId, http, environment, admission, cancellationToken);
-        if (failure is not null) return failure;
-        var plan = await confirmations.CreatePlanAsync(new McpOperatorConfirmationPlanRequest(context!.Decision, PayloadHash(tenantId, agentId)), cancellationToken);
-        return Results.Ok(new { plan.PlanToken, plan.IdempotencyKey, plan.ExpiresAtUtc, plan.ConfirmationClass,
-            tenantId, agentId, context.CorrelationId });
-    }
-
-    private static async Task<IResult> ConfirmRefreshAsync(int tenantId, Guid agentId, McpOperatorRemoteSupportConfirmRequest request,
-        HttpContext http, IHostEnvironment environment, IMcpOperatorRouteAdmission admission,
-        IMcpOperatorConfirmationService confirmations,
-        [FromServices] IRemoteSupportV2PreparationRegistry preparation, CancellationToken cancellationToken)
-    {
-        var (context, failure) = await AdmitAsync("refresh_inventory", tenantId, agentId, http, environment, admission, cancellationToken);
-        if (failure is not null) return failure;
-        if (!Opaque(request.PlanToken) || !Opaque(request.IdempotencyKey)) return Failure("confirmation_plan_invalid", context!);
-        var confirmed = await confirmations.ConfirmAsync(new McpOperatorConfirmationRequest(request.PlanToken!, request.IdempotencyKey!,
-            PayloadHash(tenantId, agentId), context!.Decision), cancellationToken);
-        if (confirmed.FailureCode is { } code) return Failure(code, context);
-        if (confirmed.IsReplay)
-            return confirmed.Outcome == McpOperatorIdempotencyOutcome.Succeeded
-                ? Results.Ok(new { tenantId, agentId, refreshRequested = true, replayed = true, context.CorrelationId })
-                : Failure(confirmed.ResultReference ?? "remote_support_refresh_failed", context);
-        if (!confirmed.IsNewDispatch || confirmed.IdempotencyId is not { } id) return Failure("confirmation_plan_invalid", context);
-        try
-        {
-            await admission.RecordAcceptedAsync(context.Request, cancellationToken);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            await preparation.RequestInventoryRefreshAsync(new ClientKey(tenantId, agentId), timeout.Token);
-            await confirmations.CompleteAsync(id, McpOperatorIdempotencyOutcome.Succeeded, "refresh_requested", CancellationToken.None);
-            return Results.Ok(new { tenantId, agentId, refreshRequested = true, replayed = false, context.CorrelationId });
-        }
-        catch (McpOperatorAdmissionRejectedException rejection)
-        {
-            await confirmations.CompleteAsync(id, McpOperatorIdempotencyOutcome.Failed, rejection.FailureCode, CancellationToken.None);
-            return Failure(rejection.FailureCode, context);
-        }
-        catch (RemoteSupportV2InventoryUnavailableException)
-        {
-            await confirmations.CompleteAsync(id, McpOperatorIdempotencyOutcome.Failed, "remote_support_unavailable", CancellationToken.None);
-            return Failure("remote_support_unavailable", context);
-        }
-        catch (Exception exception) when (exception is OperationCanceledException or ChannelClosedException)
-        {
-            // Cancellation stops the waiter; delivery may already have occurred.
-            await confirmations.CompleteAsync(id, McpOperatorIdempotencyOutcome.Failed, "remote_support_refresh_outcome_unknown", CancellationToken.None);
-            return Failure("remote_support_refresh_outcome_unknown", context);
-        }
+        return failure ?? Failure("remote_support_upgrade_required", context!);
     }
 
     private static async Task<(Context? Context, IResult? Failure)> AdmitAsync(string operation, int tenantId, Guid agentId,
         HttpContext http, IHostEnvironment environment, IMcpOperatorRouteAdmission admission, CancellationToken cancellationToken)
     {
         var scope = operation == "refresh_inventory" ? "netratel.mcp.execute" : "netratel.mcp.observe";
-        var fallback = new Context(null!, null!, operation, scope, http.TraceIdentifier, tenantId, agentId);
+        var fallback = new Context(null!, operation, scope, http.TraceIdentifier, tenantId, agentId);
         if (!http.TryGetMcpOperatorDelegation(out var delegated) || delegated is null)
             return (null, Failure("delegated_identity_required", fallback));
         if (!McpOperatorRuntimeEnvironment.TryResolve(environment, out var targetEnvironment, out var instance) ||
@@ -134,20 +68,8 @@ public static class McpOperatorRemoteSupportEndpoints
             delegated.ServicePrincipal, delegated.Resource, delegated.Instance, Tool, operation, tenantId, agentId,
             new HashSet<string>([scope], StringComparer.Ordinal), delegated.CorrelationId, delegated.RequestId,
             TargetOnline: true, CapabilityAvailable: true);
-        if (operation == "refresh_inventory")
-        {
-            var target = new ClientKey(tenantId, agentId);
-            var presence = await http.RequestServices.GetRequiredService<IClientPresenceRouter>().GetSnapshotAsync(target, cancellationToken);
-            var capabilities = http.RequestServices.GetRequiredService<IRemoteSupportV2PreparationRegistry>().GetCapabilities(target);
-            var now = http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
-            request = request with
-            {
-                TargetOnline = presence.Status == ClientPresenceStatus.Online,
-                CapabilityAvailable = capabilities?.IsFresh(now) == true
-            };
-        }
         var evaluated = await admission.EvaluateAsync(request, cancellationToken);
-        var context = new Context(request, evaluated.Decision, operation, scope, delegated.CorrelationId, tenantId, agentId);
+        var context = new Context(request, operation, scope, delegated.CorrelationId, tenantId, agentId);
         return evaluated.Decision.IsAllowed ? (context, null) : (null, Failure(evaluated.Decision.FailureCode ?? "target_policy_missing", context));
     }
 
@@ -156,9 +78,7 @@ public static class McpOperatorRemoteSupportEndpoints
         var status = code switch
         {
             "delegated_identity_required" or "delegated_identity_invalid" => 401,
-            "remote_support_unavailable" or "target_offline" or "capability_unavailable" => 503,
-            "remote_support_refresh_outcome_unknown" => 504,
-            "confirmation_plan_invalid" or "confirmation_plan_stale" or "confirmation_plan_expired" or "idempotency_conflict" or "idempotency_pending" => 409,
+            "remote_support_upgrade_required" => 410,
             _ => 403
         };
         return Results.Problem(statusCode: status, title: "Remote Support operation did not complete.",
@@ -166,18 +86,14 @@ public static class McpOperatorRemoteSupportEndpoints
             {
                 ["success"] = false,
                 ["failure"] = new { code, layer = status == 401 ? "delegation" : status == 403 ? "policy" : "upstream",
-                    retryable = code == "remote_support_unavailable", requiredScopes = new[] { context.Scope },
+                    retryable = false, requiredScopes = new[] { context.Scope },
                     requiredOperation = $"{Tool}/{context.Operation}",
-                    remediation = code == "remote_support_refresh_outcome_unknown"
-                        ? "Inspect inventory freshness before requesting another refresh; dispatch may have occurred."
-                        : "Use signed operator delegation with the required scope and current target policy; inspect presence and Remote Support availability." },
+                    remediation = code == "remote_support_upgrade_required"
+                        ? "Use Fleet to check attended Remote Support availability and Windows sessions."
+                        : "Use signed operator delegation with the required scope and current target policy." },
                 ["correlationId"] = context.CorrelationId
             });
     }
 
-    private static bool Opaque(string? value) => value is { Length: >= 32 and <= 128 } && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
-    private static string PayloadHash(int tenantId, Guid agentId) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"remote-support-refresh:{tenantId.ToString(CultureInfo.InvariantCulture)}:{agentId:D}"))).ToLowerInvariant();
-    private sealed record Context(McpOperatorRouteAccessRequest Request, McpOperatorDecision Decision, string Operation, string Scope, string CorrelationId, int TenantId, Guid AgentId);
+    private sealed record Context(McpOperatorRouteAccessRequest Request, string Operation, string Scope, string CorrelationId, int TenantId, Guid AgentId);
 }
-
-public sealed record McpOperatorRemoteSupportConfirmRequest(string? PlanToken, string? IdempotencyKey);

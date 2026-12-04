@@ -109,8 +109,12 @@ internal static class AgentRemoteSupportV3Endpoints
             return Results.Accepted($"{RemoteSupportV3Protocol.AgentPath(tenantId, agentId)}/sessions/{session.Key.RemoteSupportSessionId:D}",
                 await GetStatusAsync(session, http, admission, runtime, login, ct).ConfigureAwait(false));
 
-        return Failure(opened.Disposition == RemoteSupportV3Disposition.TargetBusy ? "target_busy" : "target_changed",
-            StatusCodes.Status409Conflict);
+        return Failure(opened.Disposition switch
+        {
+            RemoteSupportV3Disposition.TargetBusy => "target_busy",
+            RemoteSupportV3Disposition.CapacityReached => "support_capacity",
+            _ => "target_changed"
+        }, StatusCodes.Status409Conflict);
     }
 
     private static async Task<IResult> GetHistoryAsync(int tenantId, Guid agentId, string? search, DateTimeOffset? since,
@@ -315,7 +319,7 @@ internal static class AgentRemoteSupportV3Endpoints
             KeepAliveInterval = TimeSpan.FromSeconds(15),
             KeepAliveTimeout = TimeSpan.FromSeconds(10)
         }).ConfigureAwait(false);
-        await relay.RunAsync(socket, view, login, ct).ConfigureAwait(false);
+        await relay.RunAsync(socket, view, login, http.Request.Query["quality"] == "1", ct).ConfigureAwait(false);
     }
 
     private static async Task<RemoteSupportV3Login?> ReadAuthorizedAsync(HttpContext http, ClientKey client,

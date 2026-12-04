@@ -157,7 +157,6 @@ builder.Services.AddScoped<SseClient>(sp =>
 
 builder.Services.AddScoped<ITerminalService, TerminalService>();
 builder.Services.AddScoped<AkkaAuthorityFanoutClient>();
-builder.Services.AddScoped<GatewayRemoteSupportApiService>();
 builder.Services.AddScoped<RemoteSupportV3ApiService>();
 
 // Register authentication services and token handlers
@@ -462,16 +461,7 @@ app.UseStaticFiles(new StaticFileOptions
     OnPrepareResponse = ctx =>
     {
         var path = ctx.File.PhysicalPath ?? string.Empty;
-        if (path.EndsWith("remote-support-dialog.js", StringComparison.OrdinalIgnoreCase))
-        {
-            // The unhashed compatibility route must always revalidate. Production pages use
-            // the immutable fingerprinted route exposed by MapStaticAssets below.
-            ctx.Context.Response.Headers.CacheControl = "no-cache, max-age=0, must-revalidate";
-            ctx.Context.Response.Headers.Pragma = "no-cache";
-            ctx.Context.Response.Headers.Expires = "0";
-        }
-        else if (app.Environment.IsDevelopment() &&
-                 path.Contains("MudBlazor", StringComparison.OrdinalIgnoreCase))
+        if (app.Environment.IsDevelopment() && path.Contains("MudBlazor", StringComparison.OrdinalIgnoreCase))
         {
             ctx.Context.Response.Headers.CacheControl = "no-store, max-age=0";
         }

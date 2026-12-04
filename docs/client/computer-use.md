@@ -1,5 +1,17 @@
 # Windows computer-use setup and acceptance
 
+**Current availability.** Computer Use execution is unavailable following
+Remote Support V2 retirement. Computer Use depended on the legacy verified
+interactive helper and its Windows session inventory. The Computer Use API
+retains its separate authorization and historical session status, pause and
+termination operations. Attended Remote Support grants access to its human
+operator. A future Computer Use provider needs its own authenticated helper
+and exact-target inventory. [Tracking issue](https://github.com/BostonTechnologies/netratel/issues/417)
+
+<details>
+<summary>Historical prototype setup for the v0.1.3-beta.1 release</summary>
+
+
 > **Release status (0.1.3-beta.1): disabled by default.** The Windows remote-desktop,
 > interactive helper and computer-use bridge share an unfinished proof-of-concept
 > transport. Production Client installations do not start the desktop gateway,
@@ -163,3 +175,5 @@ For a stable sidecar installed outside versioned Client directories, run its exp
 ```
 
 The script removes its managed executable/receipt only. An externally configured stable sidecar is not assumed to be deleted by the normal Client uninstaller; include this removal when decommissioning the canary. Removing a sidecar does not remove Client enrollment or durable NetRatel audit records.
+
+</details>

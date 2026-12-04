@@ -1,7 +1,5 @@
 using Microsoft.Extensions.Configuration;
 using System.Security.Claims;
-using System.Reflection;
-using System.Threading.Channels;
 using AwesomeAssertions;
 using Google.Protobuf;
 using Grpc.Core;
@@ -11,15 +9,10 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Akka.Hosting;
 using NetRatel.AgentGateway.Contracts.V1;
-using NetRatel.Akka.Configuration;
-using NetRatel.Akka.Hosting;
-using NetRatel.Akka.RemoteSupport;
 using NetRatel.API.Gateway;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
-using NetRatel.Shared.Contracts.RemoteSupport;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -27,7 +20,7 @@ namespace NetRatel.Tests.API;
 /// <summary>
 /// Exercises the real authenticated gRPC services and their registries as an
 /// agent would. Endpoint tests cover HTTP routing separately; these tests
-/// prove that the agent stream drives the live file and signalling transports.
+/// prove that the agent stream drives the live file transport.
 /// </summary>
 public sealed class AgentCapabilityGatewayEndToEndTests
 {
@@ -171,182 +164,6 @@ public sealed class AgentCapabilityGatewayEndToEndTests
         await write;
     }
 
-    [Fact]
-    public async Task RemoteSupportV2Gateway_RegistersTheLiveEdgeAndWritesOnlyTheTransientRouteEnvelope()
-    {
-        const int tenantId = 93;
-        var agentId = Guid.NewGuid();
-        var connectionId = Guid.NewGuid();
-        const ulong epoch = 5;
-        using var host = await BuildHostAsync(tenantId, agentId, connectionId, epoch);
-        using var channel = CreateChannel(host);
-        var client = new AgentRemoteSupportGateway.AgentRemoteSupportGatewayClient(channel);
-        using var call = client.Connect();
-        var supportSession = Guid.NewGuid();
-
-        await call.RequestStream.WriteAsync(RemoteFrame(tenantId, agentId, connectionId, epoch, 0,
-            frame => frame.Hello = new AgentRemoteSupportHello { Capabilities = { "webrtc-signalling" } }));
-        (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeTrue();
-        call.ResponseStream.Current.Accepted.SupportAuthority.Should().Be("akka");
-
-        await call.RequestStream.WriteAsync(RemoteFrame(tenantId, agentId, connectionId, epoch, 1,
-            frame => frame.V2EdgeRegistration = new RemoteSupportV2AgentEdgeRegistration
-            {
-                Session = new RemoteSupportV2SessionKey
-                {
-                    TenantId = tenantId,
-                    AgentId = agentId.ToString("D"),
-                    RemoteSupportSessionId = supportSession.ToString("D")
-                },
-                RouteGeneration = 1
-            }));
-
-        var edges = host.Services.GetRequiredService<TestV2EdgeRegistry>();
-        await edges.WaitForRegistrationAsync();
-        await edges.SendAsync(new RemoteSupportAgentRouteEnvelope(
-            new RemoteSupportSessionKey(tenantId, agentId, supportSession),
-            edges.EdgeRouteId,
-            1,
-            "renegotiation_required",
-            []));
-
-        var envelope = await NextRemoteServerFrameAsync(call);
-        envelope.PayloadCase.Should().Be(GatewayRemoteSupportFrame.PayloadOneofCase.V2Envelope);
-        envelope.V2Envelope.Kind.Should().Be("renegotiation_required");
-        envelope.V2Envelope.Session.RemoteSupportSessionId.Should().Be(supportSession.ToString("D"));
-        envelope.V2Envelope.Payload.Should().BeEmpty();
-
-        await call.RequestStream.CompleteAsync();
-        (await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)))
-            .Should().BeFalse("normal client half-close must stop the renewal and outbound workers");
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2Gateway_ReportsBoundedEdgeOverflowAsResourceExhausted()
-    {
-        const int tenantId = 97;
-        var agentId = Guid.NewGuid();
-        var connectionId = Guid.NewGuid();
-        const ulong epoch = 9;
-        using var host = await BuildHostAsync(tenantId, agentId, connectionId, epoch);
-        using var channel = CreateChannel(host);
-        var client = new AgentRemoteSupportGateway.AgentRemoteSupportGatewayClient(channel);
-        using var call = client.Connect();
-
-        await call.RequestStream.WriteAsync(RemoteFrame(tenantId, agentId, connectionId, epoch, 0,
-            frame => frame.Hello = new AgentRemoteSupportHello { Capabilities = { "webrtc-signalling" } }));
-        (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeTrue();
-        call.ResponseStream.Current.Accepted.SupportAuthority.Should().Be("akka");
-
-        host.Services.GetRequiredService<TestV2EdgeRegistry>()
-            .FailOutbound(new RemoteSupportEdgeBufferOverflowException("agent"));
-
-        var error = await Assert.ThrowsAsync<RpcException>(() =>
-            call.ResponseStream.MoveNext(CancellationToken.None)).WaitAsync(TimeSpan.FromSeconds(2));
-        error.StatusCode.Should().Be(StatusCode.ResourceExhausted);
-        error.Status.Detail.Should().Be("The Remote Support edge buffer is full.");
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2Gateway_InvalidFrameStopsAllWorkersAndPreservesProtocolFailure()
-    {
-        const int tenantId = 94;
-        var agentId = Guid.NewGuid();
-        var connectionId = Guid.NewGuid();
-        const ulong epoch = 6;
-        using var host = await BuildHostAsync(tenantId, agentId, connectionId, epoch);
-        using var channel = CreateChannel(host);
-        var client = new AgentRemoteSupportGateway.AgentRemoteSupportGatewayClient(channel);
-        using var call = client.Connect();
-
-        await call.RequestStream.WriteAsync(RemoteFrame(tenantId, agentId, connectionId, epoch, 0,
-            frame => frame.Hello = new AgentRemoteSupportHello { Capabilities = { "webrtc-signalling" } }));
-        (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeTrue();
-        await call.RequestStream.WriteAsync(RemoteFrame(tenantId, agentId, connectionId, epoch, 1,
-            frame => frame.ProtocolVersion = "invalid"));
-
-        var completion = call.ResponseStream.MoveNext(CancellationToken.None);
-        var error = await Assert.ThrowsAsync<RpcException>(() => completion).WaitAsync(TimeSpan.FromSeconds(2));
-        error.StatusCode.Should().Be(StatusCode.InvalidArgument);
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2Gateway_OutboundWriterFailureStopsTheInboundWorker()
-    {
-        const int tenantId = 96;
-        var agentId = Guid.NewGuid();
-        var connectionId = Guid.NewGuid();
-        const ulong epoch = 8;
-        using var host = await BuildHostAsync(tenantId, agentId, connectionId, epoch);
-        using var channel = CreateChannel(host);
-        var client = new AgentRemoteSupportGateway.AgentRemoteSupportGatewayClient(channel);
-        using var call = client.Connect();
-
-        await call.RequestStream.WriteAsync(RemoteFrame(tenantId, agentId, connectionId, epoch, 0,
-            frame => frame.Hello = new AgentRemoteSupportHello { Capabilities = { "webrtc-signalling" } }));
-        (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeTrue();
-        var expected = new RpcException(new Status(StatusCode.Aborted, "Test edge writer failure."));
-        host.Services.GetRequiredService<TestV2EdgeRegistry>().FailOutbound(expected);
-
-        var completion = call.ResponseStream.MoveNext(CancellationToken.None);
-        var error = await Assert.ThrowsAsync<RpcException>(() => completion).WaitAsync(TimeSpan.FromSeconds(2));
-        error.StatusCode.Should().Be(StatusCode.Aborted);
-        error.Status.Detail.Should().Be("Test edge writer failure.");
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2Gateway_RenewalFailureStopsTheInboundWorker()
-    {
-        const int tenantId = 97;
-        var agentId = Guid.NewGuid();
-        var connectionId = Guid.NewGuid();
-        const ulong epoch = 9;
-        using var host = await BuildHostAsync(tenantId, agentId, connectionId, epoch, renewalIntervalSeconds: 1);
-        using var channel = CreateChannel(host);
-        var client = new AgentRemoteSupportGateway.AgentRemoteSupportGatewayClient(channel);
-        using var call = client.Connect();
-
-        await call.RequestStream.WriteAsync(RemoteFrame(tenantId, agentId, connectionId, epoch, 0,
-            frame => frame.Hello = new AgentRemoteSupportHello { Capabilities = { "webrtc-signalling" } }));
-        (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeTrue();
-        host.Services.GetRequiredService<TestV2EdgeRegistry>().RenewalFailure =
-            new RpcException(new Status(StatusCode.DataLoss, "Test edge renewal failure."));
-
-        var completion = call.ResponseStream.MoveNext(CancellationToken.None);
-        var error = await Assert.ThrowsAsync<RpcException>(() => completion).WaitAsync(TimeSpan.FromSeconds(3));
-        error.StatusCode.Should().Be(StatusCode.DataLoss);
-        error.Status.Detail.Should().Be("Test edge renewal failure.");
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2PreparationGateway_CompletesAfterAgentHalfClose()
-    {
-        const int tenantId = 95;
-        var agentId = Guid.NewGuid();
-        var connectionId = Guid.NewGuid();
-        const ulong epoch = 7;
-        using var host = await BuildHostAsync(tenantId, agentId, connectionId, epoch);
-        using var channel = CreateChannel(host);
-        var client = new AgentRemoteSupportPreparationGateway.AgentRemoteSupportPreparationGatewayClient(channel);
-        using var call = client.Connect();
-
-        await call.RequestStream.WriteAsync(new AgentRemoteSupportPreparationFrame
-        {
-            ProtocolVersion = NetRatelAkkaOptions.ProtocolVersion,
-            TenantId = tenantId,
-            ClientId = agentId.ToString("D"),
-            ConnectionId = connectionId.ToString("D"),
-            ConnectionEpoch = epoch,
-            Sequence = 0,
-            Hello = new AgentRemoteSupportPreparationHello()
-        });
-        (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeTrue();
-        await call.RequestStream.CompleteAsync();
-
-        (await call.ResponseStream.MoveNext(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)))
-            .Should().BeFalse("normal client half-close must stop the outbound worker");
-    }
-
     private static GrpcChannel CreateChannel(IHost host) => GrpcChannel.ForAddress(
         "http://localhost",
         new GrpcChannelOptions { HttpHandler = host.GetTestServer().CreateHandler() });
@@ -397,8 +214,7 @@ public sealed class AgentCapabilityGatewayEndToEndTests
         int tenantId,
         Guid agentId,
         Guid connectionId,
-        ulong epoch,
-        int renewalIntervalSeconds = 10)
+        ulong epoch)
     {
         var builder = Host.CreateDefaultBuilder().ConfigureAppConfiguration(config =>
             config.AddInMemoryCollection(new Dictionary<string, string?> { ["NetRatel:FileGateway:AllowedRoots:0"] = "/tmp" }));
@@ -414,14 +230,7 @@ public sealed class AgentCapabilityGatewayEndToEndTests
                 services.AddSingleton<IClientPresenceRouter>(new CurrentPresenceRouter(tenantId, agentId, connectionId, epoch));
                 services.AddSingleton<IAgentManagementService>(new ActiveAgentManagementService(tenantId, agentId));
                 services.AddSingleton<IAgentFileGatewaySessionRegistry, AgentFileGatewaySessionRegistry>();
-                services.AddSingleton<TestV2EdgeRegistry>();
-                services.AddSingleton<IRemoteSupportV2AgentEdgeRegistry>(serviceProvider =>
-                    serviceProvider.GetRequiredService<TestV2EdgeRegistry>());
-                services.AddSingleton<IRemoteSupportV2PreparationRegistry, RemoteSupportV2PreparationRegistry>();
-                services.AddSingleton(Stub<IRequiredActor<RemoteSupportSessionAuthorityRegion>>(
-                    (method, _) => throw new NotSupportedException($"Unexpected preparation test actor access: {method}.")));
                 services.AddSingleton(TimeProvider.System);
-                services.AddSingleton(new NetRatelAkkaOptions { RemoteSupportAgentEdgeRenewalSeconds = renewalIntervalSeconds });
             });
             web.Configure(app =>
             {
@@ -443,8 +252,6 @@ public sealed class AgentCapabilityGatewayEndToEndTests
                 app.UseEndpoints(endpoints =>
                 {
                     endpoints.MapGrpcService<AgentFileGatewayService>();
-                    endpoints.MapGrpcService<AgentRemoteSupportGatewayService>();
-                    endpoints.MapGrpcService<AgentRemoteSupportPreparationGatewayService>();
                 });
             });
         });
@@ -464,73 +271,6 @@ public sealed class AgentCapabilityGatewayEndToEndTests
                 client == new ClientKey(tenantId, agentId) ? ClientPresenceStatus.Online : ClientPresenceStatus.Offline,
                 checked((long)epoch), connectionId, 0, DateTimeOffset.UtcNow, "e2e-test", Array.Empty<string>(), null,
                 "akka", true));
-    }
-
-    private sealed class TestV2EdgeRegistry : IRemoteSupportV2AgentEdgeRegistry
-    {
-        private readonly Channel<RemoteSupportAgentRouteEnvelope> _outbound = Channel.CreateBounded<RemoteSupportAgentRouteEnvelope>(32);
-        private readonly TaskCompletionSource _registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Guid EdgeRouteId { get; } = Guid.NewGuid();
-        public Exception? RenewalFailure { get; set; }
-
-        public RemoteSupportV2AgentEdgeConnection Register(ClientKey client, Guid connectionId, ulong connectionEpoch) => new(
-            _outbound.Reader,
-            (session, generation, _) =>
-            {
-                _registered.TrySetResult();
-                return Task.FromResult(session.TenantId == client.TenantId && session.AgentId == client.AgentId && generation == 1);
-            },
-            _ => RenewalFailure is { } exception ? Task.FromException(exception) : Task.CompletedTask,
-            () => _outbound.Writer.TryComplete());
-
-        public Task WaitForRegistrationAsync() => _registered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-        public ValueTask SendAsync(RemoteSupportAgentRouteEnvelope envelope) => _outbound.Writer.WriteAsync(envelope);
-
-        public void FailOutbound(Exception exception) => _outbound.Writer.TryComplete(exception).Should().BeTrue();
-    }
-
-    private static T Stub<T>(Func<string, object?[]?, object?> invoke) where T : class
-    {
-        var proxy = DispatchProxy.Create<T, StrictDependencyStub>();
-        ((StrictDependencyStub)(object)proxy).Handler = invoke;
-        return proxy;
-    }
-
-    public class StrictDependencyStub : DispatchProxy
-    {
-        public Func<string, object?[]?, object?> Handler { get; set; } = (_, _) => throw new NotSupportedException();
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            Handler(targetMethod!.Name, args);
-    }
-
-    private static AgentRemoteSupportFrame RemoteFrame(
-        int tenantId,
-        Guid agentId,
-        Guid connectionId,
-        ulong epoch,
-        ulong sequence,
-        Action<AgentRemoteSupportFrame> populate)
-    {
-        var frame = new AgentRemoteSupportFrame
-        {
-            ProtocolVersion = NetRatelAkkaOptions.ProtocolVersion,
-            TenantId = tenantId,
-            ClientId = agentId.ToString("D"),
-            ConnectionId = connectionId.ToString("D"),
-            ConnectionEpoch = epoch,
-            Sequence = sequence
-        };
-        populate(frame);
-        return frame;
-    }
-
-    private static async Task<GatewayRemoteSupportFrame> NextRemoteServerFrameAsync(
-        AsyncDuplexStreamingCall<AgentRemoteSupportFrame, GatewayRemoteSupportFrame> call)
-    {
-        (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeTrue();
-        return call.ResponseStream.Current;
     }
 
     private sealed class ActiveAgentManagementService(int tenantId, Guid agentId) : IAgentManagementService

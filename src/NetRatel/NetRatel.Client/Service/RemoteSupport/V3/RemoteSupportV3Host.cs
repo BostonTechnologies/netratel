@@ -41,23 +41,23 @@ internal static class RemoteSupportV3Host
         : Task.FromResult(2);
 
     public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options,
-        bool serviceMode, bool legacyMode, Action<string> log)
+        bool serviceMode, Action<string> log)
     {
         if (!OperatingSystem.IsWindows()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
-        var result = CreateWindowsExtension(options, serviceMode, legacyMode, log);
+        var result = CreateWindowsExtension(options, serviceMode, log);
         log($"Remote Support V3 readiness={result.Readiness}.");
         return result;
     }
 
     [SupportedOSPlatform("windows")]
     private static (GatewayPresenceExtension? Gateway, string Readiness) CreateWindowsExtension(
-        GatewayClientOptions options, bool serviceMode, bool legacyMode, Action<string> log)
+        GatewayClientOptions options, bool serviceMode, Action<string> log)
     {
         if (!HasInteractiveEdition()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
         using var identity = WindowsIdentity.GetCurrent();
-        if (!serviceMode || legacyMode || !identity.IsSystem ||
+        if (!serviceMode || !identity.IsSystem ||
             RemoteSupportV3Protocol.ParseHttpsOrigin(options.Endpoint) is not { } endpoint)
             return (null, RemoteSupportV3Readiness.InvalidClientConfiguration);
 

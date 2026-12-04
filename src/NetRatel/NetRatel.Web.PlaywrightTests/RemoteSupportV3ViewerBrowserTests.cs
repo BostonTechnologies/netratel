@@ -147,6 +147,25 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         Assert.Equal("connected", await page.EvaluateAsync<string>("() => viewerState"));
     }
 
+    [Fact]
+    public async Task QualitySelectionIsAvailableAfterNegotiationAndRetainedAfterReconnect()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await page.AddInitScriptAsync("window.captureProfiles = true;");
+        await OpenHarnessAsync(page);
+        var quality = page.GetByRole(AriaRole.Combobox, new() { Name = "Streaming quality" });
+        await Assertions.Expect(quality).ToBeVisibleAsync();
+        await quality.SelectOptionAsync("1");
+        await page.WaitForFunctionAsync("() => qualityMessages().length === 1");
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => qualityMessages()[0].getUint8(4)"));
+
+        await page.EvaluateAsync("() => sockets[0].onclose()");
+        await page.WaitForFunctionAsync("() => qualityMessages().length === 2");
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => qualityMessages()[1].getUint8(4)"));
+        Assert.Equal("1", await quality.InputValueAsync());
+    }
+
     private static async Task OpenHarnessAsync(IPage page)
     {
         var script = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "remote-support-v3-viewer.js"),
@@ -169,6 +188,12 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             </div>
             <button>Fullscreen workspace</button>
             <button data-support-control>Request control</button>
+            <select aria-label="Streaming quality" data-support-quality hidden>
+                <option value="0">Automatic</option>
+                <option value="1">Low bandwidth</option>
+                <option value="2">Balanced</option>
+                <option value="3">High clarity</option>
+            </select>
             <button data-immersive-enter>Immersive fullscreen</button>
             <button data-immersive-exit>Exit immersive</button>
         </section>
@@ -197,7 +222,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             send(data) {
                 if (data instanceof Uint8Array) {
                     if (this.control) return;
-                    const hello = new TextEncoder().encode('NRH3');
+                    const hello = new Uint8Array(window.captureProfiles ? [78, 82, 72, 51, 1] : [78, 82, 72, 51]);
                     queueMicrotask(() => this.onmessage?.({ data: hello.buffer }));
                 } else {
                     const message = new DataView(data);
@@ -247,6 +272,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             receive(packet.buffer);
         };
         window.acknowledgements = () => sockets.flatMap(s => s.messages).filter(packet => packet.getUint32(0) === 0x4e524133);
+        window.qualityMessages = () => sockets.flatMap(s => s.messages).filter(packet => packet.getUint32(0) === 0x4e525133);
         open(document.querySelector('canvas'), document.querySelector('button'), '/viewer', {
             async invokeMethodAsync(method, state) {
                 if (method === 'ControlStateAsync') { controlState = state; return; }

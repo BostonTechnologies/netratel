@@ -81,7 +81,9 @@
     private string TenantModeHelp => _tenantMode switch
     {
         RemoteSupportAccessMode.SelectedDevicesOnly => "Choose the devices that can use attended support.",
-        RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl => "Devices inherit this access. Saved device restrictions still apply.",
+        RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl or
+            RemoteSupportAccessMode.AllDevicesViewOnly or RemoteSupportAccessMode.AllDevicesAttendedControl =>
+            "Devices inherit this access. Saved device restrictions still apply.",
         _ => "Windows consent is required for every attended session."
     };
     private bool HasChanges => _settings is { } settings && (_tenantMode != settings.TenantMode ||

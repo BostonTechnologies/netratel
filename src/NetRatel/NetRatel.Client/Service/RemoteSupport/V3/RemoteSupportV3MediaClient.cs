@@ -72,7 +72,9 @@ internal static class RemoteSupportV3MediaClient
     private static async Task<RemoteSupportV3Jpeg> CaptureAsync(Stream pipe, RemoteSupportV3RenderCredit credit, CancellationToken ct)
     {
         var header = new byte[WindowsSupportViewPipe.FrameHeaderBytes];
-        await pipe.WriteAsync(new[] { WindowsSupportViewPipe.Capture }, ct).ConfigureAwait(false);
+        if (credit.Quality > (uint)RemoteSupportV3Quality.HighClarity)
+            throw new IOException("Invalid capture quality.");
+        await pipe.WriteAsync(new[] { (byte)(WindowsSupportViewPipe.Capture + credit.Quality) }, ct).ConfigureAwait(false);
         await pipe.ReadExactlyAsync(header, ct).ConfigureAwait(false);
         var length = BinaryPrimitives.ReadInt32LittleEndian(header);
         var width = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4));
