@@ -41,7 +41,7 @@ public sealed partial class IntegrationPairingService(NetRatelIdentityDbContext 
         var requested = input.RequestedPermissions ?? [];
         if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || name.Any(char.IsControl) || !Enum.IsDefined(input.Purpose) ||
             requested.Count > IntegrationPermissionCatalog.MaximumPermissionsPerScope || requested.Distinct(StringComparer.Ordinal).Count() != requested.Count ||
-            requested.Any(permission => !Authorization.NetRatelPermissions.All.Contains(permission) || permission == Authorization.NetRatelPermissions.IntegrationManagement))
+            requested.Any(permission => !IntegrationPermissionCatalog.IsDelegable(permission)))
             throw new IntegrationPairingUnavailableException();
         if (input.TemporaryVerifier && (input.Purpose != PairingCredentialPurpose.HttpMcp ||
             requested.Count != 1 || requested[0] != VerifierPermission))

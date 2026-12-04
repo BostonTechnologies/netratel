@@ -100,7 +100,8 @@ public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContex
         IReadOnlyCollection<int>? currentTenantIds = null)
     {
         ValidateGrantCounts(grants.Count, instance.Count);
-        if (grants.Count == 0 && instance.Count == 0 || grants.Any(grant => grant is null || grant.TenantId <= 0 || !IsDelegable(grant.Permission)))
+        if (grants.Count == 0 && instance.Count == 0 || grants.Any(grant => grant is null || grant.TenantId <= 0 ||
+                !IntegrationPermissionCatalog.IsDelegable(grant.Permission)))
             throw IntegrationCredentialGrantValidationException.Invalid("grants", "integration_grants_invalid");
         var scopes = grants.GroupBy(grant => grant.TenantId).ToArray();
         var limits = IntegrationPermissionCatalog.Limits;
@@ -115,11 +116,8 @@ public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContex
             if (scope.Distinct().Count() != scope.Count())
                 throw IntegrationCredentialGrantValidationException.Invalid("grants", "integration_grants_invalid");
         }
-        if (instance.Any(permission => !IsDelegable(permission)) || instance.Distinct(StringComparer.Ordinal).Count() != instance.Count)
+        if (instance.Any(permission => !IntegrationPermissionCatalog.IsDelegable(permission)) ||
+            instance.Distinct(StringComparer.Ordinal).Count() != instance.Count)
             throw IntegrationCredentialGrantValidationException.Invalid("instancePermissions", "integration_grants_invalid");
     }
-
-    private static bool IsDelegable(string permission) => !string.IsNullOrWhiteSpace(permission) &&
-        string.Equals(permission, permission.Trim(), StringComparison.Ordinal) &&
-        NetRatelPermissions.All.Contains(permission) && permission != NetRatelPermissions.IntegrationManagement;
 }

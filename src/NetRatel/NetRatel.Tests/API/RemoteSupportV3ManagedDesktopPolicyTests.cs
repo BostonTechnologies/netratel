@@ -1,4 +1,5 @@
 using NetRatel.Application.RemoteSupport;
+using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Contracts.RemoteSupport;
 using Xunit;
@@ -26,8 +27,16 @@ public sealed class RemoteSupportV3ManagedDesktopPolicyTests
         var attended = new RemoteSupportV3Policy(RemoteSupportAccessMode.AttendedControl);
         Assert.True(attended.AllowsViewFor(null, target, now));
         Assert.False(attended.AllowsViewFor(enrollment.Id, target, now));
-        Assert.DoesNotContain(IntegrationPermissionCatalog.Delegable,
-            permission => permission.Id is NetRatelPermissions.RemoteSupportManagedDesktop or
-                NetRatelPermissions.RemoteSupportManagedDesktopControl);
+    }
+
+    [Theory]
+    [InlineData(NetRatelPermissions.RemoteSupportManagedDesktop)]
+    [InlineData(NetRatelPermissions.RemoteSupportManagedDesktopControl)]
+    public void ManagedDesktopPermissionsCannotBeDelegated(string permission)
+    {
+        Assert.Throws<IntegrationCredentialGrantValidationException>(() =>
+            IntegrationCredentialGrantValidator.ValidateGrantShape([new(41, permission)], []));
+        Assert.Throws<IntegrationCredentialGrantValidationException>(() =>
+            IntegrationCredentialGrantValidator.ValidateGrantShape([], [permission]));
     }
 }

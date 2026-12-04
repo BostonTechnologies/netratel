@@ -372,7 +372,7 @@ public sealed partial class IntegrationSetupTransactionTests(PostgreSqlPersisten
     public async Task Full_wizard_setup_admits_unprofiled_clients_in_both_tenants_and_selected_server_operations()
     {
         var connection = await InitializeAsync(); var protection = new EphemeralDataProtectionProvider();
-        var permissions = NetRatelPermissions.All.Where(p => p != NetRatelPermissions.IntegrationManagement).ToArray();
+        var permissions = IntegrationPermissionCatalog.Delegable.Select(permission => permission.Id).ToArray();
         var request = new IntegrationCredentialCreateRequest("All access connection", IntegrationCredentialPurpose.HttpMcp, ExactExpiry(),
             new[] { 701, 702 }.SelectMany(t => permissions.Select(p => new IntegrationCredentialGrantRequest(t, p))).ToArray(), Resource, permissions);
         await using var session = Open(connection, protection);
