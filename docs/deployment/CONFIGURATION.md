@@ -152,18 +152,20 @@ mutation access.
 
 ### File gateway roots
 
-Set `NetRatel:FileGateway:AllowedRoots` on the API to the absolute directories
+Signed-in local and OIDC accounts use their effective tenant/client file RBAC
+for Basic and Full Explorer. The gateway admits the selected native volume
+and the client enforces filesystem permissions, protected paths and link/root
+safety checks. No server folder allowlist is required for interactive accounts.
+Open the folder menu and select Basic or Full to browse the client's volumes.
+
+For MCP and other noninteractive credential callers, set
+`NetRatel:FileGateway:AllowedRoots` on the API to the absolute directories
 that may be shared by the native clients. For example, set
 `NetRatel__FileGateway__AllowedRoots__0=/srv/shared-reports` in the API
-container environment. Use dedicated data directories on the clients. The
-gateway requires a client that supports protected-path checks and an explicit
-root for every operation. Reviewed MCP grants can narrow this scope further.
-Before upgrading a deployment that previously browsed native volumes by
-default, configure the directories intended for file browsing on that
-instance. An empty list denies all file gateway operations. Open Basic or Full
-Explorer from the folder menu to see the allowed directories available on a
-client. A disk shortcut or manually entered path must fall inside an allowed
-directory.
+container environment. An empty list denies those constrained operations;
+reviewed MCP grants can narrow this scope further. Do not widen the setting
+to enable ordinary interactive browsing. The native client must still
+advertise protected-path support.
 
 ### Attended Windows Remote Support
 
