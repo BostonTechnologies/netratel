@@ -28,27 +28,40 @@
             <MudText Typo="Typo.body2">@target.Name · Effective access is @Label(target.EffectiveMode)</MudText>
         }
 
-        <MudSelect T="RemoteSupportAccessMode" Label="Tenant access" @bind-Value="_tenantMode" Disabled="_busy"
-                   HelperText="@TenantModeHelp">
-            @if (_settings.TenantMode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl)
-            {
-                <MudSelectItem Value="_settings.TenantMode">@Label(_settings.TenantMode) (existing policy)</MudSelectItem>
-            }
-            <MudSelectItem Value="RemoteSupportAccessMode.Disabled">Disabled</MudSelectItem>
-            <MudSelectItem Value="RemoteSupportAccessMode.AllDevicesViewOnly">All devices · View only</MudSelectItem>
-            <MudSelectItem Value="RemoteSupportAccessMode.AllDevicesAttendedControl">All devices · View and request control</MudSelectItem>
-            <MudSelectItem Value="RemoteSupportAccessMode.SelectedDevicesOnly">Selected devices only</MudSelectItem>
-        </MudSelect>
+        <div class="support-settings-policy">
+            <MudSelect T="RemoteSupportAccessMode" Label="Tenant access" @bind-Value="_tenantMode" Disabled="_busy"
+                       Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true" HelperText="@TenantModeHelp">
+                @if (_settings.TenantMode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl)
+                {
+                    <MudSelectItem Value="_settings.TenantMode">@Label(_settings.TenantMode) (existing policy)</MudSelectItem>
+                }
+                <MudSelectItem Value="RemoteSupportAccessMode.Disabled">Disabled</MudSelectItem>
+                <MudSelectItem Value="RemoteSupportAccessMode.AllDevicesViewOnly">All devices · View only</MudSelectItem>
+                <MudSelectItem Value="RemoteSupportAccessMode.AllDevicesAttendedControl">All devices · View and request control</MudSelectItem>
+                <MudSelectItem Value="RemoteSupportAccessMode.SelectedDevicesOnly">Selected devices only</MudSelectItem>
+            </MudSelect>
+            <div class="support-settings-save">
+                <MudTooltip Text="Save tenant access">
+                    <MudIconButton Icon="@Icons.Material.Filled.Save" Size="Size.Small" Color="Color.Primary"
+                                   Disabled="@(_busy || !HasChanges)" aria-label="Save tenant access" OnClick="SaveAsync" />
+                </MudTooltip>
+                @if (_busy)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" aria-label="Saving Remote Support settings" />
+                }
+            </div>
+        </div>
         @if (_tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly)
         {
-            <MudSelect T="RemoteSupportAccessMode" Label="Selected device access" @bind-Value="_selectedAccess" Disabled="_busy">
-                <MudSelectItem Value="RemoteSupportAccessMode.ViewOnly">View only</MudSelectItem>
-                <MudSelectItem Value="RemoteSupportAccessMode.AttendedControl">View and request control</MudSelectItem>
-            </MudSelect>
+            <div class="support-settings-policy">
+                <MudSelect T="RemoteSupportAccessMode" Label="Selected device access" @bind-Value="_selectedAccess" Disabled="_busy"
+                           Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                    <MudSelectItem Value="RemoteSupportAccessMode.ViewOnly">View only</MudSelectItem>
+                    <MudSelectItem Value="RemoteSupportAccessMode.AttendedControl">View and request control</MudSelectItem>
+                </MudSelect>
+            </div>
             <JobNodePicker TenantId="TenantId" @bind-Value="_selectedDevices" AlwaysExpanded="true" Disabled="_busy" />
         }
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !HasChanges)"
-                   OnClick="SaveAsync">Save tenant access</MudButton>
     }
 </MudStack>
 
@@ -101,7 +114,7 @@
 
     private async Task SaveAsync()
     {
-        if (_settings is not { } settings || !HasChanges) return;
+        if (_busy || _settings is not { } settings || !HasChanges) return;
         var request = new UpdateRemoteSupportSettings(null, _tenantMode, settings.TenantMode)
         {
             Selection = _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly
@@ -129,7 +142,12 @@
             Show("Remote Support settings saved.", Severity.Success);
             await SettingsChanged.InvokeAsync();
         }
-        catch (HttpRequestException) { Show("Remote Support settings could not be saved.", Severity.Error); }
+        catch (HttpRequestException error)
+        {
+            Show(error.StatusCode == HttpStatusCode.Forbidden
+                ? "An instance administrator can manage Remote Support settings."
+                : "Remote Support settings could not be saved.", Severity.Error);
+        }
         finally { _busy = false; }
     }
 

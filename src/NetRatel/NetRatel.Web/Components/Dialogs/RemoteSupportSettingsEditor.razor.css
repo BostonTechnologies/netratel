@@ -1,0 +1,19 @@
+.support-settings-policy {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    width: 100%;
+    max-width: 27rem;
+}
+
+.support-settings-policy ::deep > .mud-input-control {
+    min-width: 0;
+    flex: 1;
+}
+
+.support-settings-save {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding-top: 0.5rem;
+}

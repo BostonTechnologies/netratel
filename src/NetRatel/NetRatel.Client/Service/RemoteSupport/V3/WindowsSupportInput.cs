@@ -16,12 +16,19 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
 
     public void Apply(RemoteSupportV3Input input)
     {
+        if (input.Kind == RemoteSupportV3InputKind.Pause)
+        {
+            if (!TryReleaseHeld()) throw new IOException("Windows did not release held remote input.");
+            return;
+        }
+
         // The helper runs under the approved interactive logon. Refuse
         // desktop changes and hotplug rather than retargeting this grant.
         capture.EnsureCurrent();
         switch (input.Kind)
         {
             case RemoteSupportV3InputKind.Heartbeat:
+            case RemoteSupportV3InputKind.Activate:
                 return;
             case RemoteSupportV3InputKind.KeyDown:
                 Inject(Key(input.Code, false));
@@ -54,16 +61,17 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
         }
     }
 
-    public void Dispose()
+    private bool TryReleaseHeld()
     {
-        if (WindowsSupportCapture.IsDefaultInputDesktop())
+        if ((_keys.Count != 0 || _buttons.Count != 0) && WindowsSupportCapture.IsDefaultInputDesktop())
         {
-            foreach (var code in _keys) _ = TryInject(Key(code, true));
-            foreach (var button in _buttons) _ = TryInject(ButtonRelease(button));
+            _keys.RemoveWhere(code => TryInject(Key(code, true)));
+            _buttons.RemoveWhere(button => TryInject(ButtonRelease(button)));
         }
-        _keys.Clear();
-        _buttons.Clear();
+        return _keys.Count == 0 && _buttons.Count == 0;
     }
+
+    public void Dispose() => _ = TryReleaseHeld();
 
     private static void Inject(NativeInput input)
     {

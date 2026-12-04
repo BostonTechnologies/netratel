@@ -1,9 +1,9 @@
-const activeMessage = 0x4e524333; // NRC3
+const approvedMessage = 0x4e524333; // NRC3
 const deniedMessage = 0x4e524433; // NRD3
 const maximumQueue = 48;
 const frameFreshnessMs = 2800;
 const inputTimeoutMs = 2500;
-const activationTimeoutMs = 18_000;
+const maximumLeaseMs = 300_000;
 const normalizedMaximum = 65535;
 const move = 1;
 const buttonDown = 2;
@@ -13,6 +13,8 @@ const horizontalWheel = 5;
 const keyDown = 6;
 const keyUp = 7;
 const heartbeat = 8;
+const suspendInput = 9;
+const activateInput = 10;
 const buttonMasks = [1, 4, 2, 8, 16];
 
 // Set 1 scan codes preserve key positions and modifiers in the remote Windows layout.
@@ -59,6 +61,8 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     const handlers = new AbortController();
     const options = { signal: handlers.signal };
     let control;
+    let windowFocused = document.hasFocus();
+    let pointerOutside = false;
 
     function report(state) {
         owner.invokeMethodAsync('ControlStateAsync', state).catch(() => {});
@@ -69,36 +73,72 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         if (!previous) return;
         control = undefined;
         clearTimeout(previous.deadline);
-        clearInterval(previous.activation);
+        clearTimeout(previous.expiry);
         clearInterval(previous.heartbeat);
+        clearInput(previous);
         if (previous.socket) {
             previous.socket.onopen = previous.socket.onmessage = previous.socket.onerror = previous.socket.onclose = null;
             if (previous.socket.readyState < WebSocket.CLOSING) previous.socket.close();
         }
-        delete canvas.dataset.controlling;
         report(state);
     }
 
-    function freshFrame() {
+    function freshFrame(after = -Infinity) {
         const frame = getRenderedFrame();
-        return frame && performance.now() - frame.at < frameFreshnessMs ? frame : null;
+        return frame && frame.at > after && performance.now() - frame.at < frameFreshnessMs ? frame : null;
     }
 
-    function releaseRunning() {
-        if (control?.active || control?.activating) release();
+    function windowForeground() {
+        return windowFocused && document.hasFocus() && !document.hidden;
     }
 
-    function tryActivate(attempt) {
-        if (control !== attempt || attempt.activating || document.hidden || !document.hasFocus() || !freshFrame()) return;
-        clearInterval(attempt.activation);
-        clearTimeout(attempt.deadline);
+    function foreground() {
+        return windowForeground() && document.activeElement === viewport && !pointerOutside;
+    }
+
+    function clearInput(attempt) {
+        attempt.queue.length = 0;
+        attempt.pressedButtons.clear();
+        attempt.pressedKeys.clear();
+        attempt.lastPoint = undefined;
+        const pointerId = attempt.pointerId;
+        attempt.pointerId = undefined;
+        if (pointerId !== undefined && canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+        delete canvas.dataset.controlling;
+    }
+
+    function pause() {
+        const attempt = control;
+        if (!attempt?.active && !attempt?.activating) return;
+        attempt.active = attempt.activating = false;
+        clearInput(attempt);
+        report('paused');
+        // Queue the pause on the input socket even if one native ACK is in flight.
+        // The relay preserves wire order, with at most that one event ahead of it.
+        send(attempt, { kind: suspendInput });
+    }
+
+    function waitForCurrentRender() {
+        if (control?.approved && !control.active && !control.activating) control.renderAfter = performance.now();
+    }
+
+    function tryActivate() {
+        const attempt = control;
+        if (!attempt?.approved || attempt.active || attempt.activating || attempt.awaiting.length ||
+            !windowForeground()) return;
+        if (attempt.requestButton && document.activeElement === attempt.requestButton) {
+            viewport.focus({ preventScroll: true });
+        }
+        const frame = freshFrame(attempt.renderAfter);
+        if (!frame || !foreground()) return;
+        attempt.requestButton = undefined;
         attempt.activating = true;
-        attempt.queue.push({ kind: heartbeat });
-        flush(attempt);
+        report('resuming');
+        send(attempt, { kind: activateInput }, frame);
     }
 
-    async function request() {
-        if (document.hidden || !document.hasFocus()) {
+    async function request(button) {
+        if (!windowForeground()) {
             report('focus_required');
             return;
         }
@@ -106,13 +146,14 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
             report('frame_pending');
             return;
         }
-        const attempt = { sequence: 0n, queue: [], pressedButtons: new Set() };
+        const attempt = { requestButton: button, sequence: 0n, queue: [], awaiting: [],
+            pressedButtons: new Set(), pressedKeys: new Set() };
         control = attempt;
         report('pending');
         try {
             let ticket = await owner.invokeMethodAsync('GetControlTicketAsync');
             if (control !== attempt) return;
-            if (!ticket || document.hidden || !document.hasFocus() || !freshFrame()) {
+            if (!ticket || !windowForeground() || !freshFrame()) {
                 release('unavailable');
                 return;
             }
@@ -127,7 +168,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
             };
             socket.onerror = () => release('unavailable');
             socket.onclose = event => release(event?.code === 1008 ? 'blocked' :
-                attempt.active ? 'view' : attempt.approved ? 'unavailable' : 'expired');
+                performance.now() >= attempt.expiresAt ? 'expired' : event?.code === 1000 ? 'view' : 'unavailable');
             socket.onmessage = event => receive(attempt, event.data);
         } catch {
             if (control === attempt) release('unavailable');
@@ -137,65 +178,90 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     function receive(attempt, bytes) {
         if (attempt !== control || !(bytes instanceof ArrayBuffer)) return;
         const data = new DataView(bytes);
-        if (!attempt.approved && data.byteLength === 4) {
-            if (data.getUint32(0) === deniedMessage) {
+        if (!attempt.approved) {
+            if (data.byteLength === 4 && data.getUint32(0) === deniedMessage) {
                 release('declined');
                 return;
             }
-            if (data.getUint32(0) === activeMessage) {
+            if (data.byteLength === 8 && data.getUint32(0) === approvedMessage) {
+                const remaining = data.getUint32(4, true);
+                if (remaining <= 0 || remaining > maximumLeaseMs) {
+                    release('unavailable');
+                    return;
+                }
                 clearTimeout(attempt.deadline);
                 attempt.approved = true;
+                attempt.expiresAt = performance.now() + remaining;
+                attempt.expiry = setTimeout(() => release('expired'), remaining);
+                waitForCurrentRender();
                 report('approved');
-                attempt.deadline = setTimeout(() => release('focus_required'), activationTimeoutMs);
-                attempt.activation = setInterval(() => tryActivate(attempt), 100);
-                tryActivate(attempt);
+                attempt.heartbeat = setInterval(() => {
+                    if (!attempt.active) return;
+                    if (!foreground() || !freshFrame()) pause();
+                    else if (!attempt.queue.length && !attempt.awaiting.length) enqueue({ kind: heartbeat });
+                }, 750);
                 return;
             }
         }
-        if (!attempt.awaiting || data.byteLength !== 8 || data.getBigInt64(0, true) !== attempt.sequence) {
+        const acknowledged = attempt.awaiting.shift();
+        if (!acknowledged || data.byteLength !== 8 || data.getBigInt64(0, true) !== acknowledged.sequence) {
             release('unavailable');
             return;
         }
-        clearTimeout(attempt.deadline);
-        attempt.awaiting = false;
-        if (attempt.activating) {
-            if (document.hidden || !document.hasFocus() || !freshFrame()) {
-                release();
+        watchAcknowledgements(attempt);
+        const kind = acknowledged.kind;
+        if (kind === suspendInput) waitForCurrentRender();
+        if (kind === activateInput && attempt.activating) {
+            if (!foreground() || !freshFrame()) {
+                pause();
                 return;
             }
             attempt.activating = false;
             attempt.active = true;
             canvas.dataset.controlling = 'true';
-            viewport.focus({ preventScroll: true });
             report('active');
-            attempt.heartbeat = setInterval(() => {
-                if (!freshFrame()) release();
-                else if (!attempt.queue.length && !attempt.awaiting) enqueue({ kind: heartbeat });
-            }, 750);
         }
         flush(attempt);
     }
 
     function flush(attempt) {
-        if (attempt.awaiting || !attempt.queue.length) return;
+        if (attempt.awaiting.length || !attempt.active || !attempt.queue.length) return;
         const frame = freshFrame();
-        if (!frame || !document.hasFocus() || document.hidden || attempt.socket.readyState !== WebSocket.OPEN) {
-            release();
+        if (!frame || !foreground()) {
+            pause();
             return;
         }
-        const item = attempt.queue.shift();
+        send(attempt, attempt.queue.shift(), frame);
+    }
+
+    function watchAcknowledgements(attempt) {
+        clearTimeout(attempt.deadline);
+        const next = attempt.awaiting[0];
+        if (next) attempt.deadline = setTimeout(() => release('unavailable'), Math.max(0, next.deadline - performance.now()));
+    }
+
+    function send(attempt, item, frame) {
+        if (attempt.socket.readyState !== WebSocket.OPEN) {
+            release('unavailable');
+            return;
+        }
+        if (performance.now() >= attempt.expiresAt) {
+            release('expired');
+            return;
+        }
         const data = new DataView(new ArrayBuffer(37));
         data.setBigInt64(0, ++attempt.sequence, true);
-        data.setBigInt64(8, frame.sequence, true);
-        data.setBigInt64(16, frame.displayGeneration, true);
+        data.setBigInt64(8, frame?.sequence ?? 0n, true);
+        data.setBigInt64(16, frame?.displayGeneration ?? 0n, true);
         data.setInt32(24, item.x ?? 0, true);
         data.setInt32(28, item.y ?? 0, true);
         data.setInt16(32, item.delta ?? 0, true);
         data.setUint16(34, item.code ?? 0, true);
         data.setUint8(36, item.kind);
-        attempt.awaiting = true;
-        attempt.deadline = setTimeout(() => release('unavailable'), inputTimeoutMs);
-        attempt.socket.send(data.buffer);
+        attempt.awaiting.push({ kind: item.kind, sequence: attempt.sequence, deadline: performance.now() + inputTimeoutMs });
+        watchAcknowledgements(attempt);
+        try { attempt.socket.send(data.buffer); }
+        catch { release('unavailable'); }
     }
 
     function enqueue(item) {
@@ -224,8 +290,8 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         const position = kind === buttonUp ? inside ?? control.lastPoint : inside;
         if (!position || (kind !== move && (event.button < 0 || event.button > 4))) return;
         if (kind === buttonDown) {
-            viewport.focus({ preventScroll: true });
             canvas.setPointerCapture(event.pointerId);
+            control.pointerId = event.pointerId;
             control.pressedButtons.add(event.button);
         }
         if (kind === buttonUp && !control.pressedButtons.delete(event.button)) return;
@@ -250,23 +316,30 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         if (!code) return;
         event.preventDefault();
         event.stopPropagation();
+        if (kind === keyUp && !control.pressedKeys.delete(code)) return;
+        if (kind === keyDown) {
+            if (event.repeat && !control.pressedKeys.has(code)) return;
+            control.pressedKeys.add(code);
+        }
         enqueue({ kind, code });
     }
 
-    viewer.addEventListener('pointerdown', event => {
-        // Releasing with the mouse should preserve viewport focus until the
-        // click runs; otherwise blur would turn that click into a new request.
-        if (control?.active && event.target.closest('[data-support-control]')) event.preventDefault();
-    }, options);
     viewer.addEventListener('click', event => {
         const button = event.target.closest('[data-support-control]');
         if (!button || button.disabled) return;
         if (control) release();
-        else if (matchMedia('(any-pointer: fine)').matches) void request();
+        else if (matchMedia('(any-pointer: fine)').matches) void request(button);
         else report('pointer_required');
     }, options);
-    window.addEventListener('blur', releaseRunning, options);
-    viewport.addEventListener('blur', () => { if (control?.active) release(); }, options);
+    window.addEventListener('blur', () => { windowFocused = false; pause(); }, options);
+    window.addEventListener('focus', () => { windowFocused = true; waitForCurrentRender(); }, options);
+    viewport.addEventListener('blur', pause, options);
+    viewport.addEventListener('focus', () => {
+        pointerOutside = false;
+        if (!control?.requestButton) waitForCurrentRender();
+    }, options);
+    viewport.addEventListener('pointerenter', () => { pointerOutside = false; waitForCurrentRender(); }, options);
+    viewport.addEventListener('pointerleave', () => { pointerOutside = true; pause(); }, options);
     viewport.addEventListener('keydown', event => key(event, keyDown), options);
     viewport.addEventListener('keyup', event => key(event, keyUp), options);
     canvas.addEventListener('pointermove', event => {
@@ -276,8 +349,8 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     }, options);
     canvas.addEventListener('pointerdown', event => pointer(event, buttonDown), options);
     canvas.addEventListener('pointerup', event => pointer(event, buttonUp), options);
-    canvas.addEventListener('pointercancel', () => release(), options);
+    canvas.addEventListener('pointercancel', pause, options);
     canvas.addEventListener('contextmenu', event => { if (control?.active) event.preventDefault(); }, options);
     canvas.addEventListener('wheel', scroll, { ...options, passive: false });
-    return { release, releaseRunning, dispose() { release(); handlers.abort(); } };
+    return { release, pause, rendered: tryActivate, dispose() { release(); handlers.abort(); } };
 }

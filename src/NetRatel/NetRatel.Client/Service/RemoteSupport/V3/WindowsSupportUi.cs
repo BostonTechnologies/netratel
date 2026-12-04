@@ -129,9 +129,14 @@ internal static class WindowsSupportUi
             _ = SetDlgItemText(window, Countdown, $"{countdownLabel} {remaining / 60:00}:{remaining % 60:00}");
             if (control is not null)
             {
-                var active = control.IsActive;
-                _ = SetDlgItemText(window, AccessMode, active ? "Remote control" : "View only");
-                _ = ShowWindow(GetDlgItem(window, ReleaseControl), active ? 4 : 0);
+                var state = control.State;
+                _ = SetDlgItemText(window, AccessMode, state switch
+                {
+                    WindowsSupportControlState.Active => "Remote control",
+                    WindowsSupportControlState.Paused => "Control paused",
+                    _ => "View only"
+                });
+                _ = ShowWindow(GetDlgItem(window, ReleaseControl), state != WindowsSupportControlState.ViewOnly ? 4 : 0);
             }
             return true;
         }

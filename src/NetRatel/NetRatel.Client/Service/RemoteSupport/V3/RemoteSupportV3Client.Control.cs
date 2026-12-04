@@ -100,20 +100,21 @@ internal sealed partial class RemoteSupportV3Client
     private async Task RelayInputAsync(AsyncDuplexStreamingCall<RemoteSupportV3AgentInput, RemoteSupportV3GatewayInput> stream,
         Stream pipe, RemoteSupportV3WindowsTarget target, CancellationToken ct)
     {
-        var sequence = 0L;
+        var sequence = new RemoteSupportV3InputSequence();
         var verifiedAt = Stopwatch.GetTimestamp();
         var result = new byte[1];
         while (!ct.IsCancellationRequested)
         {
             using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            exchange.CancelAfter(sequence == 0 ? RemoteSupportV3ControlProtocol.ActivationTimeout : RemoteSupportV3ControlProtocol.InputTimeout);
+            exchange.CancelAfter(sequence.ReadTimeout);
             if (!await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false)) return;
+            exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
             var packet = stream.ResponseStream.Current.Input.Memory;
             if (!RemoteSupportV3ControlProtocol.TryRead(packet.Span, out var input) ||
-                input.Sequence != sequence + 1 || input.DisplayGeneration != 1)
+                !sequence.TryAdvance(input) || (input.Kind != RemoteSupportV3InputKind.Pause && input.DisplayGeneration != 1))
                 throw new IOException("Invalid remote input sequence or display.");
 
-            if (Stopwatch.GetElapsedTime(verifiedAt) >= TimeSpan.FromMilliseconds(500))
+            if (input.Kind == RemoteSupportV3InputKind.Activate || Stopwatch.GetElapsedTime(verifiedAt) >= TimeSpan.FromMilliseconds(500))
             {
                 using var targetToken = _targets.OpenMatchingToken(target, out _);
                 if (targetToken is null) return;
@@ -130,8 +131,7 @@ internal sealed partial class RemoteSupportV3Client
             }
             if (result[0] != WindowsSupportControlPipe.Applied)
                 throw new IOException("The interactive desktop did not acknowledge remote input.");
-            sequence = input.Sequence;
-            await stream.RequestStream.WriteAsync(new() { AcknowledgedSequence = sequence }, exchange.Token).ConfigureAwait(false);
+            await stream.RequestStream.WriteAsync(new() { AcknowledgedSequence = input.Sequence }, exchange.Token).ConfigureAwait(false);
         }
     }
 

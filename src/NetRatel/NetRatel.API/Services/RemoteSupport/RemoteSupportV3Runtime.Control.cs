@@ -46,6 +46,16 @@ internal sealed partial class RemoteSupportV3Runtime
         return remaining > TimeSpan.Zero ? remaining : null;
     }
 
+    public async Task<bool> HasControlGrantAsync(RemoteSupportV3LocalView view, RemoteSupportV3ControlAttempt attempt,
+        RemoteSupportV3Operator actor, CancellationToken ct)
+    {
+        var session = await authority.GetAsync(view.Session.Key, actor, ct).ConfigureAwait(false);
+        return session is { State: RemoteSupportV3State.Viewing, Route: { } route, Controller: { Granted: true } grant } &&
+            session.Operator == actor && session.Agent == view.Edge.Agent && session.Target == view.Session.Target &&
+            session.RouteEpoch == attempt.Epoch && route.Epoch == attempt.Epoch && route.Owner == _ownerId &&
+            grant.Id == attempt.Id && !attempt.Token.IsCancellationRequested;
+    }
+
     public async Task ReleaseControlAsync(RemoteSupportV3LocalView view, RemoteSupportV3ControlAttempt attempt)
     {
         _ = view.Edge.TrySendInputSignal(new() { StopControllerId = attempt.Id.ToString("D") });

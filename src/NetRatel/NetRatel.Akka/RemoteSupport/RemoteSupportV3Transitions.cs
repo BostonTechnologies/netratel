@@ -76,7 +76,7 @@ internal static class RemoteSupportV3Transitions
             return session.Controller is { } controller &&
                 (controller.ExpiresAtUtc <= now || !policy.AllowsControl)
                 ? Commit(session, session with { Controller = null }, now, Guid.NewGuid(),
-                    "control_expired", "system", "remote-support-v3")
+                    policy.AllowsControl ? "control_expired" : "control_revoked", "system", "remote-support-v3")
                 : null;
         }
 
