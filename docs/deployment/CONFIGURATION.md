@@ -275,15 +275,19 @@ role created through [Access administration](../operations/rbac.md).
 
 Start an approved view in Fleet and wait for a live frame. Choose
 **Request control** and have the Windows user choose **Allow control**.
-Return focus to the viewer. Input activates once the viewer has a fresh frame
-and receives the Client's input acknowledgement. The approved request has
-a short window to return to the viewer. **Release control** or Windows
-**Stop control** returns to viewing. **Stop sharing** ends the session.
+Return focus to the viewer. Input activates after a fresh frame and the Client's
+input acknowledgement. Moving focus away pauses input and releases held keys
+and buttons. Return to the viewer and wait for a new render to resume within
+the original approval, which lasts up to five minutes. **Release control** or
+Windows **Stop control** ends the approval. **Stop sharing** ends the session.
 
-Control uses the remote primary display and Windows keyboard layout. Local
-clicks and key presses, lost viewer focus or frames, and a broken connection
-release active control. The lease lasts up to five minutes. Request a new
-local approval to resume. Start a retest in an ordinary app such as Notepad.
+Control uses the remote primary display and Windows keyboard layout. Windows
+input takes priority while control is active. An input connection failure, a
+change of route or desktop, revoked access or expiry requires a new approval.
+Start a retest in an ordinary app such as Notepad. Hold a key and drag while
+switching focus, then verify that only fresh input is sent after returning.
+Test installed-service cleanup separately. A forcibly killed helper cannot
+release keys or buttons it injected before termination.
 
 If the button is disabled or approval fails, record the control status,
 session reference and matching API, Web and Windows Client versions. Verify

@@ -13,11 +13,17 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
     private PendingRender? _pending;
     private RenderedFrame? _latest;
     private RenderedFrame? _previous;
+    private long _lastRenderedSequence;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     public bool HasFreshRender
     {
         get { lock (_gate) return IsFresh(_latest); }
+    }
+
+    public long LastRenderedSequence
+    {
+        get { lock (_gate) return _lastRenderedSequence; }
     }
 
     public bool AllowsInput(RemoteSupportV3Input input)
@@ -93,6 +99,7 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
             _pending = null;
             _previous = _latest?.DisplayGeneration == pending.DisplayGeneration ? _latest : null;
             _latest = new(pending.Sequence, pending.DisplayGeneration, _clock.GetTimestamp());
+            _lastRenderedSequence = pending.Sequence;
             pending.Completion.TrySetResult(true);
         }
     }

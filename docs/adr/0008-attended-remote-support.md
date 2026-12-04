@@ -37,7 +37,8 @@ WebRTC needs endpoint peer negotiation, NAT traversal, a separately managed rela
 | --- | --- |
 | Consent denied, deadline reached, local Stop, lock or logoff | End or suspend as appropriate, stop capture locally, revoke grants and audit a reason code. New logon requires a new request. |
 | Windows session recycled, helper spoofed, executable integrity check failed or desktop changed | Fail closed before launch/capture. Report target drift, helper authentication, package integrity or unsupported desktop. |
-| Viewer stalls, hides the tab or loses transport | Stop credits. Clear the live display and controller rights. Resume only with current authority, fresh attachments and a newly rendered frame. |
+| Viewer loses focus, hides the tab or has a stale frame | Suspend foreground input, clear pending browser input and release held Windows input. A live attachment can resume within its original controller lease after the authority confirms the same grant and route, a new frame is rendered, and Windows acknowledges activation. Hidden tabs pause media credits. |
+| Viewer or input transport closes | End input and reclaim the attachment. Recovered viewing uses a new route and ticket when the viewer transport closes. Input requires a fresh local approval after transport teardown. |
 | Media owner drains, disappears or loses access to authority | Cancel streams by the fenced deadline. A new owner obtains a newer epoch after the prior lease is relinquished or expires. |
 | Database, cluster, agent presence or policy unavailable | Refuse requests and renewals. End local rights at the last confirmed deadline. |
 | Malformed packet, over-budget queue, wrong audience, duplicate attach or stale epoch | Refuse the packet or close the affected route. Do not expand buffers or change another session. |

@@ -39,14 +39,18 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
 
             using var active = CancellationTokenSource.CreateLinkedTokenSource(closed.Token, attempt.Token, agent.Token);
             active.CancelAfter(agent.Lifetime);
-            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var monitor = MonitorAsync(view, login, attempt, started.Task, active);
+            var monitor = MonitorAsync(view, login, active);
             try
             {
                 if (!await IsAuthorizedAsync(view, login, active.Token).ConfigureAwait(false)) return;
-                await socket.SendAsync("NRC3"u8.ToArray().AsMemory(), WebSocketMessageType.Binary, true, active.Token)
+                var resumeAfter = attempt.Attachment.Flow.LastRenderedSequence;
+                var approval = new byte[8];
+                "NRC3"u8.CopyTo(approval);
+                BinaryPrimitives.WriteUInt32LittleEndian(approval.AsSpan(4), (uint)agent.Lifetime.TotalMilliseconds);
+                await socket.SendAsync(approval.AsMemory(), WebSocketMessageType.Binary, true, active.Token)
                     .ConfigureAwait(false);
-                await SendInputAsync(socket, packet, pending, attempt, agent, started, active.Token).ConfigureAwait(false);
+                await SendInputAsync(socket, packet, pending, view, login, attempt, agent, resumeAfter, active.Token)
+                    .ConfigureAwait(false);
             }
             finally
             {
@@ -101,43 +105,58 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private async Task SendInputAsync(WebSocket socket, byte[] packet, Task<int> received, RemoteSupportV3ControlAttempt attempt,
-        RemoteSupportV3AgentInputConnection agent, TaskCompletionSource started, CancellationToken ct)
+    private async Task SendInputAsync(WebSocket socket, byte[] packet, Task<int> received, RemoteSupportV3LocalView view,
+        RemoteSupportV3Login login, RemoteSupportV3ControlAttempt attempt, RemoteSupportV3AgentInputConnection agent,
+        long resumeAfter, CancellationToken ct)
     {
         using var rate = new TokenBucketRateLimiter(new()
         {
             AutoReplenishment = true, QueueLimit = 0, ReplenishmentPeriod = TimeSpan.FromMilliseconds(100),
             TokenLimit = 32, TokensPerPeriod = 16
         });
-        var sequence = 0L;
+        var sequence = new RemoteSupportV3InputSequence();
+        var flow = attempt.Attachment.Flow;
         var acknowledgement = new byte[sizeof(long)];
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var timeout = sequence == 0 ? RemoteSupportV3ControlProtocol.ActivationTimeout : RemoteSupportV3ControlProtocol.InputTimeout;
-                var size = await received.WaitAsync(timeout, clock, ct).ConfigureAwait(false);
+                var size = await received.WaitAsync(sequence.ReadTimeout, clock, ct).ConfigureAwait(false);
                 if (size == 0) return;
                 using var permit = rate.AttemptAcquire();
                 if (!permit.IsAcquired || size != packet.Length ||
-                    !RemoteSupportV3ControlProtocol.TryRead(packet, out var input) || input.Sequence != sequence + 1)
+                    !RemoteSupportV3ControlProtocol.TryRead(packet, out var input) || !sequence.TryAdvance(input))
                     throw new IOException("The viewer sent invalid or excessive remote input.");
-
-                // ACKs and input arrive on independent sockets. Give an ACK in flight
-                // a bounded opportunity to reach the render gate before refusing input.
-                if (!attempt.Attachment.Flow.AllowsInput(input))
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(50), clock, ct).ConfigureAwait(false);
-                    if (!attempt.Attachment.Flow.AllowsInput(input))
-                        throw new IOException("The input frame was no longer current.");
-                }
 
                 using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
+                if (input.Kind == RemoteSupportV3InputKind.Activate &&
+                    (input.RenderedSequence <= resumeAfter ||
+                     !await IsAuthorizedAsync(view, login, exchange.Token).ConfigureAwait(false) ||
+                     !await runtime.HasControlGrantAsync(view, attempt, login.Operator, exchange.Token).ConfigureAwait(false)))
+                    throw new IOException("Foreground input authorization could not be confirmed.");
+
+                // ACKs and input arrive on independent sockets. Give an ACK in flight
+                // a bounded opportunity to reach the render gate before refusing input.
+                if (input.Kind != RemoteSupportV3InputKind.Pause && !flow.AllowsInput(input))
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), clock, exchange.Token).ConfigureAwait(false);
+                    if (!flow.AllowsInput(input))
+                        throw new IOException("The input frame was no longer current.");
+                }
+
+                var sentAt = clock.GetTimestamp();
                 await agent.SendAsync(packet, input.Sequence, exchange.Token).ConfigureAwait(false);
-                sequence = input.Sequence;
-                started.TrySetResult();
-                BinaryPrimitives.WriteInt64LittleEndian(acknowledgement, sequence);
+                if (input.Kind == RemoteSupportV3InputKind.Pause)
+                {
+                    resumeAfter = flow.LastRenderedSequence;
+                    RemoteSupportV3Diagnostics.InputPauses.Add(1);
+                }
+                else if (input.Kind == RemoteSupportV3InputKind.Activate)
+                    RemoteSupportV3Diagnostics.InputActivations.Add(1);
+                else if (input.Kind != RemoteSupportV3InputKind.Heartbeat)
+                    RemoteSupportV3Diagnostics.InputRoundTrip.Record(clock.GetElapsedTime(sentAt).TotalMilliseconds);
+                BinaryPrimitives.WriteInt64LittleEndian(acknowledgement, input.Sequence);
                 await socket.SendAsync(acknowledgement.AsMemory(), WebSocketMessageType.Binary, true, exchange.Token).ConfigureAwait(false);
                 received = RemoteSupportV3MediaWire.ReadViewerMessageAsync(socket, packet, ct);
             }
@@ -154,8 +173,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         }
     }
 
-    private async Task MonitorAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login,
-        RemoteSupportV3ControlAttempt attempt, Task started, CancellationTokenSource active)
+    private async Task MonitorAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationTokenSource active)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
         try
@@ -164,8 +182,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             {
                 using var check = CancellationTokenSource.CreateLinkedTokenSource(active.Token);
                 check.CancelAfter(TimeSpan.FromSeconds(1));
-                if ((started.IsCompleted && !attempt.Attachment.Flow.HasFreshRender) ||
-                    !await IsAuthorizedAsync(view, login, check.Token).ConfigureAwait(false))
+                if (!await IsAuthorizedAsync(view, login, check.Token).ConfigureAwait(false))
                     break;
             }
         }

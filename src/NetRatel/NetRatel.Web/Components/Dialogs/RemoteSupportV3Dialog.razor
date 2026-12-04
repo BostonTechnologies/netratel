@@ -273,7 +273,7 @@
     private bool CanRequest => !_busy && _selectedSession > 0 &&
         RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
     private string ControlStatusId => $"support-control-status-{_viewerInstance:N}";
-    private bool CanUseControlButton => _controlState is "active" or "pending" or "approved" || ControlBlocker is null;
+    private bool CanUseControlButton => _controlState is "active" or "pending" or "approved" or "paused" or "resuming" || ControlBlocker is null;
     private string? ControlBlocker => _session switch
     {
         { ControlUnavailableReason: { } code } => code,
@@ -284,8 +284,8 @@
 
     private string ControlAction => _controlState switch
     {
-        "pending" or "approved" => "Cancel control request",
-        "active" => "Release control",
+        "pending" => "Cancel control request",
+        "approved" or "paused" or "resuming" or "active" => "Release control",
         _ => "Request control"
     };
 
@@ -294,10 +294,12 @@
         ({ } session, _, _) when IsTerminal(session.State) => "Session ended",
         (_, "pending", _) => "Waiting for Windows approval",
         (_, "approved", _) => "Windows approved. Focus this viewer to start control.",
+        (_, "paused", _) => "Control approved · paused. Focus the viewer to resume.",
+        (_, "resuming", _) => "Resuming control · waiting for Windows.",
         (_, "active", _) => "Remote control active",
+        (_, "expired", _) => "Windows control approval expired. Request control again to continue.",
         (_, _, { } code) => Explain(code),
         (_, "declined", _) => "Windows declined control.",
-        (_, "expired", _) => "The control request expired or the Client disconnected.",
         (_, "blocked", _) => "Windows blocked input. Check the desktop and application privileges.",
         (_, "focus_required", _) => "Focus this browser window and try again.",
         (_, "pointer_required", _) => "Use a browser with a mouse or trackpad to request control.",
@@ -581,8 +583,8 @@
     [JSInvokable]
     public Task ControlStateAsync(string state) => InvokeAsync(() =>
     {
-        if (_disposed || _stopped || state is not ("view" or "pending" or "approved" or "active" or "declined" or "expired" or "unavailable" or "blocked" or
-            "focus_required" or "pointer_required" or "frame_pending")) return;
+        if (_disposed || _stopped || state is not ("view" or "pending" or "approved" or "paused" or "resuming" or "active" or
+            "declined" or "expired" or "unavailable" or "blocked" or "focus_required" or "pointer_required" or "frame_pending")) return;
         _controlState = state;
         StateHasChanged();
     });

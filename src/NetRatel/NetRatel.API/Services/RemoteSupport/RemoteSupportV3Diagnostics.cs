@@ -14,4 +14,7 @@ internal static class RemoteSupportV3Diagnostics
     public static readonly Histogram<double> RenderRoundTrip = Meter.CreateHistogram<double>("netratel.remote_support.v3.render_roundtrip", "ms");
     public static readonly Counter<long> AbandonedFrames = Meter.CreateCounter<long>("netratel.remote_support.v3.abandoned_frames");
     public static readonly Histogram<double> FirstRender = Meter.CreateHistogram<double>("netratel.remote_support.v3.first_render", "ms");
+    public static readonly Counter<long> InputPauses = Meter.CreateCounter<long>("netratel.remote_support.v3.input_pauses");
+    public static readonly Counter<long> InputActivations = Meter.CreateCounter<long>("netratel.remote_support.v3.input_activations");
+    public static readonly Histogram<double> InputRoundTrip = Meter.CreateHistogram<double>("netratel.remote_support.v3.input_roundtrip", "ms");
 }

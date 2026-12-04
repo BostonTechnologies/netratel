@@ -88,7 +88,7 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
             ScheduleV3(expired.Session ?? snapshot, now);
             if (message is not ChangeRemoteSupportV3)
                 return expired;
-            if (expiry.AuditEvent != "control_expired" ||
+            if (expiry.AuditEvent is not ("control_expired" or "control_revoked") ||
                 expired is not { Disposition: RemoteSupportV3Disposition.Applied, Session: { } updated })
                 return new(RemoteSupportV3Disposition.Rejected);
             snapshot = updated;
