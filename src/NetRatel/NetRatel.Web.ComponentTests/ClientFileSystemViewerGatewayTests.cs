@@ -71,7 +71,7 @@ public sealed class ClientFileSystemViewerGatewayTests : AsyncBunitContext
                 { component => component.AgentId, AgentId },
                 { component => component.InitialPath, null }
             });
-        provider.WaitForAssertion(() => provider.Find("[data-testid='file-explorer-location']").TextContent.Should().Be("Allowed folders"));
+        provider.WaitForAssertion(() => provider.Find("[data-testid='file-explorer-location']").TextContent.Should().Be("Volumes"));
         provider.WaitForAssertion(() => factory.RequestedUris.Should().Equal($"{endpoint}/roots"));
         provider.WaitForAssertion(() => provider.Find("[data-testid='file-explorer-list']").TextContent.Should().Contain("Shared reports"));
         provider.Find("[data-testid='file-explorer-entry'] .file-explorer-name").Click();
