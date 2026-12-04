@@ -32,11 +32,11 @@ internal sealed class GatewayReconnectPolicy(TimeProvider timeProvider, Func<dou
         return TimeSpan.FromSeconds(Math.Min(seconds * (0.8 + 0.4 * random), 30));
     }
 
-    internal static bool IsRecoverable(Exception exception) => exception switch
+    internal static bool IsRecoverable(Exception exception) => GatewayFailure.AllLeaves(exception, leaf => leaf switch
     {
         RpcException rpc => rpc.StatusCode is StatusCode.Unavailable or StatusCode.Internal or
             StatusCode.DeadlineExceeded or StatusCode.ResourceExhausted or StatusCode.Aborted or StatusCode.Cancelled,
         HttpRequestException or IOException => true,
         _ => false
-    };
+    });
 }

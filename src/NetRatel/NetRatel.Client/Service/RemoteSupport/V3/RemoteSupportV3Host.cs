@@ -54,7 +54,7 @@ internal static class RemoteSupportV3Host
     private static (GatewayPresenceExtension? Gateway, string Readiness) CreateWindowsExtension(
         GatewayClientOptions options, bool serviceMode, Action<string> log)
     {
-        if (!HasInteractiveEdition()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
+        if (GetWindowsInstallationBlocker() is { } blocker) return (null, blocker);
 
         using var identity = WindowsIdentity.GetCurrent();
         if (!serviceMode || !identity.IsSystem ||
@@ -72,16 +72,21 @@ internal static class RemoteSupportV3Host
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool HasInteractiveEdition()
+    private static string? GetWindowsInstallationBlocker()
     {
         try
         {
             using var version = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-            return version?.GetValue("InstallationType") is "Client" or "Server";
+            return version?.GetValue("InstallationType") switch
+            {
+                "Client" or "Server" => null,
+                string { Length: > 0 } => RemoteSupportV3Readiness.UnsupportedWindowsInstallation,
+                _ => RemoteSupportV3Readiness.InvalidClientConfiguration
+            };
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
         {
-            return false;
+            return RemoteSupportV3Readiness.InvalidClientConfiguration;
         }
     }
 

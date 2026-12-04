@@ -19,6 +19,7 @@ internal static class WindowsSupportUi
     private const int Countdown = 101;
     private const int AccessMode = 102;
     private const int ReleaseControl = 103;
+    private const int DesktopUnavailableAction = -1;
     private const uint Timer = 1;
     private const uint CloseMessage = 0x0010;
     private const uint CancelMessage = 0x8001; // WM_APP + 1
@@ -57,6 +58,7 @@ internal static class WindowsSupportUi
             {
                 PrimaryAction => LocalViewReply.Allowed,
                 CancelAction => LocalViewReply.Denied,
+                DesktopUnavailableAction => LocalViewReply.DesktopUnavailable,
                 _ => LocalViewReply.TargetUnavailable
             };
         }, ct);
@@ -77,6 +79,7 @@ internal static class WindowsSupportUi
             controls.Add(new(control is null ? (short)312 : (short)391, 4, 75, 17, PrimaryAction, Button, TabStop | 1, "&Stop sharing"));
             var result = RunDialog(control is null ? (short)394 : (short)473, 25, controls, "Ends in", started,
                 request.LifetimeSeconds, shown, ct, $"{request.Organization} · NetRatel Screen Sharing", control);
+            if (result == DesktopUnavailableAction) throw new WindowsSupportDesktopUnavailableException();
             return result is PrimaryAction or CancelAction;
         });
 
@@ -125,7 +128,12 @@ internal static class WindowsSupportUi
         bool Refresh(nint window)
         {
             var remaining = (int)Math.Ceiling(seconds - Stopwatch.GetElapsedTime(started).TotalSeconds);
-            if (ct.IsCancellationRequested || remaining <= 0 || !WindowsSupportCapture.IsDefaultInputDesktop()) return false;
+            if (ct.IsCancellationRequested || remaining <= 0) return false;
+            if (!WindowsSupportCapture.IsDefaultInputDesktop())
+            {
+                outcome = DesktopUnavailableAction;
+                return false;
+            }
             _ = SetDlgItemText(window, Countdown, $"{countdownLabel} {remaining / 60:00}:{remaining % 60:00}");
             if (control is not null)
             {

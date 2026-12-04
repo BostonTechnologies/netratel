@@ -42,9 +42,11 @@ public sealed class GatewayPresenceExtensionSupervisorTests
             {
                 actualSession.Should().BeSameAs(session);
                 if (Interlocked.Increment(ref attempts) == 1)
-                    throw new RpcException(new Status(StatusCode.Unavailable, "injected"));
+                    throw new AggregateException(new IOException("injected"),
+                        new AggregateException(new RpcException(new Status(StatusCode.Unavailable, "injected"))));
                 recovered.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                var lifetime = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                await lifetime.Task.WaitAsync(token);
             })]);
         try
         {
@@ -72,7 +74,8 @@ public sealed class GatewayPresenceExtensionSupervisorTests
             "test-token",
             stopping.Token,
             [
-                new GatewayPresenceExtension("failed", (_, _, _) => Task.FromException(new InvalidOperationException("injected"))),
+                new GatewayPresenceExtension("failed", (_, _, _) => Task.FromException(
+                    new AggregateException(new IOException("injected"), new InvalidOperationException("injected")))),
                 new GatewayPresenceExtension("healthy", async (_, _, cancellationToken) =>
                 {
                     started.TrySetResult();
@@ -84,6 +87,8 @@ public sealed class GatewayPresenceExtensionSupervisorTests
 
         await started.Task.WaitAsync(TimeSpan.FromSeconds(1));
         logs.Should().Contain(message => message.Contains("failed without ending presence", StringComparison.Ordinal));
+        logs.Should().Contain(message => message.Contains(nameof(InvalidOperationException), StringComparison.Ordinal));
+        logs.Should().NotContain(message => message.Contains("injected", StringComparison.Ordinal));
         owner.IsCompleted.Should().BeFalse();
 
         stopping.Cancel();

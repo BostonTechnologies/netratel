@@ -125,12 +125,19 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
 
         var key = new RemoteSupportSessionKey(edge.Client.TenantId, edge.Client.AgentId, id);
         var view = FindView(key);
-        // A local Stop can arrive just after the media call closes. Preserve
-        // the exact current agent's ability to record the terminal action.
+        // A terminal report can arrive just after the media call closes.
+        // Preserve the disposition for the exact authenticated agent fence.
         var session = view?.Session;
-        if (session is null && update.Stage == RemoteSupportV3AgentStage.Stop)
+        if (session is null && update.Stage is RemoteSupportV3AgentStage.Stop or
+            RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed)
             session = await store.GetAsync(key, ct).ConfigureAwait(false);
-        if (session?.Agent != edge.Agent) return;
+        if (session?.Agent != edge.Agent)
+        {
+            if (update.Stage == RemoteSupportV3AgentStage.Stop)
+                logger.LogDebug("Remote Support V3 local Stop ignored for session {SessionId}, connection {ConnectionId}, epoch {ConnectionEpoch}: session or fence changed.",
+                    id, edge.Agent.ConnectionId, edge.Agent.ConnectionEpoch);
+            return;
+        }
 
         var action = update.Stage switch
         {
@@ -142,10 +149,14 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             _ => (RemoteSupportV3AgentAction?)null
         };
         if (action is null) return;
-        var failure = update.Stage switch
+        var failure = (update.Stage, update.EndReason) switch
         {
-            RemoteSupportV3AgentStage.TargetUnavailable => "target_unavailable",
-            RemoteSupportV3AgentStage.CaptureFailed => "capture_failed",
+            (RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed,
+                RemoteSupportV3ViewEndReason.DesktopUnavailable) => "windows_desktop_unavailable",
+            (RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed,
+                RemoteSupportV3ViewEndReason.LogonChanged) => "windows_logon_changed",
+            (RemoteSupportV3AgentStage.TargetUnavailable, _) => "target_unavailable",
+            (RemoteSupportV3AgentStage.CaptureFailed, _) => "capture_failed",
             _ => null
         };
         var result = await authority.ChangeAsync(new RemoteSupportV3AgentChange(key, Guid.NewGuid(),
@@ -154,8 +165,9 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         {
             view.UpdateDeadline(snapshot);
             RemoteSupportV3Diagnostics.Lifecycle.Add(1, new KeyValuePair<string, object?>("stage", update.Stage.ToString()));
-            logger.LogDebug("Remote Support V3 session {SupportSessionId} reached {SupportStage}.", id, update.Stage);
         }
+        logger.LogDebug("Remote Support V3 session {SessionId} reported {Stage}, end reason {EndReason}, on connection {ConnectionId}, epoch {ConnectionEpoch}: {Disposition}.",
+            id, update.Stage, update.EndReason, edge.Agent.ConnectionId, edge.Agent.ConnectionEpoch, result.Disposition);
         if (action == RemoteSupportV3AgentAction.Ready && result.Session is { State: RemoteSupportV3State.AwaitingFirstFrame } ready)
             view?.MarkReady(ready);
     }
@@ -264,11 +276,15 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         {
             // Enqueue Stop before releasing the local reservation. A subsequent
             // Request on this edge must follow cleanup of the previous helper.
-            _ = view.Edge.TrySend(new() { StopSessionId = view.Session.Key.RemoteSupportSessionId.ToString("D") });
-            if (_views.TryRemove(new KeyValuePair<RemoteSupportSessionKey, RemoteSupportV3LocalView>(view.Session.Key, view)))
+            var key = view.Session.Key;
+            var stopQueued = view.Edge.TrySend(new() { StopSessionId = key.RemoteSupportSessionId.ToString("D") });
+            var removed = _views.TryRemove(new KeyValuePair<RemoteSupportSessionKey, RemoteSupportV3LocalView>(key, view));
+            if (removed)
                 RemoteSupportV3Diagnostics.ActiveViews.Add(-1);
             view.Dispose();
             view.Cleanup.TrySetResult();
+            logger.LogDebug("Remote Support V3 released view {SessionId}, connection {ConnectionId}, epoch {ConnectionEpoch}: stopQueued={StopQueued}, removed={Removed}.",
+                key.RemoteSupportSessionId, view.Edge.Agent.ConnectionId, view.Edge.Agent.ConnectionEpoch, stopQueued, removed);
         }
     }
 

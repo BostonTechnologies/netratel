@@ -20,6 +20,7 @@ using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Application.Events;
 using NetRatel.Application.Presence;
 using NetRatel.Application.RemoteSupport;
+using NetRatel.Client.Service.RemoteSupport.V3;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Identity.Branding;
@@ -158,6 +159,23 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             Assert.Equal(new RemoteSupportV3Availability(false, RemoteSupportV3Readiness.IntegrityFailed),
                 new(blocked!.Available, blocked.UnavailableReason));
             Assert.Empty(blocked.Targets);
+            Assert.Equal("0.1.7-beta.30", blocked.ClientVersion);
+            Assert.True(blocked.CanManagePolicy);
+            Assert.Collection(blocked.UnavailableModes,
+                mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable), mode),
+                mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable), mode));
+            using (var supportOperator = app.GetTestClient())
+            {
+                supportOperator.DefaultRequestHeaders.Add("X-Test-Login", "support-operator-without-settings");
+                var operatorInventory = (await supportOperator.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct))!;
+                Assert.False(operatorInventory.CanManagePolicy);
+                Assert.Empty(operatorInventory.UnavailableModes);
+            }
+            presence.Capabilities = [];
+            presence.AgentVersion = "0.1.7-beta.13";
+            var old = await http.GetFromJsonAsync<RemoteSupportV3Availability>($"{path}/capabilities", ct);
+            Assert.Equal(new RemoteSupportV3Availability(false, RemoteSupportV3Readiness.UnsupportedClientVersion), old);
+            presence.AgentVersion = "0.1.7-beta.30";
             presence.Capabilities = [RemoteSupportV3Protocol.ViewCapability];
             http.DefaultRequestHeaders.Add("Origin", "https://other.example");
             var wrongOrigin = await http.GetFromJsonAsync<RemoteSupportV3Availability>($"{path}/capabilities", ct);
@@ -209,7 +227,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                 new UpdateRemoteSupportSettings(client.AgentId, null, RemoteSupportAccessMode.ViewOnly), ct))
                 Assert.Equal(HttpStatusCode.NoContent, inherited.StatusCode);
             presence.Capabilities = [];
-            Assert.Equal(RemoteSupportV3Readiness.UnsupportedClientVersion,
+            Assert.Equal(RemoteSupportV3Readiness.MissingClientReadiness,
                 (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
             presence.Capabilities = [RemoteSupportV3Protocol.ViewCapability];
             using (var events = await http.GetAsync($"{sessionPath}/events", HttpCompletionOption.ResponseHeadersRead, ct))
@@ -400,14 +418,9 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             };
 
             const long generation = 4;
-            async Task<Grpc.Core.AsyncDuplexStreamingCall<RemoteSupportV3AgentControl, RemoteSupportV3GatewayControl>> ConnectAsync()
-            {
-                var stream = control.Connect(cancellationToken: ct);
-                await stream.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
-                {
-                    Hello = new() { Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = (ulong)agent.ConnectionEpoch }
-                }, ct);
-                await stream.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
+            Task PublishInventoryAsync(Grpc.Core.AsyncDuplexStreamingCall<RemoteSupportV3AgentControl,
+                RemoteSupportV3GatewayControl> stream) =>
+                stream.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
                 {
                     Inventory = new()
                     {
@@ -415,6 +428,15 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                         Targets = { new RemoteSupportV3WindowsTarget { SessionId = 2, Label = "Synthetic desktop", LogonFingerprint = new string('A', 64) } }
                     }
                 }, ct);
+
+            async Task<Grpc.Core.AsyncDuplexStreamingCall<RemoteSupportV3AgentControl, RemoteSupportV3GatewayControl>> ConnectAsync()
+            {
+                var stream = control.Connect(cancellationToken: ct);
+                await stream.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
+                {
+                    Hello = new() { Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = (ulong)agent.ConnectionEpoch }
+                }, ct);
+                await PublishInventoryAsync(stream);
                 Assert.True(await stream.ResponseStream.MoveNext(ct));
                 Assert.True(stream.ResponseStream.Current.Accepted);
                 return stream;
@@ -446,7 +468,41 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                         continue;
                     }
 
-                    if (cycle % 3 == 0)
+                    if (cycle == 4)
+                    {
+                        await SendStatusAsync(RemoteSupportV3AgentStage.AllowView);
+                        await SendStatusAsync(RemoteSupportV3AgentStage.Ready);
+                        Assert.True(await commands.ResponseStream.MoveNext(ct));
+                        var grant = Assert.IsType<RemoteSupportV3MediaGrant>(commands.ResponseStream.Current.Media);
+                        var media = new AgentRemoteSupportV3MediaGateway.AgentRemoteSupportV3MediaGatewayClient(channel);
+                        using var viewing = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        using var snapshots = media.Connect(cancellationToken: viewing.Token);
+                        await snapshots.RequestStream.WriteAsync(new()
+                        {
+                            Hello = new()
+                            {
+                                Presence = new() { Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = (ulong)agent.ConnectionEpoch },
+                                Route = grant
+                            }
+                        }, ct);
+                        using var closedPipe = new MemoryStream();
+                        var helperExit = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        var watchTarget = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        var watcher = watchTarget.Task.WaitAsync(viewing.Token);
+                        var capture = RemoteSupportV3MediaClient.RunCaptureStreamAsync(grant.RouteEpoch, closedPipe, () => true,
+                            async () => await snapshots.ResponseStream.MoveNext(viewing.Token) ? snapshots.ResponseStream.Current : null,
+                            _ => throw new InvalidOperationException("The closed capture pipe cannot produce a frame."), viewing.Token);
+                        var completion = RemoteSupportV3ViewLifetime.CompleteAsync(helperExit.Task, capture, watcher, watcher,
+                            () => helperExit.Task.IsCompletedSuccessfully ? helperExit.Task.Result : null, viewing, _ => { });
+
+                        await Assert.ThrowsAsync<EndOfStreamException>(() => capture);
+                        helperExit.SetResult(WindowsSupportViewPipe.DesktopUnavailableExitCode);
+                        var outcome = await completion.WaitAsync(ct);
+                        Assert.Equal(RemoteSupportV3ViewEndReason.DesktopUnavailable, outcome.Reason);
+                        await SendStatusAsync(RemoteSupportV3AgentStage.CaptureFailed, outcome.Reason);
+                        await ExpectTerminalAsync(http, sessionPath, "windows_desktop_unavailable", ct);
+                    }
+                    else if (cycle % 3 == 0)
                     {
                         await SendStatusAsync(RemoteSupportV3AgentStage.DenyView);
                         await ExpectTerminalAsync(http, sessionPath, "local_denial", ct);
@@ -461,11 +517,21 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
 
                     Assert.True(await commands.ResponseStream.MoveNext(ct));
                     Assert.Equal(request.SessionId, commands.ResponseStream.Current.StopSessionId);
+                    if (cycle == 4)
+                    {
+                        await PublishInventoryAsync(commands);
+                        Assert.True(await commands.ResponseStream.MoveNext(ct));
+                        Assert.True(commands.ResponseStream.Current.Accepted);
+                        var inventory = await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct);
+                        Assert.True(inventory!.Available);
+                        Assert.Equal(generation, inventory.Generation);
+                    }
 
-                    Task SendStatusAsync(RemoteSupportV3AgentStage stage) =>
+                    Task SendStatusAsync(RemoteSupportV3AgentStage stage,
+                        RemoteSupportV3ViewEndReason reason = RemoteSupportV3ViewEndReason.Unspecified) =>
                         commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
                         {
-                            Status = new() { SessionId = request.SessionId, Stage = stage }
+                            Status = new() { SessionId = request.SessionId, Stage = stage, EndReason = reason }
                         }, ct);
                 }
             }
@@ -741,10 +807,11 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private sealed class TestPresence(ClientKey client, RemoteSupportV3Agent agent) : IClientPresenceRouter
     {
         public string[] Capabilities { get; set; } = [RemoteSupportV3Protocol.ViewCapability];
+        public string AgentVersion { get; set; } = "0.1.7-beta.30";
 
         public Task<ClientPresenceSnapshot> GetSnapshotAsync(ClientKey key, CancellationToken cancellationToken) => Task.FromResult(
             new ClientPresenceSnapshot(key, key == client ? ClientPresenceStatus.Online : ClientPresenceStatus.Offline,
-                agent.ConnectionEpoch, agent.ConnectionId, 0, DateTimeOffset.UtcNow, "test", Capabilities, null, "test", true));
+                agent.ConnectionEpoch, agent.ConnectionId, 0, DateTimeOffset.UtcNow, AgentVersion, Capabilities, null, "test", true));
 
         public Task<GatewayPresenceSessionStarted> StartSessionAsync(StartGatewayPresenceSession message, CancellationToken cancellationToken) =>
             throw new NotSupportedException();

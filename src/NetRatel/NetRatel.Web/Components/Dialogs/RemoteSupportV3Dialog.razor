@@ -16,7 +16,14 @@
                 <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" />
                 <div class="support-identity">
                     <h2>@HostLabel</h2>
-                    <span>@TenantLabel@(string.IsNullOrWhiteSpace(TenantLabel) ? "Windows" : " · Windows")</span>
+                    @if (_inventory?.ClientVersion is { } version)
+                    {
+                        <span>@(string.IsNullOrWhiteSpace(TenantLabel) ? "" : $"{TenantLabel} · ")Client @version</span>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(TenantLabel))
+                    {
+                        <span>@TenantLabel</span>
+                    }
                 </div>
                 @if (_session is null)
                 {
@@ -37,6 +44,15 @@
             @if (_session is null)
             {
                 <div class="support-request">
+                    <MudSelect T="RemoteSupportV3AccessMode" Label="Access mode" Value="RemoteSupportV3AccessMode.Attended"
+                               Disabled="@(_loading || _busy)" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true"
+                               data-test="support-access-mode">
+                        <MudSelectItem Value="RemoteSupportV3AccessMode.Attended">Attended support</MudSelectItem>
+                        @foreach (var mode in _inventory?.UnavailableModes ?? [])
+                        {
+                            <MudSelectItem Value="@mode.Mode" Disabled="true">@ModeLabel(mode.Mode)</MudSelectItem>
+                        }
+                    </MudSelect>
                     @if (_loading)
                     {
                         <MudProgressLinear Indeterminate="true" aria-label="Checking remote support availability" />
@@ -58,6 +74,18 @@
                     else if (_inventory?.UnavailableReason is { } unavailable)
                     {
                         <MudAlert Severity="Severity.Info" Dense="true" aria-live="polite" data-readiness="@unavailable">@Explain(unavailable)</MudAlert>
+                    }
+                    @if (_inventory is { UnavailableModes.Count: > 0 } options)
+                    {
+                        <details class="support-diagnostics">
+                            <summary>Managed access availability</summary>
+                            <ul>
+                                @foreach (var mode in options.UnavailableModes)
+                                {
+                                    <li data-readiness="@mode.Reason"><strong>@ModeLabel(mode.Mode)</strong> · @Explain(mode.Reason)</li>
+                                }
+                            </ul>
+                        </details>
                     }
                     @if (_canManageSettings || _showSettings)
                     {
@@ -140,7 +168,7 @@
                         <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
                                 title="@ControlStatus" aria-describedby="@ControlStatusId">@ControlAction</button>
                         <MudButton Class="support-end" Color="Color.Error" Variant="Variant.Outlined" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.PowerSettingsNew" OnClick="StopAsync" Disabled="@_busy">End session</MudButton>
+                                   StartIcon="@Icons.Material.Filled.PowerSettingsNew" OnClick="StopAsync" Disabled="@_busy">End remote support</MudButton>
                     }
                 </div>
 
@@ -215,6 +243,11 @@
                             <div><dt title="Round trip from the relay requesting a snapshot to receiving it, including Client capture and JPEG encoding">Capture + transport</dt><dd data-support-metric="capture">—</dd></div>
                             <div><dt>Abandoned frames on current route</dt><dd data-support-metric="abandoned">—</dd></div>
                             <div><dt>Media reconnects</dt><dd>@Math.Max(0, _session.RouteEpoch - 1)</dd></div>
+                            <div><dt>Browser input events observed</dt><dd data-support-metric="inputObserved">—</dd></div>
+                            <div><dt>Real events sent / acknowledged</dt><dd data-support-metric="inputDelivery">—</dd></div>
+                            <div><dt>Input excluded by hit testing / frame geometry</dt><dd data-support-metric="inputHitTesting">—</dd></div>
+                            <div><dt>Input excluded by focus or unsupported event</dt><dd data-support-metric="inputExcluded">—</dd></div>
+                            <div><dt>Last real input acknowledgement</dt><dd data-support-metric="inputAckAge">—</dd></div>
                             @if (!IsTerminal(_session.State))
                             {
                                 <div><dt>Session duration</dt><dd>@SessionDuration</dd></div>
@@ -285,7 +318,7 @@
     private bool CanRequest => !_busy && _selectedSession > 0 &&
         RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
     private string ControlStatusId => $"support-control-status-{_viewerInstance:N}";
-    private bool CanUseControlButton => _controlState is "active" or "pending" or "approved" or "paused" or "resuming" || ControlBlocker is null;
+    private bool CanUseControlButton => _controlState is "ready" or "delivered" or "pending" or "approved" or "paused" or "resuming" || ControlBlocker is null;
     private string? ControlBlocker => _session switch
     {
         { ControlUnavailableReason: { } code } => code,
@@ -297,7 +330,7 @@
     private string ControlAction => _controlState switch
     {
         "pending" => "Cancel control request",
-        "approved" or "paused" or "resuming" or "active" => "Release control",
+        "approved" or "paused" or "resuming" or "ready" or "delivered" => "Release control",
         _ => "Request control"
     };
 
@@ -308,15 +341,22 @@
         (_, "approved", _) => "Windows approved. Focus this viewer to start control.",
         (_, "paused", _) => "Control approved · paused. Focus the viewer to resume.",
         (_, "resuming", _) => "Resuming control · waiting for Windows.",
-        (_, "active", _) => "Remote control active",
+        (_, "ready", _) => "Input ready · waiting for the first keyboard or mouse acknowledgement.",
+        (_, "delivered", _) => "Remote input acknowledged by Windows",
         (_, "expired", _) => "Windows control approval expired. Request control again to continue.",
-        (_, _, { } code) => Explain(code),
-        (_, "declined", _) => "Windows declined control.",
+        (_, "declined", _) => "Windows control approval was declined or unavailable. Check the local desktop and approval prompt.",
         (_, "blocked", _) => "Windows blocked input. Check the desktop and application privileges.",
+        (_, "input_revoked", _) => "The controller grant ended. Request control again if you still have access.",
+        (_, "input_ack_timeout", _) => "The input path stopped returning acknowledgements. Request control again.",
+        (_, "input_queue_full", _) => "The browser input queue reached its limit. Request control again.",
+        (_, "input_relay_unavailable", _) => "The input relay lost its connection to the Client or Windows helper.",
+        (_, "input_relay_rejected", _) => "The input relay rejected the event sequence or input rate.",
+        (_, "input_frame_stale", _) => "The input was refused because the rendered frame is no longer current.",
         (_, "focus_required", _) => "Focus this browser window and try again.",
         (_, "pointer_required", _) => "Use a browser with a mouse or trackpad to request control.",
         (_, "frame_pending", _) => Explain(RemoteSupportV3Readiness.ControlSessionNotReady),
         (_, "unavailable", _) => Explain(_controlTicketError ?? "control_request_failed"),
+        (_, _, { } code) => Explain(code),
         _ => "Windows approval is required for control."
     };
 
@@ -416,8 +456,11 @@
         try
         {
             _inventory = await Api.GetInventoryAsync(TenantId, AgentId, deadline.Token);
-            if (_inventory.UnavailableReason == RemoteSupportV3Readiness.ViewPolicyDisabled)
-                _canManageSettings = await CanManageSettingsAsync(deadline.Token);
+            if (_inventory is { ClientVersion: null, UnavailableReason: RemoteSupportV3Readiness.UnsupportedClientVersion })
+                _inventory = _inventory with { UnavailableReason = RemoteSupportV3Readiness.MissingClientReadiness };
+            _canManageSettings = _inventory.CanManagePolicy ??
+                (_inventory.UnavailableReason == RemoteSupportV3Readiness.ViewPolicyDisabled &&
+                    await CanManageSettingsAsync(deadline.Token));
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
@@ -595,8 +638,9 @@
     [JSInvokable]
     public Task ControlStateAsync(string state) => InvokeAsync(() =>
     {
-        if (_disposed || _stopped || state is not ("view" or "pending" or "approved" or "paused" or "resuming" or "active" or
-            "declined" or "expired" or "unavailable" or "blocked" or "focus_required" or "pointer_required" or "frame_pending")) return;
+        if (_disposed || _stopped || state is not ("view" or "pending" or "approved" or "paused" or "resuming" or "ready" or "delivered" or
+            "declined" or "expired" or "unavailable" or "blocked" or "focus_required" or "pointer_required" or "frame_pending" or
+            "input_ack_timeout" or "input_queue_full" or "input_revoked" or "input_frame_stale" or "input_relay_rejected" or "input_relay_unavailable")) return;
         _controlState = state;
         StateHasChanged();
     });
@@ -676,6 +720,13 @@
         error is RemoteSupportV3ApiException problem ? problem.Code :
         error is ReauthRequiredException ? "operator_unauthorized" : "connection_error";
 
+    private static string ModeLabel(RemoteSupportV3AccessMode mode) => mode switch
+    {
+        RemoteSupportV3AccessMode.ManagedDesktop => "Managed desktop access",
+        RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Managed Windows sign-in",
+        _ => "Attended support"
+    };
+
     private static string Explain(string code) => code switch
     {
         "server_disabled" => "Remote Support is disabled.",
@@ -684,14 +735,18 @@
         "invalid_viewer_origin" => "Set the public HTTPS site URL in Admin → Branding.",
         "viewer_origin_mismatch" => "Open NetRatel at the public HTTPS site URL configured in Admin → Branding.",
         "client_offline" => "The Client is offline.",
-        "client_not_enabled" or RemoteSupportV3Readiness.UnsupportedClientVersion => "Update the Client to a release that reports Remote Support V3 readiness.",
+        RemoteSupportV3Readiness.UnsupportedClientVersion => "The connected Client predates the Remote Support V3 canary. Update to a supported Windows Client.",
+        "client_not_enabled" or RemoteSupportV3Readiness.MissingClientReadiness => "The connected Client has not reported Remote Support V3 readiness. Check the installed Client version and its startup and gateway registration logs.",
         RemoteSupportV3Readiness.ClientDisabled => "Update the Windows Client to a release that uses the tenant's Remote Support settings.",
         RemoteSupportV3Readiness.UnsupportedOs => "Remote Support requires a supported Windows x64 desktop or Windows Server with Desktop Experience.",
+        RemoteSupportV3Readiness.UnsupportedWindowsInstallation => "This Windows installation has no supported interactive desktop. Use Windows with Desktop Experience for attended support.",
+        RemoteSupportV3Readiness.ManagedDesktopUnavailable => "Dedicated desktop enrollment and access are unavailable. Use attended support for an eligible signed-in user.",
+        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Managed sign-in requires an enrolled Windows target and a gateway that can enforce grant expiry and revocation. That provider is unavailable.",
         RemoteSupportV3Readiness.MissingHelper => "The installed Client executable is missing. Reinstall it using the supported Windows installer.",
         RemoteSupportV3Readiness.UnsafeInstall => "The Client executable is outside the protected installation layout or its permissions allow modification. Repair the Client with the Windows installer.",
         RemoteSupportV3Readiness.IntegrityFailed => "The Client executable could not be verified against its release manifest. Reinstall from the verified Windows release and restart the service.",
         RemoteSupportV3Readiness.InvalidClientConfiguration => "Check the Windows Client's LocalSystem service, HTTPS gateway, and supported installation.",
-        "client_gateway_unavailable" => "The Client is online, but its Remote Support control connection is unavailable. Refresh after it reconnects.",
+        "client_gateway_unavailable" => "The Client is online. Its Remote Support control gateway is unavailable. Check the Client's gateway admission and inventory logs, then refresh.",
         "client_inventory_pending" => "The Client control connection is ready and is waiting for Windows session inventory.",
         "client_inventory_stale" => "The Windows session inventory is stale. Refresh after the Client publishes its current sessions.",
         "control_gateway_disconnected" => "The Client lost its Remote Support control connection. Wait for it to reconnect, then request a new session.",
@@ -705,12 +760,14 @@
         "control_status_unavailable" => "Check that API and Web run matching releases, then refresh the view.",
         "control_request_failed" => "Control could not start. Check the viewer connection and request control again.",
         "no_active_windows_session" => "Sign in to the Windows desktop you want to view, then refresh.",
-        "operator_unauthorized" => "Sign in with a human operator session that has Remote Support access to this Client.",
+        "operator_unauthorized" => "This operator session lacks Remote Support access to the selected Client. Ask an administrator to check your effective permissions.",
         "target_changed" => "That Windows session changed. Refresh and select the current session.",
         "target_busy" => "A Remote Support request is already active on this device.",
         "support_capacity" => "Remote Support has reached its concurrent session limit. Try again when a session ends.",
         "target_unavailable" => "The Client could not open the selected Windows desktop. Check that the selected user is still signed in and unlocked.",
         "capture_failed" => "The Client could not stream the approved display. Check that the desktop is unlocked and its display is still connected.",
+        "windows_desktop_unavailable" => "The Windows desktop is unavailable. Have the Windows user return to their usual desktop, then request a new session.",
+        "windows_logon_changed" => "The selected Windows logon changed. Choose the current session and request fresh approval.",
         "preparation_timeout" => "The Client did not finish preparing the approved display before the deadline.",
         "session_unavailable" => "This session is unavailable. Close the dialog and request a new view.",
         _ => "Remote Support could not reach the gateway. Try refreshing the Client's availability."

@@ -82,7 +82,7 @@ internal sealed class WindowsSupportCapture
 
     private static PrimaryDisplay ReadPrimaryDisplay()
     {
-        if (!IsDefaultInputDesktop()) throw new IOException("The input desktop is unavailable.");
+        if (!IsDefaultInputDesktop()) throw new WindowsSupportDesktopUnavailableException();
         var monitor = MonitorFromPoint(default, 1); // MONITOR_DEFAULTTOPRIMARY
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info) || (info.Flags & 1) == 0 ||

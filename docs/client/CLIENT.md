@@ -258,17 +258,23 @@ tenant and device access in [NetRatel settings](../deployment/CONFIGURATION.md#a
 To inspect startup and support logs, run the following in PowerShell on the Client.
 
 ```powershell
-Get-ChildItem "$env:ProgramData\NetRatel\logs" -Filter 'netratel-client-*.log' |
+Get-ChildItem "$env:ProgramData\NetRatel\Client\logs\service" -Filter 'netratel-client-service-*.log' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
     Select-String -Pattern 'Remote Support V3' | Select-Object -Last 10
 ```
 
-Use your configured Client log folder if it differs from the installer default.
+Check the service startup `[Client] LogFile=` entry for the effective log path.
+The service environment can override the default log directory.
 The running service logs `Remote Support V3 readiness=ready` and
 `Remote Support V3 control gateway admitted`. With an active console or RDP
 logon, look for `Remote Support V3 inventory sent` with an `eligibleSessions`
 count greater than zero. This count comes from the Windows sessions the
 service can target, including an active RDP desktop reached through a gateway.
+The Client ends the affected view when Windows switches to a protected desktop.
+Have the Windows user resolve the prompt locally, return to their usual desktop,
+and request a fresh view. For a logon change, select the current session and
+request fresh approval. Capture the view end reason and any independent
+control gateway retry or admission before restarting the service.
 For repeated-session failures, use the support session reference from Web
 history and the presence epoch from the Client log to correlate stop, control
 disconnect, retry and inventory events.

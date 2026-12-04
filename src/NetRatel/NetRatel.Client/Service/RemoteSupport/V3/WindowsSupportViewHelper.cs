@@ -11,6 +11,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using NetRatel.Client.Service.ComputerUse;
+using NetRatel.Client.Service.Gateway;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
@@ -22,7 +23,8 @@ internal enum LocalViewReply : byte
 {
     Allowed = 1,
     Denied,
-    TargetUnavailable
+    TargetUnavailable,
+    DesktopUnavailable
 }
 
 internal static class WindowsSupportViewPipe
@@ -32,6 +34,7 @@ internal static class WindowsSupportViewPipe
     public const string NamePrefix = "NetRatelSupportV3-";
     public const int LocalStopExitCode = 42;
     public const int TargetUnavailableExitCode = 43;
+    public const int DesktopUnavailableExitCode = 44;
 
     public static async Task WriteRequestAsync(Stream stream, LocalViewRequest request, CancellationToken ct)
     {
@@ -78,8 +81,10 @@ internal static class WindowsSupportViewHelper
                 return WindowsSupportViewPipe.TargetUnavailableExitCode;
 
             var request = await WindowsSupportViewPipe.ReadRequestAsync(pipe, session.Token).ConfigureAwait(false);
-            if (!IsValid(request, current.SessionId) || !WindowsSupportCapture.IsDefaultInputDesktop())
+            if (!IsValid(request, current.SessionId))
                 return await RejectAsync(pipe, LocalViewReply.TargetUnavailable, session.Token).ConfigureAwait(false);
+            if (!WindowsSupportCapture.IsDefaultInputDesktop())
+                return await RejectAsync(pipe, LocalViewReply.DesktopUnavailable, session.Token).ConfigureAwait(false);
             session.CancelAfter(TimeSpan.FromSeconds(request.ConsentTimeoutSeconds));
             var started = Stopwatch.GetTimestamp();
             var decision = await WindowsSupportUi.AskAsync(request, started, session.Token).ConfigureAwait(false);
@@ -87,14 +92,17 @@ internal static class WindowsSupportViewHelper
                 return await RejectAsync(pipe, decision, session.Token).ConfigureAwait(false);
 
             var remaining = TimeSpan.FromSeconds(request.LifetimeSeconds) - Stopwatch.GetElapsedTime(started);
-            if (remaining <= TimeSpan.Zero || !WindowsSupportCapture.IsDefaultInputDesktop())
+            if (remaining <= TimeSpan.Zero)
                 return await RejectAsync(pipe, LocalViewReply.TargetUnavailable, session.Token).ConfigureAwait(false);
+            if (!WindowsSupportCapture.IsDefaultInputDesktop())
+                return await RejectAsync(pipe, LocalViewReply.DesktopUnavailable, session.Token).ConfigureAwait(false);
 
             session.CancelAfter(remaining);
             var indicator = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var control = request.InputAvailable ? new WindowsSupportControlIndicator() : null;
             var stopped = RunIndicatorAsync(request, started, indicator, stoppedLocally, session, control);
             var input = Task.CompletedTask;
+            var streaming = Task.CompletedTask;
             try
             {
                 if (await Task.WhenAny(indicator.Task, stopped).WaitAsync(session.Token).ConfigureAwait(false) != indicator.Task)
@@ -109,18 +117,26 @@ internal static class WindowsSupportViewHelper
                 await pipe.WriteAsync(new[] { (byte)LocalViewReply.Allowed }, session.Token).ConfigureAwait(false);
                 if (control is not null)
                     input = WindowsSupportControlPipe.RunAsync(name, request, capture, control, session.Token);
-                var streaming = RespondToCreditsAsync(pipe, capture, session.Token);
+                streaming = RespondToCreditsAsync(pipe, capture, session.Token);
                 if (await Task.WhenAny(streaming, stopped).ConfigureAwait(false) == stopped)
+                {
+                    await stopped.ConfigureAwait(false);
                     await session.CancelAsync().ConfigureAwait(false);
+                }
                 await streaming.ConfigureAwait(false);
                 return stoppedLocally.Task.IsCompleted
                     ? WindowsSupportViewPipe.LocalStopExitCode : WindowsSupportViewPipe.TargetUnavailableExitCode;
             }
             finally
             {
-                await session.CancelAsync().ConfigureAwait(false);
-                await Task.WhenAll(stopped, input).ConfigureAwait(false);
+                var shutdown = Task.WhenAll(session.CancelAsync(), stopped, input, streaming);
+                await ObserveShutdownAsync(shutdown, session.Token).ConfigureAwait(false);
             }
+        }
+        catch (WindowsSupportDesktopUnavailableException)
+        {
+            return stoppedLocally.Task.IsCompleted
+                ? WindowsSupportViewPipe.LocalStopExitCode : WindowsSupportViewPipe.DesktopUnavailableExitCode;
         }
         catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception or
             InvalidOperationException or UnauthorizedAccessException or ExternalException or OperationCanceledException or JsonException)
@@ -141,7 +157,18 @@ internal static class WindowsSupportViewHelper
     private static async Task<int> RejectAsync(Stream stream, LocalViewReply reply, CancellationToken ct)
     {
         await stream.WriteAsync(new[] { (byte)reply }, ct).ConfigureAwait(false);
-        return WindowsSupportViewPipe.TargetUnavailableExitCode;
+        return reply == LocalViewReply.DesktopUnavailable
+            ? WindowsSupportViewPipe.DesktopUnavailableExitCode : WindowsSupportViewPipe.TargetUnavailableExitCode;
+    }
+
+    private static async Task ObserveShutdownAsync(Task shutdown, CancellationToken owner)
+    {
+        try { await shutdown.WaitAsync(TimeSpan.FromMilliseconds(750)).ConfigureAwait(false); }
+        catch (Exception error)
+        {
+            if (!GatewayFailure.IsOwnerCancellation(error, owner))
+                Debug.WriteLine($"Remote Support V3 helper cleanup failed. failure={GatewayFailure.Describe(shutdown.Exception ?? error)}.");
+        }
     }
 
     private static async Task RespondToCreditsAsync(Stream pipe, WindowsSupportCapture capture, CancellationToken ct)

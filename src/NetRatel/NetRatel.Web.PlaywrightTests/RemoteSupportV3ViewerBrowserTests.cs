@@ -82,14 +82,16 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.EvaluateAsync("() => { visibility(false); window.dispatchEvent(new Event('focus')); resume(2); }");
         Assert.Equal(0, await page.EvaluateAsync<int>("() => sockets[1].messages.length"));
         await page.EvaluateAsync("() => frame(1, 2)");
-        await page.WaitForFunctionAsync("() => controlState === 'active'");
+        await page.WaitForFunctionAsync("() => controlState === 'ready'");
+        Assert.Equal("—", await page.Locator("[data-support-metric='inputAckAge']").TextContentAsync());
         var bounds = await page.Locator("canvas").BoundingBoxAsync();
         Assert.NotNull(bounds);
         // The 2:1 frame is fitted inside a square. The top letterbox has no input.
         await page.Mouse.MoveAsync(bounds.X + bounds.Width / 2, bounds.Y + 5);
         Assert.Equal(0, await page.EvaluateAsync<int>("() => inputEvents(1).length"));
         await page.Mouse.ClickAsync(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
-        await page.WaitForFunctionAsync("() => inputEvents(2).length === 1 && inputEvents(3).length === 1");
+        await page.WaitForFunctionAsync("() => inputEvents(2).length === 1 && inputEvents(3).length === 1 && controlState === 'delivered'");
+        await Assertions.Expect(page.Locator("[data-support-metric='inputAckAge']")).ToContainTextAsync("s ago");
         Assert.Equal(32768, await page.EvaluateAsync<int>("() => inputEvents(2)[0].getInt32(24, true)"));
         Assert.Equal(32768, await page.EvaluateAsync<int>("() => inputEvents(2)[0].getInt32(28, true)"));
     }
@@ -106,7 +108,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.GetByRole(AriaRole.Button, new() { Name = "Request control" }).ClickAsync();
         await page.WaitForFunctionAsync("() => controlState === 'pending' && sockets.length === 2");
         await page.EvaluateAsync("() => { approveControl(); frame(1, 2); }");
-        await page.WaitForFunctionAsync("() => controlState === 'active'");
+        await page.WaitForFunctionAsync("() => controlState === 'ready'");
 
         await page.Locator("canvas").HoverAsync();
         await page.Mouse.DownAsync();
@@ -133,7 +135,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.Keyboard.PressAsync("b");
         Assert.Equal(1, await page.EvaluateAsync<int>("() => inputEvents(6).length"));
         await page.EvaluateAsync("() => acknowledgeActivation()");
-        await page.WaitForFunctionAsync("() => controlState === 'active'");
+        await page.WaitForFunctionAsync("() => controlState === 'ready'");
         await page.Keyboard.PressAsync("b");
         await page.WaitForFunctionAsync("() => inputEvents(6).length === 2 && inputEvents(7).length === 1");
         Assert.Equal(1, await page.EvaluateAsync<int>("() => controlTicketCount"));
@@ -141,9 +143,9 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.Locator("canvas").DispatchEventAsync("pointercancel");
         await page.WaitForFunctionAsync("() => controlState === 'paused' && inputEvents(9).length === 2");
         await page.EvaluateAsync("() => { holdActivationAck = false; frame(1, 4); }");
-        await page.WaitForFunctionAsync("() => controlState === 'active'");
-        await page.EvaluateAsync("() => sockets[1].onclose({code: 1006})");
-        await page.WaitForFunctionAsync("() => controlState === 'unavailable'");
+        await page.WaitForFunctionAsync("() => controlState === 'ready'");
+        await page.EvaluateAsync("() => sockets[1].onclose({code: 1008, reason: 'input_frame_stale'})");
+        await page.WaitForFunctionAsync("() => controlState === 'input_frame_stale'");
         Assert.Equal("connected", await page.EvaluateAsync<string>("() => viewerState"));
     }
 
@@ -188,6 +190,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             </div>
             <button>Fullscreen workspace</button>
             <button data-support-control>Request control</button>
+            <output data-support-metric="inputAckAge">—</output>
             <select aria-label="Streaming quality" data-support-quality hidden>
                 <option value="0">Automatic</option>
                 <option value="1">Low bandwidth</option>
