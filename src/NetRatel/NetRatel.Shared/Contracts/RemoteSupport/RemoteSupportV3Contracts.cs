@@ -47,6 +47,7 @@ public static class RemoteSupportV3Readiness
     public const string InvalidClientConfiguration = "invalid_client_configuration";
     public const string UnsupportedClientVersion = "unsupported_client_version";
     public const string ControlPermissionRequired = "control_permission_required";
+    public const string ViewPolicyDisabled = "tenant_disabled";
     public const string ControlPolicyDisabled = "control_policy_disabled";
     public const string ControlTenantDisabled = "control_tenant_disabled";
     public const string ClientInputUnsupported = "client_input_unsupported";

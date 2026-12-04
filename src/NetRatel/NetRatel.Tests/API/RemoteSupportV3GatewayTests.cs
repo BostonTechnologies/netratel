@@ -39,6 +39,97 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private const string OperatorSession = "operator-test-session";
 
     [Fact]
+    public async Task All_devices_and_selected_devices_apply_the_saved_tenant_scope()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(TenantId, Guid.NewGuid());
+        var otherAgentId = Guid.NewGuid();
+        using var system = ActorSystem.Create("remote-support-v3-selected-devices");
+        await using var app = await BuildAppAsync(client, new(Guid.NewGuid(), 3), system, ct, RemoteSupportAccessMode.Disabled);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var selected = await db.Agents.SingleAsync(agent => agent.Id == client.AgentId, ct);
+            selected.Name = client.AgentId.ToString("D");
+            selected.DeviceInfoJson = """{"hostName":"fixture-desktop"}""";
+            db.Agents.Add(new Agent
+            {
+                Id = otherAgentId, TenantId = client.TenantId, FriendlyName = "Fixture spare",
+                DeviceInfoJson = """{"hostName":"fixture-spare-01"}""", RemoteSupportMode = RemoteSupportAccessMode.Disabled
+            });
+            await db.SaveChangesAsync(ct);
+        }
+
+        using var http = app.GetTestClient();
+        var path = $"/api/v2/tenants/{client.TenantId}/remote-support/settings";
+        http.DefaultRequestHeaders.Add("X-Test-Login", "other-operator");
+        using (var denied = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.AllDevicesAttendedControl, RemoteSupportAccessMode.Disabled), ct))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        http.DefaultRequestHeaders.Remove("X-Test-Login");
+        http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+
+        using (var all = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.AllDevicesAttendedControl, RemoteSupportAccessMode.Disabled), ct))
+            Assert.Equal(HttpStatusCode.NoContent, all.StatusCode);
+        var policy = app.Services.GetRequiredService<IRemoteSupportV3PolicySource>();
+        Assert.True((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsControl);
+        Assert.True((await policy.ReadAsync(client.TenantId, otherAgentId, ct)).AllowsControl);
+
+        using (var invalid = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(client.AgentId, RemoteSupportAccessMode.SelectedDevicesOnly, null), ct))
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        var allSettings = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        var selection = new RemoteSupportDeviceSelection(RemoteSupportAccessMode.AttendedControl, [client.AgentId], allSettings.TenantVersion);
+        var setSelection = new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.SelectedDevicesOnly, allSettings.TenantMode)
+        {
+            Selection = selection
+        };
+        using (var unknown = await http.PutAsJsonAsync(path, setSelection with
+        {
+            Selection = selection with { AgentIds = [Guid.NewGuid()] }
+        }, ct))
+            Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        using (var selected = await http.PutAsJsonAsync(path, setSelection, ct))
+            Assert.Equal(HttpStatusCode.NoContent, selected.StatusCode);
+
+        var settings = (await http.GetFromJsonAsync<RemoteSupportSettings>($"{path}?agentId={client.AgentId:D}", ct))!;
+        Assert.Equal(RemoteSupportAccessMode.SelectedDevicesOnly, settings.TenantMode);
+        Assert.Equal(client.AgentId, Assert.Single(settings.SelectedAgentIds));
+        var target = Assert.Single(settings.Devices);
+        Assert.Equal(client.AgentId, target.AgentId);
+        Assert.Equal("fixture-desktop", target.Name);
+        Assert.Equal(RemoteSupportAccessMode.AttendedControl, target.EffectiveMode);
+        var hostMatches = (await http.GetFromJsonAsync<RemoteSupportSettings>($"{path}?search=FIXTURE-DESK", ct))!;
+        Assert.Equal(target, Assert.Single(hostMatches.Devices));
+        var friendlyMatches = (await http.GetFromJsonAsync<RemoteSupportSettings>($"{path}?search=fixture%20spare", ct))!;
+        Assert.Equal("Fixture spare (fixture-spare-01)", Assert.Single(friendlyMatches.Devices).Name);
+
+        Assert.True((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsControl);
+        Assert.False((await policy.ReadAsync(client.TenantId, otherAgentId, ct)).AllowsView);
+
+        var replaceSelection = setSelection with
+        {
+            ExpectedMode = settings.TenantMode,
+            Selection = new(RemoteSupportAccessMode.ViewOnly, [otherAgentId], settings.TenantVersion)
+        };
+        using (var replaced = await http.PutAsJsonAsync(path, replaceSelection, ct))
+            Assert.Equal(HttpStatusCode.NoContent, replaced.StatusCode);
+        using (var stale = await http.PutAsJsonAsync(path, replaceSelection, ct))
+            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.False((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsView);
+        var otherPolicy = await policy.ReadAsync(client.TenantId, otherAgentId, ct);
+        Assert.True(otherPolicy.AllowsView);
+        Assert.False(otherPolicy.AllowsControl);
+
+        using (var disabled = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.Disabled, RemoteSupportAccessMode.SelectedDevicesOnly), ct))
+            Assert.Equal(HttpStatusCode.NoContent, disabled.StatusCode);
+        Assert.False((await policy.ReadAsync(client.TenantId, otherAgentId, ct)).AllowsView);
+    }
+
+    [Fact]
     public async Task AuthenticatedViewerRecoversConsentAndMediaAndLocalStopEndsTheRoute()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

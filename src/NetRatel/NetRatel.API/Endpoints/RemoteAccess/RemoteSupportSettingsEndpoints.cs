@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.API.Services.AgentDirectory;
 using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Application.Events;
 using NetRatel.Application.RemoteSupport;
@@ -11,6 +12,7 @@ namespace NetRatel.API.Endpoints;
 internal static class RemoteSupportSettingsEndpoints
 {
     private const string Path = "/api/v2/tenants/{tenantId:int}/remote-support/settings";
+    private const int DeviceLimit = 50;
 
     public static void MapRemoteSupportSettingsEndpoints(this IEndpointRouteBuilder app)
     {
@@ -19,7 +21,7 @@ internal static class RemoteSupportSettingsEndpoints
         group.MapPut("", UpdateAsync);
     }
 
-    private static async Task<IResult> ReadAsync(int tenantId, string? search, HttpContext http,
+    private static async Task<IResult> ReadAsync(int tenantId, Guid? agentId, string? search, HttpContext http,
         OrchestratorDbContext db, RemoteSupportV3Admission admission, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
@@ -27,20 +29,54 @@ internal static class RemoteSupportSettingsEndpoints
 
         var tenant = await db.Tenants.AsNoTracking().SingleOrDefaultAsync(item => item.Id == tenantId && item.DeletedAtUtc == null, ct);
         if (tenant is null) return Results.NotFound();
-        var name = search?.Trim().ToLowerInvariant();
+        var name = search?.Trim();
         if (name?.Length > 128) return Results.BadRequest(new { code = "invalid_device_search" });
 
         var devices = Devices(db, tenantId).AsNoTracking();
+        if (agentId is not null)
+            devices = devices.Where(agent => agent.Id == agentId);
         if (!string.IsNullOrEmpty(name))
-            devices = devices.Where(agent => (agent.FriendlyName ?? agent.Name ?? "").ToLower().Contains(name));
-        var rows = await devices.OrderBy(agent => agent.FriendlyName ?? agent.Name).ThenBy(agent => agent.Id)
-            .Select(agent => new { agent.Id, Name = agent.FriendlyName ?? agent.Name, agent.RemoteSupportMode })
-            .Take(50).ToArrayAsync(ct);
-        var settings = rows.Select(device => new RemoteSupportDeviceSettings(device.Id,
-            device.Name ?? device.Id.ToString("D"), device.RemoteSupportMode,
-            RemoteSupportV3Policy.EffectiveMode(tenant.RemoteSupportMode, device.RemoteSupportMode))).ToArray();
+        {
+            var term = name.ToLowerInvariant();
+            devices = devices.Where(agent => agent.DeviceInfoJson != null ||
+                (agent.FriendlyName ?? "").ToLower().Contains(term) || (agent.Name ?? "").ToLower().Contains(term));
+        }
+
+        var rows = devices.OrderBy(agent => agent.FriendlyName ?? agent.Name).ThenBy(agent => agent.Id)
+            .Select(agent => new { agent.Id, agent.Name, agent.FriendlyName, agent.DeviceInfoJson, agent.RemoteSupportMode });
+        if (string.IsNullOrEmpty(name)) rows = rows.Take(DeviceLimit);
+
+        var settings = new List<RemoteSupportDeviceSettings>(DeviceLimit);
+        await foreach (var device in rows.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            var enrollmentName = Guid.TryParse(device.Name, out var storedId) && storedId == device.Id ? null : device.Name;
+            var directory = AgentDirectoryPresentation.Create(tenantId, device.Id, enrollmentName, true,
+                device.DeviceInfoJson, tenant.Name, friendlyName: device.FriendlyName);
+            var label = directory.FriendlyName ?? directory.HostName ?? directory.DisplayName;
+            if (directory.HostName is { } host && !string.Equals(label, host, StringComparison.OrdinalIgnoreCase))
+                label = $"{label} ({host})";
+            if (!string.IsNullOrEmpty(name) && !label.Contains(name, StringComparison.OrdinalIgnoreCase) &&
+                enrollmentName?.Contains(name, StringComparison.OrdinalIgnoreCase) != true)
+                continue;
+
+            settings.Add(new(device.Id, label, device.RemoteSupportMode,
+                RemoteSupportV3Policy.EffectiveMode(tenant.RemoteSupportMode, device.RemoteSupportMode)));
+            if (settings.Count == DeviceLimit) break;
+        }
+
+        var selected = await Devices(db, tenantId).AsNoTracking()
+            .Where(agent => agent.RemoteSupportMode == RemoteSupportAccessMode.ViewOnly ||
+                agent.RemoteSupportMode == RemoteSupportAccessMode.AttendedControl)
+            .OrderBy(agent => agent.Id).Select(agent => new { agent.Id, agent.RemoteSupportMode }).ToArrayAsync(ct);
         var origin = await admission.GetViewerOriginAsync(ct).ConfigureAwait(false);
-        return Results.Ok(new RemoteSupportSettings(tenant.RemoteSupportMode, origin is not null, admission.TopologySupported, settings));
+        return Results.Ok(new RemoteSupportSettings(tenant.RemoteSupportMode, origin is not null, admission.TopologySupported,
+            settings.OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase).ToArray())
+        {
+            TenantVersion = tenant.Version,
+            SelectedAgentIds = selected.Select(agent => agent.Id).ToArray(),
+            SelectedAccess = selected.Length > 0 && selected.All(agent => agent.RemoteSupportMode == RemoteSupportAccessMode.AttendedControl)
+                ? RemoteSupportAccessMode.AttendedControl : RemoteSupportAccessMode.ViewOnly
+        });
     }
 
     private static async Task<IResult> UpdateAsync(int tenantId, [FromBody] UpdateRemoteSupportSettings request, HttpContext http,
@@ -51,8 +87,13 @@ internal static class RemoteSupportSettingsEndpoints
             login.Principal.HasClaim("auth_mode", "local") && http.Request.Headers["X-NetRatel-Account-Request"] != "1")
             return Results.Forbid();
         if (request.AgentId == Guid.Empty || request.AgentId is null && request.Mode is null ||
-            request.Mode is { } mode && !Enum.IsDefined(mode))
+            request.Mode is { } mode && (!Enum.IsDefined(mode) || request.AgentId is not null && !RemoteSupportV3Policy.IsDeviceMode(mode)))
             return Results.BadRequest(new { code = "invalid_remote_support_mode" });
+        var selection = request.Selection;
+        if ((request.Mode == RemoteSupportAccessMode.SelectedDevicesOnly) != (selection is not null) ||
+            selection is not null && (selection.Access is not (RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl) ||
+                selection.AgentIds is null || selection.AgentIds.Contains(Guid.Empty)))
+            return Results.BadRequest(new { code = "invalid_remote_support_selection" });
 
         var tenant = await db.Tenants.SingleOrDefaultAsync(item => item.Id == tenantId && item.DeletedAtUtc == null, ct);
         if (tenant is null) return Results.NotFound();
@@ -62,8 +103,9 @@ internal static class RemoteSupportSettingsEndpoints
         if (request.AgentId is not null && agent is null) return Results.NotFound();
 
         RemoteSupportAccessMode? previous = agent is null ? tenant.RemoteSupportMode : agent.RemoteSupportMode;
-        if (previous == request.Mode) return Results.NoContent();
-        if (previous != request.ExpectedMode) return PolicyChanged();
+        if (selection is null && previous == request.Mode) return Results.NoContent();
+        if (previous != request.ExpectedMode || selection is not null && tenant.Version != selection.ExpectedTenantVersion)
+            return PolicyChanged();
         var effective = agent is null ? request.Mode!.Value : RemoteSupportV3Policy.EffectiveMode(tenant.RemoteSupportMode, request.Mode);
         if (effective != RemoteSupportAccessMode.Disabled)
         {
@@ -72,13 +114,27 @@ internal static class RemoteSupportSettingsEndpoints
                 return Results.Conflict(new { code = "invalid_viewer_origin" });
         }
 
-        if (agent is null)
+        Guid[]? previousSelection = null;
+        if (selection is not null)
         {
-            tenant.RemoteSupportMode = request.Mode!.Value;
-            tenant.UpdatedAtUtc = clock.GetUtcNow();
-            tenant.Version++;
+            var selectedIds = selection.AgentIds.ToHashSet();
+            if (await Devices(db, tenantId).CountAsync(device => selectedIds.Contains(device.Id), ct) != selectedIds.Count)
+                return Results.NotFound(new { code = "remote_support_device_not_available" });
+
+            var affected = await db.Agents.Where(device => device.TenantId == tenantId &&
+                (selectedIds.Contains(device.Id) || device.RemoteSupportMode == RemoteSupportAccessMode.ViewOnly ||
+                    device.RemoteSupportMode == RemoteSupportAccessMode.AttendedControl)).ToArrayAsync(ct);
+            previousSelection = affected.Where(device => device.RemoteSupportMode is
+                    RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl)
+                .Select(device => device.Id).Order().ToArray();
+            foreach (var device in affected)
+                device.RemoteSupportMode = selectedIds.Contains(device.Id) ? selection.Access : null;
         }
+
+        if (agent is null) tenant.RemoteSupportMode = request.Mode!.Value;
         else agent.RemoteSupportMode = request.Mode;
+        tenant.UpdatedAtUtc = clock.GetUtcNow();
+        tenant.Version++;
 
         try
         {
@@ -92,7 +148,11 @@ internal static class RemoteSupportSettingsEndpoints
                 EntityId = request.AgentId?.ToString("D") ?? tenantId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 Severity = "Info",
                 Message = "Attended remote support settings updated.",
-                Payload = new { tenantId, request.AgentId, Operator = login.Operator.Subject, PreviousMode = previous, request.Mode }
+                Payload = new
+                {
+                    tenantId, request.AgentId, Operator = login.Operator.Subject, PreviousMode = previous, request.Mode,
+                    PreviousSelectedAgentIds = previousSelection, SelectedAgentIds = selection?.AgentIds, SelectedAccess = selection?.Access
+                }
             }, ct);
         }
         catch (DbUpdateConcurrencyException) { return PolicyChanged(); }
