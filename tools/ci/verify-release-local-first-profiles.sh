@@ -39,14 +39,21 @@ compose() {
     docker compose --project-directory "$temporary_dir" --env-file "$env_file" "$@"
 }
 
-# These validations run only against the extracted archive. They prevent a
-# source-only Compose recipe or mandatory OIDC interpolation from reappearing.
-compose -f "$temporary_dir/compose.images.yaml" config --quiet
-compose -f "$temporary_dir/compose.images.yaml" -f "$temporary_dir/compose.public-https.yaml" config --quiet
-NETRATEL_EXTERNAL_DATABASE_CONNECTION_STRING='Host=external-db;Database=netratel;Username=netratel;Password=validation-only' \
-  compose -f "$temporary_dir/compose.images.yaml" -f "$temporary_dir/compose.external-postgres.yaml" config --quiet
+assert_api_ping_scope() {
+  jq -e '
+    .services.api.sysctls["net.ipv4.ping_group_range"] == "1654 1654"
+    and .services.api.privileged != true
+    and ((.services.api.cap_drop // []) | contains(["NET_RAW"]))
+    and ((.services.api.cap_add // []) | contains(["NET_RAW"]) | not)
+  ' <<<"$1" >/dev/null || {
+    echo "The release API must allow datagram ping for GID 1654 and drop NET_RAW." >&2
+    exit 1
+  }
+}
 
+# Render the extracted archive, including the overlays that configure API.
 rendered="$(compose -f "$temporary_dir/compose.images.yaml" config --format json)"
+assert_api_ping_scope "$rendered"
 jq -e '
   .services.api.restart == "unless-stopped"
   and .services.api.depends_on["volume-init"].condition == "service_completed_successfully"
@@ -72,6 +79,7 @@ jq -e '
 }
 
 public_rendered="$(compose -f "$temporary_dir/compose.images.yaml" -f "$temporary_dir/compose.public-https.yaml" config --format json)"
+assert_api_ping_scope "$public_rendered"
 jq -e '
   .services.api.environment.Bootstrap__AllowedOrigins__0 == "https://netratel.example.com"
   and .services.api.environment.Authentication__Local__AllowInsecureLocalhost == "false"
@@ -84,6 +92,10 @@ jq -e '
   echo "Release HTTPS profile does not retain the public origin, trusted proxy, and secure-cookie contract." >&2
   exit 1
 }
+
+external_rendered="$(NETRATEL_EXTERNAL_DATABASE_CONNECTION_STRING='Host=external-db;Database=netratel;Username=netratel;Password=validation-only' \
+  compose -f "$temporary_dir/compose.images.yaml" -f "$temporary_dir/compose.external-postgres.yaml" config --format json)"
+assert_api_ping_scope "$external_rendered"
 
 blank_endpoints="$(NETRATEL_PUBLIC_ORIGIN= NETRATEL_PUBLIC_GATEWAY_ORIGIN= \
   compose -f "$temporary_dir/compose.images.yaml" config --format json)"

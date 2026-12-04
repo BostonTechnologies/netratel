@@ -140,12 +140,15 @@ public sealed record SensorTargetReviewRequest(SensorSettings Settings)
 }
 
 public sealed record SensorPolicyRevision(Guid PolicyId, long Revision);
+public sealed record SensorDnsResolverOption(string Name, string Address);
 
 public sealed record SensorTargetReview(bool Approved, SensorTargetApproval? SuggestedApproval = null)
 {
     public string? Reason { get; init; }
     public string? DnsResolver { get; init; }
     public SensorPolicyRevision? PolicyToUpdate { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SensorDnsResolverOption>? DnsResolverOptions { get; init; }
 }
 
 public sealed record SensorMeasurements(double? TotalMilliseconds = null, int? HttpStatus = null,

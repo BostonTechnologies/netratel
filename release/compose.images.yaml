@@ -57,8 +57,13 @@ services:
         max-file: "${NETRATEL_DOCKER_LOG_MAX_FILE:-5}"
     image: ${NETRATEL_API_IMAGE:?set the approved API image digest}
     restart: unless-stopped
+    sysctls:
+      # Allow datagram ICMP echo for the API image's non-root app group.
+      net.ipv4.ping_group_range: "1654 1654"
+    cap_drop: [NET_RAW]
     environment:
       NetRatel__Logging__MinimumLevel: ${NETRATEL_LOG_MINIMUM_LEVEL:-Warning}
+      Sensors__EnablePublicDnsResolverPresets: "${NETRATEL_SENSOR_PUBLIC_DNS_RESOLVERS:-true}"
       ASPNETCORE_URLS: http://+:9222
       Branding__SiteUrl: ${NETRATEL_PUBLIC_ORIGIN:-}
       Branding__GatewayUrl: ${NETRATEL_PUBLIC_GATEWAY_ORIGIN:-}

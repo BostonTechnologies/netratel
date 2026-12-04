@@ -22,6 +22,16 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
     IOptionsMonitor<SensorRuntimeOptions> options, SensorMcpPolicy delegatedPolicy,
     IDeploymentBrandingService branding, IOptionsMonitor<ClientInstallationEndpointOptions> publicEndpoints)
 {
+    private static readonly SensorDnsResolverOption[] PublicDnsResolvers =
+    [
+        new("Cloudflare", "1.1.1.1"),
+        new("Google", "8.8.8.8"),
+        new("Quad9", "9.9.9.9")
+    ];
+
+    private static readonly string[] LocalDnsSuffixes =
+        ["corp", "example", "home", "home.arpa", "internal", "invalid", "lan", "local", "localdomain", "localhost", "onion", "test"];
+
     public Task<bool> AllowsAsync(ClaimsPrincipal actor, int tenantId, string permission, CancellationToken ct) =>
         access.AuthorizeAsync(actor, permission, tenantId, ct);
 
@@ -118,36 +128,59 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
 
         var existing = await store.FindEndpointPolicyAsync(tenantId, settings.Source, endpoint, ct).ConfigureAwait(false);
         var requestedNetworks = SensorTargetPolicy.NormalizePrivateNetworks(privateNetworks);
+        var approval = existing?.Approval ?? new SensorTargetApproval(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port);
+        var accessSnapshot = settings.Target is DnsSensorTarget
+            ? await access.GetSnapshotAsync(actor, tenantId, ct).ConfigureAwait(false) : null;
+        var review = new SensorTargetReview(false);
+        if (accessSnapshot?.Permissions.Contains(NetRatelPermissions.SensorTargetPolicyManage) == true &&
+            requestedNetworks.IsEmpty && approval.PrivateNetworks.IsDefaultOrEmpty)
+            review = review with { DnsResolverOptions = EligibleDnsResolvers(approval, restrictions) };
+
         if (existing is not null && SensorTargetPolicy.Grants(existing.Approval, settings.Source, settings.Target) &&
             (requestedNetworks.IsEmpty || requestedNetworks.SequenceEqual(existing.Approval.PrivateNetworks)))
         {
-            var problem = DestinationProblem(existing.Approval, restrictions);
-            return problem is null ? new(true) { DnsResolver = existing.Approval.DnsResolver }
-                : new(false) { Reason = problem };
+            var problem = DestinationProblem(approval, restrictions);
+            return problem is null ? review with { Approved = true, DnsResolver = approval.DnsResolver }
+                : review with { Reason = problem };
         }
 
-        var approval = existing?.Approval ?? new SensorTargetApproval(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port);
         if (settings.Target is DnsSensorTarget dns)
             approval = approval with { DnsResolver = dns.Resolver ?? approval.DnsResolver };
         if (!requestedNetworks.IsEmpty) approval = approval with { PrivateNetworks = requestedNetworks };
         if (restrictions.AllowsPublicInstanceCheck(approval)) approval = approval with { PublicInstanceCheck = true };
         var blocked = DestinationProblem(approval, restrictions);
-        if (blocked is not null) return new(false) { Reason = blocked };
+        if (blocked is not null) return review with { Reason = blocked };
 
-        var accessSnapshot = await access.GetSnapshotAsync(actor, tenantId, ct).ConfigureAwait(false);
+        accessSnapshot ??= await access.GetSnapshotAsync(actor, tenantId, ct).ConfigureAwait(false);
         if (approval.PublicInstanceCheck && !accessSnapshot.IsInstanceAdministrator)
-            return new(false) { Reason = "sensor_instance_approval_permission_required" };
+            return review with { Reason = "sensor_instance_approval_permission_required" };
         if (!accessSnapshot.Permissions.Contains(NetRatelPermissions.SensorTargetPolicyManage))
-            return new(false) { Reason = "sensor_target_approval_permission_required" };
+            return review with { Reason = "sensor_target_approval_permission_required" };
         if (settings.Target is HttpSensorTarget http &&
             (http.Method == SensorHttpMethod.Post || http.Authentication is not null || !http.Headers.IsDefaultOrEmpty))
-            return new(false) { Reason = "sensor_advanced_target_policy_required" };
+            return review with { Reason = "sensor_advanced_target_policy_required" };
 
-        return new(false, SensorTargetPolicy.Normalize(approval))
+        return review with
         {
+            SuggestedApproval = SensorTargetPolicy.Normalize(approval),
             DnsResolver = approval.DnsResolver,
             PolicyToUpdate = existing is null ? null : new(existing.PolicyId, existing.Revision)
         };
+    }
+
+    private SensorDnsResolverOption[]? EligibleDnsResolvers(SensorTargetApproval approval, SensorEgressRestrictions restrictions)
+    {
+        var deployment = options.CurrentValue;
+        var scope = restrictions.AddressScope(approval);
+        if (!deployment.EnablePublicDnsResolverPresets ||
+            (!scope.AllowsHost(approval.Host) && approval.Host != restrictions.PublicSite?.Host) ||
+            LocalDnsSuffixes.Concat(deployment.PrivateDnsSuffixes.Select(SensorRuntimeOptions.NormalizeDnsSuffix))
+                .Any(suffix => approval.Host.Equals(suffix, StringComparison.Ordinal) ||
+                    approval.Host.EndsWith("." + suffix, StringComparison.Ordinal)))
+            return null;
+
+        var eligible = PublicDnsResolvers.Where(resolver => scope.AllowsAddress(IPAddress.Parse(resolver.Address))).ToArray();
+        return eligible.Length > 0 ? eligible : null;
     }
 
     private async Task<bool> IsInstanceAdministratorAsync(ClaimsPrincipal actor, CancellationToken ct) =>

@@ -41,5 +41,12 @@
 .sensor-advanced { border-block-start: 1px solid var(--mud-palette-divider); padding-block-start: .6rem; }
 .sensor-advanced summary { cursor: pointer; }
 .sensor-target-review { margin: .8rem 0; }
+.sensor-review-actions, .sensor-footer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.sensor-footer-actions { width: 100%; }
+.sensor-review-actions ::deep .sensor-action, .sensor-footer-actions ::deep .sensor-action {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+}
+.sensor-review-actions p { flex: 1 1 13rem; margin: 0; overflow-wrap: anywhere; }
 .sensor-client-option { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .sensor-client-option small { color: var(--mud-palette-text-secondary); }

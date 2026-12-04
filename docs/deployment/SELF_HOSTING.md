@@ -175,9 +175,7 @@ docker compose --env-file .env -f compose.images.yaml restart
 ```
 
 Keep PostgreSQL, API state, the shared key ring,
-storage, and the signing key together. To upgrade, replace only verified image
-digests from the new approved bundle, run the migration service, then restart
-API/Web. Do not delete volumes or claim setup again.
+storage, and the signing key together. To upgrade, use the Compose configuration and verified image digests from the new approved bundle. Preserve local overrides and run the migration service before recreating API and Web with `docker compose up -d`. Keep the existing project name and volumes.
 
 If the setup code is missing, the API returns 403 during setup, login appears
 on a fresh Local install, migrations fail, or API stops after setup, follow the
@@ -185,6 +183,29 @@ specific checks in [first-run troubleshooting](FIRST_RUN_SETUP.md#troubleshootin
 Use `dotnet NetRatel.API.dll --setup-status` in the API container to distinguish
 Ready, expired, and Recovery state. A partial database/key/bootstrap reset
 requires restoring one matching backup set; it must not create a new owner.
+
+### Server ICMP on existing Compose deployments
+
+The supplied Compose profiles grant datagram ICMP to the API's non-root group `1654` in its Linux network namespace and drop `NET_RAW`. For a deployment that updates image references in a retained Compose file, merge these settings into its existing `services.api` block or add an override. Preserve any other entries in `cap_drop`.
+
+```yaml
+services:
+  api:
+    sysctls:
+      net.ipv4.ping_group_range: "1654 1654"
+    cap_drop: [NET_RAW]
+```
+
+On the deployment host, from the existing Compose project directory, run these commands after the upgrade migration succeeds. Include your usual `-p` and `-f` arguments for the project and its overlays. For a source deployment, use `compose.yaml` in place of `compose.images.yaml`.
+
+```sh
+docker compose --env-file .env -f compose.images.yaml config --quiet
+docker compose --env-file .env -f compose.images.yaml up -d --no-deps --force-recreate api
+docker compose --env-file .env -f compose.images.yaml exec -T api sh -c \
+  'id; cat /proc/sys/net/ipv4/ping_group_range'
+```
+
+Expect UID/GID `1654` and a range of `1654 1654`. Recreate every API replica with the effective configuration. A restart alone keeps the old container settings. The per-container sysctl requires a separate Linux network namespace, as used by the standard Compose bridge network.
 
 ## Alternatives and references
 

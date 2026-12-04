@@ -119,6 +119,10 @@ Back up PostgreSQL, signing keys and Data Protection volumes together. Do not
 delete persistent volumes during upgrades. No local administrator credentials or
 identity provider are included.
 
+Use the matching Compose configuration when upgrading image digests. For
+deployments with retained or managed Compose files, apply the [Server ICMP
+settings and recreate the API service](docs/deployment/SELF_HOSTING.md#server-icmp-on-existing-compose-deployments).
+
 ## External PostgreSQL
 
 `compose.images.yaml` starts bundled PostgreSQL. For a deployment-owned server,

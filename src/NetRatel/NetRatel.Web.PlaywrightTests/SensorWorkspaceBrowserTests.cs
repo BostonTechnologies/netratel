@@ -71,7 +71,20 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await next.ClickAsync();
         var review = dialog.GetByRole(AriaRole.Button, new() { Name = "Approve and save", Exact = true });
         await AssertActionPositionAsync(review);
+        var test = dialog.GetByRole(AriaRole.Button, new() { Name = "Approve and test", Exact = true });
+        var refresh = dialog.GetByRole(AriaRole.Button, new() { Name = "Check approval again", Exact = true });
+        await test.ClickAsync(new() { Trial = true });
+        var testBounds = Assert.IsType<LocatorBoundingBoxResult>(await test.BoundingBoxAsync());
+        var refreshBounds = Assert.IsType<LocatorBoundingBoxResult>(await refresh.BoundingBoxAsync());
+        Assert.InRange(testBounds.Width, 44, 52);
+        Assert.InRange(testBounds.Height, 44, 52);
+        Assert.InRange(Math.Abs(testBounds.Y - refreshBounds.Y), 0, 1);
+        Assert.True(refreshBounds.X >= testBounds.X + testBounds.Width);
         await CaptureAsync(page, "review");
+        await test.FocusAsync();
+        await page.Keyboard.PressAsync("Enter");
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Status)).ToContainTextAsync("HTTP 200");
+        await CaptureAsync(page, "review-result");
         page.Dialog += (_, confirm) => confirm.AcceptAsync();
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
         await Assertions.Expect(dialog).ToBeHiddenAsync();
@@ -206,13 +219,15 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     [InlineData(SensorProtocol.Https, SensorSourceKind.Client, "HTTP 200")]
     [InlineData(SensorProtocol.Tcp, SensorSourceKind.Server, "TCP connect duration")]
     [InlineData(SensorProtocol.Dns, SensorSourceKind.Client, "DNS answer count")]
+    [InlineData(SensorProtocol.Dns, SensorSourceKind.Server, "DNS answer count")]
     [InlineData(SensorProtocol.Icmp, SensorSourceKind.Server, "ICMP round-trip duration")]
     [InlineData(SensorProtocol.Tls, SensorSourceKind.Client, "Certificate days remaining")]
     public async Task Wizard_approves_tests_saves_displays_history_and_edits_a_fresh_target(
         SensorProtocol protocol, SensorSourceKind location, string resultLabel)
     {
-        const string host = "probe.example.test";
-        const string resolver = "10.20.8.53";
+        var publicDns = protocol == SensorProtocol.Dns && location == SensorSourceKind.Server;
+        var host = publicDns ? "probe.example.net" : "probe.example.test";
+        var resolver = publicDns ? "1.1.1.1" : "10.20.8.53";
         SensorTarget target = protocol switch
         {
             SensorProtocol.Http => new HttpSensorTarget($"http://{host}/health"),
@@ -223,7 +238,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
             _ => new TlsSensorTarget(host, 8443)
         };
         var endpoint = SensorValidation.Endpoint(target);
-        var sensors = new SensorFixtureFactory();
+        var sensors = new SensorFixtureFactory(dnsResolverOptions: publicDns ? [new("Cloudflare", resolver)] : null);
         await using var fixture = await StartSensorsAsync(sensors);
         await using var context = await browser.Browser.NewContextAsync();
         var page = await context.NewPageAsync();
@@ -257,15 +272,27 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
             await dialog.GetByLabel("Find a Client").FillAsync("app");
             await page.GetByText("APP-01", new() { Exact = true }).ClickAsync();
         }
-        if (protocol == SensorProtocol.Dns)
-        {
-            await dialog.GetByLabel("DNS resolver IP", new() { Exact = true }).FillAsync(resolver);
-            await dialog.GetByText("Private network scope", new() { Exact = true }).ClickAsync();
-            await dialog.GetByLabel("Approved private CIDRs", new() { Exact = true }).FillAsync(resolver + "/32");
-        }
         await Button("Next").ClickAsync();
         await Assertions.Expect(dialog.GetByText("Alerts are optional.", new() { Exact = false })).ToBeVisibleAsync();
         await Button("Next").ClickAsync();
+        if (protocol == SensorProtocol.Dns)
+        {
+            var resolverInput = dialog.GetByLabel("DNS resolver IP", new() { Exact = true });
+            await Assertions.Expect(resolverInput).ToHaveValueAsync("");
+            await Assertions.Expect(Button("Save sensor")).ToBeDisabledAsync();
+            if (publicDns)
+            {
+                await SelectAsync(page, dialog, "Public DNS resolver", $"Cloudflare · {resolver}");
+                await Assertions.Expect(resolverInput).ToHaveValueAsync(resolver);
+            }
+            else
+            {
+                await resolverInput.FillAsync(resolver);
+                await dialog.GetByText("Private resolver network scope", new() { Exact = true }).ClickAsync();
+                await dialog.GetByLabel("Approved private CIDRs", new() { Exact = true }).FillAsync(resolver + "/32");
+                await Button("Check approval again").ClickAsync();
+            }
+        }
         await Assertions.Expect(Button("Approve and test")).ToBeEnabledAsync();
         await Assertions.Expect(Button("Approve and save")).ToBeEnabledAsync();
         await Assertions.Expect(dialog.GetByText(protocol == SensorProtocol.Dns ? host : endpoint.Label, new() { Exact = true })).ToBeVisibleAsync();
@@ -297,6 +324,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await Button("Next").ClickAsync();
         await Assertions.Expect(dialog.GetByLabel(targetLabel, new() { Exact = true })).ToHaveValueAsync(targetValue);
         for (var step = 0; step < 3; step++) await Button("Next").ClickAsync();
+        if (protocol == SensorProtocol.Dns)
+            await Assertions.Expect(dialog.GetByLabel("DNS resolver IP", new() { Exact = true })).ToHaveValueAsync(resolver);
         await Button("Save sensor").ClickAsync();
         await Assertions.Expect(dialog).ToBeHiddenAsync();
         var updated = Assert.IsType<SensorDefinition>(sensors.Created);
@@ -529,14 +558,14 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         Assert.False(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth > innerWidth + 1"));
 
     internal sealed class SensorFixtureFactory(SensorTargetApproval? initialApproval = null, SensorSettings? initialSettings = null,
-        bool readOnly = false) : IHttpClientFactory
+        bool readOnly = false, IReadOnlyList<SensorDnsResolverOption>? dnsResolverOptions = null) : IHttpClientFactory
     {
         internal static readonly Guid SensorId = new("71d574fa-949f-46ce-bbda-52953336ddb1");
         internal static readonly Guid FlowId = new("bbaf3f2c-e570-4a91-a252-01d07d87be57");
         internal static readonly DateTimeOffset Time = new(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
         private static readonly Guid AvailabilityId = new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a34");
         private static readonly Guid DurationId = new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a35");
-        private readonly SyntheticSensors _handler = new(initialApproval, initialSettings, readOnly);
+        private readonly SyntheticSensors _handler = new(initialApproval, initialSettings, readOnly, dnsResolverOptions);
         public SensorDefinition? Created => _handler.Created;
         public SensorSettings? Tested => _handler.Tested;
         public SensorTargetApproval? Approval => _handler.Approval;
@@ -545,7 +574,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         public HttpClient CreateClient(string name) => new(_handler, disposeHandler: false) { BaseAddress = new("http://fixtures.example.test") };
 
         private sealed class SyntheticSensors(SensorTargetApproval? initialApproval, SensorSettings? initialSettings,
-            bool readOnly) : HttpMessageHandler
+            bool readOnly, IReadOnlyList<SensorDnsResolverOption>? dnsResolverOptions) : HttpMessageHandler
         {
             private static readonly SensorSource Server = new(SensorSourceKind.Server);
             private static readonly SensorSource Client = new(SensorSourceKind.Client, new Guid("d82c2787-2d74-4695-a24d-c60d64e82c14"));
@@ -596,12 +625,18 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                     var settings = (await request.Content!.ReadFromJsonAsync<SensorSettings>(cancellationToken))!;
                     var endpoint = SensorValidation.Endpoint(settings.Target);
                     var resolver = (settings.Target as DnsSensorTarget)?.Resolver;
-                    value = Approval is { } existing && SensorTargetPolicy.Grants(existing, settings.Source, settings.Target)
+                    var review = Approval is { } existing && SensorTargetPolicy.Grants(existing, settings.Source, settings.Target)
                         ? new SensorTargetReview(true) { DnsResolver = existing.DnsResolver }
-                        : new SensorTargetReview(false, new(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port, DnsResolver: resolver)
-                        {
-                            PrivateNetworks = [.. QueryHelpers.ParseQuery(uri.Query).GetValueOrDefault("privateNetworks").OfType<string>()]
-                        }) { DnsResolver = resolver };
+                        : endpoint.Kind == SensorKind.Dns && resolver is null
+                            ? new SensorTargetReview(false) { Reason = "sensor_dns_resolver_required" }
+                            : new SensorTargetReview(false, new(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port, DnsResolver: resolver)
+                            {
+                                PrivateNetworks = [.. QueryHelpers.ParseQuery(uri.Query).GetValueOrDefault("privateNetworks").OfType<string>()]
+                            }) { DnsResolver = resolver };
+                    value = review with
+                    {
+                        DnsResolverOptions = endpoint.Kind == SensorKind.Dns ? dnsResolverOptions : null
+                    };
                 }
                 else if (path.Contains("/target-policies/", StringComparison.Ordinal))
                 {
