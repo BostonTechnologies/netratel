@@ -173,8 +173,10 @@ internal sealed class RemoteSupportV3Admission(
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
-        if (!await access.AuthorizeAsync(login.Principal, control ? NetRatelPermissions.RemoteSupportManagedDesktopControl
-                : NetRatelPermissions.RemoteSupportManagedDesktop, client.TenantId, ct).ConfigureAwait(false))
+        if (!await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktop,
+                client.TenantId, ct).ConfigureAwait(false) ||
+            control && !await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktopControl,
+                client.TenantId, ct).ConfigureAwait(false))
             return null;
 
         var current = await policy.ReadAsync(client.TenantId, client.AgentId, ct).ConfigureAwait(false);

@@ -38,6 +38,13 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private const int TenantId = 41;
     private const string Origin = "https://remote-support.example";
     private const string OperatorSession = "operator-test-session";
+    private static readonly byte[] TestJpeg =
+    [
+        0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x20, 0x03,
+        0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+        0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00,
+        0x16, 0xff, 0x00, 0xff, 0xd9
+    ];
 
     [Fact]
     public async Task All_devices_and_selected_devices_apply_the_saved_tenant_scope()
@@ -293,13 +300,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             Assert.Equal(1, credit.Sequence);
             Assert.Equal(grant.RouteEpoch, credit.RouteEpoch);
 
-            byte[] jpeg =
-            [
-                0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x20, 0x03,
-                0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
-                0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00,
-                0x16, 0xff, 0x00, 0xff, 0xd9
-            ];
+            var jpeg = TestJpeg;
             await WriteSnapshotAsync(snapshots, grant, 1, jpeg, ct);
             await ReadSnapshotAsync(viewer, jpeg, ct);
             Assert.Equal("AwaitingFirstFrame", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
@@ -421,14 +422,12 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                 ManagedDesktopEligible = true
             });
             inventory.Targets.Add(new RemoteSupportV3WindowsTarget { SessionId = 3, Label = "Other test desktop", LogonFingerprint = new string('B', 64) });
-            await control.RequestStream.WriteAsync(new()
+            var hello = new RemoteSupportV3Presence
             {
-                Hello = new()
-                {
-                    Version = 3, ConnectionId = agent.ConnectionId.ToString("D"),
-                    ConnectionEpoch = (ulong)agent.ConnectionEpoch, ManagedDesktop = true
-                }
-            }, ct);
+                Version = 3, ConnectionId = agent.ConnectionId.ToString("D"),
+                ConnectionEpoch = (ulong)agent.ConnectionEpoch, ManagedDesktop = true, ForegroundInput = true
+            };
+            await control.RequestStream.WriteAsync(new() { Hello = hello }, ct);
             await PublishInventoryAsync();
             var enrollmentRequest = new RemoteSupportV3EnrollDesktopRequest(2, inventory.Generation,
                 "TEST-APPROVAL", true, DateTimeOffset.UtcNow.AddHours(1), null);
@@ -443,8 +442,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                 var enrollment = Assert.IsType<RemoteSupportV3DesktopEnrollmentView>(
                     await created.Content.ReadFromJsonAsync<RemoteSupportV3DesktopEnrollmentView>(ct));
 
-                using (var noRole = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(2), ct))
-                    Assert.Equal(HttpStatusCode.Conflict, noRole.StatusCode);
+                access.AllowManagedDesktopControl = true;
+                using (var controlOnly = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(2), ct))
+                    Assert.Equal(HttpStatusCode.Conflict, controlOnly.StatusCode);
+                access.AllowManagedDesktopControl = false;
                 access.AllowManagedDesktop = true;
                 using (var otherLogon = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(3), ct))
                     Assert.Equal(HttpStatusCode.Conflict, otherLogon.StatusCode);
@@ -473,7 +474,19 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                     Status = new() { SessionId = request.SessionId, Stage = RemoteSupportV3AgentStage.ManagedReady }
                 }, ct);
                 Assert.True(await control.ResponseStream.MoveNext(ct));
-                Assert.NotNull(control.ResponseStream.Current.Media);
+                var grant = Assert.IsType<RemoteSupportV3MediaGrant>(control.ResponseStream.Current.Media);
+                var media = new AgentRemoteSupportV3MediaGateway.AgentRemoteSupportV3MediaGatewayClient(channel);
+                using var snapshots = media.Connect(cancellationToken: ct);
+                await snapshots.RequestStream.WriteAsync(new() { Hello = new() { Presence = hello, Route = grant } }, ct);
+                Assert.True(await snapshots.ResponseStream.MoveNext(ct));
+                await WriteSnapshotAsync(snapshots, grant, 1, TestJpeg, ct);
+                await AcknowledgeAsync(viewer, await ReadSnapshotAsync(viewer, TestJpeg, ct), ct);
+                Assert.True(await snapshots.ResponseStream.MoveNext(ct));
+                using (var viewOnly = await http.PostAsync(sessionPath + "/control-ticket", null, ct))
+                    Assert.Equal(HttpStatusCode.Forbidden, viewOnly.StatusCode);
+                access.AllowManagedDesktopControl = true;
+                using (var controlTicket = await http.PostAsync(sessionPath + "/control-ticket", null, ct))
+                    Assert.Equal(HttpStatusCode.OK, controlTicket.StatusCode);
 
                 using var revoked = await http.DeleteAsync($"{enrollmentPath}?expectedEnrollmentId={enrollment.Id:D}", ct);
                 Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
@@ -913,12 +926,13 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     {
         public bool AllowControl { get; set; } = true;
         public bool AllowManagedDesktop { get; set; }
+        public bool AllowManagedDesktopControl { get; set; }
 
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult(principal.HasClaim("sub", "test-operator") && tenantId == TenantId &&
                 (permission == NetRatelPermissions.RemoteSupport || permission == NetRatelPermissions.RemoteSupportControl && AllowControl ||
-                    permission is NetRatelPermissions.RemoteSupportManagedDesktop or NetRatelPermissions.RemoteSupportManagedDesktopControl &&
-                    AllowManagedDesktop));
+                    permission == NetRatelPermissions.RemoteSupportManagedDesktop && AllowManagedDesktop ||
+                    permission == NetRatelPermissions.RemoteSupportManagedDesktopControl && AllowManagedDesktopControl));
 
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

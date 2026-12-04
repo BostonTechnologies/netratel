@@ -345,11 +345,10 @@ matching Web and API releases. Open Notepad in the authorized desktop.
 
 ### Managed access availability
 
-Instance administrators can see disabled **Managed desktop access** and
-**Managed Windows sign-in** options in Fleet. Dedicated desktop enrollment
-and the Windows sign-in provider are unavailable. The latter requires a
-provider that binds normal Windows authentication, expiry and revocation to
-the enrolled device and resulting Windows session. The
+The dedicated desktop pilot starts disabled and uses an approved, already
+signed-in Windows desktop. **Managed Windows sign-in** is unavailable until an
+approved provider can bind normal Windows authentication, expiry and revocation
+to the enrolled device and resulting Windows session. The
 [architecture decision](../adr/0008-attended-remote-support.md#remote-access-modes)
 describes the two paths and their acceptance criteria.
 
