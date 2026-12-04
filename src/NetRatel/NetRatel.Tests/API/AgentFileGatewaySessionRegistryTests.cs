@@ -33,6 +33,67 @@ public sealed class AgentFileGatewaySessionRegistryTests
     }
 
     [Theory]
+    [InlineData("/", "/", null)]
+    [InlineData("/etc", "/", "/srv/shared-reports")]
+    [InlineData("C:\\", "C:\\", null)]
+    [InlineData("D:\\Data", "D:\\", "C:\\SharedReports")]
+    public async Task Interactive_listing_uses_native_root_independent_of_instance_configuration(string path, string nativeRoot, string? configuredRoot)
+    {
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["NetRatel:FileGateway:AllowedRoots:0"] = configuredRoot }).Build();
+        // No configuration object when testing the empty instance allowlist.
+        var registry = new AgentFileGatewaySessionRegistry(new CurrentPresenceRouter(client, connection, 2),
+            configuredRoot is null ? null : configuration);
+        using var registration = registry.Register(client, connection, 2, ProtectedCapabilities);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var listing = registry.ListAsync(client, path, 32, GatewayFileAccessPolicy.Interactive, deadline.Token);
+        var dispatch = (await registration.Reader.ReadAsync(deadline.Token)).Dispatch;
+        dispatch.Path.Should().Be(path);
+        dispatch.AllowedRoots.Should().Equal(nativeRoot);
+        registry.TryAccept(client, new FileRequestAccepted { RequestId = dispatch.RequestId, AttemptId = dispatch.AttemptId }).Should().BeTrue();
+        registry.TryAddPage(client, new FileListPage
+        {
+            RequestId = dispatch.RequestId, AttemptId = dispatch.AttemptId, IsLastPage = true
+        }).Should().BeTrue();
+        registry.TryComplete(client, new FileRequestCompleted { RequestId = dispatch.RequestId, AttemptId = dispatch.AttemptId }).Should().BeTrue();
+        (await listing).Should().BeEmpty();
+
+        // A reviewed MCP path still cannot expand the instance root constraint.
+        var policyListing = () => registry.ListAsync(client, path, 32, new([nativeRoot]), deadline.Token);
+        (await policyListing.Should().ThrowAsync<AgentFileGatewayOperationException>()).Which.Code.Should()
+            .Be(configuredRoot is null ? "file_roots_not_configured" : "access_denied");
+        registration.Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Interactive_root_discovery_uses_native_volume_candidates_and_filters_non_volume_results()
+    {
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentFileGatewaySessionRegistry(new CurrentPresenceRouter(client, connection, 2));
+        using var registration = registry.Register(client, connection, 2, new HashSet<string>(ProtectedCapabilities) { "file-roots-v1" });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var listing = registry.RootsAsync(client, GatewayFileAccessPolicy.Interactive, deadline.Token);
+        var dispatch = (await registration.Reader.ReadAsync(deadline.Token)).Dispatch;
+        dispatch.Operation.Should().Be("roots");
+        dispatch.AllowedRoots.Should().HaveCount(27).And.Contain("/", "C:\\", "D:\\");
+        registry.TryAccept(client, new FileRequestAccepted { RequestId = dispatch.RequestId, AttemptId = dispatch.AttemptId }).Should().BeTrue();
+        registry.TryAddPage(client, new FileListPage
+        {
+            RequestId = dispatch.RequestId, AttemptId = dispatch.AttemptId, IsLastPage = true,
+            Entries =
+            {
+                new FileEntry { Name = "/", FullPath = "/", IsDirectory = true },
+                new FileEntry { Name = "/tmp/unrelated", FullPath = "/tmp/unrelated", IsDirectory = true }
+            }
+        }).Should().BeTrue();
+        registry.TryComplete(client, new FileRequestCompleted { RequestId = dispatch.RequestId, AttemptId = dispatch.AttemptId }).Should().BeTrue();
+        (await listing).Should().ContainSingle(entry => entry.FullPath == "/");
+    }
+
+    [Theory]
     [InlineData("/", "/srv/shared-reports")]
     [InlineData("C:\\", "C:\\SharedReports")]
     public async Task Listing_outside_configured_roots_is_denied_before_dispatch(string volume, string allowedFolder)
