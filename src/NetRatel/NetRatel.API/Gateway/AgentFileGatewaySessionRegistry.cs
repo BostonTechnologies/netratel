@@ -38,6 +38,9 @@ public interface IAgentFileGatewaySessionRegistry
     Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(ClientKey client, CancellationToken cancellationToken) =>
         Task.FromException<IReadOnlyList<GatewayFileEntry>>(new AgentFileGatewayOperationException("capability_unavailable"));
 
+    Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(ClientKey client, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        RootsAsync(client, cancellationToken);
+
     Task<IReadOnlyList<GatewayFileEntry>> ListAsync(
         ClientKey client,
         string path,
@@ -126,6 +129,14 @@ public interface IAgentFileGatewaySessionRegistry
         CancellationToken cancellationToken) =>
         Task.FromException(new AgentFileGatewayOperationException("capability_unavailable"));
 
+    Task<GatewayFileReadOperation> ReadRangeAsync(ClientKey client, string path, long offset, long length,
+        string expectedVersion, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        ReadRangeAsync(client, path, offset, length, expectedVersion, cancellationToken);
+
+    Task WriteConditionalAsync(ClientKey client, string path, Stream source, bool createOnly, string expectedVersion,
+        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        WriteConditionalAsync(client, path, source, createOnly, expectedVersion, cancellationToken);
+
     bool TryAccept(ClientKey client, FileRequestAccepted accepted);
 
     bool TryAddPage(ClientKey client, FileListPage page);
@@ -166,7 +177,13 @@ public sealed record GatewayFileMetadata(
 /// It is carried over the authenticated gateway stream so the agent can reject
 /// link and reparse-point escapes at the only machine able to resolve them.
 /// </summary>
-public sealed record GatewayFileAccessPolicy(IReadOnlyList<string> AllowedRoots);
+public sealed record GatewayFileAccessPolicy(IReadOnlyList<string> AllowedRoots)
+{
+    // Only the RBAC-authorized human-account REST surface selects this mode.
+    // All existing policy/credential callers remain instance-root constrained.
+    public bool UseNativeRoots { get; init; }
+    public static GatewayFileAccessPolicy Interactive { get; } = new([]) { UseNativeRoots = true };
+}
 
 /// <summary>
 /// Bounded readiness facts for one active file gateway stream. Connection IDs
@@ -280,7 +297,10 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
     public Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, string path, int pageSize, CancellationToken cancellationToken) =>
         GetSession(client).ListAsync(path, Math.Clamp(pageSize, 1, MaximumPageSize), cancellationToken);
     public Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(ClientKey client, CancellationToken cancellationToken) =>
-        GetSession(client).RootsAsync(cancellationToken);
+        GetSession(client).RootsAsync(null, cancellationToken);
+
+    public Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(ClientKey client, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client).RootsAsync(accessPolicy, cancellationToken);
 
     public Task<IReadOnlyList<GatewayFileEntry>> ListAsync(
         ClientKey client,
@@ -369,14 +389,26 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
 
     public Task<GatewayFileReadOperation> ReadRangeAsync(ClientKey client, string path, long offset, long length,
         string expectedVersion, CancellationToken cancellationToken) =>
-        GetSession(client).ReadRangeAsync(path, offset, length, expectedVersion, cancellationToken);
+        GetSession(client).ReadRangeAsync(path, offset, length, expectedVersion, null, cancellationToken);
+
+    public Task<GatewayFileReadOperation> ReadRangeAsync(ClientKey client, string path, long offset, long length,
+        string expectedVersion, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client).ReadRangeAsync(path, offset, length, expectedVersion, accessPolicy, cancellationToken);
 
     public Task WriteConditionalAsync(ClientKey client, string path, Stream source, bool createOnly, string expectedVersion,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        WriteConditionalCoreAsync(client, path, source, createOnly, expectedVersion, false, cancellationToken);
+
+    public Task WriteConditionalAsync(ClientKey client, string path, Stream source, bool createOnly, string expectedVersion,
+        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        WriteConditionalCoreAsync(client, path, source, createOnly, expectedVersion, accessPolicy.UseNativeRoots, cancellationToken);
+
+    private Task WriteConditionalCoreAsync(ClientKey client, string path, Stream source, bool createOnly, string expectedVersion,
+        bool useNativeRoots, CancellationToken cancellationToken)
     {
         if (!RemoteFilePath.TryGetDirectoryParent(path, out var parent))
             throw new AgentFileGatewayOperationException("protected_path");
-        return GetSession(client).WriteAsync(path, source, new([parent]), cancellationToken, new FileRequestDispatch
+        return GetSession(client).WriteAsync(path, source, new([parent]) { UseNativeRoots = useNativeRoots }, cancellationToken, new FileRequestDispatch
         { CreateOnly = createOnly, ExpectedVersion = expectedVersion });
     }
 
@@ -538,10 +570,17 @@ internal sealed class AgentFileGatewaySession(
         CancellationToken cancellationToken) =>
         await ListCoreAsync("list", path, pageSize, accessPolicy, cancellationToken).ConfigureAwait(false);
 
-    public Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken)
     {
         RequireCapability("file-roots-v1");
-        return ListCoreAsync("roots", "/", 128, null, cancellationToken);
+        var entries = await ListCoreAsync("roots", "/", 128, accessPolicy, cancellationToken).ConfigureAwait(false);
+        // On existing agents, a foreign-platform candidate can resolve relative
+        // to the process directory (or duplicate the current Windows drive).
+        // Only return actual native volume roots, never such relative results.
+        return accessPolicy?.UseNativeRoots == true
+            ? entries.Where(entry => entry.IsDirectory && RemoteFilePath.IsRoot(entry.FullPath))
+                .DistinctBy(entry => entry.FullPath, StringComparer.OrdinalIgnoreCase).ToArray()
+            : entries;
     }
 
     private async Task<IReadOnlyList<GatewayFileEntry>> ListCoreAsync(string operation, string path, int pageSize,
@@ -600,12 +639,12 @@ internal sealed class AgentFileGatewaySession(
     }
 
     public Task<GatewayFileReadOperation> ReadRangeAsync(string path, long offset, long length,
-        string expectedVersion, CancellationToken cancellationToken)
+        string expectedVersion, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken)
     {
         RequireCapability("file-read-range-v1");
         if (offset < 0 || length < 0 || offset > long.MaxValue - length || string.IsNullOrEmpty(expectedVersion))
             throw new AgentFileGatewayOperationException("invalid_range");
-        return ReadAsync(path, null, cancellationToken, new FileRequestDispatch
+        return ReadAsync(path, accessPolicy, cancellationToken, new FileRequestDispatch
         { ReadOffset = offset, ReadLength = length, ExpectedVersion = expectedVersion });
     }
 
@@ -1080,12 +1119,13 @@ internal sealed class AgentFileGatewaySession(
         RequireCapability(FileGatewaySecurityCapabilities.ProtectedPaths);
         if (!supportsPolicyRoots)
             throw new AgentFileGatewayOperationException("capability_unavailable");
-        if (configuredRoots.Count == 0)
+        var interactive = accessPolicy?.UseNativeRoots == true;
+        if (!interactive && configuredRoots.Count == 0)
             throw new AgentFileGatewayOperationException("file_roots_not_configured");
 
         var isRelocation = operation is "copy" or "move" or "move_entry";
-        var roots = operation == "roots" ? configuredRoots :
-            isRelocation ? [] : GatewayFileRootPolicy.AdmitPath(path, configuredRoots, accessPolicy?.AllowedRoots);
+        var roots = operation == "roots" ? (interactive ? GatewayFileRootPolicy.NativeVolumeCandidates : configuredRoots) :
+            isRelocation ? [] : AdmitRequestPath(path, accessPolicy?.AllowedRoots, interactive);
         IReadOnlyList<string> sourceRoots = [];
         IReadOnlyList<string> destinationRoots = [];
         if (isRelocation)
@@ -1093,8 +1133,8 @@ internal sealed class AgentFileGatewaySession(
             if (moveCopyAccessPolicy is null)
                 throw new AgentFileGatewayOperationException("access_denied");
 
-            sourceRoots = GatewayFileRootPolicy.AdmitPath(path, configuredRoots, moveCopyAccessPolicy.SourceAllowedRoots);
-            destinationRoots = GatewayFileRootPolicy.AdmitPath(destinationPath ?? "", configuredRoots, moveCopyAccessPolicy.DestinationAllowedRoots);
+            sourceRoots = AdmitRequestPath(path, moveCopyAccessPolicy.SourceAllowedRoots, interactive);
+            destinationRoots = AdmitRequestPath(destinationPath ?? "", moveCopyAccessPolicy.DestinationAllowedRoots, interactive);
             if (sourceRoots.Count == 0 || destinationRoots.Count == 0)
                 throw new AgentFileGatewayOperationException("access_denied");
         }
@@ -1141,6 +1181,9 @@ internal sealed class AgentFileGatewaySession(
             throw;
         }
     }
+
+    private string[] AdmitRequestPath(string path, IReadOnlyList<string>? approved, bool interactive) =>
+        interactive ? GatewayFileRootPolicy.AdmitInteractivePath(path, approved) : GatewayFileRootPolicy.AdmitPath(path, configuredRoots, approved);
 
     private async Task CancelAsync(PendingFileRequest pending, string reason, CancellationToken cancellationToken)
     {
