@@ -85,6 +85,18 @@ fi
 
 [[ -s "$bundle" ]] || { echo "NETRATEL_UPGRADE_COMPOSE_BUNDLE is missing: $bundle" >&2; exit 1; }
 [[ -s "$candidate_client_archive" ]] || { echo "The candidate Linux Client archive is missing." >&2; exit 1; }
+candidate_client_sha="$(awk -v name="${candidate_client_archive##*/}" '
+  $2 == name { count++; digest = $1 }
+  END { if (count != 1) exit 1; print digest }
+' "$(dirname "$candidate_client_archive")/SHA256SUMS")" || {
+  echo "The candidate Client archive requires exactly one checksum entry." >&2
+  exit 1
+}
+if [[ ! "$candidate_client_sha" =~ ^[0-9a-f]{64}$ ]] ||
+  ! printf '%s  %s\n' "$candidate_client_sha" "$candidate_client_archive" | sha256sum --check --status; then
+  echo "The candidate Client archive checksum is invalid." >&2
+  exit 1
+fi
 tar -xzf "$bundle" -C "$bundle_extract_directory"
 [[ -f "$bundle_extract_directory/compose.images.yaml" ]] || { echo "The extracted release bundle is missing compose.images.yaml." >&2; exit 1; }
 
@@ -497,10 +509,6 @@ exercise_server_offered_client_update() {
     return 1
   }
 
-  (
-    cd "$(dirname "$candidate_client_archive")"
-    sha256sum --check --status SHA256SUMS
-  ) || { echo "The candidate Client archive checksum is invalid." >&2; return 1; }
   candidate_zip="$native_directory/candidate-update.zip"
   python3 - "$candidate_client_archive" "$candidate_zip" <<'PY'
 import pathlib, shutil, stat, sys, tarfile, zipfile
@@ -543,11 +551,9 @@ PY
   install -m 0755 "$native_directory/app/updater/netratel-update.sh" "$updater_path"
   tar -xOzf "$candidate_client_archive" netratel-client-linux-x64/updater/repair-linux-updater.py \
     > "$native_directory/repair-linux-updater.py"
-  candidate_sha="$(sha256sum "$candidate_client_archive")"
-  candidate_sha="${candidate_sha%% *}"
   sudo install -d -o netratel -g netratel /var/lib/netratel/update
   sudo python3 "$native_directory/repair-linux-updater.py" \
-    --archive "$candidate_client_archive" --sha256 "$candidate_sha" \
+    --archive "$candidate_client_archive" --sha256 "$candidate_client_sha" \
     --updater "$updater_path" --lock /var/lib/netratel/update/update.lock
   ln -s "$native_directory/app" "$client_root/current"
   [[ ! -e /etc/sudoers.d/netratel-upgrade-smoke && ! -L /etc/sudoers.d/netratel-upgrade-smoke &&
