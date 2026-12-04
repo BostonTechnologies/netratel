@@ -1,5 +1,10 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using NetRatel.API.Gateway;
+using NetRatel.API.Middleware;
+using NetRatel.API.Security;
+using NetRatel.API.Security.Authorization;
+using NetRatel.API.Security.Local;
 using NetRatel.Akka.Observability;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
@@ -13,6 +18,7 @@ namespace NetRatel.API.Endpoints.Client;
 /// </summary>
 public static partial class AgentFileGatewayEndpoints
 {
+    internal const string EntryMutationPolicy = "FileEntryMutator";
     private const int DefaultPageSize = 128;
     private const string Authority = "akka";
     private const string Feature = "file-browser";
@@ -20,7 +26,8 @@ public static partial class AgentFileGatewayEndpoints
     public static IEndpointRouteBuilder MapAgentFileGatewayEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v2/agents/{tenantId:int}/{agentId:guid}/filesystem")
-            .WithTags("Gateway Filesystem");
+            .WithTags("Gateway Filesystem")
+            .AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
 
         group.MapGet("", ListAsync).RequireAuthorization("FileReader");
         group.MapGet("/file", ReadAsync).RequireAuthorization("FileReader");
@@ -29,11 +36,16 @@ public static partial class AgentFileGatewayEndpoints
         group.MapDelete("/directory", DeleteDirectoryAsync).RequireAuthorization("FileDeleter");
         group.MapGet("/stat", StatEntryAsync).RequireAuthorization("FileReader");
         group.MapGet("/roots", RootsAsync).RequireAuthorization("FileReader");
-        group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization();
+        group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization(EntryMutationPolicy);
         group.MapMethods("/content", ["GET", "HEAD"], ReadContentAsync).RequireAuthorization("FileReader");
         group.MapPut("/content", WriteContentAsync).RequireAuthorization("FileWriter");
         return app;
     }
+
+    // The handler checks the operation-specific grants after binding the batch.
+    internal static void ConfigureEntryMutationPolicy(AuthorizationPolicyBuilder policy) =>
+        policy.RequireAuthenticatedUser().RequireAssertion(context =>
+            IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(context.User));
 
     private static async Task<IResult> ListAsync(
         int tenantId,
@@ -58,7 +70,10 @@ public static partial class AgentFileGatewayEndpoints
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            var entries = await sessions.ListAsync(new ClientKey(tenantId, agentId), path, pageSize ?? DefaultPageSize, cancellationToken).ConfigureAwait(false);
+            var target = new ClientKey(tenantId, agentId);
+            var entries = await (IsInteractiveFileAccount(http)
+                ? sessions.ListAsync(target, path, pageSize ?? DefaultPageSize, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.ListAsync(target, path, pageSize ?? DefaultPageSize, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             var capabilities = sessions.GetAvailability(new ClientKey(tenantId, agentId))?.NegotiatedCapabilities ?? [];
             var canWrite = HasPermission(authorization.Access!, NetRatelPermissions.FileWrite);
@@ -146,7 +161,10 @@ public static partial class AgentFileGatewayEndpoints
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            operation = await sessions.ReadAsync(new ClientKey(tenantId, agentId), path, cancellationToken).ConfigureAwait(false);
+            var target = new ClientKey(tenantId, agentId);
+            operation = await (IsInteractiveFileAccount(context)
+                ? sessions.ReadAsync(target, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.ReadAsync(target, path, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             response.StatusCode = StatusCodes.Status200OK;
             response.ContentType = "application/octet-stream";
@@ -221,7 +239,10 @@ public static partial class AgentFileGatewayEndpoints
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            await sessions.WriteAsync(new ClientKey(tenantId, agentId), path, http.Request.Body, cancellationToken).ConfigureAwait(false);
+            var target = new ClientKey(tenantId, agentId);
+            await (IsInteractiveFileAccount(http)
+                ? sessions.WriteAsync(target, path, http.Request.Body, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.WriteAsync(target, path, http.Request.Body, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             return Results.Ok(new GatewayFileSystemWriteResponse(tenantId, agentId, path, Authority));
         }
@@ -290,7 +311,7 @@ public static partial class AgentFileGatewayEndpoints
             var target = new ClientKey(tenantId, agentId);
             // The selected existing parent is the physical boundary for a UI/CLI
             // folder operation. The native agent resolves links at that machine.
-            var policy = new GatewayFileAccessPolicy([parent]);
+            var policy = new GatewayFileAccessPolicy([parent]) { UseNativeRoots = IsInteractiveFileAccount(http) };
             if (operation == "create_directory")
                 await sessions.CreateDirectoryAsync(target, path, policy, cancellationToken).ConfigureAwait(false);
             else
@@ -323,6 +344,10 @@ public static partial class AgentFileGatewayEndpoints
     private static async Task<(EffectiveAccessSnapshot? Access, IResult? Rejection)> AuthorizeTargetAsync(
         int tenantId, Guid agentId, string permission, HttpContext http, IServiceProvider services, CancellationToken cancellationToken)
     {
+        if (http.Items.ContainsKey(McpOperatorDelegationMiddleware.HttpContextItemKey) ||
+            http.User.HasClaim("integration_credential_purpose", "http_mcp"))
+            return (null, Results.Forbid());
+
         var access = await services.GetRequiredService<IEffectiveAccessService>()
             .GetSnapshotAsync(http.User, tenantId, cancellationToken).ConfigureAwait(false);
         if (!HasPermission(access, permission)) return (null, Results.Forbid());
@@ -331,6 +356,16 @@ public static partial class AgentFileGatewayEndpoints
         return agent is null || agent.TenantId != tenantId || agent.AgentId != agentId || agent.DeletedAtUtc is not null
             ? (null, Results.NotFound()) : (access, null);
     }
+
+    private static bool IsInteractiveFileAccount(HttpContext http) =>
+        IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(http.User) &&
+        !http.User.HasClaim("auth_mode", "machine_token") &&
+        !http.User.HasClaim("token_use", "system") &&
+        !http.User.HasClaim("idtyp", "app") &&
+        !http.User.HasClaim(claim => claim.Type == "agent_id") &&
+        http.User.Identities.ToArray() is [var identity] && identity.IsAuthenticated &&
+        (identity.AuthenticationType == LocalAuthenticationOptions.Scheme ||
+         identity.AuthenticationType == "Oidc" && FileBrowserOidcAuthentication.HasSessionProof(http));
 
     private static bool HasPermission(EffectiveAccessSnapshot access, string permission) =>
         access.IsLegacyOperator || access.IsInstanceAdministrator || access.Permissions.Contains(permission);

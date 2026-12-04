@@ -10,8 +10,10 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NetRatel.AgentGateway.Contracts.V1;
+using NetRatel.API.Gateway;
 using NetRatel.Client.Service.Gateway;
 using NetRatel.Client.Services;
+using NetRatel.Shared.Contracts.FileSystem;
 using Xunit;
 
 namespace NetRatel.Tests.Client;
@@ -76,6 +78,39 @@ public sealed class AgentFileGatewayClientTests
         finally { stopping.Cancel(); await run.WaitAsync(TimeSpan.FromSeconds(5)); }
     }
 
+    [Fact]
+    public async Task NativeVolumeCandidatesResolveOnTheClientFilesystem()
+    {
+        var candidates = GatewayFileRootPolicy.NativeVolumeCandidates;
+        var gateway = new DirectoryOperationGateway(candidates[0], "/", "roots", dispatch =>
+        {
+            dispatch.AllowedRoots.Clear();
+            dispatch.AllowedRoots.Add(candidates);
+        });
+        using var host = await BuildHostAsync(gateway);
+        using var stopping = new CancellationTokenSource();
+        var run = NewClient(host).RunForPresenceSessionAsync(NewPresence(), "test-token", stopping.Token);
+        try
+        {
+            (await gateway.Result.Task.WaitAsync(TimeSpan.FromSeconds(5))).Completed.Should().NotBeNull();
+            var roots = gateway.Entries.Select(entry => entry.FullPath).ToArray();
+            if (OperatingSystem.IsWindows())
+            {
+                var fixedDrives = DriveInfo.GetDrives().Where(drive => drive.DriveType == DriveType.Fixed && drive.IsReady)
+                    .Select(drive => drive.RootDirectory.FullName).ToArray();
+                fixedDrives.Should().NotBeEmpty();
+                roots.Should().Contain(fixedDrives);
+                roots.Should().OnlyContain(root => RemoteFilePath.IsWindows(root) && Directory.Exists(root));
+            }
+            else
+            {
+                roots.Should().Equal("/");
+            }
+            roots.Should().OnlyHaveUniqueItems();
+        }
+        finally { stopping.Cancel(); await run.WaitAsync(TimeSpan.FromSeconds(5)); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -91,7 +126,7 @@ public sealed class AgentFileGatewayClientTests
             file.Seek(offset, SeekOrigin.Begin);
             file.Write(tail);
         }
-        var gateway = new DirectoryOperationGateway(directory.Path, path, "read", dispatch =>
+        var gateway = new DirectoryOperationGateway(GatewayFileRootPolicy.AdmitInteractivePath(path).Single(), path, "read", dispatch =>
         {
             dispatch.ReadOffset = offset;
             dispatch.ReadLength = tail.Length;

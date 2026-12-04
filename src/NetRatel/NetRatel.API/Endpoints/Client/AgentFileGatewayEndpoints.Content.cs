@@ -22,7 +22,10 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var client = new ClientKey(tenantId, agentId);
-            var stat = await sessions.StatAsync(client, path, cancellationToken);
+            var interactive = IsInteractiveFileAccount(http);
+            var stat = await (interactive
+                ? sessions.StatAsync(client, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.StatAsync(client, path, cancellationToken));
             if (stat.IsDirectory) { await FileProblem("not_a_file").ExecuteAsync(http); return; }
             if (stat.ObservedVersion != expectedVersion) { await FileProblem("file_changed").ExecuteAsync(http); return; }
             var supportsRange = sessions.GetAvailability(client)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true;
@@ -48,7 +51,9 @@ public static partial class AgentFileGatewayEndpoints
                 http.Response.ContentLength = stat.SizeBytes;
                 return;
             }
-            operation = await sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, cancellationToken);
+            operation = await (interactive
+                ? sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, cancellationToken));
             await using var chunks = operation.Chunks.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
             // Await the first native result before committing HTTP headers, so
             // denied/missing/changed reads cannot masquerade as empty files.
@@ -102,8 +107,11 @@ public static partial class AgentFileGatewayEndpoints
             size.MaxRequestBodySize = maximumUploadBytes;
         try
         {
-            await services.GetRequiredService<IAgentFileGatewaySessionRegistry>().WriteConditionalAsync(new(tenantId, agentId),
-                path, http.Request.Body, !replace, expectedVersion ?? string.Empty, cancellationToken);
+            var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
+            var target = new ClientKey(tenantId, agentId);
+            await (IsInteractiveFileAccount(http)
+                ? sessions.WriteConditionalAsync(target, path, http.Request.Body, !replace, expectedVersion ?? string.Empty, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.WriteConditionalAsync(target, path, http.Request.Body, !replace, expectedVersion ?? string.Empty, cancellationToken));
             return Results.Ok(new GatewayFileSystemWriteResponse(tenantId, agentId, path, Authority));
         }
         catch (AgentFileGatewayOperationException exception) { return FileProblem(exception.Code); }

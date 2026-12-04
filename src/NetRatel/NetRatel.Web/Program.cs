@@ -279,6 +279,7 @@ if (AuthenticationModeConfiguration.Resolve(builder.Configuration) is "Oidc" or 
     options.SignedOutCallbackPath = oidcConfiguration["SignedOutCallbackPath"] ?? "/signout-callback-oidc";
     options.TokenValidationParameters = new TokenValidationParameters
     {
+        AuthenticationType = FileBrowserOidcCredential.AuthenticationType,
         NameClaimType = "preferred_username",
         RoleClaimType = ClaimTypes.Role,
         ValidateIssuer = true
@@ -322,6 +323,7 @@ builder.Services.AddDataProtection()
     .SetApplicationName(
         builder.Configuration.GetSection("DataProtection")["ApplicationName"]
         ?? "NetRatel-Keyring");
+builder.Services.AddSingleton<FileBrowserOidcCredential>();
 #endregion
 
 builder.Services.AddTransient<RedirectReissueHandler>();

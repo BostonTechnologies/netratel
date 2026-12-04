@@ -16,7 +16,11 @@ public static partial class AgentFileGatewayEndpoints
         if (authorization.Rejection is { } rejection) return rejection;
         try
         {
-            var roots = await services.GetRequiredService<IAgentFileGatewaySessionRegistry>().RootsAsync(new(tenantId, agentId), cancellationToken);
+            var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
+            var target = new ClientKey(tenantId, agentId);
+            var roots = await (IsInteractiveFileAccount(http)
+                ? sessions.RootsAsync(target, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.RootsAsync(target, cancellationToken));
             return Results.Ok(new GatewayFileSystemListResponse(tenantId, agentId, "", Authority,
                 roots.Select(entry => new GatewayFileSystemEntryDto(entry.Name, entry.FullPath, true, 0)).ToArray()));
         }
@@ -34,7 +38,9 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var client = new ClientKey(tenantId, agentId);
-            var stat = await sessions.StatAsync(client, path, cancellationToken);
+            var stat = await (IsInteractiveFileAccount(http)
+                ? sessions.StatAsync(client, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                : sessions.StatAsync(client, path, cancellationToken));
             return Results.Ok(new GatewayFileSystemStatResponse(tenantId, agentId, stat.FullPath, stat.IsDirectory,
                 stat.SizeBytes, stat.LastModifiedUtc, stat.CreatedUtc, stat.ObservedVersion,
                 sessions.GetAvailability(client)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true));
@@ -74,6 +80,7 @@ public static partial class AgentFileGatewayEndpoints
 
         var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
         var client = new ClientKey(tenantId, agentId);
+        var useNativeRoots = IsInteractiveFileAccount(http);
         var outcomes = new List<GatewayFileSystemMutationResult>();
         var stop = false;
         foreach (var item in items)
@@ -84,6 +91,7 @@ public static partial class AgentFileGatewayEndpoints
                 continue;
             }
             RemoteFilePath.TryGetDirectoryParent(item.Path, out var parent);
+            var policy = new GatewayFileAccessPolicy([parent]) { UseNativeRoots = useNativeRoots };
             using var activity = NetRatelAkkaTelemetry.StartAuthorityActivity(Feature, Authority, request.Operation, environment.EnvironmentName);
             activity?.SetTag("file.batch.items", items.Count);
             activity?.SetTag("enduser.id", http.User.Identity?.Name);
@@ -92,7 +100,7 @@ public static partial class AgentFileGatewayEndpoints
                 long affected;
                 if (request.Operation == "delete" && !request.Recursive)
                 {
-                    await sessions.DeleteAsync(client, item.Path, new([parent]), cancellationToken);
+                    await sessions.DeleteAsync(client, item.Path, policy, cancellationToken);
                     affected = 1;
                 }
                 else
@@ -105,7 +113,7 @@ public static partial class AgentFileGatewayEndpoints
                     }
                     affected = await sessions.MutateEntryAsync(client, request.Operation switch
                     { "move" => "move_entry", "delete" => "delete_recursive", _ => "create_file" },
-                        item.Path, item.DestinationPath, new([parent]), movePolicy, cancellationToken);
+                        item.Path, item.DestinationPath, policy, movePolicy, cancellationToken);
                 }
                 outcomes.Add(new(item.Path, item.DestinationPath, "completed", AffectedEntries: affected));
                 NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);

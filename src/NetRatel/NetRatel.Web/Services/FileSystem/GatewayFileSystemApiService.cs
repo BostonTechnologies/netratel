@@ -104,14 +104,14 @@ public sealed class GatewayFileSystemApiService(IHttpClientFactory factory, Time
         if (!response.IsSuccessStatusCode)
         {
             var problem = await ReadProblemAsync(response, cancellationToken);
-            throw new GatewayFileRootsException(problem?.Detail ?? "Unable to load allowed folders.", response.StatusCode, problem?.Code);
+            throw new GatewayFileRootsException(problem?.Detail ?? "Unable to load remote volumes.", response.StatusCode, problem?.Code);
         }
         var roots = await response.Content.ReadFromJsonAsync<GatewayFileSystemListResponse>(cancellationToken)
             ?? throw new InvalidOperationException("The client returned no root metadata.");
         if (roots.TenantId != tenantId || roots.AgentId != agentId || roots.Path != "" ||
             roots.Entries is null || roots.Entries.Count > 64 || roots.Entries.Any(entry => !entry.IsDirectory ||
                 !RemoteFilePath.TryNormalizeDirectory(entry.FullPath, out var path) || path != entry.FullPath))
-            throw new InvalidOperationException("The allowed folders response did not match this client.");
+            throw new InvalidOperationException("The remote volumes response did not match this client.");
         return roots;
     }
 

@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Microsoft.IdentityModel.Tokens;
+using NetRatel.ServiceDefaults;
 
 namespace NetRatel.Web.Services.Authentication;
 
@@ -18,6 +19,7 @@ public sealed record OperatorApiCredential(
     string? CookieName = null)
 {
     internal static readonly HttpRequestOptionsKey<OperatorApiCredential> RequestOptionsKey = new("NetRatel.OperatorApiCredential");
+    internal bool IsOidcBrowserSession { get; init; }
 }
 
 /// <summary>Holds only the current user's API credential inside one Web request or Blazor circuit scope.</summary>
@@ -135,7 +137,14 @@ public sealed class OperatorApiCredentialState
             }
             else
             {
-                _credential = credential;
+                // The OIDC code-flow handler creates this identity on Web. Existing
+                // OIDC cookies use the token validator's previous default type.
+                _credential = credential with
+                {
+                    IsOidcBrowserSession = credential.Kind == OperatorApiCredentialKind.Bearer &&
+                        (principal.Identity?.AuthenticationType == FileBrowserOidcCredential.AuthenticationType ||
+                         principal.Identity?.AuthenticationType == TokenValidationParameters.DefaultAuthenticationType)
+                };
             }
 
             return accepted;

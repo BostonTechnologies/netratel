@@ -323,6 +323,10 @@ builder.Services
             if (!string.IsNullOrEmpty(authHeader) && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             {
                 var token = authHeader.Substring("Bearer ".Length);
+                if (FileBrowserOidcCredential.IsWrapped(token.Trim()))
+                {
+                    return "Oidc";
+                }
                 if (token.StartsWith(IntegrationCredentialService.ApiTokenPrefix, StringComparison.Ordinal))
                 {
                     return IntegrationCredentialAuthenticationHandler.SchemeName;
@@ -409,6 +413,7 @@ builder.Services
         };
         options.MapInboundClaims = false;
         options.IncludeErrorDetails = builder.Environment.IsDevelopment();
+        options.Events.OnMessageReceived = FileBrowserOidcAuthentication.ReadTokenAsync;
     })
     .AddJwtBearer("System", options =>
     {
@@ -668,6 +673,7 @@ builder.Services.AddAuthorization(options =>
         policy.RequireAuthenticatedUser();
         policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.FileDelete));
     });
+    options.AddPolicy(AgentFileGatewayEndpoints.EntryMutationPolicy, AgentFileGatewayEndpoints.ConfigureEntryMutationPolicy);
 
     options.AddPolicy("ArtifactPublisher", policy =>
     {
@@ -783,6 +789,7 @@ builder.Services.AddAuthorization(options =>
 
 #region DataProtection keys
 secretKeyRing.Configure(builder.Services);
+builder.Services.AddSingleton<FileBrowserOidcCredential>();
 builder.Services.AddSingleton<NetRatel.Application.RatelDesk.IRatelDeskCredentialProtector,
     NetRatel.API.Services.RatelDesk.RatelDeskCredentialProtector>();
 #endregion

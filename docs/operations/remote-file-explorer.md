@@ -6,7 +6,7 @@ Basic retains listing/navigation, folder creation, empty-folder deletion, stream
 
 ## Access and operations
 
-Every request checks tenant/agent identity and effective `file.read`, `file.write` and `file.delete` grants, including valid instance administrators. Move/replace require write and delete. Granular file grants do not also require the Operator role. MCP keeps its separate admission policy.
+Every request checks tenant/agent identity and effective `file.read`, `file.write` and `file.delete` grants, including valid instance administrators. Move/replace require write and delete. Granular file grants do not also require the Operator role. MCP keeps its separate admission policy. Signed-in local and OIDC users with file access can browse native volumes and ordinary paths without configuring `NetRatel:FileGateway:AllowedRoots`; MCP/noninteractive callers remain constrained by that setting and their existing policies. Agent protected paths and filesystem safety checks remain in force.
 
 Full intersects permissions with negotiated capabilities: `file-roots-v1`, `file-stat-v1`, `file-create-v1`, `file-move-entry-v1`, `file-delete-recursive-v1`, `file-read-range-v1`, `file-write-conditional-v1`, and existing folder/read/write/delete capabilities. Unsupported commands are disabled. Older clients retain Basic and supported Full browsing; new previews/commands need the corresponding capability. Update the native client for the complete workspace.
 
@@ -87,6 +87,10 @@ licensed support files. The optional npm canvas package is for Node.js.
 Pinned compatible packages are MudBlazor.Extensions 9.13.1, MudBlazor 9.14.0, CodeBeam.MudBlazor.Extensions 9.14.0 and BlazorJS 2.3.0. CodeBeam is a distinct package. Full explicitly initializes the packaged fingerprinted BlazorJS module with local CSS. A local pre-start lifecycle filter keeps the popout event bridge from replaying document startup and visibility events. Full Explorer ships JSZip 3.10.2, docx-preview 0.4.1 and pdfjs-dist 6.5.438. The release SBOM and notices include the shipped assets and their licenses. Local previews need no external network, while app/authentication/native-client connectivity remains necessary.
 
 ## Disposable owner retest
+
+Use matching Web and API builds with the existing shared authentication key ring. Connect a Windows and a Linux client that advertise protected-path support. Test a local account and an OIDC account where both sign-in methods are enabled. Use an instance administrator and a tenant-scoped account that has `file.read` on the test client.
+
+With `NetRatel:FileGateway:AllowedRoots` empty, open **Clients**, select the folder menu, then choose **Basic** and **Full**. Check **Volumes** for the client's available Windows drives or Unix `/`. Open a disposable directory through the tree or listing, type its absolute path, and navigate using Up and the Full breadcrumbs. Repeat with the API configured to allow only an unrelated directory. The same interactive paths should open in both cases.
 
 In a test Linux client's terminal:
 

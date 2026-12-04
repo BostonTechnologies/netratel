@@ -3,12 +3,16 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Encodings.Web;
 using System.Threading.Channels;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.Routing;
@@ -16,15 +20,19 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
 using NetRatel.API.Endpoints;
 using NetRatel.API.Endpoints.Client;
 using NetRatel.API.Gateway;
+using NetRatel.API.Middleware;
+using NetRatel.API.Security.Authorization;
 using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Akka.Observability;
 using NetRatel.Akka.Configuration;
 using NetRatel.Application.Presence;
 using NetRatel.Application.Agents;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.ServiceDefaults;
 using NetRatel.Shared.Contracts.FileSystem;
 using Xunit;
 
@@ -32,6 +40,10 @@ namespace NetRatel.Tests.API;
 
 public sealed class GatewayCapabilityEndpointTests
 {
+    private const string TestOidcIssuer = "https://issuer.example.invalid/";
+    private const string TestOidcAudience = "file-gateway-tests";
+    private static readonly SymmetricSecurityKey TestOidcKey = new(RandomNumberGenerator.GetBytes(32));
+
     [Fact]
     public async Task OversizedConditionalUploadIsRefusedBeforeNativeDispatch()
     {
@@ -55,7 +67,7 @@ public sealed class GatewayCapabilityEndpointTests
     {
         using var app = await BuildAppAsync();
         var client = app.GetTestClient();
-        client.DefaultRequestHeaders.Authorization = new("Test");
+        client.DefaultRequestHeaders.Authorization = new("TestLocal");
         using var request = new HttpRequestMessage(HttpMethod.Get,
             $"/api/v2/agents/3/{Guid.NewGuid():D}/filesystem/content?path=%2Fdata%2Fmovie.mp4&expectedVersion=v1:test");
         request.Headers.TryAddWithoutValidation("Range", range);
@@ -64,6 +76,8 @@ public sealed class GatewayCapabilityEndpointTests
         (await response.Content.ReadAsStringAsync()).Should().Be(content);
         var registry = app.Services.GetRequiredService<FileRegistry>();
         registry.RangeOffset.Should().Be(offset < 0 ? null : offset);
+        registry.StatPolicy!.UseNativeRoots.Should().BeTrue();
+        (registry.RangePolicy?.UseNativeRoots).Should().Be(offset < 0 ? null : true);
         if (status == 206) response.Content.Headers.ContentLength.Should().Be(content.Length);
         if (status == 416) response.Content.Headers.ContentRange!.ToString().Should().Be("bytes */16");
     }
@@ -89,7 +103,8 @@ public sealed class GatewayCapabilityEndpointTests
     {
         using var app = await BuildAppAsync();
         var client = app.GetTestClient();
-        client.DefaultRequestHeaders.Authorization = new("Test");
+        client.DefaultRequestHeaders.Authorization = new("TestLocal");
+        client.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
         var route = $"/api/v2/agents/3/{Guid.NewGuid():D}/filesystem/entries";
         var request = new GatewayFileSystemMutationRequest("move", [new("/data/a", "/target/a"), new("/data/bad", "/target/bad")]);
         var access = app.Services.GetRequiredService<FileAccess>();
@@ -100,8 +115,44 @@ public sealed class GatewayCapabilityEndpointTests
         using var response = await client.PostAsJsonAsync(route, request);
         var outcomes = await response.Content.ReadFromJsonAsync<GatewayFileSystemMutationResponse>();
         outcomes!.Items.Select(item => item.Outcome).Should().Equal("completed", "failed");
-        app.Services.GetRequiredService<FileRegistry>().MutatedPaths.Should().Equal("/data/a", "/data/bad");
+        var registry = app.Services.GetRequiredService<FileRegistry>();
+        registry.MutatedPaths.Should().Equal("/data/a", "/data/bad");
+        registry.LastPolicy!.UseNativeRoots.Should().BeTrue();
+        registry.MovePolicy!.SourceAllowedRoots.Should().Equal("/data");
+        registry.MovePolicy.DestinationAllowedRoots.Should().Equal("/target");
         (await client.PostAsJsonAsync(route.Replace("/agents/3/", "/agents/4/"), request)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task FileReaderCannotMutateAndFileWriterCanCreateWithoutDeleteAccess()
+    {
+        using var app = await BuildAppAsync();
+        var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("TestLocal");
+        client.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        var route = $"/api/v2/agents/3/{Guid.NewGuid():D}/filesystem";
+        var access = app.Services.GetRequiredService<FileAccess>();
+        access.Permissions.Remove(NetRatelPermissions.FileWrite);
+        access.Permissions.Remove(NetRatelPermissions.FileDelete);
+
+        var create = new GatewayFileSystemMutationRequest("create_file", [new("/data/new.txt")]);
+        (await client.GetAsync(route + "?path=%2Fdata")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.PostAsJsonAsync(route + "/entries", create)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await client.PutAsync(route + "/content?path=%2Fdata%2Fnew.txt&replace=false", new StringContent("file")))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        access.Permissions.Add(NetRatelPermissions.FileWrite);
+        (await client.PostAsJsonAsync(route + "/entries", create)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.PutAsync(route + "/content?path=%2Fdata%2Fnew.txt&replace=false", new StringContent("file")))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.PutAsync(route + "/content?path=%2Fdata%2Fnew.txt&replace=true&expectedVersion=v1:test", new StringContent("file")))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await client.PostAsJsonAsync(route + "/entries", new GatewayFileSystemMutationRequest("delete", [new("/data/new.txt")])))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var registry = app.Services.GetRequiredService<FileRegistry>();
+        registry.MutatedPaths.Should().Equal("/data/new.txt");
+        registry.UploadPolicy!.UseNativeRoots.Should().BeTrue();
     }
 
     [Fact]
@@ -209,6 +260,45 @@ public sealed class GatewayCapabilityEndpointTests
         payload.Entries.Should().ContainSingle(entry => entry.Name == "gateway.txt");
     }
 
+    [Theory]
+    [InlineData("TestOidc", true)]
+    [InlineData("TestOidcApi", false)]
+    [InlineData("TestLocal", true)]
+    [InlineData("TestIntegration", false)]
+    [InlineData("TestService", false)]
+    public async Task FileList_SelectsNativeRootsOnlyForInteractiveAccountsWithTargetPermission(string auth, bool nativeRoots)
+    {
+        using var app = await BuildAppAsync();
+        var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = auth switch
+        {
+            "TestOidc" => new("Bearer", app.Services.GetRequiredService<FileBrowserOidcCredential>().Wrap(CreateTestOidcToken())),
+            "TestOidcApi" => new("Bearer", CreateTestOidcToken()),
+            _ => new(auth)
+        };
+        var registry = app.Services.GetRequiredService<FileRegistry>();
+        var access = app.Services.GetRequiredService<FileAccess>();
+        var route = $"/api/v2/agents/3/{Guid.NewGuid():D}/filesystem?path=%2Fdata";
+        (await client.GetAsync(route)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (registry.LastPolicy?.UseNativeRoots ?? false).Should().Be(nativeRoots);
+        registry.ListCount.Should().Be(1);
+        (await client.GetAsync(route.Replace("/agents/3/", "/agents/4/", StringComparison.Ordinal))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        access.Permissions.Remove(NetRatelPermissions.FileRead);
+        (await client.GetAsync(route)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        registry.ListCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task DelegatedMcpAdmissionCannotUseOrdinaryFileEndpoints()
+    {
+        using var app = await BuildAppAsync(delegated: true);
+        var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("TestLocal");
+        var route = $"/api/v2/agents/3/{Guid.NewGuid():D}/filesystem?path=%2Fdata";
+        (await client.GetAsync(route)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        app.Services.GetRequiredService<FileRegistry>().ListCount.Should().Be(0);
+    }
+
     [Fact]
     public async Task FileList_EmitsBoundedAkkaAuthorityMetrics()
     {
@@ -299,7 +389,11 @@ public sealed class GatewayCapabilityEndpointTests
         retired.Headers.CacheControl!.NoStore.Should().BeTrue();
     }
 
-    private static async Task<IHost> BuildAppAsync()
+    private static string CreateTestOidcToken() => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
+        TestOidcIssuer, TestOidcAudience, [new("sub", "test-account")], expires: DateTime.UtcNow.AddMinutes(5),
+        signingCredentials: new SigningCredentials(TestOidcKey, SecurityAlgorithms.HmacSha256)));
+
+    private static async Task<IHost> BuildAppAsync(bool delegated = false)
     {
         var builder = Host.CreateDefaultBuilder();
         builder.ConfigureWebHost(web =>
@@ -309,12 +403,31 @@ public sealed class GatewayCapabilityEndpointTests
             web.ConfigureServices(services =>
             {
                 services.AddRouting();
-                services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
+                services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                services.AddSingleton<FileBrowserOidcCredential>();
+                services.AddAuthentication("FileTest")
+                    .AddPolicyScheme("FileTest", null, options => options.ForwardDefaultSelector = context =>
+                        context.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? "Oidc" : "Test")
+                    .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { })
+                    .AddJwtBearer("Oidc", options =>
+                    {
+                        options.TokenValidationParameters = new TokenValidationParameters
+                        {
+                            ValidAudience = TestOidcAudience,
+                            ValidIssuer = TestOidcIssuer,
+                            IssuerSigningKey = TestOidcKey,
+                            AuthenticationType = "Oidc"
+                        };
+                        options.Events.OnMessageReceived = FileBrowserOidcAuthentication.ReadTokenAsync;
+                    });
                 services.AddAuthorization(policyOptions =>
                 {
+                    policyOptions.DefaultPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser()
+                        .RequireAssertion(context => !context.User.HasClaim("netratel_explicit_access", "true")).Build();
                     policyOptions.AddPolicy("FileReader", policy => policy.RequireAuthenticatedUser());
                     policyOptions.AddPolicy("FileWriter", policy => policy.RequireAuthenticatedUser());
                     policyOptions.AddPolicy("FileDeleter", policy => policy.RequireAuthenticatedUser());
+                    policyOptions.AddPolicy(AgentFileGatewayEndpoints.EntryMutationPolicy, AgentFileGatewayEndpoints.ConfigureEntryMutationPolicy);
                     policyOptions.AddPolicy("RemoteSupportOperator", policy => policy.RequireAuthenticatedUser());
                 });
                 services.AddSingleton<FileRegistry>();
@@ -330,6 +443,12 @@ public sealed class GatewayCapabilityEndpointTests
             {
                 app.UseRouting();
                 app.UseAuthentication();
+                if (delegated)
+                    app.Use((context, next) =>
+                    {
+                        context.Items[McpOperatorDelegationMiddleware.HttpContextItemKey] = true;
+                        return next(context);
+                    });
                 app.UseAuthorization();
                 app.UseEndpoints(endpoints =>
                 {
@@ -348,12 +467,22 @@ public sealed class GatewayCapabilityEndpointTests
         public List<string> DeletedPaths { get; } = [];
         public List<string> MutatedPaths { get; } = [];
         public long? RangeOffset { get; private set; }
+        public int ListCount { get; private set; }
         public GatewayFileAccessPolicy? LastPolicy { get; private set; }
+        public GatewayFileAccessPolicy? StatPolicy { get; private set; }
+        public GatewayFileAccessPolicy? RangePolicy { get; private set; }
+        public GatewayFileAccessPolicy? UploadPolicy { get; private set; }
+        public GatewayFileMoveCopyAccessPolicy? MovePolicy { get; private set; }
 
         public GatewayFileGatewayAvailability? GetAvailability(ClientKey client) => new(Guid.NewGuid(), 1,
             ["file-create-directory-v1", "file-delete-directory-v1", "file-delete-v1", "file-policy-roots-v1", "file-read-range-v1"], DateTimeOffset.UtcNow);
         public Task<GatewayFileMetadata> StatAsync(ClientKey client, string path, CancellationToken cancellationToken) =>
             Task.FromResult(new GatewayFileMetadata(path, false, 16, DateTimeOffset.UtcNow, "application/octet-stream") { ObservedVersion = "v1:test" });
+        public Task<GatewayFileMetadata> StatAsync(ClientKey client, string path, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken)
+        {
+            StatPolicy = accessPolicy;
+            return StatAsync(client, path, cancellationToken);
+        }
         public Task<GatewayFileReadOperation> ReadRangeAsync(ClientKey client, string path, long offset, long length,
             string expectedVersion, CancellationToken cancellationToken)
         {
@@ -363,10 +492,24 @@ public sealed class GatewayCapabilityEndpointTests
             chunks.Writer.Complete();
             return Task.FromResult(new GatewayFileReadOperation(chunks.Reader, Task.CompletedTask, (_, _) => Task.CompletedTask));
         }
+        public Task<GatewayFileReadOperation> ReadRangeAsync(ClientKey client, string path, long offset, long length,
+            string expectedVersion, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken)
+        {
+            RangePolicy = accessPolicy;
+            return ReadRangeAsync(client, path, offset, length, expectedVersion, cancellationToken);
+        }
+        public Task WriteConditionalAsync(ClientKey client, string path, Stream source, bool createOnly, string expectedVersion,
+            GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken)
+        {
+            UploadPolicy = accessPolicy;
+            return Task.CompletedTask;
+        }
         public Task<long> MutateEntryAsync(ClientKey client, string operation, string path, string? destinationPath,
             GatewayFileAccessPolicy policy, GatewayFileMoveCopyAccessPolicy? movePolicy, CancellationToken cancellationToken)
         {
             MutatedPaths.Add(path);
+            LastPolicy = policy;
+            MovePolicy = movePolicy;
             return path.EndsWith("bad", StringComparison.Ordinal) ? Task.FromException<long>(new AgentFileGatewayOperationException("path_already_exists")) : Task.FromResult(1L);
         }
         public Task CreateDirectoryAsync(ClientKey client, string path, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken)
@@ -383,10 +526,19 @@ public sealed class GatewayCapabilityEndpointTests
         }
 
         public AgentFileGatewayRegistration Register(ClientKey client, Guid connectionId, ulong connectionEpoch) => throw new NotSupportedException();
-        public Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, string path, int pageSize, CancellationToken cancellationToken) =>
-            FailureCode is { } failureCode
+        public Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, string path, int pageSize, CancellationToken cancellationToken)
+        {
+            ListCount++;
+            return FailureCode is { } failureCode
                 ? Task.FromException<IReadOnlyList<GatewayFileEntry>>(new AgentFileGatewayOperationException(failureCode))
                 : Task.FromResult<IReadOnlyList<GatewayFileEntry>>([new("gateway.txt", "/tmp/gateway.txt", false, 7)]);
+        }
+        public Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, string path, int pageSize,
+            GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken)
+        {
+            LastPolicy = accessPolicy;
+            return ListAsync(client, path, pageSize, cancellationToken);
+        }
         public Task<GatewayFileReadOperation> ReadAsync(ClientKey client, string path, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task WriteAsync(ClientKey client, string path, Stream source, CancellationToken cancellationToken) => Task.CompletedTask;
         public bool TryAccept(ClientKey client, NetRatel.AgentGateway.Contracts.V1.FileRequestAccepted accepted) => false;
@@ -423,12 +575,22 @@ public sealed class GatewayCapabilityEndpointTests
     {
         protected override Task<AuthenticateResult> HandleAuthenticateAsync()
         {
-            if (!string.Equals(Request.Headers.Authorization.ToString(), "Test", StringComparison.Ordinal))
+            var auth = Request.Headers.Authorization.ToString();
+            if (auth is not ("Test" or "TestLocal" or "TestIntegration" or "TestService"))
             {
                 return Task.FromResult(AuthenticateResult.NoResult());
             }
 
-            var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "test-admin")], Scheme.Name);
+            var claims = new List<Claim> { new(ClaimTypes.Name, "test-admin") };
+            if (auth == "TestLocal") claims.AddRange([new("auth_mode", "local"), new("netratel_explicit_access", "true")]);
+            if (auth == "TestIntegration") claims.Add(new("auth_mode", "integration_credential"));
+            if (auth == "TestService") claims.Add(new("auth_mode", "service"));
+            var identity = new ClaimsIdentity(claims, auth switch
+            {
+                "TestIntegration" or "TestService" => "Oidc",
+                "TestLocal" => NetRatel.API.Security.Local.LocalAuthenticationOptions.Scheme,
+                _ => Scheme.Name
+            });
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
     }

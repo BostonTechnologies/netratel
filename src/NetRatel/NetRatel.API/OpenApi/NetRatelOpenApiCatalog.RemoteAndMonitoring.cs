@@ -42,7 +42,7 @@ public static partial class NetRatelOpenApiCatalog
                 new("GET", "", "List a Client directory",
                     "Lists entries for the requested Client path. The default page size is 128."),
                 new("GET", "/roots", "List browsable Client roots",
-                    "Returns the roots available through this Client's file gateway."),
+                    "Returns native volumes for an authenticated Web session or configured folders for a noninteractive caller with file-read permission on the target Client."),
                 new("GET", "/stat", "Read a Client file entry's metadata",
                     "Returns metadata for the exact path supported by the Client gateway."),
                 new("GET", "/file", "Read a Client file through the compatibility route",
@@ -60,7 +60,7 @@ public static partial class NetRatelOpenApiCatalog
                 new("PUT", "/content", "Upload Client file content",
                     "Streams binary content to the specified Client path. Use replace and expectedVersion for the supported conditional write behavior."),
                 new("POST", "/entries", "Mutate Client file entries",
-                    "Submits an entry operation with operation-specific path, capability and permission checks."),
+                    "Creates, moves or deletes entries on the target Client. Creation requires file-write permission, deletion requires file-delete permission, and moving requires both."),
         ]),
         new(Tag.RemoteSupport, "/api/v2/tenants/{tenantId:int}/remote-support/settings",
         [

@@ -9,12 +9,14 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using NetRatel.ServiceDefaults;
 using NetRatel.Shared;
 using NetRatel.Shared.Contracts;
 using NetRatel.Web.Services.Authentication;
@@ -253,6 +255,36 @@ public sealed class OperatorApiCredentialIsolationTests
         GC.KeepAlive(handler);
     }
 
+    [Theory]
+    [InlineData(FileBrowserOidcCredential.AuthenticationType, true)]
+    [InlineData("AuthenticationTypes.Federation", true)]
+    [InlineData(CookieAuthenticationDefaults.AuthenticationScheme, false)]
+    public async Task FileBrowserForwardsProofOnlyFromAnOidcBrowserSession(string authenticationType, bool interactive)
+    {
+        var requests = new ConcurrentQueue<ObservedRequest>();
+        using var services = CreateServices(() => new RecordingApiHandler(requests), new Uri("https://netratel.test/"));
+        using var scope = services.CreateScope();
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(CreateOidcPrincipal("file-user").Claims, authenticationType));
+        var token = CreateAccessToken("file-user");
+        var accessor = services.GetRequiredService<IHttpContextAccessor>();
+        accessor.HttpContext = CreateOidcContext(scope.ServiceProvider, principal, token);
+        var handler = scope.ServiceProvider.GetRequiredService<OperatorApiCredentialCircuitHandler>();
+        await PublishAndAssertCredentialAsync(scope.ServiceProvider.GetRequiredService<TestAuthenticationStateProvider>(), handler,
+            scope.ServiceProvider.GetRequiredService<OperatorApiCredentialState>(), principal);
+        accessor.HttpContext = null;
+
+        using var client = scope.ServiceProvider.GetRequiredService<IHttpClientFactory>().CreateClient("OrchestratorApi");
+        using var file = await client.GetAsync($"/api/v2/agents/3/{Guid.NewGuid():D}/filesystem/roots");
+        using var directory = await client.GetAsync("/api/v2/client-presence");
+        var sent = requests.ToArray();
+        Assert.Equal(2, sent.Length);
+        var proof = services.GetRequiredService<FileBrowserOidcCredential>();
+        Assert.Equal(interactive, proof.TryUnwrap(sent[0].BearerToken!, out var bearer));
+        Assert.Equal(token, interactive ? bearer : sent[0].BearerToken);
+        Assert.Equal(token, sent[1].BearerToken);
+        GC.KeepAlive(handler);
+    }
+
     [Fact]
     public async Task Missing_circuit_credential_returns_unauthorized_without_a_system_token_fallback()
     {
@@ -286,6 +318,8 @@ public sealed class OperatorApiCredentialIsolationTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        services.AddSingleton<FileBrowserOidcCredential>();
         services.AddHttpContextAccessor();
         services.AddSingleton<IHostEnvironment>(new TestHostEnvironment(Environments.Production));
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
@@ -401,7 +435,7 @@ public sealed class OperatorApiCredentialIsolationTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var bearer = request.Headers.Authorization?.Parameter;
-            var subject = string.IsNullOrWhiteSpace(bearer)
+            var subject = string.IsNullOrWhiteSpace(bearer) || FileBrowserOidcCredential.IsWrapped(bearer)
                 ? null
                 : new JwtSecurityTokenHandler().ReadJwtToken(bearer).Claims.FirstOrDefault(claim => claim.Type == "sub")?.Value;
             requests.Enqueue(new ObservedRequest(
