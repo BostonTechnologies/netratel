@@ -34,7 +34,12 @@ stage="initializing ${legacy_version} PostgreSQL/OIDC upgrade smoke"
 active_compose=()
 legacy_principal_count=""
 client_volume="${project}-client-state"
+client_protection_volume="${project}-client-protection"
+client_mounts=(--volume "${client_volume}:/var/lib/netratel" \
+  --volume "${client_protection_volume}:/etc/netratel/agent-protection")
 native_directory="$(mktemp -d)"
+native_protection_directory="$native_directory/protection"
+native_protection_key="$native_protection_directory/credential.key"
 native_user_created=false
 native_image_container=""
 upgrade_tenant_id=""
@@ -105,7 +110,7 @@ cleanup() {
     "$smoke_ca_key_path" "$smoke_ca_certificate_path" "$tls_request_path" "$tls_extensions_path" 2>/dev/null || true
   unlink "${smoke_ca_certificate_path}.srl" 2>/dev/null || true
   unlink "$cookie_jar" 2>/dev/null || true
-  docker volume rm "$client_volume" >/dev/null 2>&1 || true
+  docker volume rm "$client_volume" "$client_protection_volume" >/dev/null 2>&1 || true
   if [[ -n "$native_image_container" ]]; then
     docker rm "$native_image_container" >/dev/null 2>&1 || true
   fi
@@ -340,12 +345,15 @@ enroll_legacy_client() {
   }
 
   docker volume create "$client_volume" >/dev/null
-  docker run --rm --user 0:0 --volume "${client_volume}:/var/lib/netratel" \
-    --entrypoint /bin/sh "$legacy_client_image" -c 'chown -R netratel:netratel /var/lib/netratel'
-  docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  docker volume create "$client_protection_volume" >/dev/null
+  docker run --rm --user 0:0 "${client_mounts[@]}" --entrypoint /bin/sh "$legacy_client_image" -ceu '
+    chmod 700 /etc/netratel/agent-protection
+    chown -R netratel:netratel /var/lib/netratel /etc/netratel/agent-protection
+  '
+  docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$legacy_client_image" --api http://api:9222 --enroll "$enrollment_code" >/dev/null
   set +e
-  auth_check_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  auth_check_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$legacy_client_image" --api http://api:9222 --auth-check 2>&1)"
   auth_check_status=$?
   set -e
@@ -359,7 +367,7 @@ enroll_legacy_client() {
 verify_legacy_client_after_upgrade() {
   local auth_check_output auth_check_status
   set +e
-  auth_check_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  auth_check_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$legacy_client_image" --api http://api:9222 --auth-check 2>&1)"
   auth_check_status=$?
   set -e
@@ -371,7 +379,7 @@ verify_legacy_client_after_upgrade() {
 }
 
 verify_native_legacy_client_after_upgrade() {
-  local machine_identity native_status agent_path identity_path
+  local native_status agent_path identity_path
   if id netratel >/dev/null 2>&1 || [[ -e /var/lib/netratel ]]; then
     echo "The disposable runner already has a netratel account or state directory." >&2
     return 1
@@ -380,37 +388,54 @@ verify_native_legacy_client_after_upgrade() {
   native_user_created=true
   chmod 755 "$native_directory"
   mkdir -p "$native_directory/app" "$native_directory/state"
+  sudo install -d -m 0700 -o netratel -g netratel "$native_protection_directory"
   native_image_container="$(docker create "$legacy_client_image")"
   docker cp "${native_image_container}:/app/." "$native_directory/app/"
   docker rm "$native_image_container" >/dev/null
   native_image_container=""
   sudo chown -R netratel:netratel "$native_directory/app"
   docker run --rm --volume "${client_volume}:/source:ro" \
-    --volume "${native_directory}/state:/target" alpine:3.22 \
-    sh -ceu 'cp -a /source/. /target/'
+    --volume "${client_protection_volume}:/protection-source:ro" \
+    --volume "${native_directory}/state:/target" \
+    --volume "${native_protection_directory}:/protection-target" alpine:3.22 sh -ceu '
+      cp -a /source/. /target/
+      if [ -e /protection-source/credential.key ]; then
+        test -f /protection-source/credential.key
+        test ! -L /protection-source/credential.key
+        umask 077
+        cp /protection-source/credential.key /protection-target/credential.key
+      fi
+    '
   agent_path="$(sudo find "$native_directory/state" -type f -name agent.dat -print -quit)"
   identity_path="$(sudo find "$native_directory/state" -type f -name .netratel-credential-machine-id -print -quit)"
-  [[ -n "$agent_path" && -n "$identity_path" ]] && sudo test -s "$agent_path" && sudo test -s "$identity_path" || {
-    echo "The published client state lacks an agent credential or persistent machine identity." >&2
-    echo "Credential candidates: $(sudo find "$native_directory/state" -type f -name agent.dat | wc -l); identity candidates: $(sudo find "$native_directory/state" -type f -name .netratel-credential-machine-id | wc -l)." >&2
+  [[ -n "$agent_path" ]] && sudo test -s "$agent_path" || {
+    echo "The published client state lacks its agent credential." >&2
     return 1
   }
   sudo cp "$agent_path" /var/lib/netratel/agent.dat
-  sudo cp "$identity_path" /var/lib/netratel/.netratel-credential-machine-id
-  sudo chown -R netratel:netratel /var/lib/netratel
-  machine_identity="$(sudo python3 - "$identity_path" <<'PY'
+  if [[ -n "$identity_path" ]]; then
+    sudo cp "$identity_path" /var/lib/netratel/.netratel-credential-machine-id
+    upgrade_machine_identity="$(sudo python3 - "$identity_path" <<'PY'
 from pathlib import Path
 import sys
 print(Path(sys.argv[1]).read_text(encoding="utf-8-sig").strip())
 PY
 )"
-  [[ -n "$machine_identity" ]] || {
-    echo "The persisted client machine identity is empty." >&2
-    return 1
-  }
-  upgrade_machine_identity="$machine_identity"
+  fi
+  sudo chown -R netratel:netratel /var/lib/netratel
+  if sudo test -e "$native_protection_key"; then
+    sudo chown netratel:netratel "$native_protection_key"
+  else
+    [[ -n "$upgrade_machine_identity" ]] || {
+      echo "The published client lacks its protection key or legacy machine identity." >&2
+      return 1
+    }
+    # A prior Client without a separate key can migrate its credentials during the update.
+    sudo -u netratel sh -ceu 'umask 077; head -c 32 /dev/urandom > "$1"' sh "$native_protection_key"
+  fi
   if sudo -u netratel env HOME=/var/lib/netratel \
-      "NetRatel_CREDENTIAL_MACHINE_ID=${machine_identity}" \
+      "NetRatel_CREDENTIAL_MACHINE_ID=$upgrade_machine_identity" \
+      "NetRatel_CREDENTIAL_PROTECTION_KEY_FILE=$native_protection_key" \
       "$native_directory/app/NetRatel.Client" --api "$api_url" --auth-check \
       >"$native_directory/native-auth-check.log" 2>&1; then
     native_status=0
@@ -565,6 +590,7 @@ Environment=DOTNET_ENVIRONMENT=Production
 Environment=DOTNET_RUNNING_IN_CONTAINER=false
 Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=$native_directory/bundle
 Environment=NetRatel_CREDENTIAL_MACHINE_ID=$upgrade_machine_identity
+Environment=NetRatel_CREDENTIAL_PROTECTION_KEY_FILE=$native_protection_key
 Environment=NetRatel_CLIENT_LOG_DIR=$native_directory/logs
 Environment=NetRatelCLIENT__Client__ApiBaseUrl=$api_url
 Environment=NetRatelCLIENT__Client__AutoUpdate__Mode=Service

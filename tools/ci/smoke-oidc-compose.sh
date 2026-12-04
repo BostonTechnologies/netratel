@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="${NETRATEL_COMPOSE_SMOKE_SOURCE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$root"
 source "$root/tools/ci/chromium-nss-trust.sh"
 source "$root/tools/ci/oidc-smoke-claims.sh"
@@ -60,6 +60,9 @@ gateway_presence_response_path="$(mktemp)"
 command_response_path="$(mktemp)"
 source_images_override_path=""
 client_volume="${project}-client-state"
+client_protection_volume="${project}-client-protection"
+client_mounts=(--volume "${client_volume}:/var/lib/netratel" \
+  --volume "${client_protection_volume}:/etc/netratel/agent-protection")
 gateway_client="${project}-gateway-client"
 inventory_state_directory=/var/lib/netratel/state
 software_inventory_collection_id=
@@ -187,7 +190,7 @@ cleanup() {
   fi
   docker rm -f "$gateway_client" >/dev/null 2>&1 || true
   docker compose --project-name "$project" "${compose_args[@]}" down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
-  docker volume rm "$client_volume" >/dev/null 2>&1 || true
+  docker volume rm "$client_volume" "$client_protection_volume" >/dev/null 2>&1 || true
   cleanup_chromium_nss_trust || true
   unlink "$key_path" 2>/dev/null || true
   unlink "$cookie_jar" 2>/dev/null || true
@@ -371,7 +374,7 @@ start_gateway_client() {
   fi
   docker rm -f "$gateway_client" >/dev/null 2>&1 || true
   docker run --detach --name "$gateway_client" --network "${project}_default" \
-    --volume "${client_volume}:/var/lib/netratel" \
+    "${client_mounts[@]}" \
     --volume "${trust_bundle_path}:/run/netratel-smoke/ca-bundle.pem:ro" \
     --env SSL_CERT_FILE=/run/netratel-smoke/ca-bundle.pem \
     --env NetRatel_CLIENT_LOG_DIR=/var/lib/netratel/logs \
@@ -1183,21 +1186,22 @@ enrollment_code="$(jq -r '.enrollmentCode // empty' <<<"$enrollment_response")"
 [[ -n "$enrollment_code" ]] || { echo "Compose smoke could not issue a short-lived enrollment code." >&2; exit 1; }
 
 docker volume create "$client_volume" >/dev/null
-# Docker creates named volumes as root-owned.  Prepare the disposable state
-# volume once so the published image still runs under its normal unprivileged
-# `netratel` account for enrollment, token renewal, and gateway presence.
-docker run --rm --user 0:0 --volume "${client_volume}:/var/lib/netratel" \
-  --entrypoint /bin/sh "$client_image" -c 'chown -R netratel:netratel /var/lib/netratel'
+docker volume create "$client_protection_volume" >/dev/null
+# Keep the protection key outside the agent state and carry it across container recreation.
+docker run --rm --user 0:0 "${client_mounts[@]}" --entrypoint /bin/sh "$client_image" -ceu '
+  chmod 700 /etc/netratel/agent-protection
+  chown -R netratel:netratel /var/lib/netratel /etc/netratel/agent-protection
+'
 stage="enrolling the disposable Client"
 if [[ "$mode" == source && -n "${NETRATEL_SOURCE_STACK_IMAGES:-}" ]]; then
   python3 tools/ci/record-stack-image-comparison.py readiness-start --results "$(dirname "$NETRATEL_SOURCE_STACK_IMAGES")"
 fi
-docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+docker run --rm --network "${project}_default" "${client_mounts[@]}" \
   "$client_image" --api http://api:9222 --enroll "$enrollment_code"
 record_client_acceptance enrollment
 stage="validating disposable Client authentication"
 set +e
-auth_check_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+auth_check_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
   "$client_image" --api http://api:9222 --auth-check 2>&1)"
 auth_check_status=$?
 set -e
@@ -1285,7 +1289,7 @@ docker rm -f "$gateway_client" >/dev/null
 if [[ -n "${NETRATEL_CLIENT_ARCHIVE_EVIDENCE:-}" ]]; then
   stage="validating persisted Client identity after restart"
   set +e
-  restart_auth_output="$(docker run --rm --network "${project}_default" --volume "${client_volume}:/var/lib/netratel" \
+  restart_auth_output="$(docker run --rm --network "${project}_default" "${client_mounts[@]}" \
     "$client_image" --api http://api:9222 --auth-check 2>&1)"
   restart_auth_status=$?
   set -e
