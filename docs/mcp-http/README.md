@@ -72,7 +72,7 @@ Use `netratel_monitoring` with `metrics_catalog` and `metrics_query` for the exa
 
 ## Synthetic monitoring
 
-Use `netratel_sensors` to read sensor definitions, active alerts, or bounded samples for an explicit tenant. Supply the typed request under `data` for configuration, test, revision, and history operations. Mutations require the tool's confirmation and current sensor permissions. Recurring execution configured through HTTP MCP also depends on the policy version that authorized it. Use `test` for an isolated result and `run` to request an ordinary monitored poll. [Sensor configuration and target approvals](../operations/SENSORS.md) · [CLI and MCP examples](../integrations/CLI_AND_MCP.md#synthetic-monitoring-sensors)
+Use `netratel_sensors` to read sensor definitions, active alerts, or bounded samples for an explicit tenant. Supply the typed request under `data` for configuration, test, revision, and history operations. `review_target` checks a draft and returns an existing approval, a proposed approval, or a block reason without executing it. Use `save_target_policy` to confirm a suggestion with the current policy revision. Mutations require the tool's confirmation and current sensor permissions. Recurring execution configured through HTTP MCP also depends on the policy version that authorized it. Use `test` for an isolated result and `run` to request an ordinary monitored poll. [Sensor configuration and target approvals](../operations/SENSORS.md) · [CLI and MCP examples](../integrations/CLI_AND_MCP.md#synthetic-monitoring-sensors)
 
 ## RatelDesk support groups and delivery recovery
 

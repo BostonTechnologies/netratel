@@ -26,7 +26,13 @@ public sealed class AgentSensorGatewayClient(GatewayClientOptions options, strin
             MaxReceiveMessageSize = SensorLimits.MaximumGatewayOfferBytes,
             MaxSendMessageSize = 4096
         });
-        var gateway = new AgentSensorGateway.AgentSensorGatewayClient(channel);
+        await RunForPresenceSessionAsync(new AgentSensorGateway.AgentSensorGatewayClient(channel), session, accessToken, ct)
+            .ConfigureAwait(false);
+    }
+
+    internal async Task RunForPresenceSessionAsync(AgentSensorGateway.AgentSensorGatewayClient gateway,
+        GatewayPresenceSession session, string accessToken, CancellationToken ct)
+    {
         var hello = new SensorGatewayHello
         {
             Version = SensorLimits.GatewayVersion, ConnectionId = session.ConnectionId.ToString("D"),

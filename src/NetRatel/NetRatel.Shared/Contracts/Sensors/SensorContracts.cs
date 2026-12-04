@@ -22,7 +22,7 @@ public enum SensorFailure
     None, ExecutorUnavailable, Unsupported, PolicyDenied, CredentialUnavailable, MissedDeadline,
     Overloaded, NameNotFound, DnsServerFailure, ConnectionRefused, TimedOut, NetworkUnreachable,
     TlsUntrusted, TlsNameMismatch, CertificateExpired, UnexpectedStatus, AssertionFailed,
-    ResponseLimitExceeded, RedirectDenied, ProtocolError, Cancelled
+    ResponseLimitExceeded, RedirectDenied, ProtocolError, Cancelled, ExecutorPermissionDenied
 }
 
 public enum SensorChannel
@@ -58,7 +58,11 @@ public sealed record HttpSensorTarget(
 }
 
 public sealed record TcpSensorTarget(string Host, int Port) : SensorTarget;
-public sealed record DnsSensorTarget(string Host, SensorDnsRecordType RecordType, string? ExpectedValue = null) : SensorTarget;
+public sealed record DnsSensorTarget(string Host, SensorDnsRecordType RecordType, string? ExpectedValue = null) : SensorTarget
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Resolver { get; init; }
+}
 public sealed record IcmpSensorTarget(string Host) : SensorTarget;
 public sealed record TlsSensorTarget(string Host, int Port = 443) : SensorTarget;
 
@@ -124,11 +128,25 @@ public sealed record SensorTargetApproval([property: JsonRequired] SensorSource 
 {
     public ImmutableArray<string> PrivateNetworks { get; init; } = [];
     public ImmutableArray<SensorHttpSecretApproval> HttpSecrets { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PublicInstanceCheck { get; init; }
 }
 
 public sealed record SensorTargetPolicyDefinition(Guid PolicyId, long Revision, SensorTargetApproval Approval);
 public sealed record SensorTargetPolicyWrite(long ExpectedRevision, SensorTargetApproval Approval);
-public sealed record SensorTargetReview(bool Approved, SensorTargetApproval? SuggestedApproval = null);
+public sealed record SensorTargetReviewRequest(SensorSettings Settings)
+{
+    public ImmutableArray<string> PrivateNetworks { get; init; } = [];
+}
+
+public sealed record SensorPolicyRevision(Guid PolicyId, long Revision);
+
+public sealed record SensorTargetReview(bool Approved, SensorTargetApproval? SuggestedApproval = null)
+{
+    public string? Reason { get; init; }
+    public string? DnsResolver { get; init; }
+    public SensorPolicyRevision? PolicyToUpdate { get; init; }
+}
 
 public sealed record SensorMeasurements(double? TotalMilliseconds = null, int? HttpStatus = null,
     int? ResponseBytes = null, double? HeadersMilliseconds = null, double? ConnectMilliseconds = null,

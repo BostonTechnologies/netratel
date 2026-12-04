@@ -2,20 +2,20 @@
 
 Open **Monitoring → Sensors** and select a tenant. Each sensor keeps its own definition revision, execution location, poll history, and alert conditions. Scheduled polls run in the API's bounded worker or on the exact Client selected in the definition.
 
-## Create an HTTP health check
+## Create a sensor
 
-1. Open **New sensor** and enter a name and HTTP or HTTPS URL. Leave the method at **GET**, status range at **200–299**, and response assertion and authentication at **None** for a basic health check.
-2. Select **Server** or search for a **Client** by name or hostname. Client results show whether the installed Client supports the selected sensor type.
+1. Open **New sensor**, select HTTP / HTTPS, TCP, DNS, ICMP, or TLS, and enter a name. Enter the URL, query hostname, or destination. TCP and TLS need a port. ICMP sends one echo request to the destination host.
+2. Select **Server** or search for a **Client** by name or hostname. Client results show the probe types it supports. For DNS, enter an approved numeric resolver reachable from this location, or leave it blank to reuse the resolver from a matching policy. An operator with target approval permission can supply a new resolver here.
 3. Leave **Alerts** empty to collect history without raising alerts. Edit the sensor later to add a condition and choose a published Flow.
-4. On **Review**, choose **Test now** to make one probe, then **Save sensor**. An operator with **Approve sensor targets** can choose **Approve and test** or **Approve and save** to approve an ordinary public GET or HEAD target on first use. Other operators need a matching policy before testing or saving.
+4. On **Review**, confirm the exact destination and location. For DNS, check the **Query name** and **DNS resolver** separately. With an existing approval, choose **Test now** and **Save sensor**. An operator with **Approve sensor targets** can choose **Approve and test** or **Approve and save** on first use. Testing also requires **Run sensors**. Review itself performs no network probe or policy write.
 
 ## Approve destinations
 
 Grant **Read sensors**, **Manage sensors**, and **Run sensors** separately. Give **Approve sensor targets** to the operators who own outbound network access. Refer to [scoped RBAC](rbac.md) for role assignments. Sensor alert acknowledgement and clearing also require the corresponding existing Monitoring permissions.
 
-Approve one tenant, execution location, protocol, canonical hostname, and port. A Client approval names the registered Client UUID. A private destination additionally needs approved CIDRs for all of the addresses the name can resolve to. Install this mapping only after verifying that the destination belongs to the intended application. Probes block the configured public NetRatel origins and standard internal service names. Add management aliases and address ranges with `Sensors:ProtectedHosts` and `Sensors:ProtectedNetworks`, including any addresses reachable directly.
+Approve one tenant, execution location, protocol, canonical hostname, and port where applicable. A Client approval names the registered Client UUID. For a private destination, open **Private network scope** in **Execution** and give the smallest approved CIDRs that cover the destination addresses. For DNS, these CIDRs cover the resolver. Explicitly protected hosts and addresses, loopback, link-local, and metadata stay blocked. Add management aliases and address ranges with `Sensors:ProtectedHosts` and `Sensors:ProtectedNetworks`, including any addresses reachable directly.
 
-Use the direct REST sensor policy endpoints or `netratel sensors save-target-policy` for private addresses, custom headers, authentication, repeat-safe POST, and other advanced policies. The REST route is `PUT /api/v2/tenants/{tenantId}/sensors/target-policies/{policyId}`. Use a new UUID and `expectedRevision: 0` when creating a policy. This example approves an HTTP health endpoint on one synthetic private Client. Replace the IDs, host, and network with authorized fixture values.
+Use the REST policy endpoints or `netratel sensors save-target-policy` for custom headers, authentication, repeat-safe POST, and other advanced HTTP policies. Review a `SensorSettings` body at `POST /api/v2/tenants/{tenantId}/sensors/target-approval`. Repeat the optional `privateNetworks` query parameter to propose private CIDRs. A response includes an existing approval, a proposed approval, or a block reason. To accept a proposal, use `PUT /api/v2/tenants/{tenantId}/sensors/target-policies/{policyId}`. Use a new UUID and revision zero for initial approval. For an update, use the returned `policyToUpdate` ID and revision.
 
 ```json
 {
@@ -30,7 +30,13 @@ Use the direct REST sensor policy endpoints or `netratel sensors save-target-pol
 }
 ```
 
-Allow authentication only on HTTPS and bind the keystore reference and authentication kind to an exact path. The configuring identity also needs **Use secrets** when creating or running the definition. Approve an exact path for repeat-safe POST and confirm that repeating the request is safe. Configure a DNS resolver by approved numeric IP for DNS checks. The [sensor execution authority decision](../adr/0007-sensor-execution-authority.md) records the egress and transport boundaries.
+Allow authentication only on HTTPS and bind the keystore reference and authentication kind to an exact path. The configuring identity also needs **Use secrets** when creating or running the definition. Approve an exact path for repeat-safe POST and confirm that repeating the request is safe. The [sensor execution authority decision](../adr/0007-sensor-execution-authority.md) records the egress and transport boundaries.
+
+### Monitor the instance's public hostname
+
+To verify the instance's DNS record, enter the configured public hostname as the query name and approve a resolver from the selected location. The DNS probe sends the query to that resolver on UDP 53.
+
+An instance administrator can approve a **Server** public instance check for ICMP echo to the exact site hostname, or TCP / TLS to the configured public Web listener port. Review identifies this approval when the target matches the site's configuration. TCP and TLS exclude listeners also configured as API or gateway origins. Public instance checks require public addresses, and ordinary HTTP sensors remain subject to the protected-host rules.
 
 ## Configure and interpret probes
 
@@ -38,11 +44,15 @@ Allow authentication only on HTTPS and bind the keystore reference and authentic
 | --- | --- | --- |
 | HTTP and HTTPS | GET, HEAD, approved repeat-safe POST, status range, bounded text or JSON scalar assertion, optional scoped authentication | Status, time to complete headers, total time, bytes read and truncation |
 | TCP | Host and port | Connection latency, total time |
-| DNS | Name, A, AAAA, CNAME, MX or TXT, optional expected answer | Answer count, query time |
+| DNS | Query name, numeric resolver, A, AAAA, CNAME, MX or TXT, optional expected answer | Answer count, query time |
 | ICMP | Host | One echo round trip when supported |
 | TLS | Host and port, system trust and hostname verification | Handshake result, connect latency, certificate expiry and days remaining when supplied |
 
 HTTP URLs support an absolute path and no query, fragment, or embedded credentials. The probe reads up to 16 KiB to measure or assert on a response. Additional headers and payloads must contain fixture or application data that can be retained in the definition. Put credential material in the keystore. A successful HEAD response has no response body. Timing channels are omitted when they cannot be measured.
+
+Leave the DNS expectation blank to check for the record type. Enter a dotted IPv4 address for **A**, an IPv6 address for **AAAA**, a hostname for **CNAME** or **MX**, or exact text for **TXT**. A single dot matches a null MX record. A new or edited DNS definition records its resolver. When you replace the approved resolver, re-review any definitions pinned to the old resolver before they can run on the replacement.
+
+Windows Clients use the Windows ICMP API. Linux needs datagram ping sockets available to the executor's group. Check the container's `net.ipv4.ping_group_range` if Server reports an ICMP permission problem, or choose a Client that advertises ICMP. An ICMP timeout or unreachable result describes the host path.
 
 The default interval is 60 seconds and timeout is 10 seconds. The product floor is 15 seconds and an installation can raise it with `Sensors:MinimumIntervalSeconds`. An added Availability condition defaults to three consecutive known failures to raise and two consecutive known successes to recover. Gaps, unsupported execution, policy denials, and offline Clients show **Unknown** and reset a streak. An ICMP failure describes echo reachability. Use an application-level sensor to monitor service health.
 

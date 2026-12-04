@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -53,11 +55,12 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
         if (settings.PollIntervalSeconds < options.CurrentValue.MinimumIntervalSeconds)
             throw new SensorValidationException("sensor_interval_below_deployment_minimum");
         if (settings.Enabled) await RequireAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
-        await RequireClientAsync(tenantId, settings.Source, ct).ConfigureAwait(false);
-        if (settings.Source.AgentId is { } client &&
-            !await store.SupportsClientSensorAsync(tenantId, client, SensorValidation.Endpoint(settings.Target).Kind, ct).ConfigureAwait(false))
-            throw new SensorValidationException("sensor_client_capability_required");
-        await RequireApprovalAsync(tenantId, settings, ct).ConfigureAwait(false);
+        var executorProblem = await ExecutorProblemAsync(tenantId, settings.Source, SensorValidation.Endpoint(settings.Target), ct)
+            .ConfigureAwait(false);
+        if (executorProblem is not null) throw new SensorValidationException(executorProblem);
+        var policy = await RequireApprovalAsync(tenantId, settings, ct).ConfigureAwait(false);
+        if (settings.Target is DnsSensorTarget dns)
+            settings = settings with { Target = dns with { Resolver = policy.Approval.DnsResolver } };
         if (settings.Target is HttpSensorTarget { Authentication: { } authentication })
         {
             await RequireAsync(actor, tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
@@ -83,6 +86,8 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
     {
         var approval = SensorTargetPolicy.Normalize(input);
         await RequireClientAsync(tenantId, approval.Source, ct).ConfigureAwait(false);
+        if (approval.PublicInstanceCheck && !await IsInstanceAdministratorAsync(actor, ct).ConfigureAwait(false))
+            throw new SensorAdmissionException("sensor_instance_approval_permission_required");
         RequireAllowedAddressScope(approval, await RestrictionsAsync(ct).ConfigureAwait(false));
         if (!approval.HttpSecrets.IsDefaultOrEmpty)
         {
@@ -103,31 +108,65 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
     }
 
     public async Task<SensorTargetReview> ReviewTargetAsync(ClaimsPrincipal actor, int tenantId, SensorSettings settings,
-        CancellationToken ct)
+        ImmutableArray<string> privateNetworks, CancellationToken ct)
     {
         settings = SensorValidation.Normalize(settings);
-        await RequireClientAsync(tenantId, settings.Source, ct).ConfigureAwait(false);
-        var existing = await store.FindApprovalAsync(tenantId, settings.Source, settings.Target, ct).ConfigureAwait(false);
-        if (existing is not null)
+        var endpoint = SensorValidation.Endpoint(settings.Target);
+        var restrictions = await RestrictionsAsync(ct).ConfigureAwait(false);
+        var executorProblem = await ExecutorProblemAsync(tenantId, settings.Source, endpoint, ct).ConfigureAwait(false);
+        if (executorProblem is not null) return new(false) { Reason = executorProblem };
+
+        var existing = await store.FindEndpointPolicyAsync(tenantId, settings.Source, endpoint, ct).ConfigureAwait(false);
+        var requestedNetworks = SensorTargetPolicy.NormalizePrivateNetworks(privateNetworks);
+        if (existing is not null && SensorTargetPolicy.Grants(existing.Approval, settings.Source, settings.Target) &&
+            (requestedNetworks.IsEmpty || requestedNetworks.SequenceEqual(existing.Approval.PrivateNetworks)))
         {
-            RequireAllowedAddressScope(existing.Approval, await RestrictionsAsync(ct).ConfigureAwait(false));
-            return new(true);
+            var problem = DestinationProblem(existing.Approval, restrictions);
+            return problem is null ? new(true) { DnsResolver = existing.Approval.DnsResolver }
+                : new(false) { Reason = problem };
         }
 
-        if (settings.Target is not HttpSensorTarget { Method: SensorHttpMethod.Get or SensorHttpMethod.Head, Authentication: null } http ||
-            !http.Headers.IsDefaultOrEmpty ||
-            !await AllowsAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false))
-            return new(false);
+        var approval = existing?.Approval ?? new SensorTargetApproval(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port);
+        if (settings.Target is DnsSensorTarget dns)
+            approval = approval with { DnsResolver = dns.Resolver ?? approval.DnsResolver };
+        if (!requestedNetworks.IsEmpty) approval = approval with { PrivateNetworks = requestedNetworks };
+        if (restrictions.AllowsPublicInstanceCheck(approval)) approval = approval with { PublicInstanceCheck = true };
+        var blocked = DestinationProblem(approval, restrictions);
+        if (blocked is not null) return new(false) { Reason = blocked };
 
-        var endpoint = SensorValidation.Endpoint(http);
-        var suggestion = new SensorTargetApproval(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port);
-        var restrictions = await RestrictionsAsync(ct).ConfigureAwait(false);
-        var addresses = restrictions.AddressScope(suggestion);
-        if (!addresses.AllowsHost(suggestion.Host))
-            throw new SensorAdmissionException("sensor_destination_prohibited");
-        if (IPAddress.TryParse(suggestion.Host, out var literal) && !addresses.AllowsAddress(literal))
-            return new(false);
-        return new(false, suggestion);
+        var accessSnapshot = await access.GetSnapshotAsync(actor, tenantId, ct).ConfigureAwait(false);
+        if (approval.PublicInstanceCheck && !accessSnapshot.IsInstanceAdministrator)
+            return new(false) { Reason = "sensor_instance_approval_permission_required" };
+        if (!accessSnapshot.Permissions.Contains(NetRatelPermissions.SensorTargetPolicyManage))
+            return new(false) { Reason = "sensor_target_approval_permission_required" };
+        if (settings.Target is HttpSensorTarget http &&
+            (http.Method == SensorHttpMethod.Post || http.Authentication is not null || !http.Headers.IsDefaultOrEmpty))
+            return new(false) { Reason = "sensor_advanced_target_policy_required" };
+
+        return new(false, SensorTargetPolicy.Normalize(approval))
+        {
+            DnsResolver = approval.DnsResolver,
+            PolicyToUpdate = existing is null ? null : new(existing.PolicyId, existing.Revision)
+        };
+    }
+
+    private async Task<bool> IsInstanceAdministratorAsync(ClaimsPrincipal actor, CancellationToken ct) =>
+        (await access.GetSnapshotAsync(actor, null, ct).ConfigureAwait(false)).IsInstanceAdministrator;
+
+    private async Task<string?> ExecutorProblemAsync(int tenantId, SensorSource source, SensorEndpoint endpoint, CancellationToken ct)
+    {
+        await RequireClientAsync(tenantId, source, ct).ConfigureAwait(false);
+        if (source.AgentId is { } client)
+            return await store.SupportsClientSensorAsync(tenantId, client, endpoint.Kind, ct).ConfigureAwait(false)
+                ? null : "sensor_client_capability_required";
+        if (endpoint.Kind != SensorKind.Icmp) return null;
+        AddressFamily? family = IPAddress.TryParse(endpoint.Host, out var address) ? address.AddressFamily : null;
+        return SensorProbeRunner.IcmpCapability(family) switch
+        {
+            SensorFailure.None => null,
+            SensorFailure.ExecutorPermissionDenied => "sensor_server_icmp_permission_required",
+            _ => "sensor_server_icmp_unsupported"
+        };
     }
 
     public async Task<string?> ResolveSecretAsync(ClaimsPrincipal actor, int tenantId, SensorSettings settings,
@@ -145,12 +184,21 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
         var endpoints = publicEndpoints.CurrentValue;
         var effective = await branding.GetEffectiveAsync(ct).ConfigureAwait(false);
         string?[] origins = [effective.SiteUrl.Value, effective.GatewayUrl?.Value, endpoints.PublicBaseUrl, endpoints.PublicGatewayBaseUrl];
-        var hosts = deployment.ProtectedHosts.Concat(origins.Select(OriginHost).OfType<string>())
-            .Select(host => SensorValidation.NormalizeHost(host))
+        var protectedHosts = deployment.ProtectedHosts.Select(host => SensorValidation.NormalizeHost(host)).ToArray();
+        var hosts = protectedHosts.Concat(origins.Select(OriginHost).OfType<string>().Select(host => SensorValidation.NormalizeHost(host)))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var networks = deployment.ProtectedNetworks.Select(network => IPNetwork.Parse(network).ToString())
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        return new(hosts, networks);
+        var publicSite = PublicListener(effective.SiteUrl.Value);
+        if (publicSite is { } site)
+        {
+            if (!SensorAddressPolicy.FromConfiguration([], networks, protectedHosts).AllowsHost(site.Host))
+                publicSite = null;
+            else if (origins.Skip(1).Select(PublicListener).Any(listener => listener is { } other &&
+                other.Host == site.Host && other.Port == site.Port))
+                publicSite = site with { Port = 0 };
+        }
+        return new(hosts, networks, publicSite);
     }
 
     public Task RequireClientAsync(int tenantId, SensorSource source, CancellationToken ct) =>
@@ -167,14 +215,29 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
         uri.Scheme is "https" or "http" &&
         (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || uri.IdnHost.Contains('.')) ? uri.IdnHost : null;
 
+    private static SensorEndpoint? PublicListener(string? origin) =>
+        Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" &&
+        uri.HostNameType == UriHostNameType.Dns && uri.IdnHost.Contains('.') ? SensorValidation.HttpEndpoint(uri) : null;
+
     private static void RequireAllowedAddressScope(SensorTargetApproval approval, SensorEgressRestrictions restrictions)
     {
-        var policy = restrictions.AddressScope(approval);
-        if (!policy.AllowsHost(approval.Host) ||
-            IPAddress.TryParse(approval.Host, out var literal) && !policy.AllowsAddress(literal) ||
-            approval.DnsResolver is { } resolver && !policy.AllowsAddress(SensorTargetPolicy.ParseResolver(resolver)))
-            throw new SensorAdmissionException("sensor_destination_prohibited");
+        if (DestinationProblem(approval, restrictions) is { } problem) throw new SensorAdmissionException(problem);
     }
+
+    private static string? DestinationProblem(SensorTargetApproval approval, SensorEgressRestrictions restrictions)
+    {
+        var policy = restrictions.AddressScope(approval);
+        if (approval.Protocol == SensorProtocol.Dns)
+            return approval.DnsResolver is { } resolver ? AddressProblem(SensorTargetPolicy.ParseResolver(resolver), policy)
+                : "sensor_dns_resolver_required";
+        if ((approval.PublicInstanceCheck && !restrictions.AllowsPublicInstanceCheck(approval)) || !policy.AllowsHost(approval.Host))
+            return "sensor_destination_prohibited";
+        return IPAddress.TryParse(approval.Host, out var literal) ? AddressProblem(literal, policy) : null;
+    }
+
+    private static string? AddressProblem(IPAddress address, SensorAddressPolicy policy) =>
+        policy.IsProhibitedAddress(address) ? "sensor_destination_prohibited"
+        : !policy.AllowsAddress(address) ? "sensor_private_network_approval_required" : null;
 }
 
 internal sealed class SensorAdmissionException(string code) : UnauthorizedAccessException(code)
@@ -182,11 +245,17 @@ internal sealed class SensorAdmissionException(string code) : UnauthorizedAccess
     public string Code { get; } = code;
 }
 
-public sealed record SensorEgressRestrictions(string[] Hosts, string[] Networks)
+public sealed record SensorEgressRestrictions(string[] Hosts, string[] Networks, SensorEndpoint? PublicSite = null)
 {
     public string Fingerprint { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-        string.Join('\n', Hosts) + "\n\n" + string.Join('\n', Networks))));
+        string.Join('\n', Hosts) + "\n\n" + string.Join('\n', Networks) + "\n\n" + PublicSite?.Label)));
+
+    public bool AllowsPublicInstanceCheck(SensorTargetApproval approval) =>
+        PublicSite is { } site && approval.Host == site.Host && approval.Source.Kind == SensorSourceKind.Server &&
+        approval.PrivateNetworks.IsDefaultOrEmpty && (approval.Protocol == SensorProtocol.Icmp ||
+            approval.Protocol is SensorProtocol.Tcp or SensorProtocol.Tls && approval.Port == site.Port);
 
     public SensorAddressPolicy AddressScope(SensorTargetApproval approval) =>
-        SensorAddressPolicy.FromConfiguration(approval.PrivateNetworks, Networks, Hosts);
+        SensorAddressPolicy.FromConfiguration(approval.PrivateNetworks, Networks,
+            approval.PublicInstanceCheck && AllowsPublicInstanceCheck(approval) ? Hosts.Where(host => host != approval.Host) : Hosts);
 }

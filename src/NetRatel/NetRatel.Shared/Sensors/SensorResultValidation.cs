@@ -9,10 +9,12 @@ public static class SensorResultValidation
         if (result?.Measurements is not { } values || !Enum.IsDefined(result.Outcome) || !Enum.IsDefined(result.Failure))
             return false;
         if (result.Outcome == SensorOutcome.Unknown)
-            return result.Failure is >= SensorFailure.ExecutorUnavailable and <= SensorFailure.Overloaded or SensorFailure.Cancelled &&
+            return result.Failure is >= SensorFailure.ExecutorUnavailable and <= SensorFailure.Overloaded or
+                SensorFailure.Cancelled or SensorFailure.ExecutorPermissionDenied &&
                 values == new SensorMeasurements();
         if ((result.Outcome == SensorOutcome.Up) != (result.Failure == SensorFailure.None) ||
-            result.Outcome == SensorOutcome.Down && result.Failure is < SensorFailure.NameNotFound or SensorFailure.Cancelled)
+            result.Outcome == SensorOutcome.Down && result.Failure is < SensorFailure.NameNotFound or
+                SensorFailure.Cancelled or SensorFailure.ExecutorPermissionDenied)
             return false;
         return ValidDuration(values.TotalMilliseconds) &&
             OnlyHttp(kind, values) &&

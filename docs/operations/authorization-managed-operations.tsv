@@ -48,6 +48,7 @@ netratel_sensors	published_flows	sensor.manage		False	False	False		Write
 netratel_sensors	history	sensor.read		False	False	False	sensorId	Observe
 netratel_sensors	alerts	sensor.read		False	False	False	sensorId	Observe
 netratel_sensors	availability	sensor.read		False	False	False	sensorId	Observe
+netratel_sensors	review_target	sensor.manage		False	False	False		Write
 netratel_sensors	create	sensor.manage		True	False	False		Write
 netratel_sensors	update	sensor.manage		True	False	False	sensorId	Write
 netratel_sensors	test	sensor.run		True	False	False		Execute

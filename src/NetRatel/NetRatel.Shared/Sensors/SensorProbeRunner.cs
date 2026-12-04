@@ -21,11 +21,12 @@ public sealed partial class SensorProbeRunner(TimeProvider timeProvider)
             if (!SensorTargetPolicy.Grants(approval, settings.Source, settings.Target))
                 return Unknown(SensorFailure.PolicyDenied);
             var endpoint = SensorValidation.Endpoint(settings.Target);
+            if (settings.Target is DnsSensorTarget dns)
+                return await ProbeDnsAsync(dns, approval, policy, isCurrent, started, token).ConfigureAwait(false);
             await RequireCurrentAsync(endpoint, policy, isCurrent, token).ConfigureAwait(false);
             return settings.Target switch
             {
                 HttpSensorTarget http => await ProbeHttpAsync(http, policy, approval, secret, isCurrent, started, token).ConfigureAwait(false),
-                DnsSensorTarget dns => await ProbeDnsAsync(dns, approval, policy, started, token).ConfigureAwait(false),
                 TcpSensorTarget => await ProbeTcpAsync(endpoint, policy, isCurrent, token).ConfigureAwait(false),
                 TlsSensorTarget => await ProbeTlsAsync(endpoint, policy, isCurrent, started, token).ConfigureAwait(false),
                 IcmpSensorTarget => await ProbeIcmpAsync(endpoint, policy, isCurrent, started, token).ConfigureAwait(false),
@@ -50,7 +51,8 @@ public sealed partial class SensorProbeRunner(TimeProvider timeProvider)
         SocketError.ConnectionRefused => Down(SensorFailure.ConnectionRefused, measurements),
         SocketError.NetworkUnreachable or SocketError.HostUnreachable => Down(SensorFailure.NetworkUnreachable, measurements),
         SocketError.TimedOut => Down(SensorFailure.TimedOut, measurements),
-        SocketError.AccessDenied or SocketError.AddressFamilyNotSupported or SocketError.ProtocolNotSupported or
+        SocketError.AccessDenied => Unknown(SensorFailure.ExecutorPermissionDenied),
+        SocketError.AddressFamilyNotSupported or SocketError.ProtocolNotSupported or
             SocketError.OperationNotSupported => Unknown(SensorFailure.Unsupported),
         _ => Down(SensorFailure.ProtocolError, measurements)
     };

@@ -637,9 +637,29 @@ inspect the exact tenant and resource before confirming a mutation.
 netratel sensors list --tenant-id 7 --body '{"pageSize":20,"search":"health"}'
 netratel sensors get --tenant-id 7 --sensor-id "$SENSOR_ID"
 netratel sensors pause --tenant-id 7 --sensor-id "$SENSOR_ID" --body '{"expectedRevision":2}' --confirm
+netratel sensors review-target --tenant-id 7 --body-file ./sensor-review.json
+```
+
+For a DNS review, put the settings and optional private resolver scope in `sensor-review.json`.
+
+```json
+{
+  "settings": {
+    "name": "Public record",
+    "source": { "kind": 1 },
+    "target": { "type": "dns", "host": "status.example.test", "recordType": 1, "resolver": "10.20.8.53" },
+    "conditions": []
+  },
+  "privateNetworks": ["10.20.8.53/32"]
+}
 ```
 
 Both MCP transports use `netratel_sensors` with the same typed operation data.
+Use `review_target` with this object under `request.data` to get an approval
+suggestion or an actionable block reason without running a probe. Send
+the proposed approval to `save_target_policy`. Use a new policy ID and
+revision zero for first use, or the ID and revision returned in `policyToUpdate`.
+Confirm that policy write before calling `test` or saving an enabled definition.
 The equivalent list call uses `{"operation":"list","request":{"tenantId":7,"data":{"pageSize":20,"search":"health"}}}`.
 Use `test` to preview a redacted execution result and `run` to request a
 monitored poll. [Sensor configuration and sample interpretation](../operations/SENSORS.md)

@@ -65,6 +65,14 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
         var links = schemas.GetProperty("SensorAlertLink").GetProperty("properties");
         Assert.True(links.TryGetProperty("conditionId", out _));
         Assert.True(links.TryGetProperty("trackingNumber", out _));
+        var targetReview = schemas.GetProperty("SensorTargetReview").GetProperty("properties");
+        Assert.True(targetReview.TryGetProperty("reason", out _));
+        Assert.True(targetReview.TryGetProperty("dnsResolver", out _));
+        Assert.True(targetReview.TryGetProperty("policyToUpdate", out _));
+        var review = document.RootElement.GetProperty("paths").GetProperty("/api/v2/tenants/{tenantId}/sensors/target-approval")
+            .GetProperty("post");
+        Assert.Contains(review.GetProperty("parameters").EnumerateArray(),
+            parameter => parameter.GetProperty("name").GetString() == "privateNetworks");
 
         using var regenerated = JsonDocument.Parse(await api.GetStringAsync(ApiDocumentPath));
         foreach (var key in new[] { "tags", "x-tagGroups", "paths" })

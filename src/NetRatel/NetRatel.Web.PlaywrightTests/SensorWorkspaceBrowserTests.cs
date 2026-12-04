@@ -202,23 +202,28 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     }
 
     [Theory]
-    [InlineData(SensorKind.Tcp)]
-    [InlineData(SensorKind.Dns)]
-    [InlineData(SensorKind.Icmp)]
-    [InlineData(SensorKind.Tls)]
-    public async Task Wizard_creates_and_edits_an_approved_protocol_with_optional_fields_blank(SensorKind kind)
+    [InlineData(SensorProtocol.Http, SensorSourceKind.Server, "HTTP 200")]
+    [InlineData(SensorProtocol.Https, SensorSourceKind.Client, "HTTP 200")]
+    [InlineData(SensorProtocol.Tcp, SensorSourceKind.Server, "TCP connect duration")]
+    [InlineData(SensorProtocol.Dns, SensorSourceKind.Client, "DNS answer count")]
+    [InlineData(SensorProtocol.Icmp, SensorSourceKind.Server, "ICMP round-trip duration")]
+    [InlineData(SensorProtocol.Tls, SensorSourceKind.Client, "Certificate days remaining")]
+    public async Task Wizard_approves_tests_saves_displays_history_and_edits_a_fresh_target(
+        SensorProtocol protocol, SensorSourceKind location, string resultLabel)
     {
         const string host = "probe.example.test";
-        SensorTarget target = kind switch
+        const string resolver = "10.20.8.53";
+        SensorTarget target = protocol switch
         {
-            SensorKind.Tcp => new TcpSensorTarget(host, 8443),
-            SensorKind.Dns => new DnsSensorTarget(host, SensorDnsRecordType.Aaaa),
-            SensorKind.Icmp => new IcmpSensorTarget(host),
+            SensorProtocol.Http => new HttpSensorTarget($"http://{host}/health"),
+            SensorProtocol.Https => new HttpSensorTarget($"https://{host}/health"),
+            SensorProtocol.Tcp => new TcpSensorTarget(host, 8443),
+            SensorProtocol.Dns => new DnsSensorTarget(host, SensorDnsRecordType.A) { Resolver = resolver },
+            SensorProtocol.Icmp => new IcmpSensorTarget(host),
             _ => new TlsSensorTarget(host, 8443)
         };
         var endpoint = SensorValidation.Endpoint(target);
-        var sensors = new SensorFixtureFactory(new(new(SensorSourceKind.Server), endpoint.Protocol, endpoint.Host, endpoint.Port,
-            DnsResolver: kind == SensorKind.Dns ? "192.0.2.53" : null));
+        var sensors = new SensorFixtureFactory();
         await using var fixture = await StartSensorsAsync(sensors);
         await using var context = await browser.Browser.NewContextAsync();
         var page = await context.NewPageAsync();
@@ -227,26 +232,70 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await page.GetByRole(AriaRole.Button, new() { Name = "New sensor", Exact = true }).ClickAsync();
         var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "New sensor" });
         ILocator Button(string name) => dialog.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
-        await Button(kind.ToString().ToUpperInvariant()).ClickAsync();
+        var kindName = endpoint.Kind == SensorKind.Http ? "HTTP / HTTPS" : endpoint.Kind.ToString().ToUpperInvariant();
+        await Button(kindName).ClickAsync();
         await dialog.GetByLabel("Name", new() { Exact = true }).FillAsync("Synthetic probe");
         await Button("Next").ClickAsync();
-        await dialog.GetByLabel("Hostname or address", new() { Exact = true }).FillAsync(host);
-        if (kind is SensorKind.Tcp or SensorKind.Tls) await dialog.GetByLabel("Port", new() { Exact = true }).FillAsync("8443");
-        if (kind == SensorKind.Dns) await SelectAsync(page, dialog, "Record type", "AAAA");
+        var targetLabel = target is HttpSensorTarget ? "URL" : protocol == SensorProtocol.Dns ? "Query hostname" : "Hostname or address";
+        var targetValue = target is HttpSensorTarget http ? http.Url : host;
+        await dialog.GetByLabel(targetLabel, new() { Exact = true }).FillAsync(targetValue);
+        if (protocol is SensorProtocol.Tcp or SensorProtocol.Tls)
+            await dialog.GetByLabel("Port", new() { Exact = true }).FillAsync("8443");
+        if (protocol == SensorProtocol.Dns)
+        {
+            var answer = dialog.GetByLabel("Expected answer", new() { Exact = true });
+            await answer.FillAsync("invalid.example.test");
+            await Button("Next").ClickAsync();
+            await Assertions.Expect(dialog.GetByText("Enter a dotted IPv4 address or leave the answer blank.")).ToBeVisibleAsync();
+            await answer.FillAsync("");
+        }
         await Button("Next").ClickAsync();
         await Assertions.Expect(dialog.GetByLabel("Freshness (seconds)")).ToHaveValueAsync("");
+        if (location == SensorSourceKind.Client)
+        {
+            await SelectAsync(page, dialog, "Execution location", "Client");
+            await dialog.GetByLabel("Find a Client").FillAsync("app");
+            await page.GetByText("APP-01", new() { Exact = true }).ClickAsync();
+        }
+        if (protocol == SensorProtocol.Dns)
+        {
+            await dialog.GetByLabel("DNS resolver IP", new() { Exact = true }).FillAsync(resolver);
+            await dialog.GetByText("Private network scope", new() { Exact = true }).ClickAsync();
+            await dialog.GetByLabel("Approved private CIDRs", new() { Exact = true }).FillAsync(resolver + "/32");
+        }
         await Button("Next").ClickAsync();
+        await Assertions.Expect(dialog.GetByText("Alerts are optional.", new() { Exact = false })).ToBeVisibleAsync();
         await Button("Next").ClickAsync();
+        await Assertions.Expect(Button("Approve and test")).ToBeEnabledAsync();
+        await Assertions.Expect(Button("Approve and save")).ToBeEnabledAsync();
+        await Assertions.Expect(dialog.GetByText(protocol == SensorProtocol.Dns ? host : endpoint.Label, new() { Exact = true })).ToBeVisibleAsync();
+        if (protocol == SensorProtocol.Dns)
+            await Assertions.Expect(dialog.GetByText(resolver, new() { Exact = true })).ToBeVisibleAsync();
+        Assert.Null(sensors.Approval);
+        Assert.Null(sensors.Tested);
+        await Button("Approve and test").ClickAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Status)).ToContainTextAsync(resultLabel);
         await Button("Save sensor").ClickAsync();
         await Assertions.Expect(dialog).ToBeHiddenAsync();
         var saved = Assert.IsType<SensorDefinition>(sensors.Created);
         Assert.Equal(target, saved.Settings.Target);
+        Assert.Equal(location, saved.Settings.Source.Kind);
+        Assert.Empty(saved.Settings.Conditions);
+        Assert.Equal((saved.Settings.Source, protocol, host, endpoint.Port),
+            (sensors.Approval!.Source, sensors.Approval.Protocol, sensors.Approval.Host, sensors.Approval.Port));
         Assert.Null(saved.Settings.FreshnessSeconds);
         await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Synthetic probe", Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByText("No retained poll samples in this window.")).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Link, new() { Name = "Back to sensors", Exact = true }).ClickAsync();
+        var row = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "Synthetic probe" });
+        await row.GetByRole(AriaRole.Button, new() { Name = "Run sensor now" }).ClickAsync();
+        await row.GetByRole(AriaRole.Link, new() { Name = "Synthetic probe", Exact = true }).ClickAsync();
+        var sample = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "Manual" });
+        await Assertions.Expect(sample).ToContainTextAsync(resultLabel);
         await page.GetByRole(AriaRole.Button, new() { Name = "Edit sensor", Exact = true }).ClickAsync();
         dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Edit sensor" });
         await Button("Next").ClickAsync();
-        await Assertions.Expect(dialog.GetByLabel("Hostname or address", new() { Exact = true })).ToHaveValueAsync(host);
+        await Assertions.Expect(dialog.GetByLabel(targetLabel, new() { Exact = true })).ToHaveValueAsync(targetValue);
         for (var step = 0; step < 3; step++) await Button("Next").ClickAsync();
         await Button("Save sensor").ClickAsync();
         await Assertions.Expect(dialog).ToBeHiddenAsync();
@@ -507,6 +556,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
             public SensorSettings? Tested { get; private set; }
             public SensorTargetApproval? Approval { get; private set; } = initialApproval;
             public ConcurrentQueue<SensorRangeQuery> HistoryRequests { get; } = new();
+            private SensorSample? _manual;
             private TaskCompletionSource? _historyRequested, _releaseHistory;
 
             public (Task Requested, TaskCompletionSource Release) DelayNextHistory()
@@ -545,9 +595,13 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 {
                     var settings = (await request.Content!.ReadFromJsonAsync<SensorSettings>(cancellationToken))!;
                     var endpoint = SensorValidation.Endpoint(settings.Target);
+                    var resolver = (settings.Target as DnsSensorTarget)?.Resolver;
                     value = Approval is { } existing && SensorTargetPolicy.Grants(existing, settings.Source, settings.Target)
-                        ? new SensorTargetReview(true)
-                        : new SensorTargetReview(false, new(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port));
+                        ? new SensorTargetReview(true) { DnsResolver = existing.DnsResolver }
+                        : new SensorTargetReview(false, new(settings.Source, endpoint.Protocol, endpoint.Host, endpoint.Port, DnsResolver: resolver)
+                        {
+                            PrivateNetworks = [.. QueryHelpers.ParseQuery(uri.Query).GetValueOrDefault("privateNetworks").OfType<string>()]
+                        }) { DnsResolver = resolver };
                 }
                 else if (path.Contains("/target-policies/", StringComparison.Ordinal))
                 {
@@ -560,14 +614,22 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                     var settings = (await request.Content!.ReadFromJsonAsync<SensorSettings>(cancellationToken))!;
                     Assert.True(Approval is { } approval && SensorTargetPolicy.Grants(approval, settings.Source, settings.Target));
                     Tested = settings;
-                    value = Healthy;
+                    value = Outcome(settings.Target);
+                }
+                else if (Created is { } current && path.EndsWith($"/{CreatedId:D}/run", StringComparison.Ordinal))
+                {
+                    var revision = (await request.Content!.ReadFromJsonAsync<SensorRevision>(cancellationToken))!;
+                    Assert.Equal(current.Revision, revision.ExpectedRevision);
+                    _manual = new(Guid.NewGuid(), current.Revision, current.Settings.Source, SensorTrigger.Manual,
+                        Time, Time, Time, Outcome(current.Settings.Target));
+                    value = true;
                 }
                 else if (path.EndsWith("/clients", StringComparison.Ordinal))
                 {
                     var term = QueryHelpers.ParseQuery(uri.Query)["search"].ToString();
-                    value = term.Contains("app", StringComparison.OrdinalIgnoreCase)
+                    value = term.Contains("app", StringComparison.OrdinalIgnoreCase) || term == Client.AgentId!.Value.ToString("D")
                         ? new SensorClientOption[] { new(Client.AgentId!.Value, "APP-01", "fixture-version", Time, true,
-                            SensorLimits.Capability(SensorKind.Http)) { HostName = "APP-01" } } : Array.Empty<SensorClientOption>();
+                            SensorLimits.AllKinds) { HostName = "APP-01" } } : Array.Empty<SensorClientOption>();
                 }
                 else if (path.EndsWith("/published-flows", StringComparison.Ordinal))
                     value = new MonitoringPublishedFlowDto[] { new(FlowId, "Notify operations", 2) };
@@ -584,6 +646,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 {
                     var range = ReadRange(uri);
                     HistoryRequests.Enqueue(range);
+                    if (path.EndsWith($"/{CreatedId:D}/history", StringComparison.Ordinal))
+                        return Json(new SensorHistoryPage(_manual is { } sample ? [sample] : [], null));
                     if (Interlocked.Exchange(ref _releaseHistory, null) is { } release)
                     {
                         _historyRequested!.SetResult();
@@ -647,8 +711,15 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                         return Json(Created);
                     }
                     var query = QueryHelpers.ParseQuery(uri.Query);
+                    var candidates = Rows;
+                    if (Created is { } created)
+                    {
+                        var kind = SensorValidation.Endpoint(created.Settings.Target).Kind;
+                        candidates = [..Rows, new(created.SensorId, created.Revision, created.Settings.Name, kind, created.Settings.Source,
+                            created.TargetLabel, SensorState.Unknown, [], null, null, null, null, null, created.ClientName)];
+                    }
                     var rows = query.TryGetValue("search", out var search)
-                        ? Rows.Where(row => row.Name.Contains(search.ToString(), StringComparison.OrdinalIgnoreCase)).ToArray() : Rows;
+                        ? candidates.Where(row => row.Name.Contains(search.ToString(), StringComparison.OrdinalIgnoreCase)).ToArray() : candidates;
                     value = new SensorListPage(rows, rows.Length, 0, 20);
                 }
                 else value = null;
@@ -657,6 +728,16 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
 
             private static HttpResponseMessage Json(object value) =>
                 new(HttpStatusCode.OK) { Content = JsonContent.Create(value, value.GetType()) };
+
+            private static SensorProbeResult Outcome(SensorTarget target) => target switch
+            {
+                TcpSensorTarget => Healthy with { Measurements = new(8, ConnectMilliseconds: 7) },
+                DnsSensorTarget => Healthy with { Measurements = new(10, DnsAnswers: 1) },
+                IcmpSensorTarget => Healthy with { Measurements = new(4, RoundTripMilliseconds: 3) },
+                TlsSensorTarget => Healthy with { Measurements = new(20, ConnectMilliseconds: 7,
+                    CertificateExpiresAtUtc: Time.AddDays(30), CertificateDaysRemaining: 30) },
+                _ => Healthy
+            };
 
             private static SensorRangeQuery ReadRange(Uri uri)
             {

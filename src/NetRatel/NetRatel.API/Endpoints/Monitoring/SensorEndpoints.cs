@@ -84,9 +84,10 @@ public static class SensorEndpoints
             SensorApiService service, CancellationToken ct) => ExecuteAsync(() => service.TestAsync(tenantId, body, http.User, ct))),
             Run, "Test a sensor configuration", "Runs one approved probe with a redacted result. Test results are excluded from history and alert evaluation.");
         Document<SensorTargetReview>(group.MapPost("/target-approval", (int tenantId, SensorSettings body, HttpContext http,
-            SensorApiService service, CancellationToken ct) => ExecuteAsync(() => service.ReviewTargetAsync(tenantId, body, http.User, ct))),
+            [FromQuery] string[]? privateNetworks, SensorApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.ReviewTargetAsync(tenantId, body, [..privateNetworks ?? []], http.User, ct))),
             Manage, "Review sensor target approval",
-            "Checks the exact tenant, execution location, host and port without contacting the destination. Returns a public HTTP approval suggestion only to callers who can manage target policies.");
+            "Checks the exact tenant, execution location and target without contacting or approving it. For DNS, the target can specify a numeric resolver or use the resolver in a matching policy. Supply privateNetworks to propose scoped CIDRs. Returns an approval suggestion only to authorized callers, with the current policy revision for a proposed update.");
         Document<SensorHistoryPage>(group.MapGet("/{sensorId:guid}/history", (int tenantId, Guid sensorId, DateTimeOffset fromUtc,
             DateTimeOffset toExclusiveUtc, long? beforeOrdinal, int? limit, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.HistoryAsync(tenantId, sensorId, fromUtc, toExclusiveUtc, beforeOrdinal, limit ?? 50, http.User, ct))),
@@ -105,7 +106,7 @@ public static class SensorEndpoints
         Document<SensorTargetPolicyDefinition>(group.MapPut("/target-policies/{policyId:guid}", (int tenantId, Guid policyId,
             SensorTargetPolicyWrite body, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.SavePolicyAsync(tenantId, policyId, body, http.User, ct))), Policy, "Approve a sensor target",
-            "Creates or updates an exact target approval. Supply revision zero for a new approval.");
+            "Creates or updates an exact target approval for the selected tenant and executor. Supply revision zero for a new approval or the current policy revision for an update. A DNS approval includes the numeric resolver. A public instance check requires an instance administrator and the configured Server listener.");
         Document<bool>(group.MapDelete("/target-policies/{policyId:guid}", (int tenantId, Guid policyId, [FromBody] SensorRevision body,
             HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.DeletePolicyAsync(tenantId, policyId, body.ExpectedRevision, http.User, ct))), Policy, "Revoke a sensor target",

@@ -33,6 +33,11 @@ public static partial class ManagedOperationEndpoints
                 var range = Data<SensorRangeQuery>(request);
                 return await sensors.AvailabilityAsync(tenant, id, range.FromUtc, range.ToExclusiveUtc, range.Points, actor, ct);
             }),
+            "review_target" => SensorEndpoints.ExecuteAsync(() =>
+            {
+                var review = Data<SensorTargetReviewRequest>(request);
+                return sensors.ReviewTargetAsync(tenant, review.Settings, review.PrivateNetworks, actor, ct);
+            }),
             "create" => SensorEndpoints.ExecuteAsync(() => Capture(() => sensors.CreateAsync(tenant, Data<SensorSettings>(request), actor, ct))),
             "update" => SensorEndpoints.ExecuteAsync(() => Capture(() => sensors.UpdateAsync(tenant, id, Data<SensorWrite>(request), actor, ct))),
             "test" => SensorEndpoints.ExecuteAsync(() => sensors.TestAsync(tenant, Data<SensorSettings>(request), actor, ct)),
