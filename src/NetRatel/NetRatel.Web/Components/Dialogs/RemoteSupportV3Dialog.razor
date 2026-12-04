@@ -1,9 +1,11 @@
 @using NetRatel.Shared.Contracts.RemoteSupport
 @using NetRatel.Web.Configuration
+@using NetRatel.Web.Services.Access
 @using NetRatel.Web.Services.RemoteSupport
 @using NetRatel.Web.Services.Authentication
 @implements IAsyncDisposable
 @inject RemoteSupportV3ApiService Api
+@inject IAccessAdministrationApiService AccessApi
 @inject IJSRuntime Browser
 @inject ILogger<RemoteSupportV3Dialog> Logger
 
@@ -56,6 +58,17 @@
                     else if (_inventory?.UnavailableReason is { } unavailable)
                     {
                         <MudAlert Severity="Severity.Info" Dense="true" aria-live="polite" data-readiness="@unavailable">@Explain(unavailable)</MudAlert>
+                    }
+                    @if (_canManageSettings || _showSettings)
+                    {
+                        <MudButton Variant="Variant.Outlined" OnClick="() => _showSettings = !_showSettings"
+                                   aria-expanded="@_showSettings">
+                            @(_showSettings ? "Hide Remote Support settings" : "Open Remote Support settings")
+                        </MudButton>
+                        @if (_showSettings)
+                        {
+                            <RemoteSupportSettingsEditor TenantId="TenantId" AgentId="AgentId" SettingsChanged="RefreshAsync" />
+                        }
                     }
                     @if (_showHistory)
                     {
@@ -249,6 +262,8 @@
     private string _viewerState = "connecting";
     private string _controlState = "view";
     private bool _viewerInitialized;
+    private bool _canManageSettings;
+    private bool _showSettings;
     private bool _showHistory;
     private bool _historyLoading;
     private bool _stopped;
@@ -381,15 +396,27 @@
         _loading = true;
         _error = null;
         _selectedSession = 0;
+        _canManageSettings = false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
-        try { _inventory = await Api.GetInventoryAsync(TenantId, AgentId, deadline.Token); }
+        try
+        {
+            _inventory = await Api.GetInventoryAsync(TenantId, AgentId, deadline.Token);
+            if (_inventory.UnavailableReason == RemoteSupportV3Readiness.ViewPolicyDisabled)
+                _canManageSettings = await CanManageSettingsAsync(deadline.Token);
+        }
         catch (Exception error) when (IsRequestFailure(error))
         {
             _inventory = null;
             if (!_closing.IsCancellationRequested) _error = Code(error);
         }
         finally { _loading = false; }
+    }
+
+    private async Task<bool> CanManageSettingsAsync(CancellationToken cancellationToken)
+    {
+        try { return (await AccessApi.GetSelfAsync(cancellationToken)).IsInstanceAdministrator; }
+        catch (Exception error) when (IsRequestFailure(error)) { return false; }
     }
 
     private async Task ToggleHistoryAsync()
@@ -638,7 +665,7 @@
     private static string Explain(string code) => code switch
     {
         "server_disabled" => "Remote Support is disabled.",
-        "tenant_disabled" => "Remote Support is disabled for this tenant or device. Open the tenant's Remote Support settings.",
+        RemoteSupportV3Readiness.ViewPolicyDisabled => "Remote Support is disabled for this tenant or device. An instance administrator can enable attended access in Remote Support settings.",
         "unsupported_topology" => "Remote Support requires one API replica.",
         "invalid_viewer_origin" => "Set the public HTTPS site URL in Admin → Branding.",
         "viewer_origin_mismatch" => "Open NetRatel at the public HTTPS site URL configured in Admin → Branding.",

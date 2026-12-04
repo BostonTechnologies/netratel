@@ -47,7 +47,7 @@ internal sealed class RemoteSupportV3Admission(
     {
         if (!TopologySupported) return "unsupported_topology";
         var current = await policy.ReadAsync(client.TenantId, client.AgentId, ct).ConfigureAwait(false);
-        if (!current.AllowsView) return "tenant_disabled";
+        if (!current.AllowsView) return RemoteSupportV3Readiness.ViewPolicyDisabled;
         if (control && !current.AllowsControl) return RemoteSupportV3Readiness.ControlPolicyDisabled;
         return await GetViewerOriginAsync(ct).ConfigureAwait(false) is null ? "invalid_viewer_origin" : null;
     }

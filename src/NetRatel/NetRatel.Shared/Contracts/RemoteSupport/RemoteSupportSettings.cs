@@ -4,7 +4,8 @@ public enum RemoteSupportAccessMode : short
 {
     Disabled,
     ViewOnly,
-    AttendedControl
+    AttendedControl,
+    SelectedDevicesOnly
 }
 
 public sealed record RemoteSupportSettings(

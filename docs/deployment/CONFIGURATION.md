@@ -168,18 +168,24 @@ directory.
 ### Attended Windows Remote Support
 
 Deploy matching API, Web and Windows x64 Client releases and apply the bundled
-database migration. Remove the retired Remote Support V3 entries from the API
-and Client environment overrides when upgrading. Existing and new tenants
-start with Remote Support disabled.
+database migration. From beta.28 onward, Remote Support uses saved tenant and
+device settings. Existing canary environment entries no longer set the policy
+or viewer URL and can be removed. The migration starts each tenant with Remote
+Support disabled until an instance administrator configures it.
 
 1. Confirm **Admin → Branding → Site URL** uses the public HTTPS URL operators
    use to open NetRatel. The standard HTTPS Compose install supplies this URL.
 2. Open **Tenants → Edit tenant → Remote Support** as an instance administrator.
    Select **View only** or **View and request control**, then **Save tenant access**.
-3. Devices inherit the tenant policy. Select a device to view or restrict its
-   access independently. The tenant mode is the maximum allowed access.
+3. Choose **Selected devices only** for per-device opt-in. Set **Device access**
+   to **View only** or **View and request control** on each approved device.
+   Devices using the tenant default have Remote Support disabled in this mode.
 4. Wait for the Windows Client's authenticated support connection and session
    inventory in Fleet.
+
+When Fleet reports a disabled policy, an instance administrator can open
+**Remote Support settings** in the device's support dialog. The dialog opens
+the tenant setting and the exact device, then checks readiness after each save.
 
 Use one API replica, one viewer per session and an unlocked, connected Windows
 desktop. The view has a two-minute consent window, a 30-minute session limit and

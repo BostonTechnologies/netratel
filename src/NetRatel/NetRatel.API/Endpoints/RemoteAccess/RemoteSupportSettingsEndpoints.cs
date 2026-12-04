@@ -19,7 +19,7 @@ internal static class RemoteSupportSettingsEndpoints
         group.MapPut("", UpdateAsync);
     }
 
-    private static async Task<IResult> ReadAsync(int tenantId, string? search, HttpContext http,
+    private static async Task<IResult> ReadAsync(int tenantId, Guid? agentId, string? search, HttpContext http,
         OrchestratorDbContext db, RemoteSupportV3Admission admission, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
@@ -31,6 +31,8 @@ internal static class RemoteSupportSettingsEndpoints
         if (name?.Length > 128) return Results.BadRequest(new { code = "invalid_device_search" });
 
         var devices = Devices(db, tenantId).AsNoTracking();
+        if (agentId is not null)
+            devices = devices.Where(agent => agent.Id == agentId);
         if (!string.IsNullOrEmpty(name))
             devices = devices.Where(agent => (agent.FriendlyName ?? agent.Name ?? "").ToLower().Contains(name));
         var rows = await devices.OrderBy(agent => agent.FriendlyName ?? agent.Name).ThenBy(agent => agent.Id)
@@ -51,7 +53,8 @@ internal static class RemoteSupportSettingsEndpoints
             login.Principal.HasClaim("auth_mode", "local") && http.Request.Headers["X-NetRatel-Account-Request"] != "1")
             return Results.Forbid();
         if (request.AgentId == Guid.Empty || request.AgentId is null && request.Mode is null ||
-            request.Mode is { } mode && !Enum.IsDefined(mode))
+            request.Mode is { } mode && !Enum.IsDefined(mode) ||
+            request.AgentId is not null && request.Mode == RemoteSupportAccessMode.SelectedDevicesOnly)
             return Results.BadRequest(new { code = "invalid_remote_support_mode" });
 
         var tenant = await db.Tenants.SingleOrDefaultAsync(item => item.Id == tenantId && item.DeletedAtUtc == null, ct);

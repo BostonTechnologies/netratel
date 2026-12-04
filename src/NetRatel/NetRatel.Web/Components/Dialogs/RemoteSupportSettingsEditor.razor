@@ -23,7 +23,7 @@
             <MudAlert Dense="true" Severity="Severity.Warning">Attended Remote Support requires one API replica.</MudAlert>
         }
         <MudSelect T="RemoteSupportAccessMode" Label="Tenant access" @bind-Value="_tenantMode" Disabled="_busy"
-                   HelperText="This is the maximum access for devices in this tenant. Windows consent is required for each session.">
+                   HelperText="@TenantModeHelp">
             @foreach (var mode in Enum.GetValues<RemoteSupportAccessMode>())
             {
                 <MudSelectItem Value="mode">@Label(mode)</MudSelectItem>
@@ -33,19 +33,26 @@
                    OnClick="SaveTenantAsync">Save tenant access</MudButton>
 
         <MudDivider />
-        <MudTextField @bind-Value="_search" Immediate="true" MaxLength="128" Label="Find a device" Disabled="_busy" />
-        <MudButton Variant="Variant.Outlined" Disabled="_busy" OnClick="SearchAsync">Search devices</MudButton>
-        <MudSelect T="Guid?" Label="Device" Value="_selectedId" ValueChanged="SelectDevice" Disabled="@(_busy || _settings.Devices.Count == 0)">
-            @foreach (var device in _settings.Devices)
-            {
-                <MudSelectItem Value="@((Guid?)device.AgentId)">@device.Name</MudSelectItem>
-            }
-        </MudSelect>
+        @if (AgentId is null)
+        {
+            <MudTextField @bind-Value="_search" Immediate="true" MaxLength="128" Label="Find a device" Disabled="_busy" />
+            <MudButton Variant="Variant.Outlined" Disabled="_busy" OnClick="SearchAsync">Search devices</MudButton>
+            <MudSelect T="Guid?" Label="Device" Value="_selectedId" ValueChanged="SelectDevice" Disabled="@(_busy || _settings.Devices.Count == 0)">
+                @foreach (var device in _settings.Devices)
+                {
+                    <MudSelectItem Value="@((Guid?)device.AgentId)">@device.Name</MudSelectItem>
+                }
+            </MudSelect>
+        }
         @if (SelectedDevice is { } selected)
         {
+            @if (AgentId is not null)
+            {
+                <MudText Typo="Typo.subtitle2">@selected.Name</MudText>
+            }
             <MudSelect T="RemoteSupportAccessMode?" Label="Device access" @bind-Value="_deviceMode" Disabled="_busy"
                        HelperText="@($"Effective access is {Label(selected.EffectiveMode)}")">
-                <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)null)">Inherit tenant access</MudSelectItem>
+                <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)null)">Use tenant default</MudSelectItem>
                 <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)RemoteSupportAccessMode.Disabled)">Disabled</MudSelectItem>
                 <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)RemoteSupportAccessMode.ViewOnly)">View only</MudSelectItem>
                 <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)RemoteSupportAccessMode.AttendedControl)">View and request control</MudSelectItem>
@@ -53,11 +60,17 @@
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || _deviceMode == selected.Mode)"
                        OnClick="SaveDeviceAsync">Save device access</MudButton>
         }
+        else if (AgentId is not null)
+        {
+            <MudAlert Dense="true" Severity="Severity.Warning">This device is no longer available in the tenant.</MudAlert>
+        }
     }
 </MudStack>
 
 @code {
     [Parameter, EditorRequired] public int TenantId { get; set; }
+    [Parameter] public Guid? AgentId { get; set; }
+    [Parameter] public EventCallback SettingsChanged { get; set; }
 
     private RemoteSupportSettings? _settings;
     private RemoteSupportAccessMode _tenantMode;
@@ -69,6 +82,13 @@
     private bool _busy;
     private RemoteSupportDeviceSettings? SelectedDevice => _settings?.Devices.SingleOrDefault(device => device.AgentId == _selectedId);
     private string Path => $"/api/v2/tenants/{TenantId}/remote-support/settings";
+    private string TenantModeHelp => _tenantMode switch
+    {
+        RemoteSupportAccessMode.SelectedDevicesOnly => "Only devices with explicit access can request attended support.",
+        RemoteSupportAccessMode.Disabled when AgentId is not null => "Choose Selected devices only to configure access per device.",
+        RemoteSupportAccessMode.Disabled => "All devices in this tenant are disabled for Remote Support.",
+        _ => "Devices inherit this access by default. Windows consent is required for every session."
+    };
 
     protected override Task OnInitializedAsync() => SearchAsync();
 
@@ -80,10 +100,12 @@
 
     private async Task ReadAsync()
     {
-        var path = string.IsNullOrWhiteSpace(_search) ? Path : $"{Path}?search={Uri.EscapeDataString(_search.Trim())}";
+        var path = AgentId is { } agentId ? $"{Path}?agentId={agentId:D}"
+            : string.IsNullOrWhiteSpace(_search) ? Path : $"{Path}?search={Uri.EscapeDataString(_search.Trim())}";
         _settings = await Clients.CreateClient("OrchestratorApi").GetFromJsonAsync<RemoteSupportSettings>(path);
         if (_settings is null) return;
         _tenantMode = _settings.TenantMode;
+        if (AgentId is not null) _selectedId = AgentId;
         if (SelectedDevice is null) _selectedId = null;
         _deviceMode = SelectedDevice?.Mode;
     }
@@ -124,6 +146,7 @@
             response.EnsureSuccessStatusCode();
             await ReadAsync();
             Show("Remote Support settings saved.", Severity.Success);
+            await SettingsChanged.InvokeAsync();
         }
         catch (HttpRequestException) { Show("Remote Support settings could not be saved.", Severity.Error); }
         finally { _busy = false; }
@@ -139,6 +162,7 @@
     {
         RemoteSupportAccessMode.AttendedControl => "View and request control",
         RemoteSupportAccessMode.ViewOnly => "View only",
+        RemoteSupportAccessMode.SelectedDevicesOnly => "Selected devices only",
         _ => "Disabled"
     };
 }

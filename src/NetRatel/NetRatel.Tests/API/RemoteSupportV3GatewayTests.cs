@@ -39,6 +39,56 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private const string OperatorSession = "operator-test-session";
 
     [Fact]
+    public async Task Selected_device_policy_keeps_inherited_devices_disabled()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(TenantId, Guid.NewGuid());
+        var otherAgentId = Guid.NewGuid();
+        using var system = ActorSystem.Create("remote-support-v3-selected-devices");
+        await using var app = await BuildAppAsync(client, new(Guid.NewGuid(), 3), system, ct, RemoteSupportAccessMode.Disabled);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.Agents.Add(new Agent { Id = otherAgentId, TenantId = client.TenantId });
+            await db.SaveChangesAsync(ct);
+        }
+
+        using var http = app.GetTestClient();
+        var path = $"/api/v2/tenants/{client.TenantId}/remote-support/settings";
+        http.DefaultRequestHeaders.Add("X-Test-Login", "other-operator");
+        using (var denied = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.SelectedDevicesOnly, RemoteSupportAccessMode.Disabled), ct))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        http.DefaultRequestHeaders.Remove("X-Test-Login");
+        http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+
+        using (var tenant = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.SelectedDevicesOnly, RemoteSupportAccessMode.Disabled), ct))
+            Assert.Equal(HttpStatusCode.NoContent, tenant.StatusCode);
+        using (var invalid = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(client.AgentId, RemoteSupportAccessMode.SelectedDevicesOnly, null), ct))
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using (var device = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(client.AgentId, RemoteSupportAccessMode.AttendedControl, null), ct))
+            Assert.Equal(HttpStatusCode.NoContent, device.StatusCode);
+
+        var settings = (await http.GetFromJsonAsync<RemoteSupportSettings>($"{path}?agentId={client.AgentId:D}", ct))!;
+        Assert.Equal(RemoteSupportAccessMode.SelectedDevicesOnly, settings.TenantMode);
+        var target = Assert.Single(settings.Devices);
+        Assert.Equal(client.AgentId, target.AgentId);
+        Assert.Equal(RemoteSupportAccessMode.AttendedControl, target.EffectiveMode);
+
+        var policy = app.Services.GetRequiredService<IRemoteSupportV3PolicySource>();
+        Assert.True((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsControl);
+        Assert.False((await policy.ReadAsync(client.TenantId, otherAgentId, ct)).AllowsView);
+
+        using (var disabled = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.Disabled, RemoteSupportAccessMode.SelectedDevicesOnly), ct))
+            Assert.Equal(HttpStatusCode.NoContent, disabled.StatusCode);
+        Assert.False((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsView);
+    }
+
+    [Fact]
     public async Task AuthenticatedViewerRecoversConsentAndMediaAndLocalStopEndsTheRoute()
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

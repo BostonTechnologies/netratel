@@ -76,10 +76,17 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
     public bool AllowsView => IsValid && Mode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl;
     public bool AllowsControl => IsValid && Mode == RemoteSupportAccessMode.AttendedControl;
 
-    public static RemoteSupportAccessMode EffectiveMode(RemoteSupportAccessMode tenant, RemoteSupportAccessMode? device) =>
-        Enum.IsDefined(tenant) && (device is null || Enum.IsDefined(device.Value))
-            ? (RemoteSupportAccessMode)Math.Min((short)tenant, (short)(device ?? tenant))
-            : RemoteSupportAccessMode.Disabled;
+    public static RemoteSupportAccessMode EffectiveMode(RemoteSupportAccessMode tenant, RemoteSupportAccessMode? device)
+    {
+        if (!Enum.IsDefined(tenant) ||
+            device is { } mode && (!Enum.IsDefined(mode) || mode == RemoteSupportAccessMode.SelectedDevicesOnly))
+            return RemoteSupportAccessMode.Disabled;
+
+        if (tenant == RemoteSupportAccessMode.SelectedDevicesOnly)
+            return device ?? RemoteSupportAccessMode.Disabled;
+
+        return (RemoteSupportAccessMode)Math.Min((short)tenant, (short)(device ?? tenant));
+    }
 }
 
 public interface IRemoteSupportV3PolicySource
