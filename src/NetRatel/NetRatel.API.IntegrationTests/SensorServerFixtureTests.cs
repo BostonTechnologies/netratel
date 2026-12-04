@@ -39,7 +39,8 @@ public sealed class SensorServerFixtureTests(ApiFactory factory)
             PollIntervalSeconds: 15, TimeoutSeconds: 9) { Conditions = [] };
         using var missingReview = await administrator.PostAsJsonAsync(route + "/target-approval", settings, ct);
         missingReview.EnsureSuccessStatusCode();
-        Assert.Equal(new SensorTargetReview(false), await missingReview.Content.ReadFromJsonAsync<SensorTargetReview>(ct));
+        Assert.Equal(new SensorTargetReview(false) { Reason = "sensor_private_network_approval_required" },
+            await missingReview.Content.ReadFromJsonAsync<SensorTargetReview>(ct));
         using var denied = await administrator.PostAsJsonAsync(route + "/test", settings, ct);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         Assert.Equal("sensor_target_policy_required",

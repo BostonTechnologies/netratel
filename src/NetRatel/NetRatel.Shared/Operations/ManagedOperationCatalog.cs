@@ -127,6 +127,7 @@ public static class ManagedOperationCatalog
         new("netratel_sensors", "history", "sensor.read", false, false, typeof(SensorRangeQuery), "sensorId"),
         new("netratel_sensors", "alerts", "sensor.read", false, false, IdProperty: "sensorId"),
         new("netratel_sensors", "availability", "sensor.read", false, false, typeof(SensorRangeQuery), "sensorId"),
+        new("netratel_sensors", "review_target", "sensor.manage", false, false, typeof(SensorTargetReviewRequest)),
         new("netratel_sensors", "create", "sensor.manage", true, false, typeof(SensorSettings)),
         new("netratel_sensors", "update", "sensor.manage", true, false, typeof(SensorWrite), "sensorId"),
         new("netratel_sensors", "test", "sensor.run", true, false, typeof(SensorSettings)),

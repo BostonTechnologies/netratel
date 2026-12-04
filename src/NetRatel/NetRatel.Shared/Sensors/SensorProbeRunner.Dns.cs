@@ -8,11 +8,12 @@ namespace NetRatel.Shared.Sensors;
 public sealed partial class SensorProbeRunner
 {
     private async Task<SensorProbeResult> ProbeDnsAsync(DnsSensorTarget target, SensorTargetApproval approval,
-        SensorAddressPolicy policy, long started, CancellationToken ct)
+        SensorAddressPolicy policy, Func<CancellationToken, Task<bool>> isCurrent, long started, CancellationToken ct)
     {
         if (approval.DnsResolver is not { } configured) return Unknown(SensorFailure.PolicyDenied);
         var resolver = SensorTargetPolicy.ParseResolver(configured);
-        if (!policy.AllowsAddress(resolver)) return Unknown(SensorFailure.PolicyDenied);
+        if (!policy.AllowsAddress(resolver) || !await isCurrent(ct).ConfigureAwait(false))
+            return Unknown(SensorFailure.PolicyDenied);
         var lookup = new LookupClient(new LookupClientOptions(new IPEndPoint(resolver, 53))
         {
             AutoResolveNameServers = false,

@@ -57,12 +57,16 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
     public Task<SensorProbeResult> TestAsync(int tenant, SensorSettings settings, CancellationToken ct) =>
         SendAsync<SensorProbeResult>(Root(tenant) + "/test", HttpMethod.Post, settings, ct);
 
-    public Task<SensorTargetReview> ReviewTargetAsync(int tenant, SensorSettings settings, CancellationToken ct) =>
-        SendAsync<SensorTargetReview>(Root(tenant) + "/target-approval", HttpMethod.Post, settings, ct);
+    public Task<SensorTargetReview> ReviewTargetAsync(int tenant, SensorSettings settings, IReadOnlyList<string> privateNetworks,
+        CancellationToken ct) =>
+        SendAsync<SensorTargetReview>(QueryHelpers.AddQueryString(Root(tenant) + "/target-approval",
+            privateNetworks.Select(network => KeyValuePair.Create<string, string?>("privateNetworks", network))),
+            HttpMethod.Post, settings, ct);
 
-    public Task<SensorTargetPolicyDefinition> ApproveTargetAsync(int tenant, SensorTargetApproval approval, CancellationToken ct) =>
-        SendAsync<SensorTargetPolicyDefinition>(Root(tenant) + $"/target-policies/{Guid.NewGuid():D}", HttpMethod.Put,
-            new SensorTargetPolicyWrite(0, approval), ct);
+    public Task<SensorTargetPolicyDefinition> ApproveTargetAsync(int tenant, SensorTargetApproval approval,
+        SensorPolicyRevision? update, CancellationToken ct) =>
+        SendAsync<SensorTargetPolicyDefinition>(Root(tenant) + $"/target-policies/{update?.PolicyId ?? Guid.NewGuid():D}", HttpMethod.Put,
+            new SensorTargetPolicyWrite(update?.Revision ?? 0, approval), ct);
 
     public Task<T> ActionAsync<T>(int tenant, Guid id, long revision, string? action, CancellationToken ct) =>
         SendAsync<T>(Item(tenant, id) + (action is null ? "" : "/" + action), action is null ? HttpMethod.Delete : HttpMethod.Post,
@@ -91,12 +95,17 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
             var code = await ReadProblemCodeAsync(response, ct).ConfigureAwait(false);
             var message = code switch
             {
-                "sensor_target_policy_required" => "Approve this host and port for the selected execution location before testing or saving.",
+                "sensor_target_policy_required" => "The selected location needs a current approval for this exact target. Check approval again.",
                 "sensor_destination_prohibited" => "The deployment's network policy blocks this destination.",
+                "sensor_instance_approval_permission_required" => "Approving this public instance check requires instance administrator access.",
+                "sensor_private_network_approval_required" => "The target needs an explicit private network approval.",
+                "sensor_dns_resolver_required" => "This query and execution location need an approved DNS resolver IP address.",
                 "sensor_client_unavailable" => "The selected Client is unavailable in this tenant.",
                 "sensor_client_capability_required" => "The selected Client does not support this sensor type.",
+                "sensor_server_icmp_permission_required" => "Server lacks permission to send ICMP echo requests. Choose a capable Client or check Server ping permissions.",
+                "sensor_server_icmp_unsupported" => "Server does not support ICMP echo on this platform or address family. Choose a capable Client.",
                 "sensor_published_flow_unavailable" => "Choose a published flow version available in this tenant.",
-                "sensor_policy_target_exists" => "A target policy already exists for this host and execution location. Have a target policy administrator review it.",
+                "sensor_policy_target_exists" => "A policy for this target changed while you were reviewing it. Check approval again.",
                 "sensor_invalid_history_range" => $"Choose a history window of {SensorLimits.RawRetentionDays} days or less with the end after the start.",
                 _ => response.StatusCode switch
                 {

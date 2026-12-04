@@ -10,14 +10,18 @@ public sealed partial class SensorStore
     public async Task<SensorTargetPolicyDefinition?> FindApprovalAsync(int tenantId, SensorSource source,
         SensorTarget target, CancellationToken ct)
     {
+        var definition = await FindEndpointPolicyAsync(tenantId, source, SensorValidation.Endpoint(target), ct).ConfigureAwait(false);
+        return definition is not null && SensorTargetPolicy.Grants(definition.Approval, source, target) ? definition : null;
+    }
+
+    public async Task<SensorTargetPolicyDefinition?> FindEndpointPolicyAsync(int tenantId, SensorSource source,
+        SensorEndpoint endpoint, CancellationToken ct)
+    {
         RequireTenant(tenantId);
-        var endpoint = SensorValidation.Endpoint(target);
         var row = await Policies(tenantId).AsNoTracking().SingleOrDefaultAsync(item =>
             item.SourceKind == source.Kind && item.AgentId == source.AgentId &&
             item.Protocol == endpoint.Protocol && item.Host == endpoint.Host && item.Port == endpoint.Port, ct).ConfigureAwait(false);
-        if (row is null) return null;
-        var definition = Policy(row);
-        return SensorTargetPolicy.Grants(definition.Approval, source, target) ? definition : null;
+        return row is null ? null : Policy(row);
     }
 
     public async Task<SensorTargetPolicyDefinition[]> ListPoliciesAsync(int tenantId, int offset, int limit, CancellationToken ct)

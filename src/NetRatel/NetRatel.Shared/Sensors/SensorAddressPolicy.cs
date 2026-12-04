@@ -46,13 +46,22 @@ public sealed class SensorAddressPolicy
     public bool AllowsAddress(IPAddress input)
     {
         var address = Normalize(input);
+        return !IsProhibitedAddress(address) &&
+            (!IsPrivateAddress(address) || _approvedPrivate.Any(network => network.Contains(address)));
+    }
+
+    public static bool IsPrivateAddress(IPAddress address) => Private.Any(network => network.Contains(Normalize(address)));
+
+    public bool IsProhibitedAddress(IPAddress input)
+    {
+        var address = Normalize(input);
         if (address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6) ||
             address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId != 0 ||
             Prohibited.Any(network => network.Contains(address)) ||
-            _protectedNetworks.Any(network => network.Contains(address))) return false;
-        if (Private.Any(network => network.Contains(address)))
-            return _approvedPrivate.Any(network => network.Contains(address));
-        return address.AddressFamily == AddressFamily.InterNetwork || GlobalIPv6.Contains(address);
+            _protectedNetworks.Any(network => network.Contains(address)) ||
+            _protectedHosts.Contains(address.ToString(), StringComparer.Ordinal)) return true;
+        return address.AddressFamily == AddressFamily.InterNetworkV6 &&
+            !IsPrivateAddress(address) && !GlobalIPv6.Contains(address);
     }
 
     internal static IPNetwork[] ParseApprovedPrivate(ImmutableArray<string> configured)

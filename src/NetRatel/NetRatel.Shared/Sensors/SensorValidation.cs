@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using NetRatel.Shared.Contracts.Secrets;
 using NetRatel.Shared.Contracts.Sensors;
@@ -150,10 +151,37 @@ public static class SensorValidation
         TcpSensorTarget tcp => tcp with { Host = endpoint.Host },
         IcmpSensorTarget icmp => icmp with { Host = endpoint.Host },
         TlsSensorTarget tls => tls with { Host = endpoint.Host },
-        DnsSensorTarget dns when Enum.IsDefined(dns.RecordType) &&
-            (dns.ExpectedValue is null || ValidText(dns.ExpectedValue, 512)) => dns with { Host = endpoint.Host },
+        DnsSensorTarget dns => dns with
+        {
+            Host = endpoint.Host,
+            ExpectedValue = NormalizeDnsExpectation(dns.RecordType, dns.ExpectedValue),
+            Resolver = dns.Resolver is { } resolver ? SensorTargetPolicy.ParseResolver(resolver).ToString() : null
+        },
         _ => throw new SensorValidationException("sensor_invalid_dns_expectation")
     };
+
+    public static string? NormalizeDnsExpectation(SensorDnsRecordType type, string? value)
+    {
+        if (!Enum.IsDefined(type)) throw new SensorValidationException("sensor_invalid_dns_record_type");
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (!ValidText(value, 512)) throw new SensorValidationException("sensor_invalid_dns_expectation");
+        return type switch
+        {
+            SensorDnsRecordType.A => NormalizeDnsAddress(value.Trim(), AddressFamily.InterNetwork, "sensor_dns_expected_ipv4"),
+            SensorDnsRecordType.Aaaa => NormalizeDnsAddress(value.Trim(), AddressFamily.InterNetworkV6, "sensor_dns_expected_ipv6"),
+            SensorDnsRecordType.Mx when value.Trim() == "." => ".",
+            SensorDnsRecordType.Cname or SensorDnsRecordType.Mx => NormalizeHost(value.Trim(), allowLiteral: false),
+            _ => value
+        };
+    }
+
+    private static string NormalizeDnsAddress(string value, AddressFamily family, string error)
+    {
+        if (!IPAddress.TryParse(value, out var address) || address.AddressFamily != family || value.Contains('%') ||
+            family == AddressFamily.InterNetwork && !StringComparer.Ordinal.Equals(value, address.ToString()))
+            throw new SensorValidationException(error);
+        return address.ToString();
+    }
 
     private static HttpSensorTarget NormalizeHttp(HttpSensorTarget http, SensorEndpoint endpoint)
     {

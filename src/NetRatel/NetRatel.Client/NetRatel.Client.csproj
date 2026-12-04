@@ -51,6 +51,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="NetRatel.Tests" />
+    <InternalsVisibleTo Include="NetRatel.API.IntegrationTests" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' == '' Or '$(RuntimeIdentifier)' == 'win-x64'">

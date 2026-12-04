@@ -91,4 +91,40 @@ public sealed class SensorPolicyTests
     [InlineData("https://user@health.example.test/")]
     public void Http_targets_reject_unsupported_url_elements(string url) =>
         Assert.Throws<SensorValidationException>(() => SensorValidation.Normalize(new("Example", Server, new HttpSensorTarget(url))));
+
+    [Theory]
+    [InlineData(SensorDnsRecordType.A, "192.0.2.4", "192.0.2.4")]
+    [InlineData(SensorDnsRecordType.Aaaa, "2001:DB8::0004", "2001:db8::4")]
+    [InlineData(SensorDnsRecordType.Cname, "Status.Example.TEST.", "status.example.test")]
+    [InlineData(SensorDnsRecordType.Mx, "MAIL.Example.TEST.", "mail.example.test")]
+    [InlineData(SensorDnsRecordType.Mx, ".", ".")]
+    [InlineData(SensorDnsRecordType.Txt, " value with spaces ", " value with spaces ")]
+    [InlineData(SensorDnsRecordType.A, "", null)]
+    [InlineData(SensorDnsRecordType.Aaaa, " ", null)]
+    [InlineData(SensorDnsRecordType.Txt, null, null)]
+    public void Dns_expectations_are_optional_and_normalized_by_type(SensorDnsRecordType type, string? value, string? expected) =>
+        Assert.Equal(expected, SensorValidation.NormalizeDnsExpectation(type, value));
+
+    [Theory]
+    [InlineData(SensorDnsRecordType.A, "status.example.test")]
+    [InlineData(SensorDnsRecordType.A, "2001:db8::4")]
+    [InlineData(SensorDnsRecordType.Aaaa, "192.0.2.4")]
+    [InlineData(SensorDnsRecordType.Aaaa, "fe80::1%2")]
+    [InlineData(SensorDnsRecordType.Cname, "192.0.2.4")]
+    [InlineData(SensorDnsRecordType.Mx, "10 mail.example.test")]
+    [InlineData(SensorDnsRecordType.Txt, "unexpected\nline")]
+    public void Dns_expectations_reject_values_that_cannot_match_the_record_type(SensorDnsRecordType type, string value) =>
+        Assert.Throws<SensorValidationException>(() => SensorValidation.NormalizeDnsExpectation(type, value));
+
+    [Fact]
+    public void Dns_policy_is_bound_to_query_resolver_and_executor()
+    {
+        var approval = SensorTargetPolicy.Normalize(new(Server, SensorProtocol.Dns, "status.example.test", 53, DnsResolver: "8.8.8.8"));
+        var legacy = new DnsSensorTarget("status.example.test", SensorDnsRecordType.A);
+        Assert.True(SensorTargetPolicy.Grants(approval, Server, legacy));
+        Assert.True(SensorTargetPolicy.Grants(approval, Server, legacy with { Resolver = "8.8.8.8" }));
+        Assert.False(SensorTargetPolicy.Grants(approval, Server, legacy with { Resolver = "1.1.1.1" }));
+        Assert.False(SensorTargetPolicy.Grants(approval, Server, legacy with { Host = "other.example.test" }));
+        Assert.False(SensorTargetPolicy.Grants(approval, new(SensorSourceKind.Client, Guid.NewGuid()), legacy));
+    }
 }

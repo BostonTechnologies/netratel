@@ -931,7 +931,7 @@ class MtpCiRunnerSelectionTests(unittest.TestCase):
         jobs = manual.split("\njobs:\n", 1)
         self.assertEqual(2, len(jobs))
         sections = dict(re.findall(r"(?ms)^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:|\Z)", jobs[1]))
-        self.assertEqual(["vault-fixture", "selected-suite", "candidate-images", "execution-accounts", "filesystem", "windows-mcp",
+        self.assertEqual(["vault-fixture", "selected-suite", "candidate-images", "execution-accounts", "filesystem", "windows-sensor", "windows-mcp",
                           "client-measurement", "migrations-image", "api-image", "cli-tool"], list(sections))
         selected, measurement, portable = (sections[name] for name in ("selected-suite", "client-measurement", "cli-tool"))
         vault = sections["vault-fixture"]
@@ -962,6 +962,13 @@ class MtpCiRunnerSelectionTests(unittest.TestCase):
         self.assertIn("NetRatel.Tests.Client.AgentFileGatewayClientTests", filesystem)
         self.assertIn("NetRatel.Tests.Client.FileSystemServiceGatewayPathTests", filesystem)
         self.assertIn("verify-mtp-trx.py TestResults/filesystem/native.trx", filesystem)
+        windows_sensor = sections["windows-sensor"]
+        self.assertIn("inputs.suite != 'windows-sensor'", selected)
+        self.assertIn("if: inputs.suite == 'windows-sensor'", windows_sensor)
+        self.assertIn("runs-on: windows-latest", windows_sensor)
+        self.assertNotIn("inputs.source_ref", windows_sensor)
+        self.assertIn("persist-credentials: false", windows_sensor)
+        self.assertIn("verify-mtp-trx.py TestResults/windows-icmp.trx --expected-executed 1", windows_sensor)
         self.assertIn("inputs.suite != 'cli-tool'", selected)
         self.assertIn("if: inputs.suite == 'cli-tool'", portable)
         self.assertIn("ref: ${{ github.workflow_sha }}", portable)

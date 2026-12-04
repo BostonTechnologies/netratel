@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="../NetRatel.API/NetRatel.API.csproj" />
     <ProjectReference Include="../NetRatel.Web/NetRatel.Web.csproj" Aliases="WebHost" />
+    <ProjectReference Include="../NetRatel.Client/NetRatel.Client.csproj" Aliases="NativeClient" />
     <!-- Build the actual runner without importing its executable Program type. -->
     <ProjectReference Include="../NetRatel.Pairing.NativeRunner/NetRatel.Pairing.NativeRunner.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
