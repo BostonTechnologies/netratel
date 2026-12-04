@@ -1,11 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
-using System.Text.Json;
-using System.Threading.Channels;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -16,14 +13,11 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Endpoints.Client;
-using NetRatel.API.Gateway;
 using NetRatel.API.Middleware;
 using NetRatel.API.Services;
-using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
 using NetRatel.Shared.Operations;
-using NetRatel.Shared.Contracts.RemoteSupport;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -40,7 +34,7 @@ public sealed class McpOperatorRemoteSupportEndpointTests
     public async Task Reads_require_exact_delegation_and_audit_the_operator_subject(string operation)
     {
         var admission = new RecordingAdmission();
-        using var app = await BuildAsync(admission, new Preparation());
+        using var app = await BuildAsync(admission);
         var client = app.GetTestClient();
         (await client.GetAsync(Root + "/" + operation)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("M2M");
@@ -49,15 +43,25 @@ public sealed class McpOperatorRemoteSupportEndpointTests
         (await client.GetAsync(Root + "/" + operation)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         admission.Recorded.Should().BeEmpty();
         Delegate(app, client, operation, Agent);
-        (await client.GetAsync(Root + "/" + operation)).StatusCode.Should().Be(HttpStatusCode.OK);
-        admission.Recorded.Should().ContainSingle().Which.Subject.Should().Be("operator@example.test");
+        using var response = await client.GetAsync(Root + "/" + operation);
+        if (operation == "presence")
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            admission.Recorded.Should().ContainSingle().Which.Subject.Should().Be("operator@example.test");
+        }
+        else
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.Gone);
+            (await response.Content.ReadAsStringAsync()).Should().Contain("remote_support_upgrade_required");
+            admission.Recorded.Should().BeEmpty();
+        }
         admission.Evaluated.Should().ContainSingle().Which.RequiredScopes.Should().Contain("netratel.mcp.observe");
     }
 
     [Fact]
     public async Task Policy_revocation_before_read_returns_actionable_403()
     {
-        using var app = await BuildAsync(new RecordingAdmission("target_policy_missing"), new Preparation());
+        using var app = await BuildAsync(new RecordingAdmission("target_policy_missing"));
         var client = app.GetTestClient(); Delegate(app, client, "inventory", Agent);
         var response = await client.GetAsync(Root + "/inventory");
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
@@ -65,67 +69,19 @@ public sealed class McpOperatorRemoteSupportEndpointTests
         json.Should().Contain("target_policy_missing").And.Contain("netratel.mcp.observe");
     }
 
-    [Fact]
-    public async Task Missing_inventory_is_reported_by_the_required_preparation_service()
-    {
-        using var app = await BuildAsync(new RecordingAdmission(), new Preparation { Available = false, HasInventory = false });
-        var client = app.GetTestClient();
-        foreach (var operation in new[] { "presence", "capabilities", "inventory" })
-        {
-            Delegate(app, client, operation, Agent);
-            var response = await client.GetAsync(Root + "/" + operation);
-            response.StatusCode.Should().Be(HttpStatusCode.OK);
-            if (operation == "presence") continue;
-            var json = await response.Content.ReadFromJsonAsync<JsonElement>();
-            json.GetProperty("hasSnapshot").GetBoolean().Should().BeFalse();
-            json.GetProperty("transportAvailable").GetBoolean().Should().BeFalse();
-        }
-        Delegate(app, client, "refresh_inventory", Agent);
-        (await client.PostAsync(Root + "/refresh-inventory/preview", null)).StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
-    }
-
-    [Fact]
-    public async Task Cached_fresh_inventory_does_not_claim_a_connected_transport()
-    {
-        using var app = await BuildAsync(new RecordingAdmission(), new Preparation { Available = false });
-        var client = app.GetTestClient(); Delegate(app, client, "inventory", Agent);
-        var response = await client.GetAsync(Root + "/inventory");
-        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
-        json.GetProperty("hasSnapshot").GetBoolean().Should().BeTrue();
-        json.GetProperty("fresh").GetBoolean().Should().BeTrue();
-        json.GetProperty("transportAvailable").GetBoolean().Should().BeFalse();
-    }
-
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Refresh_preview_has_no_dispatch_and_replay_never_enqueues_again(bool closeChannel)
+    [InlineData("preview")]
+    [InlineData("confirm")]
+    public async Task Retired_inventory_refresh_cannot_plan_or_dispatch(string step)
     {
-        var preparation = new Preparation { CloseChannel = closeChannel };
         var admission = new RecordingAdmission();
-        using var app = await BuildAsync(admission, preparation);
-        var client = app.GetTestClient(); Delegate(app, client, "refresh_inventory", Agent);
-        var preview = await client.PostAsync(Root + "/refresh-inventory/preview", null);
-        preview.StatusCode.Should().Be(HttpStatusCode.OK);
-        preparation.Refreshes.Should().Be(0);
+        using var app = await BuildAsync(admission);
+        using var client = app.GetTestClient();
+        Delegate(app, client, "refresh_inventory", Agent);
+        using var response = await client.PostAsync(Root + "/refresh-inventory/" + step, null);
+        response.StatusCode.Should().Be(HttpStatusCode.Gone);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("remote_support_upgrade_required");
         admission.Recorded.Should().BeEmpty();
-        var plan = await preview.Content.ReadFromJsonAsync<JsonElement>();
-        var request = new { planToken = plan.GetProperty("planToken").GetString(), idempotencyKey = plan.GetProperty("idempotencyKey").GetString() };
-        var expected = closeChannel ? HttpStatusCode.GatewayTimeout : HttpStatusCode.OK;
-        (await client.PostAsJsonAsync(Root + "/refresh-inventory/confirm", request)).StatusCode.Should().Be(expected);
-        (await client.PostAsJsonAsync(Root + "/refresh-inventory/confirm", request)).StatusCode.Should().Be(expected);
-        preparation.Refreshes.Should().Be(1);
-        admission.Recorded.Should().ContainSingle();
-    }
-
-    [Fact]
-    public async Task Refresh_without_transport_is_not_previewed_as_ready()
-    {
-        var preparation = new Preparation { Available = false };
-        using var app = await BuildAsync(new RecordingAdmission(), preparation);
-        var client = app.GetTestClient(); Delegate(app, client, "refresh_inventory", Agent);
-        (await client.PostAsync(Root + "/refresh-inventory/preview", null)).StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
-        preparation.Refreshes.Should().Be(0);
     }
 
     private static void Delegate(IHost app, HttpClient client, string operation, Guid target)
@@ -139,7 +95,7 @@ public sealed class McpOperatorRemoteSupportEndpointTests
                     "https://mcp.dev.example/mcp", "dev", 42, target, "remote-support-test-correlation")));
     }
 
-    private static async Task<IHost> BuildAsync(RecordingAdmission admission, Preparation preparation)
+    private static async Task<IHost> BuildAsync(RecordingAdmission admission)
     {
         return await Host.CreateDefaultBuilder().ConfigureWebHost(web =>
         {
@@ -155,8 +111,6 @@ public sealed class McpOperatorRemoteSupportEndpointTests
                 services.AddSingleton<McpOperatorDelegationTokenService>();
                 services.AddSingleton<IMcpOperatorRouteAdmission>(admission);
                 services.AddSingleton<IClientPresenceRouter>(new TestPresence(new ClientKey(42, Agent)));
-                services.AddSingleton<IRemoteSupportV2PreparationRegistry>(preparation);
-                services.AddSingleton<IMcpOperatorConfirmationService>(new Confirmations());
                 services.AddSingleton(TimeProvider.System);
             });
             web.Configure(app =>
@@ -167,41 +121,6 @@ public sealed class McpOperatorRemoteSupportEndpointTests
         }).StartAsync();
     }
 
-    private sealed class Preparation : IRemoteSupportV2PreparationRegistry
-    {
-        public bool Available { get; init; } = true;
-        public bool CloseChannel { get; init; }
-        public bool HasInventory { get; init; } = true;
-        public int Refreshes { get; private set; }
-        public RemoteSupportTargetInventoryProjection? GetInventory(ClientKey client) => HasInventory ? new(
-            new(2, client.TenantId, client.AgentId, 1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), []),
-            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1)) : null;
-        public RemoteSupportV2CapabilitySnapshot? GetCapabilities(ClientKey client) => Available
-            ? new(client.TenantId, client.AgentId, Guid.NewGuid(), 1, [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1)) : null;
-        public Task RequestInventoryRefreshAsync(ClientKey client, CancellationToken cancellationToken)
-        {
-            Refreshes++;
-            return CloseChannel ? Task.FromException(new ChannelClosedException()) : Task.CompletedTask;
-        }
-        public Task<RemoteSupportPreparedTargetResult> PrepareAsync(ClientKey client, RemoteSupportOperatorBinding binding, RemoteSupportTargetDescriptor target, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<RemoteSupportPreparedTargetResult> PrepareMediaAsync(RemoteSupportSessionKey session, RemoteSupportOperatorBinding binding, RemoteSupportTargetDescriptor target, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public RemoteSupportV2PreparationRegistration Register(ClientKey client, Guid connectionId, ulong epoch, string protocol, IReadOnlyList<string> capabilities) => throw new NotSupportedException();
-        public bool TryReceiveInventory(ClientKey client, RemoteSupportV2InventorySnapshot snapshot) => throw new NotSupportedException();
-        public bool TryCompletePreparation(ClientKey client, RemoteSupportV2PreparedTarget target) => throw new NotSupportedException();
-    }
-
-    private sealed class Confirmations : IMcpOperatorConfirmationService
-    {
-        private readonly Guid _id = Guid.NewGuid();
-        private McpOperatorIdempotencyOutcome? _outcome;
-        private string? _result;
-        public Task<McpOperatorConfirmationPlan> CreatePlanAsync(McpOperatorConfirmationPlanRequest request, CancellationToken cancellationToken) =>
-            Task.FromResult(new McpOperatorConfirmationPlan(new string('p', 32), new string('i', 32), DateTimeOffset.UtcNow.AddMinutes(1), McpOperatorConfirmationClass.RemoteExecution, request.PayloadHash, null));
-        public Task<McpOperatorConfirmationAdmission> ConfirmAsync(McpOperatorConfirmationRequest request, CancellationToken cancellationToken) =>
-            Task.FromResult(new McpOperatorConfirmationAdmission(_outcome is null, _outcome is not null, null, _id, _outcome, _result));
-        public Task CompleteAsync(Guid id, McpOperatorIdempotencyOutcome outcome, string? result, CancellationToken cancellationToken)
-        { _outcome = outcome; _result = result; return Task.CompletedTask; }
-    }
     private sealed class RecordingAdmission(string? recordFailureCode = null) : IMcpOperatorRouteAdmission
     {
         private static readonly Guid PolicyId = Guid.Parse("9252da81-08cf-4f62-a546-241428329d2b");

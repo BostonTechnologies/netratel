@@ -24,10 +24,8 @@ using NetRatel.Akka.Observability;
 using NetRatel.Akka.Configuration;
 using NetRatel.Application.Presence;
 using NetRatel.Application.Agents;
-using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Contracts.FileSystem;
-using NetRatel.Shared.Contracts.RemoteSupport;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -282,91 +280,23 @@ public sealed class GatewayCapabilityEndpointTests
         body.Should().Contain($"\"code\":\"{failureCode}\"");
     }
 
-    [Fact]
-    public async Task RemoteSupportV2Routes_AreRegisteredAndRequireOperatorAuthorization()
+    [Theory]
+    [InlineData("GET", "/capabilities")]
+    [InlineData("GET", "/lifecycle/sessions/7119c607-9607-4c96-8a91-0a36afaab9d5/ice-configuration")]
+    [InlineData("POST", "/lifecycle/sessions")]
+    public async Task RetiredRemoteSupportRequiresOperatorAuthorizationAndReturnsUpgradeRequired(string method, string path)
     {
         using var app = await BuildAppAsync();
-        var client = app.GetTestClient();
-
-        var agentId = Guid.NewGuid();
-        var response = await client.GetAsync($"/api/v2/agents/3/{agentId:D}/remote-support/v2/capabilities");
-
-        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
-
-        var routes = app.Services.GetRequiredService<EndpointDataSource>().Endpoints
-            .OfType<RouteEndpoint>()
-            .Select(endpoint => endpoint.RoutePattern.RawText)
-            .ToArray();
-        routes.Should().Contain("/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v2/capabilities");
-        routes.Should().NotContain("/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/sessions");
-        routes.Should().NotContain("/api/v2/gateway-remote-support/{sessionId}");
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2Lifecycle_KeepsUnknownSessionsNotFoundForAuthorizedOperators()
-    {
-        var agentId = Guid.NewGuid();
-        var sessionId = Guid.NewGuid();
-        using var app = await BuildAppAsync();
-        app.Services.GetRequiredService<V2LifecycleRouter>().ReturnMissingSnapshot = true;
-        var client = app.GetTestClient();
+        using var client = app.GetTestClient();
+        var url = $"/api/v2/agents/3/{Guid.NewGuid():D}/remote-support/v2{path}";
+        using var unauthenticated = await client.SendAsync(new(new HttpMethod(method), url));
+        unauthenticated.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test");
 
-        var response = await client.GetAsync(
-            $"/api/v2/agents/3/{agentId:D}/remote-support/v2/lifecycle/sessions/{sessionId:D}");
-
-        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2Events_UsesTheGreatestCursorAndEmitsOnlyDurableLifecycleStatus()
-    {
-        var agentId = Guid.NewGuid();
-        var sessionId = Guid.NewGuid();
-        using var app = await BuildAppAsync();
-        var client = app.GetTestClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test");
-        client.DefaultRequestHeaders.Add("Last-Event-ID", "2");
-
-        var response = await client.GetAsync($"/api/v2/agents/3/{agentId:D}/remote-support/v2/lifecycle/sessions/{sessionId:D}/events?after=1");
-
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        response.Content.Headers.ContentType!.MediaType.Should().Be("text/event-stream");
-        var body = await response.Content.ReadAsStringAsync();
-        body.Should().Contain("id: 3\n");
-        body.Should().Contain("id: 4\n");
-        body.Should().NotContain("id: 2\n");
-        body.Should().Contain("event: lifecycle_changed\n");
-        body.Should().NotContain("sdp", because: "the SSE adapter only serializes lifecycle/audit contracts");
-        app.Services.GetRequiredService<V2LifecycleRouter>().LastSubscribeCursor.Should().Be(2);
-        app.Services.GetRequiredService<V2LifecycleRouter>().LastResumeCursor.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task RemoteSupportV2IceConfiguration_IsIssuedOnlyForTheCurrentReadySession()
-    {
-        var agentId = Guid.NewGuid();
-        var sessionId = Guid.NewGuid();
-        using var app = await BuildAppAsync();
-        var client = app.GetTestClient();
-        var router = app.Services.GetRequiredService<V2LifecycleRouter>();
-        var requestUri = $"/api/v2/agents/3/{agentId:D}/remote-support/v2/lifecycle/sessions/{sessionId:D}/ice-configuration?generation=1";
-
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test");
-        router.SnapshotState = RemoteSupportV2SessionStates.PreparingTarget;
-        (await client.GetAsync(requestUri)).StatusCode.Should().Be(HttpStatusCode.NotFound);
-
-        router.SnapshotState = RemoteSupportV2SessionStates.ReadyForOffer;
-        router.SnapshotExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1);
-        (await client.GetAsync(requestUri)).StatusCode.Should().Be(HttpStatusCode.NotFound);
-
-        router.SnapshotExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(30);
-        var response = await client.GetAsync(requestUri);
-
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var body = await response.Content.ReadAsStringAsync();
-        body.Should().Contain("turn:turn.example.invalid:3478?transport=udp");
-        body.Should().NotContain("test-shared-secret");
+        using var retired = await client.SendAsync(new(new HttpMethod(method), url));
+        retired.StatusCode.Should().Be(HttpStatusCode.Gone);
+        (await retired.Content.ReadAsStringAsync()).Should().Contain("remote_support_upgrade_required");
+        retired.Headers.CacheControl!.NoStore.Should().BeTrue();
     }
 
     private static async Task<IHost> BuildAppAsync()
@@ -393,21 +323,6 @@ public sealed class GatewayCapabilityEndpointTests
                 services.AddSingleton<IEffectiveAccessService>(provider => provider.GetRequiredService<FileAccess>());
                 services.AddSingleton<FileAgentDirectory>();
                 services.AddSingleton<IAgentManagementService>(provider => provider.GetRequiredService<FileAgentDirectory>());
-                services.AddSingleton<V2LifecycleRouter>();
-                services.AddSingleton<IRemoteSupportLifecycleRouter>(provider => provider.GetRequiredService<V2LifecycleRouter>());
-                services.AddSingleton(TimeProvider.System);
-                services.AddSingleton<IRemoteSupportV2PreparationRegistry, RemoteSupportV2PreparationRegistry>();
-                services.AddSingleton<IRemoteSupportIceConfigurationProvider>(new RemoteSupportIceConfigurationProvider(
-                    Options.Create(new RemoteSupportIceOptions
-                    {
-                        Turn = new RemoteSupportTurnOptions
-                        {
-                            Enabled = true,
-                            Urls = ["turn:turn.example.invalid:3478?transport=udp"],
-                            Realm = "example.invalid",
-                            SharedSecret = "test-shared-secret"
-                        }
-                    }), TimeProvider.System));
                 services.AddSingleton(TimeProvider.System);
                 services.AddSingleton(new NetRatelAkkaOptions());
             });
@@ -419,7 +334,7 @@ public sealed class GatewayCapabilityEndpointTests
                 app.UseEndpoints(endpoints =>
                 {
                     endpoints.MapAgentFileGatewayEndpoints();
-                    endpoints.MapAgentRemoteSupportV2Endpoints();
+                    endpoints.MapRetiredRemoteSupportV2Endpoints();
                 });
             });
         });
@@ -501,46 +416,6 @@ public sealed class GatewayCapabilityEndpointTests
         public Task DisableAsync(int tenantId, Guid agentId, string reason, string actor, CancellationToken ct) => throw new NotSupportedException();
         public Task EnableAsync(int tenantId, Guid agentId, string actor, CancellationToken ct) => throw new NotSupportedException();
         public Task DeleteAsync(int tenantId, Guid agentId, string reason, string actor, CancellationToken ct) => throw new NotSupportedException();
-    }
-
-    private sealed class V2LifecycleRouter : IRemoteSupportLifecycleRouter
-    {
-        public long? LastSubscribeCursor { get; private set; }
-        public long? LastResumeCursor { get; private set; }
-        public string SnapshotState { get; set; } = RemoteSupportV2SessionStates.ReadyForOffer;
-        public DateTimeOffset? SnapshotExpiresAtUtc { get; set; } = DateTimeOffset.UtcNow.AddMinutes(30);
-        public bool ReturnMissingSnapshot { get; set; }
-
-        public Task<RemoteSupportSessionSnapshot> OpenAsync(RemoteSupportOpenSessionCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<RemoteSupportSessionSnapshot?> GetAsync(RemoteSupportSessionKey session, RemoteSupportOperatorBinding operatorBinding, CancellationToken cancellationToken) =>
-            Task.FromResult<RemoteSupportSessionSnapshot?>(ReturnMissingSnapshot ? null : Snapshot(session));
-        public Task<RemoteSupportLifecycleTransitionResult> ControlAsync(RemoteSupportControlCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<RemoteSupportLifecycleTransitionResult> AdvanceAsync(AdvanceRemoteSupportSessionLifecycle command, CancellationToken cancellationToken) => throw new NotSupportedException();
-
-        public Task<RemoteSupportSessionResume?> ResumeAsync(RemoteSupportResumeRequest request, CancellationToken cancellationToken)
-        {
-            LastResumeCursor = request.AfterAuditSequence;
-            var snapshot = Snapshot(request.Session);
-            return Task.FromResult<RemoteSupportSessionResume?>(new(snapshot,
-            [
-                new(RemoteSupportV2ContractVersions.Current, request.Session, 3, Guid.NewGuid(),
-                    RemoteSupportV2AuditEventTypes.LifecycleChanged, "agent", request.Session.AgentId.ToString("D"), Guid.NewGuid(), "accepted", null, DateTimeOffset.UtcNow)
-            ]));
-        }
-
-        public Task<RemoteSupportBrowserEdgeSubscription?> SubscribeAsync(RemoteSupportSessionKey session, RemoteSupportOperatorBinding operatorBinding, long afterAuditSequence, CancellationToken cancellationToken)
-        {
-            LastSubscribeCursor = afterAuditSequence;
-            var events = Channel.CreateBounded<RemoteSupportBrowserLifecycleEvent>(1);
-            events.Writer.TryWrite(new RemoteSupportBrowserLifecycleEvent(4, Snapshot(session), RemoteSupportV2AuditEventTypes.LifecycleChanged));
-            events.Writer.TryComplete();
-            return Task.FromResult<RemoteSupportBrowserEdgeSubscription?>(new(events.Reader, () => ValueTask.CompletedTask));
-        }
-
-        private RemoteSupportSessionSnapshot Snapshot(RemoteSupportSessionKey session) => new(
-            RemoteSupportV2ContractVersions.Current, session, Guid.NewGuid(), new RemoteSupportOperatorBinding("test-admin"),
-            new(RemoteSupportV2TargetKinds.Console), ["view"], SnapshotState, 3,
-            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, SnapshotExpiresAtUtc);
     }
 
     private sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)

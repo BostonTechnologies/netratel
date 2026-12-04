@@ -5,17 +5,21 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Akka.RemoteSupport;
 
-public sealed partial class RemoteSupportSessionActor
+public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
 {
     private static readonly object V3TimerKey = new();
+    private readonly CancellationTokenSource _stopping = new();
+    private RemoteSupportSessionKey? _session;
     private bool _v3HasReservation;
 
-    internal static Props V3Props(
-        IRemoteSupportLifecycleStore legacyStore, IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
-        TimeSpan operationTimeout, bool clustered) =>
-        global::Akka.Actor.Props.Create(() => new RemoteSupportSessionActor(legacyStore, store, policy, operationTimeout, clustered));
+    public ITimerScheduler Timers { get; set; } = null!;
 
-    private void RegisterV3(IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
+    internal static Props V3Props(
+        IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
+        TimeSpan operationTimeout, bool clustered) =>
+        global::Akka.Actor.Props.Create(() => new RemoteSupportSessionActor(store, policy, operationTimeout, clustered));
+
+    private RemoteSupportSessionActor(IRemoteSupportV3LifecycleStore store, IRemoteSupportV3PolicySource policy,
         TimeSpan operationTimeout, bool clustered)
     {
         Context.SetReceiveTimeout(TimeSpan.FromMinutes(2));
@@ -56,7 +60,8 @@ public sealed partial class RemoteSupportSessionActor
         RemoteSupportV3Envelope message, IRemoteSupportV3LifecycleStore store,
         RemoteSupportV3Policy policy, CancellationToken cancellationToken)
     {
-        if (!TryBindSession(message.Session))
+        _session ??= message.Session;
+        if (_session != message.Session)
             return new(RemoteSupportV3Disposition.Rejected);
 
         if (message is OpenRemoteSupportV3ByKey open)
@@ -148,6 +153,13 @@ public sealed partial class RemoteSupportSessionActor
         var delay = deadline - now;
         Timers.StartSingleTimer(V3TimerKey, new V3Deadline(session.Key),
             delay > TimeSpan.Zero ? delay : TimeSpan.FromSeconds(1));
+    }
+
+    protected override void PostStop()
+    {
+        _stopping.Cancel();
+        _stopping.Dispose();
+        base.PostStop();
     }
 
     private sealed record V3Deadline(RemoteSupportSessionKey Session) : INotInfluenceReceiveTimeout;

@@ -139,12 +139,12 @@ public static partial class NetRatelOpenApiCatalog
         ]),
         new(Tag.OperatorRemoteOperations, "/api/v2/mcp/operator/agents/{tenantId:int}/{agentId:guid}/remote-support",
         [
-                new("GET", "/{operation}", "Read remote support state through MCP",
-                    "Returns the supported observation selected by operation under the delegated Client policy."),
-                new("POST", "/refresh-inventory/preview", "Preview remote support inventory refresh through MCP",
-                    "Reviews whether the caller may refresh this Client's remote support inventory."),
-                new("POST", "/refresh-inventory/confirm", "Confirm remote support inventory refresh through MCP",
-                    "Requests the reviewed Client refresh under current policy and plan checks."),
+                new("GET", "/{operation}", "Read Client presence through the compatibility route",
+                    "Use presence under the delegated Client policy. The capabilities and inventory operations return upgrade required."),
+                new("POST", "/refresh-inventory/preview", "Check the retired V2 inventory preview operation",
+                    "Returns upgrade required under the delegated Client policy."),
+                new("POST", "/refresh-inventory/confirm", "Check the retired V2 inventory confirm operation",
+                    "Returns upgrade required under the delegated Client policy."),
         ]),
         new(Tag.OperatorRemoteOperations, "/api/v2/mcp/operator/agents/{tenantId:int}/{agentId:guid}/computer-use",
         [

@@ -43,9 +43,21 @@ WebRTC needs endpoint peer negotiation, NAT traversal, a separately managed rela
 | Malformed packet, over-budget queue, wrong audience, duplicate attach or stale epoch | Refuse the packet or close the affected route. Do not expand buffers or change another session. |
 | Previous Client or server, or V3 switched off | Show upgrade required or disabled. Preserve independent presence, jobs, commands, terminal, files, logs and updates. |
 
-## Source inventory and migration
+## Retired transport
 
-Paths below are relative to `src/NetRatel` unless they are in the repository root.
+The V2 browser negotiation assets, API and Client signalling streams, ICE
+configuration, and Client WebRTC and FFmpeg runtime packages are retired. The
+historical projection and audit records remain readable through the lifecycle
+store. Browser upgrade responses and Client capability negotiation direct
+operators to attended V3. Computer Use keeps its separate permissions and
+existing session-management operations. New Computer Use execution needs an
+independent verified inventory of the exact logged-on user and application.
+[Deployment migration](../deployment/CONFIGURATION.md#upgrade-from-remote-support-v2)
+
+## Historical source inventory
+
+Paths describe the pinned baseline at the start of this ADR and are relative to
+`src/NetRatel` unless they are in the repository root.
 
 | Decision | Source |
 | --- | --- |

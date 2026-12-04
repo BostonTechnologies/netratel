@@ -73,8 +73,8 @@ public sealed record ComputerUseControlRequest(string IdempotencyKey);
 public sealed class ComputerUseOperatorService(
     IMcpOperatorRouteAdmission admission, IMcpOperatorConfirmationService confirmations, IComputerUseSessionStore sessions,
     IComputerUseGateway gateway, IClientPresenceRouter presence, IAgentControlSessionRegistry controls,
-    IRemoteSupportV2PreparationRegistry preparation, IHostEnvironment environment, TimeProvider time,
-    IOptionsMonitor<ComputerUseOptions> options)
+    IHostEnvironment environment, TimeProvider time, IOptionsMonitor<ComputerUseOptions> options,
+    IComputerUseSessionInventory? inventory = null)
 {
     private const string Tool = "netratel_computer_use";
 
@@ -311,12 +311,13 @@ public sealed class ComputerUseOperatorService(
     {
         if (target is null || !target.IsSessionTarget || window && !target.IsWindowTarget || !ComputerUseProviders.IsKnown(provider))
             return "computer_use_target_invalid";
-        var inventory = preparation.GetInventory(new(tenantId, agentId));
-        if (inventory is null || !inventory.IsFresh(time.GetUtcNow()) || inventory.Snapshot.ExpiresAtUtc <= time.GetUtcNow())
-            return "computer_use_inventory_stale";
-        var selected = inventory.Snapshot.Entries.SingleOrDefault(entry => entry.WindowsSessionId == target.WindowsSessionId && entry.UserSidHash == target.UserSidHash);
-        return selected is { IsConnected: true, IsLocked: false, IsWinlogon: false }
-            ? null : "computer_use_session_unavailable";
+        return inventory?.Check(new(tenantId, agentId), target.WindowsSessionId, target.UserSidHash, time.GetUtcNow()) switch
+        {
+            ComputerUseSessionAvailability.Available => null,
+            ComputerUseSessionAvailability.InventoryStale => "computer_use_inventory_stale",
+            ComputerUseSessionAvailability.SessionUnavailable => "computer_use_session_unavailable",
+            _ => "computer_use_provider_unavailable"
+        };
     }
 
     private string? ValidateAct(ComputerUseSessionLease? lease, ComputerUseActRequest request, Context context)
@@ -361,7 +362,7 @@ public sealed class ComputerUseOperatorService(
             "computer_use_target_invalid" or "computer_use_lease_limits_invalid" or "idempotency_key_invalid" or "observation_required" or
                 "unsupported_action" or "action_out_of_bounds" or "unsupported_key" or "invalid_action" or "element_required" or
                 "coordinates_required" or "text_required" or "scroll_axis_required" => 400,
-            "target_offline" or "capability_unavailable" or "computer_use_disabled" => 503,
+            "target_offline" or "capability_unavailable" or "computer_use_disabled" or "computer_use_provider_unavailable" => 503,
             var value when value.StartsWith("computer_use_", StringComparison.Ordinal) || value.StartsWith("confirmation_", StringComparison.Ordinal) || value.StartsWith("idempotency_", StringComparison.Ordinal) => 409,
             _ => 403
         }, title: "Computer use operation was refused.", extensions: new Dictionary<string, object?>

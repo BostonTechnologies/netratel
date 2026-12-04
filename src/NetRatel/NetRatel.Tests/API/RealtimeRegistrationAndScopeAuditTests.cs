@@ -10,10 +10,8 @@ using NetRatel.Akka.Configuration;
 using NetRatel.Application.Commands;
 using NetRatel.Application.Jobs;
 using NetRatel.Application.Presence;
-using NetRatel.Application.RemoteSupport;
 using NetRatel.Application.Services;
 using NetRatel.Application.Telemetry;
-using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Tests.Akka;
 using Xunit;
 
@@ -37,7 +35,6 @@ public sealed class RealtimeRegistrationAndScopeAuditTests
                 services.AddLogging();
                 services.AddSingleton<ICommandPersistenceStore>(new TestCommandPersistenceStore());
                 services.AddSingleton<IJobObservationStore>(new StartupJobPersistenceStore());
-                services.AddSingleton<IRemoteSupportLifecycleStore>(new StartupRemoteSupportLifecycleStore());
                 services.AddSingleton<IClientServicesStore>(new MemoryServicesStore());
                 services.AddSingleton<IClientConnectionEpochStore>(new MemoryConnectionEpochStore());
                 // Monitoring stores own scoped operations and stay dormant in
@@ -169,30 +166,5 @@ public sealed class RealtimeRegistrationAndScopeAuditTests
         public void RecordRecoverySucceeded()
         {
         }
-    }
-
-    private sealed class StartupRemoteSupportLifecycleStore : IRemoteSupportLifecycleStore
-    {
-        public Task<RemoteSupportLifecycleOpenResult> OpenAsync(
-            RemoteSupportOpenSessionCommand command,
-            Guid remoteSupportSessionId,
-            CancellationToken cancellationToken) =>
-            throw new NotSupportedException("This registration fixture does not open sessions.");
-
-        public Task<RemoteSupportSessionSnapshot?> LoadAsync(
-            RemoteSupportSessionKey session,
-            CancellationToken cancellationToken) =>
-            Task.FromResult<RemoteSupportSessionSnapshot?>(null);
-
-        public Task<RemoteSupportLifecycleTransitionResult> TransitionAsync(
-            RemoteSupportLifecycleTransition transition,
-            CancellationToken cancellationToken) =>
-            throw new NotSupportedException("This registration fixture does not transition sessions.");
-
-        public Task<IReadOnlyList<RemoteSupportAuditEvent>> ReadAuditAsync(
-            RemoteSupportSessionKey session,
-            long afterAuditSequence,
-            CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<RemoteSupportAuditEvent>>([]);
     }
 }

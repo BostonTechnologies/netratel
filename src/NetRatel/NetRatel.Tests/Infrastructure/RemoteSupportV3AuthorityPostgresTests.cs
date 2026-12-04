@@ -27,8 +27,8 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
             var open = Request();
             var key = Key(open);
             var policy = new RemoteSupportV3Policy();
-            var props = RemoteSupportSessionActor.V3Props(store, store, new TestPolicySource(() => policy), TimeSpan.FromSeconds(5), clustered: false);
-            var authority = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(store, null, props));
+            var props = RemoteSupportSessionActor.V3Props(store, new TestPolicySource(() => policy), TimeSpan.FromSeconds(5), clustered: false);
+            var authority = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(null, props));
             var start = new OpenRemoteSupportV3ByKey(key, open);
             Task<RemoteSupportV3Result> Ask(RemoteSupportV3Envelope message) =>
                 authority.Ask<RemoteSupportV3Result>(message, TimeSpan.FromSeconds(8), token);

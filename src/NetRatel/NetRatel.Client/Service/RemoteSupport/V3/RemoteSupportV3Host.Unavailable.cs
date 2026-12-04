@@ -19,6 +19,6 @@ internal static class RemoteSupportV3Host
     public static Task<int> RunHelperAsync(string name, CancellationToken token) => Task.FromResult(2);
 
     public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options,
-        bool serviceMode, bool legacyMode, Action<string> log) =>
+        bool serviceMode, Action<string> log) =>
         (null, RemoteSupportV3Readiness.UnsupportedOs);
 }

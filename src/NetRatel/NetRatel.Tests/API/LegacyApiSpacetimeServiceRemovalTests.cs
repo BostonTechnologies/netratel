@@ -95,7 +95,7 @@ public sealed class LegacyApiSpacetimeServiceRemovalTests
     {
         var repositoryRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../../"));
 
-        File.ReadAllText(Path.Combine(repositoryRoot, "src/NetRatel/NetRatel.API/Gateway/AgentRemoteSupportGatewayService.cs"))
+        File.ReadAllText(Path.Combine(repositoryRoot, "src/NetRatel/NetRatel.API/Gateway/AgentRemoteSupportV3Gateways.cs"))
             .Should().NotContain("RemoteSupportShadow");
     }
 

@@ -75,8 +75,6 @@ public sealed class RuntimeInventoryHostIntegrationTests
         "AgentControlGateway/Connect",
         "AgentFileGateway/Connect",
         "AgentLogGateway/Connect",
-        "AgentRemoteSupportGateway/Connect",
-        "AgentRemoteSupportPreparationGateway/Connect",
         "AgentTerminalGateway/Connect"
     ];
 

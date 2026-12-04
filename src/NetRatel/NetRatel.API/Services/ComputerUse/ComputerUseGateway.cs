@@ -4,6 +4,18 @@ using NetRatel.Shared.Contracts.ComputerUse;
 
 namespace NetRatel.API.Services.ComputerUse;
 
+public enum ComputerUseSessionAvailability
+{
+    InventoryStale,
+    SessionUnavailable,
+    Available
+}
+
+public interface IComputerUseSessionInventory
+{
+    ComputerUseSessionAvailability Check(ClientKey client, int windowsSessionId, string userSidHash, DateTimeOffset now);
+}
+
 public interface IComputerUseGateway
 {
     Task<ComputerUseResult> ExecuteAsync(ClientKey client, Guid connectionId, ulong connectionEpoch,

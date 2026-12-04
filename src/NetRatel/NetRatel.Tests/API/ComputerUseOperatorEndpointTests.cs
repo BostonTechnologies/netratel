@@ -68,6 +68,17 @@ public sealed class ComputerUseOperatorEndpointTests
     }
 
     [Fact]
+    public async Task Missing_independent_inventory_reports_provider_unavailable_without_dispatch()
+    {
+        await using var fixture = new Fixture(hasInventory: false);
+        var result = await fixture.Service.ReadTargetAsync(7, Agent, "list_windows", new(Target, "cua_driver"),
+            Context("list_windows"), default);
+        Status(result).Should().Be(503);
+        fixture.Gateway.Commands.Should().BeEmpty();
+        (await fixture.Db.ComputerUseAudits.Select(row => row.Code).ToArrayAsync()).Should().ContainSingle().Which.Should().Be("computer_use_provider_unavailable");
+    }
+
+    [Fact]
     public async Task Pure_view_lease_observes_but_never_accepts_input_or_another_owner()
     {
         await using var fixture = new Fixture();
@@ -132,14 +143,14 @@ public sealed class ComputerUseOperatorEndpointTests
     private static JsonElement Json(IResult result) => JsonSerializer.SerializeToElement(((IValueHttpResult)result).Value, ComputerUseContract.JsonOptions);
     private static string Text(JsonElement value, string name) => value.GetProperty(name).GetString()!;
 
-    private sealed class Fixture(bool enabled = true) : IAsyncDisposable
+    private sealed class Fixture(bool enabled = true, bool hasInventory = true) : IAsyncDisposable
     {
         public OrchestratorDbContext Db { get; } = new(new DbContextOptionsBuilder<OrchestratorDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         public RecordingGateway Gateway { get; } = new();
         public Preparation Preparation { get; } = new();
         private ComputerUseOperatorService? _service;
         public ComputerUseOperatorService Service => _service ??= new(new Admission(), new Confirmations(), new ComputerUseSessionStore(Db), Gateway,
-            new Presence(), new Controls(), Preparation, new Environment(), TimeProvider.System, new Options(enabled));
+            new Presence(), new Controls(), new Environment(), TimeProvider.System, new Options(enabled), hasInventory ? Preparation : null);
         public ValueTask DisposeAsync() => Db.DisposeAsync();
     }
     private sealed class Options(bool enabled) : IOptionsMonitor<ComputerUseOptions>
@@ -230,21 +241,15 @@ public sealed class ComputerUseOperatorEndpointTests
         public Task<PresenceMessageResult> EndSessionAsync(EndGatewayPresenceSession message, CancellationToken ct) => throw new NotSupportedException();
         public Task<ClientPresenceRouteStatus> ProbeAsync(CancellationToken ct) => throw new NotSupportedException();
     }
-    private sealed class Preparation : IRemoteSupportV2PreparationRegistry
+    private sealed class Preparation : IComputerUseSessionInventory
     {
         public bool Stale { get; set; }
-        public RemoteSupportTargetInventoryProjection? GetInventory(ClientKey client)
+
+        public ComputerUseSessionAvailability Check(ClientKey client, int windowsSessionId, string userSidHash, DateTimeOffset now)
         {
-            var now = DateTimeOffset.UtcNow;
-            return new(new(1, client.TenantId, client.AgentId, 1, now, now.AddSeconds(Stale ? -1 : 60),
-                [new(Target.WindowsSessionId, "active", Target.UserSidHash, true, true, false, false, true, true, "fixture")]), now, now.AddSeconds(Stale ? -1 : 60));
+            if (Stale) return ComputerUseSessionAvailability.InventoryStale;
+            return windowsSessionId == Target.WindowsSessionId && userSidHash == Target.UserSidHash
+                ? ComputerUseSessionAvailability.Available : ComputerUseSessionAvailability.SessionUnavailable;
         }
-        public RemoteSupportV2CapabilitySnapshot? GetCapabilities(ClientKey client) => null;
-        public Task RequestInventoryRefreshAsync(ClientKey client, CancellationToken ct) => Task.CompletedTask;
-        public Task<RemoteSupportPreparedTargetResult> PrepareAsync(ClientKey client, RemoteSupportOperatorBinding binding, RemoteSupportTargetDescriptor target, CancellationToken ct) => throw new NotSupportedException();
-        public Task<RemoteSupportPreparedTargetResult> PrepareMediaAsync(RemoteSupportSessionKey session, RemoteSupportOperatorBinding binding, RemoteSupportTargetDescriptor target, CancellationToken ct) => throw new NotSupportedException();
-        public RemoteSupportV2PreparationRegistration Register(ClientKey client, Guid connectionId, ulong epoch, string protocol, IReadOnlyList<string> capabilities) => throw new NotSupportedException();
-        public bool TryReceiveInventory(ClientKey client, RemoteSupportV2InventorySnapshot snapshot) => throw new NotSupportedException();
-        public bool TryCompletePreparation(ClientKey client, RemoteSupportV2PreparedTarget target) => throw new NotSupportedException();
     }
 }

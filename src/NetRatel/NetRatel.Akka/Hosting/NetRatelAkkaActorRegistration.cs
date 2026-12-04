@@ -48,9 +48,6 @@ public sealed class JobRuntimeRegion;
 
 public sealed class JobAggregateRegion;
 
-/// <summary>Marker used for type-safe access to the V2 remote-support authority router.</summary>
-public sealed class RemoteSupportSessionAuthorityRegion;
-
 public enum PresenceAuthorityMode { Durable, ActorOnlyFixture }
 
 public static class NetRatelAkkaActorRegistration
@@ -69,7 +66,6 @@ public static class NetRatelAkkaActorRegistration
             var options = serviceProvider.GetRequiredService<NetRatelAkkaOptions>();
             var commandPersistence = serviceProvider.GetRequiredService<ICommandPersistenceStore>();
             var jobObservations = serviceProvider.GetRequiredService<IJobObservationStore>();
-            var remoteSupportLifecycle = serviceProvider.GetRequiredService<IRemoteSupportLifecycleStore>();
             var remoteSupportV3Store = serviceProvider.GetService<IRemoteSupportV3LifecycleStore>();
             var remoteSupportV3Policy = serviceProvider.GetService<IRemoteSupportV3PolicySource>();
             var servicesStore = serviceProvider.GetRequiredService<IClientServicesStore>();
@@ -130,30 +126,16 @@ public static class NetRatelAkkaActorRegistration
                         JobAggregateCoordinatorActor.Props(serviceProvider.GetRequiredService<IServiceScopeFactory>()),
                         "job-aggregates"));
 
-                    var remoteSupportShardRegion = options.Cluster.IsClustered
-                        ? ClusterSharding.Get(system).Start(
-                            RemoteSupportSessionMessageExtractor.RegionName,
-                            RemoteSupportSessionActor.Props(remoteSupportLifecycle),
-                            ClusterShardingSettings.Create(system),
-                            new RemoteSupportSessionMessageExtractor())
-                        : null;
-                    var remoteSupportRegion = system.ActorOf(
-                        remoteSupportShardRegion is null
-                            ? RemoteSupportSessionRouterActor.Props(remoteSupportLifecycle)
-                            : RemoteSupportSessionRouterActor.Props(remoteSupportLifecycle, remoteSupportShardRegion),
-                        "remote-support-v2-lifecycle");
-                    registry.Register<RemoteSupportSessionAuthorityRegion>(remoteSupportRegion);
-
                     if (remoteSupportV3Store is not null && remoteSupportV3Policy is not null)
                     {
-                        var props = RemoteSupportSessionActor.V3Props(remoteSupportLifecycle, remoteSupportV3Store,
+                        var props = RemoteSupportSessionActor.V3Props(remoteSupportV3Store,
                             remoteSupportV3Policy, options.AskTimeout, options.Cluster.IsClustered);
                         var shard = options.Cluster.IsClustered
                             ? ClusterSharding.Get(system).Start(RemoteSupportV3MessageExtractor.RegionName,
                                 props, ClusterShardingSettings.Create(system), new RemoteSupportV3MessageExtractor())
                             : null;
                         registry.Register<RemoteSupportV3Region>(system.ActorOf(
-                            RemoteSupportSessionRouterActor.V3Props(remoteSupportLifecycle, shard, props), "remote-support-v3-lifecycle"));
+                            RemoteSupportSessionRouterActor.V3Props(shard, props), "remote-support-v3-lifecycle"));
                     }
                 });
         });
@@ -185,10 +167,6 @@ public static class NetRatelAkkaActorRegistration
                 serviceProvider.GetRequiredService<IRequiredActor<JobRuntimeRegion>>(),
                 serviceProvider.GetRequiredService<NetRatelAkkaOptions>().AskTimeout));
         services.AddSingleton<IJobAggregateWakeup, AkkaJobAggregateWakeup>();
-        services.AddSingleton<IRemoteSupportLifecycleRouter>(serviceProvider =>
-            new AkkaRemoteSupportLifecycleRouter(
-                serviceProvider.GetRequiredService<IRequiredActor<RemoteSupportSessionAuthorityRegion>>(),
-                serviceProvider.GetRequiredService<NetRatelAkkaOptions>().AskTimeout));
         services.AddSingleton<IRemoteSupportV3Authority>(serviceProvider =>
             new AkkaRemoteSupportV3Authority(
                 serviceProvider.GetRequiredService<IRequiredActor<RemoteSupportV3Region>>(),
@@ -236,148 +214,6 @@ internal sealed class AkkaClientServicesRouter(IRequiredActor<ClientServicesRegi
     {
         var actor = await region.GetAsync(cancellationToken).ConfigureAwait(false);
         return await actor.Ask<ClientServicesState>(new UpdateClientServiceWatchPolicy(policy), askTimeout, cancellationToken).ConfigureAwait(false);
-    }
-}
-
-internal sealed class AkkaRemoteSupportLifecycleRouter : IRemoteSupportLifecycleRouter
-{
-    private readonly IRequiredActor<RemoteSupportSessionAuthorityRegion> _region;
-    private readonly TimeSpan _askTimeout;
-
-    public AkkaRemoteSupportLifecycleRouter(
-        IRequiredActor<RemoteSupportSessionAuthorityRegion> region,
-        TimeSpan askTimeout)
-    {
-        _region = region;
-        _askTimeout = askTimeout;
-    }
-
-    public async Task<RemoteSupportSessionSnapshot> OpenAsync(
-        RemoteSupportOpenSessionCommand command,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await region.Ask<RemoteSupportSessionSnapshot>(
-                new OpenRemoteSupportSession(command, _askTimeout), _askTimeout, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<RemoteSupportSessionSnapshot?> GetAsync(
-        RemoteSupportSessionKey session,
-        RemoteSupportOperatorBinding operatorBinding,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await region.Ask<RemoteSupportSessionSnapshot?>(
-                new GetRemoteSupportSessionByKey(session, operatorBinding), _askTimeout, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<RemoteSupportLifecycleTransitionResult> ControlAsync(
-        RemoteSupportControlCommand command,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await region.Ask<RemoteSupportLifecycleTransitionResult>(
-                new ControlRemoteSupportSessionByKey(command), _askTimeout, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<RemoteSupportSessionResume?> ResumeAsync(
-        RemoteSupportResumeRequest request,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await region.Ask<RemoteSupportSessionResume?>(
-                new ResumeRemoteSupportSessionByKey(request), _askTimeout, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<RemoteSupportLifecycleTransitionResult> AdvanceAsync(
-        AdvanceRemoteSupportSessionLifecycle command,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await region.Ask<RemoteSupportLifecycleTransitionResult>(
-                new AdvanceRemoteSupportSessionByKey(command), _askTimeout, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<RemoteSupportLifecycleTransitionResult> PrepareMediaAsync(
-        PrepareRemoteSupportMedia command,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await region.Ask<RemoteSupportLifecycleTransitionResult>(
-                new PrepareRemoteSupportMediaByKey(command), _askTimeout, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<RemoteSupportNegotiationIngressResult> NegotiateAsync(
-        RemoteSupportNegotiationIngress command,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await region.Ask<RemoteSupportNegotiationIngressResult>(
-                new ReceiveRemoteSupportNegotiationByKey(command), _askTimeout, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<RemoteSupportBrowserEdgeSubscription?> SubscribeAsync(
-        RemoteSupportSessionKey session,
-        RemoteSupportOperatorBinding operatorBinding,
-        long afterAuditSequence,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        var registration = await region.Ask<RemoteSupportBrowserEdgeLocalRegistration?>(
-                new SubscribeRemoteSupportBrowserEdge(session, operatorBinding, afterAuditSequence, _askTimeout),
-                _askTimeout,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (registration is null)
-        {
-            return null;
-        }
-
-        return new RemoteSupportBrowserEdgeSubscription(
-            registration.Reader,
-            () =>
-            {
-                region.Tell(new UnsubscribeRemoteSupportBrowserEdge(
-                    registration.Session,
-                    registration.EdgeRouteId,
-                    registration.Edge));
-                return ValueTask.CompletedTask;
-            });
-    }
-
-    public async Task<RemoteSupportBrowserNegotiationSubscription?> SubscribeNegotiationAsync(
-        RemoteSupportSessionKey session,
-        RemoteSupportOperatorBinding operatorBinding,
-        CancellationToken cancellationToken)
-    {
-        var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-        var registration = await region.Ask<RemoteSupportBrowserNegotiationEdgeLocalRegistration?>(
-                new SubscribeRemoteSupportBrowserNegotiationEdge(session, operatorBinding, _askTimeout),
-                _askTimeout,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (registration is null)
-        {
-            return null;
-        }
-
-        return new RemoteSupportBrowserNegotiationSubscription(
-            registration.Reader,
-            () =>
-            {
-                region.Tell(new UnsubscribeRemoteSupportBrowserNegotiationEdge(
-                    registration.Session,
-                    registration.EdgeRouteId,
-                    registration.Edge));
-                return ValueTask.CompletedTask;
-            });
     }
 }
 

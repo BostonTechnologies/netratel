@@ -160,7 +160,7 @@ public sealed class ApiEndpointRegistrationSourceTests
             "app.MapHealthEndpoints();",
             "app.MapDocumentationEndpoints();",
             "app.MapAgentGatewayEndpoints();",
-            "app.MapAgentRemoteSupportV2Endpoints();",
+            "app.MapRetiredRemoteSupportV2Endpoints();",
             "app.MapSecretEndpoints();",
             "app.MapPrimaryClientAgentBindingReadEndpoints();",
             "app.MapMcpOperatorPolicyAdministrationEndpoints();",

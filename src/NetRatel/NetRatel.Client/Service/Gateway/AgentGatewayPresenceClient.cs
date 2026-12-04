@@ -47,7 +47,6 @@ public sealed class AgentGatewayPresenceClient(
     Guid? pendingUpdateAttemptId = null,
     bool supportsUninstall = false,
     Func<Action, IDisposable>? subscribeRecoveryNotifications = null,
-    bool remoteDesktopPocEnabled = false,
     string? remoteSupportV3Readiness = null)
 {
     private static readonly TimeSpan DefaultExtensionShutdownTimeout = TimeSpan.FromSeconds(5);
@@ -294,11 +293,6 @@ public sealed class AgentGatewayPresenceClient(
                 hello.Capabilities.Add(RemoteSupportV3Readiness.Capability(remoteSupportV3Readiness));
             if (remoteSupportV3Readiness == RemoteSupportV3Readiness.Ready)
                 hello.Capabilities.Add(RemoteSupportV3Protocol.ViewCapability);
-            if (remoteDesktopPocEnabled)
-            {
-                hello.Capabilities.Add("remote-support-gateway");
-                hello.Capabilities.Add("remote-support-v2-inventory");
-            }
             hello.Capabilities.Add("terminal-gateway");
             hello.TerminalCapability = new TerminalCapability { Supported = true, AvailableShells = { terminalShells } };
             updateHandler?.PopulateHello(hello);

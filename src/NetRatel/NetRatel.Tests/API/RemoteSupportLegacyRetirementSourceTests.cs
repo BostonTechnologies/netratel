@@ -34,20 +34,14 @@ public sealed class RemoteSupportLegacyRetirementSourceTests
 
         cardGrid.Should().Contain("RemoteSupportV3Dialog").And.NotContain("GatewayRemoteSupportDialog");
         gridView.Should().Contain("RemoteSupportV3Dialog").And.NotContain("GatewayRemoteSupportDialog");
-        apiMap.Should().Contain("app.MapAgentRemoteSupportV2Endpoints();");
+        apiMap.Should().Contain("app.MapRetiredRemoteSupportV2Endpoints();");
         apiMap.Should().Contain("app.MapAgentRemoteSupportV3Endpoints();");
         apiMap.Should().NotContain("app.MapRemoteSupportEndpoints();");
 
         var gatewayEndpoints = Read("src/NetRatel/NetRatel.API/Endpoints/RemoteAccess/AgentRemoteSupportGatewayEndpoints.cs");
-        gatewayEndpoints.Should().Contain("/v2/lifecycle/sessions");
-        gatewayEndpoints.Should().Contain("RequireAuthorization(\"RemoteSupportOperator\")");
-        gatewayEndpoints.Should().NotContain("MapPost(\"/sessions\"");
-        gatewayEndpoints.Should().NotContain("/api/v2/gateway-remote-support");
-        gatewayEndpoints.Should().NotContain("IGatewayRemoteSupportSessionRegistry");
-        gatewayEndpoints.Should().NotContain("GetService<IRequiredActor");
-        gatewayEndpoints.Should().Contain("GetRequiredService<IRequiredActor<RemoteSupportSessionAuthorityRegion>>");
-        gatewayEndpoints.Should().Contain("catch (AskTimeoutException)");
-        gatewayEndpoints.Should().Contain("StatusCodes.Status503ServiceUnavailable");
+        gatewayEndpoints.Should().Contain("StatusCodes.Status410Gone");
+        gatewayEndpoints.Should().Contain("remote_support_upgrade_required");
+        gatewayEndpoints.Should().NotContain("IRemoteSupportLifecycleRouter");
     }
 
     private static string Read(string relativePath) => File.ReadAllText(Path.Combine(RepoRoot, relativePath));
