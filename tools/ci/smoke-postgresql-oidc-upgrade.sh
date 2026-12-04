@@ -588,6 +588,7 @@ netratel ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block --no-ask-passw
 SUDOERS
   sudo chmod 0440 /etc/sudoers.d/netratel-upgrade-smoke
   sudo visudo -cf /etc/sudoers.d/netratel-upgrade-smoke >/dev/null
+  # The app copied from the image defaults to container state. Point both services at the native update directory.
   sudo tee "/etc/systemd/system/$client_unit" >/dev/null <<UNIT
 [Unit]
 Description=Disposable NetRatel published Client upgrade smoke
@@ -610,9 +611,11 @@ Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=$native_directory/bundle
 Environment=NetRatel_CREDENTIAL_MACHINE_ID=$upgrade_machine_identity
 Environment=NetRatel_CREDENTIAL_PROTECTION_KEY_FILE=$native_protection_key
 Environment=NetRatel_CLIENT_LOG_DIR=$native_directory/logs
+Environment=NetRatelCLIENT__NetRatel__Logging__MinimumLevel=Information
 Environment=NetRatelCLIENT__Client__ApiBaseUrl=$api_url
 Environment=NetRatelCLIENT__Client__AutoUpdate__Mode=Service
 Environment=NetRatelCLIENT__Client__AutoUpdate__Channel=$update_channel
+Environment=NetRatelCLIENT__Client__AutoUpdate__StateDirectory=/var/lib/netratel/update
 Environment=NetRatelCLIENT__Gateway__Endpoint=https://127.0.0.1:$NETRATEL_GATEWAY_TEST_PORT
 Environment=SSL_CERT_FILE=$smoke_ca_certificate_path
 

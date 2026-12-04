@@ -221,10 +221,10 @@ Branding, or the API deployment options `Branding__SiteUrl` and
 `Branding__GatewayUrl`. Windows, Linux and macOS installers persist both
 addresses, including an explicit same-host gateway. For native Client Docker
 deployments, set `NetRatelCLIENT__Client__ApiBaseUrl` and
-`NetRatelCLIENT__Gateway__Endpoint`. Gateway operations use the configured endpoint. Remote Support
-V2 follows the enrolled Client's advertised capabilities and platform; provider
-handover remains governed by the `RemoteSupport:Handover` policy. Terminal
-support depends on the Client host's available shell/PTY capabilities.
+`NetRatelCLIENT__Gateway__Endpoint`. Gateway operations use the configured
+endpoint. Attended Windows Remote Support V3 requires matching Client, API and
+Web releases. Terminal support depends on the Client host's available shells
+and PTY capabilities.
 
 ### Attended Windows support
 
