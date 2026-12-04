@@ -176,16 +176,19 @@ Support disabled until an instance administrator configures it.
 1. Confirm **Admin → Branding → Site URL** uses the public HTTPS URL operators
    use to open NetRatel. The standard HTTPS Compose install supplies this URL.
 2. Open **Tenants → Edit tenant → Remote Support** as an instance administrator.
-   Select **View only** or **View and request control**, then **Save tenant access**.
-3. Choose **Selected devices only** for per-device opt-in. Set **Device access**
-   to **View only** or **View and request control** on each approved device.
-   Devices using the tenant default have Remote Support disabled in this mode.
-4. Wait for the Windows Client's authenticated support connection and session
-   inventory in Fleet.
+   Choose **All devices · View only** or **All devices · View and request control**
+   to apply that access to every eligible device in the tenant. The beta.28
+   policy continues to use saved device restrictions until an administrator
+   chooses a new scope.
+3. For a limited rollout, choose **Selected devices only**. Pick **View only**
+   or **View and request control**, select the approved devices by name in the
+   node picker, and edit the selection as needed.
+4. Choose **Save tenant access** and wait for the Windows Client's authenticated
+   support connection and session inventory in Fleet.
 
 When Fleet reports a disabled policy, an instance administrator can open
-**Remote Support settings** in the device's support dialog. The dialog opens
-the tenant setting and the exact device, then checks readiness after each save.
+**Remote Support settings** in the device's support dialog. The editor shows the
+device's effective access and checks readiness after each save.
 
 Use one API replica, one viewer per session and an unlocked, connected Windows
 desktop. The view has a two-minute consent window, a 30-minute session limit and

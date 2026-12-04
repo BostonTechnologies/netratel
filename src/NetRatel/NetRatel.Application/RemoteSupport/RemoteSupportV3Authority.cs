@@ -76,16 +76,21 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
     public bool AllowsView => IsValid && Mode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl;
     public bool AllowsControl => IsValid && Mode == RemoteSupportAccessMode.AttendedControl;
 
+    public static bool IsDeviceMode(RemoteSupportAccessMode mode) => mode is
+        RemoteSupportAccessMode.Disabled or RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl;
+
     public static RemoteSupportAccessMode EffectiveMode(RemoteSupportAccessMode tenant, RemoteSupportAccessMode? device)
     {
-        if (!Enum.IsDefined(tenant) ||
-            device is { } mode && (!Enum.IsDefined(mode) || mode == RemoteSupportAccessMode.SelectedDevicesOnly))
+        if (!Enum.IsDefined(tenant) || device is { } mode && !IsDeviceMode(mode))
             return RemoteSupportAccessMode.Disabled;
 
-        if (tenant == RemoteSupportAccessMode.SelectedDevicesOnly)
-            return device ?? RemoteSupportAccessMode.Disabled;
-
-        return (RemoteSupportAccessMode)Math.Min((short)tenant, (short)(device ?? tenant));
+        return tenant switch
+        {
+            RemoteSupportAccessMode.AllDevicesViewOnly => RemoteSupportAccessMode.ViewOnly,
+            RemoteSupportAccessMode.AllDevicesAttendedControl => RemoteSupportAccessMode.AttendedControl,
+            RemoteSupportAccessMode.SelectedDevicesOnly => device ?? RemoteSupportAccessMode.Disabled,
+            _ => (RemoteSupportAccessMode)Math.Min((short)tenant, (short)(device ?? tenant))
+        };
     }
 }
 

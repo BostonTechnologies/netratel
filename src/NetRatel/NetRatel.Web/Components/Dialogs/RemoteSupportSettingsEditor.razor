@@ -1,6 +1,7 @@
 @using System.Net
 @using System.Net.Http.Json
 @using NetRatel.Shared.Contracts.RemoteSupport
+@using NetRatel.Web.Components.Pages.Jobs
 @inject IHttpClientFactory Clients
 
 <MudStack Spacing="3">
@@ -22,48 +23,32 @@
         {
             <MudAlert Dense="true" Severity="Severity.Warning">Attended Remote Support requires one API replica.</MudAlert>
         }
+        @if (AgentId is not null && _settings.Devices.SingleOrDefault(device => device.AgentId == AgentId) is { } target)
+        {
+            <MudText Typo="Typo.body2">@target.Name · Effective access is @Label(target.EffectiveMode)</MudText>
+        }
+
         <MudSelect T="RemoteSupportAccessMode" Label="Tenant access" @bind-Value="_tenantMode" Disabled="_busy"
                    HelperText="@TenantModeHelp">
-            @foreach (var mode in Enum.GetValues<RemoteSupportAccessMode>())
+            @if (_settings.TenantMode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl)
             {
-                <MudSelectItem Value="mode">@Label(mode)</MudSelectItem>
+                <MudSelectItem Value="_settings.TenantMode">@Label(_settings.TenantMode) (existing policy)</MudSelectItem>
             }
+            <MudSelectItem Value="RemoteSupportAccessMode.Disabled">Disabled</MudSelectItem>
+            <MudSelectItem Value="RemoteSupportAccessMode.AllDevicesViewOnly">All devices · View only</MudSelectItem>
+            <MudSelectItem Value="RemoteSupportAccessMode.AllDevicesAttendedControl">All devices · View and request control</MudSelectItem>
+            <MudSelectItem Value="RemoteSupportAccessMode.SelectedDevicesOnly">Selected devices only</MudSelectItem>
         </MudSelect>
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || _tenantMode == _settings.TenantMode)"
-                   OnClick="SaveTenantAsync">Save tenant access</MudButton>
-
-        <MudDivider />
-        @if (AgentId is null)
+        @if (_tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly)
         {
-            <MudTextField @bind-Value="_search" Immediate="true" MaxLength="128" Label="Find a device" Disabled="_busy" />
-            <MudButton Variant="Variant.Outlined" Disabled="_busy" OnClick="SearchAsync">Search devices</MudButton>
-            <MudSelect T="Guid?" Label="Device" Value="_selectedId" ValueChanged="SelectDevice" Disabled="@(_busy || _settings.Devices.Count == 0)">
-                @foreach (var device in _settings.Devices)
-                {
-                    <MudSelectItem Value="@((Guid?)device.AgentId)">@device.Name</MudSelectItem>
-                }
+            <MudSelect T="RemoteSupportAccessMode" Label="Selected device access" @bind-Value="_selectedAccess" Disabled="_busy">
+                <MudSelectItem Value="RemoteSupportAccessMode.ViewOnly">View only</MudSelectItem>
+                <MudSelectItem Value="RemoteSupportAccessMode.AttendedControl">View and request control</MudSelectItem>
             </MudSelect>
+            <JobNodePicker TenantId="TenantId" @bind-Value="_selectedDevices" AlwaysExpanded="true" Disabled="_busy" />
         }
-        @if (SelectedDevice is { } selected)
-        {
-            @if (AgentId is not null)
-            {
-                <MudText Typo="Typo.subtitle2">@selected.Name</MudText>
-            }
-            <MudSelect T="RemoteSupportAccessMode?" Label="Device access" @bind-Value="_deviceMode" Disabled="_busy"
-                       HelperText="@($"Effective access is {Label(selected.EffectiveMode)}")">
-                <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)null)">Use tenant default</MudSelectItem>
-                <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)RemoteSupportAccessMode.Disabled)">Disabled</MudSelectItem>
-                <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)RemoteSupportAccessMode.ViewOnly)">View only</MudSelectItem>
-                <MudSelectItem T="RemoteSupportAccessMode?" Value="@((RemoteSupportAccessMode?)RemoteSupportAccessMode.AttendedControl)">View and request control</MudSelectItem>
-            </MudSelect>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || _deviceMode == selected.Mode)"
-                       OnClick="SaveDeviceAsync">Save device access</MudButton>
-        }
-        else if (AgentId is not null)
-        {
-            <MudAlert Dense="true" Severity="Severity.Warning">This device is no longer available in the tenant.</MudAlert>
-        }
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !HasChanges)"
+                   OnClick="SaveAsync">Save tenant access</MudButton>
     }
 </MudStack>
 
@@ -74,46 +59,25 @@
 
     private RemoteSupportSettings? _settings;
     private RemoteSupportAccessMode _tenantMode;
-    private RemoteSupportAccessMode? _deviceMode;
-    private Guid? _selectedId;
-    private string? _search;
+    private RemoteSupportAccessMode _selectedAccess;
+    private IReadOnlyList<Guid> _selectedDevices = [];
     private string? _message;
     private Severity _severity;
     private bool _busy;
-    private RemoteSupportDeviceSettings? SelectedDevice => _settings?.Devices.SingleOrDefault(device => device.AgentId == _selectedId);
     private string Path => $"/api/v2/tenants/{TenantId}/remote-support/settings";
     private string TenantModeHelp => _tenantMode switch
     {
-        RemoteSupportAccessMode.SelectedDevicesOnly => "Only devices with explicit access can request attended support.",
-        RemoteSupportAccessMode.Disabled when AgentId is not null => "Choose Selected devices only to configure access per device.",
-        RemoteSupportAccessMode.Disabled => "All devices in this tenant are disabled for Remote Support.",
-        _ => "Devices inherit this access by default. Windows consent is required for every session."
+        RemoteSupportAccessMode.SelectedDevicesOnly => "Choose the devices that can use attended support.",
+        RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl => "Devices inherit this access. Saved device restrictions still apply.",
+        _ => "Windows consent is required for every attended session."
     };
+    private bool HasChanges => _settings is { } settings && (_tenantMode != settings.TenantMode ||
+        _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly &&
+        (_selectedAccess != settings.SelectedAccess || !_selectedDevices.ToHashSet().SetEquals(settings.SelectedAgentIds)));
 
-    protected override Task OnInitializedAsync() => SearchAsync();
-
-    private void SelectDevice(Guid? id)
-    {
-        _selectedId = id;
-        _deviceMode = SelectedDevice?.Mode;
-    }
-
-    private async Task ReadAsync()
-    {
-        var path = AgentId is { } agentId ? $"{Path}?agentId={agentId:D}"
-            : string.IsNullOrWhiteSpace(_search) ? Path : $"{Path}?search={Uri.EscapeDataString(_search.Trim())}";
-        _settings = await Clients.CreateClient("OrchestratorApi").GetFromJsonAsync<RemoteSupportSettings>(path);
-        if (_settings is null) return;
-        _tenantMode = _settings.TenantMode;
-        if (AgentId is not null) _selectedId = AgentId;
-        if (SelectedDevice is null) _selectedId = null;
-        _deviceMode = SelectedDevice?.Mode;
-    }
-
-    private async Task SearchAsync()
+    protected override async Task OnInitializedAsync()
     {
         _busy = true;
-        _message = null;
         try { await ReadAsync(); }
         catch (HttpRequestException error)
         {
@@ -124,23 +88,40 @@
         finally { _busy = false; }
     }
 
-    private Task SaveTenantAsync() => _settings is { } settings
-        ? SaveAsync(new(null, _tenantMode, settings.TenantMode)) : Task.CompletedTask;
-
-    private Task SaveDeviceAsync() => SelectedDevice is { } device
-        ? SaveAsync(new(device.AgentId, _deviceMode, device.Mode)) : Task.CompletedTask;
-
-    private async Task SaveAsync(UpdateRemoteSupportSettings request)
+    private async Task ReadAsync()
     {
+        var path = AgentId is { } agentId ? $"{Path}?agentId={agentId:D}" : Path;
+        using var client = Clients.CreateClient("OrchestratorApi");
+        _settings = await client.GetFromJsonAsync<RemoteSupportSettings>(path);
+        if (_settings is null) return;
+        _tenantMode = _settings.TenantMode;
+        _selectedAccess = _settings.SelectedAccess;
+        _selectedDevices = _settings.SelectedAgentIds;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_settings is not { } settings || !HasChanges) return;
+        var request = new UpdateRemoteSupportSettings(null, _tenantMode, settings.TenantMode)
+        {
+            Selection = _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly
+                ? new(_selectedAccess, _selectedDevices, settings.TenantVersion) : null
+        };
         _busy = true;
         _message = null;
         try
         {
-            using var response = await Clients.CreateClient("OrchestratorApi").PutAsJsonAsync(Path, request);
+            using var client = Clients.CreateClient("OrchestratorApi");
+            using var response = await client.PutAsJsonAsync(Path, request);
             if (response.StatusCode == HttpStatusCode.Conflict)
             {
                 await ReadAsync();
                 Show("Settings could not be applied. Review the current policy and prerequisites.", Severity.Warning);
+                return;
+            }
+            if (response.StatusCode == HttpStatusCode.NotFound && request.Selection is not null)
+            {
+                Show("A selected device is no longer available in this tenant. Review the selection.", Severity.Warning);
                 return;
             }
             response.EnsureSuccessStatusCode();
@@ -162,7 +143,6 @@
     {
         RemoteSupportAccessMode.AttendedControl => "View and request control",
         RemoteSupportAccessMode.ViewOnly => "View only",
-        RemoteSupportAccessMode.SelectedDevicesOnly => "Selected devices only",
         _ => "Disabled"
     };
 }

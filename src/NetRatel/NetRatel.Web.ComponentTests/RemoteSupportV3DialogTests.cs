@@ -1,11 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
 using Bunit;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using MudBlazor.Services;
+using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Web.Components.Dialogs;
+using NetRatel.Web.Components.Pages.Jobs;
 using NetRatel.Web.Services.Access;
 using NetRatel.Web.Services.RemoteSupport;
 using Xunit;
@@ -23,6 +26,29 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Services.AddSingleton<IHttpClientFactory>(_clients);
         Services.AddScoped<IAccessAdministrationApiService, AccessAdministrationApiService>();
         Services.AddScoped<RemoteSupportV3ApiService>();
+    }
+
+    [Fact]
+    public async Task Selected_tenant_access_uses_the_HA_node_picker_and_saves_the_named_selection()
+    {
+        _clients.TargetId = Guid.NewGuid();
+        var editor = Render<RemoteSupportSettingsEditor>(parameters => parameters.Add(component => component.TenantId, 7));
+        Assert.Empty(editor.FindComponents<JobNodePicker>());
+        await editor.InvokeAsync(() => editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.ValueChanged
+            .InvokeAsync(RemoteSupportAccessMode.SelectedDevicesOnly));
+
+        var picker = editor.FindComponent<JobNodePicker>();
+        Assert.Contains("Fixture managed device", picker.Find("[aria-label='Select Fixture managed device']").TextContent);
+        await editor.InvokeAsync(() => picker.FindComponent<MudChipSet<Guid>>().Instance.SelectedValuesChanged
+            .InvokeAsync(new[] { _clients.TargetId }));
+        await editor.FindAll("button").Single(button => button.TextContent.Trim() == "Save tenant access")
+            .ClickAsync(new MouseEventArgs());
+
+        var saved = Assert.IsType<UpdateRemoteSupportSettings>(_clients.Update);
+        Assert.Equal(RemoteSupportAccessMode.SelectedDevicesOnly, saved.Mode);
+        var selection = Assert.IsType<RemoteSupportDeviceSelection>(saved.Selection);
+        Assert.Equal(_clients.TargetId, Assert.Single(selection.AgentIds));
+        Assert.Equal(3, selection.ExpectedTenantVersion);
     }
 
     [Theory]
@@ -50,7 +76,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         }
 
         Assert.NotNull(button);
-        await button.ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
+        await button.ClickAsync(new MouseEventArgs());
         provider.WaitForAssertion(() =>
         {
             Assert.NotNull(provider.FindComponent<RemoteSupportSettingsEditor>());
@@ -59,13 +85,13 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             Assert.DoesNotContain("Find a device", provider.Markup);
         });
 
-        await provider.InvokeAsync(() => provider.FindComponent<MudSelect<RemoteSupportAccessMode?>>().Instance.ValueChanged
-            .InvokeAsync(RemoteSupportAccessMode.AttendedControl));
-        await provider.FindAll("button").Single(button => button.TextContent.Trim() == "Save device access")
-            .ClickAsync(new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
+        await provider.InvokeAsync(() => provider.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.ValueChanged
+            .InvokeAsync(RemoteSupportAccessMode.AllDevicesAttendedControl));
+        await provider.FindAll("button").Single(button => button.TextContent.Trim() == "Save tenant access")
+            .ClickAsync(new MouseEventArgs());
         provider.WaitForAssertion(() =>
         {
-            Assert.Equal(new(_clients.TargetId, RemoteSupportAccessMode.AttendedControl, null), _clients.Update);
+            Assert.Equal(new(null, RemoteSupportAccessMode.AllDevicesAttendedControl, RemoteSupportAccessMode.Disabled), _clients.Update);
             Assert.Contains("Effective access is View and request control", provider.Markup);
             Assert.Single(provider.FindAll("[data-test='request-support-view']"));
         });
@@ -142,6 +168,9 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                     return new(HttpStatusCode.OK) { Content = new StringContent(string.Empty) };
                 if (uri.AbsolutePath == "/api/v2/access/self")
                     return Json(new EffectiveAccessSummaryDto("operator", state.IsAdministrator, []));
+                if (uri.AbsolutePath == "/api/v2/tenants/7/job-targets/nodes")
+                    return Json(new JobNodePageDto([new(state.TargetId, "Fixture managed device", "Fixture managed device",
+                        null, [], "Win32NT", "X64", null, true, true, null)], 1, 25, 1, null));
                 if (uri.AbsolutePath == "/api/v2/tenants/7/remote-support/settings")
                 {
                     if (request.Method == HttpMethod.Put)
@@ -150,10 +179,15 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                         return new(HttpStatusCode.NoContent);
                     }
 
-                    Assert.Equal($"?agentId={state.TargetId:D}", uri.Query);
-                    var mode = state.Update?.Mode;
-                    return Json(new RemoteSupportSettings(RemoteSupportAccessMode.SelectedDevicesOnly, true, true,
-                        [new(state.TargetId, "Fixture managed device", mode, mode ?? RemoteSupportAccessMode.Disabled)]));
+                    if (!string.IsNullOrEmpty(uri.Query)) Assert.Equal($"?agentId={state.TargetId:D}", uri.Query);
+                    var mode = state.Update?.Mode ?? RemoteSupportAccessMode.Disabled;
+                    var effective = mode == RemoteSupportAccessMode.AllDevicesAttendedControl
+                        ? RemoteSupportAccessMode.AttendedControl : RemoteSupportAccessMode.Disabled;
+                    return Json(new RemoteSupportSettings(mode, true, true,
+                        [new(state.TargetId, "Fixture managed device", null, effective)])
+                    {
+                        TenantVersion = 3, SelectedAgentIds = state.Update?.Selection?.AgentIds ?? []
+                    });
                 }
 
                 Assert.EndsWith("/inventory", uri.AbsolutePath);

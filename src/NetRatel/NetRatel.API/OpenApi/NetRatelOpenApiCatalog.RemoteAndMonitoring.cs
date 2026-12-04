@@ -105,9 +105,9 @@ public static partial class NetRatelOpenApiCatalog
         new(Tag.RemoteSupport, "/api/v2/tenants/{tenantId:int}/remote-support/settings",
         [
             new("GET", "", "Read attended Remote Support settings",
-                "Returns the selected tenant's policy, supported topology, HTTPS setup status and up to 50 scoped devices. Interactive instance administrators can filter by device name or exact agentId."),
+                "Returns the selected tenant's policy, supported topology, HTTPS setup status and up to 50 scoped devices. Interactive instance administrators can filter by friendly name, hostname or exact agentId."),
             new("PUT", "", "Save attended Remote Support settings",
-                "Sets the tenant or device policy. SelectedDevicesOnly is a tenant mode that enables only explicitly configured devices. A null device mode inherits the tenant default. Supply the current mode to detect concurrent edits. Requires an interactive instance administrator."),
+                "Sets the attended policy for all eligible devices or a selected set. For SelectedDevicesOnly, supply the exact agent IDs, access level and expected tenant version. Individual device modes remain available for existing policy callers. Requires an interactive instance administrator."),
         ]),
         new(Tag.RemoteSupport, "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3",
         [
