@@ -76,8 +76,8 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     }
 
     function clearFrame(preserveApproval = false) {
-        if (preserveApproval) control?.releaseRunning();
-        else control?.release();
+        if (preserveApproval) control?.pause();
+        else control?.release('unavailable');
         rendered = undefined;
         paint?.cancel();
         queued = undefined;
@@ -305,6 +305,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
             firstFrame ??= lastRender - frame.peer.attachedAt;
             renderedFrames++;
             report('connected');
+            control?.rendered();
         } catch {
             lost(frame.peer);
         } finally {
@@ -372,6 +373,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     const immersiveExit = viewer.querySelector('[data-immersive-exit]');
 
     function toggleFullscreen() {
+        control?.pause();
         const wasExpanded = viewer.classList.contains('support-workspace-expanded');
         viewer.classList.remove('support-workspace-expanded');
         if (document.fullscreenElement !== viewer && wasExpanded) return;
@@ -381,11 +383,13 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     }
 
     function exitImmersive() {
+        control?.pause();
         viewer.classList.remove('support-immersive');
         immersiveEnter?.focus();
     }
 
     function enterImmersive() {
+        control?.pause();
         viewer.classList.add('support-immersive');
         immersiveExit?.focus();
         if (document.fullscreenElement === viewer) return;
@@ -396,6 +400,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     }
 
     function fullscreenChanged() {
+        control?.pause();
         if (document.fullscreenElement === viewer) {
             viewer.classList.remove('support-workspace-expanded');
         } else if (viewer.classList.contains('support-immersive')) {

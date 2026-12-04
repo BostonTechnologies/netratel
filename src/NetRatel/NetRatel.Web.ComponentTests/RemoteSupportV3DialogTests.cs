@@ -34,6 +34,11 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         _clients.TargetId = Guid.NewGuid();
         var editor = Render<RemoteSupportSettingsEditor>(parameters => parameters.Add(component => component.TenantId, 7));
         Assert.Empty(editor.FindComponents<JobNodePicker>());
+        Assert.True(editor.Find("button[aria-label='Save tenant access']").HasAttribute("disabled"));
+        var tenant = editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance;
+        Assert.Equal(Variant.Outlined, tenant.Variant);
+        Assert.Equal(Margin.Dense, tenant.Margin);
+        Assert.True(tenant.Dense);
         await editor.InvokeAsync(() => editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.ValueChanged
             .InvokeAsync(RemoteSupportAccessMode.SelectedDevicesOnly));
 
@@ -41,14 +46,16 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.Contains("Fixture managed device", picker.Find("[aria-label='Select Fixture managed device']").TextContent);
         await editor.InvokeAsync(() => picker.FindComponent<MudChipSet<Guid>>().Instance.SelectedValuesChanged
             .InvokeAsync(new[] { _clients.TargetId }));
-        await editor.FindAll("button").Single(button => button.TextContent.Trim() == "Save tenant access")
-            .ClickAsync(new MouseEventArgs());
+        var save = editor.Find("button[aria-label='Save tenant access']");
+        Assert.False(save.HasAttribute("disabled"));
+        await save.ClickAsync(new MouseEventArgs());
 
         var saved = Assert.IsType<UpdateRemoteSupportSettings>(_clients.Update);
         Assert.Equal(RemoteSupportAccessMode.SelectedDevicesOnly, saved.Mode);
         var selection = Assert.IsType<RemoteSupportDeviceSelection>(saved.Selection);
         Assert.Equal(_clients.TargetId, Assert.Single(selection.AgentIds));
         Assert.Equal(3, selection.ExpectedTenantVersion);
+        Assert.True(editor.Find("button[aria-label='Save tenant access']").HasAttribute("disabled"));
     }
 
     [Theory]
@@ -87,8 +94,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
 
         await provider.InvokeAsync(() => provider.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.ValueChanged
             .InvokeAsync(RemoteSupportAccessMode.AllDevicesAttendedControl));
-        await provider.FindAll("button").Single(button => button.TextContent.Trim() == "Save tenant access")
-            .ClickAsync(new MouseEventArgs());
+        await provider.Find("button[aria-label='Save tenant access']").ClickAsync(new MouseEventArgs());
         provider.WaitForAssertion(() =>
         {
             Assert.Equal(new(null, RemoteSupportAccessMode.AllDevicesAttendedControl, RemoteSupportAccessMode.Disabled), _clients.Update);

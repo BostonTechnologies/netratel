@@ -79,7 +79,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.EvaluateAsync("() => approveControl()");
         await page.WaitForFunctionAsync("() => controlState === 'approved'");
         Assert.Equal(0, await page.EvaluateAsync<int>("() => sockets[1].messages.length"));
-        await page.EvaluateAsync("() => { visibility(false); resume(2); }");
+        await page.EvaluateAsync("() => { visibility(false); window.dispatchEvent(new Event('focus')); resume(2); }");
         Assert.Equal(0, await page.EvaluateAsync<int>("() => sockets[1].messages.length"));
         await page.EvaluateAsync("() => frame(1, 2)");
         await page.WaitForFunctionAsync("() => controlState === 'active'");
@@ -92,15 +92,59 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.WaitForFunctionAsync("() => inputEvents(2).length === 1 && inputEvents(3).length === 1");
         Assert.Equal(32768, await page.EvaluateAsync<int>("() => inputEvents(2)[0].getInt32(24, true)"));
         Assert.Equal(32768, await page.EvaluateAsync<int>("() => inputEvents(2)[0].getInt32(28, true)"));
+    }
+
+    [Fact]
+    public async Task Active_control_pauses_held_input_on_blur_and_resumes_after_a_new_render_and_native_ack()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await OpenHarnessAsync(page);
+        await page.WaitForFunctionAsync("() => viewerState === 'connected'");
+        await page.EvaluateAsync("() => frame(1, 1)");
+        await page.WaitForFunctionAsync("() => acknowledgements().length === 1");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Request control" }).ClickAsync();
+        await page.WaitForFunctionAsync("() => controlState === 'pending' && sockets.length === 2");
+        await page.EvaluateAsync("() => { approveControl(); frame(1, 2); }");
+        await page.WaitForFunctionAsync("() => controlState === 'active'");
+
+        await page.Locator("canvas").HoverAsync();
+        await page.Mouse.DownAsync();
+        await page.WaitForFunctionAsync("() => inputEvents(2).length === 1");
+        await page.EvaluateAsync("() => { holdInputAcks = true; }");
         await page.Keyboard.DownAsync("a");
         await page.WaitForFunctionAsync("() => inputEvents(6).length === 1");
-        await page.EvaluateAsync("() => window.dispatchEvent(new Event('blur'))");
-        await page.WaitForFunctionAsync("() => controlState === 'view' && sockets[1].readyState === 2");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Fullscreen workspace" }).FocusAsync();
+        await page.WaitForFunctionAsync("() => controlState === 'paused' && inputEvents(9).length === 1 && sockets[1].readyState === 1");
+        Assert.Equal(0, await page.EvaluateAsync<int>("() => Number(inputEvents(9)[0].getBigInt64(8, true))"));
         await page.Keyboard.UpAsync("a");
-        Assert.Equal(0, await page.EvaluateAsync<int>("() => inputEvents(7).length"));
-        await page.EvaluateAsync("() => frame(1, 3)");
-        await page.WaitForFunctionAsync("() => acknowledgements().length === 3");
-        Assert.Equal(2, await page.EvaluateAsync<int>("() => sockets.length"));
+        await page.Mouse.UpAsync();
+        Assert.Equal(0, await page.EvaluateAsync<int>("() => inputEvents(7).length + inputEvents(3).length"));
+        await page.EvaluateAsync("() => acknowledgeHeldInput()");
+
+        await page.EvaluateAsync("() => { window.dispatchEvent(new Event('blur')); visibility(true); }");
+        await page.WaitForFunctionAsync("() => viewerState === 'paused'");
+        await page.Locator(".support-viewport").FocusAsync();
+        await page.EvaluateAsync("() => { visibility(false); window.dispatchEvent(new Event('focus')); resume(2); }");
+        Assert.Equal("paused", await page.EvaluateAsync<string>("() => controlState"));
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => inputEvents(10).length"));
+        await page.EvaluateAsync("() => { holdActivationAck = true; frame(1, 3); }");
+        await page.WaitForFunctionAsync("() => controlState === 'resuming' && inputEvents(10).length === 2");
+        await page.Keyboard.PressAsync("b");
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => inputEvents(6).length"));
+        await page.EvaluateAsync("() => acknowledgeActivation()");
+        await page.WaitForFunctionAsync("() => controlState === 'active'");
+        await page.Keyboard.PressAsync("b");
+        await page.WaitForFunctionAsync("() => inputEvents(6).length === 2 && inputEvents(7).length === 1");
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => controlTicketCount"));
+
+        await page.Locator("canvas").DispatchEventAsync("pointercancel");
+        await page.WaitForFunctionAsync("() => controlState === 'paused' && inputEvents(9).length === 2");
+        await page.EvaluateAsync("() => { holdActivationAck = false; frame(1, 4); }");
+        await page.WaitForFunctionAsync("() => controlState === 'active'");
+        await page.EvaluateAsync("() => sockets[1].onclose({code: 1006})");
+        await page.WaitForFunctionAsync("() => controlState === 'unavailable'");
+        Assert.Equal("connected", await page.EvaluateAsync<string>("() => viewerState"));
     }
 
     private static async Task OpenHarnessAsync(IPage page)
@@ -130,7 +174,15 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         </section>
         <script type="module">
         import { open } from './viewer.js';
-        Object.assign(window, { sockets: [], viewerState: '', controlState: '', haltPaint: false, failNextTicket: false, ticketCount: 0 });
+        Object.assign(window, { sockets: [], viewerState: '', controlState: '', haltPaint: false, failNextTicket: false,
+            ticketCount: 0, controlTicketCount: 0, holdActivationAck: false, holdInputAcks: false });
+        let activationAck;
+        const heldInputAcks = [];
+        window.acknowledgeActivation = () => activationAck();
+        window.acknowledgeHeldInput = () => {
+            holdInputAcks = false;
+            for (const ack of heldInputAcks.splice(0)) ack();
+        };
         let hidden = false;
         Object.defineProperty(document, 'hidden', { get: () => hidden });
         window.visibility = value => { hidden = value; document.dispatchEvent(new Event('visibilitychange')); };
@@ -153,7 +205,10 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
                     if (this.control) {
                         const ack = new DataView(new ArrayBuffer(8));
                         ack.setBigInt64(0, message.getBigInt64(0, true), true);
-                        queueMicrotask(() => this.onmessage?.({ data: ack.buffer }));
+                        const acknowledge = () => this.onmessage?.({ data: ack.buffer });
+                        if (holdInputAcks) heldInputAcks.push(acknowledge);
+                        else if (holdActivationAck && message.getUint8(36) === 10) activationAck = acknowledge;
+                        else queueMicrotask(acknowledge);
                     }
                 }
             }
@@ -165,7 +220,12 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         sample.getContext('2d').fillRect(0, 0, 32, 16);
         const jpeg = Uint8Array.from(atob(sample.toDataURL('image/jpeg').split(',')[1]), c => c.charCodeAt(0));
         function receive(buffer) { sockets.filter(s => !s.control).at(-1).onmessage({ data: buffer }); }
-        window.approveControl = () => sockets.find(s => s.control).onmessage({ data: new TextEncoder().encode('NRC3').buffer });
+        window.approveControl = () => {
+            const approval = new DataView(new ArrayBuffer(8));
+            approval.setUint32(0, 0x4e524333);
+            approval.setUint32(4, 300000, true);
+            sockets.find(s => s.control).onmessage({ data: approval.buffer });
+        };
         window.inputEvents = kind => sockets.filter(s => s.control).flatMap(s => s.messages).filter(p => p.getUint8(36) === kind);
         window.frame = (epoch, sequence) => {
             const packet = new Uint8Array(52 + jpeg.length);
@@ -190,7 +250,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         open(document.querySelector('canvas'), document.querySelector('button'), '/viewer', {
             async invokeMethodAsync(method, state) {
                 if (method === 'ControlStateAsync') { controlState = state; return; }
-                if (method === 'GetControlTicketAsync') return btoa('C'.repeat(32));
+                if (method === 'GetControlTicketAsync') { controlTicketCount++; return btoa('C'.repeat(32)); }
                 if (method !== 'GetViewerTicketAsync') { viewerState = state; return; }
                 if (failNextTicket) { failNextTicket = false; throw new Error('Temporary test circuit loss'); }
                 return btoa(String.fromCharCode(++ticketCount).repeat(32));

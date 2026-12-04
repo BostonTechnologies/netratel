@@ -109,6 +109,23 @@ public sealed class RemoteSupportV3WireTests
     }
 
     [Fact]
+    public void InputSequenceRequiresActivationAfterPauseAndRejectsReplayedPackets()
+    {
+        var gate = new RemoteSupportV3InputSequence();
+        var activate = new RemoteSupportV3Input(1, 4, 1, 0, 0, 0, 0, RemoteSupportV3InputKind.Activate);
+        var key = new RemoteSupportV3Input(2, 4, 1, 0, 0, 0, 0x1e, RemoteSupportV3InputKind.KeyDown);
+        Assert.False(gate.TryAdvance(key with { Sequence = 1 }));
+        Assert.True(gate.TryAdvance(activate));
+        Assert.Equal(RemoteSupportV3ControlProtocol.InputTimeout, gate.ReadTimeout);
+        Assert.True(gate.TryAdvance(key));
+        Assert.False(gate.TryAdvance(key));
+        Assert.True(gate.TryAdvance(new(3, 0, 0, 0, 0, 0, 0, RemoteSupportV3InputKind.Pause)));
+        Assert.False(gate.TryAdvance(key with { Sequence = 4 }));
+        Assert.True(gate.TryAdvance(activate with { Sequence = 4, RenderedSequence = 5 }));
+        Assert.True(gate.TryAdvance(key with { Sequence = 5, RenderedSequence = 5 }));
+    }
+
+    [Fact]
     public async Task PauseAbandonsThePendingFrameUntilASeparateResumeGeneration()
     {
         var ct = TestContext.Current.CancellationToken;

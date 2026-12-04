@@ -24,6 +24,8 @@ message RemoteSupportV3Presence {
   string connection_id = 2;
   uint64 connection_epoch = 3;
   bool attended_input = 4;
+  // Supports explicit foreground activation and a non-terminal input pause.
+  bool foreground_input = 5;
 }
 
 message RemoteSupportV3AgentControl {

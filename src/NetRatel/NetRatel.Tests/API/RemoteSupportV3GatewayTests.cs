@@ -169,7 +169,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             using var commands = control.Connect(cancellationToken: ct);
             var hello = new RemoteSupportV3Presence
             {
-                Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, AttendedInput = true
+                Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, ForegroundInput = true
             };
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl { Hello = hello }, ct);
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
@@ -307,7 +307,13 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             Assert.Equal("Viewing", viewing.State);
             Assert.True(viewing.ControlAvailable);
             Assert.Null(viewing.ControlUnavailableReason);
-            await AssertAttendedControlAsync(app, http, ws, sessionPath, channel, commands, hello, ct);
+            async Task RenderAsync(long sequence)
+            {
+                await WriteSnapshotAsync(snapshots, grant, sequence, jpeg, ct);
+                await AcknowledgeAsync(viewer, await ReadSnapshotAsync(viewer, jpeg, ct), ct);
+                Assert.True(await snapshots.ResponseStream.MoveNext(ct));
+            }
+            await AssertAttendedControlAsync(app, http, ws, sessionPath, client, channel, commands, hello, RenderAsync, ct);
             Assert.Equal("Viewing", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
 
             await CloseViewerAsync(viewer, ct);
@@ -510,7 +516,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private static async Task<byte[]> ReadSnapshotAsync(WebSocket viewer, byte[] jpeg, CancellationToken ct)
     {
         var frame = new byte[RemoteSupportV3Protocol.FrameHeaderBytes + jpeg.Length];
-        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(viewer, frame, ct);
+        var length = await RemoteSupportV3MediaWire.ReadViewerMessageAsync(viewer, frame, ct);
+        if (length == 16 && frame.AsSpan(0, 4).SequenceEqual("NRT3"u8))
+            length = await RemoteSupportV3MediaWire.ReadViewerMessageAsync(viewer, frame, ct);
+        Assert.Equal(frame.Length, length);
         Assert.Equal(jpeg, frame[RemoteSupportV3Protocol.FrameHeaderBytes..]);
         return frame;
     }
@@ -526,9 +535,9 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     }
 
     private static async Task AssertAttendedControlAsync(WebApplication app, HttpClient http, WebSocketClient ws,
-        string path, GrpcChannel channel,
+        string path, ClientKey client, GrpcChannel channel,
         Grpc.Core.AsyncDuplexStreamingCall<RemoteSupportV3AgentControl, RemoteSupportV3GatewayControl> lifecycle,
-        RemoteSupportV3Presence presence, CancellationToken ct)
+        RemoteSupportV3Presence presence, Func<long, Task> render, CancellationToken ct)
     {
         var access = Assert.IsType<TestOperatorAccess>(app.Services.GetRequiredService<IEffectiveAccessService>());
         access.AllowControl = false;
@@ -565,22 +574,44 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
 
         using var controller = input.Connect(cancellationToken: ct);
         await controller.RequestStream.WriteAsync(new() { Hello = hello }, ct);
-        var active = new byte[4];
-        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browser, active, ct);
-        Assert.Equal("NRC3"u8.ToArray(), active);
+        var approval = new byte[8];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browser, approval, ct);
+        Assert.Equal("NRC3"u8.ToArray(), approval[..4]);
+        Assert.InRange(BinaryPrimitives.ReadUInt32LittleEndian(approval.AsSpan(4)), 1u, 300_000u);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var supportSessionId = Guid.ParseExact(offer.SessionId, "D");
+        async Task<RemoteSupportV3Controller?> GrantAsync() =>
+            (await scope.ServiceProvider.GetRequiredService<IRemoteSupportV3LifecycleStore>().GetAsync(
+                new(client.TenantId, client.AgentId, supportSessionId), ct))?.Controller;
+        var grant = Assert.IsType<RemoteSupportV3Controller>(await GrantAsync());
         var packet = new byte[RemoteSupportV3ControlProtocol.EventBytes];
-        BinaryPrimitives.WriteInt64LittleEndian(packet, 1);
-        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(8), 2);
-        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(16), 1);
-        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(34), 0x1e);
-        packet[36] = (byte)RemoteSupportV3InputKind.KeyDown;
-        await browser.SendAsync(packet.AsMemory(), WebSocketMessageType.Binary, true, ct);
-        Assert.True(await controller.ResponseStream.MoveNext(ct));
-        Assert.Equal(packet, controller.ResponseStream.Current.Input.ToByteArray());
-        await controller.RequestStream.WriteAsync(new() { AcknowledgedSequence = 1 }, ct);
         var acknowledged = new byte[sizeof(long)];
-        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browser, acknowledged, ct);
-        Assert.Equal(1, BinaryPrimitives.ReadInt64LittleEndian(acknowledged));
+        async Task ExchangeAsync(long sequence, RemoteSupportV3InputKind kind, long frame = 0, ushort code = 0)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(packet, sequence);
+            BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(8), frame);
+            BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(16), frame == 0 ? 0 : 1);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(34), code);
+            packet[36] = (byte)kind;
+            await browser.SendAsync(packet.AsMemory(), WebSocketMessageType.Binary, true, ct);
+            Assert.True(await controller.ResponseStream.MoveNext(ct));
+            Assert.Equal(packet, controller.ResponseStream.Current.Input.ToByteArray());
+            await controller.RequestStream.WriteAsync(new() { AcknowledgedSequence = sequence }, ct);
+            await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browser, acknowledged, ct);
+            Assert.Equal(sequence, BinaryPrimitives.ReadInt64LittleEndian(acknowledged));
+        }
+
+        await render(3);
+        await ExchangeAsync(1, RemoteSupportV3InputKind.Activate, 3);
+        await ExchangeAsync(2, RemoteSupportV3InputKind.KeyDown, 3, 0x1e);
+        await ExchangeAsync(3, RemoteSupportV3InputKind.Pause);
+        Assert.Equal(grant, await GrantAsync());
+        await render(4);
+        await ExchangeAsync(4, RemoteSupportV3InputKind.Activate, 4);
+        await ExchangeAsync(5, RemoteSupportV3InputKind.KeyDown, 4, 0x30);
+        Assert.Equal(grant, await GrantAsync());
 
         await browser.SendAsync(packet.AsMemory(), WebSocketMessageType.Binary, true, ct);
         Assert.False(await controller.ResponseStream.MoveNext(ct));
@@ -588,9 +619,6 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
         Assert.Equal(offer.ControllerId, lifecycle.ResponseStream.Current.StopControllerId);
 
-        await using var scope = app.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-        var supportSessionId = Guid.ParseExact(offer.SessionId, "D");
         var transitions = await db.RemoteSupportAuditEvents.Where(row => row.RemoteSupportSessionId == supportSessionId &&
                 row.EventType.StartsWith("control_")).OrderBy(row => row.LifecycleRevision).Select(row => row.EventType).ToArrayAsync(ct);
         Assert.Equal(["control_requested", "control_granted", "control_released"], transitions);
