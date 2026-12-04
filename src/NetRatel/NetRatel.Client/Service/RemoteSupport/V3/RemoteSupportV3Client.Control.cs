@@ -32,7 +32,7 @@ internal sealed partial class RemoteSupportV3Client
                 System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidOperationException)
             {
                 var failure = error is RpcException rpc ? rpc.StatusCode.ToString() : error.GetType().Name;
-                log($"Remote Support V3 input ended. session={view.Id} epoch={presence.ConnectionEpoch} failure={failure}.");
+                log($"Remote Support V3 input ended. session={view.Id} controller={request.Offer.ControllerId} routeEpoch={request.Offer.RouteEpoch} connectionEpoch={presence.ConnectionEpoch} failure={failure}.");
             }
             finally { view.CompleteInput(request); }
         }
@@ -59,6 +59,7 @@ internal sealed partial class RemoteSupportV3Client
         await pipe.WriteAsync(new[] { (byte)remaining }, consent.Token).ConfigureAwait(false);
         var reply = new byte[1];
         await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
+        log($"Remote Support V3 input consent reply. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} decision={(LocalViewReply)reply[0]}.");
         var allowed = reply[0] == (byte)LocalViewReply.Allowed;
         using var channel = GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
         {
@@ -89,7 +90,7 @@ internal sealed partial class RemoteSupportV3Client
                 _ = await stream.ResponseStream.MoveNext(consent.Token).ConfigureAwait(false);
                 return;
             }
-            await RelayInputAsync(stream, pipe, target, lifetime.Token).ConfigureAwait(false);
+            await RelayInputAsync(stream, pipe, target, offer, lifetime.Token).ConfigureAwait(false);
         }
         finally
         {
@@ -98,40 +99,58 @@ internal sealed partial class RemoteSupportV3Client
     }
 
     private async Task RelayInputAsync(AsyncDuplexStreamingCall<RemoteSupportV3AgentInput, RemoteSupportV3GatewayInput> stream,
-        Stream pipe, RemoteSupportV3WindowsTarget target, CancellationToken ct)
+        Stream pipe, RemoteSupportV3WindowsTarget target, RemoteSupportV3InputOffer offer, CancellationToken ct)
     {
         var sequence = new RemoteSupportV3InputSequence();
         var verifiedAt = Stopwatch.GetTimestamp();
         var result = new byte[1];
-        while (!ct.IsCancellationRequested)
+        var phase = "gateway_read";
+        var applied = 0;
+        try
         {
-            using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            exchange.CancelAfter(sequence.ReadTimeout);
-            if (!await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false)) return;
-            exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
-            var packet = stream.ResponseStream.Current.Input.Memory;
-            if (!RemoteSupportV3ControlProtocol.TryRead(packet.Span, out var input) ||
-                !sequence.TryAdvance(input) || (input.Kind != RemoteSupportV3InputKind.Pause && input.DisplayGeneration != 1))
-                throw new IOException("Invalid remote input sequence or display.");
-
-            if (input.Kind == RemoteSupportV3InputKind.Activate || Stopwatch.GetElapsedTime(verifiedAt) >= TimeSpan.FromMilliseconds(500))
+            while (!ct.IsCancellationRequested)
             {
-                using var targetToken = _targets.OpenMatchingToken(target, out _);
-                if (targetToken is null) return;
-                verifiedAt = Stopwatch.GetTimestamp();
-            }
+                phase = "gateway_read";
+                using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                exchange.CancelAfter(sequence.ReadTimeout);
+                if (!await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false)) return;
+                exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
+                phase = "sequence_and_display_check";
+                var packet = stream.ResponseStream.Current.Input.Memory;
+                if (!RemoteSupportV3ControlProtocol.TryRead(packet.Span, out var input) ||
+                    !sequence.TryAdvance(input) || (input.Kind != RemoteSupportV3InputKind.Pause && input.DisplayGeneration != 1))
+                    throw new IOException("Invalid remote input sequence or display.");
 
-            await pipe.WriteAsync(packet, exchange.Token).ConfigureAwait(false);
-            await pipe.ReadExactlyAsync(result, exchange.Token).ConfigureAwait(false);
-            if (result[0] == WindowsSupportControlPipe.Refused)
-            {
-                await stream.RequestStream.WriteAsync(new() { DesktopRefusedInput = true }, exchange.Token).ConfigureAwait(false);
-                _ = await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false);
-                return;
+                if (input.Kind == RemoteSupportV3InputKind.Activate || Stopwatch.GetElapsedTime(verifiedAt) >= TimeSpan.FromMilliseconds(500))
+                {
+                    phase = "logon_check";
+                    using var targetToken = _targets.OpenMatchingToken(target, out _);
+                    if (targetToken is null) return;
+                    verifiedAt = Stopwatch.GetTimestamp();
+                }
+
+                phase = "helper_write";
+                await pipe.WriteAsync(packet, exchange.Token).ConfigureAwait(false);
+                phase = "helper_ack";
+                await pipe.ReadExactlyAsync(result, exchange.Token).ConfigureAwait(false);
+                if (result[0] == WindowsSupportControlPipe.Refused)
+                {
+                    phase = "desktop_refused";
+                    await stream.RequestStream.WriteAsync(new() { DesktopRefusedInput = true }, exchange.Token).ConfigureAwait(false);
+                    _ = await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false);
+                    return;
+                }
+                if (result[0] != WindowsSupportControlPipe.Applied)
+                    throw new IOException("The interactive desktop did not acknowledge remote input.");
+                if (input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp)
+                    applied++;
+                phase = "gateway_ack";
+                await stream.RequestStream.WriteAsync(new() { AcknowledgedSequence = input.Sequence }, exchange.Token).ConfigureAwait(false);
             }
-            if (result[0] != WindowsSupportControlPipe.Applied)
-                throw new IOException("The interactive desktop did not acknowledge remote input.");
-            await stream.RequestStream.WriteAsync(new() { AcknowledgedSequence = input.Sequence }, exchange.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            log($"Remote Support V3 native input totals. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} applied={applied} lastStage={phase} cancelled={ct.IsCancellationRequested}.");
         }
     }
 

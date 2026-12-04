@@ -158,6 +158,23 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             Assert.Equal(new RemoteSupportV3Availability(false, RemoteSupportV3Readiness.IntegrityFailed),
                 new(blocked!.Available, blocked.UnavailableReason));
             Assert.Empty(blocked.Targets);
+            Assert.Equal("0.1.7-beta.30", blocked.ClientVersion);
+            Assert.True(blocked.CanManagePolicy);
+            Assert.Collection(blocked.UnavailableModes,
+                mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable), mode),
+                mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable), mode));
+            using (var supportOperator = app.GetTestClient())
+            {
+                supportOperator.DefaultRequestHeaders.Add("X-Test-Login", "support-operator-without-settings");
+                var operatorInventory = (await supportOperator.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct))!;
+                Assert.False(operatorInventory.CanManagePolicy);
+                Assert.Empty(operatorInventory.UnavailableModes);
+            }
+            presence.Capabilities = [];
+            presence.AgentVersion = "0.1.7-beta.13";
+            var old = await http.GetFromJsonAsync<RemoteSupportV3Availability>($"{path}/capabilities", ct);
+            Assert.Equal(new RemoteSupportV3Availability(false, RemoteSupportV3Readiness.UnsupportedClientVersion), old);
+            presence.AgentVersion = "0.1.7-beta.30";
             presence.Capabilities = [RemoteSupportV3Protocol.ViewCapability];
             http.DefaultRequestHeaders.Add("Origin", "https://other.example");
             var wrongOrigin = await http.GetFromJsonAsync<RemoteSupportV3Availability>($"{path}/capabilities", ct);
@@ -209,7 +226,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                 new UpdateRemoteSupportSettings(client.AgentId, null, RemoteSupportAccessMode.ViewOnly), ct))
                 Assert.Equal(HttpStatusCode.NoContent, inherited.StatusCode);
             presence.Capabilities = [];
-            Assert.Equal(RemoteSupportV3Readiness.UnsupportedClientVersion,
+            Assert.Equal(RemoteSupportV3Readiness.MissingClientReadiness,
                 (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.ControlUnavailableReason);
             presence.Capabilities = [RemoteSupportV3Protocol.ViewCapability];
             using (var events = await http.GetAsync($"{sessionPath}/events", HttpCompletionOption.ResponseHeadersRead, ct))
@@ -741,10 +758,11 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     private sealed class TestPresence(ClientKey client, RemoteSupportV3Agent agent) : IClientPresenceRouter
     {
         public string[] Capabilities { get; set; } = [RemoteSupportV3Protocol.ViewCapability];
+        public string AgentVersion { get; set; } = "0.1.7-beta.30";
 
         public Task<ClientPresenceSnapshot> GetSnapshotAsync(ClientKey key, CancellationToken cancellationToken) => Task.FromResult(
             new ClientPresenceSnapshot(key, key == client ? ClientPresenceStatus.Online : ClientPresenceStatus.Offline,
-                agent.ConnectionEpoch, agent.ConnectionId, 0, DateTimeOffset.UtcNow, "test", Capabilities, null, "test", true));
+                agent.ConnectionEpoch, agent.ConnectionId, 0, DateTimeOffset.UtcNow, AgentVersion, Capabilities, null, "test", true));
 
         public Task<GatewayPresenceSessionStarted> StartSessionAsync(StartGatewayPresenceSession message, CancellationToken cancellationToken) =>
             throw new NotSupportedException();

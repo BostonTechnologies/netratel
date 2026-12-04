@@ -41,11 +41,15 @@ public static class RemoteSupportV3Readiness
     public const string Ready = "ready";
     public const string ClientDisabled = "client_disabled";
     public const string UnsupportedOs = "unsupported_os";
+    public const string UnsupportedWindowsInstallation = "unsupported_windows_installation";
     public const string MissingHelper = "missing_helper";
     public const string UnsafeInstall = "unsafe_installation";
     public const string IntegrityFailed = "integrity_failed";
     public const string InvalidClientConfiguration = "invalid_client_configuration";
     public const string UnsupportedClientVersion = "unsupported_client_version";
+    public const string MissingClientReadiness = "missing_client_readiness";
+    public const string ManagedDesktopUnavailable = "managed_desktop_unavailable";
+    public const string ManagedSignInProviderUnavailable = "managed_sign_in_provider_unavailable";
     public const string ControlPermissionRequired = "control_permission_required";
     public const string ViewPolicyDisabled = "tenant_disabled";
     public const string ControlPolicyDisabled = "control_policy_disabled";
@@ -64,17 +68,32 @@ public static class RemoteSupportV3Readiness
         {
             if (!capability.StartsWith(Prefix, StringComparison.Ordinal)) continue;
             var code = capability[Prefix.Length..];
-            if (code is ClientDisabled or UnsupportedOs or MissingHelper or UnsafeInstall or IntegrityFailed or InvalidClientConfiguration)
+            if (code is ClientDisabled or UnsupportedOs or UnsupportedWindowsInstallation or
+                MissingHelper or UnsafeInstall or IntegrityFailed or InvalidClientConfiguration)
                 return code;
         }
 
         return capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal)
-            ? null : UnsupportedClientVersion;
+            ? null : MissingClientReadiness;
     }
 }
 
+public enum RemoteSupportV3AccessMode
+{
+    Attended = 0,
+    ManagedDesktop = 1,
+    ManagedWindowsSignIn = 2
+}
+
+public sealed record RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode Mode, string Reason);
+
 public sealed record RemoteSupportV3InventoryResponse(
-    bool Available, string? UnavailableReason, long Generation, IReadOnlyList<RemoteSupportV3TargetChoice> Targets);
+    bool Available, string? UnavailableReason, long Generation, IReadOnlyList<RemoteSupportV3TargetChoice> Targets)
+{
+    public string? ClientVersion { get; init; }
+    public bool? CanManagePolicy { get; init; }
+    public IReadOnlyList<RemoteSupportV3UnavailableMode> UnavailableModes { get; init; } = [];
+}
 
 public sealed record RemoteSupportV3Availability(bool Available, string? UnavailableReason);
 

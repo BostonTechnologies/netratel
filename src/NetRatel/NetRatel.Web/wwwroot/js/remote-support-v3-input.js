@@ -16,6 +16,8 @@ const heartbeat = 8;
 const suspendInput = 9;
 const activateInput = 10;
 const buttonMasks = [1, 4, 2, 8, 16];
+const relayFailures = new Set(['input_revoked', 'input_frame_stale', 'input_relay_rejected', 'input_relay_unavailable']);
+const isRealInput = kind => kind >= move && kind <= keyUp;
 
 // Set 1 scan codes preserve key positions and modifiers in the remote Windows layout.
 const scanCodes = new Map([
@@ -63,6 +65,8 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     let control;
     let windowFocused = document.hasFocus();
     let pointerOutside = false;
+    let lastInputAck;
+    const counts = { observed: 0, sent: 0, acknowledged: 0, hitTest: 0, geometry: 0, excluded: 0 };
 
     function report(state) {
         owner.invokeMethodAsync('ControlStateAsync', state).catch(() => {});
@@ -166,9 +170,14 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
                 socket.send(grant);
                 grant.fill(0);
             };
-            socket.onerror = () => release('unavailable');
-            socket.onclose = event => release(event?.code === 1008 ? 'blocked' :
-                performance.now() >= attempt.expiresAt ? 'expired' : event?.code === 1000 ? 'view' : 'unavailable');
+            socket.onerror = () => release(attempt.approved ? 'input_relay_unavailable' : 'unavailable');
+            socket.onclose = event => {
+                if (performance.now() >= attempt.expiresAt) release('expired');
+                else if (relayFailures.has(event.reason)) release(event.reason);
+                else if (event.code === 1008) release('blocked');
+                else if (event.code === 1000 && attempt.approved) release('input_revoked');
+                else release(attempt.approved ? 'input_relay_unavailable' : 'unavailable');
+            };
             socket.onmessage = event => receive(attempt, event.data);
         } catch {
             if (control === attempt) release('unavailable');
@@ -218,8 +227,17 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
             }
             attempt.activating = false;
             attempt.active = true;
+            attempt.delivered = false;
             canvas.dataset.controlling = 'true';
-            report('active');
+            report('ready');
+        }
+        if (isRealInput(kind)) {
+            counts.acknowledged++;
+            lastInputAck = performance.now();
+            if (attempt.active && !attempt.delivered) {
+                attempt.delivered = true;
+                report('delivered');
+            }
         }
         flush(attempt);
     }
@@ -237,7 +255,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     function watchAcknowledgements(attempt) {
         clearTimeout(attempt.deadline);
         const next = attempt.awaiting[0];
-        if (next) attempt.deadline = setTimeout(() => release('unavailable'), Math.max(0, next.deadline - performance.now()));
+        if (next) attempt.deadline = setTimeout(() => release('input_ack_timeout'), Math.max(0, next.deadline - performance.now()));
     }
 
     function send(attempt, item, frame) {
@@ -260,8 +278,11 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         data.setUint8(36, item.kind);
         attempt.awaiting.push({ kind: item.kind, sequence: attempt.sequence, deadline: performance.now() + inputTimeoutMs });
         watchAcknowledgements(attempt);
-        try { attempt.socket.send(data.buffer); }
-        catch { release('unavailable'); }
+        try {
+            attempt.socket.send(data.buffer);
+            if (isRealInput(item.kind)) counts.sent++;
+        }
+        catch { release('input_relay_unavailable'); }
     }
 
     function enqueue(item) {
@@ -271,24 +292,34 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         if (item.kind === move && queue.at(-1)?.kind === move) queue[queue.length - 1] = item;
         else if (queue.length < maximumQueue) queue.push(item);
         else {
-            release('unavailable');
+            release('input_queue_full');
             return;
         }
         flush(attempt);
     }
 
     function point(event) {
-        if (document.elementFromPoint(event.clientX, event.clientY) !== canvas) return null;
-        return displayPoint(event.clientX, event.clientY, canvas.getBoundingClientRect(), canvas.width, canvas.height,
+        if (document.elementFromPoint(event.clientX, event.clientY) !== canvas) {
+            counts.hitTest++;
+            return null;
+        }
+        const position = displayPoint(event.clientX, event.clientY, canvas.getBoundingClientRect(), canvas.width, canvas.height,
             canvas.dataset.fit === 'true');
+        if (!position) counts.geometry++;
+        return position;
     }
 
     function pointer(event, kind) {
-        if (!control?.active || event.pointerType === 'touch') return;
+        if (!control?.active) return;
+        counts.observed++;
+        if (event.pointerType === 'touch' || (kind !== move && (event.button < 0 || event.button > 4))) {
+            counts.excluded++;
+            return;
+        }
         const inside = point(event);
         if (inside) control.lastPoint = inside;
         const position = kind === buttonUp ? inside ?? control.lastPoint : inside;
-        if (!position || (kind !== move && (event.button < 0 || event.button > 4))) return;
+        if (!position) return;
         if (kind === buttonDown) {
             canvas.setPointerCapture(event.pointerId);
             control.pointerId = event.pointerId;
@@ -301,6 +332,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
 
     function scroll(event) {
         if (!control?.active) return;
+        counts.observed++;
         const position = point(event);
         if (!position) return;
         event.preventDefault();
@@ -311,9 +343,13 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     }
 
     function key(event, kind) {
-        if (!control?.active || event.target !== viewport) return;
+        if (!control?.active) return;
+        counts.observed++;
         const code = scanCodes.get(event.code);
-        if (!code) return;
+        if (event.target !== viewport || !code) {
+            counts.excluded++;
+            return;
+        }
         event.preventDefault();
         event.stopPropagation();
         if (kind === keyUp && !control.pressedKeys.delete(code)) return;
@@ -342,6 +378,13 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     viewport.addEventListener('pointerleave', () => { pointerOutside = true; pause(); }, options);
     viewport.addEventListener('keydown', event => key(event, keyDown), options);
     viewport.addEventListener('keyup', event => key(event, keyUp), options);
+    for (const eventName of ['pointermove', 'pointerdown', 'pointerup', 'wheel']) {
+        viewport.addEventListener(eventName, event => {
+            if (!control?.active || event.target === canvas) return;
+            counts.observed++;
+            counts.hitTest++;
+        }, { ...options, capture: true, passive: true });
+    }
     canvas.addEventListener('pointermove', event => {
         const mask = buttonMasks[event.button];
         // Pointer Events report an extra button transition as a move during a drag.
@@ -352,5 +395,17 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     canvas.addEventListener('pointercancel', pause, options);
     canvas.addEventListener('contextmenu', event => { if (control?.active) event.preventDefault(); }, options);
     canvas.addEventListener('wheel', scroll, { ...options, passive: false });
-    return { release, pause, rendered: tryActivate, dispose() { release(); handlers.abort(); } };
+    return {
+        release, pause, rendered: tryActivate,
+        diagnostics(now) {
+            return {
+                inputObserved: String(counts.observed),
+                inputDelivery: `${counts.sent} / ${counts.acknowledged}`,
+                inputHitTesting: `${counts.hitTest} / ${counts.geometry}`,
+                inputExcluded: String(counts.excluded),
+                inputAckAge: lastInputAck === undefined ? '—' : `${((now - lastInputAck) / 1000).toFixed(1)} s ago`
+            };
+        },
+        dispose() { release(); handlers.abort(); }
+    };
 }

@@ -212,8 +212,9 @@ the viewer's exact configured origin and one-use ticket. Keep the API backends
 and their h2c listener on the private proxy network.
 
 Follow the [Windows Client setup](../client/CLIENT.md#attended-windows-support).
-Open the headset icon on the online Client card or grid row, select the Windows
-session, enter a reason and choose **Request view**. The browser connects its
+Open the headset icon on the online Client card or grid row and leave **Access
+mode** set to **Attended support**. Select the Windows session, enter a reason
+and choose **Request view**. The browser connects its
 viewer before Windows receives the consent request. On the selected Windows
 desktop, choose **Allow viewing**. Verify the first frame and changes on the
 desktop. Choose **Stop sharing** in the Windows indicator and verify the browser
@@ -269,7 +270,7 @@ before enabling attended support in the tenant editor. The legacy HTTP surface
 returns HTTP 410 with `remote_support_upgrade_required`. V2 streaming gRPC
 services are unsupported.
 
-Remove the obsolete `RemoteSupport:Ice` settings and the
+Remove the obsolete `RemoteSupport:Ice` and `RemoteSupport:Handover` settings and the
 `NETRATEL_REMOTE_DESKTOP_POC_ENABLED` service environment override. The
 installed Client removes its legacy helper startup entries and WebRTC firewall
 rules tied to the installed Client executable. Review and retire any external
@@ -291,7 +292,11 @@ role created through [Access administration](../operations/rbac.md).
 Start an approved view in Fleet and wait for a live frame. Choose
 **Request control** and have the Windows user choose **Allow control**.
 Return focus to the viewer. Input activates after a fresh frame and the Client's
-input acknowledgement. Moving focus away pauses input and releases held keys
+activation acknowledgement. The viewer shows **Input ready** until the first
+keyboard or mouse event receives an acknowledgement. Open **Diagnostics** to
+see browser event counts, hit-testing and geometry exclusions, events sent and
+acknowledged, and the age of the last real input acknowledgement. Confirm the
+application responds on the Windows desktop. Moving focus away pauses input and releases held keys
 and buttons. Return to the viewer and wait for a new render to resume within
 the original approval, which lasts up to five minutes. **Release control** or
 Windows **Stop control** ends the approval. **Stop sharing** ends the session.
@@ -308,6 +313,45 @@ If the button is disabled or approval fails, record the control status,
 session reference and matching API, Web and Windows Client versions. Verify
 that the shared HTTPS ingress routes both viewer WebSocket paths to Web
 and the gateway service namespace to API.
+
+### Retest local Stop and input on an installed Windows Client
+
+Use an isolated enrolled Windows device, its installed Client service and
+matching Web and API releases. Open Notepad in the authorized desktop.
+
+1. Request a view and choose **Deny** once. Immediately reopen, allow viewing
+   and verify live changes. Repeat with local **Stop sharing** before
+   requesting control.
+2. Allow viewing and separately allow control. Click in Notepad, type synthetic
+   text and verify the caret, text and clicks on that desktop. Check the
+   acknowledgement count and age. Repeat while changing all four quality
+   profiles and using **Fit**, **Actual size** and **Immersive fullscreen**.
+3. Switch focus out and verify the paused state. Return, wait for a fresh frame
+   and check typing and clicking again. Repeat after stopping sharing once
+   while input is active and once while it is paused. Close the browser dialog
+   and immediately request another session after each Stop. Verify actual
+   input after each successful reconnect.
+4. Run at least 20 installed service cycles. On the isolated device include
+   one helper termination and one forced control transport interruption.
+   Verify gateway readmission, fresh inventory, no leftover helper or held
+   input, and working presence, jobs, terminal and files without restarting
+   the Client service.
+5. If a cycle fails, record the UTC time, session reference, route and presence
+   connection or epoch before restarting anything. Compare Client helper exit
+   and cleanup, local Stop report, API lifecycle disposition, gateway
+   registration, and browser input diagnostics. Share only codes, identifiers,
+   counts and timings from the test. Keep typed text, coordinates, screens and
+   credentials out of the report.
+
+### Managed access availability
+
+Instance administrators can see disabled **Managed desktop access** and
+**Managed Windows sign-in** options in Fleet. Dedicated desktop enrollment
+and the Windows sign-in provider are unavailable. The latter requires a
+provider that binds normal Windows authentication, expiry and revocation to
+the enrolled device and resulting Windows session. The
+[architecture decision](../adr/0008-attended-remote-support.md#remote-access-modes)
+describes the two paths and their acceptance criteria.
 
 ## RatelDesk connections
 
