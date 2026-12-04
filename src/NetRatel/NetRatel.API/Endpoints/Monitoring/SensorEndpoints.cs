@@ -87,7 +87,7 @@ public static class SensorEndpoints
             [FromQuery] string[]? privateNetworks, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.ReviewTargetAsync(tenantId, body, [..privateNetworks ?? []], http.User, ct))),
             Manage, "Review sensor target approval",
-            "Checks the exact tenant, execution location and target without contacting or approving it. For DNS, the target can specify a numeric resolver or use the resolver in a matching policy. Supply privateNetworks to propose scoped CIDRs. Returns an approval suggestion only to authorized callers, with the current policy revision for a proposed update.");
+            "Checks the exact tenant, execution location and target without contacting or approving it. For DNS, use a numeric resolver, reuse a matching policy or explicitly select an eligible public resolver returned to authorized approvers. Supply privateNetworks to propose scoped CIDRs. Returns an approval suggestion only to authorized callers, with the current policy revision for a proposed update.");
         Document<SensorHistoryPage>(group.MapGet("/{sensorId:guid}/history", (int tenantId, Guid sensorId, DateTimeOffset fromUtc,
             DateTimeOffset toExclusiveUtc, long? beforeOrdinal, int? limit, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.HistoryAsync(tenantId, sensorId, fromUtc, toExclusiveUtc, beforeOrdinal, limit ?? 50, http.User, ct))),

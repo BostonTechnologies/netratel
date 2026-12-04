@@ -15,7 +15,12 @@ public sealed class SensorRuntimeOptions
     public int ServerParallelism { get; init; } = 8;
     public string[] ProtectedHosts { get; init; } = [];
     public string[] ProtectedNetworks { get; init; } = [];
+    public bool EnablePublicDnsResolverPresets { get; init; } = true;
+    public string[] PrivateDnsSuffixes { get; init; } = [];
     public Dictionary<int, int> TenantRetentionDays { get; init; } = [];
+
+    internal static string NormalizeDnsSuffix(string suffix) =>
+        SensorValidation.NormalizeHost("dns." + suffix, allowLiteral: false)["dns.".Length..];
 }
 
 public sealed class SensorRuntimeOptionsValidator : IValidateOptions<SensorRuntimeOptions>
@@ -27,18 +32,19 @@ public sealed class SensorRuntimeOptionsValidator : IValidateOptions<SensorRunti
             options.ServerParallelism > Math.Min(32, options.GlobalParallelism) || options.TenantParallelism < 1 ||
             options.TenantParallelism > options.GlobalParallelism || options.TargetParallelism < 1 ||
             options.TargetParallelism > options.TenantParallelism || options.ProtectedHosts.Length > 112 ||
-            options.ProtectedNetworks.Length > 128 || options.TenantRetentionDays.Count > 128 ||
+            options.ProtectedNetworks.Length > 128 || options.PrivateDnsSuffixes.Length > 128 || options.TenantRetentionDays.Count > 128 ||
             options.TenantRetentionDays.Any(entry => entry.Key <= 0 || entry.Value is < 1 or > SensorLimits.RawRetentionDays))
             return ValidateOptionsResult.Fail("Sensor runtime settings are outside the supported bounds.");
         try
         {
             foreach (var host in options.ProtectedHosts) SensorValidation.NormalizeHost(host);
             foreach (var network in options.ProtectedNetworks) IPNetwork.Parse(network);
+            foreach (var suffix in options.PrivateDnsSuffixes) SensorRuntimeOptions.NormalizeDnsSuffix(suffix);
             return ValidateOptionsResult.Success;
         }
         catch (Exception error) when (error is SensorValidationException or FormatException or ArgumentNullException)
         {
-            return ValidateOptionsResult.Fail("Sensor protected destinations must be valid hostnames and CIDRs.");
+            return ValidateOptionsResult.Fail("Sensor protected destinations and private DNS suffixes must be valid hostnames, CIDRs or domain suffixes.");
         }
     }
 }

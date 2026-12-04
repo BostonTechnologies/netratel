@@ -129,7 +129,7 @@
                                 }
                                 else
                                 {
-                                    <MudTextField @bind-Value="_address" @bind-Value:after="MarkDirty" Label="@(_kind == SensorKind.Dns ? "Query hostname" : "Hostname or address")" MaxLength="254" Required="true"
+                                    <MudTextField @bind-Value="_address" @bind-Value:after="TargetAddressChanged" Label="@(_kind == SensorKind.Dns ? "Query hostname" : "Hostname or address")" MaxLength="254" Required="true"
                                                   Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Placeholder="health.example.test" />
                                     @if (_kind is SensorKind.Tcp or SensorKind.Tls)
                                     {
@@ -188,14 +188,7 @@
                                         }
                                     </div>
                                 }
-                                @if (_kind == SensorKind.Dns && Permissions.CanApproveTargets)
-                                {
-                                    <MudTextField @bind-Value="_dnsResolver" @bind-Value:after="MarkDirty" Label="DNS resolver IP" MaxLength="45"
-                                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
-                                                  Validation="@((Func<string?, string?>)ValidateResolver)"
-                                                  HelperText="Use a resolver reachable from this location. Leave blank to use the matching approved resolver." />
-                                }
-                                @if (Permissions.CanApproveTargets)
+                                @if (Permissions.CanApproveTargets && _kind != SensorKind.Dns)
                                 {
                                     <details class="wide sensor-advanced" open="@(!string.IsNullOrWhiteSpace(_privateNetworks))">
                                         <summary>Private network scope</summary>
@@ -274,13 +267,41 @@
                             <dl>
                                 <dt>Sensor</dt><dd>@_name · @KindName(_kind)</dd>
                                 <dt>Execution</dt><dd>@ExecutionName · every @_interval seconds</dd>
-                                <dt>@(_kind == SensorKind.Dns ? "Query name" : "Target")</dt><dd>@ReviewTargetLabel</dd>
+                                <dt>@(_kind == SensorKind.Dns ? "Query hostname" : "Target")</dt><dd>@ReviewTargetLabel</dd>
                                 @if (_kind == SensorKind.Dns)
                                 {
                                     <dt>DNS resolver</dt><dd>@(_review?.DnsResolver ?? Empty(_dnsResolver) ?? "Approval required")</dd>
                                 }
                                 <dt>Alerts</dt><dd>@(_conditions.Count == 0 ? "None" : $"{_conditions.Count} configured")</dd>
                             </dl>
+                            @if (_kind == SensorKind.Dns && Permissions.CanApproveTargets)
+                            {
+                                <div class="sensor-fields">
+                                    @if (_dnsResolverOptions.Count > 0 && Empty(_privateNetworks) is null)
+                                    {
+                                        <MudSelect T="string" Label="Public DNS resolver" Value="@SelectedDnsPreset" ValueChanged="ChooseDnsPreset"
+                                                   Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true"
+                                                   HelperText="For public names only. The provider receives the query hostname.">
+                                            @foreach (var resolver in _dnsResolverOptions)
+                                            {
+                                                <MudSelectItem Value="@resolver.Address">@resolver.Name · @resolver.Address</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    }
+                                    <MudTextField @bind-Value="_dnsResolver" @bind-Value:after="CustomResolverChanged" Label="DNS resolver IP" MaxLength="45"
+                                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                                                  Validation="@((Func<string?, string?>)ValidateResolver)"
+                                                  HelperText="Use a reachable IPv4 or IPv6 resolver for internal names. Check approval after editing." />
+                                    <details class="wide sensor-advanced" open="@(Empty(_privateNetworks) is not null ||
+                                        _review?.Reason == "sensor_private_network_approval_required")">
+                                        <summary>Private resolver network scope</summary>
+                                        <MudTextField @bind-Value="_privateNetworks" @bind-Value:after="MarkDirty" Label="Approved private CIDRs"
+                                                      MaxLength="400" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                                                      Validation="@((Func<string?, string?>)ValidatePrivateNetworks)"
+                                                      HelperText="Separate CIDRs with commas. Scope them to the resolver." />
+                                    </details>
+                                </div>
+                            }
                             <MudCheckBox @bind-Value="_enabled" @bind-Value:after="SchedulingChanged" Dense="true"
                                          Label="Enable scheduled polling" Disabled="@(!Permissions.CanRun || _busy)" />
                             <div class="sensor-target-review" aria-live="polite">
@@ -303,6 +324,10 @@
                                         {
                                             <span>Update the approval for this exact target and location. Other sensors using this policy may need a new review.</span>
                                         }
+                                        else if (suggestion.Protocol == SensorProtocol.Dns)
+                                        {
+                                            <span>Approve this exact query hostname and resolver for @ExecutionName.</span>
+                                        }
                                         else
                                         {
                                             <span>First use requires approval for this exact target and location.</span>
@@ -313,27 +338,31 @@
                                         }
                                     </MudAlert>
                                 }
-                                else
+                                else if (_review is not null)
                                 {
-                                    @if (_review is not null)
-                                    {
-                                        <MudAlert Severity="Severity.Warning" Dense="true">
-                                            @ReviewProblem(_review.Reason)
-                                        </MudAlert>
-                                    }
-                                    <MudButton Size="Size.Small" OnClick="RefreshTargetReview" Disabled="_busy">Check approval again</MudButton>
+                                    <MudAlert Severity="Severity.Warning" Dense="true">
+                                        @ReviewProblem(_review.Reason)
+                                    </MudAlert>
                                 }
                             </div>
-                            @if (Permissions.CanRun && CanSubmit)
-                            {
-                                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="Test" Disabled="_busy">
-                                    @(_review?.Approved == true ? "Test now" : "Approve and test")
-                                </MudButton>
+                            <div class="sensor-review-actions" aria-busy="@(_busy ? "true" : "false")">
+                                @if (Permissions.CanRun && CanSubmit)
+                                {
+                                    <MudTooltip Text="@TestAction">
+                                        <MudIconButton Icon="@(_review?.Approved == true ? Icons.Material.Filled.PlayArrow : Icons.Material.Filled.FactCheck)"
+                                                       Class="sensor-action" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                                       OnClick="Test" Disabled="_busy" aria-label="@TestAction" />
+                                    </MudTooltip>
+                                }
+                                <MudTooltip Text="Check approval again">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Refresh" Class="sensor-action" Size="Size.Small"
+                                                   OnClick="RefreshTargetReview" Disabled="_busy" aria-label="Check approval again" />
+                                </MudTooltip>
                                 @if (_test is { } result)
                                 {
                                     <p role="status">@result.Outcome · @SensorHistory.Measurement(result) · @SensorHistory.FailureText(result.Failure)</p>
                                 }
-                            }
+                            </div>
                             break;
                     }
                 </MudForm>
@@ -341,19 +370,33 @@
         </section>
     </DialogContent>
     <DialogActions>
-        <MudButton Disabled="@(_busy || _step == 0)" OnClick="@(() => OpenStep(_step - 1))">Back</MudButton>
-        <MudSpacer />
-        <MudButton Disabled="_busy" OnClick="Cancel">Cancel</MudButton>
-        @if (_step < StepNames.Length - 1)
-        {
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="@(() => OpenStep(_step + 1))">Next</MudButton>
-        }
-        else
-        {
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !CanSubmit)" OnClick="Save">
-                @(_review?.Approved == false && CanSubmit ? "Approve and save" : "Save sensor")
-            </MudButton>
-        }
+        <div class="sensor-footer-actions">
+            <MudTooltip Text="Back">
+                <MudIconButton Icon="@Icons.Material.Filled.ArrowBack" Class="sensor-action" Size="Size.Small"
+                               Disabled="@(_busy || _step == 0)" OnClick="@(() => OpenStep(_step - 1))" aria-label="Back" />
+            </MudTooltip>
+            <MudSpacer />
+            <MudTooltip Text="Cancel">
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Class="sensor-action" Size="Size.Small"
+                               Disabled="_busy" OnClick="Cancel" aria-label="Cancel" />
+            </MudTooltip>
+            @if (_step < StepNames.Length - 1)
+            {
+                <MudTooltip Text="Next">
+                    <MudIconButton Icon="@Icons.Material.Filled.ArrowForward" Class="sensor-action" Size="Size.Small"
+                                   Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                                   OnClick="@(() => OpenStep(_step + 1))" aria-label="Next" />
+                </MudTooltip>
+            }
+            else
+            {
+                <MudTooltip Text="@SaveAction">
+                    <MudIconButton Icon="@(NeedsApproval ? Icons.Material.Filled.VerifiedUser : Icons.Material.Filled.Save)"
+                                   Class="sensor-action" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                   Disabled="@(_busy || !CanSubmit)" OnClick="Save" aria-label="@SaveAction" />
+                </MudTooltip>
+            }
+        </div>
     </DialogActions>
 </MudDialog>
 
@@ -376,13 +419,14 @@
     private int _step;
     private int? _port = 443, _interval = 60, _timeout = 10, _minimum = 200, _maximum = 299, _freshness;
     private long _draftRevision;
-    private bool _enabled, _dirty, _busy, _repeatSafe, _redirects, _flowsLoaded, _focusStep;
+    private bool _enabled, _dirty, _busy, _repeatSafe, _redirects, _flowsLoaded, _focusStep, _usingDnsPreset;
     private string? _name = "", _address = "", _expected = "", _tags = "", _headers = "", _jsonPointer = "";
     private string? _description, _payload, _contentType, _username, _credentialHeader, _error, _clientText, _dnsResolver, _privateNetworks;
     private SensorProbeResult? _test;
     private SensorClientOption? _client;
     private SensorTargetReview? _review;
     private SensorEndpoint? _reviewEndpoint;
+    private IReadOnlyList<SensorDnsResolverOption> _dnsResolverOptions = [];
     private MudForm? _stepForm;
     private ElementReference _stepContent;
     private MonitoringPublishedFlowDto[] _flows = [];
@@ -391,6 +435,10 @@
     private string ExecutionName => _source == SensorSourceKind.Server ? "Server" : _client?.Name ?? "Selected Client";
     private bool CanSubmit => _review is { Approved: true } ||
         Permissions.CanApproveTargets && _review?.SuggestedApproval is not null;
+    private bool NeedsApproval => _review is { Approved: false } && CanSubmit;
+    private string SaveAction => NeedsApproval ? "Approve and save" : "Save sensor";
+    private string TestAction => NeedsApproval ? "Approve and test" : "Test now";
+    private string? SelectedDnsPreset => _dnsResolverOptions.Any(resolver => resolver.Address == _dnsResolver) ? _dnsResolver : null;
     private bool HasAdvancedHttpSettings => _redirects || !string.IsNullOrWhiteSpace(_headers) ||
         _assertion is not null || _authentication is not null;
     private string TargetAddress => _address?.Trim() ?? "";
@@ -455,6 +503,7 @@
                 await ReadFlows();
                 break;
             case 4:
+                _dnsResolverOptions = [];
                 await RefreshTargetReview();
                 break;
         }
@@ -561,8 +610,30 @@
         _review = null;
         _reviewEndpoint = SensorValidation.Endpoint(settings.Target);
         var review = await Api.ReviewTargetAsync(TenantId, settings, PrivateNetworks(_privateNetworks), ct);
-        if (IsCurrent(revision, ct)) _review = review;
+        if (!IsCurrent(revision, ct)) return;
+        _review = review;
+        _dnsResolverOptions = review.DnsResolverOptions ?? [];
     });
+
+    private Task ChooseDnsPreset(string address)
+    {
+        _dnsResolver = address;
+        _usingDnsPreset = true;
+        MarkDirty();
+        return RefreshTargetReview();
+    }
+
+    private void CustomResolverChanged()
+    {
+        _usingDnsPreset = false;
+        MarkDirty();
+    }
+
+    private void TargetAddressChanged()
+    {
+        if (_usingDnsPreset) _dnsResolver = null;
+        CustomResolverChanged();
+    }
 
     private Task Test() => Submit(async (settings, revision, ct) =>
     {
@@ -610,7 +681,7 @@
         var revision = _draftRevision;
         _busy = true;
         _error = null;
-        try { await operation(Build(), revision, ct); }
+        try { await operation(Build(includeResolver: true), revision, ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (SensorValidationException error) { _error = ConfigurationError(error.Code); }
         catch (HttpRequestException error)
@@ -624,17 +695,17 @@
 
     private bool IsCurrent(long revision, CancellationToken ct) => !ct.IsCancellationRequested && revision == _draftRevision;
 
-    private SensorTarget BuildTarget() => _kind switch
+    private SensorTarget BuildTarget(bool includeResolver = false) => _kind switch
     {
         SensorKind.Http => BuildHttp(),
         SensorKind.Tcp => new TcpSensorTarget(TargetAddress, RequiredNumber(_port, "sensor_invalid_port")),
-        SensorKind.Dns => new DnsSensorTarget(TargetAddress, _dnsType, _expected) { Resolver = Empty(_dnsResolver) },
+        SensorKind.Dns => new DnsSensorTarget(TargetAddress, _dnsType, _expected) { Resolver = includeResolver ? Empty(_dnsResolver) : null },
         SensorKind.Icmp => new IcmpSensorTarget(TargetAddress),
         _ => new TlsSensorTarget(TargetAddress, RequiredNumber(_port, "sensor_invalid_port"))
     };
 
-    private SensorSettings Build(bool includeConditions = true) =>
-        SensorValidation.Normalize(new(_name ?? "", new(_source, _source == SensorSourceKind.Client ? _clientId : null), BuildTarget(),
+    private SensorSettings Build(bool includeConditions = true, bool includeResolver = false) =>
+        SensorValidation.Normalize(new(_name ?? "", new(_source, _source == SensorSourceKind.Client ? _clientId : null), BuildTarget(includeResolver),
             _enabled, RequiredNumber(_interval, "sensor_invalid_cadence"), RequiredNumber(_timeout, "sensor_invalid_cadence"), _freshness, Empty(_description))
         {
             Tags = [..(_tags?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [])],
@@ -754,8 +825,10 @@
     private string ReviewProblem(string? reason) => reason switch
     {
         "sensor_destination_prohibited" => "The deployment's network policy blocks this destination.",
-        "sensor_dns_resolver_required" when Permissions.CanApproveTargets => "No approved resolver matches. Go back to Execution and enter a DNS resolver IP.",
+        "sensor_dns_resolver_required" when _dnsResolverOptions.Count > 0 => "Choose a public DNS resolver or enter a resolver IP.",
+        "sensor_dns_resolver_required" when Permissions.CanApproveTargets => "Enter a resolver IP reachable from this execution location.",
         "sensor_dns_resolver_required" => "This query needs an approved DNS resolver in the selected location. Choose an approved location or request an approval.",
+        "sensor_private_network_approval_required" when Permissions.CanApproveTargets && _kind == SensorKind.Dns => "Enter the private network scope for this resolver, then check approval again.",
         "sensor_private_network_approval_required" when Permissions.CanApproveTargets => "This destination is private. Go back to Execution and enter its approved private network scope.",
         "sensor_private_network_approval_required" => "This destination needs an explicit private network approval for the selected location.",
         "sensor_target_approval_permission_required" => "You need target approval permission or an existing approval for this exact target and location.",
@@ -784,6 +857,7 @@
         "sensor_invalid_http_headers" => "Use one allowed header name and value per line.",
         "sensor_invalid_http_status" or "sensor_invalid_http_method_or_status" => "Enter an ordered HTTP status range from 100 to 599.",
         "sensor_invalid_port" => "Enter a port from 1 to 65535.",
+        "sensor_invalid_dns_resolver" => "Enter a numeric IPv4 or IPv6 resolver address.",
         "sensor_invalid_http_authentication" => "Choose an HTTPS target and an approved keystore reference.",
         "sensor_invalid_repeat_safe_post" => "Confirm repeat safety and check the POST payload and content type.",
         "sensor_invalid_conditions" => "Review the alert counts and threshold values.",

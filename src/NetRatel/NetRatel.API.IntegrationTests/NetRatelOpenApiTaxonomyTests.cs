@@ -69,6 +69,7 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
         Assert.True(targetReview.TryGetProperty("reason", out _));
         Assert.True(targetReview.TryGetProperty("dnsResolver", out _));
         Assert.True(targetReview.TryGetProperty("policyToUpdate", out _));
+        Assert.True(targetReview.TryGetProperty("dnsResolverOptions", out _));
         var review = document.RootElement.GetProperty("paths").GetProperty("/api/v2/tenants/{tenantId}/sensors/target-approval")
             .GetProperty("post");
         Assert.Contains(review.GetProperty("parameters").EnumerateArray(),

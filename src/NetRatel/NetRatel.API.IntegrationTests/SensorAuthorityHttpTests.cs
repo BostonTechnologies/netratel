@@ -237,7 +237,7 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory, grants, grants);
         using var credential = authority.CredentialClient();
         var route = $"/api/v2/tenants/{authority.TenantId}/sensors";
-        var target = new DnsSensorTarget("first-use.example.test", SensorDnsRecordType.A);
+        var target = new DnsSensorTarget("first-use.example.net", SensorDnsRecordType.A);
         var settings = new SensorSettings("DNS fixture", new(SensorSourceKind.Server), target, Enabled: false) { Conditions = [] };
 
         async Task<SensorTargetReview> Review(SensorSettings draft)
@@ -247,8 +247,18 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
             return Assert.IsType<SensorTargetReview>(await response.Content.ReadFromJsonAsync<SensorTargetReview>());
         }
 
-        Assert.Equal("sensor_dns_resolver_required", (await Review(settings)).Reason);
-        var original = settings with { Target = target with { Resolver = "8.8.8.8" } };
+        var initial = await Review(settings);
+        Assert.Equal("sensor_dns_resolver_required", initial.Reason);
+        Assert.False(initial.Approved);
+        Assert.Null(initial.SuggestedApproval);
+        Assert.Null(initial.DnsResolver);
+        var choices = Assert.IsAssignableFrom<IReadOnlyList<SensorDnsResolverOption>>(initial.DnsResolverOptions);
+        Assert.Equal(["1.1.1.1", "8.8.8.8", "9.9.9.9"], choices.Select(option => option.Address));
+        Assert.Empty((await credential.GetFromJsonAsync<SensorTargetPolicyDefinition[]>(route + "/target-policies"))!);
+        using var unapproved = await credential.PostAsJsonAsync(route, settings);
+        Assert.Equal(HttpStatusCode.Forbidden, unapproved.StatusCode);
+
+        var original = settings with { Target = target with { Resolver = choices.Single(option => option.Name == "Google").Address } };
         var first = Assert.IsType<SensorTargetApproval>((await Review(original)).SuggestedApproval);
         const string operation = "netratel_sensors/review_target";
         const string managedRoute = "/api/v2/mcp/operator/application/" + operation;
@@ -301,6 +311,48 @@ public sealed class SensorAuthorityHttpTests(ApiFactory factory)
         revoked.EnsureSuccessStatusCode();
         using var afterRevocation = await credential.PostAsJsonAsync(route, changed);
         Assert.Equal(HttpStatusCode.Forbidden, afterRevocation.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Dns_preset_choices_respect_deployment_networks_private_names_and_approval_permission(bool enabled)
+    {
+        await using var configured = factory.CreateRuntimeSibling(new Dictionary<string, string?>
+        {
+            ["Sensors:EnablePublicDnsResolverPresets"] = enabled.ToString(),
+            ["Sensors:PrivateDnsSuffixes:0"] = "Split.Example.NET.",
+            ["Sensors:ProtectedNetworks:0"] = "1.1.1.1/32"
+        });
+        string[] grants = [NetRatelPermissions.SensorManage];
+        await using var authority = await CurrentPermissionApiFixture.CreateAsync(configured, grants, grants);
+        using var administrator = await authority.Host.CreateLocalAdministratorClientAsync();
+        using var restricted = authority.CredentialClient();
+        var route = $"/api/v2/tenants/{authority.TenantId}/sensors/target-approval";
+
+        async Task<SensorTargetReview> Review(HttpClient actor, string name, string? resolver = null, string? scope = null)
+        {
+            var target = new DnsSensorTarget(name, SensorDnsRecordType.A) { Resolver = resolver };
+            using var response = await actor.PostAsJsonAsync(scope is null ? route : route + "?privateNetworks=" + Uri.EscapeDataString(scope),
+                new SensorSettings("DNS policy fixture", new(SensorSourceKind.Server), target) { Conditions = [] });
+            response.EnsureSuccessStatusCode();
+            return Assert.IsType<SensorTargetReview>(await response.Content.ReadFromJsonAsync<SensorTargetReview>());
+        }
+
+        var publicReview = await Review(administrator, "public.example.net");
+        if (enabled)
+            Assert.Equal(["8.8.8.8", "9.9.9.9"], publicReview.DnsResolverOptions!.Select(option => option.Address));
+        else
+            Assert.Null(publicReview.DnsResolverOptions);
+        Assert.Null((await Review(restricted, "public.example.net")).DnsResolverOptions);
+        Assert.Null((await Review(administrator, "dc.split.example.net")).DnsResolverOptions);
+        Assert.Null((await Review(administrator, "dc.office.internal")).DnsResolverOptions);
+        Assert.Equal("sensor_destination_prohibited", (await Review(administrator, "public.example.net", "1.1.1.1")).Reason);
+        Assert.Equal("sensor_destination_prohibited", (await Review(administrator, "dc.office.internal", "127.0.0.11")).Reason);
+        var scoped = await Review(administrator, "dc.split.example.net", "fd12:3456::53", "fd12:3456::53/128");
+        var approval = Assert.IsType<SensorTargetApproval>(scoped.SuggestedApproval);
+        Assert.Equal("fd12:3456::53", approval.DnsResolver);
+        Assert.Equal("fd12:3456::53/128", Assert.Single(approval.PrivateNetworks));
     }
 
     [Fact]
