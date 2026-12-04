@@ -78,7 +78,7 @@ public sealed class AgentFileGatewaySessionRegistryTests
         var listing = registry.RootsAsync(client, GatewayFileAccessPolicy.Interactive, deadline.Token);
         var dispatch = (await registration.Reader.ReadAsync(deadline.Token)).Dispatch;
         dispatch.Operation.Should().Be("roots");
-        dispatch.AllowedRoots.Should().HaveCount(27).And.Contain("/", "C:\\", "D:\\");
+        dispatch.AllowedRoots.Should().HaveCount(27).And.Contain(new[] { "/", "C:\\", "D:\\" });
         registry.TryAccept(client, new FileRequestAccepted { RequestId = dispatch.RequestId, AttemptId = dispatch.AttemptId }).Should().BeTrue();
         registry.TryAddPage(client, new FileListPage
         {
