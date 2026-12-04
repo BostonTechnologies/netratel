@@ -91,14 +91,21 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             }, RemoteSupportDialogLauncher.CreateOptions()));
 
         provider.WaitForAssertion(() => Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ViewPolicyDisabled}']")));
+        var accessMode = provider.FindComponent<MudSelect<RemoteSupportV3AccessMode>>();
+        Assert.Equal(RemoteSupportV3AccessMode.Attended, accessMode.Instance.Value);
         var button = provider.FindAll("button").SingleOrDefault(button => button.TextContent.Trim() == "Open Remote Support settings");
         if (!isAdministrator)
         {
             Assert.Null(button);
+            Assert.Empty(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ManagedSignInProviderUnavailable}']"));
             return;
         }
 
         Assert.NotNull(button);
+        Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ManagedDesktopUnavailable}']"));
+        Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ManagedSignInProviderUnavailable}']"));
+        Assert.All(accessMode.FindComponents<MudSelectItem<RemoteSupportV3AccessMode>>()
+            .Where(item => item.Instance.Value != RemoteSupportV3AccessMode.Attended), item => Assert.True(item.Instance.Disabled));
         await button.ClickAsync(new MouseEventArgs());
         provider.WaitForAssertion(() =>
         {
@@ -215,9 +222,19 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 }
 
                 Assert.EndsWith("/inventory", uri.AbsolutePath);
-                return state.TargetId != Guid.Empty && state.Update is null
-                    ? Json(new RemoteSupportV3InventoryResponse(false, RemoteSupportV3Readiness.ViewPolicyDisabled, 0, []))
-                    : Json(new RemoteSupportV3InventoryResponse(true, null, 4, [new(2, "Synthetic Windows session")]));
+                var inventory = state.TargetId != Guid.Empty && state.Update is null
+                    ? new RemoteSupportV3InventoryResponse(false, RemoteSupportV3Readiness.ViewPolicyDisabled, 0, [])
+                    : new RemoteSupportV3InventoryResponse(true, null, 4, [new(2, "Synthetic Windows session")]);
+                return Json(inventory with
+                {
+                    CanManagePolicy = state.IsAdministrator,
+                    UnavailableModes = state.IsAdministrator
+                        ? [
+                            new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable),
+                            new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)
+                        ]
+                        : []
+                });
             }
 
             private static HttpResponseMessage Json<T>(T body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };

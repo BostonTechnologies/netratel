@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Security;
@@ -8,12 +9,15 @@ using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.RemoteSupport;
+using NuGet.Versioning;
 
 namespace NetRatel.API.Endpoints;
 
 internal static class AgentRemoteSupportV3Endpoints
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    // The first published Client containing the attended V3 canary.
+    private static readonly NuGetVersion FirstV3Client = NuGetVersion.Parse("0.1.7-beta.14");
 
     public static IEndpointRouteBuilder MapAgentRemoteSupportV3Endpoints(this IEndpointRouteBuilder app)
     {
@@ -22,8 +26,13 @@ internal static class AgentRemoteSupportV3Endpoints
             .RequireAuthorization("RemoteSupportOperator");
         group.AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
         group.MapGet("/capabilities", GetCapabilitiesAsync)
+            .WithSummary("Check attended Remote Support readiness")
+            .WithDescription("Checks whether the target has a current attended support control gateway and effective device policy. Requires human remote-support.access authority on the specified tenant and Client.")
             .Produces<RemoteSupportV3Availability>();
-        group.MapGet("/inventory", GetInventoryAsync);
+        group.MapGet("/inventory", GetInventoryAsync)
+            .WithSummary("List eligible Windows desktops for attended support")
+            .WithDescription("Reports attended readiness and eligible Windows sessions for the specified tenant and Client. Requires human remote-support.access authority. Remote Support policy administrators also see unavailable managed modes.")
+            .Produces<RemoteSupportV3InventoryResponse>();
         group.MapGet("/history", GetHistoryAsync).Produces<RemoteSupportV3HistoryEntry[]>();
         group.MapPost("/sessions", OpenAsync).WithMetadata(new RequestSizeLimitAttribute(4096))
             .WithSummary("Request an attended view")
@@ -57,34 +66,44 @@ internal static class AgentRemoteSupportV3Endpoints
         var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
 
-        var (edge, unavailable) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
+        var (edge, unavailable, _) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         return Results.Ok(new RemoteSupportV3Availability(edge is not null, unavailable));
     }
 
     private static async Task<IResult> GetInventoryAsync(int tenantId, Guid agentId, HttpContext http,
-        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, TimeProvider clock, CancellationToken ct)
+        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, IAuthorizationService authorization,
+        TimeProvider clock, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         var client = new ClientKey(tenantId, agentId);
         var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
 
-        var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
-        if (edge is null)
-            return Results.Ok(new RemoteSupportV3InventoryResponse(false, reason, 0, []));
-
-        var inventory = edge.Inventory;
-        var blocker = inventory switch
+        var (edge, reason, clientVersion) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
+        var inventory = edge?.Inventory;
+        var blocker = reason ?? (inventory switch
         {
             null => "client_inventory_pending",
             _ when !inventory.IsFresh(clock.GetTimestamp(), clock) => "client_inventory_stale",
             { Targets.Length: 0 } => "no_active_windows_session",
             _ => null
-        };
-        if (blocker is not null || inventory is null)
-            return Results.Ok(new RemoteSupportV3InventoryResponse(false, blocker, 0, []));
-        return Results.Ok(new RemoteSupportV3InventoryResponse(true, null, inventory.Generation,
-            inventory.Targets.Select(target => new RemoteSupportV3TargetChoice(target.SessionId, target.Label)).ToArray()));
+        });
+        var response = blocker is null && inventory is not null
+            ? new RemoteSupportV3InventoryResponse(true, null, inventory.Generation,
+                inventory.Targets.Select(target => new RemoteSupportV3TargetChoice(target.SessionId, target.Label)).ToArray())
+            : new RemoteSupportV3InventoryResponse(false, blocker, 0, []);
+        var canManagePolicy = (await authorization.AuthorizeAsync(login.Principal, "InstanceAdministrator").ConfigureAwait(false)).Succeeded;
+        return Results.Ok(response with
+        {
+            ClientVersion = clientVersion,
+            CanManagePolicy = canManagePolicy,
+            UnavailableModes = canManagePolicy
+                ? [
+                    new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable),
+                    new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)
+                ]
+                : []
+        });
     }
 
     private static async Task<IResult> OpenAsync(int tenantId, Guid agentId, RemoteSupportV3OpenRequest request, HttpContext http,
@@ -100,7 +119,7 @@ internal static class AgentRemoteSupportV3Endpoints
             !RemoteSupportV3Protocol.ValidText(request.Reason, RemoteSupportV3Protocol.MaximumReasonLength))
             return Failure("invalid_request", StatusCodes.Status400BadRequest);
 
-        var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
+        var (edge, reason, _) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         if (edge is null) return Failure(reason!, StatusCodes.Status409Conflict);
 
         var organization = await admission.GetSupportOrganizationAsync(ct).ConfigureAwait(false);
@@ -330,24 +349,31 @@ internal static class AgentRemoteSupportV3Endpoints
             ? login : null;
     }
 
-    private static async Task<(RemoteSupportV3ControlEdge? Edge, string? Reason)> FindReadyEdgeAsync(ClientKey client, HttpContext http,
+    private static async Task<(RemoteSupportV3ControlEdge? Edge, string? Reason, string? ClientVersion)> FindReadyEdgeAsync(ClientKey client, HttpContext http,
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
     {
-        (RemoteSupportV3ControlEdge?, string) Blocked(string code)
+        (RemoteSupportV3ControlEdge?, string, string?) Blocked(string code, string? clientVersion = null)
         {
             admission.LogBlocker(client, code);
-            return (null, code);
+            return (null, code, clientVersion);
         }
 
         if (await admission.PolicyBlockerAsync(client, ct).ConfigureAwait(false) is { } policy) return Blocked(policy);
         if (await OriginMismatchAsync(http, admission, ct).ConfigureAwait(false)) return Blocked("viewer_origin_mismatch");
         var presence = await admission.GetPresenceAsync(client, ct).ConfigureAwait(false);
         if (!presence.IsAuthoritative || presence.Status != ClientPresenceStatus.Online) return Blocked("client_offline");
+        var version = presence.AgentVersion is { Length: <= 80 } value && NuGetVersion.TryParse(value, out var parsed)
+            ? parsed : null;
+        var clientVersion = version?.ToNormalizedString();
         if (RemoteSupportV3Readiness.ClientBlocker(presence.Capabilities) is { } clientBlocker)
-            return Blocked(clientBlocker);
+        {
+            if (clientBlocker == RemoteSupportV3Readiness.MissingClientReadiness && version is not null && version < FirstV3Client)
+                clientBlocker = RemoteSupportV3Readiness.UnsupportedClientVersion;
+            return Blocked(clientBlocker, clientVersion);
+        }
         var edge = runtime.FindAgent(client);
         return edge is not null && RemoteSupportV3Admission.Matches(presence, edge.Agent)
-            ? (edge, null) : Blocked("client_gateway_unavailable");
+            ? (edge, null, clientVersion) : Blocked("client_gateway_unavailable", clientVersion);
     }
 
     private static async Task<bool> OriginMismatchAsync(HttpContext http, RemoteSupportV3Admission admission, CancellationToken ct) =>
@@ -374,7 +400,7 @@ internal static class AgentRemoteSupportV3Endpoints
         if (!await admission.HasControlPermissionAsync(login, client, ct).ConfigureAwait(false))
             return RemoteSupportV3Readiness.ControlPermissionRequired;
         if (await admission.ControlPolicyBlockerAsync(client, ct).ConfigureAwait(false) is { } policy) return policy;
-        var (edge, reason) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
+        var (edge, reason, _) = await FindReadyEdgeAsync(client, http, admission, runtime, ct).ConfigureAwait(false);
         if (reason is not null) return reason;
         if (edge is not { AttendedInput: true }) return RemoteSupportV3Readiness.ClientInputUnsupported;
         var view = runtime.FindView(snapshot.Key);

@@ -130,7 +130,13 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         var session = view?.Session;
         if (session is null && update.Stage == RemoteSupportV3AgentStage.Stop)
             session = await store.GetAsync(key, ct).ConfigureAwait(false);
-        if (session?.Agent != edge.Agent) return;
+        if (session?.Agent != edge.Agent)
+        {
+            if (update.Stage == RemoteSupportV3AgentStage.Stop)
+                logger.LogDebug("Remote Support V3 local Stop ignored for session {SessionId}, connection {ConnectionId}, epoch {ConnectionEpoch}: session or fence changed.",
+                    id, edge.Agent.ConnectionId, edge.Agent.ConnectionEpoch);
+            return;
+        }
 
         var action = update.Stage switch
         {
@@ -154,8 +160,9 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         {
             view.UpdateDeadline(snapshot);
             RemoteSupportV3Diagnostics.Lifecycle.Add(1, new KeyValuePair<string, object?>("stage", update.Stage.ToString()));
-            logger.LogDebug("Remote Support V3 session {SupportSessionId} reached {SupportStage}.", id, update.Stage);
         }
+        logger.LogDebug("Remote Support V3 session {SessionId} reported {Stage} on connection {ConnectionId}, epoch {ConnectionEpoch}: {Disposition}.",
+            id, update.Stage, edge.Agent.ConnectionId, edge.Agent.ConnectionEpoch, result.Disposition);
         if (action == RemoteSupportV3AgentAction.Ready && result.Session is { State: RemoteSupportV3State.AwaitingFirstFrame } ready)
             view?.MarkReady(ready);
     }
@@ -264,11 +271,15 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         {
             // Enqueue Stop before releasing the local reservation. A subsequent
             // Request on this edge must follow cleanup of the previous helper.
-            _ = view.Edge.TrySend(new() { StopSessionId = view.Session.Key.RemoteSupportSessionId.ToString("D") });
-            if (_views.TryRemove(new KeyValuePair<RemoteSupportSessionKey, RemoteSupportV3LocalView>(view.Session.Key, view)))
+            var key = view.Session.Key;
+            var stopQueued = view.Edge.TrySend(new() { StopSessionId = key.RemoteSupportSessionId.ToString("D") });
+            var removed = _views.TryRemove(new KeyValuePair<RemoteSupportSessionKey, RemoteSupportV3LocalView>(key, view));
+            if (removed)
                 RemoteSupportV3Diagnostics.ActiveViews.Add(-1);
             view.Dispose();
             view.Cleanup.TrySetResult();
+            logger.LogDebug("Remote Support V3 released view {SessionId}, connection {ConnectionId}, epoch {ConnectionEpoch}: stopQueued={StopQueued}, removed={Removed}.",
+                key.RemoteSupportSessionId, view.Edge.Agent.ConnectionId, view.Edge.Agent.ConnectionEpoch, stopQueued, removed);
         }
     }
 

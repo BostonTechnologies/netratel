@@ -105,9 +105,10 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
             firstFrame: firstFrame === undefined ? '—' : `${(firstFrame / 1000).toFixed(2)} s`,
             renderAck: live && relayTiming ? `${relayTiming.ack} ms` : '—',
             capture: live && relayTiming ? `${relayTiming.capture} ms` : '—',
-            abandoned: live && relayTiming ? String(relayTiming.abandoned) : '—'
+            abandoned: live && relayTiming ? String(relayTiming.abandoned) : '—',
+            ...control?.diagnostics(now)
         };
-        for (const [key, element] of metrics) element.textContent = values[key];
+        for (const [key, element] of metrics) element.textContent = values[key] ?? '—';
         sampledAt = now;
         receivedBytes = renderedFrames = 0;
     }

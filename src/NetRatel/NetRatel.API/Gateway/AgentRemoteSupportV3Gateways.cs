@@ -54,6 +54,8 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
             input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture) ??
             throw new RpcException(new(StatusCode.ResourceExhausted, "Remote Support control admission is unavailable."));
 
+        logger.LogDebug("Remote Support V3 registered control connection {ConnectionId}, epoch {ConnectionEpoch}.",
+            agent.ConnectionId, agent.ConnectionEpoch);
         var writer = WriteCommandsAsync(edge, output);
         try
         {
@@ -109,6 +111,8 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
         finally
         {
             runtime.UnregisterAgent(edge);
+            logger.LogDebug("Remote Support V3 unregistered control connection {ConnectionId}, epoch {ConnectionEpoch}.",
+                agent.ConnectionId, agent.ConnectionEpoch);
             try { await writer.ConfigureAwait(false); }
             catch (OperationCanceledException) when (edge.Token.IsCancellationRequested)
             {

@@ -98,7 +98,35 @@ Published `0.1.7-beta.12` baseline from `35bf7eb2a492087db8782cc164c47891605f275
 
 All four SPDX inventories contain SIPSorcery, SIPSorceryMedia.Abstractions, SIPSorceryMedia.FFmpeg (LGPL-2.1-only in the published SPDX), FFmpeg.AutoGen and System.Drawing.Common. The exact V3 archive, package graph, startup, installed/extracted bytes and idle CPU/RSS comparison are **NOT RUN**. [#442](https://github.com/BostonTechnologies/netratel/issues/442) recorded 80–100% host CPU with duplicate V2 same-session helpers. Reproduce that operational case with a packaged V3 candidate and verify single ownership, teardown and bounded retries. [#493](https://github.com/BostonTechnologies/netratel/issues/493) and [#486](https://github.com/BostonTechnologies/netratel/issues/486) retain the untrimmed client while native and AOT behavior remain separately gated.
 
-## Managed Windows Server access evaluation
+## Remote access modes
+
+| Mode | Target and admission | Local authority |
+| --- | --- | --- |
+| Attended support | Select an eligible existing Windows logon. Effective attended view and control permissions and policy apply. | The selected user approves viewing and separately approves control. The local indicator can stop either. |
+| Managed desktop access | Customer-approved enrollment binds one device and an approved dedicated account to its existing interactive desktop. A human operator requests a time-bound grant using a distinct permission, step-up authentication and a reason. | Bind capture and input to the exact current WTS logon and service-instance fence after validating the accountable enrollment. Show a persistent sharing and control indicator before capture. The local user can stop sharing. |
+| Managed Windows sign-in | A separately enrolled device has a supported Windows session provider and explicit permission for a human operator. The operator steps up and requests a short-lived, target-bound grant. Windows authenticates the account through the provider, including when there are no interactive sessions. | Windows controls sign-in, secure desktop and privilege elevation. The provider disconnects the authorized session on expiry or revoke. Signing out requires separate permission and explicit confirmation for the bound Windows session. |
+
+Managed enrollments start disabled. Record tenant, immutable enrolled agent ID,
+allowed mode, Windows account or provider target identity, approved operations,
+customer approval, approver, expiry and policy revision. Keep attended tenant
+settings and managed enrollment authority independent. Human effective access
+and device enrollment must both authorize the action. Integration credentials,
+service identities and MCP access are outside both managed modes. Record mode,
+grant, authorization outcome and termination in the durable audit with bounded
+retention.
+
+For managed desktop access, resolve the approved Windows account to the exact
+current eligible logon before issuing a grant. Bind that grant to the current
+logon fingerprint, service instance and selected display. Authorize capture
+through a managed policy transition in the V3 authority. A changed or
+unexpected logon, locked desktop, lost indicator, target drift or authority
+loss ends admission. Preserve the existing protected package, local IPC,
+foreground input and held-input cleanup requirements. Mark both managed modes
+unavailable until the controller failure cases under [#961](https://github.com/BostonTechnologies/netratel/issues/961)
+and [#1021](https://github.com/BostonTechnologies/netratel/issues/1021) pass on an
+installed Windows Client.
+
+### Windows sign-in provider
 
 Windows Remote Desktop Services can establish a new authenticated Windows
 session on an enrolled Server Desktop Experience host. RD Gateway supports an
@@ -107,13 +135,42 @@ destination separately. The session host remains on the private network and
 applies its normal Windows account authentication and session policy. Evaluate
 RDS licensing for the intended host and usage. [RDS roles](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-roles) · [Gateway resource policy](https://learn.microsoft.com/en-us/windows/win32/termserv/win32-tsgatewayresourceauthorizationpolicy) · [Licensing](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-client-access-license)
 
-The managed pilot remains unavailable until a gateway integration can enforce
-each NetRatel tenant, device and operator grant at connection time, bind the
-authorized Windows session to its lease and revoke that session independently.
-Acceptance requires an enrolled test server with no interactive user, step-up
-authentication, an ordinary Windows account sign-in, administration, explicit
-sign-out, and a revoke and expiry test. The attended helper stays scoped to an
-already logged-on, consenting user. [Managed pilot](https://github.com/BostonTechnologies/netratel/issues/969)
+Require the gateway integration to enforce each tenant, device and operator
+grant at connection time, bind the resulting Windows session to its lease and
+revoke that session independently. Revalidate the human operator, enrollment
+revision and target on attachment, resume and renewal in both managed modes.
+Enforce bounded expiry at the provider when the authority is unreachable.
+Windows credentials flow directly to the supported authentication client.
+Keep the session host private and require normal NLA and local Windows
+authorization. An RD Gateway deployment with static access policies alone
+cannot enforce the NetRatel grant and its lifecycle.
+
+Test Windows Server Desktop Experience and each proposed Windows workstation
+edition with its intended RDS roles, Remote Desktop host support and licensing.
+An RDP session can affect the physical console on desktop Windows. A device
+whose CCTV output must remain on its physical console needs a separately
+verified provider and session behavior before enabling remote sign-in. Access
+to an already signed-in dedicated console uses managed desktop access.
+
+### Managed pilot acceptance
+
+- Test one enrolled dedicated desktop with a known display account, no local
+  approver, a visible indicator, actual keyboard and mouse, local Stop,
+  reattachment, expiry and emergency revoke.
+- Test an enrolled Windows Server host and an enrolled workstation after a
+  reboot with no user signed in. Verify step-up, Windows account sign-in,
+  administration, disconnect, explicit sign-out and expiry. Verify the effect
+  on the physical output before enrolling a CCTV workstation.
+- Reject a wrong tenant, device, account, logon or operator, stale grants,
+  missing or revoked permissions, enrollment changes and provider outage.
+  Verify that attended view and separate control consent remain required on
+  employee systems.
+- Treat provider-side grant enforcement, session binding, audit, and native
+  Windows acceptance as activation gates. The Fleet launcher can report
+  managed readiness independently of whether a user is signed in.
+
+[Managed desktop](https://github.com/BostonTechnologies/netratel/issues/1022) ·
+[Managed Windows sign-in](https://github.com/BostonTechnologies/netratel/issues/969)
 
 ## Capability and evidence gates
 
