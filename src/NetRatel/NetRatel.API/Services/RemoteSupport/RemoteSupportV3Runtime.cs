@@ -10,7 +10,8 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.API.Services.RemoteSupport;
 
 internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority authority, IRemoteSupportV3LifecycleStore store,
-    RemoteSupportV3Admission admission, TimeProvider clock, ILogger<RemoteSupportV3Runtime> logger)
+    RemoteSupportV3Admission admission, TimeProvider clock, ILogger<RemoteSupportV3Runtime> logger,
+    RemoteSupportV3ReplicaPeers? peers = null)
 {
     // Viewer, helper and connection limits apply to the single-replica relay.
     private const int MaximumAgentEdges = 128;
@@ -18,7 +19,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     private readonly ConcurrentDictionary<ClientKey, RemoteSupportV3ControlEdge> _agents = new();
     private readonly ConcurrentDictionary<RemoteSupportSessionKey, RemoteSupportV3LocalView> _views = new();
     private readonly object _registry = new();
-    private readonly Guid _ownerId = Guid.NewGuid();
+    private readonly Guid _ownerId = peers?.Instance ?? Guid.NewGuid();
 
     public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
         bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false)

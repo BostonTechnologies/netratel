@@ -140,7 +140,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
-                 AddRemoteSupportSessionLimitsMigration],
+                 AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration],
                 "the lower-ID Monitoring, Flow and Connector migrations plus registration and receiver are genuinely unapplied on the authentic preceding schema");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -387,7 +387,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
-                 AddRemoteSupportSessionLimitsMigration],
+                 AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration],
                 "retained lower-ID Flow and Connector plus genuine receiver are unapplied on authentic current149");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -694,7 +694,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
-                 AddRemoteSupportSessionLimitsMigration]);
+                 AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration]);
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
         await AssertMonitoringPresenceAsync(connection, present: true, ct);
@@ -754,7 +754,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                 .Append(RecordFlowPublicationProvenanceMigration)
                 .Append(AddAttendedRemoteSupportV3ControllerMigration).Append(AddAttendedRemoteSupportSettingsMigration)
                 .Append(AddRemoteSupportV3ManagedDesktopEnrollmentMigration)
-                .Append(AddRemoteSupportSessionLimitsMigration));
+                .Append(AddRemoteSupportSessionLimitsMigration).Append(AddRemoteSupportV3RelayEdgesMigration));
         // This checks source/snapshot agreement; this staged schema deliberately has pending IDs.
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }
@@ -827,7 +827,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
-                 AddRemoteSupportSessionLimitsMigration]);
+                 AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration]);
         await AssertScopedReceiverSchemaAsync(connection, present: false, ct);
         await AssertPreceding151PreservedAsync(connection, prior, ct);
         await AssertScopedRetainedRowsAsync(connection, connectorBase, connectorRows, ct);

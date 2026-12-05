@@ -23,6 +23,7 @@ internal static class AgentRemoteSupportV3Endpoints
     {
         var group = app.MapGroup("/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3")
             .WithTags("Gateway Remote Support")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute())
             .RequireAuthorization("RemoteSupportOperator");
         group.AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
         group.MapManagedDesktopEnrollment();
