@@ -44,7 +44,7 @@
                 <div><strong>Attended remote control</strong><p>Separate local keyboard and mouse approval</p></div>
                 <span class="support-policy-status" data-enabled="@(ControlStatus != "Disabled" ? "true" : "false")">@ControlStatus</span>
             </div>
-            <MudSelect T="RemoteSupportAccessMode" Label="Tenant access" @bind-Value="_tenantMode" Disabled="_busy"
+            <MudSelect T="RemoteSupportAccessMode" Label="Tenant access" Class="support-settings-access" @bind-Value="_tenantMode" Disabled="_busy"
                        Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true" HelperText="@TenantModeHelp">
                 @if (_settings.TenantMode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl)
                 {
@@ -57,7 +57,7 @@
             </MudSelect>
             @if (_tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly)
             {
-                <MudSelect T="RemoteSupportAccessMode" Label="Selected device access" @bind-Value="_selectedAccess" Disabled="_busy"
+                <MudSelect T="RemoteSupportAccessMode" Label="Selected device access" Class="support-settings-access" @bind-Value="_selectedAccess" Disabled="_busy"
                            Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
                     <MudSelectItem Value="RemoteSupportAccessMode.ViewOnly">View only</MudSelectItem>
                     <MudSelectItem Value="RemoteSupportAccessMode.AttendedControl">View and request control</MudSelectItem>

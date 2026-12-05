@@ -23,7 +23,7 @@ public sealed class RemoteSupportV3SettingsBrowserTests(ClientsManagementBrowser
         await page.GotoAsync(app.BaseAddress + "/tenants");
         var dialog = await OpenSettingsAsync(page);
         var access = dialog.GetByRole(AriaRole.Combobox, new() { Name = "Tenant access", Exact = true });
-        var save = dialog.GetByRole(AriaRole.Button, new() { Name = "Save tenant access", Exact = true });
+        var save = dialog.GetByRole(AriaRole.Button, new() { Name = "Save Remote Support settings", Exact = true });
         await Assertions.Expect(access).ToHaveTextAsync("Disabled");
         await Assertions.Expect(save).ToBeDisabledAsync();
 
