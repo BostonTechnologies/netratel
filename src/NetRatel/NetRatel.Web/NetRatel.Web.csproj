@@ -20,7 +20,7 @@
       <PackageReference Include="BlazorJS" Version="2.3.0" />
       <PackageReference Include="ExcelDataReader" Version="3.9.0" />
       <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
-      <PackageReference Include="MudBlazor.Extensions" Version="9.13.1" />
+      <PackageReference Include="MudBlazor.Extensions" Version="9.14.0" />
       <PackageReference Include="VeloxDev.Core" Version="10.3.0" />
       <PackageReference Include="VeloxDev.Razor" Version="10.3.0" />
       <PackageReference Include="BlazorDownloadFile" Version="2.4.0.2" />
