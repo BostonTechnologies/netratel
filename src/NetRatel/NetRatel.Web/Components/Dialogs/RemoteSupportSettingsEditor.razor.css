@@ -62,6 +62,10 @@
     flex: none;
 }
 
+.support-settings-group ::deep .support-settings-access {
+    width: min(100%, 27rem);
+}
+
 .support-settings-save {
     justify-content: flex-end;
 }
