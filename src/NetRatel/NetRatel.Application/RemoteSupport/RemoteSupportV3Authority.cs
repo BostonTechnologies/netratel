@@ -109,8 +109,6 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
 public sealed record RemoteSupportV3ManagedDesktopEnrollment(Guid Id, int WindowsSessionId, string LogonFingerprint,
     bool AllowControl, DateTimeOffset ExpiresAtUtc)
 {
-    public const string PilotSetting = "RemoteSupportV3:EnableManagedDesktopPilot";
-
     public bool Matches(Guid id, RemoteSupportV3Target target, DateTimeOffset now) =>
         id != Guid.Empty && Id == id && now < ExpiresAtUtc && WindowsSessionId == target.WindowsSessionId &&
         LogonFingerprint == target.LogonFingerprint;

@@ -65,6 +65,17 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         Environment.ExitCode = verified ? 0 : 2;
         return;
     }
+    if (cliArgs.Any(argument => argument == RemoteSupportV3Host.ManagedDesktopAccountCommand))
+    {
+        if (cliArgs is [RemoteSupportV3Host.ManagedDesktopAccountCommand, var account] && !string.IsNullOrWhiteSpace(account))
+            Environment.ExitCode = RemoteSupportV3Host.ConfigureManagedDesktopAccount(account);
+        else
+        {
+            Console.Error.WriteLine("Usage: NetRatel.Client --managed-desktop-account <account name, SID, or --clear>");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
     if (cliArgs.Length == 2 && cliArgs[0] == RemoteSupportV3Host.HelperCommand)
     {
         Environment.ExitCode = await RemoteSupportV3Host.RunHelperAsync(cliArgs[1], nativeStopping).ConfigureAwait(false);
@@ -356,9 +367,7 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         message => LogManager.WriteLog($"[Gateway] {message}"));
     var logGateway = new AgentLogGatewayClient(gatewayOptions);
     var (viewOnlyGateway, remoteSupportReadiness) = RemoteSupportV3Host.CreateExtension(gatewayOptions,
-        IsWindowsServiceMode(cliArgs), message => LogManager.WriteLog($"[Gateway] {message}"),
-        bool.TryParse(configuration["RemoteSupportV3:ManagedDesktopOptIn"], out var managedDesktopOptIn) && managedDesktopOptIn
-            ? configuration["RemoteSupportV3:ManagedDesktopAccountSid"] : null);
+        IsWindowsServiceMode(cliArgs), message => LogManager.WriteLog($"[Gateway] {message}"));
     var terminalShells = ShellInventoryDetector.NormalizeKeywords(ShellInventoryDetector.Detect());
     using var terminalGateway = new AgentTerminalGatewayClient(
         gatewayOptions,
@@ -832,6 +841,7 @@ public sealed class NetRatelWindowsServiceHost : ServiceBase
         "--version",
         RemoteSupportV3Host.PackageProbeCommand,
         RemoteSupportV3Host.LogonProbeCommand,
+        RemoteSupportV3Host.ManagedDesktopAccountCommand,
         RemoteSupportV3Host.HelperCommand,
         ClientOffboardingHelper.Command,
         .. RemoteDesktopUserHelperConstants.RetiredCommands

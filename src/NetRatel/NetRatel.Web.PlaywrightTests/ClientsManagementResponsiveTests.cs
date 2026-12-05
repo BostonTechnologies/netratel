@@ -29,6 +29,7 @@ using NetRatel.Application.Notifications;
 using NetRatel.Infrastructure.Identity.Branding;
 using NetRatel.Shared.Contracts;
 using NetRatel.Shared.Contracts.Requests;
+using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Shared.Contracts.Terminals;
 using NetRatel.Web.Components.Layout;
 using NetRatel.Web.Components.Pages.Clients.ClientsMgmt;
@@ -2308,6 +2309,7 @@ internal sealed class ClientDirectoryFixtureData
     private int _terminalCloses;
 
     public bool EnableTerminalSession { get; set; }
+    public bool EnableManagedDesktop { get; set; }
     public int TerminalCloses => Volatile.Read(ref _terminalCloses);
 
     public int RequestCount
@@ -2368,7 +2370,9 @@ internal sealed class ClientDirectoryFixtureData
                 : new ClientPresenceDto[]
                 {
                     new ClientPresenceDto(
-                        $"gateway:3:{OnlineAgentId:D}", 3, OnlineAgentId, "gateway-agent-01", "gateway-agent-01", "Linux", "x64", true, true,
+                        $"gateway:3:{OnlineAgentId:D}", 3, OnlineAgentId,
+                        EnableManagedDesktop ? "DESKTOP-CCTV01" : "gateway-agent-01", EnableManagedDesktop ? "DESKTOP-CCTV01" : "gateway-agent-01",
+                        EnableManagedDesktop ? "Win32NT" : "Linux", "x64", true, true,
                         DateTimeOffset.UtcNow, "0.4.101", ["terminal-gateway", "file-gateway", "remote-support-gateway"], "gateway", "akka", true, 12,
                         new GatewayTerminalCapabilityDto(true, ["bash", "sh"], true, null, DateTimeOffset.UtcNow), "NetRatel"),
                     new ClientPresenceDto(
@@ -2396,6 +2400,23 @@ internal sealed class ClientDirectoryFixtureData
 
         if (request.RequestUri?.AbsolutePath == "/api/v1/notifications/stream")
             return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+
+        if (EnableManagedDesktop && request.RequestUri?.AbsolutePath == "/api/v2/tenants/7/remote-support/settings")
+            return Json(HttpStatusCode.OK, new RemoteSupportSettings(RemoteSupportAccessMode.AllDevicesAttendedControl, true, true, []));
+
+        if (EnableManagedDesktop && request.RequestUri?.AbsolutePath == $"{RemoteSupportV3Protocol.AgentPath(3, OnlineAgentId)}/inventory")
+        {
+            return Json(HttpStatusCode.OK, new RemoteSupportV3InventoryResponse(true, null, 1, [new(2, "Windows desktop")])
+            {
+                ClientVersion = "0.1.7-beta.32",
+                CanManagePolicy = true,
+                CanManageDesktopEnrollment = true,
+                ManagedDesktop = new(8, @"DISPLAY-PC\CctvDisplay"),
+                ManagedDesktopInventoryGeneration = 1,
+                UnavailableModes = [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
+                    RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)]
+            });
+        }
 
         if (EnableTerminalSession)
         {

@@ -62,7 +62,93 @@
 
 .support-request {
     display: grid;
-    gap: 0.75rem;
+    gap: 1rem;
+}
+
+.support-mode-picker {
+    display: grid;
+    gap: 0.25rem;
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.support-mode-picker legend,
+.support-request-field > label {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 600;
+}
+
+.support-mode-picker legend {
+    margin-bottom: 0.5rem;
+}
+
+.support-mode-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    min-height: 2.6rem;
+    padding-block: 0.4rem;
+    cursor: pointer;
+}
+
+.support-mode-option input {
+    flex: none;
+    width: 1.2rem;
+    height: 1.2rem;
+    margin: 0.15rem 0 0;
+    accent-color: var(--mud-palette-text-primary);
+}
+
+.support-mode-option:has(input:disabled) {
+    cursor: default;
+}
+
+.support-mode-option:has(input:disabled) strong,
+.support-mode-description,
+.support-approval-note {
+    color: var(--mud-palette-text-secondary);
+}
+
+.support-mode-copy,
+.support-mode-description {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.65rem;
+}
+
+.support-mode-unavailable {
+    padding: 0.15rem 0.55rem;
+    border: 1px solid var(--support-line);
+    border-radius: 1rem;
+    font-size: 0.75rem;
+}
+
+.support-request-field {
+    display: grid;
+    gap: 0.2rem;
+}
+
+.support-approval-note,
+.support-connection-actions,
+.support-connection-buttons {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+}
+
+.support-connection-actions {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    width: 100%;
+    border-top: 1px solid var(--mud-palette-lines-default);
+    padding: 0.55rem clamp(0.625rem, 1.5vw, 1.25rem) 0.3rem;
+}
+
+.support-connection-buttons {
+    margin-inline-start: auto;
 }
 
 .support-history ul {

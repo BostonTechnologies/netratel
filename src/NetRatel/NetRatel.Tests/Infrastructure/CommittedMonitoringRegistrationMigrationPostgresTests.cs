@@ -139,7 +139,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
-                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration],
+                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
+                 AddRemoteSupportSessionLimitsMigration],
                 "the lower-ID Monitoring, Flow and Connector migrations plus registration and receiver are genuinely unapplied on the authentic preceding schema");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -385,7 +386,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
-                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration],
+                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
+                 AddRemoteSupportSessionLimitsMigration],
                 "retained lower-ID Flow and Connector plus genuine receiver are unapplied on authentic current149");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -691,7 +693,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
-                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration]);
+                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
+                 AddRemoteSupportSessionLimitsMigration]);
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
         await AssertMonitoringPresenceAsync(connection, present: true, ct);
@@ -750,7 +753,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                 .Append(AddSensorsMigration).Append(AddSensorClientTestsMigration).Append(AddRemoteSupportV3LifecycleMigration)
                 .Append(RecordFlowPublicationProvenanceMigration)
                 .Append(AddAttendedRemoteSupportV3ControllerMigration).Append(AddAttendedRemoteSupportSettingsMigration)
-                .Append(AddRemoteSupportV3ManagedDesktopEnrollmentMigration));
+                .Append(AddRemoteSupportV3ManagedDesktopEnrollmentMigration)
+                .Append(AddRemoteSupportSessionLimitsMigration));
         // This checks source/snapshot agreement; this staged schema deliberately has pending IDs.
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }
@@ -822,7 +826,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
-                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration]);
+                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
+                 AddRemoteSupportSessionLimitsMigration]);
         await AssertScopedReceiverSchemaAsync(connection, present: false, ct);
         await AssertPreceding151PreservedAsync(connection, prior, ct);
         await AssertScopedRetainedRowsAsync(connection, connectorBase, connectorRows, ct);

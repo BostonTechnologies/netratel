@@ -16,13 +16,9 @@
                 <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" />
                 <div class="support-identity">
                     <h2>@HostLabel</h2>
-                    @if (_inventory?.ClientVersion is { } version)
+                    @if (TargetSummary.Length > 0)
                     {
-                        <span>@(string.IsNullOrWhiteSpace(TenantLabel) ? "" : $"{TenantLabel} · ")Client @version</span>
-                    }
-                    else if (!string.IsNullOrWhiteSpace(TenantLabel))
-                    {
-                        <span>@TenantLabel</span>
+                        <span>@TargetSummary</span>
                     }
                 </div>
                 @if (_session is null)
@@ -44,61 +40,70 @@
             @if (_session is null)
             {
                 <div class="support-request">
-                    <MudSelect T="RemoteSupportV3AccessMode" Label="Access mode" Value="_accessMode" ValueChanged="ChangeAccessMode"
-                               Disabled="@(_loading || _busy)" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true"
-                               data-test="support-access-mode">
-                        <MudSelectItem Value="RemoteSupportV3AccessMode.Attended">Attended support</MudSelectItem>
-                        @if (_inventory?.ManagedDesktop is not null)
+                    <fieldset class="support-mode-picker" disabled="@(_loading || _busy)" data-test="support-access-mode">
+                        <legend>Connection mode</legend>
+                        @foreach (var mode in ConnectionModes)
                         {
-                            <MudSelectItem Value="RemoteSupportV3AccessMode.ManagedDesktop">Managed desktop</MudSelectItem>
+                            var enabled = CanSelectMode(mode);
+                            var optionId = $"support-mode-{_viewerInstance:N}-{mode}";
+                            var unavailable = _inventory?.UnavailableModes.FirstOrDefault(option => option.Mode == mode)?.Reason;
+                            <label class="support-mode-option" @key="mode">
+                                <input type="radio" name="@($"support-mode-{_viewerInstance:N}")" value="@mode"
+                                       checked="@(mode == _accessMode)" disabled="@(!enabled)" aria-labelledby="@optionId"
+                                       aria-describedby="@($"{optionId}-description")" @onchange="() => ChangeAccessMode(mode)" />
+                                <span class="support-mode-copy">
+                                    <strong id="@optionId">@ModeLabel(mode)</strong>
+                                    <span id="@($"{optionId}-description")" class="support-mode-description">
+                                        @ModeDescription(mode)
+                                        @if (!enabled && !_loading)
+                                        {
+                                            <span class="support-mode-unavailable" data-readiness="@unavailable">@ModeUnavailableLabel(unavailable)</span>
+                                        }
+                                    </span>
+                                </span>
+                            </label>
                         }
-                        @foreach (var mode in _inventory?.UnavailableModes ?? [])
-                        {
-                            <MudSelectItem Value="@mode.Mode" Disabled="true">@ModeLabel(mode.Mode)</MudSelectItem>
-                        }
-                    </MudSelect>
+                    </fieldset>
                     @if (_loading)
                     {
                         <MudProgressLinear Indeterminate="true" aria-label="Checking remote support availability" />
                     }
                     else if (CanChooseTarget)
                     {
-                        <MudSelect T="int" Label="Windows session" @bind-Value="_selectedSession" Disabled="@_busy"
-                                   Variant="Variant.Outlined" Margin="Margin.Dense" data-test="support-target">
-                            @foreach (var target in AvailableTargets)
-                            {
-                                <MudSelectItem Value="@target.WindowsSessionId">@target.Label · Session @target.WindowsSessionId</MudSelectItem>
-                            }
-                        </MudSelect>
-                        <MudTextField T="string" Label="Reason for support" @bind-Value="_reason" Immediate="true" Variant="Variant.Outlined"
-                                      Margin="Margin.Dense" MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength"
-                                      Disabled="@_busy" data-test="support-reason" />
-                        <MudText Typo="Typo.body2">@(_accessMode == RemoteSupportV3AccessMode.ManagedDesktop
-                            ? "The approved dedicated desktop shows a sharing indicator when you connect."
-                            : "The person at the selected desktop must allow viewing.")</MudText>
+                        <div class="support-request-field">
+                            <label for="@($"support-session-{_viewerInstance:N}")">Windows session</label>
+                            <MudSelect T="int?" InputId="@($"support-session-{_viewerInstance:N}")" @bind-Value="_selectedSession" Disabled="@_busy"
+                                       aria-label="Windows session" Placeholder="Select a Windows session" Variant="Variant.Outlined" Margin="Margin.Dense" data-test="support-target">
+                                @foreach (var target in AvailableTargets)
+                                {
+                                    <MudSelectItem Value="@((int?)target.WindowsSessionId)">@target.Label · Session @target.WindowsSessionId</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </div>
+                        <div class="support-request-field">
+                            <label for="@($"support-reason-{_viewerInstance:N}")">Reason for support</label>
+                            <MudTextField T="string" InputId="@($"support-reason-{_viewerInstance:N}")" @bind-Value="_reason" Immediate="true" Variant="Variant.Outlined"
+                                          Margin="Margin.Dense" MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength"
+                                          Disabled="@_busy" data-test="support-reason" />
+                        </div>
+                        <div class="support-approval-note">
+                            <MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Color="Color.Success" Size="Size.Small" />
+                            <span>@(_accessMode == RemoteSupportV3AccessMode.ManagedDesktop
+                                ? "Pre-authorised desktop · Local sharing indicator with Stop"
+                                : "Windows approval required")</span>
+                        </div>
                     }
                     else if (_inventory?.UnavailableReason is { } unavailable)
                     {
                         <MudAlert Severity="Severity.Info" Dense="true" aria-live="polite" data-readiness="@unavailable">@Explain(unavailable)</MudAlert>
                     }
-                    @if (_inventory is { UnavailableModes.Count: > 0 } options)
-                    {
-                        <details class="support-diagnostics">
-                            <summary>Managed access availability</summary>
-                            <ul>
-                                @foreach (var mode in options.UnavailableModes)
-                                {
-                                    <li data-readiness="@mode.Reason"><strong>@ModeLabel(mode.Mode)</strong> · @Explain(mode.Reason)</li>
-                                }
-                            </ul>
-                        </details>
-                    }
                     @if (_canManageSettings || _showSettings)
                     {
-                        <MudButton Variant="Variant.Outlined" OnClick="() => _showSettings = !_showSettings"
-                                   aria-expanded="@_showSettings">
-                            @(_showSettings ? "Hide Remote Support settings" : "Open Remote Support settings")
-                        </MudButton>
+                        <div>
+                            <MudButton Variant="Variant.Text" OnClick="() => _showSettings = !_showSettings" aria-expanded="@_showSettings">
+                                @(_showSettings ? "Hide Remote Support settings" : "Open Remote Support settings")
+                            </MudButton>
+                        </div>
                         @if (_showSettings)
                         {
                             <RemoteSupportSettingsEditor TenantId="TenantId" AgentId="AgentId" SettingsChanged="RefreshAsync" />
@@ -271,14 +276,19 @@
     <DialogActions>
         @if (_session is null)
         {
-            <MudButton OnClick="ToggleHistoryAsync" aria-expanded="@_showHistory">Session history</MudButton>
+            <div class="support-connection-actions">
+                <MudButton OnClick="ToggleHistoryAsync" aria-expanded="@_showHistory">Session history</MudButton>
+                <div class="support-connection-buttons">
+                    @if (CanChooseTarget)
+                    {
+                        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync"
+                                   Disabled="@(!CanRequest)" data-test="request-support-view">@(_accessMode == RemoteSupportV3AccessMode.ManagedDesktop ? "Open managed desktop" : "Request view")</MudButton>
+                    }
+                    <MudButton OnClick="CloseAsync">Close</MudButton>
+                </div>
+            </div>
         }
-        @if (_session is null && CanChooseTarget)
-        {
-            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync"
-                       Disabled="@(!CanRequest)" data-test="request-support-view">@(_accessMode == RemoteSupportV3AccessMode.ManagedDesktop ? "Open managed desktop" : "Request view")</MudButton>
-        }
-        @if (_session is null || IsTerminal(_session.State))
+        else if (IsTerminal(_session.State))
         {
             <MudButton OnClick="CloseAsync">Close</MudButton>
         }
@@ -291,8 +301,13 @@
     [Parameter, EditorRequired] public Guid AgentId { get; set; }
     [Parameter, EditorRequired] public string HostLabel { get; set; } = string.Empty;
     [Parameter] public string TenantLabel { get; set; } = string.Empty;
+    [Parameter] public string? PlatformLabel { get; set; }
 
     private readonly CancellationTokenSource _closing = new();
+    private string TargetSummary => string.Join(" · ", new[] { PlatformLabel, TenantLabel,
+        _inventory?.ClientVersion is { } version ? $"Client {version}" : null }.Where(value => !string.IsNullOrWhiteSpace(value)));
+    private static readonly RemoteSupportV3AccessMode[] ConnectionModes =
+        [RemoteSupportV3AccessMode.Attended, RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3AccessMode.ManagedWindowsSignIn];
     private RemoteSupportV3InventoryResponse? _inventory;
     private RemoteSupportV3SessionView? _session;
     [Parameter] public RemoteSupportV3SessionView? ResumeSession { get; set; }
@@ -305,7 +320,7 @@
     private Task? _clock;
     private ElementReference _canvas;
     private ElementReference _fullscreen;
-    private int _selectedSession;
+    private int? _selectedSession;
     private RemoteSupportV3AccessMode _accessMode;
     private int _zoom;
     private string _reason = "";
@@ -468,7 +483,7 @@
     {
         _loading = true;
         _error = null;
-        _selectedSession = 0;
+        _selectedSession = null;
         _canManageSettings = false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
@@ -477,8 +492,8 @@
             _inventory = await Api.GetInventoryAsync(TenantId, AgentId, deadline.Token);
             if (_accessMode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory.ManagedDesktop is null)
                 ChangeAccessMode(RemoteSupportV3AccessMode.Attended);
-            else if (_accessMode == RemoteSupportV3AccessMode.ManagedDesktop)
-                _selectedSession = _inventory.ManagedDesktop!.WindowsSessionId;
+            else if (AvailableTargets is [{ } target])
+                _selectedSession = target.WindowsSessionId;
             if (_inventory is { ClientVersion: null, UnavailableReason: RemoteSupportV3Readiness.UnsupportedClientVersion })
                 _inventory = _inventory with { UnavailableReason = RemoteSupportV3Readiness.MissingClientReadiness };
             _canManageSettings = _inventory.CanManagePolicy ??
@@ -495,11 +510,14 @@
 
     private void ChangeAccessMode(RemoteSupportV3AccessMode mode)
     {
+        if (!CanSelectMode(mode)) return;
         _accessMode = mode;
         _error = null;
-        _selectedSession = mode == RemoteSupportV3AccessMode.ManagedDesktop
-            ? _inventory?.ManagedDesktop?.WindowsSessionId ?? 0 : 0;
+        _selectedSession = AvailableTargets is [{ } target] ? target.WindowsSessionId : null;
     }
+
+    private bool CanSelectMode(RemoteSupportV3AccessMode mode) => mode == RemoteSupportV3AccessMode.Attended ||
+        mode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory?.ManagedDesktop is not null;
 
     private async Task<bool> CanManageSettingsAsync(CancellationToken cancellationToken)
     {
@@ -530,7 +548,7 @@
 
     private async Task RequestAsync()
     {
-        if (!CanRequest || _inventory is not { } inventory) return;
+        if (!CanRequest || _inventory is not { } inventory || _selectedSession is not { } sessionId) return;
         _busy = true;
         _error = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
@@ -540,7 +558,7 @@
             var generation = _accessMode == RemoteSupportV3AccessMode.ManagedDesktop
                 ? inventory.ManagedDesktopInventoryGeneration : inventory.Generation;
             var session = await Api.OpenAsync(TenantId, AgentId,
-                new(Guid.NewGuid(), _selectedSession, generation, _reason.Trim(), _viewerInstance)
+                new(Guid.NewGuid(), sessionId, generation, _reason.Trim(), _viewerInstance)
                 {
                     AccessMode = _accessMode
                 }, deadline.Token);
@@ -763,6 +781,20 @@
         _ => "Attended support"
     };
 
+    private static string ModeDescription(RemoteSupportV3AccessMode mode) => mode switch
+    {
+        RemoteSupportV3AccessMode.ManagedDesktop => "Connect to a pre-authorised existing desktop.",
+        RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Authenticate to establish a Windows session.",
+        _ => "Request local user approval."
+    };
+
+    private static string ModeUnavailableLabel(string? reason) => reason switch
+    {
+        RemoteSupportV3Readiness.ManagedDesktopUnavailable => "Enrollment required",
+        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Provider unavailable",
+        _ => "Unavailable"
+    };
+
     private static string Explain(string code) => code switch
     {
         "server_disabled" => "Remote Support is disabled.",
@@ -776,7 +808,7 @@
         RemoteSupportV3Readiness.ClientDisabled => "Update the Windows Client to a release that uses the tenant's Remote Support settings.",
         RemoteSupportV3Readiness.UnsupportedOs => "Remote Support requires a supported Windows x64 desktop or Windows Server with Desktop Experience.",
         RemoteSupportV3Readiness.UnsupportedWindowsInstallation => "This Windows installation has no supported interactive desktop. Use Windows with Desktop Experience for attended support.",
-        RemoteSupportV3Readiness.ManagedDesktopUnavailable => "Dedicated desktop enrollment and access are unavailable. Use attended support for an eligible signed-in user.",
+        RemoteSupportV3Readiness.ManagedDesktopUnavailable => "Managed desktop requires a designated Windows account, current enrollment, and recent MFA.",
         RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Managed sign-in requires an enrolled Windows target and a gateway that can enforce grant expiry and revocation. That provider is unavailable.",
         RemoteSupportV3Readiness.MissingHelper => "The installed Client executable is missing. Reinstall it using the supported Windows installer.",
         RemoteSupportV3Readiness.UnsafeInstall => "The Client executable is outside the protected installation layout or its permissions allow modification. Repair the Client with the Windows installer.",

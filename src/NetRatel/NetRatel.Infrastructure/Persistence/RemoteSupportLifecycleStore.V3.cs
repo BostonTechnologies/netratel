@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.RemoteSupport;
 using NetRatel.Shared.Contracts.RemoteSupport;
@@ -21,14 +20,18 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
             where agent.TenantId == tenantId && agent.Id == agentId && tenant.DeletedAtUtc == null &&
                 agent.IsEnabled && agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null &&
                 agent.DeletedAtUtc == null && agent.SupersededByAgentId == null
-            select new { Tenant = tenant.RemoteSupportMode, Device = agent.RemoteSupportMode, agent.ManagedDesktopEnrollmentJson })
+            select new
+            {
+                Tenant = tenant.RemoteSupportMode, Device = agent.RemoteSupportMode, agent.ManagedDesktopEnrollmentJson,
+                tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds
+            })
             .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (modes is null) return new();
-        var enabled = bool.TryParse(scope.ServiceProvider.GetService<IConfiguration>()?[
-            RemoteSupportV3ManagedDesktopEnrollment.PilotSetting], out var active) && active;
         return new(RemoteSupportV3Policy.EffectiveMode(modes.Tenant, modes.Device))
         {
-            ManagedDesktop = enabled ? RemoteSupportV3ManagedDesktopEnrollment.Read(modes.ManagedDesktopEnrollmentJson) : null
+            Lifetime = TimeSpan.FromMinutes(modes.RemoteSupportMaximumSessionMinutes),
+            ConsentTimeout = TimeSpan.FromSeconds(modes.RemoteSupportConsentTimeoutSeconds),
+            ManagedDesktop = RemoteSupportV3ManagedDesktopEnrollment.Read(modes.ManagedDesktopEnrollmentJson)
         };
     }
 

@@ -44,13 +44,10 @@ internal sealed class RemoteSupportV3Admission(
     public Task<string?> PolicyBlockerAsync(ClientKey client, CancellationToken ct) =>
         GetPolicyBlockerAsync(client, control: false, ct);
 
-    public bool ManagedDesktopPilotEnabled => bool.TryParse(configuration[RemoteSupportV3ManagedDesktopEnrollment.PilotSetting],
-        out var enabled) && enabled;
-
     public async Task<string?> GatewayPolicyBlockerAsync(ClientKey client, bool managedCapable, CancellationToken ct)
     {
         var blocker = await PolicyBlockerAsync(client, ct).ConfigureAwait(false);
-        if (blocker == RemoteSupportV3Readiness.ViewPolicyDisabled && managedCapable && ManagedDesktopPilotEnabled)
+        if (blocker == RemoteSupportV3Readiness.ViewPolicyDisabled && managedCapable)
             return await GetViewerOriginAsync(ct).ConfigureAwait(false) is null ? "invalid_viewer_origin" : null;
         return blocker;
     }
@@ -167,7 +164,7 @@ internal sealed class RemoteSupportV3Admission(
     public async Task<RemoteSupportV3ManagedDesktopEnrollment?> GetManagedDesktopEnrollmentAsync(
         RemoteSupportV3Login login, ClientKey client, bool control, CancellationToken ct)
     {
-        if (!ManagedDesktopPilotEnabled || !HasManagedStepUp(login) ||
+        if (!HasManagedStepUp(login) ||
             !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
             return null;
 

@@ -117,10 +117,25 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         Assert.True((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsControl);
         Assert.False((await policy.ReadAsync(client.TenantId, otherAgentId, ct)).AllowsView);
 
+        using (var additional = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(otherAgentId, RemoteSupportAccessMode.ViewOnly, RemoteSupportAccessMode.Disabled), ct))
+            Assert.Equal(HttpStatusCode.NoContent, additional.StatusCode);
+        var mixed = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        using (var limited = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, mixed.TenantMode, mixed.TenantMode)
+            {
+                ExpectedTenantVersion = mixed.TenantVersion, SessionLimits = new(20, 60)
+            }, ct))
+            Assert.Equal(HttpStatusCode.NoContent, limited.StatusCode);
+        Assert.True((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsControl);
+        Assert.False((await policy.ReadAsync(client.TenantId, otherAgentId, ct)).AllowsControl);
+        var limitedSettings = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        Assert.Equal(new RemoteSupportSessionLimits(20, 60), limitedSettings.SessionLimits);
+
         var replaceSelection = setSelection with
         {
             ExpectedMode = settings.TenantMode,
-            Selection = new(RemoteSupportAccessMode.ViewOnly, [otherAgentId], settings.TenantVersion)
+            Selection = new(RemoteSupportAccessMode.ViewOnly, [otherAgentId], limitedSettings.TenantVersion)
         };
         using (var replaced = await http.PutAsJsonAsync(path, replaceSelection, ct))
             Assert.Equal(HttpStatusCode.NoContent, replaced.StatusCode);
@@ -155,10 +170,23 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var settings = (await http.GetFromJsonAsync<RemoteSupportSettings>(settingsPath, ct))!;
             Assert.True(settings.HttpsConfigured);
             Assert.Equal(RemoteSupportAccessMode.Disabled, settings.TenantMode);
+            Assert.Equal(RemoteSupportSessionLimits.Default, settings.SessionLimits);
             Assert.Equal(RemoteSupportAccessMode.Disabled, Assert.Single(settings.Devices).EffectiveMode);
-            using (var enabled = await http.PutAsJsonAsync(settingsPath,
-                new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.AttendedControl, settings.TenantMode), ct))
+            var update = new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.AttendedControl, settings.TenantMode)
+            {
+                ExpectedTenantVersion = settings.TenantVersion,
+                SessionLimits = new(20, 45)
+            };
+            using (var invalid = await http.PutAsJsonAsync(settingsPath, update with { SessionLimits = new(1, 120) }, ct))
+                Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            using (var enabled = await http.PutAsJsonAsync(settingsPath, update, ct))
                 Assert.Equal(HttpStatusCode.NoContent, enabled.StatusCode);
+            using (var staleLimits = await http.PutAsJsonAsync(settingsPath, update with
+            {
+                ExpectedMode = update.Mode, SessionLimits = new(10, 45)
+            }, ct))
+                Assert.Equal(HttpStatusCode.Conflict, staleLimits.StatusCode);
+            Assert.Equal(update.SessionLimits, (await http.GetFromJsonAsync<RemoteSupportSettings>(settingsPath, ct))!.SessionLimits);
             var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
             var presence = Assert.IsType<TestPresence>(app.Services.GetRequiredService<IClientPresenceRouter>());
             presence.Capabilities = [RemoteSupportV3Readiness.Capability(RemoteSupportV3Readiness.IntegrityFailed)];
@@ -219,6 +247,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var opened = Assert.IsType<RemoteSupportV3SessionView>(
                 await response.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct));
             Assert.Equal("AwaitingConsent", opened.State);
+            Assert.Equal(TimeSpan.FromMinutes(20), opened.ExpiresAtUtc - opened.CreatedAtUtc);
+            Assert.Equal(TimeSpan.FromSeconds(45), opened.ConsentDeadlineUtc - opened.CreatedAtUtc);
             Assert.False(opened.ControlAvailable);
             Assert.Equal(RemoteSupportV3Readiness.ControlSessionNotReady, opened.ControlUnavailableReason);
             var sessionPath = $"{path}/sessions/{opened.Id:D}";
@@ -262,6 +292,8 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             var consent = Assert.IsType<RemoteSupportV3ConsentRequest>(commands.ResponseStream.Current.Request);
             Assert.Equal(2, consent.Target.SessionId);
             Assert.Equal(4, consent.InventoryGeneration);
+            Assert.InRange(consent.LifetimeSeconds, 1180u, 1200u);
+            Assert.InRange(consent.ConsentTimeoutSeconds, 25u, 45u);
             Assert.Equal("Synthetic Support", consent.Organization);
             Assert.Equal("AwaitingConsent", (await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, ct))!.State);
             await CloseViewerAsync(initialViewer, ct);
@@ -403,8 +435,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         var system = ActorSystem.Create("managed-desktop-enrollment-test");
         try
         {
-            await using var app = await BuildAppAsync(client, agent, system, ct, RemoteSupportAccessMode.Disabled,
-                managedDesktop: true);
+            await using var app = await BuildAppAsync(client, agent, system, ct, RemoteSupportAccessMode.Disabled);
             var access = Assert.IsType<TestOperatorAccess>(app.Services.GetRequiredService<IEffectiveAccessService>());
             using var http = app.GetTestClient();
             http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
@@ -434,6 +465,10 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
             using (var denied = await http.PutAsJsonAsync(enrollmentPath, enrollmentRequest, ct))
                 Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
             http.DefaultRequestHeaders.Add("X-Test-Step-Up", "mfa");
+            access.AllowManagedDesktop = true;
+            using (var unenrolled = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(2), ct))
+                Assert.Equal(HttpStatusCode.Conflict, unenrolled.StatusCode);
+            access.AllowManagedDesktop = false;
             using (var otherAccount = await http.PutAsJsonAsync(enrollmentPath, enrollmentRequest with { WindowsSessionId = 3 }, ct))
                 Assert.Equal(HttpStatusCode.Conflict, otherAccount.StatusCode);
             using (var created = await http.PutAsJsonAsync(enrollmentPath, enrollmentRequest, ct))
@@ -814,7 +849,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     }
 
     private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system,
-        CancellationToken ct, RemoteSupportAccessMode initialAccess, bool managedDesktop = false)
+        CancellationToken ct, RemoteSupportAccessMode initialAccess)
     {
         var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
         var builder = WebApplication.CreateBuilder();
@@ -823,7 +858,6 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
         builder.Configuration["Branding:SiteUrl"] = Origin;
-        builder.Configuration[RemoteSupportV3ManagedDesktopEnrollment.PilotSetting] = managedDesktop ? "true" : "false";
         builder.Services.Configure<DeploymentBrandingOptions>(builder.Configuration.GetSection(DeploymentBrandingOptions.SectionName));
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddNetRatelRemoteSupportLifecycle();
@@ -890,7 +924,7 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
                     new("sub", "test-operator"), new("iss", Origin), new("sid", login.ToString()),
                     new("exp", DateTimeOffset.UtcNow.AddMinutes(10).ToUnixTimeSeconds().ToString())
                 ], "Oidc");
-                if (managedDesktop && http.Request.Headers["X-Test-Step-Up"] == "mfa")
+                if (http.Request.Headers["X-Test-Step-Up"] == "mfa")
                 {
                     identity.AddClaim(new("amr", "mfa"));
                     identity.AddClaim(new("auth_time", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString()));

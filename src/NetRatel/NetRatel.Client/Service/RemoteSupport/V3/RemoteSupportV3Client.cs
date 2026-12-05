@@ -17,10 +17,10 @@ namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
 internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executable, Action<string> log,
-    SecurityIdentifier? managedDesktopAccount)
+    Func<SecurityIdentifier?> readManagedDesktopAccount)
 {
-    private readonly WindowsSupportTarget _targets = new(managedDesktopAccount);
-    private bool ManagedDesktopEnabled { get; } = managedDesktopAccount is not null;
+    private readonly WindowsSupportTarget _targets = new();
+    private bool ManagedDesktopEnabled => readManagedDesktopAccount() is not null;
     private RemoteSupportV3WindowsInventory _inventory = new();
     private int _helperInUse;
 
@@ -61,9 +61,10 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         var control = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
         using var call = control.Connect(RpcHeaders(presence, accessToken), cancellationToken: stopped.Token);
         using var writer = new RemoteSupportV3ControlWriter(call.RequestStream, stopped.Token);
-        var hello = ToHello(presence, ManagedDesktopEnabled);
+        var managedDesktopAccount = readManagedDesktopAccount();
+        var hello = ToHello(presence, managedDesktopAccount is not null);
         await writer.SendAsync(new() { Hello = hello }, stopped.Token).ConfigureAwait(false);
-        var publisher = PublishInventoryAsync(writer.SendAsync, presence, stopped.Token);
+        var publisher = PublishInventoryAsync(writer.SendAsync, presence, managedDesktopAccount, stopped.Token);
         ActiveView? view = null;
         Task<bool>? pendingRead = null;
         var admitted = false;
@@ -210,13 +211,15 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
     }
 
     private async Task PublishInventoryAsync(Func<RemoteSupportV3AgentControl, CancellationToken, Task> send,
-        GatewayPresenceSession presence, CancellationToken ct)
+        GatewayPresenceSession presence, SecurityIdentifier? managedDesktopAccount, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         var firstPublication = true;
         do
         {
-            var targets = _targets.Enumerate();
+            if (!Equals(managedDesktopAccount, readManagedDesktopAccount()))
+                throw new RpcException(new(StatusCode.Aborted, "The dedicated Windows account designation changed."));
+            var targets = _targets.Enumerate(managedDesktopAccount);
             ct.ThrowIfCancellationRequested();
             var before = Volatile.Read(ref _inventory);
             var generation = targets.SequenceEqual(before.Targets) && before.Generation > 0
@@ -279,7 +282,8 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         var ct = view.Token;
         var inventory = Volatile.Read(ref _inventory);
         var managed = view.ManagedDesktopEnrollmentId.Length > 0;
-        if (managed && (!ManagedDesktopEnabled || request.Target?.ManagedDesktopEligible != true ||
+        var managedAccount = managed ? readManagedDesktopAccount() : null;
+        if (managed && (managedAccount is null || request.Target?.ManagedDesktopEligible != true ||
             !Guid.TryParseExact(view.ManagedDesktopEnrollmentId, "D", out var enrollment) || enrollment == Guid.Empty))
             return (RemoteSupportV3AgentStage.TargetUnavailable, new(RemoteSupportV3ViewEndReason.AccessRefused));
         if (request.Target is not { } target || request.InventoryGeneration != inventory.Generation ||
@@ -302,7 +306,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         }
         consent.Token.ThrowIfCancellationRequested();
 
-        using var targetToken = _targets.OpenMatchingToken(target, out var logonSid, out var logonChanged);
+        using var targetToken = _targets.OpenMatchingToken(target, out var logonSid, out var logonChanged, managedAccount);
         if (targetToken is null || logonSid is null)
             return (RemoteSupportV3AgentStage.TargetUnavailable, new(logonChanged
                 ? RemoteSupportV3ViewEndReason.LogonChanged : RemoteSupportV3ViewEndReason.HelperUnavailable));
@@ -311,7 +315,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         using var helper = WindowsSupportProcess.Launch(executable, targetToken, pipeName);
         image.Dispose();
         await pipe.WaitForConnectionAsync(consent.Token).ConfigureAwait(false);
-        using (var current = _targets.OpenMatchingToken(target, out _, out logonChanged))
+        using (var current = _targets.OpenMatchingToken(target, out _, out logonChanged, managedAccount))
         {
             if (current is null || !helper.IsExpectedPeer(pipe, target.SessionId))
                 return (RemoteSupportV3AgentStage.TargetUnavailable, new(logonChanged
@@ -347,7 +351,8 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
             await ReportAsync(view.Id, RemoteSupportV3AgentStage.AllowView, send, ct).ConfigureAwait(false);
         await ReportAsync(view.Id, managed ? RemoteSupportV3AgentStage.ManagedReady : RemoteSupportV3AgentStage.Ready,
             send, ct).ConfigureAwait(false);
-        var outcome = await RunApprovedViewAsync(view, helper, pipe, pipeName, logonSid, target, presence, accessToken).ConfigureAwait(false);
+        var outcome = await RunApprovedViewAsync(view, helper, pipe, pipeName, logonSid, target, managedAccount,
+            presence, accessToken).ConfigureAwait(false);
         return outcome.Reason switch
         {
             RemoteSupportV3ViewEndReason.LocalStop => (RemoteSupportV3AgentStage.Stop, outcome),
@@ -358,12 +363,13 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
 
     private async Task<RemoteSupportV3ViewOutcome> RunApprovedViewAsync(ActiveView view, WindowsSupportProcess helper,
         Stream pipe, string pipeName, System.Security.Principal.SecurityIdentifier logonSid,
-        RemoteSupportV3WindowsTarget target, GatewayPresenceSession presence, string accessToken)
+        RemoteSupportV3WindowsTarget target, SecurityIdentifier? managedAccount, GatewayPresenceSession presence, string accessToken)
     {
         using var viewing = CancellationTokenSource.CreateLinkedTokenSource(view.Token);
         var exited = helper.Process.WaitForExitAsync(viewing.Token);
         var routes = RunMediaRoutesAsync(view, presence, accessToken, pipe, TargetIsCurrent, viewing.Token);
-        var targetWatch = WatchTargetAsync(TargetIsCurrent, viewing.Token);
+        var targetWatch = WatchTargetAsync(() => (managedAccount is null || managedAccount.Equals(readManagedDesktopAccount())) &&
+            TargetIsCurrent(), viewing.Token);
         var input = RunControlOffersAsync(view, helper, pipeName, logonSid, target, presence, accessToken, viewing.Token);
         return await RemoteSupportV3ViewLifetime.CompleteAsync(exited, routes, targetWatch, input,
             () => helper.Process.HasExited ? helper.Process.ExitCode : null, viewing,
@@ -371,7 +377,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
 
         bool TargetIsCurrent()
         {
-            using var token = _targets.OpenMatchingToken(target, out _, out var logonChanged);
+            using var token = _targets.OpenMatchingToken(target, out _, out var logonChanged, managedAccount);
             if (logonChanged) throw new WindowsSupportLogonChangedException();
             return token is not null;
         }

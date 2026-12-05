@@ -111,8 +111,7 @@ internal static class AgentRemoteSupportV3Endpoints
             CanManagePolicy = canManagePolicy,
             ManagedDesktop = managedDesktop,
             ManagedDesktopInventoryGeneration = managedDesktop is null ? 0 : inventory!.Generation,
-            CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login) &&
-                admission.ManagedDesktopPilotEnabled,
+            CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login),
             UnavailableModes = canManagePolicy
                 ? [
                     .. (managedDesktop is null ? new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedDesktop,
