@@ -931,10 +931,19 @@ class MtpCiRunnerSelectionTests(unittest.TestCase):
         jobs = manual.split("\njobs:\n", 1)
         self.assertEqual(2, len(jobs))
         sections = dict(re.findall(r"(?ms)^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:|\Z)", jobs[1]))
-        self.assertEqual(["vault-fixture", "selected-suite", "candidate-images", "execution-accounts", "filesystem", "windows-sensor", "windows-mcp",
+        self.assertEqual(["vault-fixture", "remote-support-ha", "selected-suite", "candidate-images", "execution-accounts", "filesystem", "windows-sensor", "windows-mcp",
                           "client-measurement", "migrations-image", "api-image", "cli-tool"], list(sections))
         selected, measurement, portable = (sections[name] for name in ("selected-suite", "client-measurement", "cli-tool"))
         vault = sections["vault-fixture"]
+        relay = sections["remote-support-ha"]
+        self.assertIn("inputs.suite != 'remote-support-ha'", selected)
+        self.assertIn("if: inputs.suite == 'remote-support-ha'", relay)
+        self.assertIn("ref: ${{ github.workflow_sha }}", relay)
+        self.assertIn("persist-credentials: false", relay)
+        self.assertNotIn("inputs.source_ref", relay)
+        self.assertNotIn("inputs.companion_ref", relay)
+        self.assertIn("--minimum-expected-tests 2", relay)
+        self.assertIn("--expected-executed 2", relay)
         self.assertIn("inputs.suite != 'vault-fixture'", selected)
         self.assertIn("if: inputs.suite == 'vault-fixture'", vault)
         self.assertIn("persist-credentials: false", vault)
