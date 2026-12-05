@@ -229,8 +229,10 @@ jobs:
           bash tools/ci/prepare-fast-test-containers.sh
           dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj \
             --configuration Release --no-build --no-restore \
-            --filter-method NetRatel.Tests.API.RemoteSupportV3GatewayTests.Three_separate_ingresses_forward_media_and_input_and_fence_the_old_owner \
-            --minimum-expected-tests 1 --results-directory TestResults --report-trx
+            --filter-method \
+              NetRatel.Tests.API.RemoteSupportV3GatewayTests.Three_separate_ingresses_forward_media_and_input_and_fence_the_old_owner \
+              NetRatel.Tests.Infrastructure.RemoteSupportV3ClusterAuthorityPostgresTests.Three_authority_replicas_fence_an_expired_owner_and_recover_without_its_controller \
+            --minimum-expected-tests 2 --results-directory TestResults --report-trx
           python3 tools/ci/verify-mtp-trx.py TestResults/*.trx
       - name: Run bounded disposable HTTP MCP protocol acceptance
         if: inputs.suite == 'mcp-campaign'

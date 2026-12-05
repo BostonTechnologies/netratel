@@ -108,8 +108,14 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                 {
                     await socket.CloseOutputAsync(closeStatus, closeReason, timeout.Token)
                         .ConfigureAwait(false);
+                    // Cancelling a concurrent receive aborts the transport. Give
+                    // the peer time to receive the close reason and reply through
+                    // the proxy before cancelling. None of these bytes reach input.
+                    if (pending is not null) await pending.WaitAsync(timeout.Token).ConfigureAwait(false);
+                    while (socket.State == WebSocketState.CloseSent)
+                        _ = await socket.ReceiveAsync(packet.AsMemory(), timeout.Token).ConfigureAwait(false);
                 }
-                catch (Exception error) when (error is WebSocketException or OperationCanceledException) { socket.Abort(); }
+                catch (Exception error) when (error is IOException or WebSocketException or OperationCanceledException) { socket.Abort(); }
             }
             await closed.CancelAsync().ConfigureAwait(false);
             if (pending is not null) await ObserveReadAsync(pending).ConfigureAwait(false);

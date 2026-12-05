@@ -150,6 +150,8 @@ public sealed partial class RemoteSupportV3GatewayTests
         var permission = Assert.IsType<TestOperatorAccess>(owner.Services.GetRequiredService<IEffectiveAccessService>());
         permission.AllowControl = false;
         Assert.Equal(WebSocketMessageType.Close, (await browserInput.ReceiveAsync(ack.AsMemory(), ct)).MessageType);
+        Assert.Equal("input_revoked", browserInput.CloseStatusDescription);
+        await browserInput.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct);
         Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
         Assert.Equal(offer.ControllerId, lifecycle.ResponseStream.Current.StopControllerId);
 
@@ -185,6 +187,50 @@ public sealed partial class RemoteSupportV3GatewayTests
         var ready = Assert.IsType<RemoteSupportV3InventoryResponse>(
             await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct));
         Assert.True(ready.Available);
+        using (var retiredControl = await http.PostAsync($"{sessionPath}/control-ticket", null, ct))
+            Assert.Equal(HttpStatusCode.NotFound, retiredControl.StatusCode);
+
+        // Wait for the old owner's durable view cleanup before reusing the
+        // Windows target. The replacement must obtain fresh consent and credit.
+        using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cleanup.CancelAfter(TimeSpan.FromSeconds(8));
+        using var check = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+        while ((await http.GetFromJsonAsync<RemoteSupportV3SessionView>(sessionPath, cleanup.Token))?.State
+               is not ("Failed" or "Ended" or "Expired"))
+            Assert.True(await check.WaitForNextTickAsync(cleanup.Token));
+
+        var freshInstance = Guid.NewGuid();
+        http.DefaultRequestHeaders.Remove("X-NetRatel-Viewer-Instance");
+        http.DefaultRequestHeaders.Add("X-NetRatel-Viewer-Instance", freshInstance.ToString("D"));
+        using var reopened = await http.PostAsJsonAsync($"{path}/sessions",
+            new RemoteSupportV3OpenRequest(Guid.NewGuid(), 2, ready.Generation, "Verify replacement owner", freshInstance), ct);
+        Assert.Equal(HttpStatusCode.Accepted, reopened.StatusCode);
+        var fresh = Assert.IsType<RemoteSupportV3SessionView>(await reopened.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct));
+        Assert.NotEqual(session.Id, fresh.Id);
+        var freshPath = $"{path}/sessions/{fresh.Id:D}";
+        using var freshViewer = await ConnectBrowserAsync(http, freshPath, "viewer", ct);
+        Assert.True(await replacement.ResponseStream.MoveNext(ct));
+        var freshConsent = Assert.IsType<RemoteSupportV3ConsentRequest>(replacement.ResponseStream.Current.Request);
+        Assert.Equal(fresh.Id.ToString("D"), freshConsent.SessionId);
+        await replacement.RequestStream.WriteAsync(new()
+            { Status = new() { SessionId = freshConsent.SessionId, Stage = RemoteSupportV3AgentStage.AllowView } }, ct);
+        await replacement.RequestStream.WriteAsync(new()
+            { Status = new() { SessionId = freshConsent.SessionId, Stage = RemoteSupportV3AgentStage.Ready } }, ct);
+        Assert.True(await replacement.ResponseStream.MoveNext(ct));
+        var freshGrant = Assert.IsType<RemoteSupportV3MediaGrant>(replacement.ResponseStream.Current.Media);
+        using var freshDataChannel = GrpcChannel.ForAddress($"http://localhost:{replicas[1].GrpcPort}");
+        using var freshMedia = new AgentRemoteSupportV3MediaGateway.AgentRemoteSupportV3MediaGatewayClient(freshDataChannel)
+            .Connect(cancellationToken: ct);
+        await freshMedia.RequestStream.WriteAsync(new() { Hello = new() { Presence = hello, Route = freshGrant } }, ct);
+        Assert.True(await freshMedia.ResponseStream.MoveNext(ct));
+        await WriteSnapshotAsync(freshMedia, freshGrant, 1, TestJpeg, ct);
+        var freshFrame = await ReadSnapshotAsync(freshViewer, TestJpeg, ct);
+        using (var beforeRender = await http.PostAsync($"{freshPath}/control-ticket", null, ct))
+            Assert.Equal(HttpStatusCode.Conflict, beforeRender.StatusCode);
+        await AcknowledgeAsync(freshViewer, freshFrame, ct);
+        Assert.True(await freshMedia.ResponseStream.MoveNext(ct));
+        using var afterRender = await http.PostAsync($"{freshPath}/control-ticket", null, ct);
+        Assert.Equal(HttpStatusCode.OK, afterRender.StatusCode);
     }
 
     private static async Task RegisterAsync(AsyncDuplexStreamingCall<RemoteSupportV3AgentControl, RemoteSupportV3GatewayControl> call,
