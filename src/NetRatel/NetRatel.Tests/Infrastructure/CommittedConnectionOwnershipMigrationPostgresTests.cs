@@ -37,6 +37,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
     internal const string RecordFlowPublicationProvenanceMigration = "20261201085737_RecordFlowPublicationProvenance";
     internal const string AddAttendedRemoteSupportV3ControllerMigration = "20261203150449_AddAttendedRemoteSupportV3Controller";
     internal const string AddAttendedRemoteSupportSettingsMigration = "20261203191525_AddAttendedRemoteSupportSettings";
+    internal const string AddRemoteSupportV3ManagedDesktopEnrollmentMigration = "20261204174554_AddRemoteSupportV3ManagedDesktopEnrollment";
     private const string ResourcePrefix = "NetRatel.Tests.MigrationBaselines.CommittedConnectionOwnership.";
     private const string FoundationSha256 = "432115f47c10fb74e6b68a5403fa0c9ef4fa74f63855074a212584a9aad42a8e";
     private const string ServicesSha256 = "90af775cdc7f48184d086feaedd45977fbebdeedeb997b4deedec2ce3296f6dc";
@@ -235,7 +236,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                 .Append(RecurringJobSchedulesMigration).Append(IncidentDeliveryRecoveryMigration)
                 .Append(AddSensorsMigration).Append(AddSensorClientTestsMigration).Append(AddRemoteSupportV3LifecycleMigration)
                 .Append(RecordFlowPublicationProvenanceMigration)
-                .Append(AddAttendedRemoteSupportV3ControllerMigration).Append(AddAttendedRemoteSupportSettingsMigration),
+                .Append(AddAttendedRemoteSupportV3ControllerMigration).Append(AddAttendedRemoteSupportSettingsMigration)
+                .Append(AddRemoteSupportV3ManagedDesktopEnrollmentMigration),
             "the exact historical ownership range precedes the registered additive migrations");
         // These historical Down/Up proofs explicitly stop at the shipped native-refresh range.
         // Later pairing, client metadata/offboarding, notification connector, client operation,
@@ -427,7 +429,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                  HistoricalMetricsMigration, ProtectSecretValuesMigration, .. TenantSecretVaultPostgresTests.MigrationIds,
                  ManagedJobRunAsGrantsMigration, RecurringJobSchedulesMigration, IncidentDeliveryRecoveryMigration,
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
-                 AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration],
+                 AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
+                 AddRemoteSupportV3ManagedDesktopEnrollmentMigration],
             "the historical range leaves exactly the subsequent migrations unapplied");
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }

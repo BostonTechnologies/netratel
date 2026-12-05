@@ -1,0 +1,104 @@
+@using NetRatel.Shared.Contracts.RemoteSupport
+@using NetRatel.Web.Services.RemoteSupport
+@inject RemoteSupportV3ApiService Api
+
+<MudStack Spacing="2">
+    <MudText Typo="Typo.subtitle2">Managed desktop enrollment</MudText>
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true">@_error</MudAlert>
+    }
+    @if (_state?.Enrollment is { } current)
+    {
+        <MudText Typo="Typo.body2">Session @current.WindowsSessionId is enrolled until @current.ExpiresAtUtc.ToLocalTime().ToString("g").</MudText>
+        <MudButton Color="Color.Error" Variant="Variant.Outlined" Disabled="_busy" OnClick="RevokeAsync">Revoke enrollment</MudButton>
+    }
+    @if (_state is { Targets.Count: > 0 } state)
+    {
+        <MudSelect T="int" Label="Dedicated Windows logon" @bind-Value="_session" Disabled="_busy" Margin="Margin.Dense">
+            @foreach (var item in state.Targets)
+            {
+                <MudSelectItem Value="@item.WindowsSessionId">@item.Label · Session @item.WindowsSessionId</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField T="string" Label="Customer approval reference" @bind-Value="_approval" Immediate="true"
+                      Disabled="_busy" MaxLength="120" Margin="Margin.Dense" />
+        <MudSelect T="int" Label="Enrollment duration" @bind-Value="_hours" Disabled="_busy">
+            <MudSelectItem Value="1">1 hour</MudSelectItem>
+            <MudSelectItem Value="24">24 hours</MudSelectItem>
+        </MudSelect>
+        <MudCheckBox T="bool" @bind-Value="_control" Label="Allow keyboard and mouse control" Disabled="_busy" />
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="EnrollAsync"
+                   Disabled="@(_busy || _session <= 0 || !RemoteSupportV3Protocol.ValidText(_approval, 120))">
+            Save enrollment
+        </MudButton>
+    }
+    else if (_state is not null)
+    {
+        <MudText Typo="Typo.body2">The Client needs managed desktop opt-in and a current active Windows logon.</MudText>
+    }
+</MudStack>
+
+@code {
+    [Parameter, EditorRequired] public int TenantId { get; set; }
+    [Parameter, EditorRequired] public Guid AgentId { get; set; }
+    [Parameter] public EventCallback SettingsChanged { get; set; }
+
+    private RemoteSupportV3DesktopEnrollmentState? _state;
+    private int _session;
+    private int _hours = 1;
+    private bool _control;
+    private bool _busy;
+    private string _approval = string.Empty;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => ExecuteAsync(async ct =>
+    {
+        _state = await Api.GetManagedEnrollmentAsync(TenantId, AgentId, ct);
+        _control = _state.Enrollment?.AllowControl == true;
+    });
+
+    private Task EnrollAsync() => ExecuteAsync(async ct =>
+    {
+        if (_state is not { } state) return;
+        await Api.SaveManagedEnrollmentAsync(TenantId, AgentId,
+            new(_session, state.InventoryGeneration, _approval.Trim(), _control,
+                DateTimeOffset.UtcNow.AddHours(_hours), state.Enrollment?.Id), ct);
+        _approval = string.Empty;
+        await RefreshAsync(ct);
+    });
+
+    private Task RevokeAsync() => ExecuteAsync(async ct =>
+    {
+        if (_state?.Enrollment is not { } enrollment) return;
+        await Api.RevokeManagedEnrollmentAsync(TenantId, AgentId, enrollment.Id, ct);
+        await RefreshAsync(ct);
+    });
+
+    private async Task RefreshAsync(CancellationToken ct)
+    {
+        _state = await Api.GetManagedEnrollmentAsync(TenantId, AgentId, ct);
+        await SettingsChanged.InvokeAsync();
+    }
+
+    private async Task ExecuteAsync(Func<CancellationToken, Task> operation)
+    {
+        _busy = true;
+        _error = null;
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await operation(budget.Token); }
+        catch (RemoteSupportV3ApiException error) when (error.Code is "managed_desktop_enrollment_changed" or "target_changed")
+        {
+            _error = "The enrollment or Windows logon changed. Refresh and select the current logon.";
+        }
+        catch (RemoteSupportV3ApiException error) when (error.Code == "operator_unauthorized")
+        {
+            _error = "Sign in with recent MFA and an authorized administrator account.";
+        }
+        catch (Exception error) when (error is RemoteSupportV3ApiException or HttpRequestException or OperationCanceledException)
+        {
+            _error = "Managed desktop enrollment could not be updated.";
+        }
+        finally { _busy = false; }
+    }
+}

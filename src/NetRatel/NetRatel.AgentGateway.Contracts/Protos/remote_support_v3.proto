@@ -27,6 +27,7 @@ message RemoteSupportV3Presence {
   // Supports explicit foreground activation and a non-terminal input pause.
   bool foreground_input = 5;
   bool adaptive_capture = 6;
+  bool managed_desktop = 7;
 }
 
 message RemoteSupportV3AgentControl {
@@ -46,6 +47,7 @@ message RemoteSupportV3WindowsTarget {
   int32 session_id = 1;
   string logon_fingerprint = 2;
   string label = 3;
+  bool managed_desktop_eligible = 4;
 }
 
 enum RemoteSupportV3AgentStage {
@@ -56,6 +58,7 @@ enum RemoteSupportV3AgentStage {
   REMOTE_SUPPORT_V3_AGENT_STAGE_STOP = 4;
   REMOTE_SUPPORT_V3_AGENT_STAGE_TARGET_UNAVAILABLE = 5;
   REMOTE_SUPPORT_V3_AGENT_STAGE_CAPTURE_FAILED = 6;
+  REMOTE_SUPPORT_V3_AGENT_STAGE_MANAGED_READY = 7;
 }
 
 message RemoteSupportV3AgentStatus {
@@ -101,6 +104,7 @@ message RemoteSupportV3ConsentRequest {
   uint32 consent_timeout_seconds = 7;
   uint32 lifetime_seconds = 8;
   bool input_available = 9;
+  string managed_desktop_enrollment_id = 10;
 }
 
 message RemoteSupportV3MediaGrant {
@@ -143,6 +147,7 @@ message RemoteSupportV3InputOffer {
   string controller_id = 3;
   uint32 consent_timeout_seconds = 4;
   bytes attach_grant = 5;
+  string managed_desktop_enrollment_id = 6;
 }
 
 message RemoteSupportV3InputHello {
@@ -152,6 +157,7 @@ message RemoteSupportV3InputHello {
   string controller_id = 4;
   bool locally_approved = 5;
   bytes attach_grant = 6;
+  string managed_desktop_enrollment_id = 7;
 }
 
 message RemoteSupportV3AgentInput {

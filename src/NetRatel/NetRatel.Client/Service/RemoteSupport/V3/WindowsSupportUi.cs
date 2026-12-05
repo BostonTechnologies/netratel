@@ -70,7 +70,8 @@ internal static class WindowsSupportUi
             if (ct.IsCancellationRequested) return false;
             var controls = new List<DialogItem>
             {
-                new(7, 7, 150, 13, 0, Static, StaticText | EndEllipsis, request.Operator),
+                new(7, 7, 150, 13, 0, Static, StaticText | EndEllipsis,
+                    request.IsManagedDesktop ? $"Managed desktop · {request.Operator}" : request.Operator),
                 new(161, 7, 62, 13, AccessMode, Static, StaticText, "View only"),
                 new(225, 7, 78, 13, Countdown, Static, StaticText, "")
             };

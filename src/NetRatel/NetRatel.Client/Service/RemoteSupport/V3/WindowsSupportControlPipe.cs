@@ -111,15 +111,17 @@ internal static class WindowsSupportControlPipe
         var packet = new byte[RemoteSupportV3ControlProtocol.EventBytes];
         // EOF cancels a consent prompt if the browser closes before local approval.
         var read = pipe.ReadExactlyAsync(packet, input.Token).AsTask();
-        var prompt = WindowsSupportUi.AskAsync(request with { ConsentTimeoutSeconds = seconds[0] },
-            Stopwatch.GetTimestamp(), consent.Token, control: true);
+        var prompt = request.IsManagedDesktop
+            ? Task.FromResult(LocalViewReply.ManagedAllowed)
+            : WindowsSupportUi.AskAsync(request with { ConsentTimeoutSeconds = seconds[0] },
+                Stopwatch.GetTimestamp(), consent.Token, control: true);
         try
         {
             if (await Task.WhenAny(prompt, read).ConfigureAwait(false) != prompt)
                 return;
             var answer = await prompt.ConfigureAwait(false);
             await pipe.WriteAsync(new[] { (byte)answer }, ct).ConfigureAwait(false);
-            if (answer != LocalViewReply.Allowed) return;
+            if (answer is not (LocalViewReply.Allowed or LocalViewReply.ManagedAllowed)) return;
 
             input.CancelAfter(RemoteSupportV3ControlProtocol.LeaseLifetime);
             indicator.Begin(input);

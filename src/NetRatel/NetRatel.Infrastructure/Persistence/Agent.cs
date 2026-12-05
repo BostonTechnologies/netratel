@@ -17,6 +17,7 @@ public sealed class Agent
     public string? FriendlyName { get; set; }
     public string[] Tags { get; set; } = [];
     public RemoteSupportAccessMode? RemoteSupportMode { get; set; }
+    public string? ManagedDesktopEnrollmentJson { get; set; }
     public Guid? DefaultJobCredentialProfileId { get; set; }
     public Guid? DefaultTerminalCredentialProfileId { get; set; }
     public ClientExecutionDefaults? GetExecutionDefaults() => DefaultJobCredentialProfileId is null && DefaultTerminalCredentialProfileId is null

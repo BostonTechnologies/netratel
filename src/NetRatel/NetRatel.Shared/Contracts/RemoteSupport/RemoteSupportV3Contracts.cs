@@ -93,6 +93,9 @@ public sealed record RemoteSupportV3InventoryResponse(
     public string? ClientVersion { get; init; }
     public bool? CanManagePolicy { get; init; }
     public IReadOnlyList<RemoteSupportV3UnavailableMode> UnavailableModes { get; init; } = [];
+    public RemoteSupportV3TargetChoice? ManagedDesktop { get; init; }
+    public long ManagedDesktopInventoryGeneration { get; init; }
+    public bool CanManageDesktopEnrollment { get; init; }
 }
 
 public sealed record RemoteSupportV3Availability(bool Available, string? UnavailableReason);
@@ -100,7 +103,19 @@ public sealed record RemoteSupportV3Availability(bool Available, string? Unavail
 public sealed record RemoteSupportV3TargetChoice(int WindowsSessionId, string Label);
 
 public sealed record RemoteSupportV3OpenRequest(
-    Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason, Guid? ViewerInstance = null);
+    Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason, Guid? ViewerInstance = null)
+{
+    public RemoteSupportV3AccessMode AccessMode { get; init; }
+}
+
+public sealed record RemoteSupportV3EnrollDesktopRequest(int WindowsSessionId, long InventoryGeneration,
+    string CustomerApprovalReference, bool AllowControl, DateTimeOffset ExpiresAtUtc, Guid? ExpectedEnrollmentId);
+
+public sealed record RemoteSupportV3DesktopEnrollmentView(Guid Id, int WindowsSessionId, bool AllowControl,
+    DateTimeOffset ExpiresAtUtc);
+
+public sealed record RemoteSupportV3DesktopEnrollmentState(RemoteSupportV3DesktopEnrollmentView? Enrollment,
+    long InventoryGeneration, IReadOnlyList<RemoteSupportV3TargetChoice> Targets);
 
 public sealed record RemoteSupportV3SessionView(
     Guid Id, string State, string? ReasonCode, DateTimeOffset ExpiresAtUtc, DateTimeOffset ConsentDeadlineUtc,
@@ -108,6 +123,7 @@ public sealed record RemoteSupportV3SessionView(
     DateTimeOffset? EndedAtUtc = null, bool ControlAvailable = false)
 {
     public string? ControlUnavailableReason { get; init; }
+    public RemoteSupportV3AccessMode AccessMode { get; init; }
 }
 
 public sealed record RemoteSupportV3HistoryEntry(

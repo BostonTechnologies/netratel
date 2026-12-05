@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.RemoteSupport;
 using NetRatel.Shared.Contracts.RemoteSupport;
@@ -20,9 +21,15 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
             where agent.TenantId == tenantId && agent.Id == agentId && tenant.DeletedAtUtc == null &&
                 agent.IsEnabled && agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null &&
                 agent.DeletedAtUtc == null && agent.SupersededByAgentId == null
-            select new { Tenant = tenant.RemoteSupportMode, Device = agent.RemoteSupportMode })
+            select new { Tenant = tenant.RemoteSupportMode, Device = agent.RemoteSupportMode, agent.ManagedDesktopEnrollmentJson })
             .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        return modes is null ? new() : new(RemoteSupportV3Policy.EffectiveMode(modes.Tenant, modes.Device));
+        if (modes is null) return new();
+        var enabled = bool.TryParse(scope.ServiceProvider.GetService<IConfiguration>()?[
+            RemoteSupportV3ManagedDesktopEnrollment.PilotSetting], out var active) && active;
+        return new(RemoteSupportV3Policy.EffectiveMode(modes.Tenant, modes.Device))
+        {
+            ManagedDesktop = enabled ? RemoteSupportV3ManagedDesktopEnrollment.Read(modes.ManagedDesktopEnrollmentJson) : null
+        };
     }
 
     public async Task<DateTimeOffset> GetTimeAsync(CancellationToken cancellationToken)
@@ -77,9 +84,11 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
             ContractVersion = RemoteSupportV3Session.ContractVersion,
             InitiatingOperatorId = candidate.Operator.Subject,
             V3OperatorLoginSession = candidate.Operator.LoginSession,
-            TargetKind = "attended_windows_session",
+            TargetKind = candidate.ManagedDesktopEnrollmentId.HasValue
+                ? "managed_windows_desktop" : "attended_windows_session",
             TargetWindowsSessionId = candidate.Target.WindowsSessionId,
             V3LogonFingerprint = candidate.Target.LogonFingerprint,
+            V3ManagedDesktopEnrollmentId = candidate.ManagedDesktopEnrollmentId,
             TargetInventorySequence = candidate.Target.InventoryGeneration,
             V3RequestReason = candidate.Reason,
             CreatedAtUtc = candidate.CreatedAtUtc,
@@ -90,7 +99,8 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         var requested = NewAudit(row, 1, "requested", "operator", row.InitiatingOperatorId,
             row.OpenRequestId, "accepted", null, candidate.CreatedAtUtc);
         requested.LifecycleRevision = 1;
-        var awaitingConsent = NewAudit(row, 2, "awaiting_consent", "system", "remote-support-v3",
+        var awaitingConsent = NewAudit(row, 2, candidate.ManagedDesktopEnrollmentId.HasValue
+            ? "managed_desktop_authorized" : "awaiting_consent", "system", "remote-support-v3",
             row.OpenRequestId, "accepted", null, candidate.CreatedAtUtc);
         awaitingConsent.RequestId = null;
 
@@ -124,7 +134,8 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         if (existing is null) return null;
         var snapshot = ToV3Session(existing);
         return snapshot.OpenRequestId == candidate.OpenRequestId && snapshot.Operator == candidate.Operator &&
-            snapshot.Target == candidate.Target && snapshot.Reason == candidate.Reason
+            snapshot.Target == candidate.Target && snapshot.Reason == candidate.Reason &&
+            snapshot.ManagedDesktopEnrollmentId == candidate.ManagedDesktopEnrollmentId
             ? new(RemoteSupportV3Disposition.Duplicate, snapshot)
             : new(RemoteSupportV3Disposition.Rejected);
     }
@@ -250,6 +261,9 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
             new(row.TenantId, row.AgentId, row.Id), row.OpenRequestId, new(row.InitiatingOperatorId, loginSession),
             new(connectionId, agentEpoch), new(windowsSessionId, logonFingerprint, ToLong(inventoryGeneration)),
             reason, state, ToLong(row.LifecycleRevision), row.CreatedAtUtc, row.UpdatedAtUtc,
-            expiry, consentDeadline, routeEpoch, route, row.V3ReconnectDeadlineUtc, row.TerminalReasonCode, controller);
+            expiry, consentDeadline, routeEpoch, route, row.V3ReconnectDeadlineUtc, row.TerminalReasonCode, controller)
+        {
+            ManagedDesktopEnrollmentId = row.V3ManagedDesktopEnrollmentId
+        };
     }
 }

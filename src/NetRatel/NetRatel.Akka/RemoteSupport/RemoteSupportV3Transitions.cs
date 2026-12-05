@@ -29,7 +29,7 @@ internal static class RemoteSupportV3Transitions
                     stop.RequestId, "ended", "operator", stop.Operator.Subject),
             RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } agent =>
                 ApplyAgent(session, agent, now, policy),
-            _ when now >= deadline || !policy.AllowsView => null,
+            _ when now >= deadline || !policy.AllowsViewFor(session.ManagedDesktopEnrollmentId, session.Target, now) => null,
             RemoteSupportV3AgentChange agent => ApplyAgent(session, agent, now, policy),
             RemoteSupportV3RelayChange relay => ApplyRelay(session, relay, now, policy),
             RemoteSupportV3ControlChange control => ApplyControl(session, control, now, policy),
@@ -68,15 +68,15 @@ internal static class RemoteSupportV3Transitions
         if (ViewDeadline(session) is not { } deadline)
             return null;
 
-        if (!policy.AllowsView)
+        if (!policy.AllowsViewFor(session.ManagedDesktopEnrollmentId, session.Target, now))
             return Commit(session, End(session, RemoteSupportV3State.Ended, "feature_disabled"), now,
                 Guid.NewGuid(), "ended", "system", "remote-support-v3");
         if (now < deadline)
         {
             return session.Controller is { } controller &&
-                (controller.ExpiresAtUtc <= now || !policy.AllowsControl)
+                (controller.ExpiresAtUtc <= now || !policy.AllowsControlFor(session, now))
                 ? Commit(session, session with { Controller = null }, now, Guid.NewGuid(),
-                    policy.AllowsControl ? "control_expired" : "control_revoked", "system", "remote-support-v3")
+                    policy.AllowsControlFor(session, now) ? "control_expired" : "control_revoked", "system", "remote-support-v3")
                 : null;
         }
 
@@ -106,7 +106,8 @@ internal static class RemoteSupportV3Transitions
         var (next, audit) = (session.State, change.Action) switch
         {
             (RemoteSupportV3State.Suspended, RemoteSupportV3AgentAction.Reconnect)
-                when agent == session.Agent || agent.ConnectionEpoch > session.Agent.ConnectionEpoch =>
+                when agent == session.Agent ||
+                    (!session.ManagedDesktopEnrollmentId.HasValue && agent.ConnectionEpoch > session.Agent.ConnectionEpoch) =>
                 (session with
                 {
                     State = RemoteSupportV3State.AwaitingFirstFrame, Agent = agent,
@@ -117,8 +118,10 @@ internal static class RemoteSupportV3Transitions
                 (session with { State = RemoteSupportV3State.Preparing }, "view_consent_granted"),
             (RemoteSupportV3State.AwaitingConsent, RemoteSupportV3AgentAction.DenyView) =>
                 (End(session, RemoteSupportV3State.Denied, "local_denial"), "view_consent_denied"),
-            (RemoteSupportV3State.Preparing, RemoteSupportV3AgentAction.Ready) =>
+            (RemoteSupportV3State.Preparing, RemoteSupportV3AgentAction.Ready) when !session.ManagedDesktopEnrollmentId.HasValue =>
                 (session with { State = RemoteSupportV3State.AwaitingFirstFrame }, "target_ready"),
+            (RemoteSupportV3State.Preparing, RemoteSupportV3AgentAction.ManagedReady) when session.ManagedDesktopEnrollmentId.HasValue =>
+                (session with { State = RemoteSupportV3State.AwaitingFirstFrame }, "managed_desktop_ready"),
             (RemoteSupportV3State.AwaitingFirstFrame or RemoteSupportV3State.Viewing, RemoteSupportV3AgentAction.Suspend) =>
                 (Suspend(session, now, policy, "target_suspended"), "suspended"),
             (_, RemoteSupportV3AgentAction.Stop) => (End(session, RemoteSupportV3State.Ended, "local_stop"), "ended"),
@@ -192,7 +195,7 @@ internal static class RemoteSupportV3Transitions
             return Commit(session, session with { Controller = null }, now, release.RequestId,
                 "control_released", "relay", route.Owner.ToString("D"));
 
-        if (!policy.AllowsControl)
+        if (!policy.AllowsControlFor(session, now))
             return null;
 
         return change switch

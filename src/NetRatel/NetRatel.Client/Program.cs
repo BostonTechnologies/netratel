@@ -356,7 +356,9 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         message => LogManager.WriteLog($"[Gateway] {message}"));
     var logGateway = new AgentLogGatewayClient(gatewayOptions);
     var (viewOnlyGateway, remoteSupportReadiness) = RemoteSupportV3Host.CreateExtension(gatewayOptions,
-        IsWindowsServiceMode(cliArgs), message => LogManager.WriteLog($"[Gateway] {message}"));
+        IsWindowsServiceMode(cliArgs), message => LogManager.WriteLog($"[Gateway] {message}"),
+        bool.TryParse(configuration["RemoteSupportV3:ManagedDesktopOptIn"], out var managedDesktopOptIn) && managedDesktopOptIn
+            ? configuration["RemoteSupportV3:ManagedDesktopAccountSid"] : null);
     var terminalShells = ShellInventoryDetector.NormalizeKeywords(ShellInventoryDetector.Detect());
     using var terminalGateway = new AgentTerminalGatewayClient(
         gatewayOptions,

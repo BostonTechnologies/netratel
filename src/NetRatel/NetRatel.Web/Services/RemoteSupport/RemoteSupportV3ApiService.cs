@@ -27,6 +27,28 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
         return await ReadAsync<RemoteSupportV3SessionView>(response, ct);
     }
 
+    public async Task<RemoteSupportV3DesktopEnrollmentState> GetManagedEnrollmentAsync(int tenant, Guid agent, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync(ManagedEnrollmentPath(tenant, agent), ct);
+        return await ReadAsync<RemoteSupportV3DesktopEnrollmentState>(response, ct);
+    }
+
+    public async Task SaveManagedEnrollmentAsync(int tenant, Guid agent, RemoteSupportV3EnrollDesktopRequest request,
+        CancellationToken ct)
+    {
+        using var response = await _http.PutAsJsonAsync(ManagedEnrollmentPath(tenant, agent), request, ct);
+        await RequireSuccessAsync(response, ct);
+    }
+
+    public async Task RevokeManagedEnrollmentAsync(int tenant, Guid agent, Guid enrollment, CancellationToken ct)
+    {
+        using var response = await _http.DeleteAsync($"{ManagedEnrollmentPath(tenant, agent)}?expectedEnrollmentId={enrollment:D}", ct);
+        await RequireSuccessAsync(response, ct);
+    }
+
+    private static string ManagedEnrollmentPath(int tenant, Guid agent) =>
+        $"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/managed-desktop-enrollment";
+
     public async Task<RemoteSupportV3SessionView> GetSessionAsync(int tenant, Guid agent, Guid session, CancellationToken ct)
     {
         using var response = await _http.GetAsync(SessionPath(tenant, agent, session), ct);
@@ -98,7 +120,7 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
         if (response.IsSuccessStatusCode) return;
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new RemoteSupportV3ApiException("operator_unauthorized");
-        if (response.Content.Headers.ContentType?.MediaType == "application/problem+json")
+        if (response.Content.Headers.ContentType?.MediaType is "application/problem+json" or "application/json")
         {
             var problem = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
             if (problem.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String)

@@ -66,4 +66,6 @@ public static class IntegrationPermissionCatalog
     public static IntegrationCredentialLimits Limits { get; } =
         new(IntegrationCredentialLimits.MaximumTenantScopes, MaximumPermissionsPerScope, MaximumTenantGrants,
             IntegrationCredentialLimits.MaximumAccountRequestBytes);
+
+    internal static bool IsDelegable(string? permission) => Delegable.Any(entry => entry.Id == permission);
 }

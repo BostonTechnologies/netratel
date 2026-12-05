@@ -21,7 +21,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     private readonly Guid _ownerId = Guid.NewGuid();
 
     public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
-        bool attendedInput = false, bool adaptiveCapture = false)
+        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false)
     {
         RemoteSupportV3ControlEdge? previous;
         RemoteSupportV3ControlEdge edge;
@@ -34,7 +34,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             }
             else if (_agents.Count >= MaximumAgentEdges) return null;
 
-            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput, adaptiveCapture);
+            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput, adaptiveCapture, managedDesktop);
             _agents[client] = edge;
         }
         previous?.Cancel();
@@ -53,6 +53,13 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     public RemoteSupportV3LocalView? FindView(RemoteSupportSessionKey key) =>
         _views.TryGetValue(key, out var view) && !view.Token.IsCancellationRequested ? view : null;
 
+    public void CancelManagedDesktop(ClientKey client, Guid enrollment)
+    {
+        foreach (var view in _views.Values)
+            if (view.Edge.Client == client && view.Session.ManagedDesktopEnrollmentId == enrollment)
+                view.Cancel();
+    }
+
     public async Task<RemoteSupportV3Result> OpenAsync(RemoteSupportV3ControlEdge edge,
         RemoteSupportV3Login login, RemoteSupportV3OpenRequest request, string organization, CancellationToken ct)
     {
@@ -61,9 +68,21 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         {
             var inventory = edge.Inventory;
             var target = inventory?.Targets.SingleOrDefault(item => item.SessionId == request.WindowsSessionId);
-            if (edge.Token.IsCancellationRequested || !await admission.AllowsViewAsync(edge.Client, ct).ConfigureAwait(false) ||
+            if (edge.Token.IsCancellationRequested ||
                 inventory is null || !inventory.IsFresh(clock.GetTimestamp(), clock) ||
                 request.InventoryGeneration != inventory.Generation || target is null)
+                return new(RemoteSupportV3Disposition.Rejected);
+            var selected = new RemoteSupportV3Target(target.SessionId, target.LogonFingerprint, inventory.Generation);
+            RemoteSupportV3ManagedDesktopEnrollment? enrolled = null;
+            if (request.AccessMode == RemoteSupportV3AccessMode.ManagedDesktop)
+            {
+                if (!edge.ManagedDesktop || !target.ManagedDesktopEligible) return new(RemoteSupportV3Disposition.Rejected);
+                enrolled = await admission.GetManagedDesktopEnrollmentAsync(login, edge.Client, control: false, ct).ConfigureAwait(false);
+                if (enrolled is null || !enrolled.Matches(enrolled.Id, selected, clock.GetUtcNow()))
+                    return new(RemoteSupportV3Disposition.Rejected);
+            }
+            else if (request.AccessMode != RemoteSupportV3AccessMode.Attended ||
+                !await admission.AllowsViewAsync(edge.Client, ct).ConfigureAwait(false))
                 return new(RemoteSupportV3Disposition.Rejected);
 
             if (_views.Values.FirstOrDefault(view => view.Edge.Client == edge.Client) is { } current)
@@ -75,7 +94,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                     var session = current.Session;
                     return current.Edge == edge && current.ViewerInstance == request.ViewerInstance &&
                         session.OpenRequestId == request.RequestId && session.Operator == login.Operator &&
-                        session.Target.WindowsSessionId == request.WindowsSessionId && session.Reason == request.Reason
+                        session.Target.WindowsSessionId == request.WindowsSessionId && session.Reason == request.Reason &&
+                        session.ManagedDesktopEnrollmentId == enrolled?.Id
                         ? new(RemoteSupportV3Disposition.Duplicate, await authority.GetAsync(session.Key, login.Operator, ct).ConfigureAwait(false))
                         : new(RemoteSupportV3Disposition.TargetBusy);
                 }
@@ -83,7 +103,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
 
             if (!CanAdmit(edge.Client.TenantId)) return new(RemoteSupportV3Disposition.CapacityReached);
             var result = await authority.OpenAsync(new(edge.Client.TenantId, edge.Client.AgentId, request.RequestId, login.Operator,
-                edge.Agent, new(target.SessionId, target.LogonFingerprint, inventory.Generation), request.Reason), ct).ConfigureAwait(false);
+                edge.Agent, selected, request.Reason) { ManagedDesktopEnrollmentId = enrolled?.Id }, ct).ConfigureAwait(false);
             if (result is not { Disposition: RemoteSupportV3Disposition.Applied, Session: { } opened })
                 return result;
 
@@ -95,7 +115,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                 OperatorName = RemoteSupportV3Admission.Label(login.Principal.Identity?.Name, "NetRatel operator"),
                 Organization = organization,
                 Reason = request.Reason,
-                InputAvailable = edge.AttendedInput
+                InputAvailable = edge.AttendedInput && (enrolled is null || enrolled.AllowControl),
+                ManagedDesktopEnrollmentId = enrolled?.Id.ToString("D") ?? string.Empty
             };
             var view = new RemoteSupportV3LocalView(opened, edge, consent, request.ViewerInstance, clock);
             bool added;
@@ -144,6 +165,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             RemoteSupportV3AgentStage.AllowView => RemoteSupportV3AgentAction.AllowView,
             RemoteSupportV3AgentStage.DenyView => RemoteSupportV3AgentAction.DenyView,
             RemoteSupportV3AgentStage.Ready => RemoteSupportV3AgentAction.Ready,
+            RemoteSupportV3AgentStage.ManagedReady => RemoteSupportV3AgentAction.ManagedReady,
             RemoteSupportV3AgentStage.Stop => RemoteSupportV3AgentAction.Stop,
             RemoteSupportV3AgentStage.TargetUnavailable or RemoteSupportV3AgentStage.CaptureFailed => RemoteSupportV3AgentAction.Fail,
             _ => (RemoteSupportV3AgentAction?)null
@@ -168,7 +190,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         }
         logger.LogDebug("Remote Support V3 session {SessionId} reported {Stage}, end reason {EndReason}, on connection {ConnectionId}, epoch {ConnectionEpoch}: {Disposition}.",
             id, update.Stage, update.EndReason, edge.Agent.ConnectionId, edge.Agent.ConnectionEpoch, result.Disposition);
-        if (action == RemoteSupportV3AgentAction.Ready && result.Session is { State: RemoteSupportV3State.AwaitingFirstFrame } ready)
+        if (action is RemoteSupportV3AgentAction.Ready or RemoteSupportV3AgentAction.ManagedReady &&
+            result.Session is { State: RemoteSupportV3State.AwaitingFirstFrame } ready)
             view?.MarkReady(ready);
     }
 
@@ -298,12 +321,13 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     private RemoteSupportV3Inventory? _inventory;
 
     public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
-        bool attendedInput = false, bool adaptiveCapture = false)
+        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false)
     {
         Client = client;
         Agent = agent;
         AttendedInput = attendedInput;
         AdaptiveCapture = adaptiveCapture;
+        ManagedDesktop = managedDesktop;
         _stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Token = _stopping.Token;
     }
@@ -311,6 +335,7 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     public ClientKey Client { get; }
     public bool AttendedInput { get; }
     public bool AdaptiveCapture { get; }
+    public bool ManagedDesktop { get; }
     public RemoteSupportV3Agent Agent { get; }
     public CancellationToken Token { get; }
     public SemaphoreSlim OpenLock { get; } = new(1);
@@ -405,6 +430,11 @@ internal sealed partial class RemoteSupportV3LocalView : IDisposable
     public Task<RemoteSupportV3Session> Ready => _ready.Task;
     public TaskCompletionSource Cleanup { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    public bool HasCurrentManagedTarget() => !Session.ManagedDesktopEnrollmentId.HasValue ||
+        (Edge.Inventory is { } inventory && inventory.IsFresh(_clock.GetTimestamp(), _clock) &&
+         inventory.Targets.Any(target => target.ManagedDesktopEligible && target.SessionId == Session.Target.WindowsSessionId &&
+             target.LogonFingerprint == Session.Target.LogonFingerprint));
+
     public void Cancel()
     {
         lock (_gate)
@@ -474,7 +504,8 @@ internal sealed partial class RemoteSupportV3LocalView : IDisposable
     {
         lock (_gate)
         {
-            if (Token.IsCancellationRequested || login != Session.Operator || instance != ViewerInstance || _attachment is not null)
+            if (Token.IsCancellationRequested || login != Session.Operator || instance != ViewerInstance || _attachment is not null ||
+                !HasCurrentManagedTarget())
                 return null;
             ClearGrant(ref _viewerGrant);
             _viewerGrant = AttachGrant.Create(_clock, RouteEpoch + 1);

@@ -16,6 +16,17 @@ public sealed class IntegrationPairingServiceTests(PostgreSqlPersistenceFixture 
 {
     private static readonly ClaimsPrincipal Owner = new(new ClaimsIdentity([new Claim("netratel_principal_id", "pairing-owner")], "local"));
 
+    [Theory]
+    [InlineData(NetRatelPermissions.RemoteSupportManagedDesktop)]
+    [InlineData(NetRatelPermissions.RemoteSupportManagedDesktopControl)]
+    public async Task Pairing_rejects_permissions_reserved_for_human_desktop_access(string permission)
+    {
+        await using var fixture = await CreateAsync();
+        await using var session = fixture.Open();
+        await Assert.ThrowsAsync<IntegrationPairingUnavailableException>(() => session.Pairing.StartAsync(
+            new("Desktop access", PairingCredentialPurpose.Api, RequestedPermissions: [permission]), "https://netratel.example.test"));
+    }
+
     [Fact]
     public async Task Restart_and_lost_delivery_retry_keep_one_ordinary_credential_and_ack_purges_the_envelope()
     {
