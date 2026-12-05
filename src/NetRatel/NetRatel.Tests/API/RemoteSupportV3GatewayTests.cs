@@ -8,6 +8,8 @@ using Akka.Hosting;
 using Google.Protobuf;
 using Grpc.Net.Client;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
@@ -33,7 +35,7 @@ using Xunit;
 namespace NetRatel.Tests.API;
 
 [Collection(PostgreSqlPersistenceCollection.Name)]
-public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fixture)
+public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fixture)
 {
     private const int TenantId = 41;
     private const string Origin = "https://remote-support.example";
@@ -849,11 +851,24 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
     }
 
     private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system,
-        CancellationToken ct, RemoteSupportAccessMode initialAccess)
+        CancellationToken ct, RemoteSupportAccessMode initialAccess, string? sharedDatabase = null, ReplicaListener? replica = null)
     {
-        var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
+        var connection = sharedDatabase ?? await fixture.CreateOrchestratorDatabaseAsync(ct);
         var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseTestServer();
+        if (replica is null) builder.WebHost.UseTestServer();
+        else
+        {
+            builder.WebHost.ConfigureKestrel(kestrel =>
+            {
+                kestrel.ListenLocalhost(replica.HttpPort, listener => listener.Protocols = HttpProtocols.Http1);
+                kestrel.ListenLocalhost(replica.GrpcPort, listener => listener.Protocols = HttpProtocols.Http2);
+                replica.Peers.Listen(kestrel, replica.HttpPort, replica.GrpcPort);
+            });
+            builder.Services.AddSingleton(_ => replica.Peers);
+            builder.Services.AddSingleton<RemoteSupportV3EdgeDirectory>();
+            builder.Services.AddSingleton<RemoteSupportV3ReplicaRelay>();
+            builder.Services.AddHttpForwarder();
+        }
         builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection));
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
@@ -900,13 +915,12 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         await using (var scope = app.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-            db.Tenants.Add(new Tenant
+            if (!await db.Agents.AnyAsync(entry => entry.Id == client.AgentId, ct))
             {
-                Id = client.TenantId, Name = "Synthetic tenant",
-                RemoteSupportMode = initialAccess
-            });
-            db.Agents.Add(new Agent { Id = client.AgentId, TenantId = client.TenantId });
-            await db.SaveChangesAsync(ct);
+                db.Tenants.Add(new Tenant { Id = client.TenantId, Name = "Synthetic tenant", RemoteSupportMode = initialAccess });
+                db.Agents.Add(new Agent { Id = client.AgentId, TenantId = client.TenantId });
+                await db.SaveChangesAsync(ct);
+            }
         }
         app.Use(async (http, next) =>
         {
@@ -935,11 +949,14 @@ public sealed class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFixture fix
         });
         app.UseWebSockets();
         app.UseAuthorization();
+        if (replica is not null) app.Use(app.Services.GetRequiredService<RemoteSupportV3ReplicaRelay>().InvokeAsync);
         app.MapAgentRemoteSupportV3Endpoints();
         app.MapRemoteSupportSettingsEndpoints();
         app.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
-        app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess");
-        app.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
+        app.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true));
         await app.StartAsync(ct);
         return app;
     }

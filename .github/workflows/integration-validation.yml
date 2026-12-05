@@ -7,7 +7,7 @@ on:
         description: Run only this optional suite (client measurements use matching hosted OS runners)
         type: choice
         required: true
-        options: [pairing, gateway, mcp-campaign, stdio-assessment, browser, vault-fixture, filesystem, execution-accounts, deployment, release-images, candidate-images, native-client, upgrade-local, upgrade-oidc, client-measurement, client-trim-windows, client-trim-macos, client-control-macos, client-pty-debug-macos, windows-mcp, windows-sensor, migrations-image, api-image, api-rid, cli-tool]
+        options: [pairing, gateway, remote-support-ha, mcp-campaign, stdio-assessment, browser, vault-fixture, filesystem, execution-accounts, deployment, release-images, candidate-images, native-client, upgrade-local, upgrade-oidc, client-measurement, client-trim-windows, client-trim-macos, client-control-macos, client-pty-debug-macos, windows-mcp, windows-sensor, migrations-image, api-image, api-rid, cli-tool]
       source_ref:
         description: Source ref to test (published-image and upgrade suites use release_tag, vault-fixture and windows-sensor use the workflow ref)
         default: main
@@ -184,13 +184,13 @@ jobs:
           python3 tools/ci/measure-stdio-publish.py --source . \
             --state-root "$RUNNER_TEMP/stdio-assessment" --evidence TestResults/stdio-assessment
       - name: Restore and build selected test assembly
-        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
+        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'remote-support-ha' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
         shell: bash
         run: |
           set -euo pipefail
           case "$SUITE" in
             pairing) project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj ;;
-            gateway|mcp-campaign) project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj ;;
+            gateway|remote-support-ha|mcp-campaign) project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj ;;
             browser) project=src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj ;;
           esac
           dotnet restore "$project"
@@ -221,6 +221,17 @@ jobs:
         env:
           NETRATEL_GATEWAY_TEST_ASSEMBLY: ${{ github.workspace }}/src/NetRatel/NetRatel.Tests/bin/Release/net10.0/NetRatel.Tests.dll
         run: bash tools/ci/tests/traefik-gateway-routing.sh
+      - name: Exercise the Remote Support replica relay
+        if: inputs.suite == 'remote-support-ha'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/ci/prepare-fast-test-containers.sh
+          dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj \
+            --configuration Release --no-build --no-restore \
+            --filter-method NetRatel.Tests.API.RemoteSupportV3GatewayTests.Three_separate_ingresses_forward_media_and_input_and_fence_the_old_owner \
+            --minimum-expected-tests 1 --results-directory TestResults --report-trx
+          python3 tools/ci/verify-mtp-trx.py TestResults/*.trx
       - name: Run bounded disposable HTTP MCP protocol acceptance
         if: inputs.suite == 'mcp-campaign'
         shell: bash

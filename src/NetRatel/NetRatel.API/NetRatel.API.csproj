@@ -30,6 +30,7 @@
     </PackageReference>
     <PackageReference Include="NuGet.Versioning" Version="7.9.0" />
     <PackageReference Include="Npgsql.OpenTelemetry" Version="10.0.4" />
+    <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\NetRatel.Application\NetRatel.Application.csproj" />

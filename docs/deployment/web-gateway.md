@@ -150,6 +150,20 @@ Web's private HTTP API/MCP destinations do **not** override MCP's outbound HTTPS
 
 Local ingress requires the exact canonical HTTPS `/mcp` resource on the API and MCP host plus matching deployment-owned delegation issuer, audience, service principal, key ID and signing material. A human HttpMcp bearer is not the host's outbound gateway identity. External OIDC is an explicit separate option. See [authentication](../mcp-http/authentication.md) and the [complete configuration mapping](../mcp-http/configuration.md).
 
+### Remote Support replica relay
+
+Keep the same-origin viewer and control WebSockets on the Web gateway and
+preserve streaming gRPC HTTP/2 for Client media and input at the public
+ingress. Allow HTTP/1.1 WebSocket upgrade and HTTP/2 ALPN, disable response
+buffering on viewer, input and event streams, and allow long enough timeouts
+for consent and pauses. Route the Web and Client ingresses to any
+participating API replica.
+
+API peers connect directly to their allowlisted private mutual TLS listeners.
+Keep those ports outside the public proxy. They accept the original
+authenticated request for a current owner and use the existing WebSocket and
+gRPC binary framing. [Replica relay settings](CONFIGURATION.md#private-relay-across-api-replicas)
+
 ## Verify the origin
 
 1. Validate configuration and render Compose with `config --quiet`; do not print secret-bearing rendered configuration. Confirm containers share their intended network and the MCP selected HTTPS target is trusted.

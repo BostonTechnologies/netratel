@@ -986,6 +986,15 @@ builder.Services.Configure<FormOptions>(o =>
     o.MemoryBufferThreshold = 32 * 1024 * 1024;
 });
 
+var remoteSupportPeers = RemoteSupportV3ReplicaPeers.Read(builder.Configuration);
+if (remoteSupportPeers is not null)
+{
+    builder.Services.AddSingleton(_ => remoteSupportPeers);
+    builder.Services.AddSingleton<RemoteSupportV3EdgeDirectory>();
+    builder.Services.AddSingleton<RemoteSupportV3ReplicaRelay>();
+    builder.Services.AddHttpForwarder();
+}
+
 // If hosting behind Kestrel and you need more:
 builder.WebHost.ConfigureKestrel(k =>
 {
@@ -1020,6 +1029,7 @@ builder.WebHost.ConfigureKestrel(k =>
                 : ClientCertificateMode.AllowCertificate;
         });
     }
+    remoteSupportPeers?.Listen(k, httpPort, akkaGrpcPort);
 });
 
 var app = builder.Build();
@@ -1103,6 +1113,11 @@ app.UseAuthentication();
 app.UseRateLimiter();
 app.UseMiddleware<NetRatel.API.Middleware.McpOperatorDelegationMiddleware>();
 app.UseAuthorization();
+if (remoteSupportPeers is not null)
+{
+    var relay = app.Services.GetRequiredService<RemoteSupportV3ReplicaRelay>();
+    app.Use(relay.InvokeAsync);
+}
 var applyMigrationsOnStartup = app.Environment.IsDevelopment() ||
     app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup") ||
     string.Equals(app.Configuration["OTEL_SERVICE_NAME"], "netratel-api-dev", StringComparison.OrdinalIgnoreCase);

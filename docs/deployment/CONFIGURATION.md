@@ -196,7 +196,7 @@ When Fleet reports a disabled policy, an instance administrator can open
 **Remote Support settings** in the device's support dialog. The editor shows the
 device's effective access and checks readiness after each save.
 
-Use one API replica, one viewer per session and an unlocked, connected Windows
+Use one API replica by default, one viewer per session and an unlocked, connected Windows
 desktop. Tenant limits apply to new sessions, with a 1–30 minute maximum and
 a consent timeout of at least 10 seconds that fits within that session. The
 viewer transport has up to 60 seconds to recover. Setting **Tenant access** or
@@ -452,6 +452,51 @@ This mode uses an existing interactive logon on an enrolled dedicated
 workstation. Managed sign-in after reboot requires a separately authorized
 Windows session provider. [Managed desktop pilot](https://github.com/BostonTechnologies/netratel/issues/1022) ·
 [Managed Windows sign-in](https://github.com/BostonTechnologies/netratel/issues/969)
+
+### Private relay across API replicas
+
+The default topology admits Remote Support on a single API replica. Explicit
+relay configuration lets operator and Client requests arrive at different
+replicas. Use the same migrated PostgreSQL database, API login and Data
+Protection configuration across eligible API processes. Keep each private
+TLS listener outside public gateway and container port mappings.
+
+Configure these settings per API replica under `RemoteSupport:ReplicaRelay`
+or use the corresponding `RemoteSupport__ReplicaRelay__*` environment variables.
+
+| Setting | Value |
+| --- | --- |
+| `Enabled` | `true` on each participating replica. The Compose source profile defaults to `false`. |
+| `ReplicaId` | Stable, unique GUID for this private API address. |
+| `Port` | Private listener port, distinct from the API and agent gateway ingress listener ports. |
+| `CertificatePath` | Read-only path to a unique PKCS #12 certificate and private key usable for TLS server and client authentication. |
+| `CertificatePassword` | Password from the deployment's API secret configuration. |
+| `Peers:<replica ID>:Address` | Fixed private HTTPS origin for every replica, including this one. |
+| `Peers:<replica ID>:CertificateSha256` | SHA-256 fingerprint of the corresponding certificate. Configure the same map on each replica. |
+
+The Client lifecycle connection assigns a short PostgreSQL lease to the
+replica that serves its Windows inventory. That same replica owns support
+sessions and their independently fenced media epochs. Other replicas relay
+Remote Support traffic to the current owner over mutual TLS. The owner
+validates the original login or enrolled Client, the exact session and the
+one-use attachment grant. Controller input uses a separate connection pool
+and admission budget from images.
+
+If forwarding fails, check private addresses and certificate expiry, the
+Client control registration, PostgreSQL connectivity and the route epoch.
+Drain a replica by removing its public ingress and stopping it gracefully.
+Existing views close and the Client registers on a reachable replica. After
+a crash or lease expiry, retry from Fleet once inventory returns. Open a fresh
+view if the old owner lost its Windows helper. The replacement requires a
+fresh render and the applicable control authorization.
+
+Before changing the deployment topology, run `remote-support-ha` in
+**Actions → Optional integration validation** and test the deployed HTTPS
+ingress and native Windows lifecycle in a disposable environment. Record
+route failures, render credit, active sessions and resource trends across a
+sustained run. To roll back, end views, disable the relay on all replicas and
+return Remote Support to a single API replica. Leave the additive lease table
+in PostgreSQL. [Web gateway requirements](web-gateway.md#remote-support-replica-relay)
 
 ## RatelDesk connections
 

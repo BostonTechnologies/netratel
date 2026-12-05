@@ -36,7 +36,8 @@ internal static class RemoteSupportV3GatewayAdmission
 }
 
 internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3Runtime runtime,
-    RemoteSupportV3Admission admission, TimeProvider clock, ILogger<AgentRemoteSupportV3ControlGatewayService> logger)
+    RemoteSupportV3Admission admission, TimeProvider clock, ILogger<AgentRemoteSupportV3ControlGatewayService> logger,
+    RemoteSupportV3ReplicaPeers? peers = null, RemoteSupportV3EdgeDirectory? directory = null, IHostApplicationLifetime? host = null)
     : AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayBase
 {
     public override async Task Connect(IAsyncStreamReader<RemoteSupportV3AgentControl> input,
@@ -50,7 +51,21 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
             .ConfigureAwait(false);
         await using var authentication = await AgentGatewayAuthenticationLifetime.AttachAsync(
             context, client, agent.ConnectionId, (ulong)agent.ConnectionEpoch).ConfigureAwait(false);
-        using var edge = runtime.RegisterAgent(client, agent, authentication.Token,
+        var location = peers is not null ? new RemoteSupportV3EdgeLocation(peers.Replica, peers.Instance, Guid.NewGuid(), agent) : null;
+        using var lease = CancellationTokenSource.CreateLinkedTokenSource(authentication.Token, host?.ApplicationStopping ?? default);
+        if (location is not null) await RefreshLeaseAsync(client, location, lease, renew: false).ConfigureAwait(false);
+        try { await ServeAsync(input, output, client, agent, location, lease).ConfigureAwait(false); }
+        finally
+        {
+            if (location is not null) await ReleaseLeaseAsync(client, location).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ServeAsync(IAsyncStreamReader<RemoteSupportV3AgentControl> input,
+        IServerStreamWriter<RemoteSupportV3GatewayControl> output, ClientKey client, RemoteSupportV3Agent agent,
+        RemoteSupportV3EdgeLocation? location, CancellationTokenSource lease)
+    {
+        using var edge = runtime.RegisterAgent(client, agent, lease.Token,
             input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture, input.Current.Hello.ManagedDesktop) ??
             throw new RpcException(new(StatusCode.ResourceExhausted, "Remote Support control admission is unavailable."));
 
@@ -104,6 +119,7 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
                 {
                     if (frame.Inventory is not { } inventory || !edge.SetInventory(inventory, clock.GetTimestamp()))
                         throw new RpcException(new(StatusCode.InvalidArgument, "Invalid Remote Support inventory."));
+                    if (location is not null) await RefreshLeaseAsync(client, location, lease, renew: true).ConfigureAwait(false);
                     if (!edge.TrySend(new() { Accepted = true })) break;
                 }
             }
@@ -118,6 +134,37 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
             {
                 logger.LogDebug("Remote Support V3 control writer stopped with its authenticated connection.");
             }
+        }
+    }
+
+    private async Task RefreshLeaseAsync(ClientKey client, RemoteSupportV3EdgeLocation location,
+        CancellationTokenSource lease, bool renew)
+    {
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(lease.Token);
+        attempt.CancelAfter(TimeSpan.FromSeconds(3));
+        TimeSpan remaining;
+        try { remaining = await directory!.AcquireAsync(client, location, renew, attempt.Token).ConfigureAwait(false); }
+        catch (Exception failure) when (!lease.IsCancellationRequested &&
+            failure is Npgsql.NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            logger.LogWarning("Remote Support replica lease refresh failed ({FailureType}).", failure.GetType().Name);
+            throw new RpcException(new(StatusCode.Unavailable, "Remote Support replica authority is unavailable."));
+        }
+        if (remaining <= TimeSpan.Zero)
+            throw new RpcException(new(StatusCode.Aborted, "Remote Support control is owned by another replica."));
+        lease.CancelAfter(remaining);
+    }
+
+    private async Task ReleaseLeaseAsync(ClientKey client, RemoteSupportV3EdgeLocation location)
+    {
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await directory!.ReleaseAsync(client, location, budget.Token).ConfigureAwait(false);
+        }
+        catch (Exception failure) when (failure is Npgsql.NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            logger.LogWarning("Remote Support replica lease could not be relinquished ({FailureType}).", failure.GetType().Name);
         }
     }
 

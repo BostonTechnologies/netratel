@@ -33,9 +33,10 @@ internal sealed class RemoteSupportV3Admission(
     TimeProvider clock,
     ILogger<RemoteSupportV3Admission> logger,
     NetRatelAkkaOptions? akkaOptions = null,
-    ActorSystem? actorSystem = null)
+    ActorSystem? actorSystem = null,
+    RemoteSupportV3ReplicaPeers? peers = null)
 {
-    public bool TopologySupported => akkaOptions?.Cluster.IsClustered != true ||
+    public bool TopologySupported => peers is not null || akkaOptions?.Cluster.IsClustered != true ||
         actorSystem is not null && Cluster.Get(actorSystem).State.Members.Count == 1;
 
     public async Task<bool> AllowsViewAsync(ClientKey client, CancellationToken ct) =>
