@@ -317,7 +317,7 @@ internal static class AgentRemoteSupportV3Endpoints
         }
 
         using var socket = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
-        await relay.RunAsync(socket, view, login, ct).ConfigureAwait(false);
+        await relay.RunAsync(socket, view, login, http.Request.Query["inputResults"] == "1", ct).ConfigureAwait(false);
     }
 
     private static async Task<IResult> StopAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,

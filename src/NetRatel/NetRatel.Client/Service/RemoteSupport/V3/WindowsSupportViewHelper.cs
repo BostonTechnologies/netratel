@@ -29,7 +29,8 @@ internal enum LocalViewReply : byte
     Denied,
     TargetUnavailable,
     DesktopUnavailable,
-    ManagedAllowed
+    ManagedAllowed,
+    LocalPriorityUnavailable
 }
 
 internal static class WindowsSupportViewPipe

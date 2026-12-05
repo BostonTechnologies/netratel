@@ -8,6 +8,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using NetRatel.AgentGateway.Contracts.V1;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
@@ -88,11 +89,15 @@ internal static class WindowsSupportUi
         string countdownLabel, long started, int seconds, TaskCompletionSource? shown, CancellationToken ct, string title = "NetRatel Remote Support",
         WindowsSupportControlIndicator? control = null)
     {
+        const uint inputMessage = 0x8002; // WM_APP + 2
         var outcome = 0;
         nint Callback(nint window, uint message, nuint wParam, nint lParam)
         {
             switch (message)
             {
+                case inputMessage:
+                    control?.Dispatch();
+                    return 1;
                 case 0x0110: // WM_INITDIALOG
                     if (SetTimer(window, Timer, 500, 0) != 0 && Refresh(window)) return 1;
                     _ = PostMessage(window, CancelMessage, 0, 0);
@@ -132,6 +137,7 @@ internal static class WindowsSupportUi
             if (ct.IsCancellationRequested || remaining <= 0) return false;
             if (!WindowsSupportCapture.IsDefaultInputDesktop())
             {
+                control?.Stop(RemoteSupportV3InputOutcome.DesktopUnavailable);
                 outcome = DesktopUnavailableAction;
                 return false;
             }
@@ -158,6 +164,7 @@ internal static class WindowsSupportUi
         try
         {
             using var onCancel = ct.Register(() => _ = PostMessage(window, CancelMessage, 0, 0));
+            control?.SetDispatcher(() => PostMessage(window, inputMessage, 0, 0));
             using var localInput = control is not null ? WindowsSupportLocalInputPriority.Install(control) : null;
             if (shown is not null &&
                 SystemParametersInfo(0x0030, 0, out var workArea, 0) && // SPI_GETWORKAREA, primary display
@@ -181,6 +188,7 @@ internal static class WindowsSupportUi
         }
         finally
         {
+            control?.Stop();
             if (IsWindow(window)) _ = DestroyWindow(window);
             GC.KeepAlive(callback);
         }

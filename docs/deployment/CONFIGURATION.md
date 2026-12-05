@@ -265,6 +265,64 @@ local Stop, a helper crash and a forced control stream failure. Verify that
 presence, jobs, terminal and file operations continue and that Windows reclaims
 the helper after each session. [Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902)
 
+#### Native Windows input acceptance
+
+Use a disposable Windows target with the installed Client and a separate
+operator device on the intended HTTPS ingress. Record the exact artifact
+digest, Windows edition/build and console or RDP session. Obtain both scripts
+from the source tag under `tools/testing`. From the directory containing the
+scripts, run this in Windows PowerShell on the approved local desktop.
+
+```powershell
+powershell.exe -NoProfile -File .\remote-support-input-fixture.ps1
+```
+
+The fixture counts input delivered to its window and displays held state for
+one test key and mouse button. Use it for ordinary clicks, drags, scrolls and
+keystrokes across the four quality profiles and browser resizing. Repeat with
+a separately launched elevated fixture. Complete any UAC prompts locally.
+Record actual application behavior alongside the viewer's counts for events
+sent, acknowledged, accepted by Windows or handled as no-ops. Windows can
+acknowledge insertion into its input stream before an application reacts.
+
+| Scenario | Procedure and expected observation |
+| --- | --- |
+| Local physical priority | Keep the viewer focused on the independent operator device. On the target's physical keyboard and mouse, try a key press, button press and wheel in separate active grants. Each qualifying event should stop control in that grant. Ordinary pointer motion and physical activity while paused leave approval available. Repeat the remote test after the stop and verify no additional event reaches the fixture. Record RDP-originated input separately. |
+| Local Stop | Choose **Stop control** during active control and after pausing. Confirm the viewer reports the local stop and requires a new control grant. Repeat with **Stop sharing** and verify the old view ends. Request a fresh view and exercise actual input. |
+| Held input | Hold one key or mouse button in the fixture, then blur the viewer, disconnect control transport or Stop. Confirm the held indicator clears and no queued input replays when control returns. Repeat for forced helper termination in the disposable lab. Record any unconfirmed release separately. |
+| Desktop and logon | Trigger UAC during view-only, active control and paused control. Repeat with lock/unlock, RDP disconnect/reconnect and sign-out/new sign-in. Verify protected desktop unavailability, old route closure, fresh frame and usable ordinary input after recovery. A changed Windows logon requires a new request. |
+| Authorization | Attempt expired and revoked control grants and replay an old attachment in the test harness. Confirm no fixture event, no inherited approval and no stale replay. For an enrolled dedicated desktop, test the approved account, a wrong logon, expiry, emergency revocation, separate view/control permissions and local Stop. |
+| Recovery cycles | Run 20 installed sessions with at least five immediate reopens. Include local denial, operator End, Local Stop, helper termination and isolated control-gateway transport loss while presence stays online. Confirm same-service recovery, authenticated replacement control registration and unrelated jobs, terminal and files. |
+
+For each recovery cycle record the service PID, the number of matching
+`--remote-support-v3-helper` processes, and whether both
+`NetRatelSupportV3-*` named pipes for that view were reclaimed. In a separate
+administrative Windows PowerShell terminal, use `Get-CimInstance Win32_Process`
+to identify the helper PIDs and sample `Get-Process -Id <pid>` for
+`Handles,PrivateMemorySize64,WorkingSet64,CPU`. Enumerate the Windows
+`\\.\pipe\` namespace with `Get-ChildItem -LiteralPath '\\.\pipe\'` when the
+host and PowerShell version support it. Record baseline, active view and
+post-close samples with timestamps. Calculate CPU from the change in CPU seconds
+over the elapsed interval and compare post-close memory and handle trends across
+cycles. Use PASS, FAIL or NOT RUN for each scenario. Keep the fixture counts
+and resource measurements separate from synthetic transport acknowledgements.
+
+To capture successful per-grant summaries, set the Client logging override
+for `NetRatel.Client.RemoteSupport` to Information in the lab before starting
+the cycles. Use the control grant shown in the viewer details to correlate the
+browser with the API and the protected Client log locally. An authorized
+administrator can export allowlisted metadata from the installed service log
+using a separate elevated Windows PowerShell terminal.
+
+```powershell
+.\export-remote-support-diagnostics.ps1 -LogPath 'C:\path\to\service.log' -MaxRecords 100 |
+    Set-Content -Encoding UTF8 .\remote-support-diagnostics.json
+```
+
+The exporter assigns report-local aliases to session and grant IDs. Keep the
+original service log protected and share the JSON through the approved support
+channel. [Native acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
+
 ### Upgrade from Remote Support V2
 
 Upgrade Web, API and the Windows Client together. Older Clients can retain

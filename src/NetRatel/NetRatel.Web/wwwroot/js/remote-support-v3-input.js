@@ -16,7 +16,10 @@ const heartbeat = 8;
 const suspendInput = 9;
 const activateInput = 10;
 const buttonMasks = [1, 4, 2, 8, 16];
-const relayFailures = new Set(['input_revoked', 'input_frame_stale', 'input_relay_rejected', 'input_relay_unavailable']);
+const relayFailures = new Set(['expired', 'input_revoked', 'input_frame_stale', 'input_relay_rejected',
+    'input_relay_unavailable', 'input_native_refused', 'input_higher_integrity', 'input_desktop_unavailable',
+    'input_target_changed', 'input_local_priority', 'input_local_stop', 'input_held_release_failed',
+    'input_local_priority_unavailable']);
 const isRealInput = kind => kind >= move && kind <= keyUp;
 
 // Set 1 scan codes preserve key positions and modifiers in the remote Windows layout.
@@ -59,6 +62,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         throw new Error('Remote control requires its same HTTPS origin.');
     }
     url.protocol = 'wss:';
+    url.searchParams.set('inputResults', '1');
     const viewport = canvas.closest('.support-viewport');
     const handlers = new AbortController();
     const options = { signal: handlers.signal };
@@ -66,7 +70,10 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     let windowFocused = document.hasFocus();
     let pointerOutside = false;
     let lastInputAck;
-    const counts = { observed: 0, sent: 0, acknowledged: 0, hitTest: 0, geometry: 0, excluded: 0 };
+    let controllerId;
+    const emptyCounts = () => ({ observed: 0, sent: 0, acknowledged: 0, injected: 0, noOp: 0, legacy: 0,
+        discarded: 0, coalesced: 0, timedOut: 0, hitTest: 0, geometry: 0, excluded: 0 });
+    let counts = emptyCounts();
 
     function report(state) {
         owner.invokeMethodAsync('ControlStateAsync', state).catch(() => {});
@@ -101,6 +108,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     }
 
     function clearInput(attempt) {
+        counts.discarded += attempt.queue.filter(item => isRealInput(item.kind)).length;
         attempt.queue.length = 0;
         attempt.pressedButtons.clear();
         attempt.pressedKeys.clear();
@@ -152,6 +160,9 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         }
         const attempt = { requestButton: button, sequence: 0n, queue: [], awaiting: [],
             pressedButtons: new Set(), pressedKeys: new Set() };
+        counts = emptyCounts();
+        controllerId = undefined;
+        lastInputAck = undefined;
         control = attempt;
         report('pending');
         try {
@@ -192,13 +203,17 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
                 release('declined');
                 return;
             }
-            if (data.byteLength === 8 && data.getUint32(0) === approvedMessage) {
+            if ((data.byteLength === 8 || data.byteLength === 24) && data.getUint32(0) === approvedMessage) {
                 const remaining = data.getUint32(4, true);
                 if (remaining <= 0 || remaining > maximumLeaseMs) {
                     release('unavailable');
                     return;
                 }
                 clearTimeout(attempt.deadline);
+                if (data.byteLength === 24) {
+                    const hex = Array.from(new Uint8Array(bytes, 8), value => value.toString(16).padStart(2, '0')).join('');
+                    controllerId = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+                }
                 attempt.approved = true;
                 attempt.expiresAt = performance.now() + remaining;
                 attempt.expiry = setTimeout(() => release('expired'), remaining);
@@ -213,12 +228,18 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
             }
         }
         const acknowledged = attempt.awaiting.shift();
-        if (!acknowledged || data.byteLength !== 8 || data.getBigInt64(0, true) !== acknowledged.sequence) {
+        if (!acknowledged || (data.byteLength !== 8 && data.byteLength !== 9) ||
+            data.getBigInt64(0, true) !== acknowledged.sequence) {
             release('unavailable');
             return;
         }
-        watchAcknowledgements(attempt);
         const kind = acknowledged.kind;
+        const outcome = data.byteLength === 9 ? data.getUint8(8) : 0;
+        if (data.byteLength === 9 && (isRealInput(kind) ? outcome !== 1 && outcome !== 2 : outcome !== 3)) {
+            release('input_relay_rejected');
+            return;
+        }
+        watchAcknowledgements(attempt);
         if (kind === suspendInput) waitForCurrentRender();
         if (kind === activateInput && attempt.activating) {
             if (!foreground() || !freshFrame()) {
@@ -234,10 +255,13 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         if (isRealInput(kind)) {
             counts.acknowledged++;
             lastInputAck = performance.now();
-            if (attempt.active && !attempt.delivered) {
+            if (outcome === 1) counts.injected++;
+            else if (outcome === 2) counts.noOp++;
+            else counts.legacy++;
+            if (attempt.active && outcome === 1 && !attempt.delivered) {
                 attempt.delivered = true;
                 report('delivered');
-            }
+            } else if (attempt.active && outcome === 0 && !attempt.delivered) report('acknowledged');
         }
         flush(attempt);
     }
@@ -255,7 +279,10 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     function watchAcknowledgements(attempt) {
         clearTimeout(attempt.deadline);
         const next = attempt.awaiting[0];
-        if (next) attempt.deadline = setTimeout(() => release('input_ack_timeout'), Math.max(0, next.deadline - performance.now()));
+        if (next) attempt.deadline = setTimeout(() => {
+            if (isRealInput(next.kind)) counts.timedOut++;
+            release('input_ack_timeout');
+        }, Math.max(0, next.deadline - performance.now()));
     }
 
     function send(attempt, item, frame) {
@@ -289,7 +316,10 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         const attempt = control;
         if (!attempt?.active) return;
         const queue = attempt.queue;
-        if (item.kind === move && queue.at(-1)?.kind === move) queue[queue.length - 1] = item;
+        if (item.kind === move && queue.at(-1)?.kind === move) {
+            queue[queue.length - 1] = item;
+            counts.coalesced++;
+        }
         else if (queue.length < maximumQueue) queue.push(item);
         else {
             release('input_queue_full');
@@ -401,6 +431,9 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
             return {
                 inputObserved: String(counts.observed),
                 inputDelivery: `${counts.sent} / ${counts.acknowledged}`,
+                inputNative: `${counts.injected} / ${counts.noOp} / ${counts.legacy}`,
+                inputDiscarded: `${counts.discarded} / ${counts.coalesced} / ${counts.timedOut}`,
+                inputController: controllerId ?? '—',
                 inputHitTesting: `${counts.hitTest} / ${counts.geometry}`,
                 inputExcluded: String(counts.excluded),
                 inputAckAge: lastInputAck === undefined ? '—' : `${((now - lastInputAck) / 1000).toFixed(1)} s ago`

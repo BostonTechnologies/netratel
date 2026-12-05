@@ -84,6 +84,11 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.EvaluateAsync("() => frame(1, 2)");
         await page.WaitForFunctionAsync("() => controlState === 'ready'");
         Assert.Equal("—", await page.Locator("[data-support-metric='inputAckAge']").TextContentAsync());
+        await page.EvaluateAsync("() => inputOutcome = 2");
+        await page.Keyboard.PressAsync("a");
+        await Assertions.Expect(page.Locator("[data-support-metric='inputNative']")).ToHaveTextAsync("0 / 2 / 0");
+        Assert.Equal("ready", await page.EvaluateAsync<string>("() => controlState"));
+        await page.EvaluateAsync("() => inputOutcome = 1");
         var bounds = await page.Locator("canvas").BoundingBoxAsync();
         Assert.NotNull(bounds);
         // The 2:1 frame is fitted inside a square. The top letterbox has no input.
@@ -191,6 +196,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             <button>Fullscreen workspace</button>
             <button data-support-control>Request control</button>
             <output data-support-metric="inputAckAge">—</output>
+            <output data-support-metric="inputNative">—</output>
             <select aria-label="Streaming quality" data-support-quality hidden>
                 <option value="0">Automatic</option>
                 <option value="1">Low bandwidth</option>
@@ -203,7 +209,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         <script type="module">
         import { open } from './viewer.js';
         Object.assign(window, { sockets: [], viewerState: '', controlState: '', haltPaint: false, failNextTicket: false,
-            ticketCount: 0, controlTicketCount: 0, holdActivationAck: false, holdInputAcks: false });
+            ticketCount: 0, controlTicketCount: 0, holdActivationAck: false, holdInputAcks: false, inputOutcome: 1 });
         let activationAck;
         const heldInputAcks = [];
         window.acknowledgeActivation = () => activationAck();
@@ -231,8 +237,9 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
                     const message = new DataView(data);
                     this.messages.push(message);
                     if (this.control) {
-                        const ack = new DataView(new ArrayBuffer(8));
+                        const ack = new DataView(new ArrayBuffer(9));
                         ack.setBigInt64(0, message.getBigInt64(0, true), true);
+                        ack.setUint8(8, message.getUint8(36) <= 7 ? inputOutcome : 3);
                         const acknowledge = () => this.onmessage?.({ data: ack.buffer });
                         if (holdInputAcks) heldInputAcks.push(acknowledge);
                         else if (holdActivationAck && message.getUint8(36) === 10) activationAck = acknowledge;

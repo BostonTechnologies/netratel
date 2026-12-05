@@ -6,6 +6,7 @@ using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Client.Service.ComputerUse;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
@@ -19,11 +20,13 @@ internal sealed class WindowsSupportControlIndicator
     private CancellationTokenSource? _input;
     private bool _active;
     private int _localPriorityReady;
+    private RemoteSupportV3InputOutcome _stopReason;
+    private Func<bool>? _postInput;
+    private PendingInput? _pending;
 
     public bool LocalPriorityReady => Volatile.Read(ref _localPriorityReady) != 0;
     public void MarkLocalPriorityReady() => Volatile.Write(ref _localPriorityReady, 1);
-
-    public bool IsActive => State == WindowsSupportControlState.Active;
+    public RemoteSupportV3InputOutcome StopReason { get { lock (_gate) return _stopReason; } }
 
     public WindowsSupportControlState State
     {
@@ -37,7 +40,11 @@ internal sealed class WindowsSupportControlIndicator
 
     public void Begin(CancellationTokenSource input)
     {
-        lock (_gate) _input = input;
+        lock (_gate)
+        {
+            _input = input;
+            _stopReason = RemoteSupportV3InputOutcome.Unspecified;
+        }
     }
 
     public void SetActive(bool active)
@@ -54,21 +61,66 @@ internal sealed class WindowsSupportControlIndicator
         }
     }
 
-    public void Stop()
+    public void Stop(RemoteSupportV3InputOutcome reason = RemoteSupportV3InputOutcome.LocalStop)
     {
         lock (_gate)
         {
-            if (_input is { } input) _ = input.CancelAsync();
+            if (_input is not { IsCancellationRequested: false } input ||
+                (reason == RemoteSupportV3InputOutcome.LocalPriority && !_active)) return;
+            _stopReason = reason;
+            _ = input.CancelAsync();
         }
+    }
+
+    public void SetDispatcher(Func<bool> postInput) => _postInput = postInput;
+
+    // Input and the low-level hooks share the dialog thread. A local stop on
+    // that thread fences queued work without waiting for the pipe or network.
+    public async Task<RemoteSupportV3InputOutcome> ApplyAsync(Func<RemoteSupportV3InputOutcome> apply, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var pending = new PendingInput(apply, ct);
+        if (Interlocked.CompareExchange(ref _pending, pending, null) is not null)
+            throw new InvalidOperationException("Remote input is already queued at the Windows indicator.");
+        if (_postInput?.Invoke() != true)
+        {
+            Interlocked.CompareExchange(ref _pending, null, pending);
+            throw new IOException("The Windows sharing indicator is unavailable.");
+        }
+        using var cancellation = ct.Register(() =>
+        {
+            if (Interlocked.CompareExchange(ref _pending, null, pending) == pending)
+                pending.Completion.TrySetCanceled(ct);
+        });
+        return await pending.Completion.Task.ConfigureAwait(false);
+    }
+
+    public void Dispatch()
+    {
+        var pending = Interlocked.Exchange(ref _pending, null);
+        if (pending is null) return;
+        // CancelAsync marks the grant immediately. Its linked exchange token
+        // can be updated later by a cancellation callback on another thread.
+        if (pending.Token.IsCancellationRequested || State == WindowsSupportControlState.ViewOnly)
+        {
+            pending.Completion.TrySetCanceled(pending.Token);
+            return;
+        }
+        try { pending.Completion.TrySetResult(pending.Apply()); }
+        catch (Exception error) { pending.Completion.TrySetException(error); }
+    }
+
+    private sealed record PendingInput(Func<RemoteSupportV3InputOutcome> Apply, CancellationToken Token)
+    {
+        public TaskCompletionSource<RemoteSupportV3InputOutcome> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }
 
 [SupportedOSPlatform("windows")]
 internal static class WindowsSupportControlPipe
 {
-    public const byte Applied = 1;
-    public const byte Released = 2;
-    public const byte Refused = 3;
+    public const byte Released = 255;
 
     public static string Name(string viewPipe) => viewPipe + "-input";
 
@@ -102,7 +154,9 @@ internal static class WindowsSupportControlPipe
         await pipe.ReadExactlyAsync(seconds, ct).ConfigureAwait(false);
         if (seconds[0] is 0 or > 30 || !indicator.LocalPriorityReady || !WindowsSupportCapture.IsDefaultInputDesktop())
         {
-            await pipe.WriteAsync(new[] { (byte)LocalViewReply.TargetUnavailable }, ct).ConfigureAwait(false);
+            var refusal = !indicator.LocalPriorityReady ? LocalViewReply.LocalPriorityUnavailable :
+                seconds[0] is 0 or > 30 ? LocalViewReply.TargetUnavailable : LocalViewReply.DesktopUnavailable;
+            await pipe.WriteAsync(new[] { (byte)refusal }, ct).ConfigureAwait(false);
             return;
         }
 
@@ -120,50 +174,69 @@ internal static class WindowsSupportControlPipe
             if (await Task.WhenAny(prompt, read).ConfigureAwait(false) != prompt)
                 return;
             var answer = await prompt.ConfigureAwait(false);
-            await pipe.WriteAsync(new[] { (byte)answer }, ct).ConfigureAwait(false);
-            if (answer is not (LocalViewReply.Allowed or LocalViewReply.ManagedAllowed)) return;
-
+            if (answer is not (LocalViewReply.Allowed or LocalViewReply.ManagedAllowed))
+            {
+                await pipe.WriteAsync(new[] { (byte)answer }, ct).ConfigureAwait(false);
+                return;
+            }
             input.CancelAfter(RemoteSupportV3ControlProtocol.LeaseLifetime);
             indicator.Begin(input);
-            var released = false;
-            using (var native = new WindowsSupportInput(capture))
+            await pipe.WriteAsync(new[] { (byte)answer }, ct).ConfigureAwait(false);
+            using var native = new WindowsSupportInput(capture);
+            var sequence = new RemoteSupportV3InputSequence();
+            var reply = new byte[1];
+            var outcome = RemoteSupportV3InputOutcome.Unspecified;
+            var releaseRequested = false;
+            try
             {
-                var sequence = new RemoteSupportV3InputSequence();
-                while (!input.IsCancellationRequested)
+                while (true)
                 {
                     // The helper releases its own held input on silence, including when the browser or service disappears.
                     await read.WaitAsync(sequence.ReadTimeout, input.Token).ConfigureAwait(false);
                     if (packet.AsSpan().IndexOfAnyExcept((byte)0) < 0)
                     {
-                        released = true;
+                        releaseRequested = true;
                         break;
                     }
                     if (!RemoteSupportV3ControlProtocol.TryRead(packet, out var current) ||
                         !sequence.TryAdvance(current) ||
                         (current.Kind != RemoteSupportV3InputKind.Pause && current.DisplayGeneration != 1))
-                        throw new IOException("Remote input does not match this display.");
+                    {
+                        outcome = RemoteSupportV3InputOutcome.TargetChanged;
+                        break;
+                    }
 
                     using var exchange = CancellationTokenSource.CreateLinkedTokenSource(input.Token);
                     exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
-                    input.Token.ThrowIfCancellationRequested();
-                    try { native.Apply(current); }
-                    catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception)
+                    outcome = await indicator.ApplyAsync(() =>
                     {
-                        await pipe.WriteAsync(new[] { Refused }, exchange.Token).ConfigureAwait(false);
-                        return;
-                    }
-                    if (current.Kind == RemoteSupportV3InputKind.Activate) indicator.SetActive(true);
-                    if (current.Kind == RemoteSupportV3InputKind.Pause) indicator.SetActive(false);
-                    await pipe.WriteAsync(new[] { Applied }, exchange.Token).ConfigureAwait(false);
+                        var result = native.Apply(current);
+                        if (result == RemoteSupportV3InputOutcome.Lifecycle)
+                        {
+                            if (current.Kind == RemoteSupportV3InputKind.Activate) indicator.SetActive(true);
+                            if (current.Kind == RemoteSupportV3InputKind.Pause) indicator.SetActive(false);
+                        }
+                        return result;
+                    }, exchange.Token).ConfigureAwait(false);
+                    if (outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp or RemoteSupportV3InputOutcome.Lifecycle))
+                        break;
+                    reply[0] = (byte)outcome;
+                    await pipe.WriteAsync(reply, exchange.Token).ConfigureAwait(false);
                     read = pipe.ReadExactlyAsync(packet, input.Token).AsTask();
                 }
             }
-            if (released)
+            catch (OperationCanceledException) when (input.IsCancellationRequested && !ct.IsCancellationRequested)
             {
-                using var reply = CancellationTokenSource.CreateLinkedTokenSource(input.Token);
-                reply.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
-                await pipe.WriteAsync(new[] { Released }, reply.Token).ConfigureAwait(false);
+                outcome = indicator.StopReason;
+                if (outcome == RemoteSupportV3InputOutcome.Unspecified) outcome = RemoteSupportV3InputOutcome.Expired;
             }
+            if (!native.TryReleaseHeld() && outcome is not (RemoteSupportV3InputOutcome.DesktopUnavailable or
+                RemoteSupportV3InputOutcome.LocalPriority or RemoteSupportV3InputOutcome.LocalStop))
+                outcome = RemoteSupportV3InputOutcome.HeldReleaseFailed;
+            using var response = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            response.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
+            reply[0] = releaseRequested && outcome != RemoteSupportV3InputOutcome.HeldReleaseFailed ? Released : (byte)outcome;
+            await pipe.WriteAsync(reply, response.Token).ConfigureAwait(false);
         }
         finally
         {

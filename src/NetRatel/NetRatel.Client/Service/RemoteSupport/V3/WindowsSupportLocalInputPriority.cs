@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using NetRatel.AgentGateway.Contracts.V1;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
@@ -12,19 +13,18 @@ internal sealed class WindowsSupportLocalInputPriority : IDisposable
 
     private WindowsSupportLocalInputPriority(WindowsSupportControlIndicator control)
     {
-        // Only examine the injected flag during an active grant. Always forward
-        // local events without recording scan codes, coordinates or text.
+        // Always forward local events without recording scan codes, coordinates or text.
         _keyboard = (code, message, info) =>
         {
-            if (code >= 0 && message is 0x0100 or 0x0104 && control.IsActive &&
-                (Marshal.ReadInt32(info, 8) & 0x10) == 0) control.Stop();
+            if (code == 0 && message is (0x0100 or 0x0104) &&
+                (Marshal.ReadInt32(info, 8) & 0x10) == 0) control.Stop(RemoteSupportV3InputOutcome.LocalPriority);
             return CallNextHookEx(0, code, message, info);
         };
 
         _mouse = (code, message, info) =>
         {
-            if (code >= 0 && message is 0x0201 or 0x0204 or 0x0207 or 0x020a or 0x020b or 0x020e &&
-                control.IsActive && (Marshal.ReadInt32(info, 12) & 1) == 0) control.Stop();
+            if (code == 0 && message is (0x0201 or 0x0204 or 0x0207 or 0x020a or 0x020b or 0x020e) &&
+                (Marshal.ReadInt32(info, 12) & 1) == 0) control.Stop(RemoteSupportV3InputOutcome.LocalPriority);
             return CallNextHookEx(0, code, message, info);
         };
 

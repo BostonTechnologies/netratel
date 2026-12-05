@@ -148,6 +148,7 @@ message RemoteSupportV3InputOffer {
   uint32 consent_timeout_seconds = 4;
   bytes attach_grant = 5;
   string managed_desktop_enrollment_id = 6;
+  bool input_results = 7;
 }
 
 message RemoteSupportV3InputHello {
@@ -158,6 +159,7 @@ message RemoteSupportV3InputHello {
   bool locally_approved = 5;
   bytes attach_grant = 6;
   string managed_desktop_enrollment_id = 7;
+  RemoteSupportV3InputOutcome refusal = 8;
 }
 
 message RemoteSupportV3AgentInput {
@@ -165,7 +167,30 @@ message RemoteSupportV3AgentInput {
     RemoteSupportV3InputHello hello = 1;
     int64 acknowledged_sequence = 2;
     bool desktop_refused_input = 3;
+    RemoteSupportV3InputResult result = 4;
   }
+}
+
+message RemoteSupportV3InputResult {
+  // Zero identifies a grant-ending event reported independently of input.
+  int64 sequence = 1;
+  RemoteSupportV3InputOutcome outcome = 2;
+}
+
+enum RemoteSupportV3InputOutcome {
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_UNSPECIFIED = 0;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_INJECTED = 1;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_NO_OP = 2;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_LIFECYCLE = 3;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_NATIVE_REFUSED = 4;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_HIGHER_INTEGRITY = 5;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_DESKTOP_UNAVAILABLE = 6;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_TARGET_CHANGED = 7;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_LOCAL_PRIORITY = 8;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_LOCAL_STOP = 9;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_HELD_RELEASE_FAILED = 10;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_LOCAL_PRIORITY_UNAVAILABLE = 11;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_EXPIRED = 12;
 }
 
 message RemoteSupportV3GatewayInput {
