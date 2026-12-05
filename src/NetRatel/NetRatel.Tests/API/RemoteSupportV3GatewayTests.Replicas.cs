@@ -59,6 +59,8 @@ public sealed partial class RemoteSupportV3GatewayTests
 
         using (var wrongTenant = await http.GetAsync(RemoteSupportV3Protocol.AgentPath(client.TenantId + 1, client.AgentId) + "/inventory", ct))
             Assert.Equal(HttpStatusCode.Forbidden, wrongTenant.StatusCode);
+        using (var invalidTarget = await http.GetAsync(RemoteSupportV3Protocol.AgentPath(client.TenantId, Guid.Empty) + "/inventory", ct))
+            Assert.Equal(HttpStatusCode.Forbidden, invalidTarget.StatusCode);
         var listing = Assert.IsType<RemoteSupportV3InventoryResponse>(
             await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct));
         Assert.True(listing.Available);

@@ -124,7 +124,7 @@ internal sealed class RemoteSupportV3Admission(
 
     public async Task<bool> IsAuthorizedAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
     {
-        if (!client.IsValid || login.ExpiresAtUtc <= clock.GetUtcNow())
+        if (login.ExpiresAtUtc <= clock.GetUtcNow())
             return false;
 
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -137,7 +137,9 @@ internal sealed class RemoteSupportV3Admission(
         }
 
         var access = services.GetRequiredService<IEffectiveAccessService>();
-        if (!await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupport, client.TenantId, ct).ConfigureAwait(false))
+        var permitted = await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupport, client.TenantId, ct)
+            .ConfigureAwait(false);
+        if (!permitted || !client.IsValid)
             return false;
 
         var db = services.GetRequiredService<OrchestratorDbContext>();

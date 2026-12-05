@@ -47,11 +47,6 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
         http.Request.Headers.Remove(PeerInstanceHeader);
 
         var client = GetClient(http, route.Agent);
-        if (!client.IsValid)
-        {
-            http.Response.StatusCode = StatusCodes.Status403Forbidden;
-            return;
-        }
         var media = route.Media ||
             http.WebSockets.IsWebSocketRequest && http.Request.Path.Value?.EndsWith("/viewer", StringComparison.Ordinal) == true;
         using var slot = (media ? _media : _priority).TryAcquire(client);
@@ -69,6 +64,11 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
             lookup.CancelAfter(TimeSpan.FromSeconds(3));
             if (!route.Agent && (await admission.ReadLoginAsync(http).ConfigureAwait(false) is not { } login ||
                 !await admission.IsAuthorizedAsync(login, client, lookup.Token).ConfigureAwait(false)))
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            if (!client.IsValid)
             {
                 http.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;

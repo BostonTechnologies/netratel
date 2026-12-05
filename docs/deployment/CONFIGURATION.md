@@ -490,9 +490,10 @@ a crash or lease expiry, retry from Fleet once inventory returns. Open a fresh
 view if the old owner lost its Windows helper. The replacement requires a
 fresh render and the applicable control authorization.
 
-Before changing the deployment topology, run `remote-support-ha` in
-**Actions → Optional integration validation** and test the deployed HTTPS
-ingress and native Windows lifecycle in a disposable environment. Record
+Before changing the deployment topology, select the candidate branch or tag
+in **Actions → Optional integration validation** and run `remote-support-ha`.
+The suite uses the selected workflow ref. Test the deployed HTTPS ingress and
+native Windows lifecycle in a disposable environment. Record
 route failures, render credit, active sessions and resource trends across a
 sustained run. To roll back, end views, disable the relay on all replicas and
 return Remote Support to a single API replica. Leave the additive lease table

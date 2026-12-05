@@ -9,7 +9,7 @@ on:
         required: true
         options: [pairing, gateway, remote-support-ha, mcp-campaign, stdio-assessment, browser, vault-fixture, filesystem, execution-accounts, deployment, release-images, candidate-images, native-client, upgrade-local, upgrade-oidc, client-measurement, client-trim-windows, client-trim-macos, client-control-macos, client-pty-debug-macos, windows-mcp, windows-sensor, migrations-image, api-image, api-rid, cli-tool]
       source_ref:
-        description: Source ref to test (published-image and upgrade suites use release_tag, vault-fixture and windows-sensor use the workflow ref)
+        description: Source ref to test. Published-image and upgrade suites use release_tag. Vault, Windows sensor and Remote Support HA use the workflow ref.
         default: main
         required: true
       migrations_comparison:
@@ -101,9 +101,49 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  remote-support-ha:
+    name: Remote Support replica relay acceptance
+    if: inputs.suite == 'remote-support-ha'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba0b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - name: Exercise the Remote Support replica relay
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj
+          results=TestResults/remote-support-ha
+          mkdir -p "$results"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > "$results/source.txt"
+          dotnet restore "$project"
+          dotnet build "$project" --configuration Release --no-restore
+          bash tools/ci/prepare-fast-test-containers.sh
+          dotnet test --project "$project" --configuration Release --no-build --no-restore \
+            --filter-method \
+              NetRatel.Tests.API.RemoteSupportV3GatewayTests.Three_separate_ingresses_forward_media_and_input_and_fence_the_old_owner \
+              NetRatel.Tests.Infrastructure.RemoteSupportV3ClusterAuthorityPostgresTests.Three_authority_replicas_fence_an_expired_owner_and_recover_without_its_controller \
+            --minimum-expected-tests 2 --results-directory "$results" --report-trx
+          python3 tools/ci/verify-mtp-trx.py "$results"/*.trx --expected-executed 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: manual-remote-support-ha-evidence
+          path: TestResults/remote-support-ha
+          if-no-files-found: error
+          retention-days: 14
+
   selected-suite:
     name: Manual ${{ inputs.suite }} (Linux)
-    if: inputs.suite != 'client-measurement' && inputs.suite != 'filesystem' && inputs.suite != 'execution-accounts' && inputs.suite != 'client-trim-windows' && inputs.suite != 'client-trim-macos' && inputs.suite != 'client-control-macos' && inputs.suite != 'client-pty-debug-macos' && inputs.suite != 'windows-mcp' && inputs.suite != 'windows-sensor' && inputs.suite != 'migrations-image' && inputs.suite != 'api-image' && inputs.suite != 'api-rid' && inputs.suite != 'cli-tool' && inputs.suite != 'candidate-images' && inputs.suite != 'vault-fixture'
+    if: inputs.suite != 'client-measurement' && inputs.suite != 'filesystem' && inputs.suite != 'execution-accounts' && inputs.suite != 'client-trim-windows' && inputs.suite != 'client-trim-macos' && inputs.suite != 'client-control-macos' && inputs.suite != 'client-pty-debug-macos' && inputs.suite != 'windows-mcp' && inputs.suite != 'windows-sensor' && inputs.suite != 'migrations-image' && inputs.suite != 'api-image' && inputs.suite != 'api-rid' && inputs.suite != 'cli-tool' && inputs.suite != 'candidate-images' && inputs.suite != 'vault-fixture' && inputs.suite != 'remote-support-ha'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ (inputs.suite == 'native-client' || inputs.suite == 'deployment' || inputs.suite == 'upgrade-local' || inputs.suite == 'upgrade-oidc') && 45 || inputs.suite == 'release-images' && 60 || 40 }}
     env:
@@ -154,7 +194,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$SUITE" in pairing|gateway|remote-support-ha|mcp-campaign|stdio-assessment|browser|deployment|release-images|native-client|upgrade-local|upgrade-oidc) ;; *) exit 2 ;; esac
+          case "$SUITE" in pairing|gateway|mcp-campaign|stdio-assessment|browser|deployment|release-images|native-client|upgrade-local|upgrade-oidc) ;; *) exit 2 ;; esac
           source_sha="$(git rev-parse HEAD)"
           version="$(python3 tools/ci/product-version.py)"
           export NETRATEL_DOTNET_SDK_VERSION="$(dotnet --version)"
@@ -184,13 +224,13 @@ jobs:
           python3 tools/ci/measure-stdio-publish.py --source . \
             --state-root "$RUNNER_TEMP/stdio-assessment" --evidence TestResults/stdio-assessment
       - name: Restore and build selected test assembly
-        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'remote-support-ha' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
+        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
         shell: bash
         run: |
           set -euo pipefail
           case "$SUITE" in
             pairing) project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj ;;
-            gateway|remote-support-ha|mcp-campaign) project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj ;;
+            gateway|mcp-campaign) project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj ;;
             browser) project=src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj ;;
           esac
           dotnet restore "$project"
@@ -221,19 +261,6 @@ jobs:
         env:
           NETRATEL_GATEWAY_TEST_ASSEMBLY: ${{ github.workspace }}/src/NetRatel/NetRatel.Tests/bin/Release/net10.0/NetRatel.Tests.dll
         run: bash tools/ci/tests/traefik-gateway-routing.sh
-      - name: Exercise the Remote Support replica relay
-        if: inputs.suite == 'remote-support-ha'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash tools/ci/prepare-fast-test-containers.sh
-          dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj \
-            --configuration Release --no-build --no-restore \
-            --filter-method \
-              NetRatel.Tests.API.RemoteSupportV3GatewayTests.Three_separate_ingresses_forward_media_and_input_and_fence_the_old_owner \
-              NetRatel.Tests.Infrastructure.RemoteSupportV3ClusterAuthorityPostgresTests.Three_authority_replicas_fence_an_expired_owner_and_recover_without_its_controller \
-            --minimum-expected-tests 2 --results-directory TestResults --report-trx
-          python3 tools/ci/verify-mtp-trx.py TestResults/*.trx
       - name: Run bounded disposable HTTP MCP protocol acceptance
         if: inputs.suite == 'mcp-campaign'
         shell: bash
