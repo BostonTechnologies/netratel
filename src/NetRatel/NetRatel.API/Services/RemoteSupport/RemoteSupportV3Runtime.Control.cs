@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.AspNetCore.WebUtilities;
@@ -29,7 +30,8 @@ internal sealed partial class RemoteSupportV3Runtime
                 ControllerId = attempt.Id.ToString("D"),
                 ConsentTimeoutSeconds = (uint)remaining.TotalSeconds,
                 AttachGrant = attempt.AgentGrant(),
-                ManagedDesktopEnrollmentId = view.Session.ManagedDesktopEnrollmentId?.ToString("D") ?? string.Empty
+                ManagedDesktopEnrollmentId = view.Session.ManagedDesktopEnrollmentId?.ToString("D") ?? string.Empty,
+                InputResults = true
             }
         });
     }
@@ -160,6 +162,7 @@ internal sealed class RemoteSupportV3ControlAttempt : IDisposable
     public long Epoch { get; }
     public RemoteSupportV3ViewerAttachment Attachment { get; }
     public CancellationToken Token { get; }
+    public RemoteSupportV3InputOutcome Refusal { get; set; }
     public TaskCompletionSource<RemoteSupportV3AgentInputConnection?> Connection { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -184,23 +187,69 @@ internal sealed class RemoteSupportV3ControlAttempt : IDisposable
 }
 
 internal sealed class RemoteSupportV3AgentInputConnection(
-    IAsyncStreamReader<RemoteSupportV3AgentInput> input, IServerStreamWriter<RemoteSupportV3GatewayInput> output,
+    IServerStreamWriter<RemoteSupportV3GatewayInput> output,
     CancellationToken token, TimeSpan lifetime)
 {
+    private readonly Channel<RemoteSupportV3AgentInput> _replies = Channel.CreateBounded<RemoteSupportV3AgentInput>(
+        new BoundedChannelOptions(1) { SingleReader = true, SingleWriter = true });
+    private readonly TaskCompletionSource<RemoteSupportV3InputOutcome> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long _expectedReply;
+
     public CancellationToken Token { get; } = token;
     public TimeSpan Lifetime { get; } = lifetime;
+    public Task<RemoteSupportV3InputOutcome> Ended => _ended.Task;
 
-    public async Task SendAsync(ReadOnlyMemory<byte> packet, long sequence, CancellationToken ct)
+    public async Task ReadRepliesAsync(IAsyncStreamReader<RemoteSupportV3AgentInput> input)
     {
-        await output.WriteAsync(new() { Input = ByteString.CopyFrom(packet.Span) }, ct).ConfigureAwait(false);
-        if (!await input.MoveNext(ct).ConfigureAwait(false))
-            throw new IOException("The Client input stream closed.");
-        if (input.Current.DesktopRefusedInput)
-            throw new RemoteSupportV3InputRefusedException();
-        if (input.Current.PayloadCase != RemoteSupportV3AgentInput.PayloadOneofCase.AcknowledgedSequence ||
-            input.Current.AcknowledgedSequence != sequence)
-            throw new IOException("The Client did not acknowledge the current input event.");
+        try
+        {
+            while (await input.MoveNext(Token).ConfigureAwait(false))
+            {
+                var reply = input.Current;
+                if (reply.Result is { Sequence: 0 } ended && IsTerminal(ended.Outcome))
+                {
+                    _ended.TrySetResult(ended.Outcome);
+                    return;
+                }
+                var expected = Interlocked.Exchange(ref _expectedReply, 0);
+                if (expected == 0 || (reply.Result is { } result ? result.Sequence != expected :
+                    !reply.DesktopRefusedInput && reply.AcknowledgedSequence != expected) || !_replies.Writer.TryWrite(reply))
+                    throw new IOException("The Client replied outside the current input exchange.");
+            }
+        }
+        finally
+        {
+            _ended.TrySetResult(RemoteSupportV3InputOutcome.Unspecified);
+            _replies.Writer.TryComplete();
+        }
     }
+
+    public async Task<RemoteSupportV3InputOutcome> SendAsync(ReadOnlyMemory<byte> packet, long sequence, bool actualInput, CancellationToken ct)
+    {
+        Volatile.Write(ref _expectedReply, sequence);
+        await output.WriteAsync(new() { Input = ByteString.CopyFrom(packet.Span) }, ct).ConfigureAwait(false);
+        RemoteSupportV3AgentInput reply;
+        try { reply = await _replies.Reader.ReadAsync(ct).ConfigureAwait(false); }
+        catch (ChannelClosedException)
+        {
+            var outcome = await Ended.ConfigureAwait(false);
+            if (IsTerminal(outcome)) throw new RemoteSupportV3InputRefusedException(outcome);
+            throw new IOException("The Client input stream closed.");
+        }
+        if (reply.DesktopRefusedInput) throw new RemoteSupportV3InputRefusedException(RemoteSupportV3InputOutcome.NativeRefused);
+        if (reply.Result is not { } result) return RemoteSupportV3InputOutcome.Unspecified;
+        if (IsTerminal(result.Outcome)) throw new RemoteSupportV3InputRefusedException(result.Outcome);
+        if (actualInput ? result.Outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp)
+            : result.Outcome != RemoteSupportV3InputOutcome.Lifecycle)
+            throw new IOException("The Client reply does not match the current input event.");
+        return result.Outcome;
+    }
+
+    internal static bool IsTerminal(RemoteSupportV3InputOutcome outcome) =>
+        outcome is >= RemoteSupportV3InputOutcome.NativeRefused and <= RemoteSupportV3InputOutcome.Expired;
 }
 
-internal sealed class RemoteSupportV3InputRefusedException : IOException;
+internal sealed class RemoteSupportV3InputRefusedException(RemoteSupportV3InputOutcome outcome) : IOException
+{
+    public RemoteSupportV3InputOutcome Outcome { get; } = outcome;
+}

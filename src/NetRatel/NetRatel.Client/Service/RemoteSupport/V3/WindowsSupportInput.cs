@@ -1,9 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
@@ -13,55 +14,50 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
 {
     private readonly HashSet<ushort> _keys = [];
     private readonly HashSet<ushort> _buttons = [];
+    private readonly uint? _integrity = WindowsSupportForegroundIntegrity.ReadCurrent();
 
-    public void Apply(RemoteSupportV3Input input)
+    public RemoteSupportV3InputOutcome Apply(RemoteSupportV3Input input)
     {
         if (input.Kind == RemoteSupportV3InputKind.Pause)
-        {
-            if (!TryReleaseHeld()) throw new IOException("Windows did not release held remote input.");
-            return;
-        }
+            return TryReleaseHeld() ? RemoteSupportV3InputOutcome.Lifecycle : RemoteSupportV3InputOutcome.HeldReleaseFailed;
 
-        // The helper runs under the approved interactive logon. Refuse
-        // desktop changes and hotplug rather than retargeting this grant.
-        capture.EnsureCurrent();
+        try { capture.EnsureCurrent(); }
+        catch (WindowsSupportDesktopUnavailableException) { return RemoteSupportV3InputOutcome.DesktopUnavailable; }
+        catch (IOException) { return RemoteSupportV3InputOutcome.TargetChanged; }
         switch (input.Kind)
         {
             case RemoteSupportV3InputKind.Heartbeat:
             case RemoteSupportV3InputKind.Activate:
-                return;
+                return RemoteSupportV3InputOutcome.Lifecycle;
             case RemoteSupportV3InputKind.KeyDown:
-                Inject(Key(input.Code, false));
+                if (_integrity is { } own && WindowsSupportForegroundIntegrity.ReadForeground() is { } foreground && foreground > own)
+                    return RemoteSupportV3InputOutcome.HigherIntegrity;
+                if (!TryInject(Key(input.Code, false))) return RemoteSupportV3InputOutcome.NativeRefused;
                 _keys.Add(input.Code);
                 break;
             case RemoteSupportV3InputKind.KeyUp:
-                if (_keys.Contains(input.Code))
-                {
-                    Inject(Key(input.Code, true));
-                    _keys.Remove(input.Code);
-                }
+                if (!_keys.Contains(input.Code)) return RemoteSupportV3InputOutcome.NoOp;
+                if (!TryInject(Key(input.Code, true))) return RemoteSupportV3InputOutcome.NativeRefused;
+                _keys.Remove(input.Code);
                 break;
             case RemoteSupportV3InputKind.ButtonDown:
-                if (!_buttons.Contains(input.Code))
-                {
-                    Inject(Pointer(input, down: true));
-                    _buttons.Add(input.Code);
-                }
+                if (_buttons.Contains(input.Code)) return RemoteSupportV3InputOutcome.NoOp;
+                if (!TryInject(Pointer(input, down: true))) return RemoteSupportV3InputOutcome.NativeRefused;
+                _buttons.Add(input.Code);
                 break;
             case RemoteSupportV3InputKind.ButtonUp:
-                if (_buttons.Contains(input.Code))
-                {
-                    Inject(Pointer(input, down: false));
-                    _buttons.Remove(input.Code);
-                }
+                if (!_buttons.Contains(input.Code)) return RemoteSupportV3InputOutcome.NoOp;
+                if (!TryInject(Pointer(input, down: false))) return RemoteSupportV3InputOutcome.NativeRefused;
+                _buttons.Remove(input.Code);
                 break;
             default:
-                Inject(Pointer(input));
+                if (!TryInject(Pointer(input))) return RemoteSupportV3InputOutcome.NativeRefused;
                 break;
         }
+        return RemoteSupportV3InputOutcome.Injected;
     }
 
-    private bool TryReleaseHeld()
+    public bool TryReleaseHeld()
     {
         if ((_keys.Count != 0 || _buttons.Count != 0) && WindowsSupportCapture.IsDefaultInputDesktop())
         {
@@ -72,14 +68,6 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
     }
 
     public void Dispose() => _ = TryReleaseHeld();
-
-    private static void Inject(NativeInput input)
-    {
-        if (TryInject(input)) return;
-        var error = Marshal.GetLastWin32Error();
-        if (error != 0) throw new Win32Exception(error);
-        throw new IOException("Windows rejected injected input. Check the controlled application integrity level.");
-    }
 
     private static bool TryInject(NativeInput input) =>
         SendInput(1, ref input, Marshal.SizeOf<NativeInput>()) == 1;
@@ -164,4 +152,66 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, ref NativeInput input, int size);
+}
+
+[SupportedOSPlatform("windows")]
+internal static class WindowsSupportForegroundIntegrity
+{
+    public static uint? ReadCurrent() => ReadIntegrity(GetCurrentProcess());
+
+    public static uint? ReadForeground()
+    {
+        var window = GetForegroundWindow();
+        if (window == 0 || GetWindowThreadProcessId(window, out var processId) == 0) return null;
+        using var process = OpenProcess(0x1000, false, processId); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process.IsInvalid) return null;
+        var integrity = ReadIntegrity(process.DangerousGetHandle());
+        // Focus and window ownership can change during the token query.
+        return GetForegroundWindow() == window &&
+               GetWindowThreadProcessId(window, out var currentId) != 0 && currentId == processId ? integrity : null;
+    }
+
+    private static uint? ReadIntegrity(nint process)
+    {
+        if (!OpenProcessToken(process, 0x0008, out var token)) return null; // TOKEN_QUERY
+        using (token)
+        {
+            const int size = 96; // TOKEN_MANDATORY_LABEL and a maximum-length SID
+            var buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (!GetTokenInformation(token, 25, buffer, size, out _)) return null; // TokenIntegrityLevel
+                var sid = Marshal.ReadIntPtr(buffer);
+                var count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                return count == 0 ? null : unchecked((uint)Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)count - 1)));
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern nint GetCurrentProcess();
+
+    [DllImport("kernel32.dll")]
+    private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(nint process, uint access, out SafeAccessTokenHandle token);
+
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int information, nint buffer, int size, out int needed);
+
+    [DllImport("advapi32.dll")]
+    private static extern nint GetSidSubAuthorityCount(nint sid);
+
+    [DllImport("advapi32.dll")]
+    private static extern nint GetSidSubAuthority(nint sid, uint index);
 }

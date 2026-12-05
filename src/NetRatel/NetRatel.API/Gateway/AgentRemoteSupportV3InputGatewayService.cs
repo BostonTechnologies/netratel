@@ -36,13 +36,15 @@ internal sealed class AgentRemoteSupportV3InputGatewayService(RemoteSupportV3Run
         var lifetime = await runtime.DecideControlAsync(view, attempt, agent, allowed, stop.Token).ConfigureAwait(false);
         if (lifetime is not { } remaining)
         {
+            attempt.Refusal = hello.Refusal;
             attempt.Connection.TrySetResult(null);
             return;
         }
 
         stop.CancelAfter(remaining);
-        if (!attempt.Connection.TrySetResult(new(input, output, stop.Token, remaining))) return;
-        try { await Task.Delay(Timeout.InfiniteTimeSpan, stop.Token).ConfigureAwait(false); }
+        var connection = new RemoteSupportV3AgentInputConnection(output, stop.Token, remaining);
+        if (!attempt.Connection.TrySetResult(connection)) return;
+        try { await connection.ReadRepliesAsync(input).ConfigureAwait(false); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
     }
 }

@@ -8,8 +8,10 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Microsoft.Extensions.Logging;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Client.Service.Gateway;
+using NetRatel.Client.Service.Logging;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Client.Service.RemoteSupport.V3;
@@ -58,7 +60,10 @@ internal sealed partial class RemoteSupportV3Client
         await pipe.WriteAsync(new[] { (byte)remaining }, consent.Token).ConfigureAwait(false);
         var reply = new byte[1];
         await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
-        log($"Remote Support V3 input consent reply. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} decision={(LocalViewReply)reply[0]}.");
+        var decision = (LocalViewReply)reply[0];
+        LogManager.WriteLog(decision == LocalViewReply.LocalPriorityUnavailable ? LogLevel.Warning : LogLevel.Information,
+            $"Remote Support V3 input consent reply. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} decision={decision}.",
+            "NetRatel.Client.RemoteSupport");
         var managed = offer.ManagedDesktopEnrollmentId.Length > 0;
         var allowed = (LocalViewReply)reply[0] == (managed ? LocalViewReply.ManagedAllowed : LocalViewReply.Allowed);
         using var channel = GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
@@ -71,32 +76,31 @@ internal sealed partial class RemoteSupportV3Client
         lifetime.CancelAfter(RemoteSupportV3ControlProtocol.LeaseLifetime);
         using var stream = input.Connect(RpcHeaders(presence, accessToken), cancellationToken: lifetime.Token);
 
-        try
+        await stream.RequestStream.WriteAsync(new()
         {
-            await stream.RequestStream.WriteAsync(new()
+            Hello = new()
             {
-                Hello = new()
+                Presence = ToHello(presence, ManagedDesktopEnabled),
+                SessionId = offer.SessionId,
+                ControllerId = offer.ControllerId,
+                RouteEpoch = offer.RouteEpoch,
+                LocallyApproved = allowed && !managed,
+                ManagedDesktopEnrollmentId = allowed && managed ? offer.ManagedDesktopEnrollmentId : string.Empty,
+                AttachGrant = offer.AttachGrant,
+                Refusal = decision switch
                 {
-                    Presence = ToHello(presence, ManagedDesktopEnabled),
-                    SessionId = offer.SessionId,
-                    ControllerId = offer.ControllerId,
-                    RouteEpoch = offer.RouteEpoch,
-                    LocallyApproved = allowed && !managed,
-                    ManagedDesktopEnrollmentId = allowed && managed ? offer.ManagedDesktopEnrollmentId : string.Empty,
-                    AttachGrant = offer.AttachGrant
+                    LocalViewReply.LocalPriorityUnavailable => RemoteSupportV3InputOutcome.LocalPriorityUnavailable,
+                    LocalViewReply.DesktopUnavailable => RemoteSupportV3InputOutcome.DesktopUnavailable,
+                    _ => RemoteSupportV3InputOutcome.Unspecified
                 }
-            }, consent.Token).ConfigureAwait(false);
-            if (!allowed)
-            {
-                _ = await stream.ResponseStream.MoveNext(consent.Token).ConfigureAwait(false);
-                return;
             }
-            await RelayInputAsync(stream, pipe, target, offer, lifetime.Token).ConfigureAwait(false);
-        }
-        finally
+        }, consent.Token).ConfigureAwait(false);
+        if (!allowed)
         {
-            if (allowed) await ReleaseHelperInputAsync(pipe).ConfigureAwait(false);
+            _ = await stream.ResponseStream.MoveNext(consent.Token).ConfigureAwait(false);
+            return;
         }
+        await RelayInputAsync(stream, pipe, target, offer, lifetime.Token).ConfigureAwait(false);
     }
 
     private async Task RelayInputAsync(AsyncDuplexStreamingCall<RemoteSupportV3AgentInput, RemoteSupportV3GatewayInput> stream,
@@ -104,76 +108,158 @@ internal sealed partial class RemoteSupportV3Client
     {
         var sequence = new RemoteSupportV3InputSequence();
         var verifiedAt = Stopwatch.GetTimestamp();
-        var result = new byte[1];
+        using var helperRead = new CancellationTokenSource();
+        Task<byte>? reply = null;
         var phase = "gateway_read";
         var attempted = 0;
-        var applied = 0;
+        var emitted = 0;
+        var injected = 0;
+        var noOp = 0;
+        var refused = 0;
+        var discarded = 0;
         var acknowledged = 0;
+        var timedOut = false;
+        var terminal = RemoteSupportV3InputOutcome.Unspecified;
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (true)
             {
+                ct.ThrowIfCancellationRequested();
                 phase = "gateway_read";
                 using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 exchange.CancelAfter(sequence.ReadTimeout);
-                if (!await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false)) return;
+                reply ??= ReadHelperReplyAsync(pipe, helperRead.Token);
+                var request = stream.ResponseStream.MoveNext(exchange.Token);
+                if (await Task.WhenAny(reply, request).ConfigureAwait(false) == reply)
+                {
+                    terminal = (RemoteSupportV3InputOutcome)await reply.ConfigureAwait(false);
+                    if (!IsTerminalInputOutcome(terminal)) throw new IOException("Unexpected Windows input notification.");
+                    exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
+                    await ReportInputAsync(stream, offer, 0, terminal, exchange.Token).ConfigureAwait(false);
+                    if (offer.InputResults) _ = await request.ConfigureAwait(false);
+                    return;
+                }
+                if (!await request.ConfigureAwait(false)) return;
                 exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
                 phase = "sequence_and_display_check";
                 var packet = stream.ResponseStream.Current.Input.Memory;
                 if (!RemoteSupportV3ControlProtocol.TryRead(packet.Span, out var input) ||
                     !sequence.TryAdvance(input) || (input.Kind != RemoteSupportV3InputKind.Pause && input.DisplayGeneration != 1))
+                {
+                    discarded++;
                     throw new IOException("Invalid remote input sequence or display.");
+                }
 
+                var realInput = input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp;
+                if (realInput) attempted++;
                 if (input.Kind == RemoteSupportV3InputKind.Activate || Stopwatch.GetElapsedTime(verifiedAt) >= TimeSpan.FromMilliseconds(500))
                 {
                     phase = "logon_check";
                     using var targetToken = _targets.OpenMatchingToken(target, out _);
-                    if (targetToken is null) return;
+                    if (targetToken is null)
+                    {
+                        if (realInput) discarded++;
+                        await ReportInputAsync(stream, offer, input.Sequence, RemoteSupportV3InputOutcome.TargetChanged, exchange.Token)
+                            .ConfigureAwait(false);
+                        _ = await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false);
+                        return;
+                    }
                     verifiedAt = Stopwatch.GetTimestamp();
                 }
 
                 phase = "helper_write";
-                var realInput = input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp;
-                if (realInput) attempted++;
                 await pipe.WriteAsync(packet, exchange.Token).ConfigureAwait(false);
+                if (realInput) emitted++;
                 phase = "helper_ack";
-                await pipe.ReadExactlyAsync(result, exchange.Token).ConfigureAwait(false);
-                if (result[0] == WindowsSupportControlPipe.Refused)
+                var outcome = (RemoteSupportV3InputOutcome)await reply.WaitAsync(exchange.Token).ConfigureAwait(false);
+                reply = null;
+                if (IsTerminalInputOutcome(outcome))
                 {
-                    phase = "desktop_refused";
-                    await stream.RequestStream.WriteAsync(new() { DesktopRefusedInput = true }, exchange.Token).ConfigureAwait(false);
+                    terminal = outcome;
+                    if (realInput) refused++;
+                    phase = "helper_refused";
+                    await ReportInputAsync(stream, offer, input.Sequence, outcome, exchange.Token).ConfigureAwait(false);
                     _ = await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false);
                     return;
                 }
-                if (result[0] != WindowsSupportControlPipe.Applied)
+                if (realInput ? outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp)
+                    : outcome != RemoteSupportV3InputOutcome.Lifecycle)
                     throw new IOException("The interactive desktop did not acknowledge remote input.");
-                if (realInput) applied++;
+                if (outcome == RemoteSupportV3InputOutcome.Injected) injected++;
+                if (outcome == RemoteSupportV3InputOutcome.NoOp) noOp++;
                 phase = "gateway_ack";
-                await stream.RequestStream.WriteAsync(new() { AcknowledgedSequence = input.Sequence }, exchange.Token).ConfigureAwait(false);
+                await ReportInputAsync(stream, offer, input.Sequence, outcome, exchange.Token).ConfigureAwait(false);
                 if (realInput) acknowledged++;
             }
         }
+        catch (Exception error) when (!ct.IsCancellationRequested &&
+            error is OperationCanceledException or RpcException { StatusCode: StatusCode.Cancelled or StatusCode.DeadlineExceeded })
+        {
+            timedOut = true;
+            throw;
+        }
         finally
         {
-            var severity = phase == "desktop_refused" || attempted != acknowledged ? "Warning: " : string.Empty;
-            log($"{severity}Remote Support V3 native input totals. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} attempted={attempted} applied={applied} acknowledged={acknowledged} lastStage={phase} cancelled={ct.IsCancellationRequested}.");
+            var release = terminal == RemoteSupportV3InputOutcome.Unspecified
+                ? await ReleaseHelperInputAsync(pipe, reply, helperRead).ConfigureAwait(false) ? "Confirmed" : "Unconfirmed"
+                : "HelperEnded";
+            var level = timedOut || discarded != 0 || release == "Unconfirmed" ||
+                terminal is RemoteSupportV3InputOutcome.NativeRefused or RemoteSupportV3InputOutcome.HigherIntegrity or
+                    RemoteSupportV3InputOutcome.HeldReleaseFailed
+                ? LogLevel.Warning : LogLevel.Information;
+            LogManager.WriteLog(level,
+                $"Remote Support V3 input summary. session={offer.SessionId} controller={offer.ControllerId} routeEpoch={offer.RouteEpoch} attempted={attempted} emitted={emitted} injected={injected} noOp={noOp} refused={refused} acknowledged={acknowledged} discarded={discarded} timedOut={timedOut} lastStage={phase} outcome={terminal} release={release}.",
+                "NetRatel.Client.RemoteSupport");
         }
     }
 
-    private async Task ReleaseHelperInputAsync(Stream pipe)
+    private static bool IsTerminalInputOutcome(RemoteSupportV3InputOutcome outcome) =>
+        outcome is >= RemoteSupportV3InputOutcome.NativeRefused and <= RemoteSupportV3InputOutcome.Expired;
+
+    private static Task ReportInputAsync(AsyncDuplexStreamingCall<RemoteSupportV3AgentInput, RemoteSupportV3GatewayInput> stream,
+        RemoteSupportV3InputOffer offer, long sequence, RemoteSupportV3InputOutcome outcome, CancellationToken ct)
     {
-        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        if (offer.InputResults)
+            return stream.RequestStream.WriteAsync(new() { Result = new() { Sequence = sequence, Outcome = outcome } }, ct);
+        if (sequence == 0) return Task.CompletedTask;
+        return stream.RequestStream.WriteAsync(IsTerminalInputOutcome(outcome)
+            ? new() { DesktopRefusedInput = true } : new() { AcknowledgedSequence = sequence }, ct);
+    }
+
+    private static async Task<byte> ReadHelperReplyAsync(Stream pipe, CancellationToken ct)
+    {
+        var reply = new byte[1];
+        await pipe.ReadExactlyAsync(reply, ct).ConfigureAwait(false);
+        return reply[0];
+    }
+
+    private async Task<bool> ReleaseHelperInputAsync(Stream pipe, Task<byte>? pending, CancellationTokenSource helperRead)
+    {
+        helperRead.CancelAfter(TimeSpan.FromMilliseconds(500));
         try
         {
-            await pipe.WriteAsync(new byte[RemoteSupportV3ControlProtocol.EventBytes], budget.Token).ConfigureAwait(false);
-            var reply = new byte[1];
-            await pipe.ReadExactlyAsync(reply, budget.Token).ConfigureAwait(false);
-            if (reply[0] != WindowsSupportControlPipe.Released)
-                log("Remote Support V3 helper did not confirm input release.");
+            await pipe.WriteAsync(new byte[RemoteSupportV3ControlProtocol.EventBytes], helperRead.Token).ConfigureAwait(false);
+            var reply = await (pending ?? ReadHelperReplyAsync(pipe, helperRead.Token)).ConfigureAwait(false);
+            if (reply is (byte)RemoteSupportV3InputOutcome.Injected or (byte)RemoteSupportV3InputOutcome.NoOp or (byte)RemoteSupportV3InputOutcome.Lifecycle)
+                reply = await ReadHelperReplyAsync(pipe, helperRead.Token).ConfigureAwait(false);
+            return reply == WindowsSupportControlPipe.Released;
         }
         catch (Exception error)
         {
             log($"Warning: Remote Support V3 input pipe ended before release acknowledgement. failure={GatewayFailure.Describe(error)}.");
+            return false;
+        }
+        finally
+        {
+            await helperRead.CancelAsync().ConfigureAwait(false);
+            if (pending is not null)
+            {
+                try { _ = await pending.ConfigureAwait(false); }
+                catch (Exception error) when (error is IOException or OperationCanceledException)
+                {
+                    log($"Remote Support V3 helper read ended ({error.GetType().Name}).");
+                }
+            }
         }
     }
 

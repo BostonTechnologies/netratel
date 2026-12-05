@@ -260,6 +260,9 @@
                             <div><dt>Media reconnects</dt><dd>@Math.Max(0, _session.RouteEpoch - 1)</dd></div>
                             <div><dt>Browser input events observed</dt><dd data-support-metric="inputObserved">—</dd></div>
                             <div><dt>Real events sent / acknowledged</dt><dd data-support-metric="inputDelivery">—</dd></div>
+                            <div><dt>Windows accepted / no-op / unclassified</dt><dd data-support-metric="inputNative">—</dd></div>
+                            <div><dt>Discarded / coalesced / timed out</dt><dd data-support-metric="inputDiscarded">—</dd></div>
+                            <div><dt>Control grant</dt><dd data-support-metric="inputController">—</dd></div>
                             <div><dt>Input excluded by hit testing / frame geometry</dt><dd data-support-metric="inputHitTesting">—</dd></div>
                             <div><dt>Input excluded by focus or unsupported event</dt><dd data-support-metric="inputExcluded">—</dd></div>
                             <div><dt>Last real input acknowledgement</dt><dd data-support-metric="inputAckAge">—</dd></div>
@@ -376,10 +379,19 @@
         (_, "paused", _) => "Control approved · paused. Focus the viewer to resume.",
         (_, "resuming", _) => "Resuming control · waiting for Windows.",
         (_, "ready", _) => "Input ready · waiting for the first keyboard or mouse acknowledgement.",
-        (_, "delivered", _) => "Remote input acknowledged by Windows",
+        (_, "delivered", _) => "Windows accepted remote input for injection",
+        (_, "acknowledged", _) => "The Client acknowledged an input event. Windows delivery could not be classified.",
         (_, "expired", _) => "Windows control approval expired. Request control again to continue.",
         (_, "declined", _) => "Windows control approval was declined or unavailable. Check the local desktop and approval prompt.",
-        (_, "blocked", _) => "Windows blocked input. Check the desktop and application privileges.",
+        (_, "blocked", _) => "Control was refused. Check the local desktop and request control again.",
+        (_, "input_native_refused", _) => "Windows refused input without identifying the cause. If the app is elevated, operate it locally or reopen it without elevation.",
+        (_, "input_higher_integrity", _) => "The foreground app runs at a higher Windows integrity level. Operate it locally or reopen it without elevation.",
+        (_, "input_desktop_unavailable", _) => "The Windows input desktop is unavailable. Return to the ordinary desktop locally.",
+        (_, "input_target_changed", _) => "The approved Windows target changed. Open a fresh view.",
+        (_, "input_local_priority", _) => "Local keyboard or mouse activity stopped remote control.",
+        (_, "input_local_stop", _) => "The local user stopped remote control.",
+        (_, "input_held_release_failed", _) => "Windows did not confirm release of held remote input. Check the target locally before requesting control again.",
+        (_, "input_local_priority_unavailable", _) => "Windows local-input priority is unavailable. Control requires a fresh view with working local input protection.",
         (_, "input_revoked", _) => "The controller grant ended. Request control again if you still have access.",
         (_, "input_ack_timeout", _) => "The input path stopped returning acknowledgements. Request control again.",
         (_, "input_queue_full", _) => "The browser input queue reached its limit. Request control again.",
@@ -692,9 +704,11 @@
     [JSInvokable]
     public Task ControlStateAsync(string state) => InvokeAsync(() =>
     {
-        if (_disposed || _stopped || state is not ("view" or "pending" or "approved" or "paused" or "resuming" or "ready" or "delivered" or
+        if (_disposed || _stopped || state is not ("view" or "pending" or "approved" or "paused" or "resuming" or "ready" or "delivered" or "acknowledged" or
             "declined" or "expired" or "unavailable" or "blocked" or "focus_required" or "pointer_required" or "frame_pending" or
-            "input_ack_timeout" or "input_queue_full" or "input_revoked" or "input_frame_stale" or "input_relay_rejected" or "input_relay_unavailable")) return;
+            "input_ack_timeout" or "input_queue_full" or "input_revoked" or "input_frame_stale" or "input_relay_rejected" or "input_relay_unavailable" or
+            "input_native_refused" or "input_higher_integrity" or "input_desktop_unavailable" or "input_target_changed" or
+            "input_local_priority" or "input_local_stop" or "input_held_release_failed" or "input_local_priority_unavailable")) return;
         _controlState = state;
         StateHasChanged();
     });

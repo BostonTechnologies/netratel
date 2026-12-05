@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Services.RemoteSupport;
@@ -9,9 +10,12 @@ namespace NetRatel.API.Services.RemoteSupport;
 internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime, RemoteSupportV3Admission admission,
     TimeProvider clock, ILogger<RemoteSupportV3ControlRelay> logger)
 {
-    public async Task RunAsync(WebSocket socket, RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken ct)
+    public async Task RunAsync(WebSocket socket, RemoteSupportV3LocalView view, RemoteSupportV3Login login,
+        bool inputResults, CancellationToken ct)
     {
         RemoteSupportV3ControlAttempt? attempt = null;
+        RemoteSupportV3AgentInputConnection? agent = null;
+        var packet = new byte[RemoteSupportV3ControlProtocol.EventBytes];
         Task<int>? pending = null;
         var closeStatus = WebSocketCloseStatus.NormalClosure;
         var closeReason = "Remote control ended.";
@@ -26,12 +30,14 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             consent.CancelAfter(RemoteSupportV3ControlProtocol.ConsentTimeout + TimeSpan.FromSeconds(1));
             if (!await runtime.RequestControlAsync(view, attempt, login.Operator, consent.Token).ConfigureAwait(false))
                 return;
-            var packet = new byte[RemoteSupportV3ControlProtocol.EventBytes];
-            pending = RemoteSupportV3MediaWire.ReadViewerMessageAsync(socket, packet, closed.Token);
+            pending = ReadNext();
             var completed = await Task.WhenAny(pending, attempt.Connection.Task).WaitAsync(consent.Token).ConfigureAwait(false);
             if (completed == pending) return;
-            if (await attempt.Connection.Task.ConfigureAwait(false) is not { } agent)
+            agent = await attempt.Connection.Task.ConfigureAwait(false);
+            if (agent is null)
             {
+                if (attempt.Refusal is RemoteSupportV3InputOutcome.LocalPriorityUnavailable or RemoteSupportV3InputOutcome.DesktopUnavailable)
+                    throw new RemoteSupportV3InputRefusedException(attempt.Refusal);
                 await socket.SendAsync("NRD3"u8.ToArray().AsMemory(), WebSocketMessageType.Binary, true, consent.Token)
                     .ConfigureAwait(false);
                 return;
@@ -39,22 +45,23 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
 
             using var active = CancellationTokenSource.CreateLinkedTokenSource(closed.Token, attempt.Token, agent.Token);
             active.CancelAfter(agent.Lifetime);
-            var monitor = MonitorAsync(view, login, active);
+            var monitor = MonitorAsync(view, login, attempt, active);
             try
             {
                 if (!await IsAuthorizedAsync(view, login, active.Token).ConfigureAwait(false)) return;
                 var resumeAfter = attempt.Attachment.Flow.LastRenderedSequence;
-                var approval = new byte[8];
+                var approval = new byte[inputResults ? 24 : 8];
                 "NRC3"u8.CopyTo(approval);
                 BinaryPrimitives.WriteUInt32LittleEndian(approval.AsSpan(4), (uint)agent.Lifetime.TotalMilliseconds);
+                if (inputResults) attempt.Id.TryWriteBytes(approval.AsSpan(8), bigEndian: true, out _);
                 await socket.SendAsync(approval.AsMemory(), WebSocketMessageType.Binary, true, active.Token)
                     .ConfigureAwait(false);
-                await SendInputAsync(socket, packet, pending, view, login, attempt, agent, resumeAfter, active.Token)
+                await SendInputAsync(socket, packet, pending, ReadNext, view, login, attempt, agent, resumeAfter, inputResults, active.Token)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (active.IsCancellationRequested)
             {
-                closeReason = "input_revoked";
+                closeReason = AgentEndReason(agent, "input_revoked");
             }
             finally
             {
@@ -62,10 +69,14 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                 await monitor.ConfigureAwait(false);
             }
         }
-        catch (RemoteSupportV3InputRefusedException)
+        catch (RemoteSupportV3InputRefusedException error)
         {
             closeStatus = WebSocketCloseStatus.PolicyViolation;
-            closeReason = "Windows refused remote input.";
+            closeReason = RefusalReason(error.Outcome);
+            if (error.Outcome is not (RemoteSupportV3InputOutcome.LocalPriority or RemoteSupportV3InputOutcome.LocalStop or
+                RemoteSupportV3InputOutcome.Expired or RemoteSupportV3InputOutcome.DesktopUnavailable))
+                logger.LogWarning("Remote Support V3 native control refused for session {SessionId}, controller {ControllerId}, route {RouteEpoch}: {Outcome}.",
+                    view.Session.Key.RemoteSupportSessionId, attempt?.Id, attempt?.Epoch, error.Outcome);
         }
         catch (RemoteSupportV3InputRejectedException error)
         {
@@ -76,7 +87,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             Grpc.Core.RpcException or TimeoutException)
         {
             closeStatus = WebSocketCloseStatus.InternalServerError;
-            closeReason = "input_relay_unavailable";
+            closeReason = agent is null ? "input_relay_unavailable" : AgentEndReason(agent, "input_relay_unavailable");
             logger.LogDebug("Remote Support V3 input relay failed for session {SessionId}, controller {ControllerId} ({FailureType}).",
                 view.Session.Key.RemoteSupportSessionId, attempt?.Id, error.GetType().Name);
         }
@@ -84,14 +95,12 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         {
             if (attempt is not null)
             {
-                logger.LogDebug("Remote Support V3 controller {ControllerId} ended for session {SessionId}, route {RouteEpoch}: {Outcome}.",
+                logger.LogInformation("Remote Support V3 controller {ControllerId} ended for session {SessionId}, route {RouteEpoch}: {Outcome}.",
                     attempt.Id, view.Session.Key.RemoteSupportSessionId, attempt.Epoch, closeReason);
                 await attempt.StopAsync().ConfigureAwait(false);
                 await runtime.ReleaseControlAsync(view, attempt).ConfigureAwait(false);
                 attempt.Dispose();
             }
-            await closed.CancelAsync().ConfigureAwait(false);
-            if (pending is not null) await ObserveReadAsync(pending).ConfigureAwait(false);
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
@@ -102,8 +111,30 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                 }
                 catch (Exception error) when (error is WebSocketException or OperationCanceledException) { socket.Abort(); }
             }
+            await closed.CancelAsync().ConfigureAwait(false);
+            if (pending is not null) await ObserveReadAsync(pending).ConfigureAwait(false);
+            CryptographicOperations.ZeroMemory(packet);
         }
+
+        Task<int> ReadNext() => pending = RemoteSupportV3MediaWire.ReadViewerMessageAsync(socket, packet, closed.Token);
     }
+
+    private static string AgentEndReason(RemoteSupportV3AgentInputConnection agent, string fallback) =>
+        agent.Ended.IsCompletedSuccessfully && RemoteSupportV3AgentInputConnection.IsTerminal(agent.Ended.Result)
+            ? RefusalReason(agent.Ended.Result) : fallback;
+
+    private static string RefusalReason(RemoteSupportV3InputOutcome outcome) => outcome switch
+    {
+        RemoteSupportV3InputOutcome.HigherIntegrity => "input_higher_integrity",
+        RemoteSupportV3InputOutcome.DesktopUnavailable => "input_desktop_unavailable",
+        RemoteSupportV3InputOutcome.TargetChanged => "input_target_changed",
+        RemoteSupportV3InputOutcome.LocalPriority => "input_local_priority",
+        RemoteSupportV3InputOutcome.LocalStop => "input_local_stop",
+        RemoteSupportV3InputOutcome.HeldReleaseFailed => "input_held_release_failed",
+        RemoteSupportV3InputOutcome.LocalPriorityUnavailable => "input_local_priority_unavailable",
+        RemoteSupportV3InputOutcome.Expired => "expired",
+        _ => "input_native_refused"
+    };
 
     private static async Task<RemoteSupportV3ControlAttempt?> ReadTicketAsync(WebSocket socket, RemoteSupportV3LocalView view,
         RemoteSupportV3Login login, CancellationToken ct)
@@ -119,9 +150,9 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private async Task SendInputAsync(WebSocket socket, byte[] packet, Task<int> received, RemoteSupportV3LocalView view,
-        RemoteSupportV3Login login, RemoteSupportV3ControlAttempt attempt, RemoteSupportV3AgentInputConnection agent,
-        long resumeAfter, CancellationToken ct)
+    private async Task SendInputAsync(WebSocket socket, byte[] packet, Task<int> received, Func<Task<int>> readNext,
+        RemoteSupportV3LocalView view, RemoteSupportV3Login login, RemoteSupportV3ControlAttempt attempt,
+        RemoteSupportV3AgentInputConnection agent, long resumeAfter, bool inputResults, CancellationToken ct)
     {
         using var rate = new TokenBucketRateLimiter(new()
         {
@@ -130,19 +161,32 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         });
         var sequence = new RemoteSupportV3InputSequence();
         var flow = attempt.Attachment.Flow;
-        var acknowledgement = new byte[sizeof(long)];
+        var acknowledgement = new byte[sizeof(long) + 1];
         var accepted = 0;
-        var applied = 0;
+        var injected = 0;
+        var noOp = 0;
+        var legacy = 0;
+        var acknowledged = 0;
+        var discarded = 0;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var size = await received.WaitAsync(sequence.ReadTimeout, clock, ct).ConfigureAwait(false);
+                if (await Task.WhenAny(agent.Ended, received).WaitAsync(sequence.ReadTimeout, clock, ct).ConfigureAwait(false) == agent.Ended)
+                {
+                    var ended = await agent.Ended.ConfigureAwait(false);
+                    if (RemoteSupportV3AgentInputConnection.IsTerminal(ended)) throw new RemoteSupportV3InputRefusedException(ended);
+                    throw new IOException("The Client input stream closed.");
+                }
+                var size = await received.ConfigureAwait(false);
                 if (size == 0) return;
                 using var permit = rate.AttemptAcquire();
                 if (!permit.IsAcquired || size != packet.Length ||
                     !RemoteSupportV3ControlProtocol.TryRead(packet, out var input) || !sequence.TryAdvance(input))
+                {
+                    discarded++;
                     throw new RemoteSupportV3InputRejectedException("input_relay_rejected");
+                }
 
                 using var exchange = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
@@ -150,7 +194,10 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                     (input.RenderedSequence <= resumeAfter ||
                      !await IsAuthorizedAsync(view, login, exchange.Token).ConfigureAwait(false) ||
                      !await runtime.HasControlGrantAsync(view, attempt, login.Operator, exchange.Token).ConfigureAwait(false)))
+                {
+                    discarded++;
                     throw new RemoteSupportV3InputRejectedException("input_revoked");
+                }
 
                 // ACKs and input arrive on independent sockets. Give an ACK in flight
                 // a bounded opportunity to reach the render gate before refusing input.
@@ -158,13 +205,16 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(50), clock, exchange.Token).ConfigureAwait(false);
                     if (!flow.AllowsInput(input))
+                    {
+                        discarded++;
                         throw new RemoteSupportV3InputRejectedException("input_frame_stale");
+                    }
                 }
 
                 var realInput = input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp;
                 if (realInput) accepted++;
                 var sentAt = clock.GetTimestamp();
-                await agent.SendAsync(packet, input.Sequence, exchange.Token).ConfigureAwait(false);
+                var outcome = await agent.SendAsync(packet, input.Sequence, realInput, exchange.Token).ConfigureAwait(false);
                 if (input.Kind == RemoteSupportV3InputKind.Pause)
                 {
                     resumeAfter = flow.LastRenderedSequence;
@@ -174,25 +224,24 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                     RemoteSupportV3Diagnostics.InputActivations.Add(1);
                 else if (realInput)
                 {
-                    applied++;
+                    if (outcome == RemoteSupportV3InputOutcome.Injected) injected++;
+                    else if (outcome == RemoteSupportV3InputOutcome.NoOp) noOp++;
+                    else legacy++;
                     RemoteSupportV3Diagnostics.InputRoundTrip.Record(clock.GetElapsedTime(sentAt).TotalMilliseconds);
                 }
                 BinaryPrimitives.WriteInt64LittleEndian(acknowledgement, input.Sequence);
-                await socket.SendAsync(acknowledgement.AsMemory(), WebSocketMessageType.Binary, true, exchange.Token).ConfigureAwait(false);
-                received = RemoteSupportV3MediaWire.ReadViewerMessageAsync(socket, packet, ct);
+                acknowledgement[sizeof(long)] = (byte)outcome;
+                var length = inputResults && outcome != RemoteSupportV3InputOutcome.Unspecified
+                    ? acknowledgement.Length : sizeof(long);
+                await socket.SendAsync(acknowledgement.AsMemory(0, length), WebSocketMessageType.Binary, true, exchange.Token).ConfigureAwait(false);
+                if (realInput) acknowledged++;
+                received = readNext();
             }
         }
         finally
         {
-            logger.LogDebug("Remote Support V3 input totals for session {SessionId}, controller {ControllerId}, route {RouteEpoch}: accepted={Accepted}, applied={Applied}.",
-                view.Session.Key.RemoteSupportSessionId, attempt.Id, attempt.Epoch, accepted, applied);
-            // A read may still be pending when the local grant expires.
-            if (!received.IsCompleted)
-            {
-                socket.Abort();
-                await ObserveReadAsync(received).ConfigureAwait(false);
-            }
-            CryptographicOperations.ZeroMemory(packet);
+            logger.LogInformation("Remote Support V3 input summary for session {SessionId}, controller {ControllerId}, route {RouteEpoch}: accepted={Accepted}, injected={Injected}, noOp={NoOp}, legacyAck={LegacyAck}, acknowledged={Acknowledged}, discarded={Discarded}.",
+                view.Session.Key.RemoteSupportSessionId, attempt.Id, attempt.Epoch, accepted, injected, noOp, legacy, acknowledged, discarded);
         }
     }
 
@@ -201,7 +250,8 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         public string Reason { get; } = reason;
     }
 
-    private async Task MonitorAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationTokenSource active)
+    private async Task MonitorAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login,
+        RemoteSupportV3ControlAttempt attempt, CancellationTokenSource active)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
         try
@@ -210,7 +260,8 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             {
                 using var check = CancellationTokenSource.CreateLinkedTokenSource(active.Token);
                 check.CancelAfter(TimeSpan.FromSeconds(1));
-                if (!await IsAuthorizedAsync(view, login, check.Token).ConfigureAwait(false))
+                if (!await IsAuthorizedAsync(view, login, check.Token).ConfigureAwait(false) ||
+                    !await runtime.HasControlGrantAsync(view, attempt, login.Operator, check.Token).ConfigureAwait(false))
                     break;
             }
         }
