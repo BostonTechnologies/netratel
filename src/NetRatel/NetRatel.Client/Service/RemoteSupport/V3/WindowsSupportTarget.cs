@@ -12,13 +12,13 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsSupportTarget(SecurityIdentifier? managedDesktopAccount = null)
+internal sealed class WindowsSupportTarget
 {
     private const int TokenLogonSid = 28;
     private const int InsufficientBuffer = 122;
     private readonly byte[] _instanceNonce = RandomNumberGenerator.GetBytes(32);
 
-    public IReadOnlyList<RemoteSupportV3WindowsTarget> Enumerate()
+    public IReadOnlyList<RemoteSupportV3WindowsTarget> Enumerate(SecurityIdentifier? managedDesktopAccount = null)
     {
         if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var buffer, out var count))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
@@ -62,7 +62,7 @@ internal sealed class WindowsSupportTarget(SecurityIdentifier? managedDesktopAcc
         OpenMatchingToken(target, out logonSid, out _);
 
     public SafeAccessTokenHandle? OpenMatchingToken(RemoteSupportV3WindowsTarget target,
-        out SecurityIdentifier? logonSid, out bool logonChanged)
+        out SecurityIdentifier? logonSid, out bool logonChanged, SecurityIdentifier? requiredAccount = null)
     {
         logonSid = null;
         logonChanged = false;
@@ -70,7 +70,8 @@ internal sealed class WindowsSupportTarget(SecurityIdentifier? managedDesktopAcc
         if (token is null) return null;
 
         var logon = ReadLogon(token);
-        if (logon is not null && string.Equals(Fingerprint(target.SessionId, logon), target.LogonFingerprint, StringComparison.Ordinal))
+        if (logon is not null && (requiredAccount is null || requiredAccount.Equals(logon.UserSid)) &&
+            string.Equals(Fingerprint(target.SessionId, logon), target.LogonFingerprint, StringComparison.Ordinal))
         {
             logonSid = logon.LogonSid;
             return token;

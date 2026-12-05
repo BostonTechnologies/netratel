@@ -126,7 +126,7 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, TimeProvider clock, CancellationToken ct)
     {
         var edge = runtime.FindAgent(client);
-        return admission.ManagedDesktopPilotEnabled && edge is { ManagedDesktop: true, Inventory: { } inventory } &&
+        return edge is { ManagedDesktop: true, Inventory: { } inventory } &&
             inventory.IsFresh(clock.GetTimestamp(), clock) &&
             RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct), edge.Agent)
             ? inventory : null;

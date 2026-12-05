@@ -4,7 +4,14 @@
 @using NetRatel.Web.Components.Pages.Jobs
 @inject IHttpClientFactory Clients
 
-<MudStack Spacing="3">
+<section class="support-settings" aria-label="Remote Support settings">
+    <header class="support-settings-header">
+        <MudIcon Icon="@Icons.Material.Outlined.Settings" />
+        <div>
+            <h3>Remote Support</h3>
+            <p>Tenant and device policy</p>
+        </div>
+    </header>
     @if (_message is not null)
     {
         <MudAlert Severity="@_severity" Dense="true" role="status">@_message</MudAlert>
@@ -28,7 +35,15 @@
             <MudText Typo="Typo.body2">@target.Name · Effective access is @Label(target.EffectiveMode)</MudText>
         }
 
-        <div class="support-settings-policy">
+        <div class="support-settings-group">
+            <div class="support-settings-row">
+                <div><strong>Attended screen viewing</strong><p>Requires local user approval</p></div>
+                <span class="support-policy-status" data-enabled="@(ViewingStatus != "Disabled" ? "true" : "false")">@ViewingStatus</span>
+            </div>
+            <div class="support-settings-row">
+                <div><strong>Attended remote control</strong><p>Separate local keyboard and mouse approval</p></div>
+                <span class="support-policy-status" data-enabled="@(ControlStatus != "Disabled" ? "true" : "false")">@ControlStatus</span>
+            </div>
             <MudSelect T="RemoteSupportAccessMode" Label="Tenant access" @bind-Value="_tenantMode" Disabled="_busy"
                        Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true" HelperText="@TenantModeHelp">
                 @if (_settings.TenantMode is RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl)
@@ -40,30 +55,54 @@
                 <MudSelectItem Value="RemoteSupportAccessMode.AllDevicesAttendedControl">All devices · View and request control</MudSelectItem>
                 <MudSelectItem Value="RemoteSupportAccessMode.SelectedDevicesOnly">Selected devices only</MudSelectItem>
             </MudSelect>
-            <div class="support-settings-save">
-                <MudTooltip Text="Save tenant access">
-                    <MudIconButton Icon="@Icons.Material.Filled.Save" Size="Size.Small" Color="Color.Primary"
-                                   Disabled="@(_busy || !HasChanges)" aria-label="Save tenant access" OnClick="SaveAsync" />
-                </MudTooltip>
-                @if (_busy)
-                {
-                    <MudProgressCircular Size="Size.Small" Indeterminate="true" aria-label="Saving Remote Support settings" />
-                }
-            </div>
-        </div>
-        @if (_tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly)
-        {
-            <div class="support-settings-policy">
+            @if (_tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly)
+            {
                 <MudSelect T="RemoteSupportAccessMode" Label="Selected device access" @bind-Value="_selectedAccess" Disabled="_busy"
                            Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
                     <MudSelectItem Value="RemoteSupportAccessMode.ViewOnly">View only</MudSelectItem>
                     <MudSelectItem Value="RemoteSupportAccessMode.AttendedControl">View and request control</MudSelectItem>
                 </MudSelect>
+                <JobNodePicker TenantId="TenantId" @bind-Value="_selectedDevices" AlwaysExpanded="true" Disabled="_busy" />
+            }
+        </div>
+        <div class="support-settings-group">
+            <div class="support-settings-row">
+                <div><strong>Managed desktop access</strong><p>Disabled until a designated Windows logon is enrolled in Fleet</p></div>
+                <span class="support-policy-status">Per-device</span>
             </div>
-            <JobNodePicker TenantId="TenantId" @bind-Value="_selectedDevices" AlwaysExpanded="true" Disabled="_busy" />
-        }
+            <div class="support-settings-row">
+                <div><strong>Managed Windows sign-in</strong><p>Explicitly authorised individual devices</p></div>
+                <span class="support-policy-status">Provider unavailable</span>
+            </div>
+            <div class="support-settings-row">
+                <div><label for="@($"support-max-{TenantId}-{AgentId}")">Maximum support session</label><p>Applies to new sessions</p></div>
+                <MudNumericField T="int" Class="support-settings-limit" @bind-Value="_maximumSessionMinutes" Min="1" Max="30" Disabled="_busy"
+                                 InputId="@($"support-max-{TenantId}-{AgentId}")" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                 Adornment="Adornment.End" AdornmentText="min" />
+            </div>
+            <div class="support-settings-row">
+                <label for="@($"support-consent-{TenantId}-{AgentId}")">Consent timeout</label>
+                <MudNumericField T="int" Class="support-settings-limit" @bind-Value="_consentTimeoutSeconds" Min="10"
+                                 Max="@(_maximumSessionMinutes * 60)" Disabled="_busy" InputId="@($"support-consent-{TenantId}-{AgentId}")"
+                                 Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.End" AdornmentText="sec" />
+            </div>
+            @if (!SessionLimits.IsValid())
+            {
+                <MudText Typo="Typo.caption" Color="Color.Error" role="status">Use a session length of 1–30 minutes and a consent timeout within that length.</MudText>
+            }
+        </div>
+        <footer class="support-settings-save">
+            @if (_busy)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" aria-label="Saving Remote Support settings" />
+            }
+            <MudTooltip Text="Save Remote Support settings">
+                <MudIconButton Icon="@Icons.Material.Filled.Save" Size="Size.Small" Color="Color.Primary"
+                               Disabled="@(_busy || !HasChanges || !SessionLimits.IsValid())" aria-label="Save Remote Support settings" OnClick="SaveAsync" />
+            </MudTooltip>
+        </footer>
     }
-</MudStack>
+</section>
 
 @code {
     [Parameter, EditorRequired] public int TenantId { get; set; }
@@ -74,10 +113,26 @@
     private RemoteSupportAccessMode _tenantMode;
     private RemoteSupportAccessMode _selectedAccess;
     private IReadOnlyList<Guid> _selectedDevices = [];
+    private int _maximumSessionMinutes = RemoteSupportSessionLimits.Default.MaximumSessionMinutes;
+    private int _consentTimeoutSeconds = RemoteSupportSessionLimits.Default.ConsentTimeoutSeconds;
     private string? _message;
     private Severity _severity;
     private bool _busy;
     private string Path => $"/api/v2/tenants/{TenantId}/remote-support/settings";
+    private RemoteSupportSessionLimits SessionLimits => new(_maximumSessionMinutes, _consentTimeoutSeconds);
+    private string ViewingStatus => _settings?.TenantMode switch
+    {
+        RemoteSupportAccessMode.SelectedDevicesOnly => _settings?.SelectedAgentIds.Count > 0 ? "Selected devices" : "Disabled",
+        RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl or
+            RemoteSupportAccessMode.AllDevicesViewOnly or RemoteSupportAccessMode.AllDevicesAttendedControl => "Enabled",
+        _ => "Disabled"
+    };
+    private string ControlStatus => _settings?.TenantMode switch
+    {
+        RemoteSupportAccessMode.SelectedDevicesOnly => _settings?.SelectedAgentIds.Count > 0 ? "Per-device" : "Disabled",
+        RemoteSupportAccessMode.AttendedControl or RemoteSupportAccessMode.AllDevicesAttendedControl => "Enabled",
+        _ => "Disabled"
+    };
     private string TenantModeHelp => _tenantMode switch
     {
         RemoteSupportAccessMode.SelectedDevicesOnly => "Choose the devices that can use attended support.",
@@ -86,9 +141,10 @@
             "Devices inherit this access. Saved device restrictions still apply.",
         _ => "Windows consent is required for every attended session."
     };
-    private bool HasChanges => _settings is { } settings && (_tenantMode != settings.TenantMode ||
+    private bool AccessChanged => _settings is { } settings && (_tenantMode != settings.TenantMode ||
         _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly &&
         (_selectedAccess != settings.SelectedAccess || !_selectedDevices.ToHashSet().SetEquals(settings.SelectedAgentIds)));
+    private bool HasChanges => AccessChanged || _settings is { } settings && SessionLimits != settings.SessionLimits;
 
     protected override async Task OnInitializedAsync()
     {
@@ -112,15 +168,19 @@
         _tenantMode = _settings.TenantMode;
         _selectedAccess = _settings.SelectedAccess;
         _selectedDevices = _settings.SelectedAgentIds;
+        _maximumSessionMinutes = _settings.SessionLimits.MaximumSessionMinutes;
+        _consentTimeoutSeconds = _settings.SessionLimits.ConsentTimeoutSeconds;
     }
 
     private async Task SaveAsync()
     {
-        if (_busy || _settings is not { } settings || !HasChanges) return;
+        if (_busy || _settings is not { } settings || !HasChanges || !SessionLimits.IsValid()) return;
         var request = new UpdateRemoteSupportSettings(null, _tenantMode, settings.TenantMode)
         {
-            Selection = _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly
-                ? new(_selectedAccess, _selectedDevices, settings.TenantVersion) : null
+            Selection = _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly && AccessChanged
+                ? new(_selectedAccess, _selectedDevices, settings.TenantVersion) : null,
+            SessionLimits = SessionLimits == settings.SessionLimits ? null : SessionLimits,
+            ExpectedTenantVersion = settings.TenantVersion
         };
         _busy = true;
         _message = null;

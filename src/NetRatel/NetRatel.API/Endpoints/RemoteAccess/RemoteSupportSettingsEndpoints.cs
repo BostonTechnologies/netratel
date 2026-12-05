@@ -73,6 +73,7 @@ internal static class RemoteSupportSettingsEndpoints
             settings.OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase).ToArray())
         {
             TenantVersion = tenant.Version,
+            SessionLimits = new(tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds),
             SelectedAgentIds = selected.Select(agent => agent.Id).ToArray(),
             SelectedAccess = selected.Length > 0 && selected.All(agent => agent.RemoteSupportMode == RemoteSupportAccessMode.AttendedControl)
                 ? RemoteSupportAccessMode.AttendedControl : RemoteSupportAccessMode.ViewOnly
@@ -89,9 +90,13 @@ internal static class RemoteSupportSettingsEndpoints
         if (request.AgentId == Guid.Empty || request.AgentId is null && request.Mode is null ||
             request.Mode is { } mode && (!Enum.IsDefined(mode) || request.AgentId is not null && !RemoteSupportV3Policy.IsDeviceMode(mode)))
             return Results.BadRequest(new { code = "invalid_remote_support_mode" });
+        if (request.SessionLimits is { } limits && (request.AgentId is not null || request.ExpectedTenantVersion is null || !limits.IsValid()))
+            return Results.BadRequest(new { code = "invalid_remote_support_session_limits" });
         var selection = request.Selection;
-        if ((request.Mode == RemoteSupportAccessMode.SelectedDevicesOnly) != (selection is not null) ||
-            selection is not null && (selection.Access is not (RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl) ||
+        var retainsSelection = request.SessionLimits is not null && request.Mode == request.ExpectedMode;
+        var missingSelection = request.Mode == RemoteSupportAccessMode.SelectedDevicesOnly && selection is null && !retainsSelection;
+        if (missingSelection || selection is not null && (request.Mode != RemoteSupportAccessMode.SelectedDevicesOnly ||
+                selection.Access is not (RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl) ||
                 selection.AgentIds is null || selection.AgentIds.Contains(Guid.Empty)))
             return Results.BadRequest(new { code = "invalid_remote_support_selection" });
 
@@ -103,8 +108,11 @@ internal static class RemoteSupportSettingsEndpoints
         if (request.AgentId is not null && agent is null) return Results.NotFound();
 
         RemoteSupportAccessMode? previous = agent is null ? tenant.RemoteSupportMode : agent.RemoteSupportMode;
-        if (selection is null && previous == request.Mode) return Results.NoContent();
-        if (previous != request.ExpectedMode || selection is not null && tenant.Version != selection.ExpectedTenantVersion)
+        var previousLimits = new RemoteSupportSessionLimits(tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds);
+        if (selection is null && previous == request.Mode && (request.SessionLimits is null || request.SessionLimits == previousLimits))
+            return Results.NoContent();
+        if (previous != request.ExpectedMode || selection is not null && tenant.Version != selection.ExpectedTenantVersion ||
+            request.ExpectedTenantVersion is { } expected && tenant.Version != expected)
             return PolicyChanged();
         var effective = agent is null ? request.Mode!.Value : RemoteSupportV3Policy.EffectiveMode(tenant.RemoteSupportMode, request.Mode);
         if (effective != RemoteSupportAccessMode.Disabled)
@@ -133,6 +141,11 @@ internal static class RemoteSupportSettingsEndpoints
 
         if (agent is null) tenant.RemoteSupportMode = request.Mode!.Value;
         else agent.RemoteSupportMode = request.Mode;
+        if (request.SessionLimits is { } sessionLimits)
+        {
+            tenant.RemoteSupportMaximumSessionMinutes = sessionLimits.MaximumSessionMinutes;
+            tenant.RemoteSupportConsentTimeoutSeconds = sessionLimits.ConsentTimeoutSeconds;
+        }
         tenant.UpdatedAtUtc = clock.GetUtcNow();
         tenant.Version++;
 
@@ -151,7 +164,8 @@ internal static class RemoteSupportSettingsEndpoints
                 Payload = new
                 {
                     tenantId, request.AgentId, Operator = login.Operator.Subject, PreviousMode = previous, request.Mode,
-                    PreviousSelectedAgentIds = previousSelection, SelectedAgentIds = selection?.AgentIds, SelectedAccess = selection?.Access
+                    PreviousSelectedAgentIds = previousSelection, SelectedAgentIds = selection?.AgentIds, SelectedAccess = selection?.Access,
+                    PreviousSessionLimits = previousLimits, EffectiveSessionLimits = request.SessionLimits ?? previousLimits
                 }
             }, ct);
         }

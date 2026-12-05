@@ -187,16 +187,19 @@ Support disabled until an instance administrator configures it.
 3. For a limited rollout, choose **Selected devices only**. Pick **View only**
    or **View and request control**, select the approved devices by name in the
    node picker, and edit the selection as needed.
-4. Choose **Save tenant access** and wait for the Windows Client's authenticated
-   support connection and session inventory in Fleet.
+4. Set **Maximum support session** and **Consent timeout** if the defaults of
+   30 minutes and 120 seconds need adjusting. Choose **Save Remote Support
+   settings** and wait for the Windows Client's support connection and session
+   inventory in Fleet.
 
 When Fleet reports a disabled policy, an instance administrator can open
 **Remote Support settings** in the device's support dialog. The editor shows the
 device's effective access and checks readiness after each save.
 
 Use one API replica, one viewer per session and an unlocked, connected Windows
-desktop. The view has a two-minute consent window, a 30-minute session limit and
-up to 60 seconds for viewer transport recovery. Setting **Tenant access** or
+desktop. Tenant limits apply to new sessions, with a 1–30 minute maximum and
+a consent timeout of at least 10 seconds that fits within that session. The
+viewer transport has up to 60 seconds to recover. Setting **Tenant access** or
 **Device access** to **Disabled** revokes affected active views. Choosing
 **View only** ends active control while keeping approved viewing available.
 
@@ -355,15 +358,21 @@ describes the two paths and their acceptance criteria.
 ### Dedicated managed desktop pilot
 
 Enable the pilot only after the installed Windows checks in
-[#913](https://github.com/BostonTechnologies/netratel/issues/913). Set
-`RemoteSupportV3__EnableManagedDesktopPilot=true` on the API and, with
-customer approval, `NetRatelCLIENT__RemoteSupportV3__ManagedDesktopOptIn=true`
-in the LocalSystem service environment on each designated Windows workstation.
-Set `NetRatelCLIENT__RemoteSupportV3__ManagedDesktopAccountSid` to its dedicated
-local or domain account SID. Read the SID on the workstation using `whoami /user`
-while signed in to that dedicated account. The Client checks the SID locally
-and publishes eligibility for matching logons. The pilot and device opt-in
-settings default to off.
+[#913](https://github.com/BostonTechnologies/netratel/issues/913). With customer
+approval, use an elevated PowerShell window in the installed Client version
+directory on the designated Windows workstation. Designate its dedicated local
+or domain account by name or SID.
+
+```powershell
+.\NetRatel.Client.exe --managed-desktop-account 'DISPLAY-PC\CctvDisplay'
+```
+
+The setting is saved with the protected Windows service configuration. The
+Client updates its Remote Support connection and publishes eligibility for
+matching logons. Managed access requires both the saved designation and the
+enrollment below. To remove the Windows designation, run
+`.\NetRatel.Client.exe --managed-desktop-account --clear` from the same elevated
+PowerShell window.
 
 In Fleet, open Remote Support for that workstation and open its support settings.
 Sign in as an instance administrator through OIDC with recent MFA. Select the

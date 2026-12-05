@@ -50,6 +50,7 @@ public sealed class PostgreSqlPersistenceFixtureTests(PostgreSqlPersistenceFixtu
         await using var command = new NpgsqlCommand("""
             SELECT count(*) FROM pg_stat_activity
             WHERE datname = ANY (@databases) AND pid <> pg_backend_pid()
+                AND backend_type = 'client backend'
             """, observer);
         command.Parameters.AddWithValue("databases", databases);
         return (long)(await command.ExecuteScalarAsync())!;

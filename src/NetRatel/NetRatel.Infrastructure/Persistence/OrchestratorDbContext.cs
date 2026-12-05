@@ -1053,6 +1053,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         modelBuilder.Entity<Tenant>(entity =>
         {
             entity.Property(x => x.RemoteSupportMode).HasDefaultValue(RemoteSupportAccessMode.Disabled).IsConcurrencyToken();
+            entity.Property(x => x.RemoteSupportMaximumSessionMinutes).HasDefaultValue(RemoteSupportSessionLimits.Default.MaximumSessionMinutes);
+            entity.Property(x => x.RemoteSupportConsentTimeoutSeconds).HasDefaultValue(RemoteSupportSessionLimits.Default.ConsentTimeoutSeconds);
             entity.ToTable("Tenants");
             entity.HasQueryFilter(x => x.DeletedAtUtc == null);
             entity.HasKey(x => x.Id);

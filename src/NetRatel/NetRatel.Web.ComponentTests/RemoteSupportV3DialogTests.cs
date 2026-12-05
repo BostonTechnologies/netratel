@@ -30,12 +30,29 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Tenant_session_limits_are_saved_with_the_current_policy_version()
+    {
+        var editor = Render<RemoteSupportSettingsEditor>(parameters => parameters.Add(component => component.TenantId, 7));
+        var fields = editor.FindComponents<MudNumericField<int>>();
+        Assert.Equal(2, fields.Count);
+        await editor.InvokeAsync(() => fields[0].Instance.ValueChanged.InvokeAsync(20));
+        await editor.InvokeAsync(() => fields[1].Instance.ValueChanged.InvokeAsync(45));
+        await editor.Find("button[aria-label='Save Remote Support settings']").ClickAsync(new MouseEventArgs());
+
+        var saved = Assert.IsType<UpdateRemoteSupportSettings>(_clients.Update);
+        Assert.Null(saved.Selection);
+        Assert.Equal(3, saved.ExpectedTenantVersion);
+        Assert.Equal(new RemoteSupportSessionLimits(20, 45), saved.SessionLimits);
+        Assert.True(editor.Find("button[aria-label='Save Remote Support settings']").HasAttribute("disabled"));
+    }
+
+    [Fact]
     public async Task Selected_tenant_access_uses_the_HA_node_picker_and_saves_the_named_selection()
     {
         _clients.TargetId = Guid.NewGuid();
         var editor = Render<RemoteSupportSettingsEditor>(parameters => parameters.Add(component => component.TenantId, 7));
         Assert.Empty(editor.FindComponents<JobNodePicker>());
-        Assert.True(editor.Find("button[aria-label='Save tenant access']").HasAttribute("disabled"));
+        Assert.True(editor.Find("button[aria-label='Save Remote Support settings']").HasAttribute("disabled"));
         var tenant = editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance;
         Assert.Equal(Variant.Outlined, tenant.Variant);
         Assert.Equal(Margin.Dense, tenant.Margin);
@@ -47,7 +64,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.Contains("Fixture managed device", picker.Find("[aria-label='Select Fixture managed device']").TextContent);
         await editor.InvokeAsync(() => picker.FindComponent<MudChipSet<Guid>>().Instance.SelectedValuesChanged
             .InvokeAsync(new[] { _clients.TargetId }));
-        var save = editor.Find("button[aria-label='Save tenant access']");
+        var save = editor.Find("button[aria-label='Save Remote Support settings']");
         Assert.False(save.HasAttribute("disabled"));
         await save.ClickAsync(new MouseEventArgs());
 
@@ -56,7 +73,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         var selection = Assert.IsType<RemoteSupportDeviceSelection>(saved.Selection);
         Assert.Equal(_clients.TargetId, Assert.Single(selection.AgentIds));
         Assert.Equal(3, selection.ExpectedTenantVersion);
-        Assert.True(editor.Find("button[aria-label='Save tenant access']").HasAttribute("disabled"));
+        Assert.True(editor.Find("button[aria-label='Save Remote Support settings']").HasAttribute("disabled"));
     }
 
     [Fact]
@@ -64,15 +81,15 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     {
         _clients.ForbidSave = true;
         var editor = Render<RemoteSupportSettingsEditor>(parameters => parameters.Add(component => component.TenantId, 7));
-        Assert.Contains(editor.FindComponents<MudTooltip>(), tooltip => tooltip.Instance.Text == "Save tenant access");
+        Assert.Contains(editor.FindComponents<MudTooltip>(), tooltip => tooltip.Instance.Text == "Save Remote Support settings");
         await editor.InvokeAsync(() => editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.ValueChanged
             .InvokeAsync(RemoteSupportAccessMode.AllDevicesViewOnly));
-        await editor.Find("button[aria-label='Save tenant access']").ClickAsync(new MouseEventArgs());
+        await editor.Find("button[aria-label='Save Remote Support settings']").ClickAsync(new MouseEventArgs());
 
         Assert.Contains("An instance administrator can manage Remote Support settings.", editor.Find("[role='status']").TextContent);
         Assert.Null(_clients.Update);
         Assert.Equal(RemoteSupportAccessMode.AllDevicesViewOnly, editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.Value);
-        Assert.False(editor.Find("button[aria-label='Save tenant access']").HasAttribute("disabled"));
+        Assert.False(editor.Find("button[aria-label='Save Remote Support settings']").HasAttribute("disabled"));
     }
 
     [Theory]
@@ -92,8 +109,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             }, RemoteSupportDialogLauncher.CreateOptions()));
 
         provider.WaitForAssertion(() => Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ViewPolicyDisabled}']")));
-        var accessMode = provider.FindComponent<MudSelect<RemoteSupportV3AccessMode>>();
-        Assert.Equal(RemoteSupportV3AccessMode.Attended, accessMode.Instance.Value);
+        Assert.Single(provider.FindAll("input[type='radio'][value='Attended'][checked]"));
+        Assert.Equal(2, provider.FindAll("input[type='radio'][disabled]").Count);
         var button = provider.FindAll("button").SingleOrDefault(button => button.TextContent.Trim() == "Open Remote Support settings");
         if (!isAdministrator)
         {
@@ -105,8 +122,6 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.NotNull(button);
         Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ManagedDesktopUnavailable}']"));
         Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ManagedSignInProviderUnavailable}']"));
-        Assert.All(accessMode.FindComponents<MudSelectItem<RemoteSupportV3AccessMode>>()
-            .Where(item => item.Instance.Value != RemoteSupportV3AccessMode.Attended), item => Assert.True(item.Instance.Disabled));
         await button.ClickAsync(new MouseEventArgs());
         provider.WaitForAssertion(() =>
         {
@@ -118,10 +133,13 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
 
         await provider.InvokeAsync(() => provider.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.ValueChanged
             .InvokeAsync(RemoteSupportAccessMode.AllDevicesAttendedControl));
-        await provider.Find("button[aria-label='Save tenant access']").ClickAsync(new MouseEventArgs());
+        await provider.Find("button[aria-label='Save Remote Support settings']").ClickAsync(new MouseEventArgs());
         provider.WaitForAssertion(() =>
         {
-            Assert.Equal(new(null, RemoteSupportAccessMode.AllDevicesAttendedControl, RemoteSupportAccessMode.Disabled), _clients.Update);
+            Assert.Equal(new(null, RemoteSupportAccessMode.AllDevicesAttendedControl, RemoteSupportAccessMode.Disabled)
+            {
+                ExpectedTenantVersion = 3
+            }, _clients.Update);
             Assert.Contains("Effective access is View and request control", provider.Markup);
             Assert.Single(provider.FindAll("[data-test='request-support-view']"));
         });
@@ -144,12 +162,12 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         {
             Assert.Contains("Fixture desktop", provider.Find(".support-identity").TextContent);
             Assert.Contains("Fixture tenant", provider.Find(".support-identity").TextContent);
-            Assert.Single(provider.FindAll(".mud-dialog-width-sm"));
+            Assert.Single(provider.FindAll(".mud-dialog-width-md"));
             Assert.Single(provider.FindAll("button[aria-label='Refresh Windows sessions']"));
             Assert.True(provider.Find("[data-test='request-support-view']").HasAttribute("disabled"));
             Assert.Empty(provider.FindAll("[data-support-metric]"));
         });
-        await provider.InvokeAsync(() => provider.FindComponent<MudSelect<int>>().Instance.ValueChanged.InvokeAsync(2));
+        Assert.Equal(2, provider.FindComponent<MudSelect<int?>>().Instance.GetState(select => select.Value));
         Assert.True(provider.Find("[data-test='request-support-view']").HasAttribute("disabled"));
         await provider.InvokeAsync(() => provider.FindComponent<MudTextField<string>>().Instance.ValueChanged.InvokeAsync("Check the display"));
         Assert.False(provider.Find("[data-test='request-support-view']").HasAttribute("disabled"));
@@ -170,9 +188,9 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             }, RemoteSupportDialogLauncher.CreateOptions()));
         provider.WaitForAssertion(() => Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ViewPolicyDisabled}']")));
 
-        await provider.InvokeAsync(() => provider.FindComponent<MudSelect<RemoteSupportV3AccessMode>>().Instance.ValueChanged
-            .InvokeAsync(RemoteSupportV3AccessMode.ManagedDesktop));
-        Assert.Equal(8, provider.FindComponent<MudSelect<int>>().Instance.GetState(select => select.Value));
+        await provider.Find("input[type='radio'][value='ManagedDesktop']")
+            .ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedDesktop" });
+        Assert.Equal(8, provider.FindComponent<MudSelect<int?>>().Instance.GetState(select => select.Value));
         await provider.InvokeAsync(() => provider.FindComponent<MudTextField<string>>().Instance.ValueChanged.InvokeAsync("Inspect the dedicated display"));
         await provider.Find("[data-test='request-support-view']").ClickAsync(new MouseEventArgs());
         var request = Assert.IsType<RemoteSupportV3OpenRequest>(_clients.Open);
@@ -255,7 +273,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                     return Json(new RemoteSupportSettings(mode, true, true,
                         [new(state.TargetId, "Fixture managed device", null, effective)])
                     {
-                        TenantVersion = 3, SelectedAgentIds = state.Update?.Selection?.AgentIds ?? []
+                        TenantVersion = 3, SelectedAgentIds = state.Update?.Selection?.AgentIds ?? [],
+                        SessionLimits = state.Update?.SessionLimits ?? RemoteSupportSessionLimits.Default
                     });
                 }
 

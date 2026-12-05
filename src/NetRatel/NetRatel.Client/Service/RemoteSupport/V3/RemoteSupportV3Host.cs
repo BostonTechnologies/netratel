@@ -16,6 +16,7 @@ internal static class RemoteSupportV3Host
     internal const string HelperCommand = "--remote-support-v3-helper";
     internal const string PackageProbeCommand = "--check-remote-support-v3-package";
     internal const string LogonProbeCommand = "--check-remote-support-v3-logon";
+    internal const string ManagedDesktopAccountCommand = "--managed-desktop-account";
 
     public static string CheckPackage() =>
         OperatingSystem.IsWindows() ? CheckWindowsPackage() : RemoteSupportV3Readiness.UnsupportedOs;
@@ -40,19 +41,31 @@ internal static class RemoteSupportV3Host
         ? WindowsSupportViewHelper.RunAsync(name, token)
         : Task.FromResult(2);
 
+    public static int ConfigureManagedDesktopAccount(string account)
+    {
+        if (!OperatingSystem.IsWindows() || !OperatingSystem.IsWindowsVersionAtLeast(10) ||
+            GetWindowsInstallationBlocker(out var workstation) is not null || !workstation)
+        {
+            Console.Error.WriteLine("Managed desktop account designation requires a supported Windows workstation.");
+            return 2;
+        }
+
+        return WindowsSupportManagedDesktopAccount.Configure(account);
+    }
+
     public static (GatewayPresenceExtension? Gateway, string Readiness) CreateExtension(GatewayClientOptions options,
-        bool serviceMode, Action<string> log, string? managedDesktopAccountSid)
+        bool serviceMode, Action<string> log)
     {
         if (!OperatingSystem.IsWindows()) return (null, RemoteSupportV3Readiness.UnsupportedOs);
 
-        var result = CreateWindowsExtension(options, serviceMode, log, managedDesktopAccountSid);
+        var result = CreateWindowsExtension(options, serviceMode, log);
         log($"Remote Support V3 readiness={result.Readiness}.");
         return result;
     }
 
     [SupportedOSPlatform("windows")]
     private static (GatewayPresenceExtension? Gateway, string Readiness) CreateWindowsExtension(
-        GatewayClientOptions options, bool serviceMode, Action<string> log, string? managedDesktopAccountSid)
+        GatewayClientOptions options, bool serviceMode, Action<string> log)
     {
         if (GetWindowsInstallationBlocker(out var workstation) is { } blocker) return (null, blocker);
 
@@ -67,27 +80,9 @@ internal static class RemoteSupportV3Host
         if (!WindowsSupportPackage.AllowDesktopExecution(image))
             return (null, RemoteSupportV3Readiness.UnsafeInstall);
 
-        var account = workstation && OperatingSystem.IsWindowsVersionAtLeast(10)
-            ? ReadManagedAccount(managedDesktopAccountSid) : null;
-        if (managedDesktopAccountSid is not null && account is null)
-            log("Warning: Remote Support V3 managed desktop requires a dedicated account SID on a supported workstation.");
-        var client = new RemoteSupportV3Client(endpoint, executable!, log, account);
+        var client = new RemoteSupportV3Client(endpoint, executable!, log,
+            workstation && OperatingSystem.IsWindowsVersionAtLeast(10) ? WindowsSupportManagedDesktopAccount.Read : () => null);
         return (new(RemoteSupportV3Protocol.ViewCapability, client.RunForPresenceSessionAsync), readiness);
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static SecurityIdentifier? ReadManagedAccount(string? value)
-    {
-        if (value is not { Length: > 0 and <= 184 }) return null;
-        try
-        {
-            var sid = new SecurityIdentifier(value);
-            return sid.IsAccountSid() ? sid : null;
-        }
-        catch (ArgumentException)
-        {
-            return null;
-        }
     }
 
     [SupportedOSPlatform("windows")]
