@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string] $LogPath,
     [guid] $SessionId = [guid]::Empty,
+    [guid] $ControllerId = [guid]::Empty,
     [ValidateRange(1, 500)][int] $MaxRecords = 100
 )
 $ErrorActionPreference = 'Stop'
@@ -44,6 +45,7 @@ foreach ($line in Get-Content -LiteralPath $LogPath -Tail 5000 -ErrorAction Stop
         $entry = [ordered]@{ event = 'controlAdmitted'; connectionEpoch = $Matches.epoch }
     } else { continue }
 
+    if ($ControllerId -ne [guid]::Empty -and (!$Matches.controller -or [guid]$Matches.controller -ne $ControllerId)) { continue }
     if ($Matches.session) {
         if ($SessionId -ne [guid]::Empty -and [guid]$Matches.session -ne $SessionId) { continue }
         if (!$sessions.ContainsKey($Matches.session)) { $sessions[$Matches.session] = 'session-' + ($sessions.Count + 1) }

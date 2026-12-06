@@ -277,6 +277,17 @@ scripts, run this in Windows PowerShell on the approved local desktop.
 powershell.exe -NoProfile -File .\remote-support-input-fixture.ps1
 ```
 
+Use a separate evidence file for each case, including every recovery and
+immediate reopen. Both paths below are relative to the script directory.
+
+```powershell
+.\remote-support-input-fixture.ps1 -CaseId cycle-05-immediate -EvidencePath .\cycle-05-input.jsonl
+```
+
+The evidence records application counters, focus, elevated state and held
+state. A single key or button press also changes the fixture background, which
+gives the operator a visible end point for input-to-render timing.
+
 The fixture counts input delivered to its window and displays held state for
 one test key and mouse button. Use it for ordinary clicks, drags, scrolls and
 keystrokes across the four quality profiles and browser resizing. Repeat with
@@ -292,7 +303,7 @@ acknowledge insertion into its input stream before an application reacts.
 | Held input | Hold one key or mouse button in the fixture, then blur the viewer, disconnect control transport or Stop. Confirm the held indicator clears and no queued input replays when control returns. Repeat for forced helper termination in the disposable lab. Record any unconfirmed release separately. |
 | Desktop and logon | Trigger UAC during view-only, active control and paused control. Repeat with lock/unlock, RDP disconnect/reconnect and sign-out/new sign-in. Verify protected desktop unavailability, old route closure, fresh frame and usable ordinary input after recovery. A changed Windows logon requires a new request. |
 | Authorization | Attempt expired and revoked control grants and replay an old attachment in the test harness. Confirm no fixture event, no inherited approval and no stale replay. For an enrolled dedicated desktop, test the approved account, a wrong logon, expiry, emergency revocation, separate view/control permissions and local Stop. |
-| Recovery cycles | Run 20 installed sessions with at least five immediate reopens. Include local denial, operator End, Local Stop, helper termination and isolated control-gateway transport loss while presence stays online. Confirm same-service recovery, authenticated replacement control registration and unrelated jobs, terminal and files. |
+| Recovery cycles | Run 20 installed sessions with at least five immediate reopens. Start the next request as soon as the previous view closes on those cycles. Include local denial, operator End, Local Stop, helper termination and isolated control-gateway transport loss while presence stays online. For each resumed view, record a fresh click and key press in the fixture. During the interruption, run an ordinary job, open a terminal and list files on the same Client. Record each outcome separately. |
 
 For each recovery cycle record the service PID, the number of matching
 `--remote-support-v3-helper` processes, and whether both
@@ -306,6 +317,22 @@ post-close samples with timestamps. Calculate CPU from the change in CPU seconds
 over the elapsed interval and compare post-close memory and handle trends across
 cycles. Use PASS, FAIL or NOT RUN for each scenario. Keep the fixture counts
 and resource measurements separate from synthetic transport acknowledgements.
+
+From an elevated Windows PowerShell terminal in the same script directory,
+run the measurement script before the case, during the fault and after
+cleanup. Give each stage its own output path. Supply the local Windows
+archive and the digest from its published `SHA256SUMS`.
+
+```powershell
+.\measure-remote-support-windows.ps1 -CaseId cycle-05-immediate -Stage baseline `
+    -Samples 5 -OutputPath .\cycle-05-baseline.json `
+    -ArchivePath 'D:\Lab\netratel-client-win-x64.zip' -ExpectedArchiveSha256 $archiveSha256
+```
+
+Repeat with `active`, `interrupted` and `reclaimed`. Compare the service PID
+and its start time, helper and pipe counts, and changes in cumulative CPU
+seconds. `archiveMatch` confirms that the running executable matches the
+verified archive. Record a missing pipe counter as unavailable.
 
 To capture successful per-grant summaries, set the Client logging override
 for `NetRatel.Client.RemoteSupport` to Information in the lab before starting
@@ -321,7 +348,10 @@ using a separate elevated Windows PowerShell terminal.
 
 The exporter assigns report-local aliases to session and grant IDs. Keep the
 original service log protected and share the JSON through the approved support
-channel. [Native acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
+channel. Use `-SessionId` and optionally `-ControllerId` to isolate the exact
+case before sharing. Record whether the target was a console or RDP logon and
+which actions were physical at the target or performed on the operator device.
+[Native acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
 
 ### Upgrade from Remote Support V2
 
