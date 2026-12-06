@@ -132,8 +132,9 @@ jobs:
             --filter-method \
               NetRatel.Tests.API.RemoteSupportV3GatewayTests.Three_separate_ingresses_forward_media_and_input_and_fence_the_old_owner \
               NetRatel.Tests.Infrastructure.RemoteSupportV3ClusterAuthorityPostgresTests.Three_authority_replicas_fence_an_expired_owner_and_recover_without_its_controller \
-            --minimum-expected-tests 2 --results-directory "$results" --report-trx
-          python3 tools/ci/verify-mtp-trx.py "$results"/*.trx --expected-executed 2
+              NetRatel.Tests.Infrastructure.RemoteSupportV3AuthorityPostgresTests.Concurrent_lab_admission_reclaims_reservations \
+            --minimum-expected-tests 5 --results-directory "$results" --report-trx
+          python3 tools/ci/verify-mtp-trx.py "$results"/*.trx --expected-executed 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

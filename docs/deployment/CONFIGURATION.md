@@ -619,6 +619,86 @@ sustained run. To roll back, end views, disable the relay on all replicas and
 return Remote Support to a single API replica. Leave the additive lease table
 in PostgreSQL. [Web gateway requirements](web-gateway.md#remote-support-replica-relay)
 
+#### Deployed replica acceptance
+
+Use three disposable API hosts A, B and C with separate ingresses. Place the
+browser on ingress A, the Client lifecycle connection on B, and the Client
+media ingress on C. Record the separate Web, PostgreSQL and Windows placements
+before testing host loss. If any of these services share the failed host, record
+their loss and recovery as separate observations.
+
+From the operator device, use `curl` with HTTP/2 support to check every lab TLS
+ingress using its own trusted hostname. Open a real viewer on the same deployment
+and use browser developer tools to verify the viewer and independent control
+connections upgrade to WSS. Confirm the Client's authenticated gateway uses
+HTTP/2 and check the API owner in protected diagnostics.
+
+```sh
+curl --http2 --silent --show-error --output /dev/null \
+  --write-out '%{http_version} %{http_code}\n' https://replica-a.lab.example/
+```
+
+On each API host, run the sampler from the matching source tree using
+Python 3 and the host PID of that deployment's API process. For a Compose
+deployment, obtain the PID from the exact API container.
+
+```sh
+api_container=$(docker compose ps -q api)
+api_pid=$(docker inspect --format '{{.State.Pid}}' "$api_container")
+python3 tools/testing/remote-support-ha-lab.py sample --pid "$api_pid" \
+  --replica A --case owner-process-loss --phase active --seconds 300 \
+  --interval 5 --output ./a-active.jsonl
+```
+
+Repeat at baseline, fault and recovery with unique output paths. Sample the
+new PID after replacement and preserve the original process-exit record.
+Pass `--interface` for the isolated lab interface to collect receive and
+transmit byte counters. Keep host-interface traffic separate from per-viewer
+throughput. Collect the available OpenTelemetry credit, input and replica
+figures alongside the sampler output.
+
+| Disposable lab case | Action and required evidence |
+| --- | --- |
+| Abrupt owner loss | Begin real view and control. On B, run `docker compose kill -s SIGKILL api` from its lab Compose directory. Verify the held input releases, the old route and controller fail closed, and the same installed Client registers through A or C. Require fresh consent and render acknowledgement before actual fixture input. Restart B with `docker compose up -d api` and verify the replacement stays usable. |
+| Physical host loss | Power off only the disposable owner hypervisor using the lab controller. Record which ingresses and dependencies disappear. Verify fencing, registration and fresh consent on a surviving path. Restore the host and record stale-owner rejection. |
+| Directed link partitions | On the disposable lab firewall, deny B→A and A→B private peer traffic in separate cases. In separate cases deny B→PostgreSQL and the return path. Preserve the browser and Client ingress under test. Observe renewal, expiry, owner replacement and denial of stale input. Restore each rule before the next case. |
+| Graceful drain | Stop assigning new ingress traffic to B, then use `docker compose stop api`. Observe lease release, helper cleanup and replacement registration. Re-add B and check the replacement remains fenced. |
+| Sibling traffic and slow viewers | Withhold one browser's render acknowledgement in the opt-in fixture and throttle a deployed viewer separately. Verify an admitted sibling view and the independent priority path retain their budgets. While Remote Support is interrupted, exercise a job, terminal, file listing and presence on the same enrolled Client. |
+
+Run distinct LAN, 50 ms RTT / 5 Mbit/s and 150 ms RTT / 2 Mbit/s / 1%
+loss profiles on the disposable lab WAN segment. Apply shaping at the lab
+network boundary and measure achieved RTT, loss and throughput before recording
+product observations. Keep the 50 ms profile for the epic's p95
+input-to-render target of 350 ms. Start first-frame timing at consent with
+the helper ready. Use a benign fixture click that changes the display and
+measure until that change appears in the operator browser. Record p50/p95
+from repeated actions, including the sample count. Activation, heartbeat and
+transport acknowledgements are separate measurements.
+
+The opt-in workflow drives 1, 10 and 25 concurrent synthetic reservation
+attempts and verifies reclamation. The current shared limit is eight
+active views, with two per tenant. On the deployed lab, run the same
+offered loads against enrolled disposable targets spread across tenants.
+Hold admitted views open while attempting the rest. Record actual peak
+concurrency, capacity refusals and any other failure. For each scenario, use
+one JSONL row per viewer attempt with `result` set to `admitted`,
+`at_capacity`, `failed` or `not_run`. For admitted views, use arrays of
+actual observations for `first_frame_ms`, `input_to_render_ms`, `fps`,
+`mbps`, `credits_in_flight` and `input_queue_depth`. Omit a field when the
+instrument is unavailable.
+
+```sh
+python3 tools/testing/remote-support-ha-lab.py summarize --viewers ./viewer-attempts.jsonl \
+  --attempts 10 --profile 50ms-5mbit --output ./viewer-summary.json
+```
+
+For the eight-hour soak, use `--seconds 28800 --interval 15` on the host
+samplers. Keep the intended concurrency with fresh consent whenever a view
+expires. Record resource trends and reclamation after each fault and after
+the last session. Retain actual measured rows alongside PASS, FAIL or NOT RUN
+for each case and publish sanitized summaries in the acceptance tracker.
+[Remote Support acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
+
 ## RatelDesk connections
 
 Use [RatelDesk pairing](../integrations/rateldesk-pairing.md) to generate a code,
