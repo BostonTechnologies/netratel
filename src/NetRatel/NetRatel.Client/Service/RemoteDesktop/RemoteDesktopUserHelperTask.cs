@@ -2,6 +2,7 @@ using NetRatel.Client.Service.Logging;
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -18,6 +19,10 @@ internal static class RemoteDesktopUserHelperConstants
     public const string TaskName = "NetRatel.RemoteDesktop.UserHelper";
     public const string RunValueName = "NetRatel.RemoteDesktop.UserHelper";
     private const string RegistrationCommand = "--register-remote-desktop-helper-task";
+    private const string LegacyServiceOverride = "NETRATEL_REMOTE_DESKTOP_POC_ENABLED=";
+
+    internal static string[] WithoutLegacyServiceOverride(string[] values) =>
+        values.Where(value => !value.StartsWith(LegacyServiceOverride, StringComparison.OrdinalIgnoreCase)).ToArray();
 
     internal static readonly string[] RetiredCommands =
     [
@@ -37,6 +42,7 @@ internal static class RemoteDesktopUserHelperConstants
 [SupportedOSPlatform("windows")]
 internal sealed class RemoteDesktopUserHelperTask
 {
+    private const string ClientServiceKey = @"SYSTEM\CurrentControlSet\Services\NetRatel.Client";
     private const uint ErrorFileNotFound = 0x80070002;
     private const uint SchedulerUnknownObject = 0x8004130F;
     private readonly string _commandLauncherPath;
@@ -66,6 +72,11 @@ internal sealed class RemoteDesktopUserHelperTask
     {
         if (!OperatingSystem.IsWindows()) return;
         var helper = new RemoteDesktopUserHelperTask();
+        try { RetireLegacyServiceOverride(); }
+        catch (Exception error)
+        {
+            LogManager.WriteLog($"[RemoteDesktop] Unable to retire the POC service override ({error.GetType().Name}).");
+        }
         try { UnregisterLegacyTask(); }
         catch (Exception ex) { LogManager.WriteLog($"[RemoteDesktop] Unable to retire POC task: {ex.Message}"); }
 
@@ -97,6 +108,17 @@ internal sealed class RemoteDesktopUserHelperTask
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { LogManager.WriteLog($"[RemoteDesktop] POC helper process cleanup unavailable: {ex.Message}"); }
+    }
+
+    private static void RetireLegacyServiceOverride()
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(ClientServiceKey, writable: true);
+        if (key?.GetValue("Environment") is not string[] values) return;
+        var retained = RemoteDesktopUserHelperConstants.WithoutLegacyServiceOverride(values);
+        if (retained.Length == values.Length) return;
+        if (retained.Length == 0) key.DeleteValue("Environment", throwOnMissingValue: false);
+        else key.SetValue("Environment", retained, RegistryValueKind.MultiString);
+        LogManager.WriteLog("[RemoteDesktop] Retired the obsolete POC override from the Client service environment.");
     }
 
     private static void UnregisterLegacyTask()
