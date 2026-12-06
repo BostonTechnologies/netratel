@@ -148,6 +148,46 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
         Assert.Equal(RemoteSupportV3Disposition.CapacityReached, (await store.OpenAsync(beyondCapacity, token)).Disposition);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(10)]
+    [InlineData(25)]
+    [Trait("category", "manual-integration")]
+    public async Task Concurrent_lab_admission_reclaims_reservations(int attempts)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var services = await CreateStoreAsync(token);
+        var store = services.GetRequiredService<IRemoteSupportV3LifecycleStore>();
+        var now = await store.GetTimeAsync(token);
+        var policy = new RemoteSupportV3Policy(RemoteSupportAccessMode.ViewOnly);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var results = await Task.WhenAll(Enumerable.Range(100, attempts).Select(async tenant =>
+        {
+            var started = sw.Elapsed;
+            var result = await store.OpenAsync(Candidate(Request() with { TenantId = tenant }, now, policy), token);
+            return (Result: result, Milliseconds: (sw.Elapsed - started).TotalMilliseconds);
+        }));
+        var admitted = Math.Min(attempts, RemoteSupportV3Session.MaximumActiveSessions);
+        Assert.Equal(admitted, results.Count(row => row.Result.Disposition == RemoteSupportV3Disposition.Applied));
+        Assert.Equal(attempts - admitted, results.Count(row => row.Result.Disposition == RemoteSupportV3Disposition.CapacityReached));
+        var timings = results.Select(row => row.Milliseconds).Order().ToArray();
+        var p50 = timings[(int)Math.Ceiling(timings.Length * .50) - 1];
+        var p95 = timings[(int)Math.Ceiling(timings.Length * .95) - 1];
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"PostgreSQL admission only, attempts={attempts} admitted={admitted} p50_ms={p50:F2} p95_ms={p95:F2}");
+
+        foreach (var result in results.Where(row => row.Result.Disposition == RemoteSupportV3Disposition.Applied))
+        {
+            var session = Assert.IsType<RemoteSupportV3Session>(result.Result.Session);
+            var stop = new StopRemoteSupportV3(session.Key, Guid.NewGuid(), session.Operator);
+            var ended = RemoteSupportV3Transitions.Apply(session, stop, await store.GetTimeAsync(token), policy);
+            Assert.NotNull(ended);
+            Assert.Equal(RemoteSupportV3Disposition.Applied, (await store.CommitAsync(ended, token)).Disposition);
+        }
+        var replacement = await store.OpenAsync(Candidate(Request() with { TenantId = 100 }, await store.GetTimeAsync(token), policy), token);
+        Assert.Equal(RemoteSupportV3Disposition.Applied, replacement.Disposition);
+    }
+
     [Fact]
     public async Task Concurrent_reservation_and_lifecycle_commit_each_have_one_winner()
     {
