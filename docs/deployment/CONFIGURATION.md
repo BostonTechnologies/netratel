@@ -331,10 +331,10 @@ before enabling attended support in the tenant editor. The legacy HTTP surface
 returns HTTP 410 with `remote_support_upgrade_required`. V2 streaming gRPC
 services are unsupported.
 
-Remove the obsolete `RemoteSupport:Ice` and `RemoteSupport:Handover` settings and the
-`NETRATEL_REMOTE_DESKTOP_POC_ENABLED` service environment override. The
-installed Client removes its legacy helper startup entries and WebRTC firewall
-rules tied to the installed Client executable. Review and retire any external
+Remove the obsolete `RemoteSupport:Ice` and `RemoteSupport:Handover` deployment settings.
+The installed Client retires its own `NETRATEL_REMOTE_DESKTOP_POC_ENABLED`
+service override, legacy helper startup entries and WebRTC firewall rules tied
+to the installed Client executable. Review and retire any external
 Coturn service or credentials through your deployment's change process.
 Historical session and audit rows stay in PostgreSQL.
 
@@ -342,6 +342,40 @@ For rollback, disable Remote Support for the relevant tenants and devices.
 Clear the legacy POC environment override before starting the older Client.
 Use the previous completed release's digest-pinned images, retain the additive
 database migrations and follow the established Client rollback process.
+
+#### Installed Windows migration acceptance
+
+Use disposable Windows snapshots, an isolated tenant and separate approved
+Web/API installations. Retrieve the actual Windows x64 archives and
+`SHA256SUMS` from beta.29, beta.30, the latest completed baseline and the
+candidate. Verify each downloaded archive and record its release, source,
+digest and Windows edition/build. Install from the generated enrollment
+installer or approved update workflow. For the local archive repair path,
+follow the [verified Windows archive procedure](../client/CLIENT.md#recover-an-enrolled-windows-client-from-a-verified-archive).
+
+From elevated Windows PowerShell and the matching source tree's
+`tools/testing` directory, use the inventory script before and after each
+upgrade, repeated start, rollback and uninstall. Start a clean evidence file
+for each case. The output lists owned legacy resource counts and service
+measurements.
+
+```powershell
+.\inspect-remote-support-migration.ps1 -Phase legacy -OutputPath .\before-upgrade.json
+.\inspect-remote-support-migration.ps1 -Phase upgraded -OutputPath .\after-upgrade.json
+```
+
+| Case | Installed acceptance |
+| --- | --- |
+| Fresh installation | Enroll the candidate on a pristine image. Verify normal presence, terminal, file listing and a benign job. With support enabled only for the test device, exercise view, real input and End. Record that no legacy task, Run value, launcher, process, owned firewall rule or service override appears. |
+| Published upgrade | Start from a separate installed snapshot for each actual beta.29, beta.30 and latest baseline archive. Capture the legacy inventory, upgrade with the normal approval workflow, and compare service identity, enrollment, cleanup and the historical audit. Restart once more and verify cleanup is idempotent. An old snapshot with no legacy resources cannot establish their reclamation. |
+| Mixed versions | Test old Client with candidate API/Web and candidate Client with the latest baseline API/Web on separate snapshots. Record expected availability and exact readiness reason. Run the independent Client capabilities in each direction. Check that retired routes still report the supported upgrade requirement. |
+| Uninstall and rollback | Uninstall only the disposable Client using [Client offboarding](../client/CLIENT.md#native-uninstall-eligibility-and-acceptance) and verify service and helper removal plus retained server audit. In a separate snapshot, disable Remote Support and use the installed rollback path with the verified prior archive. Verify enrollment continuity, independent capabilities and the disabled legacy POC. |
+| Resource comparison | Record the launch request time and first authenticated presence, then take two idle samples at least 60 seconds apart for every baseline and candidate. Compare startup elapsed time, working set and the difference in CPU seconds. After a support session check that helpers and pipes return to baseline. |
+
+Record PASS, FAIL or NOT RUN per installed artifact and case. Preserve database
+migrations and historical audit entries across the exercise. Use the deployment's
+separate change process for external services and secrets.
+[Migration acceptance issue](https://github.com/BostonTechnologies/netratel/issues/1024)
 
 ### Attended keyboard and mouse control
 
