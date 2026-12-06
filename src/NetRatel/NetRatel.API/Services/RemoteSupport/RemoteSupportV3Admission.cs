@@ -124,17 +124,9 @@ internal sealed class RemoteSupportV3Admission(
 
     public async Task<bool> IsAuthorizedAsync(RemoteSupportV3Login login, ClientKey client, CancellationToken ct)
     {
-        if (login.ExpiresAtUtc <= clock.GetUtcNow())
-            return false;
-
         await using var scope = scopeFactory.CreateAsyncScope();
         var services = scope.ServiceProvider;
-        if (login.Principal.HasClaim("auth_mode", "local"))
-        {
-            var users = services.GetRequiredService<UserManager<LocalUser>>();
-            var user = await users.FindByIdAsync(login.Operator.Subject).ConfigureAwait(false);
-            if (user is null || !LocalSessionValidator.IsValid(login.Principal, user)) return false;
-        }
+        if (!await IsCurrentLoginAsync(login, services).ConfigureAwait(false)) return false;
 
         var access = services.GetRequiredService<IEffectiveAccessService>();
         var permitted = await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupport, client.TenantId, ct)
@@ -150,6 +142,30 @@ internal sealed class RemoteSupportV3Admission(
                 agent.Status == AgentStatus.Active && agent.RevokedAtUtc == null && agent.DeletedAtUtc == null &&
                 agent.SupersededByAgentId == null && tenant.DeletedAtUtc == null
             select agent.Id).AnyAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<RemoteSupportV3Login?> ReadTenantAdministratorAsync(HttpContext http, int tenantId, CancellationToken ct)
+    {
+        if (tenantId <= 0 || await ReadLoginAsync(http).ConfigureAwait(false) is not { } login) return null;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        if (!await IsCurrentLoginAsync(login, services).ConfigureAwait(false)) return null;
+        var access = services.GetRequiredService<IEffectiveAccessService>();
+        if (!await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupport, tenantId, ct).ConfigureAwait(false) ||
+            !await access.AuthorizeAsync(login.Principal, NetRatelPermissions.TenantAdministration, tenantId, ct).ConfigureAwait(false))
+            return null;
+        var db = services.GetRequiredService<OrchestratorDbContext>();
+        return await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId && row.DeletedAtUtc == null, ct)
+            .ConfigureAwait(false) ? login : null;
+    }
+
+    private async Task<bool> IsCurrentLoginAsync(RemoteSupportV3Login login, IServiceProvider services)
+    {
+        if (login.ExpiresAtUtc <= clock.GetUtcNow()) return false;
+        if (!login.Principal.HasClaim("auth_mode", "local")) return true;
+        var users = services.GetRequiredService<UserManager<LocalUser>>();
+        var user = await users.FindByIdAsync(login.Operator.Subject).ConfigureAwait(false);
+        return user is not null && LocalSessionValidator.IsValid(login.Principal, user);
     }
 
     public Task<string?> ControlPolicyBlockerAsync(ClientKey client, CancellationToken ct) =>

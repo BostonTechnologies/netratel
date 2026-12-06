@@ -194,6 +194,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 var sequence = checked(previous + 1);
                 using var progress = CancellationTokenSource.CreateLinkedTokenSource(active.Token);
                 progress.CancelAfter(rendered ? FrameProgressTimeout : FirstFrameTimeout);
+                RemoteSupportV3Diagnostics.RenderCredits.Add(1, new KeyValuePair<string, object?>("stage", "issued"));
                 var requested = clock.GetTimestamp();
                 var qualitySelection = flow.Quality;
                 var quality = qualitySelection == RemoteSupportV3Quality.Automatic
@@ -251,6 +252,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 await socket.SendAsync(frame.Jpeg.Memory, WebSocketMessageType.Binary, true, progress.Token).ConfigureAwait(false);
                 if (await acknowledgement.WaitAsync(progress.Token).ConfigureAwait(false))
                 {
+                    RemoteSupportV3Diagnostics.RenderCredits.Add(1, new KeyValuePair<string, object?>("stage", "rendered"));
                     renderAckMs = (uint)clock.GetElapsedTime(sending).TotalMilliseconds;
                     lastRenderedJpegDigest = jpegDigest;
                     lastRenderedAt = clock.GetTimestamp();

@@ -265,6 +265,38 @@ local Stop, a helper crash and a forced control stream failure. Verify that
 presence, jobs, terminal and file operations continue and that Windows reclaims
 the helper after each session. [Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902)
 
+#### Session administration and monitoring
+
+Open the tenant's **Remote Support** settings and choose **Support sessions**.
+Search the active inventory or the terminal history by session or Client ID.
+Choose **End session** and confirm to revoke the view and control grant.
+The operation requires human `remote-support.access` and tenant administration
+in the selected tenant. A tenant administrator can also use the documented
+session endpoints in the Remote Support group of the API reference. Those
+endpoints support state and time filters. Local account mutations require the
+same account-request header as other interactive Remote Support mutations.
+
+Terminal history covers 30 days. The API periodically clears expired request
+text and Windows/login/connection bindings from terminal session records.
+It retains durable session summaries and audit events. The tenant inventory
+contains lifecycle metadata, with no request text, logon fingerprint, grants,
+image bytes or input contents. Correlate protected browser, API and Client
+diagnostics locally using the session reference and, for control, the grant
+reference. Share the redacted Client export, case timestamps and safe reason
+codes through the approved support channel.
+
+Use the `NetRatel` meter in the deployed OpenTelemetry collector. The
+`netratel.remote_support.v3.` instruments use bounded stage, plane,
+action and outcome labels. Compare the following with the deployment's
+idle and active baselines by replica.
+
+| Signal | Investigation |
+| --- | --- |
+| `active_views`, `active_replica_forwards`, and `admission` capacity refusals | Inspect concurrent views, media and priority budgets and the tenant and instance limits alongside process CPU, memory and open descriptor counts. Sustained priority refusal while media is busy warrants a separate relay and capacity review. |
+| `render_credits`, `abandoned_frames`, `capture_roundtrip`, `render_roundtrip` and `first_render` | Compare issued and rendered credits with duplicate suppression and background abandonment. Sustained p95 first-render above five seconds after consent with the helper ready warrants checks of Client capture, WAN and browser paint. |
+| `input_outcomes` and `input_roundtrip` | Compare successful native insertions, no-ops and refusals. Check focus/render age for stale frames and target logon/desktop/integrity for native refusals. Activation and heartbeat acknowledgements are separate. Measure application response using the fixture. |
+| `route_changes` and relay peer-unavailable refusals | Correlate renewal failures and replacement acquisitions with private peer TLS, PostgreSQL reachability and Client admission. Verify fresh consent and frame after owner replacement. |
+
 #### Native Windows input acceptance
 
 Use a disposable Windows target with the installed Client and a separate

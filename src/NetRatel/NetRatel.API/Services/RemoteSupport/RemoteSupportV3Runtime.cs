@@ -102,9 +102,14 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                 }
             }
 
-            if (!CanAdmit(edge.Client.TenantId)) return new(RemoteSupportV3Disposition.CapacityReached);
+            if (!CanAdmit(edge.Client.TenantId))
+            {
+                RecordViewCapacity();
+                return new(RemoteSupportV3Disposition.CapacityReached);
+            }
             var result = await authority.OpenAsync(new(edge.Client.TenantId, edge.Client.AgentId, request.RequestId, login.Operator,
                 edge.Agent, selected, request.Reason) { ManagedDesktopEnrollmentId = enrolled?.Id }, ct).ConfigureAwait(false);
+            if (result.Disposition == RemoteSupportV3Disposition.CapacityReached) RecordViewCapacity();
             if (result is not { Disposition: RemoteSupportV3Disposition.Applied, Session: { } opened })
                 return result;
 
@@ -231,8 +236,14 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
         return result.Session;
     }
 
-    public Task<RemoteSupportV3Result> RouteAsync(RemoteSupportV3LocalView view, long epoch, RemoteSupportV3RelayAction action, CancellationToken ct) =>
-        authority.ChangeAsync(new RemoteSupportV3RelayChange(view.Session.Key, Guid.NewGuid(), _ownerId, epoch, action), ct);
+    public async Task<RemoteSupportV3Result> RouteAsync(RemoteSupportV3LocalView view, long epoch, RemoteSupportV3RelayAction action, CancellationToken ct)
+    {
+        var result = await authority.ChangeAsync(new RemoteSupportV3RelayChange(view.Session.Key, Guid.NewGuid(), _ownerId, epoch, action), ct)
+            .ConfigureAwait(false);
+        RemoteSupportV3Diagnostics.RouteChanges.Add(1, new KeyValuePair<string, object?>("action", action.ToString()),
+            new KeyValuePair<string, object?>("outcome", result.Disposition.ToString()));
+        return result;
+    }
 
     public async Task DisconnectAsync(RemoteSupportV3LocalView view, RemoteSupportV3ViewerAttachment attachment)
     {
@@ -272,6 +283,9 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     private bool CanAdmit(int tenantId) =>
         _views.Count < RemoteSupportV3Session.MaximumActiveSessions &&
         _views.Keys.Count(key => key.TenantId == tenantId) < RemoteSupportV3Session.MaximumActiveSessionsPerTenant;
+
+    private static void RecordViewCapacity() => RemoteSupportV3Diagnostics.Admission.Add(1,
+        new KeyValuePair<string, object?>("plane", "view"), new KeyValuePair<string, object?>("outcome", "capacity"));
 
     private async Task OwnViewAsync(RemoteSupportV3LocalView view)
     {

@@ -169,7 +169,7 @@ internal static class AgentRemoteSupportV3Endpoints
         if (login is null) return Results.Forbid();
         if (search is { Length: > 120 }) return Failure("invalid_history_search", StatusCodes.Status400BadRequest);
 
-        var from = clock.GetUtcNow().AddDays(-30);
+        var from = clock.GetUtcNow().Subtract(RemoteSupportV3Session.MetadataRetention);
         if (since is { } requested && requested > from) from = requested;
         var sessions = db.RemoteSupportSessions.AsNoTracking().Where(row => row.TenantId == tenantId && row.AgentId == agentId &&
             row.ContractVersion == RemoteSupportV3Session.ContractVersion && row.CreatedAtUtc >= from);

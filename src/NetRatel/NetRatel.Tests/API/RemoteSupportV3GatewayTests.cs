@@ -49,6 +49,66 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
     ];
 
     [Fact]
+    public async Task TenantAdministrationCanTerminateAnotherLoginWithoutDisclosingSessionPayloads()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(TenantId, Guid.NewGuid());
+        var agent = new RemoteSupportV3Agent(Guid.NewGuid(), 3);
+        using var system = ActorSystem.Create("remote-support-administration");
+        await using var app = await BuildAppAsync(client, agent, system, ct, RemoteSupportAccessMode.AttendedControl);
+        var authority = app.Services.GetRequiredService<IRemoteSupportV3Authority>();
+        var opened = await authority.OpenAsync(new(client.TenantId, client.AgentId, Guid.NewGuid(),
+            new("fixture-owner", "original-login"), agent, new(2, new string('A', 64), 1), "private request text"), ct);
+        var session = Assert.IsType<RemoteSupportV3Session>(opened.Session);
+        var path = $"/api/v2/tenants/{client.TenantId}/remote-support/v3/sessions";
+        using var http = app.GetTestClient();
+        var request = new RemoteSupportV3TerminateRequest(Guid.NewGuid());
+        http.DefaultRequestHeaders.Add("X-Test-Login", "support-only");
+        using (var denied = await http.PostAsJsonAsync($"{path}/{session.Key.RemoteSupportSessionId:D}/terminate", request, ct))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        http.DefaultRequestHeaders.Remove("X-Test-Login");
+        http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+        using (var otherTenant = await http.GetAsync(path.Replace($"/{client.TenantId}/", $"/{client.TenantId + 1}/"), ct))
+            Assert.Equal(HttpStatusCode.Forbidden, otherTenant.StatusCode);
+
+        using var inventory = await http.GetAsync($"{path}?state=awaitingconsent&agentId={client.AgentId:D}", ct);
+        inventory.EnsureSuccessStatusCode();
+        var active = Assert.Single((await inventory.Content.ReadFromJsonAsync<RemoteSupportV3SessionAdministrationEntry[]>(ct))!);
+        Assert.Equal(session.Key.RemoteSupportSessionId, active.SessionId);
+        var body = await inventory.Content.ReadAsStringAsync(ct);
+        Assert.DoesNotContain("private request text", body);
+        Assert.DoesNotContain("original-login", body);
+        Assert.DoesNotContain(session.Target.LogonFingerprint, body);
+
+        var terminate = $"{path}/{active.SessionId:D}/terminate";
+        using (var stopped = await http.PostAsJsonAsync(terminate, request, ct))
+            Assert.Equal(HttpStatusCode.NoContent, stopped.StatusCode);
+        using (var replay = await http.PostAsJsonAsync(terminate, request, ct))
+            Assert.Equal(HttpStatusCode.NoContent, replay.StatusCode);
+        Assert.Empty((await http.GetFromJsonAsync<RemoteSupportV3SessionAdministrationEntry[]>(path, ct))!);
+        var ended = Assert.Single((await http.GetFromJsonAsync<RemoteSupportV3SessionAdministrationEntry[]>(
+            $"{path}?history=true&sessionId={active.SessionId:D}", ct))!);
+        Assert.Equal("administrator_stop", ended.ReasonCode);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var cutoff = DateTimeOffset.UtcNow.Subtract(RemoteSupportV3Session.MetadataRetention);
+        Assert.Equal(0, await RemoteSupportV3MetadataRetention.TrimBatchAsync(db, cutoff, ct));
+        await db.RemoteSupportSessions.Where(row => row.Id == active.SessionId)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.TerminalAtUtc, cutoff.AddDays(-1)), ct);
+        Assert.Equal(1, await RemoteSupportV3MetadataRetention.TrimBatchAsync(db, cutoff, ct));
+        Assert.Equal(0, await RemoteSupportV3MetadataRetention.TrimBatchAsync(db, cutoff, ct));
+        var retained = await db.RemoteSupportSessions.AsNoTracking().SingleAsync(row => row.Id == active.SessionId, ct);
+        Assert.Null(retained.V3LogonFingerprint);
+        Assert.Null(retained.V3RequestReason);
+        Assert.Equal("administrator_stop", retained.TerminalReasonCode);
+        var audit = await db.RemoteSupportAuditEvents.SingleAsync(row => row.RemoteSupportSessionId == active.SessionId &&
+            row.RequestId == request.RequestId, ct);
+        Assert.Equal("administrator", audit.ActorKind);
+        Assert.Null(await app.Services.GetRequiredService<IRemoteSupportV3LifecycleStore>().GetAsync(session.Key, ct));
+    }
+
+    [Fact]
     public async Task All_devices_and_selected_devices_apply_the_saved_tenant_scope()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -951,6 +1011,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         app.UseAuthorization();
         if (replica is not null) app.Use(app.Services.GetRequiredService<RemoteSupportV3ReplicaRelay>().InvokeAsync);
         app.MapAgentRemoteSupportV3Endpoints();
+        app.MapRemoteSupportSessionAdministration();
         app.MapRemoteSupportSettingsEndpoints();
         app.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
         app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess")
@@ -982,6 +1043,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult(principal.HasClaim("sub", "test-operator") && tenantId == TenantId &&
                 (permission == NetRatelPermissions.RemoteSupport || permission == NetRatelPermissions.RemoteSupportControl && AllowControl ||
+                    permission == NetRatelPermissions.TenantAdministration && principal.HasClaim("sid", OperatorSession) ||
                     permission == NetRatelPermissions.RemoteSupportManagedDesktop && AllowManagedDesktop ||
                     permission == NetRatelPermissions.RemoteSupportManagedDesktopControl && AllowManagedDesktopControl));
 
