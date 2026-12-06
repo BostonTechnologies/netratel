@@ -123,6 +123,7 @@ message RemoteSupportV3AgentMedia {
 message RemoteSupportV3MediaHello {
   RemoteSupportV3Presence presence = 1;
   RemoteSupportV3MediaGrant route = 2;
+  bool display_selection = 3;
 }
 
 message RemoteSupportV3Jpeg {
@@ -133,12 +134,32 @@ message RemoteSupportV3Jpeg {
   int64 captured_unix_ms = 5;
   bytes jpeg = 6;
   int64 display_generation = 7;
+  RemoteSupportV3DisplayTopology display_topology = 8;
 }
 
 message RemoteSupportV3RenderCredit {
   int64 route_epoch = 1;
   int64 sequence = 2;
   uint32 quality = 3;
+  // Presence negotiates topology metadata. Zero ID and generation keep the current display.
+  RemoteSupportV3DisplaySelection display = 4;
+}
+
+message RemoteSupportV3DisplaySelection {
+  int64 generation = 1;
+  uint32 id = 2;
+}
+
+message RemoteSupportV3DisplayTopology {
+  uint32 active_id = 1;
+  repeated RemoteSupportV3Display displays = 2;
+}
+
+message RemoteSupportV3Display {
+  uint32 id = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  bool primary = 4;
 }
 
 message RemoteSupportV3InputOffer {

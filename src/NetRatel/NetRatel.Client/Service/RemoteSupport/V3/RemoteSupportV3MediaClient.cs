@@ -35,7 +35,8 @@ internal static class RemoteSupportV3MediaClient
         using var call = client.Connect(RemoteSupportV3Client.RpcHeaders(presence, accessToken), cancellationToken: ct);
         await call.RequestStream.WriteAsync(new RemoteSupportV3AgentMedia
         {
-            Hello = new() { Presence = RemoteSupportV3Client.ToHello(presence, managedDesktop), Route = grant }
+            Hello = new() { Presence = RemoteSupportV3Client.ToHello(presence, managedDesktop), Route = grant,
+                DisplaySelection = !managedDesktop }
         }, ct).ConfigureAwait(false);
 
         await RunCaptureStreamAsync(grant.RouteEpoch, capture, targetIsCurrent,
@@ -90,7 +91,7 @@ internal static class RemoteSupportV3MediaClient
         var header = new byte[WindowsSupportViewPipe.FrameHeaderBytes];
         if (credit.Quality > (uint)RemoteSupportV3Quality.HighClarity)
             throw new IOException("Invalid capture quality.");
-        await pipe.WriteAsync(new[] { (byte)(WindowsSupportViewPipe.Capture + credit.Quality) }, ct).ConfigureAwait(false);
+        await WriteCaptureCreditAsync(pipe, credit, ct).ConfigureAwait(false);
         await pipe.ReadExactlyAsync(header, ct).ConfigureAwait(false);
         var length = BinaryPrimitives.ReadInt32LittleEndian(header);
         var width = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4));
@@ -98,6 +99,7 @@ internal static class RemoteSupportV3MediaClient
         if (length is <= 0 or > RemoteSupportV3Protocol.MaximumFrameBytes || !RemoteSupportV3Protocol.ValidDimensions(width, height))
             throw new IOException("The snapshot exceeds its negotiated bounds.");
 
+        var (generation, topology) = await ReadDisplayAsync(pipe, credit.Display is not null, ct).ConfigureAwait(false);
         var jpeg = new byte[length];
         await pipe.ReadExactlyAsync(jpeg, ct).ConfigureAwait(false);
         return new()
@@ -107,8 +109,42 @@ internal static class RemoteSupportV3MediaClient
             Width = width,
             Height = height,
             CapturedUnixMs = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(12)),
-            DisplayGeneration = 1,
+            DisplayGeneration = generation,
+            DisplayTopology = topology,
             Jpeg = UnsafeByteOperations.UnsafeWrap(jpeg)
         };
+    }
+
+    private static async Task WriteCaptureCreditAsync(Stream pipe, RemoteSupportV3RenderCredit credit, CancellationToken ct)
+    {
+        var quality = (byte)(WindowsSupportViewPipe.Capture + credit.Quality);
+        if (credit.Display is not { } display)
+        {
+            await pipe.WriteAsync(new[] { quality }, ct).ConfigureAwait(false);
+            return;
+        }
+        if (display.Generation < 0 || display.Id > RemoteSupportV3Protocol.MaximumDisplays ||
+            (display.Generation == 0) != (display.Id == 0))
+            throw new IOException("The requested display selection is invalid.");
+        var packet = new byte[1 + WindowsSupportViewPipe.DisplayExtensionBytes];
+        packet[0] = (byte)(quality | WindowsSupportViewPipe.DisplayCreditFlag);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(1), display.Generation);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(9), display.Id);
+        await pipe.WriteAsync(packet, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<(long Generation, RemoteSupportV3DisplayTopology? Topology)> ReadDisplayAsync(Stream pipe,
+        bool negotiated, CancellationToken ct)
+    {
+        if (!negotiated) return (1, null);
+        var extension = new byte[WindowsSupportViewPipe.DisplayExtensionBytes];
+        await pipe.ReadExactlyAsync(extension, ct).ConfigureAwait(false);
+        var generation = BinaryPrimitives.ReadInt64LittleEndian(extension);
+        var length = BinaryPrimitives.ReadInt32LittleEndian(extension.AsSpan(8));
+        if (generation <= 0 || length is <= 0 or > RemoteSupportV3Protocol.MaximumDisplayTopologyBytes)
+            throw new IOException("The display topology exceeds its negotiated bounds.");
+        var metadata = new byte[length];
+        await pipe.ReadExactlyAsync(metadata, ct).ConfigureAwait(false);
+        return (generation, RemoteSupportV3DisplayTopology.Parser.ParseFrom(metadata));
     }
 }

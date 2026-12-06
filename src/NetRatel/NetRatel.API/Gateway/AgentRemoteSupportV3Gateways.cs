@@ -210,7 +210,7 @@ internal sealed class AgentRemoteSupportV3MediaGatewayService(RemoteSupportV3Run
         }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(authentication.Token, attachment.MediaToken);
-        var stream = new RemoteSupportV3AgentMediaConnection(input, output, stop.Token);
+        var stream = new RemoteSupportV3AgentMediaConnection(input, output, stop.Token, hello.DisplaySelection);
         if (!attachment.Media.TrySetResult(stream))
             throw new RpcException(new(StatusCode.PermissionDenied, "Remote Support media attachment refused."));
 

@@ -5,6 +5,9 @@ public static class RemoteSupportV3Protocol
     public const int Version = 3;
     public const string ViewCapability = "remote-support-v3-view";
     public const int MaximumTargets = 32;
+    public const int MaximumDisplays = 16;
+    public const int MaximumPhysicalDisplayDimension = 16384;
+    public const int MaximumDisplayTopologyBytes = 512;
     public const int MaximumLabelLength = 120;
     public const int MaximumReasonLength = 256;
     public const int MaximumControlBytes = 16 * 1024;

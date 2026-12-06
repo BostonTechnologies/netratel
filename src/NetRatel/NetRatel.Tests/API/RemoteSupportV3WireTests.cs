@@ -92,6 +92,13 @@ public sealed class RemoteSupportV3WireTests
         jpeg[9] = 0x30;
         forged.Jpeg = ByteString.CopyFrom(jpeg);
         Assert.False(RemoteSupportV3MediaWire.Accepts(forged, 7, 3));
+
+        valid.DisplayGeneration = 2;
+        valid.DisplayTopology = Topology(active: 2);
+        Assert.False(RemoteSupportV3MediaWire.Accepts(valid, 7, 3));
+        Assert.True(RemoteSupportV3MediaWire.Accepts(valid, 7, 3, displaySelection: true));
+        valid.DisplayTopology.Displays[1].Id = 1;
+        Assert.False(RemoteSupportV3MediaWire.Accepts(valid, 7, 3, displaySelection: true));
     }
 
     [Fact]
@@ -186,6 +193,56 @@ public sealed class RemoteSupportV3WireTests
         flow.Receive(ack);
         Assert.True(await pending);
     }
+
+    [Fact]
+    public async Task DisplayChangeRequiresFreshRenderAndRejectsPriorDisplayInput()
+    {
+        var flow = new RemoteSupportV3ViewerFlow();
+        flow.ObserveTopology(1, Topology(active: 1));
+        var first = flow.ExpectRender(0, 7, 1, 21, 1)!;
+        var ack = new byte[RemoteSupportV3Protocol.AckBytes];
+        "NRA3"u8.CopyTo(ack);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(4), 7);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(12), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(20), 21);
+        flow.Receive(ack);
+        Assert.True(await first);
+        var input = new RemoteSupportV3Input(1, 1, 1, 0, 0, 0, 0, RemoteSupportV3InputKind.Move);
+        Assert.True(flow.AllowsInput(input));
+        var pending = flow.ExpectRender(0, 7, 2, 22, 1)!;
+        var selection = new byte[24];
+        "NRL3"u8.CopyTo(selection);
+        BinaryPrimitives.WriteInt64LittleEndian(selection.AsSpan(4), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(selection.AsSpan(12), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(selection.AsSpan(20), 2);
+        flow.Receive(selection);
+        Assert.False(await pending);
+        Assert.False(flow.AllowsInput(input));
+        Assert.Equal(new RemoteSupportV3DisplaySelection { Generation = 1, Id = 2 }, flow.TakeDisplaySelection(1));
+        Assert.Equal(0u, flow.TakeDisplaySelection(1).Id);
+
+        flow.ObserveTopology(2, Topology(active: 2));
+        var switched = flow.ExpectRender(1, 7, 3, 23, 2)!;
+        var updated = input with { RenderedSequence = 3, DisplayGeneration = 2 };
+        Assert.False(flow.AllowsInput(updated));
+        Assert.Throws<IOException>(() => flow.Receive(ack));
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(12), 3);
+        BinaryPrimitives.WriteInt64LittleEndian(ack.AsSpan(20), 23);
+        flow.Receive(ack);
+        Assert.True(await switched);
+        Assert.True(flow.AllowsInput(updated));
+        Assert.False(flow.AllowsInput(input));
+    }
+
+    private static RemoteSupportV3DisplayTopology Topology(uint active) => new()
+    {
+        ActiveId = active,
+        Displays =
+        {
+            new RemoteSupportV3Display { Id = 1, Primary = true, Width = 1920, Height = 1080 },
+            new RemoteSupportV3Display { Id = 2, Width = 1440, Height = 2560 }
+        }
+    };
 
     private static RemoteSupportV3LocalView CreateView(ManualClock clock, RemoteSupportV3Operator login, CancellationToken ct)
     {

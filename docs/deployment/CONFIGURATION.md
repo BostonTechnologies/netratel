@@ -323,6 +323,30 @@ The exporter assigns report-local aliases to session and grant IDs. Keep the
 original service log protected and share the JSON through the approved support
 channel. [Native acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
 
+#### Native mixed-display acceptance
+
+Use the same installed attended setup and run the input fixture on the target.
+Arrange a second monitor left of or above the primary with a different
+resolution and scaling setting. Include a portrait rotation. The local view
+prompt shows the number of displays covered by consent. The viewer's
+**Display** selector shows each available approved display and its physical
+resolution. Older Clients and enrolled dedicated desktops use primary-display
+viewing.
+
+| Scenario | Procedure and expected observation |
+| --- | --- |
+| Selection and coordinates | Place the fixture near the corners and centre of each monitor. Switch displays and check all four quality profiles and fit/zoom modes, including immersive fullscreen. Confirm clicks, drag release, wheel and keyboard input reach the intended fixture after the new frame paints and control resumes. Compare the fixture counters with the viewer diagnostics. |
+| Topology changes | During an active view, rotate or resize the selected display and change its DPI. Confirm the same display remains selected and old coordinates have no effect. Unplug the active secondary display. The view should fall back to the approved primary and require a fresh render. Reconnect the original display and check that its ID is unchanged in the same view. |
+| Consent boundary | Attach a different monitor after approval and confirm it stays out of the list. Remove the selected display with no approved primary available and verify the view closes. Request fresh consent to include newly connected displays. |
+| Held input and stall | Hold a test button or key while switching displays or hotplugging the active display. Check held-state release on the target. During a stalled or backgrounded render, check that no input reaches the target until a fresh frame is acknowledged. Request control again if a topology change ended the grant. |
+
+Record PASS, FAIL or NOT RUN per case with the installed artifact digest,
+Windows build, console/RDP mode, monitor arrangement, scaling, rotation, profile
+and frame/acknowledgement timings. Run static, scrolling and video workloads
+with the same fixture and collect render FPS, capture time, bandwidth and Client
+CPU and memory. Share sanitized measurements and the administrative diagnostic
+export. [Display topology issue](https://github.com/BostonTechnologies/netratel/issues/1015)
+
 ### Upgrade from Remote Support V2
 
 Upgrade Web, API and the Windows Client together. Older Clients can retain

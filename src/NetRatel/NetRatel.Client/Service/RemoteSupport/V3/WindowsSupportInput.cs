@@ -15,19 +15,33 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
     private readonly HashSet<ushort> _keys = [];
     private readonly HashSet<ushort> _buttons = [];
     private readonly uint? _integrity = WindowsSupportForegroundIntegrity.ReadCurrent();
+    private long _activeDisplayGeneration;
 
     public RemoteSupportV3InputOutcome Apply(RemoteSupportV3Input input)
     {
         if (input.Kind == RemoteSupportV3InputKind.Pause)
+        {
+            _activeDisplayGeneration = 0;
             return TryReleaseHeld() ? RemoteSupportV3InputOutcome.Lifecycle : RemoteSupportV3InputOutcome.HeldReleaseFailed;
+        }
 
-        try { capture.EnsureCurrent(); }
+        try { return capture.ApplyToCurrentDisplay(input, ApplyToDisplay); }
         catch (WindowsSupportDesktopUnavailableException) { return RemoteSupportV3InputOutcome.DesktopUnavailable; }
         catch (IOException) { return RemoteSupportV3InputOutcome.TargetChanged; }
+    }
+
+    private RemoteSupportV3InputOutcome ApplyToDisplay(RemoteSupportV3Input input, WindowsSupportDisplaySnapshot display)
+    {
+        if (input.Kind == RemoteSupportV3InputKind.Activate)
+        {
+            _activeDisplayGeneration = display.Generation;
+            return RemoteSupportV3InputOutcome.Lifecycle;
+        }
+        if (_activeDisplayGeneration != display.Generation) return RemoteSupportV3InputOutcome.TargetChanged;
+
         switch (input.Kind)
         {
             case RemoteSupportV3InputKind.Heartbeat:
-            case RemoteSupportV3InputKind.Activate:
                 return RemoteSupportV3InputOutcome.Lifecycle;
             case RemoteSupportV3InputKind.KeyDown:
                 if (_integrity is { } own && WindowsSupportForegroundIntegrity.ReadForeground() is { } foreground && foreground > own)
@@ -42,16 +56,16 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
                 break;
             case RemoteSupportV3InputKind.ButtonDown:
                 if (_buttons.Contains(input.Code)) return RemoteSupportV3InputOutcome.NoOp;
-                if (!TryInject(Pointer(input, down: true))) return RemoteSupportV3InputOutcome.NativeRefused;
+                if (!TryInject(Pointer(input, display, down: true))) return RemoteSupportV3InputOutcome.NativeRefused;
                 _buttons.Add(input.Code);
                 break;
             case RemoteSupportV3InputKind.ButtonUp:
                 if (!_buttons.Contains(input.Code)) return RemoteSupportV3InputOutcome.NoOp;
-                if (!TryInject(Pointer(input, down: false))) return RemoteSupportV3InputOutcome.NativeRefused;
+                if (!TryInject(Pointer(input, display, down: false))) return RemoteSupportV3InputOutcome.NativeRefused;
                 _buttons.Remove(input.Code);
                 break;
             default:
-                if (!TryInject(Pointer(input))) return RemoteSupportV3InputOutcome.NativeRefused;
+                if (!TryInject(Pointer(input, display))) return RemoteSupportV3InputOutcome.NativeRefused;
                 break;
         }
         return RemoteSupportV3InputOutcome.Injected;
@@ -85,7 +99,7 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
         }
     };
 
-    private static NativeInput Pointer(RemoteSupportV3Input input, bool? down = null)
+    private static NativeInput Pointer(RemoteSupportV3Input input, WindowsSupportDisplaySnapshot display, bool? down = null)
     {
         var (flags, data) = input.Kind switch
         {
@@ -94,9 +108,9 @@ internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisp
             _ when down.HasValue => Button(input.Code, down.Value),
             _ => (0u, 0u)
         };
-        // Without VIRTUALDESK, ABSOLUTE addresses the primary monitor, exactly
-        // the single display this provider captures and the operator can see.
-        return Mouse(input.X, input.Y, 0x8001u | flags, data);
+        if (display.Topology is null) return Mouse(input.X, input.Y, 0x8001u | flags, data);
+        var (x, y) = display.Display.Bounds.MapPointer(input.X, input.Y, display.Desktop);
+        return Mouse(x, y, 0xC001u | flags, data); // MOVE | ABSOLUTE | VIRTUALDESK
     }
 
     private static NativeInput ButtonRelease(ushort button)
