@@ -49,9 +49,11 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
         var client = GetClient(http, route.Agent);
         var media = route.Media ||
             http.WebSockets.IsWebSocketRequest && http.Request.Path.Value?.EndsWith("/viewer", StringComparison.Ordinal) == true;
+        var plane = new KeyValuePair<string, object?>("plane", media ? "media" : "priority");
         using var slot = (media ? _media : _priority).TryAcquire(client);
         if (slot is null)
         {
+            RemoteSupportV3Diagnostics.Admission.Add(1, plane, new KeyValuePair<string, object?>("outcome", "capacity"));
             http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             return;
         }
@@ -91,6 +93,7 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
         var transports = media ? _mediaTransports : _priorityTransports;
         if (privateIngress || location is null || !transports.TryGetValue(location.Replica, out var peer))
         {
+            RemoteSupportV3Diagnostics.Admission.Add(1, plane, new KeyValuePair<string, object?>("outcome", "peer_unavailable"));
             http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             return;
         }
@@ -98,7 +101,7 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
             bodyLimit.MaxRequestBodySize = route.Agent ? null : 4096;
 
-        var plane = new KeyValuePair<string, object?>("plane", media ? "media" : "priority");
+        RemoteSupportV3Diagnostics.Admission.Add(1, plane, new KeyValuePair<string, object?>("outcome", "forwarded"));
         RemoteSupportV3Diagnostics.ActiveReplicaForwards.Add(1, plane);
         try
         {

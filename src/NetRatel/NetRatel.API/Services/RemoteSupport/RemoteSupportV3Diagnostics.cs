@@ -19,4 +19,8 @@ internal static class RemoteSupportV3Diagnostics
     public static readonly Counter<long> InputActivations = Meter.CreateCounter<long>("netratel.remote_support.v3.input_activations");
     public static readonly Histogram<double> InputRoundTrip = Meter.CreateHistogram<double>("netratel.remote_support.v3.input_roundtrip", "ms");
     public static readonly UpDownCounter<long> ActiveReplicaForwards = Meter.CreateUpDownCounter<long>("netratel.remote_support.v3.active_replica_forwards");
+    public static readonly Counter<long> Admission = Meter.CreateCounter<long>("netratel.remote_support.v3.admission");
+    public static readonly Counter<long> InputOutcomes = Meter.CreateCounter<long>("netratel.remote_support.v3.input_outcomes");
+    public static readonly Counter<long> RenderCredits = Meter.CreateCounter<long>("netratel.remote_support.v3.render_credits");
+    public static readonly Counter<long> RouteChanges = Meter.CreateCounter<long>("netratel.remote_support.v3.route_changes");
 }

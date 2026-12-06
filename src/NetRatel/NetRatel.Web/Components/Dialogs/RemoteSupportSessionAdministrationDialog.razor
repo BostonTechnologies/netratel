@@ -1,0 +1,151 @@
+@using System.Net
+@using System.Net.Http.Json
+@using NetRatel.Shared.Contracts.RemoteSupport
+@inject IHttpClientFactory Clients
+
+<MudDialog>
+    <DialogContent>
+        <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center">
+            <MudSelect T="bool" Label="Sessions" @bind-Value="_history" Variant="Variant.Outlined" Margin="Margin.Dense">
+                <MudSelectItem Value="false">Active</MudSelectItem>
+                <MudSelectItem Value="true">Last 30 days</MudSelectItem>
+            </MudSelect>
+            <MudTextField T="string" Label="Session ID" @bind-Value="_search" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            <MudTextField T="string" Label="Client ID" @bind-Value="_agent" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            <MudButton OnClick="LoadAsync" Disabled="_busy" Variant="Variant.Outlined">Search</MudButton>
+        </MudStack>
+        @if (_message is not null)
+        {
+            <MudAlert Dense="true" Severity="@_severity" role="status">@_message</MudAlert>
+        }
+        <MudTable Items="_sessions" Dense="true" Hover="true" Loading="_busy">
+            <HeaderContent>
+                <MudTh>Session and Client</MudTh>
+                <MudTh>Status</MudTh>
+                <MudTh>Started</MudTh>
+                <MudTh>Actions</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Session and Client">
+                    <div><code>@context.SessionId</code></div>
+                    <MudText Typo="Typo.caption">@context.AgentId · @(context.AccessMode == "managed_windows_desktop" ? "Dedicated desktop" : "Attended")</MudText>
+                </MudTd>
+                <MudTd DataLabel="Status">
+                    <strong>@Describe(context)</strong>
+                </MudTd>
+                <MudTd DataLabel="Started">
+                    <time datetime="@context.StartedAtUtc.ToString("O")">@context.StartedAtUtc.UtcDateTime.ToString("MMM d, HH:mm 'UTC'")</time>
+                </MudTd>
+                <MudTd DataLabel="Actions">
+                    @if (context.EndedAtUtc is null)
+                    {
+                        @if (_termination is { } pending && pending.Session == context.SessionId)
+                        {
+                            <MudButton Color="Color.Error" Size="Size.Small" Disabled="_busy"
+                                       OnClick="() => TerminateAsync(pending.Session, pending.Request)">Confirm end</MudButton>
+                            <MudButton Size="Size.Small" Disabled="_busy" OnClick="() => _termination = null">Cancel</MudButton>
+                        }
+                        else
+                        {
+                            <MudButton Color="Color.Error" Size="Size.Small" Disabled="_busy"
+                                       OnClick="() => _termination = (context.SessionId, Guid.NewGuid())">End session</MudButton>
+                        }
+                    }
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>No matching Remote Support sessions.</NoRecordsContent>
+        </MudTable>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="() => Dialog.Cancel()">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter, EditorRequired] public int TenantId { get; set; }
+    [CascadingParameter] public IMudDialogInstance Dialog { get; set; } = default!;
+
+    private RemoteSupportV3SessionAdministrationEntry[] _sessions = [];
+    private (Guid Session, Guid Request)? _termination;
+    private bool _history;
+    private bool _busy;
+    private string? _search;
+    private string? _agent;
+    private string? _message;
+    private Severity _severity = Severity.Error;
+    private string Path => $"/api/v2/tenants/{TenantId}/remote-support/v3/sessions";
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _message = null;
+        _severity = Severity.Error;
+        _termination = null;
+        var sessionId = Guid.Empty;
+        var agentId = Guid.Empty;
+        if ((!string.IsNullOrWhiteSpace(_search) && (!Guid.TryParse(_search, out sessionId) || sessionId == Guid.Empty)) ||
+            (!string.IsNullOrWhiteSpace(_agent) && (!Guid.TryParse(_agent, out agentId) || agentId == Guid.Empty)))
+        {
+            _message = "Enter a valid session or Client ID.";
+            return;
+        }
+        _busy = true;
+        _sessions = [];
+        try
+        {
+            var path = $"{Path}?history={_history.ToString().ToLowerInvariant()}";
+            if (sessionId != Guid.Empty) path += $"&sessionId={sessionId:D}";
+            if (agentId != Guid.Empty) path += $"&agentId={agentId:D}";
+            using var client = Clients.CreateClient("OrchestratorApi");
+            _sessions = await client.GetFromJsonAsync<RemoteSupportV3SessionAdministrationEntry[]>(path) ?? [];
+        }
+        catch (HttpRequestException error)
+        {
+            _message = error.StatusCode == HttpStatusCode.Forbidden
+                ? "Session administration requires Remote Support and tenant administration permissions."
+                : "Session inventory is unavailable. Try the search again.";
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task TerminateAsync(Guid session, Guid request)
+    {
+        _busy = true;
+        _message = null;
+        _severity = Severity.Error;
+        try
+        {
+            using var client = Clients.CreateClient("OrchestratorApi");
+            using var response = await client.PostAsJsonAsync($"{Path}/{session:D}/terminate", new RemoteSupportV3TerminateRequest(request));
+            response.EnsureSuccessStatusCode();
+            _sessions = _sessions.Where(item => item.SessionId != session).ToArray();
+            _termination = null;
+            _message = "Remote Support session ended.";
+            _severity = Severity.Success;
+        }
+        catch (HttpRequestException error)
+        {
+            _message = error.StatusCode == HttpStatusCode.Forbidden
+                ? "Your account cannot end this Remote Support session."
+                : "The session end could not be confirmed. Retry or refresh the inventory.";
+        }
+        finally { _busy = false; }
+    }
+
+    private static string Describe(RemoteSupportV3SessionAdministrationEntry session) => session.ReasonCode switch
+    {
+        "administrator_stop" => "Ended by an administrator",
+        "consent_timeout" => "Windows consent timed out",
+        "preparation_timeout" => "Windows helper did not become ready",
+        "owner_lease_expired" => "API route expired. Check replica and database connectivity.",
+        "reconnect_timeout" => "Reconnect window expired",
+        _ => session.State switch
+        {
+            "AwaitingConsent" => "Waiting for Windows consent",
+            "Preparing" => "Starting the Windows helper",
+            "AwaitingFirstFrame" => "Waiting for the first browser render",
+            _ => session.State
+        }
+    };
+}

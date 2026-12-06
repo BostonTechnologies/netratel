@@ -73,10 +73,10 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
 
         var now = await store.GetTimeAsync(cancellationToken);
         if (message is ChangeRemoteSupportV3
-            { Change: StopRemoteSupportV3 or RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } } stop &&
-            RemoteSupportV3Transitions.Apply(snapshot, stop.Change, now, policy) is { } localOrOperatorStop)
+            { Change: StopRemoteSupportV3 or TerminateRemoteSupportV3 or RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } } stop &&
+            RemoteSupportV3Transitions.Apply(snapshot, stop.Change, now, policy) is { } explicitStop)
         {
-            var stopped = await store.CommitAsync(localOrOperatorStop, cancellationToken);
+            var stopped = await store.CommitAsync(explicitStop, cancellationToken);
             ScheduleV3(stopped.Session ?? snapshot, now);
             return stopped;
         }

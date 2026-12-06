@@ -73,6 +73,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         {
             closeStatus = WebSocketCloseStatus.PolicyViolation;
             closeReason = RefusalReason(error.Outcome);
+            RemoteSupportV3Diagnostics.InputOutcomes.Add(1, new KeyValuePair<string, object?>("outcome", closeReason));
             if (error.Outcome is not (RemoteSupportV3InputOutcome.LocalPriority or RemoteSupportV3InputOutcome.LocalStop or
                 RemoteSupportV3InputOutcome.Expired or RemoteSupportV3InputOutcome.DesktopUnavailable))
                 logger.LogWarning("Remote Support V3 native control refused for session {SessionId}, controller {ControllerId}, route {RouteEpoch}: {Outcome}.",
@@ -82,6 +83,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         {
             closeStatus = WebSocketCloseStatus.PolicyViolation;
             closeReason = error.Reason;
+            RemoteSupportV3Diagnostics.InputOutcomes.Add(1, new KeyValuePair<string, object?>("outcome", closeReason));
         }
         catch (Exception error) when (error is IOException or WebSocketException or OperationCanceledException or
             Grpc.Core.RpcException or TimeoutException)
@@ -233,6 +235,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                     if (outcome == RemoteSupportV3InputOutcome.Injected) injected++;
                     else if (outcome == RemoteSupportV3InputOutcome.NoOp) noOp++;
                     else legacy++;
+                    RemoteSupportV3Diagnostics.InputOutcomes.Add(1, new KeyValuePair<string, object?>("outcome", outcome.ToString()));
                     RemoteSupportV3Diagnostics.InputRoundTrip.Record(clock.GetElapsedTime(sentAt).TotalMilliseconds);
                 }
                 BinaryPrimitives.WriteInt64LittleEndian(acknowledgement, input.Sequence);

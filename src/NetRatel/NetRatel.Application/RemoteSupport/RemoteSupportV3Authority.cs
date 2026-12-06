@@ -56,6 +56,7 @@ public sealed record RemoteSupportV3Session(
     public const int MaximumActiveSessions = 8;
     public const int MaximumActiveSessionsPerTenant = 2;
     public static readonly TimeSpan PreparationAllowance = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan MetadataRetention = TimeSpan.FromDays(30);
     public Guid? ManagedDesktopEnrollmentId { get; init; }
 
     public bool IsTerminal => State is RemoteSupportV3State.Ended or RemoteSupportV3State.Denied
@@ -186,6 +187,10 @@ public sealed record RemoteSupportV3RelayChange(
 
 public sealed record StopRemoteSupportV3(
     RemoteSupportSessionKey Session, Guid RequestId, RemoteSupportV3Operator Operator, string? ReasonCode = null)
+    : RemoteSupportV3Change(Session, RequestId);
+
+public sealed record TerminateRemoteSupportV3(
+    RemoteSupportSessionKey Session, Guid RequestId, string AdministratorId)
     : RemoteSupportV3Change(Session, RequestId);
 
 public abstract record RemoteSupportV3ControlChange(

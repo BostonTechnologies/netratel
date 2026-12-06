@@ -47,7 +47,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         var row = await V3Rows(db, key).AsNoTracking().SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        return row is null ? null : ToV3Session(row);
+        return row is null || IsRetainedAuditOnly(row) ? null : ToV3Session(row);
     }
 
     public async Task<RemoteSupportV3Result> OpenAsync(RemoteSupportV3Session candidate, CancellationToken cancellationToken)
@@ -135,6 +135,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         var existing = await V3Rows(db, candidate.Key).AsNoTracking()
             .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (existing is null) return null;
+        if (IsRetainedAuditOnly(existing)) return new(RemoteSupportV3Disposition.Rejected);
         var snapshot = ToV3Session(existing);
         return snapshot.OpenRequestId == candidate.OpenRequestId && snapshot.Operator == candidate.Operator &&
             snapshot.Target == candidate.Target && snapshot.Reason == candidate.Reason &&
@@ -157,7 +158,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
             """).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (row is null)
             return new(RemoteSupportV3Disposition.Missing);
-        if (row.LifecycleRevision != commit.Before.Revision ||
+        if (IsRetainedAuditOnly(row) || row.LifecycleRevision != commit.Before.Revision ||
             (commit.ApplyBeforeUtc is { } deadline &&
                 await GetDatabaseTimeAsync(db, cancellationToken).ConfigureAwait(false) >= deadline))
             return new(RemoteSupportV3Disposition.Conflict);
@@ -218,6 +219,9 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
     private static IQueryable<RemoteSupportSessionRecord> V3Rows(OrchestratorDbContext db, RemoteSupportSessionKey key) =>
         db.RemoteSupportSessions.Where(row => row.Id == key.RemoteSupportSessionId && row.TenantId == key.TenantId &&
             row.AgentId == key.AgentId && row.ContractVersion == RemoteSupportV3Session.ContractVersion);
+
+    private static bool IsRetainedAuditOnly(RemoteSupportSessionRecord row) =>
+        row.TerminalAtUtc.HasValue && row.V3RequestReason is null;
 
     private static Task<DateTimeOffset> GetDatabaseTimeAsync(OrchestratorDbContext db, CancellationToken cancellationToken) =>
         db.Database.SqlQuery<DateTimeOffset>($"""SELECT clock_timestamp() AS "Value" """).SingleAsync(cancellationToken);

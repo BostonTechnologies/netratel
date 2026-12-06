@@ -848,6 +848,7 @@ builder.Services.AddOpenApi(options =>
 builder.Services.AddSingleton<JobRunExecutionRegistry>();
 builder.Services.AddHostedService<AgentUpdateScriptSeedService>();
 builder.Services.AddHostedService<McpOperatorFileArtifactRetentionService>();
+builder.Services.AddHostedService<RemoteSupportV3MetadataRetention>();
 if (builder.Environment.IsDevelopment())
 {
     builder.Services.AddHostedService<DevelopmentMcpFileArtifactRetentionService>();

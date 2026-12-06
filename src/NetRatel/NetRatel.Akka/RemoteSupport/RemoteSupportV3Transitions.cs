@@ -27,6 +27,9 @@ internal static class RemoteSupportV3Transitions
                 Commit(session, End(session, RemoteSupportV3State.Ended,
                     stop.ReasonCode is "viewer_disconnected" or "operator_unauthorized" ? stop.ReasonCode : "operator_stop"), now,
                     stop.RequestId, "ended", "operator", stop.Operator.Subject),
+            TerminateRemoteSupportV3 terminate when IsIdentifier(terminate.AdministratorId) =>
+                Commit(session, End(session, RemoteSupportV3State.Ended, "administrator_stop"), now,
+                    terminate.RequestId, "ended", "administrator", terminate.AdministratorId),
             RemoteSupportV3AgentChange { Action: RemoteSupportV3AgentAction.Stop } agent =>
                 ApplyAgent(session, agent, now, policy),
             _ when now >= deadline || !policy.AllowsViewFor(session.ManagedDesktopEnrollmentId, session.Target, now) => null,

@@ -69,6 +69,13 @@ public static partial class NetRatelOpenApiCatalog
             new("PUT", "", "Save attended Remote Support settings",
                 "Sets the attended policy for all eligible devices or a selected set. For SelectedDevicesOnly, supply the exact agent IDs, access level and expected tenant version. Tenant session limit updates require the expected tenant version. Individual device modes remain available for existing policy callers. Requires an interactive instance administrator."),
         ]),
+        new(Tag.RemoteSupport, "/api/v2/tenants/{tenantId:int}/remote-support/v3/sessions",
+        [
+            new("GET", "", "List tenant Remote Support sessions",
+                "Lists active sessions by default. Set history=true for terminal sessions from the previous 30 days. Optional agentId, sessionId, state, since and before filters narrow the result to at most 100 entries. Requires human remote-support.access and tenant administration in the selected tenant."),
+            new("POST", "/{sessionId:guid}/terminate", "Terminate a tenant Remote Support session",
+                "Ends the specified tenant session, its viewer route and controller. Supply a stable request ID. Requires human remote-support.access and tenant administration in the selected tenant. Local account mutations require X-NetRatel-Account-Request: 1."),
+        ]),
         new(Tag.RemoteSupport, "/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3",
         [
                 new("GET", "/capabilities", "Check attended Windows viewing availability",

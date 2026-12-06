@@ -3,6 +3,7 @@
 @using NetRatel.Shared.Contracts.RemoteSupport
 @using NetRatel.Web.Components.Pages.Jobs
 @inject IHttpClientFactory Clients
+@inject IDialogService Dialogs
 
 <section class="support-settings" aria-label="Remote Support settings">
     <header class="support-settings-header">
@@ -92,6 +93,10 @@
             }
         </div>
         <footer class="support-settings-save">
+            @if (AgentId is null)
+            {
+                <MudButton Size="Size.Small" OnClick="OpenSessionsAsync">Support sessions</MudButton>
+            }
             @if (_busy)
             {
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" aria-label="Saving Remote Support settings" />
@@ -170,6 +175,16 @@
         _selectedDevices = _settings.SelectedAgentIds;
         _maximumSessionMinutes = _settings.SessionLimits.MaximumSessionMinutes;
         _consentTimeoutSeconds = _settings.SessionLimits.ConsentTimeoutSeconds;
+    }
+
+    private async Task OpenSessionsAsync()
+    {
+        var parameters = new DialogParameters<RemoteSupportSessionAdministrationDialog>
+        {
+            { dialog => dialog.TenantId, TenantId }
+        };
+        await Dialogs.ShowAsync<RemoteSupportSessionAdministrationDialog>("Remote Support sessions", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Large, CloseOnEscapeKey = true });
     }
 
     private async Task SaveAsync()
