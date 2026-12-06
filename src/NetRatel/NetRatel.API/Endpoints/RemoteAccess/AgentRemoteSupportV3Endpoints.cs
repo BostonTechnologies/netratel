@@ -368,7 +368,8 @@ internal static class AgentRemoteSupportV3Endpoints
             KeepAliveInterval = TimeSpan.FromSeconds(15),
             KeepAliveTimeout = TimeSpan.FromSeconds(10)
         }).ConfigureAwait(false);
-        await relay.RunAsync(socket, view, login, http.Request.Query["quality"] == "1", ct).ConfigureAwait(false);
+        await relay.RunAsync(socket, view, login, http.Request.Query["quality"] == "1", ct,
+            displaysRequested: http.Request.Query["displays"] == "1").ConfigureAwait(false);
     }
 
     private static async Task<RemoteSupportV3Login?> ReadAuthorizedAsync(HttpContext http, ClientKey client,

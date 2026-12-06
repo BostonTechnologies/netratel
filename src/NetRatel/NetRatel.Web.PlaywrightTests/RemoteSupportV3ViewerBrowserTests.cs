@@ -173,6 +173,39 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         Assert.Equal("1", await quality.InputValueAsync());
     }
 
+    [Fact]
+    public async Task DisplaySelectionClearsTheOldViewUntilTheNewTopologyFrameRenders()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await OpenHarnessAsync(page);
+        await page.WaitForFunctionAsync("() => viewerState === 'connected'");
+        var display = page.GetByRole(AriaRole.Combobox, new() { Name = "Display" });
+        await Assertions.Expect(display).ToBeHiddenAsync();
+        await page.EvaluateAsync("() => { topology(1, 1, true); frame(1, 1, 1); }");
+        await Assertions.Expect(display).ToBeEnabledAsync();
+        await Assertions.Expect(display.Locator("option[value='2']")).ToHaveTextAsync("Display 2 · 1440 × 2560");
+
+        await display.SelectOptionAsync("2");
+        await Assertions.Expect(display).ToBeDisabledAsync();
+        await Assertions.Expect(page.Locator("canvas")).Not.ToHaveAttributeAsync("data-has-frame", "true");
+        await page.EvaluateAsync("() => frame(1, 2, 1)");
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => acknowledgements().length"));
+        Assert.Equal(2, await page.EvaluateAsync<int>("() => selectionMessages()[0].getUint32(20, true)"));
+
+        await page.EvaluateAsync("() => { resume(1); topology(2, 2, true); frame(1, 3, 2); }");
+        await page.WaitForFunctionAsync("() => acknowledgements().length === 2");
+        Assert.Equal(3, await page.EvaluateAsync<int>("() => Number(acknowledgements()[1].getBigInt64(12, true))"));
+        Assert.Equal("2", await display.InputValueAsync());
+        await Assertions.Expect(page.Locator("canvas")).ToHaveAttributeAsync("aria-label", "Shared Display 2");
+
+        await page.EvaluateAsync("() => { topology(3, 1, false); frame(1, 4, 3); }");
+        await page.WaitForFunctionAsync("() => acknowledgements().length === 3");
+        await Assertions.Expect(display).ToBeDisabledAsync();
+        Assert.Equal("1", await display.InputValueAsync());
+        Assert.Equal(1, await page.EvaluateAsync<int>("() => sockets.length"));
+    }
+
     private static async Task OpenHarnessAsync(IPage page)
     {
         var script = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "remote-support-v3-viewer.js"),
@@ -197,6 +230,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             <button data-support-control>Request control</button>
             <output data-support-metric="inputAckAge">—</output>
             <output data-support-metric="inputNative">—</output>
+            <select aria-label="Display" data-support-display hidden disabled></select>
             <select aria-label="Streaming quality" data-support-quality hidden>
                 <option value="0">Automatic</option>
                 <option value="1">Low bandwidth</option>
@@ -262,7 +296,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             sockets.find(s => s.control).onmessage({ data: approval.buffer });
         };
         window.inputEvents = kind => sockets.filter(s => s.control).flatMap(s => s.messages).filter(p => p.getUint8(36) === kind);
-        window.frame = (epoch, sequence) => {
+        window.frame = (epoch, sequence, displayGeneration = 1) => {
             const packet = new Uint8Array(52 + jpeg.length);
             const head = new DataView(packet.buffer);
             head.setUint32(0, 0x4e525333);
@@ -270,9 +304,25 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
             head.setUint32(8, 16, true);
             head.setBigInt64(12, BigInt(sequence), true);
             head.setBigInt64(20, BigInt(epoch), true);
-            head.setBigInt64(28, 1n, true);
+            head.setBigInt64(28, BigInt(displayGeneration), true);
             head.setBigInt64(44, BigInt(sequence + 11), true);
             packet.set(jpeg, 52);
+            receive(packet.buffer);
+        };
+        window.topology = (generation, active, second) => {
+            const displays = second ? [[1, 1920, 1080, 1], [2, 1440, 2560, 0]] : [[1, 1920, 1080, 1]];
+            const packet = new DataView(new ArrayBuffer(17 + 9 * displays.length));
+            packet.setUint32(0, 0x4e524d33);
+            packet.setBigInt64(4, BigInt(generation), true);
+            packet.setUint32(12, active, true);
+            packet.setUint8(16, displays.length);
+            for (const [index, [id, width, height, primary]] of displays.entries()) {
+                const offset = 17 + index * 9;
+                packet.setUint32(offset, id, true);
+                packet.setUint16(offset + 4, width, true);
+                packet.setUint16(offset + 6, height, true);
+                packet.setUint8(offset + 8, primary);
+            }
             receive(packet.buffer);
         };
         window.resume = generation => {
@@ -283,6 +333,7 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         };
         window.acknowledgements = () => sockets.flatMap(s => s.messages).filter(packet => packet.getUint32(0) === 0x4e524133);
         window.qualityMessages = () => sockets.flatMap(s => s.messages).filter(packet => packet.getUint32(0) === 0x4e525133);
+        window.selectionMessages = () => sockets.flatMap(s => s.messages).filter(packet => packet.getUint32(0) === 0x4e524c33);
         open(document.querySelector('canvas'), document.querySelector('button'), '/viewer', {
             async invokeMethodAsync(method, state) {
                 if (method === 'ControlStateAsync') { controlState = state; return; }

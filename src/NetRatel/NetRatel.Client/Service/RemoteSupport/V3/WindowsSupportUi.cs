@@ -30,7 +30,8 @@ internal static class WindowsSupportUi
     private const uint EndEllipsis = 0x4000; // SS_ENDELLIPSIS
     private const uint TabStop = 0x00010000;
 
-    public static Task<LocalViewReply> AskAsync(LocalViewRequest request, long started, CancellationToken ct, bool control = false) =>
+    public static Task<LocalViewReply> AskAsync(LocalViewRequest request, long started, CancellationToken ct, bool control = false,
+        int displays = 1) =>
         Task.Run(() =>
         {
             DialogItem[] controls =
@@ -39,7 +40,7 @@ internal static class WindowsSupportUi
                 new(9, 25, 270, 12, 0, Static, StaticText, "NetRatel Remote Support"),
                 new(9, 44, 270, 14, 0, Static, StaticText, control ? "Allow remote control?" : "Allow remote support?"),
                 new(9, 61, 270, 13, 0, Static, StaticText, control
-                    ? "Allow this technician to use your keyboard and mouse." : "A support technician would like to view your screen."),
+                    ? "Allow this technician to use your keyboard and mouse." : ViewConsentText(displays)),
                 new(9, 80, 103, 36, 0, Static, StaticText, "Requested by"),
                 new(112, 80, 167, 36, 0, Static, StaticText, request.Operator),
                 new(9, 119, 103, 36, 0, Static, StaticText, "Support organisation"),
@@ -52,7 +53,7 @@ internal static class WindowsSupportUi
                 new(9, 263, 132, 19, CancelAction, Button, TabStop | 1, "&Deny"),
                 new(148, 263, 131, 19, PrimaryAction, Button, TabStop, control ? "Allow &control" : "Allow &viewing"),
                 new(9, 289, 270, 13, 0, Static, StaticText, control
-                    ? "You can stop control from the sharing toolbar." : "You can stop sharing your screen at any time.")
+                    ? "You can stop control from the sharing toolbar." : "You can stop sharing from the sharing toolbar.")
             ];
             var action = RunDialog(288, 309, controls, "Request expires in", started, request.ConsentTimeoutSeconds, null, ct);
             return action switch
@@ -63,6 +64,10 @@ internal static class WindowsSupportUi
                 _ => LocalViewReply.TargetUnavailable
             };
         }, ct);
+
+    private static string ViewConsentText(int displays) => displays == 1
+        ? "Allow this technician to view your primary display."
+        : $"Allow this technician to view these {displays} connected displays.";
 
     public static Task<bool> ShowSharingAsync(LocalViewRequest request, long started, TaskCompletionSource shown,
         CancellationToken ct, WindowsSupportControlIndicator? control) =>

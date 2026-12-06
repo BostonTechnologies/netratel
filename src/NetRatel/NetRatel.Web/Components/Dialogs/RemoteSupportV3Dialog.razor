@@ -157,7 +157,11 @@
             {
                 var viewing = _session.State == "Viewing" && _viewerState == "connected";
                 <div class="support-toolbar" role="group" aria-label="Viewer controls">
-                    <span class="support-display"><MudIcon Icon="@Icons.Material.Outlined.Monitor" Size="Size.Small" /> Primary display</span>
+                    <div class="support-display">
+                        <MudIcon Icon="@Icons.Material.Outlined.Monitor" Size="Size.Small" />
+                        <span data-support-primary>Primary display</span>
+                        <select class="support-tool" aria-label="Display" data-support-display hidden disabled></select>
+                    </div>
                     <button type="button" class="support-tool" aria-pressed="@(_zoom == 0)" disabled="@(!viewing)" @onclick="() => _zoom = 0">Fit</button>
                     <button type="button" class="support-tool" aria-pressed="@(_zoom == 100)" disabled="@(!viewing)" @onclick="() => _zoom = 100">Actual size</button>
                     <select class="support-tool" aria-label="Zoom" @bind="_zoom" disabled="@(!viewing)">
@@ -209,9 +213,10 @@
                             <option value="2">Balanced</option>
                             <option value="3">High clarity</option>
                         </select>
+                        <select class="support-tool" aria-label="Immersive display" data-support-display hidden disabled></select>
                     </div>
                     <canvas @ref="_canvas" class="support-screen" data-fit="@(_zoom == 0 ? "true" : "false")" style="@ZoomStyle"
-                            width="1" height="1" aria-label="Shared primary display" hidden="@IsTerminal(_session.State)" data-test="support-canvas"></canvas>
+                            width="1" height="1" aria-label="Shared display" hidden="@IsTerminal(_session.State)" data-test="support-canvas"></canvas>
                     <div class="support-placeholder">
                         @if (!IsTerminal(_session.State) && _viewerState is not ("paused" or "unavailable"))
                         {

@@ -198,9 +198,7 @@ internal static class WindowsSupportControlPipe
                         releaseRequested = true;
                         break;
                     }
-                    if (!RemoteSupportV3ControlProtocol.TryRead(packet, out var current) ||
-                        !sequence.TryAdvance(current) ||
-                        (current.Kind != RemoteSupportV3InputKind.Pause && current.DisplayGeneration != 1))
+                    if (!RemoteSupportV3ControlProtocol.TryRead(packet, out var current) || !sequence.TryAdvance(current))
                     {
                         outcome = RemoteSupportV3InputOutcome.TargetChanged;
                         break;

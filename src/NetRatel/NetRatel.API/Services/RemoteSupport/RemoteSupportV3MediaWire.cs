@@ -8,31 +8,83 @@ namespace NetRatel.API.Services.RemoteSupport;
 
 internal sealed class RemoteSupportV3AgentMediaConnection(
     IAsyncStreamReader<RemoteSupportV3AgentMedia> input, IServerStreamWriter<RemoteSupportV3RenderCredit> output,
-    CancellationToken authenticated)
+    CancellationToken authenticated, bool supportsDisplaySelection)
 {
+    private long _generation;
+    private RemoteSupportV3DisplayTopology? _topology;
     public CancellationToken Token => authenticated;
+    public bool SupportsDisplaySelection => supportsDisplaySelection;
 
     public async Task<RemoteSupportV3Jpeg> RequestSnapshotAsync(long epoch, long sequence, RemoteSupportV3Quality quality,
-        CancellationToken ct)
+        RemoteSupportV3DisplaySelection? display, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        await output.WriteAsync(new() { RouteEpoch = epoch, Sequence = sequence, Quality = (uint)quality }, ct).ConfigureAwait(false);
+        await output.WriteAsync(new() { RouteEpoch = epoch, Sequence = sequence, Quality = (uint)quality, Display = display },
+            ct).ConfigureAwait(false);
         if (!await input.MoveNext(ct).ConfigureAwait(false) || input.Current.Frame is not { } frame ||
-            !RemoteSupportV3MediaWire.Accepts(frame, epoch, sequence))
+            !RemoteSupportV3MediaWire.Accepts(frame, epoch, sequence, display is not null) ||
+            frame.DisplayGeneration < _generation ||
+            (frame.DisplayGeneration == _generation && !Equals(frame.DisplayTopology, _topology)))
             throw new IOException("The Client did not return a valid snapshot for its credit.");
         var settings = RemoteSupportV3QualitySettings.For(quality);
         if (frame.Width > settings.Width || frame.Height > settings.Height)
             throw new IOException("The Client exceeded the requested capture dimensions.");
+        _generation = frame.DisplayGeneration;
+        _topology = frame.DisplayTopology;
         return frame;
     }
 }
 
 internal static class RemoteSupportV3MediaWire
 {
-    public static bool Accepts(RemoteSupportV3Jpeg frame, long epoch, long sequence) =>
-        frame.RouteEpoch == epoch && frame.Sequence == sequence && frame.DisplayGeneration == 1 &&
+    public static bool Accepts(RemoteSupportV3Jpeg frame, long epoch, long sequence, bool displaySelection = false) =>
+        frame.RouteEpoch == epoch && frame.Sequence == sequence &&
+        (displaySelection ? frame.DisplayGeneration > 0 && ValidTopology(frame) :
+            frame.DisplayGeneration == 1 && frame.DisplayTopology is null) &&
         frame.CapturedUnixMs > 0 && RemoteSupportV3Protocol.ValidDimensions(frame.Width, frame.Height) &&
         BaselineJpegMatches(frame.Jpeg.Memory, frame.Width, frame.Height);
+
+    private static bool ValidTopology(RemoteSupportV3Jpeg frame)
+    {
+        if (frame.DisplayTopology is not { } topology || topology.Displays.Count is <= 0 or > RemoteSupportV3Protocol.MaximumDisplays ||
+            topology.CalculateSize() > RemoteSupportV3Protocol.MaximumDisplayTopologyBytes) return false;
+        uint ids = 0;
+        var primary = false;
+        var active = false;
+        foreach (var display in topology.Displays)
+        {
+            if (display.Id is <= 0 or > RemoteSupportV3Protocol.MaximumDisplays ||
+                display.Width is <= 0 or > RemoteSupportV3Protocol.MaximumPhysicalDisplayDimension ||
+                display.Height is <= 0 or > RemoteSupportV3Protocol.MaximumPhysicalDisplayDimension) return false;
+            var mask = 1u << (int)display.Id;
+            if ((ids & mask) != 0 || primary && display.Primary) return false;
+            ids |= mask;
+            primary |= display.Primary;
+            if (display.Id == topology.ActiveId) active = frame.Width <= display.Width && frame.Height <= display.Height;
+        }
+        return active;
+    }
+
+    public static byte[] TopologyMessage(long generation, RemoteSupportV3DisplayTopology topology)
+    {
+        const int headerLength = 17;
+        const int displayLength = 9;
+        var message = new byte[headerLength + displayLength * topology.Displays.Count];
+        "NRM3"u8.CopyTo(message);
+        BinaryPrimitives.WriteInt64LittleEndian(message.AsSpan(4), generation);
+        BinaryPrimitives.WriteUInt32LittleEndian(message.AsSpan(12), topology.ActiveId);
+        message[16] = (byte)topology.Displays.Count;
+        for (var index = 0; index < topology.Displays.Count; index++)
+        {
+            var display = topology.Displays[index];
+            var record = message.AsSpan(headerLength + index * displayLength, displayLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(record, display.Id);
+            BinaryPrimitives.WriteUInt16LittleEndian(record[4..], (ushort)display.Width);
+            BinaryPrimitives.WriteUInt16LittleEndian(record[6..], (ushort)display.Height);
+            record[8] = display.Primary ? (byte)1 : (byte)0;
+        }
+        return message;
+    }
 
     public static byte[] Header(RemoteSupportV3Jpeg frame, long challenge)
     {

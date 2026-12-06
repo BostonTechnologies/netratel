@@ -208,6 +208,10 @@
     color: var(--mud-palette-text-disabled);
 }
 
+.support-tool[data-support-display][hidden] {
+    display: none;
+}
+
 .support-tool:focus-visible,
 .support-viewport:focus-visible,
 .support-diagnostics summary:focus-visible {

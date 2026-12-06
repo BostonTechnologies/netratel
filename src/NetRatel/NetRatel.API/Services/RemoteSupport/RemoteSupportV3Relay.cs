@@ -19,7 +19,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
     private static readonly TimeSpan FrameProgressTimeout = TimeSpan.FromSeconds(8);
 
     public async Task RunAsync(WebSocket socket, RemoteSupportV3LocalView view, RemoteSupportV3Login login, bool qualityRequested,
-        CancellationToken stopping)
+        CancellationToken stopping, bool displaysRequested = false)
     {
         using var activity = RemoteSupportV3Diagnostics.Activity.StartActivity("remote_support.viewer");
         activity?.SetTag("support.session.id", view.Session.Key.RemoteSupportSessionId);
@@ -76,7 +76,8 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
             try
             {
                 var media = await attachment.Media.Task.WaitAsync(MediaAttachmentTimeout, clock, lease.Token).ConfigureAwait(false);
-                await StreamAsync(socket, view, route.Epoch, media, flow, lease.Token).ConfigureAwait(false);
+                await StreamAsync(socket, view, route.Epoch, media, flow, displaysRequested && media.SupportsDisplaySelection,
+                    lease.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -168,7 +169,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
     }
 
     private async Task StreamAsync(WebSocket socket, RemoteSupportV3LocalView view, long epoch,
-        RemoteSupportV3AgentMediaConnection media, RemoteSupportV3ViewerFlow flow, CancellationToken ct)
+        RemoteSupportV3AgentMediaConnection media, RemoteSupportV3ViewerFlow flow, bool displaysEnabled, CancellationToken ct)
     {
         using var active = CancellationTokenSource.CreateLinkedTokenSource(ct, media.Token);
         using var materializer = ActorMaterializer.Create(system, ActorMaterializerSettings.Create(system).WithInputBuffer(1, 1));
@@ -183,6 +184,8 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
         byte[]? lastRenderedJpegDigest = null;
         var lastRenderedAt = 0L;
         var lastRenderedGeneration = -1L;
+        var lastRenderedDisplay = 0L;
+        var announcedDisplay = 0L;
         // One snapshot at a time. A visibility transition may abandon this
         // credit, but only an exact render acknowledgement commits readiness.
         var (kill, completion) = Source.UnfoldAsync<long, long>(0, async previous =>
@@ -196,11 +199,14 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                 var quality = qualitySelection == RemoteSupportV3Quality.Automatic
                     ? adaptiveQuality.Current : qualitySelection ?? RemoteSupportV3Quality.Automatic;
                 var settings = RemoteSupportV3QualitySettings.For(quality);
-                var frame = await media.RequestSnapshotAsync(epoch, sequence, quality, progress.Token).ConfigureAwait(false);
+                var selection = displaysEnabled ? flow.TakeDisplaySelection(generation) : null;
+                var frame = await media.RequestSnapshotAsync(epoch, sequence, quality, selection, progress.Token).ConfigureAwait(false);
+                if (frame.DisplayTopology is { } topology) flow.ObserveTopology(frame.DisplayGeneration, topology);
                 var captureMs = (uint)clock.GetElapsedTime(requested).TotalMilliseconds;
                 var jpegDigest = qualitySelection.HasValue ? SHA256.HashData(frame.Jpeg.Span) : null;
                 if (jpegDigest is not null && lastRenderedJpegDigest is not null &&
-                    generation == lastRenderedGeneration && clock.GetElapsedTime(lastRenderedAt) < TimeSpan.FromSeconds(1.25) &&
+                    generation == lastRenderedGeneration && frame.DisplayGeneration == lastRenderedDisplay &&
+                    clock.GetElapsedTime(lastRenderedAt) < TimeSpan.FromSeconds(1.25) &&
                     jpegDigest.AsSpan().SequenceEqual(lastRenderedJpegDigest))
                 {
                     RemoteSupportV3Diagnostics.DuplicateFrames.Add(1);
@@ -216,11 +222,18 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                     return Option<(long, long)>.Create((sequence, sequence));
                 }
 
-                if (generation > notified)
+                var resumed = generation > notified;
+                if (resumed)
                 {
                     await socket.SendAsync(RemoteSupportV3ViewerFlow.ResumeMessage(generation).AsMemory(),
                         WebSocketMessageType.Binary, true, progress.Token).ConfigureAwait(false);
                     notified = generation;
+                }
+                if (frame.DisplayTopology is { } displayTopology && (resumed || frame.DisplayGeneration != announcedDisplay))
+                {
+                    await socket.SendAsync(RemoteSupportV3MediaWire.TopologyMessage(frame.DisplayGeneration, displayTopology).AsMemory(),
+                        WebSocketMessageType.Binary, true, progress.Token).ConfigureAwait(false);
+                    announcedDisplay = frame.DisplayGeneration;
                 }
                 if (view.ViewerInstance.HasValue && rendered && clock.GetElapsedTime(telemetrySent) >= TimeSpan.FromSeconds(1))
                 {
@@ -242,6 +255,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
                     lastRenderedJpegDigest = jpegDigest;
                     lastRenderedAt = clock.GetTimestamp();
                     lastRenderedGeneration = generation;
+                    lastRenderedDisplay = frame.DisplayGeneration;
                     if (qualitySelection == RemoteSupportV3Quality.Automatic)
                         adaptiveQuality.Observe(captureMs + renderAckMs, frame.Jpeg.Length);
                     if (!rendered)

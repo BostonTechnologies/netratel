@@ -10,6 +10,8 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Google.Protobuf;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Client.Service.ComputerUse;
 using NetRatel.Client.Service.Gateway;
 using NetRatel.Shared.Contracts.RemoteSupport;
@@ -36,6 +38,8 @@ internal enum LocalViewReply : byte
 internal static class WindowsSupportViewPipe
 {
     public const int FrameHeaderBytes = 20;
+    public const int DisplayExtensionBytes = 12;
+    public const byte DisplayCreditFlag = 0x80;
     public const byte Capture = 1;
     public const string NamePrefix = "NetRatelSupportV3-";
     public const int LocalStopExitCode = 42;
@@ -74,7 +78,6 @@ internal static class WindowsSupportViewHelper
             !Guid.TryParseExact(name.AsSpan(WindowsSupportViewPipe.NamePrefix.Length), "N", out _))
             return WindowsSupportViewPipe.TargetUnavailableExitCode;
 
-        WindowsSupportCapture.EnterPhysicalPixelCoordinates();
         using var session = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         session.CancelAfter(TimeSpan.FromSeconds(10));
         using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous,
@@ -82,6 +85,7 @@ internal static class WindowsSupportViewHelper
         var stoppedLocally = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
+            WindowsSupportCapture.EnterPhysicalPixelCoordinates();
             await pipe.ConnectAsync(session.Token).ConfigureAwait(false);
             if (!ComputerUsePipeSecurity.IsVerifiedSupportService(pipe))
                 return WindowsSupportViewPipe.TargetUnavailableExitCode;
@@ -92,9 +96,10 @@ internal static class WindowsSupportViewHelper
             if (!WindowsSupportCapture.IsDefaultInputDesktop())
                 return await RejectAsync(pipe, LocalViewReply.DesktopUnavailable, session.Token).ConfigureAwait(false);
             session.CancelAfter(TimeSpan.FromSeconds(request.ConsentTimeoutSeconds));
+            var capture = new WindowsSupportCapture(allowMultiple: !request.IsManagedDesktop);
             var started = Stopwatch.GetTimestamp();
             var decision = request.IsManagedDesktop ? LocalViewReply.ManagedAllowed
-                : await WindowsSupportUi.AskAsync(request, started, session.Token).ConfigureAwait(false);
+                : await WindowsSupportUi.AskAsync(request, started, session.Token, displays: capture.ApprovedDisplayCount).ConfigureAwait(false);
             if (decision is not (LocalViewReply.Allowed or LocalViewReply.ManagedAllowed))
                 return await RejectAsync(pipe, decision, session.Token).ConfigureAwait(false);
 
@@ -120,7 +125,6 @@ internal static class WindowsSupportViewHelper
                         : await RejectAsync(pipe, LocalViewReply.TargetUnavailable, session.Token).ConfigureAwait(false);
                 }
 
-                var capture = new WindowsSupportCapture();
                 // The persistent indicator must be visible before either mode can capture.
                 await pipe.WriteAsync(new[] { (byte)decision }, session.Token).ConfigureAwait(false);
                 if (control is not null)
@@ -185,6 +189,7 @@ internal static class WindowsSupportViewHelper
     {
         var request = new byte[1];
         var header = new byte[WindowsSupportViewPipe.FrameHeaderBytes];
+        var extension = new byte[WindowsSupportViewPipe.DisplayExtensionBytes];
         var buffer = ArrayPool<byte>.Shared.Rent(RemoteSupportV3Protocol.MaximumFrameBytes);
         try
         {
@@ -192,20 +197,37 @@ internal static class WindowsSupportViewHelper
             while (!ct.IsCancellationRequested)
             {
                 await pipe.ReadExactlyAsync(request, ct).ConfigureAwait(false);
-                var quality = request[0] - WindowsSupportViewPipe.Capture;
+                var quality = (request[0] & ~WindowsSupportViewPipe.DisplayCreditFlag) - WindowsSupportViewPipe.Capture;
                 if (quality is < 0 or > (int)RemoteSupportV3Quality.HighClarity)
                     throw new IOException("Invalid capture credit.");
+                RemoteSupportV3DisplaySelection? display = null;
+                if ((request[0] & WindowsSupportViewPipe.DisplayCreditFlag) != 0)
+                {
+                    await pipe.ReadExactlyAsync(extension, ct).ConfigureAwait(false);
+                    display = new() { Generation = BinaryPrimitives.ReadInt64LittleEndian(extension),
+                        Id = BinaryPrimitives.ReadUInt32LittleEndian(extension.AsSpan(8)) };
+                }
 
                 jpeg.SetLength(0);
                 jpeg.Position = 0;
                 var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                var dimensions = capture.Capture(jpeg, (RemoteSupportV3Quality)quality);
+                var dimensions = capture.Capture(jpeg, (RemoteSupportV3Quality)quality, display);
                 ct.ThrowIfCancellationRequested();
                 BinaryPrimitives.WriteInt32LittleEndian(header, checked((int)jpeg.Length));
                 BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), dimensions.Width);
                 BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), dimensions.Height);
                 BinaryPrimitives.WriteInt64LittleEndian(header.AsSpan(12), timestamp);
                 await pipe.WriteAsync(header, ct).ConfigureAwait(false);
+                if (dimensions.Display.Topology is { } topology)
+                {
+                    var metadata = topology.ToByteArray();
+                    if (metadata.Length > RemoteSupportV3Protocol.MaximumDisplayTopologyBytes)
+                        throw new IOException("The approved monitor topology exceeds its negotiated bounds.");
+                    BinaryPrimitives.WriteInt64LittleEndian(extension, dimensions.Display.Generation);
+                    BinaryPrimitives.WriteInt32LittleEndian(extension.AsSpan(8), metadata.Length);
+                    await pipe.WriteAsync(extension, ct).ConfigureAwait(false);
+                    await pipe.WriteAsync(metadata, ct).ConfigureAwait(false);
+                }
                 await pipe.WriteAsync(buffer.AsMemory(0, (int)jpeg.Length), ct).ConfigureAwait(false);
             }
         }

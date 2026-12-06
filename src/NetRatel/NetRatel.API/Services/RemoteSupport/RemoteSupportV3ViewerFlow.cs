@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Services.RemoteSupport;
@@ -7,6 +8,7 @@ namespace NetRatel.API.Services.RemoteSupport;
 internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
 {
     private const int VisibilityMessageBytes = 12;
+    private const int DisplaySelectionMessageBytes = 24;
     private readonly object _gate = new();
     private long _generation;
     private TaskCompletionSource? _resume;
@@ -15,6 +17,9 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
     private RenderedFrame? _previous;
     private long _lastRenderedSequence;
     private RemoteSupportV3Quality? _quality;
+    private RemoteSupportV3DisplayTopology? _topology;
+    private long _displayGeneration;
+    private RemoteSupportV3DisplaySelection? _selection;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     public bool HasFreshRender
@@ -35,6 +40,27 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
     public void EnableQualitySelection()
     {
         lock (_gate) _quality = RemoteSupportV3Quality.Automatic;
+    }
+
+    public RemoteSupportV3DisplaySelection TakeDisplaySelection(long generation)
+    {
+        lock (_gate)
+        {
+            if (generation != _generation || _selection is not { } selection) return new();
+            _selection = null;
+            return selection;
+        }
+    }
+
+    public void ObserveTopology(long generation, RemoteSupportV3DisplayTopology topology)
+    {
+        lock (_gate)
+        {
+            if (generation == _displayGeneration) return;
+            _displayGeneration = generation;
+            _topology = topology;
+            InvalidateRender();
+        }
     }
 
     public bool AllowsInput(RemoteSupportV3Input input)
@@ -89,6 +115,12 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
                 return;
             }
 
+            if (message.Length == DisplaySelectionMessageBytes && message.Span[..4].SequenceEqual("NRL3"u8))
+            {
+                SelectDisplay(message.Span);
+                return;
+            }
+
             if (message.Length == VisibilityMessageBytes)
             {
                 var pause = message.Span[..4].SequenceEqual("NRP3"u8);
@@ -98,10 +130,7 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
                 if (generation <= _generation) throw new IOException("Stale viewer visibility generation.");
 
                 _generation = generation;
-                _latest = null;
-                _previous = null;
-                _pending?.Completion.TrySetResult(false);
-                _pending = null;
+                InvalidateRender();
                 if (pause)
                     _resume ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
                 else
@@ -121,6 +150,31 @@ internal sealed class RemoteSupportV3ViewerFlow(TimeProvider? clock = null)
             _lastRenderedSequence = pending.Sequence;
             pending.Completion.TrySetResult(true);
         }
+    }
+
+    private void SelectDisplay(ReadOnlySpan<byte> message)
+    {
+        var demand = BinaryPrimitives.ReadInt64LittleEndian(message[4..]);
+        var displayGeneration = BinaryPrimitives.ReadInt64LittleEndian(message[12..]);
+        var displayId = BinaryPrimitives.ReadUInt32LittleEndian(message[20..]);
+        if (_topology is null || _resume is not null || demand <= _generation ||
+            displayGeneration <= 0 || displayGeneration > _displayGeneration ||
+            displayId is <= 0 or > RemoteSupportV3Protocol.MaximumDisplays)
+            throw new IOException("Invalid viewer display selection.");
+
+        _generation = demand;
+        InvalidateRender();
+        // Hotplug can overtake the request. Keep the current authorized display in that case.
+        _selection = displayGeneration == _displayGeneration && _topology.Displays.Any(display => display.Id == displayId)
+            ? new() { Generation = displayGeneration, Id = displayId } : null;
+    }
+
+    private void InvalidateRender()
+    {
+        _latest = null;
+        _previous = null;
+        _pending?.Completion.TrySetResult(false);
+        _pending = null;
     }
 
     public static byte[] ResumeMessage(long generation)

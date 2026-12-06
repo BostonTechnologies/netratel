@@ -11,6 +11,9 @@ const pauseMagic = 0x4e525033; // NRP3
 const resumeMagic = 0x4e525633; // NRV3
 const telemetryMagic = 0x4e525433; // NRT3
 const qualityMagic = 0x4e525133; // NRQ3
+const topologyMagic = 0x4e524d33; // NRM3
+const selectDisplayMagic = 0x4e524c33; // NRL3
+const maximumDisplays = 16;
 const recoveryBudgetMs = 60_000;
 
 export function recover() {
@@ -27,6 +30,32 @@ export function forget(sessionId) {
     } catch {
         // Storage may be unavailable in a restricted browser.
     }
+}
+
+function readTopology(message) {
+    const headerLength = 17;
+    const displayLength = 9;
+    if (message.byteLength < headerLength) return null;
+    const generation = message.getBigInt64(4, true);
+    const active = message.getUint32(12, true);
+    const count = message.getUint8(16);
+    if (generation <= 0n || count < 1 || count > maximumDisplays ||
+        message.byteLength !== headerLength + count * displayLength) return null;
+
+    const displays = new Map();
+    let primarySeen = false;
+    for (let offset = headerLength; offset < message.byteLength; offset += displayLength) {
+        const id = message.getUint32(offset, true);
+        const width = message.getUint16(offset + 4, true);
+        const height = message.getUint16(offset + 6, true);
+        const primary = message.getUint8(offset + 8);
+        if (id < 1 || id > maximumDisplays || displays.has(id) ||
+            width < 1 || width > 16384 || height < 1 || height > 16384 || primary > 1 || (primary && primarySeen)) return null;
+        primarySeen ||= primary === 1;
+        const label = `Display ${id}${primary ? ' · Primary' : ''}`;
+        displays.set(id, { label, text: `${label} · ${width} × ${height}` });
+    }
+    return displays.has(active) ? { generation, active, displays } : null;
 }
 
 export function open(canvas, fullscreen, relativePath, owner, recovery, remainingMs, controlPath) {
@@ -46,6 +75,9 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     const viewer = canvas.closest('.support-viewer') ?? canvas;
     const qualitySelectors = [...viewer.querySelectorAll('[data-support-quality]')];
     if (qualitySelectors.length) url.searchParams.set('quality', '1');
+    const displaySelectors = [...viewer.querySelectorAll('[data-support-display]')];
+    const primaryLabel = viewer.querySelector('[data-support-primary]');
+    if (displaySelectors.length) url.searchParams.set('displays', '1');
     let quality = 0;
     const metrics = new Map([...viewer.querySelectorAll('[data-support-metric]')]
         .map(element => [element.dataset.supportMetric, element]));
@@ -83,6 +115,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         if (preserveApproval) control?.pause();
         else control?.release('unavailable');
         rendered = undefined;
+        for (const selector of displaySelectors) selector.disabled = true;
         paint?.cancel();
         queued = undefined;
         delete canvas.dataset.hasFrame;
@@ -149,6 +182,35 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         sendQuality();
     }
 
+    function showTopology(topology) {
+        for (const selector of displaySelectors) {
+            selector.replaceChildren();
+            selector.hidden = !topology;
+            for (const [id, display] of topology?.displays ?? []) selector.add(new Option(display.text, String(id)));
+            if (topology) selector.value = String(topology.active);
+        }
+        if (primaryLabel) primaryLabel.hidden = Boolean(topology);
+        canvas.setAttribute('aria-label', topology ? `Shared ${topology.displays.get(topology.active).label}` : 'Shared display');
+    }
+
+    function displayChanged(event) {
+        const peer = connection;
+        const topology = peer?.topology;
+        const id = Number(event.currentTarget.value);
+        if (!topology?.displays.has(id) || id === topology.active || rendered?.displayGeneration !== topology.generation ||
+            !peer.canRender || peer.background || peer.socket.readyState !== WebSocket.OPEN) return;
+        const message = new DataView(new ArrayBuffer(24));
+        message.setUint32(0, selectDisplayMagic);
+        message.setBigInt64(4, ++peer.generation, true);
+        message.setBigInt64(12, topology.generation, true);
+        message.setUint32(20, id, true);
+        peer.canRender = false;
+        clearFrame(true);
+        for (const selector of displaySelectors) selector.value = String(id);
+        report('resuming');
+        peer.socket.send(message.buffer);
+    }
+
     function retire(peer) {
         if (peer !== connection) return;
         connection = undefined;
@@ -157,6 +219,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         if (peer.socket.readyState < WebSocket.CLOSING) peer.socket.close();
         for (const selector of qualitySelectors) selector.hidden = true;
         clearFrame();
+        showTopology(null);
     }
 
     function scheduleReconnect() {
@@ -258,6 +321,22 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
             return;
         }
 
+        if (kind === topologyMagic && peer.confirmed && displaySelectors.length) {
+            if (!peer.canRender || peer.background) return;
+            const topology = readTopology(message);
+            if (!topology || (peer.topology && topology.generation < peer.topology.generation)) {
+                lost(peer);
+                return;
+            }
+            if (peer.topology && topology.generation !== peer.topology.generation) {
+                clearFrame(true);
+                report('resuming');
+            }
+            peer.topology = topology;
+            showTopology(topology);
+            return;
+        }
+
         if (!peer.confirmed || kind !== frameMagic || buffer.byteLength <= headerLength ||
             buffer.byteLength > headerLength + maximumJpegBytes) {
             lost(peer);
@@ -268,9 +347,10 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         const height = message.getUint32(8, true);
         const sequence = message.getBigInt64(12, true);
         const route = message.getBigInt64(20, true);
+        const displayGeneration = message.getBigInt64(28, true);
         if (width === 0 || height === 0 || width > 1920 || height > 1920 || width * height > 1920 * 1080 ||
             sequence <= peer.sequence || route <= 0n || (peer.route !== 0n && peer.route !== route) ||
-            message.getBigInt64(28, true) !== 1n) {
+            displayGeneration <= 0n || (peer.canRender && displayGeneration !== (peer.topology?.generation ?? 1n))) {
             lost(peer);
             return;
         }
@@ -282,7 +362,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         receivedBytes += buffer.byteLength;
         const frame = {
             peer, buffer, width, height, sequence, route, challenge: message.getBigInt64(44, true), generation: peer.generation,
-            displayGeneration: message.getBigInt64(28, true)
+            displayGeneration
         };
         if (rendering) {
             if (queued) lost(peer);
@@ -294,6 +374,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
 
     function canDraw(frame) {
         return frame.peer === connection && frame.peer.canRender && frame.generation === frame.peer.generation &&
+            frame.displayGeneration === (frame.peer.topology?.generation ?? 1n) &&
             !document.hidden && !frozen && !pageAway;
     }
 
@@ -328,6 +409,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
             frame.peer.socket.send(ack.buffer);
             lastRender = performance.now();
             rendered = { sequence: frame.sequence, displayGeneration: frame.displayGeneration, at: lastRender };
+            for (const selector of displaySelectors) selector.disabled = (frame.peer.topology?.displays.size ?? 0) < 2;
             firstFrame ??= lastRender - frame.peer.attachedAt;
             renderedFrames++;
             report('connected');
@@ -462,6 +544,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         viewer.removeEventListener('keydown', immersiveKey, true);
         document.removeEventListener('fullscreenchange', fullscreenChanged);
         for (const selector of qualitySelectors) selector.removeEventListener('change', qualityChanged);
+        for (const selector of displaySelectors) selector.removeEventListener('change', displayChanged);
         viewer.classList.remove('support-immersive', 'support-workspace-expanded');
         if (document.fullscreenElement === viewer) document.exitFullscreen?.().catch(() => {});
         delete canvas.dataset.viewerState;
@@ -479,6 +562,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     viewer.addEventListener('keydown', immersiveKey, true);
     document.addEventListener('fullscreenchange', fullscreenChanged);
     for (const selector of qualitySelectors) selector.addEventListener('change', qualityChanged);
+    for (const selector of displaySelectors) selector.addEventListener('change', displayChanged);
     report('connecting');
     void connect();
 }

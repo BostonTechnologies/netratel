@@ -144,7 +144,7 @@ internal sealed partial class RemoteSupportV3Client
                 phase = "sequence_and_display_check";
                 var packet = stream.ResponseStream.Current.Input.Memory;
                 if (!RemoteSupportV3ControlProtocol.TryRead(packet.Span, out var input) ||
-                    !sequence.TryAdvance(input) || (input.Kind != RemoteSupportV3InputKind.Pause && input.DisplayGeneration != 1))
+                    !sequence.TryAdvance(input))
                 {
                     discarded++;
                     throw new IOException("Invalid remote input sequence or display.");
