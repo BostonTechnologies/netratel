@@ -86,16 +86,6 @@ public sealed partial class RatelDeskConnectorStore(OrchestratorDbContext db) : 
         return current.Authentication?.Mode == RatelDeskAuthenticationMode.PairedSystem ? current.Authentication : throw new UnauthorizedAccessException("paired-connection-required");
     }
 
-    public Task<bool> SaveReadinessAsync(RatelDeskConnectorState current, RatelDeskReadinessObservation observation, CancellationToken ct)
-    {
-        if (observation.ConnectorRevision != current.Revision || observation.Peer.ConnectorId != current.Id ||
-            observation.Peer.LocalTenantId != current.TenantId) throw new ArgumentException("invalid-connector-readiness");
-        return SaveAsync(current with { RowVersion = checked(current.RowVersion + 1), Readiness = observation }, current.RowVersion, ct);
-    }
-
-    public Task<bool> ClearReadinessAsync(RatelDeskConnectorState current, CancellationToken ct) =>
-        SaveAsync(current with { RowVersion = checked(current.RowVersion + 1), Readiness = null }, current.RowVersion, ct);
-
     private static RatelDeskConnectorState Map(RatelDeskConnectorRecord r) => new(r.Id, r.TenantId, r.Revision, r.RowVersion,
         r.OwnerPrincipalId, JsonSerializer.Deserialize<RatelDeskConnectorConfiguration>(r.ConfigurationJson) ?? throw new InvalidOperationException("invalid-connector-record"),
         r.ProtectedCredential, r.CredentialRevision,

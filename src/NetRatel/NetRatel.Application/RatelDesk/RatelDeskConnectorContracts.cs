@@ -61,8 +61,9 @@ public sealed record RatelDeskReadinessObservation(long ConnectorRevision,
     RatelDeskSemanticPeer Peer, RatelDeskVerifiedCapability Capability, DateTimeOffset TargetValidatedAtUtc);
 public interface IRatelDeskConnectorReadinessStore
 {
-    Task<bool> SaveReadinessAsync(RatelDeskConnectorState current, RatelDeskReadinessObservation observation, CancellationToken ct);
-    Task<bool> ClearReadinessAsync(RatelDeskConnectorState current, CancellationToken ct);
+    Task<RatelDeskConnectorState?> BeginManualReadinessCheckAsync(RatelDeskConnectorState current, CancellationToken ct);
+    Task<bool> CompleteReadinessCheckAsync(RatelDeskConnectorState claim, RatelDeskReadinessObservation? observation,
+        RatelDeskConnectionTestResult result, CancellationToken ct);
 }
 public interface IRatelDeskConnectorReadiness
 {

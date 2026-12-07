@@ -50,6 +50,39 @@ public sealed class RatelDeskConnectorStorePostgresTests(PostgreSqlPersistenceFi
     }
 
     [Fact]
+    public async Task Manual_verification_reserves_the_connector_and_cannot_overwrite_a_later_disablement()
+    {
+        var options = new DbContextOptionsBuilder<OrchestratorDbContext>().UseNpgsql(await fixture.CreateOrchestratorDatabaseAsync()).Options;
+        var connector = RatelDeskReceiverFixture.Connector();
+        var peer = RatelDeskReceiverFixture.Peer();
+        var now = RatelDeskReceiverFixture.Now;
+        var observation = new RatelDeskReadinessObservation(connector.Revision, peer,
+            ReceiverWireValidation.Capability(RatelDeskReceiverFixture.Capability(peer), peer, now), now);
+        await using var initial = new OrchestratorDbContext(options);
+        var store = new RatelDeskConnectorStore(initial);
+        Assert.True(await store.SaveAsync(connector with { Readiness = observation }, 0, default));
+        var scheduled = Assert.IsType<RatelDeskConnectorState>(await store.ClaimReadinessCheckAsync(default));
+
+        await using var manual = new OrchestratorDbContext(options);
+        var manualStore = new RatelDeskConnectorStore(manual);
+        var claim = Assert.IsType<RatelDeskConnectorState>(await manualStore.BeginManualReadinessCheckAsync(scheduled, default));
+        Assert.Equal(RatelDeskConnectorStore.ReadinessVerificationInProgress, claim.LastReadinessCode);
+        Assert.Equal(now, claim.LastReadinessSuccessAtUtc);
+        Assert.NotNull(claim.Readiness);
+
+        await using var replica = new OrchestratorDbContext(options);
+        var replicaStore = new RatelDeskConnectorStore(replica);
+        var success = new RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true);
+        Assert.Null(await replicaStore.ClaimReadinessCheckAsync(default));
+        Assert.Null(await replicaStore.BeginManualReadinessCheckAsync(claim, default));
+        Assert.False(await replicaStore.CompleteReadinessCheckAsync(scheduled, observation, success, default));
+        Assert.True(await replicaStore.SaveAsync(claim with { RowVersion = claim.RowVersion + 1, Revision = claim.Revision + 1,
+            Readiness = null, Configuration = claim.Configuration with { Enabled = false } }, claim.RowVersion, default));
+        Assert.False(await manualStore.CompleteReadinessCheckAsync(claim, observation, success, default));
+        Assert.False((await replicaStore.GetAsync(connector.TenantId, connector.Id, default))!.Configuration.Enabled);
+    }
+
+    [Fact]
     public async Task Actual_migration_preserves_tenant_ciphertext_and_separate_revisions_across_scope_restart()
     {
         var connection = await fixture.CreateDatabaseAsync();
