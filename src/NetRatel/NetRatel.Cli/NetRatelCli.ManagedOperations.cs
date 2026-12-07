@@ -301,7 +301,7 @@ internal static partial class NetRatelCli
             ("netratel_flows", "support_groups") => "Search approved RatelDesk groups through the paired tenant connector.",
             ("netratel_flows", "test_incident_connector") => "Verify the current paired connector and its mapped targets without saving readiness.",
             ("netratel_flows", "connector_readiness") => "Read persisted readiness, last success and the next check for an incident connector.",
-            ("netratel_flows", "verify_incident_connector") => "Persist incident connector verification at expectedRevision. Requires integration.manage and --confirm.",
+            ("netratel_flows", "verify_incident_connector") => "Persist incident connector verification at expectedRevision. Requires --confirm.",
             ("netratel_flows", "connector_impact") => "Preview the published flows, monitoring, sensor and delivery references for a connector.",
             ("netratel_flows", "incident_deliveries") => "Page and filter RatelDesk action deliveries using a zero-based page.",
             ("netratel_flows", "incident_delivery_health") => "Read pending action counts, verified receipts and blocked monitoring routes.",

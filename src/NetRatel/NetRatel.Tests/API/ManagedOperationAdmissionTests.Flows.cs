@@ -7,6 +7,8 @@ using NetRatel.Application.Flows;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Flows;
+using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Shared.Operations;
 using Xunit;
 
@@ -14,6 +16,54 @@ namespace NetRatel.Tests.API;
 
 public sealed partial class ManagedOperationAdmissionTests
 {
+    [Theory]
+    [InlineData(7, 8)]
+    [InlineData(8, 7)]
+    public async Task Incident_management_operations_apply_exact_tenant_permissions_and_confirm_mutations(int tenant, int otherTenant)
+    {
+        var id = Guid.NewGuid();
+        var replacement = Guid.NewGuid();
+        (string Tool, string Operation, string Permission, object? Data)[] cases =
+        [
+            ("netratel_flows", "connector_readiness", "secret.use", null),
+            ("netratel_flows", "connector_impact", "integration.manage", null),
+            ("netratel_flows", "incident_delivery_health", "flow.read", null),
+            ("netratel_flows", "verify_incident_connector", "integration.manage", new RatelDeskReadinessVerificationRequest(3)),
+            ("netratel_flows", "set_incident_connector", "secret.use", new FlowIncidentConnectorRequest(4, id, replacement, 3)),
+            ("netratel_monitoring", "flow_binding", "flow.read", null),
+            ("netratel_monitoring", "follow_active", "flow.execute", new MonitoringFollowActiveRequest(1, 2, id, replacement, "Review active version"))
+        ];
+        foreach (var (tool, operation, permission, data) in cases)
+        {
+            await using var scenario = await Scenario.CreateAsync(tool, operation, tenant);
+            var descriptor = scenario.Descriptor;
+            var body = new Dictionary<string, object> { ["tenantId"] = tenant };
+            if (descriptor.IdProperty is { } idProperty) body[idProperty] = id;
+            if (data is not null) body["data"] = data;
+            JsonElement Request(int scope)
+            {
+                body["tenantId"] = scope;
+                return JsonSerializer.SerializeToElement(body, ManagedOperationCatalog.JsonOptions);
+            }
+
+            var allowed = await scenario.Admission.EvaluateAsync(descriptor, Request(tenant), scenario.Http, default);
+            Assert.Null(allowed.FailureCode);
+            var crossTenant = await scenario.InvokeAsync(Request(otherTenant), true);
+            Assert.Equal(403, ((IStatusCodeHttpResult)crossTenant).StatusCode);
+            if (descriptor.Mutation)
+            {
+                Assert.Equal(McpOperationAccessScope.Write, descriptor.Scope);
+                var preview = await scenario.InvokeAsync(Request(tenant), false);
+                Assert.Equal(200, ((IStatusCodeHttpResult)preview).StatusCode);
+                var result = JsonSerializer.SerializeToElement(((IValueHttpResult)preview).Value);
+                Assert.True(result.GetProperty("requiresConfirm").GetBoolean());
+            }
+            Assert.True(scenario.Access.Permissions.Remove(permission));
+            var revoked = await scenario.InvokeAsync(Request(tenant), true);
+            Assert.Equal(403, ((IStatusCodeHttpResult)revoked).StatusCode);
+        }
+    }
+
     [Theory]
     [InlineData(7)]
     [InlineData(8)]
