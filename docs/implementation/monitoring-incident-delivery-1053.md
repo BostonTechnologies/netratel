@@ -21,6 +21,15 @@ Apply the standard PostgreSQL migrations to add readiness scheduling and diagnos
 
 Use `connector_impact` to inventory affected Flow versions, monitoring rules, sensor conditions, execution triggers, action groups and visible pending or uncertain actions before replacing a connector. Stage selected draft actions with reviewed Flow and connector revisions. Validate the queue and template before publishing. Publishing one Flow atomically advances its active pointer for future occurrences. Coordinate a replacement affecting several Flows by reviewing and publishing each draft before retiring the original connector. Review fixed monitoring pins and sensor conditions individually. Emergency revocation remains immediate. [Flow operations](../operations/FLOWS.md)
 
+Authenticated monitoring handoff uses up to eight claims and a 24-hour age limit. Earlier proof-less handoff keeps its 15-minute age limit. Incident sends use at most five create attempts, bounded by the original acceptance window and a 24-hour sender horizon. Preparation retries have their own bounded run budget and leave the actual create-attempt count intact. An uncertain final attempt can still require read-only receipt reconciliation.
+
+## Verification
+
+- The focused NetRatel run passed 418 backend tests. It included PostgreSQL Flow publication, occurrence admission, connector checks and action delivery, plus MCP schema discovery, schema-two round trips and two-tenant operation authorization. The follow-up PostgreSQL run passed six cases, including a real upgrade from the beta.34 migration head with a saved version pin, execution authority and connector revisions.
+- The Blazor run passed 109 Flow and Monitoring component tests, including the historical-version label and read-only connector probe. Both authenticated OpenAPI inventory tests passed.
+- The RatelDesk contract and receiver run passed 57 of 58 cases on its first pass. The PostgreSQL multi-process scenario timed out waiting for a third listener. Isolated reruns of the process-restart scenario passed for both PostgreSQL and SQLite. The distinct receiver cases all passed across the runs.
+- The targeted .NET build, 264 release-contract tests, product-version and layout checks, changed-file whitespace check, PostgreSQL configuration check, disclosure gate and Gitleaks scan passed. Slopwatch reported zero new findings. The NetRatel API dependency audit found no reported vulnerable packages.
+
 ## Acceptance remaining
 
 The owner-lab procedure covers two independent tenants, controlled CPU and disk events, sensor events, equivalent maintenance, receiver response loss, restart and failover, expected authorization denials, and a 48–72-hour soak with receipt reconciliation. Source-level checks and synthetic fixtures cannot establish that the deployed tenant mappings and approved execution identities pass these cases. [Owner-lab acceptance](../operations/monitoring-incident-acceptance.md)

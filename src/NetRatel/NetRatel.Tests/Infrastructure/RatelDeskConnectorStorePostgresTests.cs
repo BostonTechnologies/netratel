@@ -1,8 +1,11 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using System.Text.Json;
 using NetRatel.Application.RatelDesk;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.RatelDesk;
+using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.RatelDesk;
 using Npgsql;
 using Xunit;
@@ -83,17 +86,33 @@ public sealed class RatelDeskConnectorStorePostgresTests(PostgreSqlPersistenceFi
     }
 
     [Fact]
-    public async Task Actual_migration_preserves_tenant_ciphertext_and_separate_revisions_across_scope_restart()
+    public async Task Beta34_upgrade_preserves_a_version_pin_and_connector_revisions_across_scope_restart()
     {
         var connection = await fixture.CreateDatabaseAsync();
         var options = new DbContextOptionsBuilder<OrchestratorDbContext>().UseNpgsql(connection).Options;
         var id = Guid.NewGuid();
         var configuration = new RatelDeskConnectorConfiguration("Helpdesk", "https://helpdesk.example", "organization", "requester", null, [], new(), true);
         var initial = new RatelDeskConnectorState(id, 4, 1, 1, "owner", configuration, "protected-credential", 1);
+        var rule = new MonitoringRuleDto(initial.TenantId, Guid.NewGuid(), 2, 1, "Disk warning", true, MonitoringSeverity.Warning,
+            new(MonitoringTargetMode.Selected, [Guid.NewGuid()], []), new(MonitoringMetricKind.DiskFreePercent, MonitoringNumericUnit.Percent,
+                20, 30, "/data", null, []), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(3),
+            Guid.NewGuid(), "approved-principal", "approved-credential", AlertIfOffline: true, OfflineGraceSeconds: 90);
+        var json = JsonSerializerOptions.Web;
+        var ruleJson = JsonSerializer.Serialize(rule, json);
         await using (var db = new OrchestratorDbContext(options))
         {
-            Assert.False(db.Database.HasPendingModelChanges()); await db.Database.MigrateAsync();
-            Assert.True(await new RatelDeskConnectorStore(db).SaveAsync(initial, 0, CancellationToken.None));
+            const string beta34 = "20261205120000_AddRemoteSupportV3RelayEdges";
+            Assert.False(db.Database.HasPendingModelChanges());
+            await db.GetService<IMigrator>().MigrateAsync(beta34);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "RatelDeskConnectors" ("Id", "TenantId", "Revision", "RowVersion", "OwnerPrincipalId",
+                    "ConfigurationJson", "ProtectedCredential", "CredentialRevision")
+                VALUES ({id}, {initial.TenantId}, {initial.Revision}, {initial.RowVersion}, {initial.OwnerPrincipalId},
+                    CAST({JsonSerializer.Serialize(configuration)} AS jsonb), {initial.ProtectedCredential}, {initial.CredentialRevision})
+                """);
+            db.MonitoringRules.Add(new() { TenantId = rule.TenantId, RuleId = rule.RuleId, Revision = rule.Revision, DefinitionJson = ruleJson });
+            await db.SaveChangesAsync();
+            await db.Database.MigrateAsync();
             Assert.DoesNotContain("ProtectedCredential", (await db.RatelDeskConnectors.SingleAsync()).ConfigurationJson);
         }
         await using (var db = new OrchestratorDbContext(options))
@@ -101,6 +120,11 @@ public sealed class RatelDeskConnectorStorePostgresTests(PostgreSqlPersistenceFi
             var store = new RatelDeskConnectorStore(db); var current = await store.GetAsync(4, id, CancellationToken.None);
             Assert.Equal(JsonSerializer.Serialize(initial), JsonSerializer.Serialize(current)); Assert.Null(await store.GetAsync(5, id, CancellationToken.None));
             Assert.True(await store.SaveAsync(current! with { RowVersion = 2, CredentialRevision = 2, ProtectedCredential = "rotated" }, 1, CancellationToken.None));
+            var savedRule = await db.MonitoringRules.SingleAsync();
+            Assert.Equal(rule.Revision, savedRule.Revision);
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(ruleJson),
+                JsonSerializer.Deserialize<JsonElement>(savedRule.DefinitionJson)));
+            Assert.Null(JsonSerializer.Deserialize<MonitoringRuleDto>(savedRule.DefinitionJson, json)!.FollowActiveFlowId);
         }
         await using (var db = new OrchestratorDbContext(options))
         {
