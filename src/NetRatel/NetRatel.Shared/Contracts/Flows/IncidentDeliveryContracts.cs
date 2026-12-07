@@ -2,11 +2,22 @@ using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.Shared.Contracts.Flows;
 
-public enum IncidentDeliveryFilter { Outstanding, AutomaticRetry, Recovered, Discarded, All }
+public enum IncidentDeliveryFilter { Outstanding, AutomaticRetry, Recovered, Discarded, All, Uncertain, Pending }
 public enum IncidentDeliveryDecision { Retry = 1, Discard = 2, DiscardAndClear = 3 }
 public enum IncidentDeliveryResolution { Queued = 1, Processing = 2, RetryFailed = 3, Recovered = 4, Discarded = 5, Cleared = 6 }
 
 public sealed record IncidentDeliveryCountsDto(long Outstanding, long AffectedConnectors, long AutomaticRetry);
+public sealed record IncidentDeliveryHealthDto(long Outstanding, long AutomaticRetry, long Uncertain, long PendingActions,
+    DateTimeOffset? OldestPendingAtUtc, DateTimeOffset? LastDeliveryAtUtc, DateTimeOffset? LastVerifiedReceiptAtUtc,
+    DateTimeOffset? LastConnectorVerificationAtUtc, int BlockedMonitoringRoutes, IReadOnlyList<MonitoringIncidentRouteIssueDto> BlockedRoutes);
+public sealed record MonitoringIncidentRouteIssueDto(Guid RuleId, string RuleName, Guid? FlowId, Guid? EffectiveVersionId,
+    int? EffectiveVersionNumber, Guid? ConnectorId, string Code);
+public sealed record IncidentConnectorImpactDto(Guid ConnectorId, long ConnectorRevision,
+    IReadOnlyList<IncidentConnectorFlowDependencyDto> Flows, IReadOnlyList<IncidentConnectorSourceDependencyDto> MonitoringRules,
+    IReadOnlyList<IncidentConnectorSourceDependencyDto> SensorConditions, long? PendingActions, long? UncertainActions);
+public sealed record IncidentConnectorFlowDependencyDto(Guid FlowId, Guid VersionId, int Version, bool Active,
+    bool ExecutionEvent, IReadOnlyList<Guid> IncidentActionIds, IReadOnlyList<Guid> ActionGroupIds);
+public sealed record IncidentConnectorSourceDependencyDto(Guid Id, Guid? ConditionId, string Name, Guid VersionId);
 public sealed record IncidentDeliveryId(Guid RunId, Guid ActionId);
 public sealed record IncidentDeliveryConnectorPin(Guid Id, long Revision);
 public sealed record IncidentDeliveryBinding(IncidentDeliveryConnectorPin Connector, string? Name,

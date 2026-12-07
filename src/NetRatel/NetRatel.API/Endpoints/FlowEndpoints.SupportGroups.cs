@@ -11,6 +11,46 @@ namespace NetRatel.API.Endpoints;
 
 public static partial class FlowEndpoints
 {
+    internal static async Task<IResult> SetIncidentConnectorAsync(int tenantId, Guid flowId, FlowIncidentConnectorRequest request,
+        HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
+    {
+        var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowEdit, http, access, db, ct);
+        if (denied is not null) return denied;
+        if (!await access.AuthorizeAsync(http.User, NetRatelPermissions.FlowRead, tenantId, ct) ||
+            !await access.AuthorizeAsync(http.User, NetRatelPermissions.SecretUse, tenantId, ct) || Authority(http) is not { } authority)
+            return Results.Forbid();
+        if (request.ExpectedRevision <= 0 || request.ExpectedConnectorRevision <= 0 || request.ActionId == Guid.Empty || request.ConnectorId == Guid.Empty)
+            return Results.BadRequest(new { code = "incident-connector-request-invalid" });
+        var flow = await flows.GetAsync(tenantId, flowId, ct);
+        if (flow is null) return Results.NotFound();
+        if (flow.Revision != request.ExpectedRevision) return Results.Conflict(new { code = "flow-revision-conflict" });
+        denied = await PromptAccessAsync(tenantId, UsesPrompts(flow.Draft) || ContainsPromptBodies(flow.Draft), http, access, ct);
+        if (denied is not null) return denied;
+        var target = FlowGraphValidator.ActionTargets(flow.Draft).SingleOrDefault(action => action.Id == request.ActionId);
+        if (target is not { Kind: FlowActionKind.RatelDeskIncident }) return Results.NotFound();
+
+        var sources = flow.Draft.Nodes.FirstOrDefault(node => node.Kind == FlowNodeKind.ExecutionEvent)?.ExecutionTrigger?.Sources;
+        var services = http.RequestServices;
+        var connector = sources is not null
+            ? await services.GetRequiredService<IFlowExecutionConnectorCatalog>().GetForExecutionAsync(tenantId, request.ConnectorId, authority, sources, ct)
+            : await services.GetRequiredService<IFlowConnectorCatalog>().GetAsync(tenantId, request.ConnectorId, authority, ct);
+        if (connector is not { Enabled: true, CanExecute: true, Kind: FlowActionKind.RatelDeskIncident } || connector.TenantId != tenantId || connector.Id != request.ConnectorId)
+            return Failure(FlowWriteDisposition.ConnectorDenied, connector?.UnavailableReason ?? "connector-authority");
+        if (connector.Revision != request.ExpectedConnectorRevision) return Results.Conflict(new { code = "connector-revision-conflict" });
+        var sameConnector = target.ConnectorId == connector.Id;
+        var replacement = target with { ConnectorId = connector.Id, ConnectorRevision = connector.Revision, Name = connector.Name,
+            SupportGroup = sameConnector ? target.SupportGroup : null, IncidentPresentation = sameConnector ? target.IncidentPresentation : null };
+        var graph = flow.Draft with { Nodes = flow.Draft.Nodes.Select(node => node.Kind switch
+        {
+            FlowNodeKind.CreateIncident when node.Id == target.Id => node with
+            { ConnectorId = replacement.ConnectorId, ConnectorRevision = replacement.ConnectorRevision, SupportGroup = replacement.SupportGroup, IncidentPresentation = replacement.IncidentPresentation },
+            FlowNodeKind.ActionGroup when node.Actions?.Any(action => action.Id == target.Id) == true => node with
+            { Actions = node.Actions.Select(action => action.Id == target.Id ? replacement : action).ToArray() },
+            _ => node
+        }).ToArray() };
+        return await SaveAsync(tenantId, flowId, new(request.ExpectedRevision, flow.Name, graph), http, access, db, flows, ct);
+    }
+
     internal static async Task<IResult> SetSupportGroupAsync(int tenantId, Guid flowId, FlowIncidentSupportGroupRequest request,
         HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
     {
@@ -99,6 +139,21 @@ public static partial class FlowEndpoints
         var result = await http.RequestServices.GetRequiredService<RatelDeskConnectorReceiver>().ProbeAsync(connector, ct);
         return await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenantId, ct)
             ? Results.Ok(result) : Results.Forbid();
+    }
+
+    internal static async Task<IResult> IncidentConnectorReadinessAsync(int tenantId, Guid connectorId, HttpContext http,
+        IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowRead, http, access, db, ct);
+        if (denied is not null) return denied;
+        if (Authority(http) is not { } authority || !await http.RequestServices.GetRequiredService<IRatelDeskConnectorAuthorization>()
+                .CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenantId, ct)) return Results.Forbid();
+        var connector = await http.RequestServices.GetRequiredService<IRatelDeskConnectorStore>().GetAsync(tenantId, connectorId, ct);
+        if (connector is null) return Results.NotFound();
+        var current = await http.RequestServices.GetRequiredService<IRatelDeskConnectorReadiness>().CurrentAsync(connector, ct);
+        return Results.Ok(new RatelDeskReadinessStatusDto(connector.Id, connector.Revision, connector.Configuration.Enabled, current.Available,
+            current.Code, connector.LastReadinessSuccessAtUtc ?? connector.Readiness?.TargetValidatedAtUtc, connector.NextReadinessCheckAtUtc));
     }
 
     private static FlowDryRunResultDto WithIncidentDestinations(FlowGraphDto graph, FlowDryRunResultDto result)

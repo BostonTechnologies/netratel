@@ -15,6 +15,41 @@ namespace NetRatel.Tests.API;
 public sealed partial class ManagedOperationAdmissionTests
 {
     [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    public async Task Managed_schema_two_draft_round_trips_with_confirmation_and_preserves_newer_graphs(int tenant)
+    {
+        await using var scenario = await Scenario.CreateAsync("netratel_flows", "save_draft", tenant);
+        var id = Guid.NewGuid();
+        var trigger = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.ExecutionEvent, "Deployment failure", new(12, 38))
+        { ExecutionTrigger = new([FlowExecutionSourceKind.Request], [FlowExecutionOutcome.Failed], FlowExecutionScope.AllInTenant) };
+        var finish = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.Finish, "Record result", new(356, 44));
+        var graph = new FlowGraphDto(2, [trigger, finish],
+            [new(trigger.Id, FlowNodeCatalogue.Event, finish.Id, FlowNodeCatalogue.Input) { Id = Guid.NewGuid() }], new(1.25, 10, 20));
+        var stored = new FlowDefinitionRecord { Id = id, TenantId = tenant, Name = "Saved flow", Revision = 4,
+            Enabled = true, DraftJson = FlowGraphSerialization.Serialize(graph) };
+        scenario.Db.FlowDefinitions.Add(stored);
+        await scenario.Db.SaveChangesAsync();
+
+        JsonElement Request(int target, FlowSaveDraftRequest data) =>
+            JsonSerializer.SerializeToElement(new { tenantId = target, flowId = id, data }, ManagedOperationCatalog.JsonOptions);
+        var revised = graph with { Viewport = new(2, 3, 4) };
+        var write = new FlowSaveDraftRequest(4, "Saved flow", revised);
+        Assert.Equal(200, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, write), false)).StatusCode);
+        Assert.Equal(4, stored.Revision);
+        Assert.Equal(403, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant + 10, write), true)).StatusCode);
+        var confirmed = await scenario.InvokeAsync(Request(tenant, write), true);
+        Assert.Equal(200, ((IStatusCodeHttpResult)confirmed).StatusCode);
+        var saved = Assert.IsType<FlowDefinitionDto>(((IValueHttpResult)confirmed).Value);
+        Assert.Equal(FlowGraphSerialization.Hash(revised), FlowGraphSerialization.Hash(saved.Draft));
+        Assert.Equal(409, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, write), true)).StatusCode);
+        var downgrade = new FlowSaveDraftRequest(saved.Revision, saved.Name, FlowGraphTemplates.IncidentFromAlert());
+        Assert.Equal(400, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, downgrade), true)).StatusCode);
+        Assert.Equal(saved.Revision, stored.Revision);
+        Assert.Null(stored.PublishedVersionId);
+    }
+
+    [Theory]
     [InlineData("edit-only")]
     [InlineData("no-policy")]
     [InlineData("policy-only")]

@@ -24,6 +24,8 @@ public static partial class FlowEndpoints
             .Produces<NetRatel.Shared.Contracts.RatelDesk.RatelDeskSupportGroupResult>();
         group.MapGet("/connectors/{connectorId:guid}/verification", ProbeIncidentConnectorAsync)
             .Produces<NetRatel.Shared.Contracts.RatelDesk.RatelDeskConnectionTestResult>();
+        group.MapGet("/connectors/{connectorId:guid}/readiness", IncidentConnectorReadinessAsync);
+        group.MapGet("/connectors/{connectorId:guid}/dependencies", IncidentConnectorImpactAsync);
         group.MapGet("/schema-capabilities", SchemaCapabilitiesAsync);
         group.MapGet("/execution-connectors", ExecutionConnectorsAsync);
         group.MapGet("/templates", TemplatesAsync); group.MapPost("/from-template", CreateFromTemplateAsync);
@@ -33,6 +35,7 @@ public static partial class FlowEndpoints
         group.MapGet("/{flowId:guid}", GetAsync);
         group.MapPut("/{flowId:guid}/draft", SaveAsync); group.MapPost("/{flowId:guid}/clone", CloneAsync);
         group.MapPut("/{flowId:guid}/draft/incident-support-group", SetSupportGroupAsync).Produces<FlowDefinitionDto>();
+        group.MapPut("/{flowId:guid}/draft/incident-connector", SetIncidentConnectorAsync).Produces<FlowDefinitionDto>();
         group.MapGet("/{flowId:guid}/draft/incident-route-validation", ValidateDraftRoutesAsync).Produces<FlowValidationResultDto>();
         group.MapPost("/{flowId:guid}/draft/incident-route-preview", PreviewDraftRoutesAsync).Produces<FlowDryRunResultDto>();
         group.MapPut("/{flowId:guid}/enabled", EnabledAsync); group.MapPost("/{flowId:guid}/publish", PublishAsync);

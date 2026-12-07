@@ -103,6 +103,8 @@ netratel_monitoring	save_metrics_settings	monitoring.manage		True	False	False		W
 netratel_monitoring	published_flows	monitoring.read		False	False	False		Observe
 netratel_monitoring	preview_targets	monitoring.manage		False	False	False		Write
 netratel_monitoring	save_rule	monitoring.manage		True	False	False	ruleId	Write
+netratel_monitoring	flow_binding	monitoring.read	flow.read	False	False	False	ruleId	Observe
+netratel_monitoring	follow_active	monitoring.manage	flow.read, flow.execute	True	False	False	ruleId	Write
 netratel_monitoring	save_group	monitoring.manage		True	False	False	groupId	Write
 netratel_monitoring	delete_rule	monitoring.manage		True	False	False	ruleId	Write
 netratel_monitoring	delete_group	monitoring.manage		True	False	False	groupId	Write
@@ -118,10 +120,15 @@ netratel_flows	template	flow.read		False	False	False		Observe
 netratel_flows	connectors	flow.read		False	False	False		Observe
 netratel_flows	support_groups	flow.read	secret.use	False	False	False	connectorId	Observe
 netratel_flows	test_incident_connector	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
+netratel_flows	connector_readiness	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
+netratel_flows	connector_impact	integration.manage	flow.read	False	False	False	connectorId	Observe
+netratel_flows	verify_incident_connector	integration.manage		True	False	False	connectorId	Write
 netratel_flows	incident_deliveries	flow.read		False	False	False		Observe
+netratel_flows	incident_delivery_health	flow.read		False	False	False		Observe
 netratel_flows	incident_delivery	flow.read		False	False	False		Observe
 netratel_flows	incident_deliveries_resolve	flow.execute	secret.use	True	False	False		Execute
 netratel_flows	set_support_group	flow.edit	flow.read, secret.use	True	False	False	flowId	Write
+netratel_flows	set_incident_connector	flow.edit	flow.read, secret.use	True	False	False	flowId	Write
 netratel_flows	validate_draft_routes	flow.read		False	False	False	flowId	Observe
 netratel_flows	preview_draft_routes	flow.read		False	False	False	flowId	Observe
 netratel_flows	publish_v2	flow.publish		True	False	False	flowId	Write

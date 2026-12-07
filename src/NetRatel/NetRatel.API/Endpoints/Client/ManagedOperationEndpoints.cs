@@ -3,6 +3,7 @@ using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Shared.Contracts.RatelDesk;
 using System.Text.Json;
 using NetRatel.API.Endpoints.Monitoring;
+using NetRatel.API.Endpoints.RatelDesk;
 using NetRatel.API.Services;
 using NetRatel.API.Services.Monitoring;
 using NetRatel.API.Security.Authorization;
@@ -10,6 +11,7 @@ using NetRatel.Application.Agents;
 using NetRatel.Application.Flows;
 using NetRatel.Application.Events;
 using NetRatel.Application.Operations;
+using NetRatel.Application.RatelDesk;
 using NetRatel.Application.Jobs;
 using NetRatel.API.Services.Jobs;
 using NetRatel.Shared.Contracts.Jobs;
@@ -202,6 +204,8 @@ public static partial class ManagedOperationEndpoints
             "published_flows" => MonitoringEndpoints.ExecuteAsync(() => service.GetPublishedFlowsAsync(tenant, user, ct)),
             "preview_targets" => MonitoringEndpoints.ExecuteAsync(() => service.PreviewTargetsAsync(tenant, Data<MonitoringTargetPreviewRequest>(request), user, ct)),
             "save_rule" => MonitoringEndpoints.ExecuteAsync(() => service.SaveRuleAsync(tenant, Id(request, "ruleId"), Data<MonitoringRuleWriteDto>(request), user, ct)),
+            "flow_binding" => MonitoringEndpoints.ExecuteAsync(() => service.GetFlowBindingAsync(tenant, Id(request, "ruleId"), user, ct)),
+            "follow_active" => MonitoringEndpoints.ExecuteAsync(() => service.FollowActiveAsync(tenant, Id(request, "ruleId"), Data<MonitoringFollowActiveRequest>(request), user, ct)),
             "save_group" => MonitoringEndpoints.ExecuteAsync(() => service.SaveGroupAsync(tenant, Id(request, "groupId"), Data<MonitoringGroupWriteDto>(request), user, ct)),
             "save_silence" => MonitoringEndpoints.ExecuteAsync(() => service.SaveBypassAsync(tenant, Id(request, "bypassId"), Data<MonitoringBypassWriteDto>(request), user, ct)),
             "delete_rule" => MonitoringEndpoints.ExecuteAsync(() => service.DeleteAsync(tenant, Id(request, "ruleId"), MonitoringResourceKind.Rule, Data<MonitoringDeleteDto>(request), user, ct)),
@@ -245,11 +249,19 @@ public static partial class ManagedOperationEndpoints
             "validate" => FlowEndpoints.ValidateAsync(tenant, Data<FlowGraphDto>(request), http, access, db, ct),
             "dry_run" => FlowEndpoints.DryRunAsync(tenant, Data<FlowDryRunRequest>(request), http, access, db, ct),
             "set_support_group" => FlowEndpoints.SetSupportGroupAsync(tenant, Id(request, "flowId"), Data<FlowIncidentSupportGroupRequest>(request), http, access, db, flows, ct),
+            "set_incident_connector" => FlowEndpoints.SetIncidentConnectorAsync(tenant, Id(request, "flowId"), Data<FlowIncidentConnectorRequest>(request), http, access, db, flows, ct),
             "validate_draft_routes" => FlowEndpoints.ValidateDraftRoutesAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
             "preview_draft_routes" => FlowEndpoints.PreviewDraftRoutesAsync(tenant, Id(request, "flowId"), Data<FlowDraftRoutePreviewRequest>(request), http, access, db, flows, ct),
             "support_groups" => SearchSupportGroupsAsync(tenant, Id(request, "connectorId"), Data<RatelDeskSupportGroupQuery>(request), http, access, db, ct),
             "test_incident_connector" => FlowEndpoints.ProbeIncidentConnectorAsync(tenant, Id(request, "connectorId"), http, access, db, ct),
+            "connector_readiness" => FlowEndpoints.IncidentConnectorReadinessAsync(tenant, Id(request, "connectorId"), http, access, db, ct),
+            "connector_impact" => FlowEndpoints.IncidentConnectorImpactAsync(tenant, Id(request, "connectorId"), http, access, db,
+                http.RequestServices.GetRequiredService<IncidentDeliveryQueries>(), ct),
+            "verify_incident_connector" => RatelDeskConnectorEndpoints.VerifyAsync(tenant, Id(request, "connectorId"),
+                Data<RatelDeskReadinessVerificationRequest>(request).ExpectedRevision, http, http.RequestServices.GetRequiredService<IRatelDeskConnectorService>(), ct),
             "incident_deliveries" => ListIncidentDeliveriesAsync(tenant, Data<IncidentDeliveryQuery>(request), http, access, db, ct),
+            "incident_delivery_health" => FlowEndpoints.IncidentDeliveryHealthAsync(tenant, http, access, db,
+                http.RequestServices.GetRequiredService<IncidentDeliveryQueries>(), ct),
             "incident_delivery" => ReadIncidentDeliveryAsync(tenant, Data<IncidentDeliveryId>(request), http, access, db, ct),
             "incident_deliveries_resolve" => IncidentDeliveryReviewAsync(request, http, true, ct),
             "versions" => FlowEndpoints.VersionsAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),

@@ -165,19 +165,20 @@ public sealed partial class ManagedOperationAdmissionTests
         public DefaultHttpContext Http { get; } = new() { TraceIdentifier = "request-1" };
         private ServiceProvider _provider = null!;
 
-        public static async Task<Scenario> CreateAsync(string tool, string operation)
+        public static async Task<Scenario> CreateAsync(string tool, string operation, int tenantId = 7)
         {
             var scenario = new Scenario { Descriptor = ManagedOperationCatalog.Find(tool, operation)! };
+            scenario.Access.TenantId = tenantId;
             scenario.Access.Permissions.UnionWith(new[] { scenario.Descriptor.Permission }.Concat(scenario.Descriptor.AdditionalPermissions));
-            scenario.Db.Tenants.Add(new Tenant { Id = 7, Name = "Authorized tenant" });
-            scenario.Db.Agents.Add(new Agent { Id = scenario.AgentId, TenantId = 7, Name = "gateway", IsEnabled = true, Status = AgentStatus.Active, DeviceInfoJson = "{}" });
-            scenario.Db.McpOperatorTargetProfiles.Add(new McpOperatorTargetProfileRecord { AgentId = scenario.AgentId, TenantId = 7,
+            scenario.Db.Tenants.Add(new Tenant { Id = tenantId, Name = "Authorized tenant" });
+            scenario.Db.Agents.Add(new Agent { Id = scenario.AgentId, TenantId = tenantId, Name = "gateway", IsEnabled = true, Status = AgentStatus.Active, DeviceInfoJson = "{}" });
+            scenario.Db.McpOperatorTargetProfiles.Add(new McpOperatorTargetProfileRecord { AgentId = scenario.AgentId, TenantId = tenantId,
                 Classification = McpOperatorTargetClassification.ManagedStandard, TagsJson = "[]", UpdatedBy = "policy-admin", Version = 1 });
             scenario.Db.McpOperatorPolicies.Add(new McpOperatorPolicyRecord
             {
                 Id = Guid.NewGuid(), Name = "Exact operation", Environment = McpOperatorEnvironment.Production, Effect = McpOperatorPolicyEffect.Allow,
                 PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OAuthSubject, PrincipalSelectorValue = "owner-1",
-                TargetSelectorKind = McpOperatorTargetSelectorKind.Tenant, TenantId = 7,
+                TargetSelectorKind = McpOperatorTargetSelectorKind.Tenant, TenantId = tenantId,
                 OperationFamily = McpOperatorOperationCatalog.Find(tool, operation)!.OperationFamily, Operation = $"{tool}/{operation}",
                 ConstraintsJson = "{}", CreatedAtUtc = DateTimeOffset.UtcNow, CreatedBy = "policy-admin", Version = 1
             });
@@ -204,6 +205,7 @@ public sealed partial class ManagedOperationAdmissionTests
 
     private sealed class CurrentAccess : IEffectiveAccessService
     {
+        public int TenantId { get; set; } = 7;
         public bool Revoked { get; set; }
         public HashSet<string> Permissions { get; } = new(StringComparer.Ordinal);
         public List<(string? Actor, string Permission, int? Tenant)> Observed { get; } = [];
@@ -211,7 +213,7 @@ public sealed partial class ManagedOperationAdmissionTests
         {
             var actor = principal.FindFirstValue("netratel_principal_id");
             Observed.Add((actor, permission, tenantId));
-            return Task.FromResult(!Revoked && actor == "owner-1" && tenantId == 7 && Permissions.Contains(permission));
+            return Task.FromResult(!Revoked && actor == "owner-1" && tenantId == TenantId && Permissions.Contains(permission));
         }
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult(new EffectiveAccessSnapshot("owner-1", false, false, Permissions));

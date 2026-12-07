@@ -48,6 +48,14 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         var queries = first.ServiceProvider.GetRequiredService<IncidentDeliveryQueries>();
         Assert.Equal(new IncidentDeliveryCountsDto(2, 1, 1), await queries.CountAsync(Tenant, Operator, default));
         Assert.Null(await queries.CountAsync(Tenant + 1, Operator, default));
+        var health = await queries.HealthAsync(Tenant, Operator, default);
+        Assert.NotNull(health);
+        Assert.Equal(2, health.Outstanding);
+        Assert.Equal(1, health.AutomaticRetry);
+        Assert.Equal(1, health.Uncertain);
+        Assert.Equal(1, health.PendingActions);
+        Assert.NotNull(health.OldestPendingAtUtc);
+        Assert.Null(await queries.HealthAsync(Tenant + 1, Operator, default));
         var page = await queries.ListAsync(Tenant, Operator, IncidentDeliveryFilter.Outstanding, "Disk warning", null, 0, 20, false, default);
         Assert.NotNull(page);
         Assert.Equal(2, page.Total);

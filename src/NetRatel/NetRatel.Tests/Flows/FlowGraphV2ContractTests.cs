@@ -24,24 +24,29 @@ public sealed class FlowGraphV2ContractTests
     }
 
     [Fact]
-    public void Existing_managed_MCP_flow_operations_keep_their_schema_one_contract_while_v2_execution_is_gated()
+    public void Managed_MCP_schemas_expose_v2_authoring_and_keep_the_schema_one_dry_run()
     {
         var schema = NetRatelMcpToolDefinitions.CreateForHttp("dev")
-            .Single(tool => tool.ProtocolTool.Name == "netratel_flows").ProtocolTool.InputSchema.GetRawText();
-        schema.Should().Contain("InvestigateWithAi").And.Contain("actions").And.Contain("connectorRevision")
+            .Single(tool => tool.ProtocolTool.Name == "netratel_flows").ProtocolTool.InputSchema;
+        string ForOperation(string operation) => schema.GetProperty("oneOf").EnumerateArray()
+            .Single(item => item.GetProperty("properties").GetProperty("operation").GetProperty("const").GetString() == operation).GetRawText();
+        ForOperation("dry_run").Should().Contain("InvestigateWithAi").And.Contain("actions").And.Contain("connectorRevision")
             .And.NotContain("executionTrigger").And.NotContain("executionAction").And.NotContain("predicate")
             .And.NotContain("RunLibraryScript").And.NotContain("RerunOriginalExecution");
-        // Existing frozen catalog digest tests still verify exact bytes on both transports.
+        ForOperation("validate").Should().Contain("executionTrigger").And.Contain("predicate").And.Contain("RunLibraryScript");
+        ForOperation("save_draft").Should().Contain("executionAction").And.Contain("RerunOriginalExecution");
     }
 
     [Fact]
-    public void Managed_schema_one_ingress_rejects_schema_two_even_when_new_fields_have_been_stripped()
+    public void Managed_ingress_accepts_both_graph_schemas_for_validation_and_rejects_unknown_versions()
     {
         var descriptor = ManagedOperationCatalog.Find("netratel_flows", "validate")!;
-        var stripped = new FlowGraphDto(2, [], [], new());
-        var request = JsonSerializer.SerializeToElement(new { tenantId = 17, data = stripped }, ManagedOperationCatalog.JsonOptions);
-        ManagedOperationCatalog.TryValidate(descriptor, request, out var error).Should().BeFalse();
-        error.Should().Contain("schema one");
+        var graph = RecoveryGraph();
+        var request = JsonSerializer.SerializeToElement(new { tenantId = 17, data = graph }, ManagedOperationCatalog.JsonOptions);
+        ManagedOperationCatalog.TryValidate(descriptor, request, out _).Should().BeTrue();
+        var unknown = JsonSerializer.SerializeToElement(new { tenantId = 17, data = graph with { SchemaVersion = 3 } }, ManagedOperationCatalog.JsonOptions);
+        ManagedOperationCatalog.TryValidate(descriptor, unknown, out var error).Should().BeFalse();
+        error.Should().Contain("schema");
         var legacy = JsonSerializer.Deserialize<FlowGraphDto>(LegacyPublishedFixture, Json)!;
         ManagedOperationCatalog.TryValidate(descriptor,
             JsonSerializer.SerializeToElement(new { tenantId = 17, data = legacy }, ManagedOperationCatalog.JsonOptions), out _).Should().BeTrue();
