@@ -25,6 +25,8 @@ using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
 using NetRatel.Application.Scripts;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Operations;
 using Xunit;
@@ -163,12 +165,13 @@ public sealed class McpDevelopmentCanonicalScriptTests
         {
             options.AddPolicy("M2MOnly", policy => policy.RequireAuthenticatedUser());
             options.AddPolicy("Operator", policy => policy.RequireAuthenticatedUser());
-            options.AddPolicy("ScriptEditor", policy => policy.RequireAuthenticatedUser());
+            options.AddPolicy(ScriptLibraryAuthorization.PolicyName, policy => policy.RequireAuthenticatedUser());
         });
         var name = "canonical-script-" + Guid.NewGuid();
         builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseInMemoryDatabase(name));
         builder.Services.AddScoped<IMcpOperatorScriptStore, McpOperatorScriptStore>();
         builder.Services.AddScoped<IScriptService, ScriptService>();
+        builder.Services.AddSingleton<IEffectiveAccessService, ScriptLibraryFixtureAccess>();
         builder.Services.AddScoped<McpDevelopmentScriptAdapter>();
         builder.Services.AddScoped<IMcpOperatorConfirmationService, McpOperatorConfirmationService>();
         builder.Services.AddSingleton<IMcpOperatorRouteAdmission>(new Admission(full));

@@ -165,7 +165,7 @@ public sealed partial class ManagedOperationIngressTests
         public IntegrationCredentialSecret ApiCredential { get; private set; } = null!;
         private IntegrationCredentialSecret _httpCredential = null!;
 
-        public static async Task<Scenario> CreateAsync(bool includeFiles = false)
+        public static async Task<Scenario> CreateAsync(bool includeFiles = false, bool includeDefinitions = false)
         {
             var scenario = new Scenario();
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
@@ -181,7 +181,8 @@ public sealed partial class ManagedOperationIngressTests
             builder.Services.AddScoped<IMcpOperatorAuthorization, McpOperatorAuthorization>();
             builder.Services.AddScoped<IMcpOperatorRouteAdmission, McpOperatorRouteAdmissionService>();
             builder.Services.AddScoped<ManagedOperationAdmission>();
-            builder.Services.AddSingleton<IApplicationPrincipalResolver, NoExternalIdentity>();
+            if (includeDefinitions) scenario.AddDefinitionServices(builder.Services);
+            else builder.Services.AddSingleton<IApplicationPrincipalResolver, NoExternalIdentity>();
             builder.Services.AddSingleton<IClientPresenceReadModel, OfflinePresence>();
             builder.Services.AddSingleton(scenario._delegation);
             builder.Services.AddSingleton<McpOperatorDelegationTokenService>();
@@ -222,6 +223,11 @@ public sealed partial class ManagedOperationIngressTests
             if (includeFiles) scenario.App.MapMcpOperatorClientFileEndpoints();
             scenario.App.MapGet("/default-authentication-probe", () => "default route entered").RequireAuthorization();
             await scenario.SeedAsync(includeFiles);
+            if (includeDefinitions)
+            {
+                scenario.MapDefinitionRoutes();
+                await scenario.SeedDefinitionGrantsAsync();
+            }
             await scenario.App.StartAsync();
             scenario.Client = scenario.App.GetTestClient();
             return scenario;

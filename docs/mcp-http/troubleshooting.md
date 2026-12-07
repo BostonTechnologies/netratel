@@ -13,7 +13,9 @@ If you are deciding between client and server modes or setting up a externally m
 5. **Discovery:** external OIDC only: fetch exact `/.well-known/oauth-protected-resource/mcp` and verify resource/authority. Local mode must not advertise OAuth metadata.
 6. **Authentication:** use an approved client to initialize with its proper HttpMcp-purpose credential or explicit OIDC token; check negotiated protocol/server information and errors.
 7. **Backend health:** invoke `netratel_health` with `operation: "get"` through the saved client. Its bounded component results distinguish API liveness/readiness from protected health-route authentication admission. A failed readiness probe retains the liveness result. This observation covers `HealthRead` routing/admission only; use `netratel_auth/status` for delegated authentication and a permitted tenant read for business admission.
-8. **Authorized read:** call `netratel_capabilities` with `operation: "get"` to inspect the catalog, then one permitted business read such as `netratel_clients` `get` for an approved tenant/AgentId. Use the returned closed schema, actual IDs and policy; success of the catalog call alone does not prove delegated tenant access.
+8. **Authorized read.** Call `netratel_capabilities` with `operation: "get"` to inspect the catalog, then make a permitted business read. For scoped orchestration, use `netratel_jobs/definition_get` for a known job and tenant or `netratel_scripts/shared_get` against a known Shared source. [Request shapes](../integrations/CLI_AND_MCP.md#scoped-jobs-and-script-library-definitions)
+
+After an upgrade, reconnect the HTTP integration or restart the process hosting stdio. Request a fresh `tools/list`, then compare the catalog revision and digest reported by `netratel_capabilities/status` with the upgraded host. Use `netratel_capabilities/schema` to confirm that the loaded schema includes `definition_get` and the applicable `shared_*` or `tenant_*` operations. Check a permitted resource read with the expected stable ID. Global search may return discovery metadata marked `metadata_only` under its separate policy.
 
 An unauthenticated route probe needs no secret:
 

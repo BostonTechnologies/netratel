@@ -16,14 +16,6 @@
 
     <DialogContent>
         <MudStack Spacing="3" Class="script-picker">
-            <MudPaper Class="script-picker-hero pa-4" Elevation="0">
-                <MudStack Spacing="1">
-                    <MudText Class="script-picker-kicker">Library Search</MudText>
-                    <MudText Typo="Typo.h5">Select a reusable script</MudText>
-                    <MudText Typo="Typo.body2">Search the shared library, inspect metadata, and choose the exact script to execute.</MudText>
-                </MudStack>
-            </MudPaper>
-
             <MudPaper Class="script-picker-panel pa-3" Elevation="0">
                 <MudStack Spacing="2">
                     <MudGrid Spacing="2">
@@ -95,7 +87,7 @@
 
                             <MudTd>
                                 <MudText Typo="Typo.subtitle2">@context.Name</MudText>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary">@context.Id</MudText>
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">@(context.Scope == ScriptDefinitionScope.Shared ? "Shared / Generic" : "Tenant")</MudText>
                             </MudTd>
 
                             <MudTd>@context.Description</MudTd>
@@ -150,6 +142,8 @@
 
 @code {
     private const int PageSize = 25;
+
+    [Parameter] public int? TenantId { get; set; }
 
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
 
@@ -207,7 +201,7 @@
         _isLoading = true;
         try
         {
-            var result = await ScriptLibraryService.SearchAsync(_search, _page, PageSize, ct).ConfigureAwait(false);
+            var result = await ScriptLibraryService.SearchForJobAsync(TenantId, _search, _page, PageSize, ct).ConfigureAwait(false);
 
             _scripts.Clear();
             _scripts.AddRange(result.Items);
@@ -218,10 +212,7 @@
                 _selectedScriptId = 0;
             }
         }
-        catch (OperationCanceledException)
-        {
-            // ignored
-        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             Snackbar.Add($"Failed to load scripts: {ex.Message}", Severity.Error);

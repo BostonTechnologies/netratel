@@ -23,6 +23,8 @@ public sealed record JobDefinitionInfo(
     string? OptionsJson,
     Guid? AgentId = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long DefinitionRevision => Math.Max(1, UpdatedAtUtc.UtcTicks / TimeSpan.TicksPerMicrosecond);
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -140,7 +142,10 @@ public sealed record AddJobStepCommand(
     string? Command,
     ulong? ScriptId,
     string? PayloadJson,
-    bool? Enabled);
+    bool? Enabled)
+{
+    public long? ExpectedSourceRevision { get; init; }
+}
 
 public sealed record UpdateJobStepCommand(
     ulong StepId,
@@ -153,6 +158,8 @@ public sealed record UpdateJobStepCommand(
 
 public interface IJobDefinitionService
 {
+    Task<JobDefinitionInfo?> UpdateCanonicalMetadataAsync(ulong id, int tenantId, long expectedRevision, string? name, string? folder,
+        string? description, CancellationToken ct = default) => throw new NotSupportedException("Scoped job metadata updates are not supported by this implementation.");
     Task<IReadOnlyList<JobDefinitionInfo>> ListAsync(CancellationToken ct = default);
     Task<JobDefinitionInfo?> GetAsync(ulong jobId, CancellationToken ct = default);
     Task<JobDefinitionDetails?> GetDetailsAsync(ulong jobId, CancellationToken ct = default);

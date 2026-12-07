@@ -3,6 +3,7 @@ namespace NetRatel.Infrastructure.Persistence;
 public sealed class ScriptDefinition
 {
     public long Id { get; set; }
+    public int? TenantId { get; init; }
     public long SourceRevision { get; set; } = 1;
     public DateTimeOffset? DeletedAtUtc { get; set; }
     public string Name { get; set; } = string.Empty;

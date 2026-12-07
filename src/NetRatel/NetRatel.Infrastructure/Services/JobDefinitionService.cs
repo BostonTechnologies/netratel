@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Application.Jobs;
+using NetRatel.Application.Scripts;
 using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Secrets;
@@ -117,6 +118,11 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (command.Description is not null) job.Description = NormalizeNullable(command.Description);
         if (command.TenantId.HasValue && command.TenantId != job.TenantId)
         {
+            var steps = await _db.JobSteps.AsNoTracking().Where(step => step.JobId == job.Id)
+                .Select(step => new { step.ScriptId, step.Type, step.PayloadJson }).ToArrayAsync(ct);
+            foreach (var id in steps.Select(step => ReadScriptReference(step.ScriptId, (JobStepKind)step.Type, step.PayloadJson))
+                .OfType<long>().Distinct().Order())
+                await RequireScriptReferenceAsync(id, command.TenantId, existing: false, ct);
             job.TenantId = command.TenantId;
             job.LastScheduleOccurrenceAtUtc = null;
             job.LastScheduleOccurrenceJson = null;
@@ -124,10 +130,29 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (command.Target is null && command.ClientIdentity is not null) job.ClientIdentity = command.ClientIdentity.Trim();
         if (command.OptionsJson is not null) job.OptionsJson = NormalizeNullable(command.OptionsJson);
         ApplyScheduleState(job, command.ScheduleState);
-        job.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        job.UpdatedAtUtc = NextDefinitionRevision(job.UpdatedAtUtc);
 
         if (shellCompatibility is not null)
             await ValidateShellsAsync(job, await _db.JobSteps.AsNoTracking().Where(step => step.JobId == job.Id).ToArrayAsync(ct), ct);
+        await _db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return Map(job);
+    }
+
+    public async Task<JobDefinitionInfo?> UpdateCanonicalMetadataAsync(ulong id, int tenantId, long expectedRevision,
+        string? name, string? folder, string? description, CancellationToken ct = default)
+    {
+        await using var transaction = await JobDefinitionMutationFence.BeginAsync(_db, ct);
+        if (!await JobDefinitionMutationFence.LockActiveAsync(_db, checked((long)id), ct)) return null;
+        var job = await _db.Jobs.SingleOrDefaultAsync(job => job.Id == (long)id && job.TenantId == tenantId &&
+            !_db.McpOperatorJobs.Any(owner => owner.JobId == job.Id) && !_db.DevelopmentMcpMarkerJobs.Any(owner => owner.JobId == job.Id), ct);
+        if (job is null) return null;
+        if (Map(job).DefinitionRevision != expectedRevision) throw new DbUpdateConcurrencyException();
+
+        if (name is not null) job.Name = name.Trim();
+        if (folder is not null) job.FolderPath = NormalizeFolder(folder);
+        if (description is not null) job.Description = NormalizeNullable(description);
+        job.UpdatedAtUtc = NextDefinitionRevision(job.UpdatedAtUtc);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Map(job);
@@ -210,6 +235,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
 
         await RequireParameterScheduleAsync(row.JobId, null, row.Name, row.DefaultValue, ct);
         _db.JobParameters.Add(row);
+        await AdvanceDefinitionRevisionAsync(row.JobId, ct);
         await _db.SaveChangesAsync(ct);
         if (secret && command.DefaultValue is not null)
         {
@@ -270,6 +296,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (command.Description is not null) row.Description = NormalizeNullable(command.Description);
         if (command.OptionsJson is not null) row.OptionsJson = NormalizeNullable(command.OptionsJson);
 
+        await AdvanceDefinitionRevisionAsync(row.JobId, ct);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Map(row);
@@ -291,6 +318,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
 
         await RequireParameterScheduleAsync(row.JobId, row.Id, null, null, ct);
         _db.JobParameters.Remove(row);
+        await AdvanceDefinitionRevisionAsync(row.JobId, ct);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return true;
@@ -305,6 +333,20 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             .Select(MapStep())
             .ToListAsync(ct);
 
+    private static long? ReadScriptReference(long? scriptId, JobStepKind type, string? payload) =>
+        scriptId ?? (type == JobStepKind.LibraryScript && PinnedJobExecutionSnapshotCapture.LegacyScriptId(payload) is { } legacy
+            ? checked((long)legacy) : null);
+
+    private async Task RequireScriptReferenceAsync(long scriptId, int? tenantId, bool existing, CancellationToken ct, long? revision = null)
+    {
+        var scripts = existing ? _db.ExecutionScripts(tenantId) : _db.CanonicalScripts(ScriptLibraryQuery.ForTenant(tenantId));
+        if (!await scripts.AnyAsync(script => script.Id == scriptId, ct) ||
+            !await ScriptReferenceFence.LockActiveAsync(_db, scriptId, ct))
+            throw new ArgumentException("The referenced library script is unavailable in the job's scope.");
+        if (revision is { } expected && !await scripts.AnyAsync(script => script.Id == scriptId && script.SourceRevision == expected, ct))
+            throw new DbUpdateConcurrencyException();
+    }
+
     public async Task<JobStepInfo?> AddStepAsync(AddJobStepCommand command, CancellationToken ct = default)
     {
         await using var transaction = await JobDefinitionMutationFence.BeginAsync(_db, ct);
@@ -315,9 +357,10 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             return null;
         }
 
-        if (command.ScriptId is { } scriptId &&
-            !await ScriptReferenceFence.LockActiveAsync(_db, checked((long)scriptId), ct))
-            throw new ArgumentException("The referenced script does not exist or has been deleted.", nameof(command));
+        var scriptId = command.ScriptId ?? (command.Type == JobStepKind.LibraryScript
+            ? PinnedJobExecutionSnapshotCapture.LegacyScriptId(command.PayloadJson) : null);
+        if (scriptId is { } reference)
+            await RequireScriptReferenceAsync(checked((long)reference), job.TenantId, existing: false, ct, command.ExpectedSourceRevision);
 
         var maxOrdinal = job.Steps.Count == 0 ? 0 : job.Steps.Max(x => x.Ordinal);
         var ordinal = command.Ordinal.HasValue && command.Ordinal.Value > 0 ? command.Ordinal.Value : maxOrdinal + 1;
@@ -340,6 +383,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
 
         await ValidateShellsAsync(job, job.Steps.Append(row), ct);
         _db.JobSteps.Add(row);
+        job.UpdatedAtUtc = NextDefinitionRevision(job.UpdatedAtUtc);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Map(row);
@@ -359,9 +403,12 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         await entry.ReloadAsync(ct);
         if (entry.State == EntityState.Detached) return null;
 
-        var scriptId = command.ScriptId.HasValue ? checked((long)command.ScriptId.Value) : row.ScriptId;
-        if (scriptId.HasValue && !await ScriptReferenceFence.LockActiveAsync(_db, scriptId.Value, ct))
-            throw new ArgumentException("The referenced script does not exist or has been deleted.", nameof(command));
+        var job = await _db.Jobs.SingleAsync(parent => parent.Id == row.JobId, ct);
+        var previousId = ReadScriptReference(row.ScriptId, (JobStepKind)row.Type, row.PayloadJson);
+        var scriptId = ReadScriptReference(command.ScriptId is { } id ? checked((long)id) : row.ScriptId,
+            command.Type ?? (JobStepKind)row.Type, command.PayloadJson ?? row.PayloadJson);
+        if (scriptId is { } reference)
+            await RequireScriptReferenceAsync(reference, job.TenantId, existing: previousId == scriptId, ct);
 
         if (command.Type.HasValue) row.Type = (int)command.Type.Value;
         if (command.Runner is not null) row.Runner = NormalizeNullable(command.Runner);
@@ -372,10 +419,10 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
 
         if (shellCompatibility is not null)
         {
-            var job = await _db.Jobs.AsNoTracking().SingleAsync(parent => parent.Id == row.JobId, ct);
             var otherSteps = await _db.JobSteps.AsNoTracking().Where(step => step.JobId == row.JobId && step.Id != row.Id).ToArrayAsync(ct);
             await ValidateShellsAsync(job, otherSteps.Append(row), ct);
         }
+        job.UpdatedAtUtc = NextDefinitionRevision(job.UpdatedAtUtc);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Map(row);
@@ -427,6 +474,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         }
 
         row.Ordinal = bounded;
+        await AdvanceDefinitionRevisionAsync(row.JobId, ct);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return Map(row);
@@ -474,9 +522,23 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         }
 
         _db.JobSteps.Remove(row);
+        await AdvanceDefinitionRevisionAsync(row.JobId, ct);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return true;
+    }
+
+    private async Task AdvanceDefinitionRevisionAsync(long jobId, CancellationToken ct)
+    {
+        var job = await _db.Jobs.SingleAsync(job => job.Id == jobId, ct);
+        job.UpdatedAtUtc = NextDefinitionRevision(job.UpdatedAtUtc);
+    }
+
+    private static DateTimeOffset NextDefinitionRevision(DateTimeOffset previous)
+    {
+        var next = Math.Max(DateTimeOffset.UtcNow.UtcTicks / TimeSpan.TicksPerMicrosecond,
+            previous.UtcTicks / TimeSpan.TicksPerMicrosecond + 1);
+        return new DateTimeOffset(next * TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
     }
 
     private async Task RequireParameterScheduleAsync(long jobId, long? replacedId, string? name, string? defaultValue, CancellationToken ct)

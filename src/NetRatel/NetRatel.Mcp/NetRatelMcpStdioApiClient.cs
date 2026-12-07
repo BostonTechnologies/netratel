@@ -35,7 +35,7 @@ internal sealed class NetRatelMcpStdioApiClient(INetRatelAgentClient client) : I
                 exception.Message,
                 exception.StatusCode,
                 exception.StatusCode >= 500,
-                exception.RemoteCode) { CorrelationId = exception.CorrelationId, Validation = exception.Validation };
+                exception.RemoteCode) { CorrelationId = exception.CorrelationId, Validation = exception.Validation, DefinitionValidation = exception.DefinitionValidation };
         }
         catch (AgentClientValidationException exception)
         {

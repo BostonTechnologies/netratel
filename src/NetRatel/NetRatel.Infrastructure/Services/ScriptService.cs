@@ -41,6 +41,20 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
             .Select(MapScript())
             .FirstOrDefaultAsync(ct);
 
+    public async Task<IReadOnlyList<ScriptInfo>> ListLibraryAsync(ScriptLibraryQuery query, long afterId, int? limit, CancellationToken ct = default)
+    {
+        if (afterId < 0 || limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        IQueryable<ScriptDefinition> scripts = _db.CanonicalScripts(query).AsNoTracking().Where(script => script.Id > afterId).OrderBy(script => script.Id);
+        if (limit is { } pageSize) scripts = scripts.Take(pageSize);
+        return await scripts.Select(MapScript()).ToArrayAsync(ct);
+    }
+
+    public Task<ScriptInfo?> GetLibraryScriptAsync(ulong scriptId, ScriptLibraryQuery query, CancellationToken ct = default) =>
+        _db.CanonicalScripts(query).AsNoTracking().Where(script => script.Id == (long)scriptId).Select(MapScript()).SingleOrDefaultAsync(ct);
+
+    public Task<ScriptInfo?> GetExecutionScriptAsync(ulong scriptId, int? tenantId, CancellationToken ct = default) =>
+        _db.ExecutionScripts(tenantId).AsNoTracking().Where(script => script.Id == (long)scriptId).Select(MapScript()).SingleOrDefaultAsync(ct);
+
     public async Task<IReadOnlyList<ScriptParamInfo>> GetParamsAsync(ulong scriptId, CancellationToken ct = default)
         => await _db.ScriptParameters
             .AsNoTracking()
@@ -55,10 +69,11 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
         var folder = ScriptLibraryPlacement.NormalizeFolder(command.FolderPath);
         if (string.IsNullOrWhiteSpace(command.ScriptType)) throw new ArgumentException("Choose a script type.");
         await using var transaction = await ScriptReferenceFence.BeginAsync(_db, ct);
-        await EnsurePlacementAvailableAsync(_db, name, folder, null, ct);
+        await EnsurePlacementAvailableAsync(_db, name, folder, null, ct, PlacementScope(command.TenantId));
         var now = DateTimeOffset.UtcNow;
         var script = new ScriptDefinition
         {
+            TenantId = command.TenantId,
             Name = name,
             FolderPath = folder,
             Description = NormalizeDescription(command.Description),
@@ -76,6 +91,40 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
         if (transaction is not null) await transaction.CommitAsync(ct);
 
         return MapScript(script);
+    }
+
+    public async Task<ScriptInfo?> CopySharedAsync(ulong scriptId, int tenantId, long expectedSourceRevision,
+        string? name, string? folderPath, CancellationToken ct = default)
+    {
+        await using var transaction = await ScriptReferenceFence.BeginAsync(_db, ct);
+        await LockPlacementsAsync(ct);
+        var source = await _db.CanonicalScripts(ScriptLibraryQuery.Shared).AsNoTracking().Include(script => script.Parameters)
+            .AsSingleQuery().SingleOrDefaultAsync(script => script.Id == (long)scriptId, ct);
+        if (source is null) return null;
+        EnsureRevision(source, expectedSourceRevision);
+
+        var copy = new ScriptDefinition
+        {
+            TenantId = tenantId,
+            Name = ScriptLibraryPlacement.NormalizeName(name ?? source.Name),
+            FolderPath = ScriptLibraryPlacement.NormalizeFolder(folderPath ?? source.FolderPath),
+            Description = source.Description,
+            Content = source.Content,
+            ScriptType = source.ScriptType,
+            ManifestJson = source.ManifestJson,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            UpdatedAtUtc = DateTimeOffset.UtcNow,
+            Parameters = source.Parameters.OrderBy(parameter => parameter.Id).Select(parameter => new ScriptParameterDefinition
+            {
+                Name = parameter.Name, Type = parameter.Type, Required = parameter.Required, Default = parameter.Default,
+                Description = parameter.Description, OptionsJson = parameter.OptionsJson
+            }).ToList()
+        };
+        await EnsurePlacementAvailableAsync(_db, copy.Name, copy.FolderPath, null, ct, new(false, [tenantId]));
+        _db.Scripts.Add(copy);
+        await _db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return MapScript(copy);
     }
 
     public async Task<ScriptInfo?> UpdateAsync(UpdateScriptCommand command, CancellationToken ct = default)
@@ -96,9 +145,13 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
         EnsureRevision(script, command.ExpectedSourceRevision);
 
         if (command.Name is not null || command.FolderPath is not null)
+        {
+            var canonical = await _db.CanonicalScripts(new(true, null)).AnyAsync(source => source.Id == script.Id, ct);
             await EnsurePlacementAvailableAsync(_db,
                 ScriptLibraryPlacement.NormalizeName(command.Name ?? script.Name),
-                ScriptLibraryPlacement.NormalizeFolder(command.FolderPath ?? script.FolderPath), script.Id, ct);
+                ScriptLibraryPlacement.NormalizeFolder(command.FolderPath ?? script.FolderPath), script.Id, ct,
+                canonical ? PlacementScope(script.TenantId) : null);
+        }
 
         if (command.Name is not null)
         {
@@ -145,10 +198,15 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
             await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"Scripts\" IN SHARE ROW EXCLUSIVE MODE", ct);
     }
 
-    internal static async Task EnsurePlacementAvailableAsync(OrchestratorDbContext db, string name, string folder, long? excludingId, CancellationToken ct)
+    private static ScriptLibraryQuery PlacementScope(int? tenantId) =>
+        tenantId is { } tenant ? new(false, [tenant]) : ScriptLibraryQuery.Shared;
+
+    internal static async Task EnsurePlacementAvailableAsync(OrchestratorDbContext db, string name, string folder, long? excludingId,
+        CancellationToken ct, ScriptLibraryQuery? query = null)
     {
         await LockPlacementsAsync(db, ct);
-        var placements = await db.Scripts.AsNoTracking().Where(script => script.Id != excludingId)
+        var sources = query is null ? db.Scripts : db.CanonicalScripts(query);
+        var placements = await sources.AsNoTracking().Where(script => script.Id != excludingId)
             .Select(script => new { script.Name, script.FolderPath }).ToListAsync(ct);
         var target = folder + name;
         var folders = ScriptLibraryPlacement.FolderChain(folder);
@@ -320,7 +378,7 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
             script.ManifestJson,
             script.ScriptType,
             script.CreatedAtUtc,
-            script.UpdatedAtUtc, script.SourceRevision);
+            script.UpdatedAtUtc, script.SourceRevision) { TenantId = script.TenantId };
 
     private static ScriptParamInfo MapParam(ScriptParameterDefinition param)
         => new(
@@ -343,7 +401,7 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
             script.ManifestJson,
             script.ScriptType,
             script.CreatedAtUtc,
-            script.UpdatedAtUtc, script.SourceRevision);
+            script.UpdatedAtUtc, script.SourceRevision) { TenantId = script.TenantId };
 
     private static Expression<Func<ScriptParameterDefinition, ScriptParamInfo>> MapParam() =>
         param => new ScriptParamInfo(

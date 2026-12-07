@@ -24,6 +24,8 @@ using NetRatel.Application.Events;
 using NetRatel.Application.Scripts;
 using NetRatel.Application.Tenants;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Requests;
 using NetRatel.Shared.Contracts.Scripts;
@@ -33,6 +35,56 @@ namespace NetRatel.Tests.API;
 
 public sealed class CoreBusinessApiEndpointsTests
 {
+    [Fact]
+    public async Task Scoped_library_lists_and_copies_only_authorized_sources()
+    {
+        using var app = await BuildAppAsync();
+        using var admin = app.GetTestClient();
+        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test");
+        using var tenant = app.GetTestClient();
+        tenant.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test");
+        tenant.DefaultRequestHeaders.Add("X-Fixture-Script-Tenant", "7");
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        db.Tenants.AddRange(new Tenant { Id = 7, Name = "Engineering" }, new Tenant { Id = 8, Name = "Other" });
+        db.Scripts.Add(new ScriptDefinition { Id = 61, Name = "Restricted source", ScriptType = "Bash", Content = "restricted" });
+        db.McpOperatorScripts.Add(new McpOperatorScriptRecord { Id = Guid.NewGuid(), ScriptId = 61, TenantId = 7 });
+        await db.SaveChangesAsync();
+
+        const string script = "printf 'scope-fixture'";
+        using var sharedCreate = await admin.PostAsJsonAsync("/api/v1/script-library", new CreateScriptRequest("Report", "/Ops/", "", script, "Bash")
+            { Scope = ScriptDefinitionScope.Shared });
+        sharedCreate.EnsureSuccessStatusCode();
+        var sharedId = (await sharedCreate.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("id").GetUInt64();
+        using var otherCreate = await admin.PostAsJsonAsync("/api/v1/script-library", new CreateScriptRequest("Private", "/Ops/", "", script, "Bash")
+            { Scope = ScriptDefinitionScope.Tenant, TenantId = 8 });
+        otherCreate.EnsureSuccessStatusCode();
+        var otherId = (await otherCreate.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("id").GetUInt64();
+
+        var accessible = await tenant.GetFromJsonAsync<ScriptLibraryAccess>("/api/v1/script-library/scopes");
+        Assert.True(accessible!.CanReadShared);
+        Assert.False(accessible.CanWriteShared);
+        Assert.Equal(7, Assert.Single(accessible.Tenants).Id);
+        Assert.Equal(sharedId, Assert.Single((await tenant.GetFromJsonAsync<ScriptResponse[]>("/api/v1/script-library?scope=all"))!).Id);
+        Assert.Equal(HttpStatusCode.NotFound, (await tenant.GetAsync($"/api/v1/script-library/{otherId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync("/api/v1/script-library/61")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await tenant.PutAsJsonAsync($"/api/v1/script-library/{sharedId}",
+            new UpdateScriptRequest(null, null, null, "different", null, 1))).StatusCode);
+
+        using var response = await tenant.PostAsJsonAsync($"/api/v1/script-library/{sharedId}/copy-to-tenant", new CopySharedScriptRequest(7, 1));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var copy = (await response.Content.ReadFromJsonAsync<ScriptResponse>())!;
+        Assert.NotEqual(sharedId, copy.Id);
+        Assert.Equal(7, copy.TenantId);
+        Assert.Equal(1, copy.SourceRevision);
+        (await tenant.PutAsJsonAsync($"/api/v1/script-library/{copy.Id}", new UpdateScriptRequest(null, null, null, "tenant edit", null, 1))).EnsureSuccessStatusCode();
+        Assert.Equal(script, (await tenant.GetFromJsonAsync<ScriptResponse>($"/api/v1/script-library/{sharedId}"))!.Content);
+        Assert.Equal("tenant edit", (await tenant.GetFromJsonAsync<ScriptResponse>($"/api/v1/script-library/{copy.Id}"))!.Content);
+        var picker = await tenant.GetFromJsonAsync<ScriptResponse[]>("/api/v1/script-library?scope=tenant&tenantId=7&includeShared=true&metadataOnly=true");
+        Assert.Equal(new[] { sharedId, copy.Id }, picker!.Select(source => source.Id));
+        Assert.All(picker, source => Assert.Empty(source.Content));
+    }
+
     [Fact]
     public async Task TenantEndpoints_UsePostgresServiceForCrudWithoutSpacetime()
     {
@@ -305,12 +357,13 @@ public sealed class CoreBusinessApiEndpointsTests
                         policy.AddAuthenticationSchemes("M2M").RequireAuthenticatedUser());
                     options.AddPolicy("InstanceAdministrator", policy => policy.RequireAuthenticatedUser().RequireRole("Administrator"));
                     options.AddPolicy("TenantAdministrator", policy => policy.RequireAuthenticatedUser().RequireRole("Administrator"));
-                    options.AddPolicy("ScriptEditor", policy => policy.RequireAuthenticatedUser());
+                    options.AddPolicy(ScriptLibraryAuthorization.PolicyName, policy => policy.RequireAuthenticatedUser());
                 });
                 services.AddSingleton<IConfiguration>(configuration);
                 services.AddDbContext<OrchestratorDbContext>(options => options.UseInMemoryDatabase(databaseName));
                 services.AddScoped<ITenantService, TenantService>();
                 services.AddScoped<IScriptService, ScriptService>();
+                services.AddSingleton<IEffectiveAccessService, ScriptLibraryFixtureAccess>();
                 services.AddSingleton<RecordingEventRecorder>();
                 services.AddSingleton<IEventRecorder>(provider => provider.GetRequiredService<RecordingEventRecorder>());
                 services.AddScoped<ICorrelationContext, TestCorrelationContext>();
@@ -381,6 +434,8 @@ public sealed class CoreBusinessApiEndpointsTests
             }
 
             var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "test-admin")], Scheme.Name);
+            if (Request.Headers.TryGetValue("X-Fixture-Script-Tenant", out var tenant))
+                identity.AddClaim(new Claim("fixture_script_tenant", tenant.ToString()));
             if (!string.Equals(Request.Headers.Authorization.ToString(), "Reader", StringComparison.Ordinal))
                 identity.AddClaim(new Claim(ClaimTypes.Role, "Administrator"));
             var principal = new ClaimsPrincipal(identity);

@@ -1814,6 +1814,7 @@ internal static partial class NetRatelCli
         scripts.AddCommand(GetAgentListCommand(runtime, globals, "list", "/api/v1/script-library/", AgentShape.Scripts));
         scripts.AddCommand(GetByIdCommand(runtime, globals, "get", "/api/v1/script-library/{id}"));
         scripts.AddCommand(GetByIdCommand(runtime, globals, "params", "/api/v1/script-library/{id}/params"));
+        AddManagedOperations(scripts, runtime, globals, "netratel_scripts");
         return scripts;
     }
 
@@ -1832,6 +1833,7 @@ internal static partial class NetRatelCli
         jobs.AddCommand(BodyCommand(runtime, globals, "schedule-update", HttpMethod.Put, "/api/v1/jobs/{id}/schedule"));
         jobs.AddCommand(BodyCommand(runtime, globals, "schedule-activate", HttpMethod.Post, "/api/v1/jobs/{id}/schedule/activate"));
         jobs.AddCommand(GetByIdCommand(runtime, globals, "schedule-occurrences", "/api/v1/jobs/{id}/schedule/occurrences"));
+        AddManagedOperations(jobs, runtime, globals, "netratel_jobs", prefix: "definition_");
         return jobs;
     }
 

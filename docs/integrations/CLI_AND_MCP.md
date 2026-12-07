@@ -19,6 +19,28 @@ the archive together with its SBOM and provenance record. A source checkout is
 appropriate for development rather than a substitute for a promoted release
 bundle.
 
+## Scoped Jobs and Script Library definitions
+
+In the Script Library, select **Shared / Generic**, a tenant library, or **All accessible scripts**. Shared sources have instance ownership. Tenant sources have an explicit tenant ID. A tenant job's picker combines its tenant library with authorized Shared sources. **Copy to Tenant** creates a new source ID and revision history from the selected Shared revision.
+
+After configuring a CLI profile, run these commands in the operator terminal. The example IDs refer to synthetic resources.
+
+```sh
+netratel scripts shared-list --body '{}'
+netratel scripts tenant-get --tenant-id 7 --body '{"scriptId":"61"}'
+netratel jobs definition-list-accessible --body '{"page":0,"pageSize":25}'
+netratel jobs definition-list --tenant-id 7 --body '{"search":"disk","page":0,"pageSize":25}'
+netratel jobs definition-get --tenant-id 7 --body '{"jobId":"71"}'
+```
+
+HTTP and stdio expose the same operations using underscores, such as `netratel_scripts/shared_list` and `netratel_jobs/definition_get`. Put the CLI `--body` fields under `request.data` and put `tenantId`, where applicable, under `request`. Instance-level operations require a control-plane policy and the applicable instance permission for script editing or job management. Tenant operations use the policy and permission for the selected tenant. Keep IDs and revisions returned as decimal strings unchanged.
+
+`shared_validate` and `tenant_validate` accept `content`, `scriptType` and an optional `contentHash` under `request.data`. They return the SHA-256 digest of the exact UTF-8 bytes and the content length. Target-specific review remains part of run admission. Target-bound validation can return a bounded `definitionValidation` issue with field, code and remediation, alongside the correlation ID.
+
+For definition mutations, preview with `confirm: false`, review the scope and revision, and repeat the same request with `confirm: true`, `request.planToken`, and `request.idempotencyKey`. The equivalent CLI flags are `--confirm`, `--plan-token`, and `--idempotency-key`. Use the observed `sourceRevision` for source updates, moves, copies and deletion. `definition_create` saves an inert job in the specified tenant. Pass the job's observed `definitionRevision` as `expectedRevision` for `definition_update`, `definition_update_description`, `definition_retire`, and `definition_link_script`. When linking, also supply the exact `scriptId` and `expectedSourceRevision` of a Shared or same-tenant source. The link requires `script.execute` in the job's tenant. It adds a definition step. Target-specific review takes place separately during execution admission.
+
+An active schedule approved on a build with scoped source review stores a fingerprint of its script content and execution metadata. If that material changes, the occurrence history reports `schedule_script_review_required`. Review the updated sources and explicitly reauthorize the schedule before retrying.
+
 ## Explicit setup and profiles
 
 Run `netratel setup` or `netratel auth login` to connect a client. Setup is explicit; normal commands and MCP startup never open a wizard. The first page asks only for **Instance web URL**, with the textbox focused. Paste the HTTPS Web root or its `/mcp` URL and press Enter. Setup normalizes either form once, infers the invoked surface and uses the persistent default profile; review the derived destination after discovery.

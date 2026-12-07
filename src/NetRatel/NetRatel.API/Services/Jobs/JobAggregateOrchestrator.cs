@@ -157,6 +157,7 @@ public sealed class JobAggregateOrchestrator(
             await LockHaGroupForAdmissionAsync(job, ct);
         }
         var snapshot = await snapshots.CaptureAsync(jobId, job.TenantId ?? 0, ct);
+        if (occurrenceId is not null) JobScheduleSourcePin.RequireMatches(snapshot);
         request = JobInvocationInputs.Resolve(snapshot.Definition, request);
         var plan = await ResolvePlanAsync(snapshot, request, ct, useDefinitionDefaults: false);
         var principal = occurrenceId is null ? http?.HttpContext?.User : JobScheduleAuthority.Read(job.OptionsJson);

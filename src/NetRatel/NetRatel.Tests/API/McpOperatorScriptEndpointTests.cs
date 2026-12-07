@@ -42,6 +42,45 @@ public sealed class McpOperatorScriptEndpointTests
     private static readonly Guid AgentId = Guid.Parse("865d8a10-b2aa-4f11-93c0-a4d2f3a400e0");
     private static string ScriptRoot => $"/api/v2/mcp/operator/agents/42/{AgentId:D}/scripts";
 
+    [Fact]
+    public async Task Production_validation_distinguishes_digest_and_target_policy_failures()
+    {
+        await using var app = await BuildMutationAppAsync();
+        using var client = app.GetTestClient();
+        app.Services.GetRequiredService<MutationCaller>().Operation = "validate";
+        var draft = new McpOperatorScriptDraft("disk-report", "Harmless validation fixture", "sh", ScriptContent,
+            Hash(ScriptContent), [], 15, "/tmp", [McpOperatorScriptSideEffect.ReadOnly]);
+
+        using var valid = await client.PostAsJsonAsync(ScriptRoot + "/validate", draft);
+        valid.StatusCode.Should().Be(HttpStatusCode.OK, await valid.Content.ReadAsStringAsync());
+        (await valid.Content.ReadFromJsonAsync<McpOperatorScriptValidation>())!.ContentHash.Should().Be(Hash(ScriptContent));
+
+        await AssertFieldAsync(draft with { ContentHash = new string('0', 64) }, "contentHash", "script_hash_mismatch");
+        await AssertFieldAsync(draft with { WorkingDirectory = "/outside-reviewed-path" }, "workingDirectory", "script_working_directory_invalid");
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var policy = await db.McpOperatorPolicies.SingleAsync();
+            var limits = JsonSerializer.Deserialize(policy.ConstraintsJson, McpOperatorJsonContext.Default.McpOperatorConstraints)!;
+            policy.ConstraintsJson = JsonSerializer.Serialize(limits with { MaxScriptBytes = null }, McpOperatorJsonContext.Default.McpOperatorConstraints);
+            await db.SaveChangesAsync();
+        }
+        await AssertFieldAsync(draft, "policy.maxScriptBytes", "script_policy_size_required");
+
+        async Task AssertFieldAsync(McpOperatorScriptDraft rejected, string field, string code)
+        {
+            using var response = await client.PostAsJsonAsync(ScriptRoot + "/validate", rejected);
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var body = await response.Content.ReadAsStringAsync();
+            body.Should().NotContain(ScriptContent).And.NotContain("/outside-reviewed-path");
+            using var document = JsonDocument.Parse(body);
+            document.RootElement.GetProperty("correlationId").GetString().Should().Be("script-correlation");
+            var validation = document.RootElement.GetProperty("validation");
+            validation.GetProperty("code").GetString().Should().Be(code);
+            validation.GetProperty("field").GetString().Should().Be(field);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -10,7 +10,7 @@ namespace NetRatel.API.Services.Jobs;
 
 public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleClock clock,
     IEffectiveAccessService access, OrchestratorDbContext db, IJobDefinitionService definitions,
-    JobScheduleMcpPolicy? mcpPolicy = null)
+    JobScheduleMcpPolicy? mcpPolicy = null, IJobExecutionSnapshotCapture? snapshots = null)
 {
     internal async Task<JobScheduleDto?> UpdateScheduleAsync(ulong jobId, int tenantId, ClaimsPrincipal actor,
         JobScheduleDto? request, bool activate, bool reauthorize, long? expectedRevision, CancellationToken ct, JobScheduleMcpBinding? mcp = null)
@@ -92,6 +92,11 @@ public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleCl
         var activation = !candidate.Enabled ? JobScheduleActivation.Disabled :
             previous == JobScheduleActivation.PendingActivation && !activate
                 ? JobScheduleActivation.PendingActivation : JobScheduleActivation.Active;
+        if (activation == JobScheduleActivation.Active && (previous != JobScheduleActivation.Active || reauthorize) && snapshots is not null)
+        {
+            var sources = current is null ? [] : (await snapshots.CaptureAsync(current.Id, tenantId!.Value, ct)).Scripts;
+            configuredOptions = JobScheduleSourcePin.Bind(configuredOptions, sources);
+        }
         var due = activation == JobScheduleActivation.Active ? validated!.NextAfter(await clock.GetUtcNowAsync(ct)) : null;
         return new(configuredOptions, new(revision, activation, due));
     }

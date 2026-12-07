@@ -151,6 +151,7 @@
     [CascadingParameter] public IMudDialogInstance MudDialog { get; set; } = default!;
 
     [Parameter] public ulong JobId { get; set; }
+    [Parameter] public int? TenantId { get; set; }
     [Parameter] public JobStepDto? ExistingStep { get; set; }
     [Parameter] public IReadOnlyList<JobParamDto>? JobParams { get; set; }
 
@@ -301,7 +302,7 @@
     {
         try
         {
-            var summary = await ScriptLibraryService.GetByIdAsync(id);
+            var summary = await ScriptLibraryService.GetForJobAsync(id, TenantId);
             if (summary is not null)
             {
                 _scriptDisplayName = summary.Name;
@@ -317,7 +318,8 @@
     private async Task OpenScriptDialog()
     {
         var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Medium, FullWidth = false };
-        var dialogReference = await DialogService.ShowAsync<ScriptLibraryDialog>("Choose Script", options);
+        var parameters = new DialogParameters<ScriptLibraryDialog> { { dialog => dialog.TenantId, TenantId } };
+        var dialogReference = await DialogService.ShowAsync<ScriptLibraryDialog>("Choose Script", parameters, options);
         var result = await dialogReference.Result;
 
         if (!result.Canceled && result.Data is ScriptSummaryDto summary)

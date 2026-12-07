@@ -161,10 +161,10 @@ public static partial class McpOperatorJobEndpoints
         {
             await jobs.ValidateDraftAsync(context.Decision, draft, cancellationToken).ConfigureAwait(false);
             await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            return Results.Ok(new McpOperatorJobValidation(draft.Name.Trim(), draft.FolderPath.Trim(), context.Decision.MatchingPolicyIds.Single(), Decimal(context.Decision.SelectedPolicyVersion!.Value), context.Decision.Request.TargetSetDigest!, context.CorrelationId));
+            return Results.Ok(new McpOperatorJobValidation(draft.Name.Trim(), (draft.FolderPath ?? "/").Trim(), context.Decision.MatchingPolicyIds.Single(), Decimal(context.Decision.SelectedPolicyVersion!.Value), context.Decision.Request.TargetSetDigest!, context.CorrelationId));
         }
         catch (JobTargetValidationException error) { return Failure(error.Code, context); }
-        catch (ArgumentException) { return Failure("job_invalid", context); }
+        catch (ArgumentException error) { return Failure("job_invalid", context, (error as McpDefinitionValidationException)?.Issue); }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
     }
 
@@ -178,7 +178,7 @@ public static partial class McpOperatorJobEndpoints
         var context = result.Context!;
         if (http.TryGetMcpOperatorDelegation(out var delegation) && delegation?.ReplayBinding is not null) return Failure("delegated_identity_invalid", context);
         var validation = await ValidateMutationAsync(action, request, jobs, context, cancellationToken).ConfigureAwait(false);
-        if (validation.FailureCode is { } code) return Failure(code, context);
+        if (validation.FailureCode is { } code) return Failure(code, context, validation.Issue);
         try
         {
             var plan = await confirmations.CreatePlanAsync(new McpOperatorConfirmationPlanRequest(context.Decision, MutationHash(action, request)), cancellationToken).ConfigureAwait(false);
@@ -214,7 +214,7 @@ public static partial class McpOperatorJobEndpoints
             if (replay.FailureCode is { } concurrentCode) return Failure(concurrentCode, context);
             return replay.IsReplay
                 ? await ReplayMutationAsync(action, request, replay, jobs, context, cancellationToken).ConfigureAwait(false)
-                : Failure(code, context);
+                : Failure(code, context, validation.Issue);
         }
         var confirmation = await confirmations.ConfirmAsync(confirmationRequest, cancellationToken).ConfigureAwait(false);
         if (confirmation.FailureCode is { } confirmationCode) return Failure(confirmationCode, context);
@@ -235,10 +235,10 @@ public static partial class McpOperatorJobEndpoints
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "job_etag_mismatch", CancellationToken.None).ConfigureAwait(false);
             return Failure("job_etag_mismatch", context);
         }
-        catch (ArgumentException)
+        catch (ArgumentException error)
         {
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "job_invalid", CancellationToken.None).ConfigureAwait(false);
-            return Failure("job_invalid", context);
+            return Failure("job_invalid", context, (error as McpDefinitionValidationException)?.Issue);
         }
         catch (McpOperatorAdmissionRejectedException rejection)
         {
@@ -640,7 +640,7 @@ public static partial class McpOperatorJobEndpoints
             if (request.Job is null || request.JobId is not null || request.ExpectedVersion is not null) return MutationValidation.Invalid;
             try { await jobs.ValidateDraftAsync(context.Decision, request.Job, cancellationToken).ConfigureAwait(false); return MutationValidation.Valid; }
             catch (JobTargetValidationException error) { return new(error.Code); }
-            catch (ArgumentException) { return MutationValidation.Invalid; }
+            catch (ArgumentException error) { return new("job_invalid", (error as McpDefinitionValidationException)?.Issue); }
         }
         if (request.JobId is not > 0 || request.ExpectedVersion is not > 0) return MutationValidation.Invalid;
         var existing = await GetOwnedJobAsync(request.JobId.Value, jobs, context, cancellationToken).ConfigureAwait(false);
@@ -651,7 +651,7 @@ public static partial class McpOperatorJobEndpoints
             if (request.Job is null) return MutationValidation.Invalid;
             try { await jobs.ValidateDraftAsync(context.Decision, request.Job, cancellationToken).ConfigureAwait(false); return MutationValidation.Valid; }
             catch (JobTargetValidationException error) { return new(error.Code); }
-            catch (ArgumentException) { return MutationValidation.Invalid; }
+            catch (ArgumentException error) { return new("job_invalid", (error as McpDefinitionValidationException)?.Issue); }
         }
         if (action == "delete") return request.Parameter is null && request.Step is null ? MutationValidation.Valid : MutationValidation.Invalid;
         if (action.StartsWith("param_", StringComparison.Ordinal))
@@ -661,7 +661,7 @@ public static partial class McpOperatorJobEndpoints
                 if (request.Parameter is null || (action == "param_add" && request.ParameterId is not null) || (action == "param_update" && request.ParameterId is not > 0)) return MutationValidation.Invalid;
                 try { await jobs.ValidateParameterAsync(request.Parameter, cancellationToken).ConfigureAwait(false); return MutationValidation.Valid; }
                 catch (JobTargetValidationException error) { return new(error.Code); }
-            catch (ArgumentException) { return MutationValidation.Invalid; }
+                catch (ArgumentException error) { return new("job_invalid", (error as McpDefinitionValidationException)?.Issue); }
             }
             return action switch
             {
@@ -676,7 +676,7 @@ public static partial class McpOperatorJobEndpoints
                 if (request.Step is null || (action == "step_add" && request.StepId is not null) || (action == "step_update" && request.StepId is not > 0)) return MutationValidation.Invalid;
                 try { await jobs.ValidateStepAsync(request.Step, context.Decision, cancellationToken).ConfigureAwait(false); return MutationValidation.Valid; }
                 catch (JobTargetValidationException error) { return new(error.Code); }
-            catch (ArgumentException) { return MutationValidation.Invalid; }
+                catch (ArgumentException error) { return new("job_invalid", (error as McpDefinitionValidationException)?.Issue); }
             }
             return action switch
             {
@@ -965,7 +965,7 @@ public static partial class McpOperatorJobEndpoints
         _ => "Review explicit job ownership, the current ETag, exact library-script revision, current job.manage and script.edit grants, active target policy, and the job gateway for execution."
     };
 
-    private static IResult Failure(string code, McpOperatorJobContext context)
+    private static IResult Failure(string code, McpOperatorJobContext context, McpDefinitionValidationIssue? validation = null)
     {
         var status = code switch
         {
@@ -992,7 +992,8 @@ public static partial class McpOperatorJobEndpoints
         {
             ["success"] = false,
             ["summary"] = "MCP operator job access was not admitted.",
-            ["failure"] = new { code, layer, retryable = code is "target_offline" or "capability_unavailable" or "agent_job_session_unavailable", requiredScopes = new[] { context.RequiredScope }, requiredOperation = $"{context.Tool}/{context.Operation}", target = code == "tenant_not_authorized" ? null : new { context.TenantId, context.AgentId }, remediation = Remediation(code) },
+            ["failure"] = new { code, layer, retryable = code is "target_offline" or "capability_unavailable" or "agent_job_session_unavailable", requiredScopes = new[] { context.RequiredScope }, requiredOperation = $"{context.Tool}/{context.Operation}", target = code == "tenant_not_authorized" ? null : new { context.TenantId, context.AgentId }, remediation = validation?.Remediation ?? Remediation(code) },
+            ["validation"] = validation,
             ["correlationId"] = context.CorrelationId
         });
     }
@@ -1002,7 +1003,7 @@ public static partial class McpOperatorJobEndpoints
     private readonly record struct MutationReference(long JobId, long? Version, long? ItemId);
     private readonly record struct RunActionReference(ulong RunId, string? State);
 
-    private readonly record struct MutationValidation(string? FailureCode)
+    private readonly record struct MutationValidation(string? FailureCode, McpDefinitionValidationIssue? Issue = null)
     {
         public static MutationValidation Valid { get; } = new(null);
         public static MutationValidation Invalid { get; } = new("job_invalid");

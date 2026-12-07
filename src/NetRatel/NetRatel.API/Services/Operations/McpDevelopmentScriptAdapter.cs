@@ -26,7 +26,7 @@ public sealed class McpDevelopmentScriptAdapter(
         long afterId, int limit, CancellationToken ct)
     {
         RequireAccess(decision);
-        var rows = await scripts.ListPageAsync(afterId, limit, ct);
+        var rows = await scripts.ListLibraryAsync(ScriptLibraryQuery.ForTenant(decision.Request.TenantId), afterId, limit, ct);
         return await ViewsAsync(rows, decision, ct);
     }
 
@@ -34,7 +34,7 @@ public sealed class McpDevelopmentScriptAdapter(
     {
         RequireAccess(decision);
         if (id <= 0) return null;
-        var source = await scripts.GetAsync((ulong)id, ct);
+        var source = await scripts.GetLibraryScriptAsync((ulong)id, ScriptLibraryQuery.ForTenant(decision.Request.TenantId), ct);
         if (source is null) return null;
         var view = (await ViewsAsync([source], decision, ct)).Single();
         return new(view, source.Content, source.ManifestJson);
@@ -43,7 +43,7 @@ public sealed class McpDevelopmentScriptAdapter(
     public async Task<IReadOnlyList<ScriptParamInfo>?> ParamsAsync(long id, McpOperatorDecision decision, CancellationToken ct)
     {
         RequireAccess(decision);
-        if (id <= 0 || await scripts.GetAsync((ulong)id, ct) is null) return null;
+        if (id <= 0 || await scripts.GetLibraryScriptAsync((ulong)id, ScriptLibraryQuery.ForTenant(decision.Request.TenantId), ct) is null) return null;
         return await scripts.GetParamsAsync((ulong)id, ct);
     }
 
@@ -195,7 +195,7 @@ public sealed class McpDevelopmentScriptAdapter(
         McpOperatorScriptMutationRequest request, CancellationToken ct)
     {
         if (action == "create") return;
-        var existing = await library.GetAsync((ulong)request.ScriptId!.Value, ct)
+        var existing = await library.GetLibraryScriptAsync((ulong)request.ScriptId!.Value, ScriptLibraryQuery.Shared, ct)
             ?? throw new McpDevelopmentScriptException("script_not_found");
         if (existing.SourceRevision != request.ExpectedSourceRevision ||
             !string.Equals(Hash(existing.Content), request.ExpectedContentHash, StringComparison.OrdinalIgnoreCase))

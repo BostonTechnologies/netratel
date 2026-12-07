@@ -24,13 +24,11 @@ public sealed class McpOperatorOperationCatalogTests
             operation.MinimumRole.Should().Be(access.MinimumRole);
             if (ManagedOperationCatalog.Find(access.ToolName, access.OperationName) is { } managed)
             {
-                // Managed adapters use the typed operation's business identity
-                // or revision, not the legacy opaque idempotency admission.
                 var transport = NetRatelMcpCatalog.Tools.Single(tool => tool.Name == managed.Tool)
                     .Operations.Single(entry => entry.Name == managed.Operation);
                 transport.RequiresConfirmation.Should().Be(managed.Mutation);
                 (operation.ConfirmationClass != McpOperatorConfirmationClass.None).Should().Be(managed.Mutation);
-                operation.RequiresIdempotency.Should().BeFalse();
+                operation.RequiresIdempotency.Should().Be(managed.DurableConfirmation);
                 transport.RequiresIdempotency.Should().Be(operation.RequiresIdempotency);
             }
             else if (operation.ConfirmationClass != McpOperatorConfirmationClass.None)
@@ -40,6 +38,25 @@ public sealed class McpOperatorOperationCatalogTests
         McpOperatorOperationCatalog.Operations
             .Where(operation => operation.ToolName == "netratel_terminal" && operation.OperationName is "send_input" or "resize" or "close")
             .Should().OnlyContain(operation => operation.RequiresIdempotency && operation.ConfirmationClass == McpOperatorConfirmationClass.None);
+    }
+
+    [Fact]
+    public void Canonical_source_and_job_schemas_bind_scope_and_confirmation_without_agent_context()
+    {
+        var tools = NetRatelMcpToolDefinitions.CreateForHttp("prod");
+        var shared = RequestSchema("netratel_scripts", "shared_update");
+        shared.TryGetProperty("tenantId", out _).Should().BeFalse();
+        shared.TryGetProperty("agentId", out _).Should().BeFalse();
+        shared.TryGetProperty("planToken", out _).Should().BeTrue();
+        shared.TryGetProperty("idempotencyKey", out _).Should().BeTrue();
+        var job = RequestSchema("netratel_jobs", "definition_update_description");
+        job.TryGetProperty("tenantId", out _).Should().BeTrue();
+        job.TryGetProperty("agentId", out _).Should().BeFalse();
+
+        System.Text.Json.JsonElement RequestSchema(string tool, string operation) => tools.Single(definition => definition.ProtocolTool.Name == tool)
+            .ProtocolTool.InputSchema.GetProperty("oneOf").EnumerateArray().Single(item =>
+                item.GetProperty("properties").GetProperty("operation").GetProperty("const").GetString() == operation)
+            .GetProperty("properties").GetProperty("request").GetProperty("properties");
     }
 
     [Fact]

@@ -134,7 +134,7 @@ public sealed class FlowExecutionDefinitionPins(OrchestratorDbContext db, IJobEx
                     throw new FlowExecutionPinException("execution-definition-denied");
                 if (!await ScriptReferenceFence.LockActiveAsync(db, checked((long)id), cancellationToken))
                     throw new FlowExecutionPinException("execution-definition-unavailable");
-                var script = await scripts.GetAsync(id, cancellationToken)
+                var script = await scripts.GetExecutionScriptAsync(id, tenantId, cancellationToken)
                     ?? throw new FlowExecutionPinException("execution-definition-unavailable");
                 var scriptParameters = await scripts.GetParamsAsync(id, cancellationToken);
                 var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(script.Content)));

@@ -75,7 +75,7 @@ public static class NetRatelMcpCatalog
 {
     private const string PolicyAdmittedV2Availability = " The policy-admitted V2 contract is explicitly enabled on Development HTTP hosts and enabled by default on Production HTTP hosts; enabling it never changes the target environment.";
 
-    public const string Revision = "2026-11-02.1";
+    public const string Revision = "2026-12-07.1";
 
     private static IReadOnlyList<NetRatelMcpToolDescriptor> BaseTools { get; } =
     [
@@ -119,13 +119,16 @@ public static class NetRatelMcpCatalog
         {
             var operations = group.Select(operation => new NetRatelMcpOperationDescriptor(operation.Operation,
                 operation.Mutation ? NetRatelMcpOperationSafety.OperatorMutation : NetRatelMcpOperationSafety.Read,
-                operation.Mutation, true, NetRatelMcpOperationEnvironment.All) { RequiresIdempotency = false }).ToArray();
+                operation.Mutation, true, NetRatelMcpOperationEnvironment.All) { RequiresIdempotency = operation.DurableConfirmation }).ToArray();
             var index = result.FindIndex(tool => tool.Name == group.Key);
             if (index >= 0)
                 result[index] = result[index] with { Operations = [.. result[index].Operations, .. operations],
-                    Description = result[index].Description + (group.Key == "netratel_jobs"
-                        ? " Schedule operations use a tenant-level job policy. schedule_preview validates a cron draft without changing state. schedule_get and schedule_occurrences read one job. schedule_update and schedule_activate require confirmation, the current schedule revision and an explicit recurring-execution grant."
-                        : " metadata reads hostname, friendlyName and tags with telemetry.read; set_metadata replaces operator labels with client.manage and confirm: true. Labels do not grant MCP target-policy authority.") };
+                    Description = result[index].Description + (group.Key switch
+                    {
+                        "netratel_jobs" => " definition_list, definition_get and definition_details use the canonical tenant library under explicit job management and tenant policy. definition_list_accessible uses instance policy. definition_create saves an inert draft, and definition_link_script adds a library step under the observed job and source revisions. Schedule operations use a tenant-level job policy. schedule_preview validates a cron draft. schedule_get and schedule_occurrences read one job. schedule_update and schedule_activate require confirmation, the current schedule revision and an explicit recurring-execution grant.",
+                        "netratel_scripts" => " The shared_* and tenant_* operations access the canonical Script Library under explicit application and policy grants. Shared operations have no tenant or agent. Tenant operations require only tenantId. Validation returns a digest of exact UTF-8 source bytes; it does not create an execution review.",
+                        _ => " metadata reads hostname, friendlyName and tags with telemetry.read; set_metadata replaces operator labels with client.manage and confirm: true. Labels do not grant MCP target-policy authority."
+                    }) };
             else
             {
                 var writes = group.Any(operation => operation.Mutation);

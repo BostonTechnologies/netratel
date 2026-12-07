@@ -295,11 +295,11 @@ public static class AgentTaskEndpoints
         if (taskType == TaskKinds.ExecLibraryScript)
         {
             if (request.ScriptId is not { } scriptId || scriptId <= 0) return (null, "ScriptId is required for exec-library-script.");
-            var script = await scripts.GetAsync((ulong)scriptId, ct);
+            var script = await scripts.GetExecutionScriptAsync((ulong)scriptId, request.TenantId, ct);
             if (script is null) return (null, $"Script {scriptId} not found.");
             var type = request.ScriptType ?? (Enum.TryParse<ScriptType>(script.ScriptType, true, out var parsed) ? parsed : ScriptType.PowerShell);
             var parameters = await scripts.GetParamsAsync((ulong)scriptId, ct);
-            var current = await scripts.GetAsync((ulong)scriptId, ct);
+            var current = await scripts.GetExecutionScriptAsync((ulong)scriptId, request.TenantId, ct);
             if (current?.SourceRevision != script.SourceRevision) return (null, "The script changed while preparing execution; reload and retry.");
             var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(script.Content))).ToLowerInvariant();
             var outputPolicy = TaskOutputPolicy.Create(parameters.Select(p => (p.Name, p.Type)), scriptId, script.SourceRevision, hash);

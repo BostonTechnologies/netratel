@@ -27,11 +27,12 @@ public static class McpOperatorOperationCatalog
     [
         .. ManagedOperationCatalog.Operations.Select(operation => new McpOperatorOperationDescriptor(
             operation.Tool, operation.Operation,
-            operation.Tool == "netratel_jobs" && operation.Mutation ? McpOperatorOperationFamily.JobExecution :
+            operation.Tool == "netratel_jobs" && operation.Mutation && !operation.DurableConfirmation ? McpOperatorOperationFamily.JobExecution :
+                operation.Tool == "netratel_scripts" ? operation.Mutation ? McpOperatorOperationFamily.ScriptsWrite : McpOperatorOperationFamily.ScriptsRead :
                 operation.Tool is "netratel_clients" or "netratel_services" ? McpOperatorOperationFamily.ClientAdministration :
                 operation.Mutation ? McpOperatorOperationFamily.AutomationWrite : McpOperatorOperationFamily.AutomationRead,
-            ManagedConfirmationClass(operation),
-            false, operation.Scope, McpOperationMinimumRole.Operator)),
+            operation.DurableConfirmation ? McpOperatorConfirmationClass.StandardMutation : ManagedConfirmationClass(operation),
+            operation.DurableConfirmation, operation.Scope, McpOperationMinimumRole.Operator)),
         .. Register(McpOperatorOperationFamily.Observability, McpOperatorConfirmationClass.None, "netratel_auth", "status"),
         .. Register(McpOperatorOperationFamily.Observability, McpOperatorConfirmationClass.None, "netratel_health", "get"),
         .. Register(McpOperatorOperationFamily.Observability, McpOperatorConfirmationClass.None, "netratel_system", "version"),

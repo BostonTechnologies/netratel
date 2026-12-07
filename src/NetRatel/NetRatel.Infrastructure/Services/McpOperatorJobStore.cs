@@ -687,14 +687,16 @@ public sealed partial class McpOperatorJobStore(OrchestratorDbContext db, IJobSh
     private static PreparedJobDraft PrepareDraft(int tenantId, McpOperatorJobDraft draft)
     {
         ArgumentNullException.ThrowIfNull(draft);
-        draft.Target?.Validate();
-        draft.ExecutionPolicy?.Validate();
+        try { draft.Target?.Validate(); }
+        catch (ArgumentException) { throw new McpDefinitionValidationException("job_target_invalid"); }
+        try { draft.ExecutionPolicy?.Validate(); }
+        catch (ArgumentException) { throw new McpDefinitionValidationException("job_execution_policy_invalid"); }
         if (draft.ExecutionPolicy?.RunAs is not null)
-            throw new ArgumentException("Set the saved execution account in the job editor.");
+            throw new McpDefinitionValidationException("job_execution_policy_invalid");
         return new PreparedJobDraft(
-            NormalizeText(draft.Name, 120, "name"),
+            NormalizeText(draft.Name, 120, "name", "job_name_invalid"),
             NormalizeFolder(tenantId, draft.FolderPath),
-            NormalizeNullable(draft.Description, 512, "description"),
+            NormalizeNullable(draft.Description, 512, "description", "job_description_invalid"),
             NormalizeOptions(draft.OptionsJson));
     }
 
@@ -836,11 +838,15 @@ public sealed partial class McpOperatorJobStore(OrchestratorDbContext db, IJobSh
         var access = decision.Request;
         if (!decision.IsAllowed || access.Environment is not (McpOperatorEnvironment.Development or McpOperatorEnvironment.Production) || access.TenantId <= 0 ||
             access.AgentId is null || access.AgentId == Guid.Empty || decision.MatchingPolicyIds.Count != 1 || decision.SelectedPolicyVersion is null ||
-            decision.EffectiveConstraints is null || decision.EffectiveConstraints.MaxJobTargetCount is not > 0 || decision.EffectiveConstraints.MaxFanOut is not > 0 ||
+            decision.EffectiveConstraints is null ||
             !IsSha256(access.TargetSetDigest) || string.IsNullOrWhiteSpace(access.McpResource) || string.IsNullOrWhiteSpace(access.McpInstance))
         {
             throw new ArgumentException("The job request is not an allowed, target-frozen Production policy admission.");
         }
+        if (decision.EffectiveConstraints.MaxJobTargetCount is not > 0)
+            throw new McpDefinitionValidationException("job_policy_target_count_required");
+        if (decision.EffectiveConstraints.MaxFanOut is not > 0)
+            throw new McpDefinitionValidationException("job_policy_fan_out_required");
         if (acceptedAudit is not null && (acceptedAudit.AuditId == Guid.Empty || acceptedAudit.PolicyId != decision.MatchingPolicyIds[0] ||
             acceptedAudit.TenantId != access.TenantId || acceptedAudit.AgentId != access.AgentId ||
             !string.Equals(acceptedAudit.Subject, access.Principal.Subject, StringComparison.Ordinal)))
@@ -858,47 +864,48 @@ public sealed partial class McpOperatorJobStore(OrchestratorDbContext db, IJobSh
     private static bool IsTerminal(JobRunState state) => state is JobRunState.Succeeded or JobRunState.Failed or JobRunState.Cancelled or JobRunState.TimedOut or JobRunState.Unknown;
     private static bool LooksSensitive(string value) => value.Contains("password", StringComparison.OrdinalIgnoreCase) || value.Contains("secret", StringComparison.OrdinalIgnoreCase) || value.Contains("token", StringComparison.OrdinalIgnoreCase) || value.Contains("key", StringComparison.OrdinalIgnoreCase);
 
-    private static string NormalizeText(string? value, int maximum, string name)
+    private static string NormalizeText(string? value, int maximum, string name, string? validationCode = null)
     {
         var normalized = value?.Trim() ?? string.Empty;
-        if (normalized.Length == 0 || normalized.Length > maximum || normalized.Any(char.IsControl)) throw new ArgumentException($"The job {name} is invalid.");
+        if (normalized.Length == 0 || normalized.Length > maximum || normalized.Any(char.IsControl))
+            throw validationCode is null ? new ArgumentException($"The job {name} is invalid.") : new McpDefinitionValidationException(validationCode);
         return normalized;
     }
 
-    private static string? NormalizeNullable(string? value, int maximum, string name)
+    private static string? NormalizeNullable(string? value, int maximum, string name, string? validationCode = null)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
-        return NormalizeText(value, maximum, name);
+        return NormalizeText(value, maximum, name, validationCode);
     }
 
     private static string NormalizeFolder(int tenantId, string? value)
     {
         var raw = string.IsNullOrWhiteSpace(value) ? "/" : value.Trim().Replace('\\', '/');
-        if (raw.Any(char.IsControl) || raw.Contains("..", StringComparison.Ordinal)) throw new ArgumentException("The job folder is invalid.");
+        if (raw.Any(char.IsControl) || raw.Contains("..", StringComparison.Ordinal)) throw new McpDefinitionValidationException("job_folder_invalid");
         if (!raw.StartsWith("/", StringComparison.Ordinal)) raw = "/" + raw;
         if (!raw.EndsWith("/", StringComparison.Ordinal)) raw += "/";
         const string operatorRoot = "/mcp-operator/";
         var tenantRoot = $"{operatorRoot}{tenantId}/";
         if (raw.StartsWith(operatorRoot, StringComparison.Ordinal) && !raw.StartsWith(tenantRoot, StringComparison.Ordinal))
-            throw new ArgumentException("The job folder must use the current tenant's operator namespace.");
+            throw new McpDefinitionValidationException("job_folder_invalid");
 
         // A folder returned by a previous read is already scoped to this tenant.
         var normalized = raw.StartsWith(tenantRoot, StringComparison.Ordinal) ? raw : $"/mcp-operator/{tenantId}{raw}";
-        if (normalized.Length > 512) throw new ArgumentException("The job folder is too long.");
+        if (normalized.Length > 512) throw new McpDefinitionValidationException("job_folder_invalid");
         return normalized;
     }
 
     private static string? NormalizeOptions(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
-        if (Encoding.UTF8.GetByteCount(value) > MaximumDefinitionJsonBytes) throw new ArgumentException("The job options are too large.");
+        if (Encoding.UTF8.GetByteCount(value) > MaximumDefinitionJsonBytes) throw new McpDefinitionValidationException("job_options_invalid");
         try
         {
             using var doc = JsonDocument.Parse(value);
-            if (doc.RootElement.ValueKind is not JsonValueKind.Object || ContainsSensitiveOption(doc.RootElement)) throw new ArgumentException("The job options are invalid.");
+            if (doc.RootElement.ValueKind is not JsonValueKind.Object || ContainsSensitiveOption(doc.RootElement)) throw new McpDefinitionValidationException("job_options_invalid");
             return JsonSerializer.Serialize(doc.RootElement);
         }
-        catch (JsonException exception) { throw new ArgumentException("The job options are not valid JSON.", exception); }
+        catch (JsonException) { throw new McpDefinitionValidationException("job_options_invalid"); }
     }
 
     private static bool ContainsSensitiveOption(JsonElement element) => element.EnumerateObject().Any(property =>

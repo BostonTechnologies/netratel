@@ -14,7 +14,8 @@ public static class ScriptTreeBuilder
         IEnumerable<ScriptDto> scripts,
         string? filterByType,
         string? search,
-        ISet<string>? expanded = null)
+        ISet<string>? expanded = null,
+        bool scopedExpansion = false)
     {
         var expandedSet = expanded ?? new HashSet<string>(Cmp);
         var srch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
@@ -23,7 +24,8 @@ public static class ScriptTreeBuilder
             .Where(s => string.IsNullOrWhiteSpace(filterByType) || Cmp.Equals(s.ScriptType ?? string.Empty, filterByType))
             .Where(s => srch is null
                         || (!string.IsNullOrWhiteSpace(s.Name) && s.Name.Contains(srch, StringComparison.OrdinalIgnoreCase))
-                        || (!string.IsNullOrWhiteSpace(s.FolderPath) && s.FolderPath.Contains(srch, StringComparison.OrdinalIgnoreCase)))
+                        || (!string.IsNullOrWhiteSpace(s.FolderPath) && s.FolderPath.Contains(srch, StringComparison.OrdinalIgnoreCase))
+                        || (s.Description?.Contains(srch, StringComparison.OrdinalIgnoreCase) ?? false))
             .ToList();
 
         var folders = new Dictionary<string, ScriptTreeNode>(Cmp)
@@ -40,7 +42,7 @@ public static class ScriptTreeBuilder
         foreach (var script in filtered)
         {
             var folderPath = NormalizeFolder(script.FolderPath);
-            EnsureFolderChain(folders, folderPath, expandedSet);
+            EnsureFolderChain(folders, folderPath, expandedSet, script.TenantId, scopedExpansion, srch is not null);
 
             var fileName = string.IsNullOrWhiteSpace(script.Name) ? $"Script {script.Id}" : script.Name;
             var fileNode = new ScriptTreeNode
@@ -48,6 +50,7 @@ public static class ScriptTreeBuilder
                 Name = fileName,
                 FullPath = folderPath + fileName,
                 Id = script.Id,
+                TenantId = script.TenantId,
                 IsFolder = false,
                 Icon = IconFor(script.ScriptType),
                 IsExpanded = false
@@ -87,7 +90,8 @@ public static class ScriptTreeBuilder
         return normalized;
     }
 
-    private static void EnsureFolderChain(Dictionary<string, ScriptTreeNode> dict, string path, ISet<string> expanded)
+    private static void EnsureFolderChain(Dictionary<string, ScriptTreeNode> dict, string path, ISet<string> expanded,
+        int? tenantId, bool scopedExpansion, bool revealMatches)
     {
         if (dict.ContainsKey(path))
         {
@@ -100,7 +104,7 @@ public static class ScriptTreeBuilder
             var trimmed = path.TrimEnd('/');
             var idx = trimmed.LastIndexOf('/');
             parentPath = idx <= 0 ? "/" : trimmed[..(idx + 1)];
-            EnsureFolderChain(dict, parentPath, expanded);
+            EnsureFolderChain(dict, parentPath, expanded, tenantId, scopedExpansion, revealMatches);
         }
 
         var name = string.Equals(path, "/", StringComparison.Ordinal)
@@ -112,7 +116,8 @@ public static class ScriptTreeBuilder
             Name = name,
             FullPath = path,
             IsFolder = true,
-            IsExpanded = expanded.Contains(path)
+            TenantId = tenantId,
+            IsExpanded = revealMatches || expanded.Contains(scopedExpansion ? ScriptTreeNode.ScopeKey(tenantId, path) : path)
         };
 
         dict[path] = node;

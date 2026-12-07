@@ -1,3 +1,5 @@
+using NetRatel.Infrastructure.Services;
+using NetRatel.Application.Scripts;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -53,7 +55,7 @@ public sealed class FlowExecutionAuthority(OrchestratorDbContext db, IFlowExecut
 
     public async Task RequireScriptAsync(ExecutionAdmissionIdentity identity, ulong scriptId, Guid agentId, CancellationToken cancellationToken)
     {
-        if (!await db.Scripts.AsNoTracking().AnyAsync(script => script.Id == checked((long)scriptId), cancellationToken))
+        if (!await db.CanonicalScripts(ScriptLibraryQuery.ForTenant(identity.TenantId)).AsNoTracking().AnyAsync(script => script.Id == checked((long)scriptId), cancellationToken))
             throw new ExecutionAdmissionDeniedException("The library definition is no longer available.");
         await RequireAsync(identity, NetRatelPermissions.ScriptExecute, agentId, cancellationToken);
     }

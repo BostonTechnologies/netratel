@@ -5,7 +5,9 @@ using System.Text;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Services.AgentDirectory;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Services;
 using NetRatel.Shared;
 using NetRatel.Shared.Contracts;
 using NetRatel.Shared.Contracts.Jobs;
@@ -106,12 +108,9 @@ public static partial class GlobalSearchEndpoints
     {
         var term = NormalizeTerm(q);
         var take = NormalizePageSize(pageSize);
-        if (!await access.HasInstancePermissionAsync(principal, NetRatelPermissions.ScriptEdit, ct).ConfigureAwait(false))
-        {
-            return Results.Ok(Page(Array.Empty<ScriptDto>(), take));
-        }
-
-        var query = db.Scripts.AsNoTracking();
+        var write = await ScriptLibraryAuthorization.WriteAsync(principal, access, ct);
+        var read = await ScriptLibraryAuthorization.ReadAsync(principal, access, write, ct);
+        var query = db.CanonicalScripts(read).AsNoTracking();
         if (term is not null)
         {
             var like = Like(term);
@@ -140,7 +139,11 @@ public static partial class GlobalSearchEndpoints
                 null,
                 script.ScriptType,
                 script.CreatedAtUtc,
-                script.UpdatedAtUtc))
+                script.UpdatedAtUtc, script.SourceRevision)
+            {
+                TenantId = script.TenantId,
+                Scope = script.TenantId == null ? ScriptDefinitionScope.Shared : ScriptDefinitionScope.Tenant
+            })
             .ToListAsync(ct)
             .ConfigureAwait(false);
         return Results.Ok(Page(rows, take));

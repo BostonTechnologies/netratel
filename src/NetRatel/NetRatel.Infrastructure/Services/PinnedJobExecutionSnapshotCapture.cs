@@ -35,7 +35,7 @@ public sealed class PinnedJobExecutionSnapshotCapture(OrchestratorDbContext db, 
         {
             if (!await ScriptReferenceFence.LockActiveAsync(db, checked((long)scriptId), cancellationToken))
                 throw new InvalidOperationException("The job references an unavailable library script.");
-            var script = await scripts.GetAsync(scriptId, cancellationToken)
+            var script = await scripts.GetExecutionScriptAsync(scriptId, tenantId, cancellationToken)
                 ?? throw new InvalidOperationException("The job references an unavailable library script.");
             var parameters = await scripts.GetParamsAsync(scriptId, cancellationToken);
             pinnedScripts.Add(new(script, parameters,

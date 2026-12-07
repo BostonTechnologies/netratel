@@ -73,7 +73,8 @@ public sealed class ManagedOperationCallerHandler(IOptions<M2MOptions> relayOpti
             delegation.Tool != descriptor.Tool || delegation.Operation != descriptor.Operation ||
             !McpOperatorRuntimeEnvironment.TryResolve(environment, out _, out var instance) || delegation.Instance != instance ||
             string.IsNullOrWhiteSpace(delegation.Resource) ||
-            !McpLocalDelegationTargetRequirements.TryGetAuthorizationTenant(delegation, out var tenantId) || tenantId is not > 0 ||
+            !McpLocalDelegationTargetRequirements.TryGetAuthorizationTenant(delegation, out var tenantId) ||
+            (descriptor.ControlPlane ? tenantId is not null : tenantId is not > 0) ||
             descriptor.AgentTarget != delegation.AgentId.HasValue || delegation.AgentId == Guid.Empty ||
             (delegation.IngressCredentialId is null && string.IsNullOrWhiteSpace(delegation.Identity.ExternalIssuer)))
             return;

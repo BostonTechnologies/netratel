@@ -13,6 +13,8 @@ public interface IJobApiClient
         string? search = null,
         ClientEnvironment? environment = null,
         CancellationToken cancellationToken = default);
+    Task<JobDefinitionPage> QueryDefinitionsAsync(int? tenantId, string? search, ClientEnvironment? environment,
+        int page, int pageSize, CancellationToken cancellationToken = default);
     Task<JobDto?> GetJobAsync(ulong id, CancellationToken cancellationToken = default);
     Task<JobWithDetailsDto?> GetJobWithDetailsAsync(ulong id, CancellationToken cancellationToken = default);
     Task<JobShellPreviewDto?> PreviewShellsAsync(ulong jobId, JobShellPreviewRequest request, CancellationToken ct = default)
@@ -102,6 +104,17 @@ public sealed class JobApiClient : IJobApiClient
 
         var result = await _http.GetFromJsonAsync<List<JobDto>>(url, cancellationToken);
         return result ?? [];
+    }
+
+    public async Task<JobDefinitionPage> QueryDefinitionsAsync(int? tenantId, string? search, ClientEnvironment? environment,
+        int page, int pageSize, CancellationToken cancellationToken = default)
+    {
+        var query = new List<string> { $"page={page}", $"pageSize={pageSize}" };
+        if (tenantId is { } tenant) query.Add($"tenantId={tenant}");
+        if (!string.IsNullOrWhiteSpace(search)) query.Add($"search={Uri.EscapeDataString(search)}");
+        if (environment is { } selected) query.Add($"environment={selected}");
+        return await _http.GetFromJsonAsync<JobDefinitionPage>("/api/v1/jobs/query?" + string.Join('&', query), cancellationToken)
+            ?? throw new InvalidOperationException("The job definition query returned no result.");
     }
 
     public Task<JobDto?> GetJobAsync(ulong id, CancellationToken cancellationToken = default) =>

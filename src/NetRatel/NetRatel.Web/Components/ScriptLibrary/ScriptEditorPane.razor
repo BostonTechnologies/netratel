@@ -31,7 +31,7 @@
                     <MudTooltip Text="Move script"><MudIconButton Icon="@Icons.Material.Filled.DriveFileMove" Size="Size.Small"
                         OnClick="MoveAsync" Disabled="@Draft.Busy" aria-label="Move script" /></MudTooltip>
                 }
-                <span>@Draft.Saved.FolderPath · updated @Draft.Saved.UpdatedAt.ToLocalTime().ToString("g")</span>
+                <span>@ScopeName · @Draft.Saved.FolderPath · updated @Draft.Saved.UpdatedAt.ToLocalTime().ToString("g")</span>
             </div>
         </div>
         <div class="script-editor-actions">
@@ -67,6 +67,7 @@
 @code {
     [Parameter, EditorRequired] public ScriptEditorDraft Draft { get; set; } = default!;
     [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public string? ScopeName { get; set; }
     [Parameter] public bool FullScreen { get; set; }
     [Parameter] public bool AutoFocus { get; set; }
     [Parameter] public EventCallback SaveRequested { get; set; }
