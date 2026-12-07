@@ -508,10 +508,13 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Get)
             {
-                if (path == "/api/v1/jobs")
+                if (path == "/api/v1/jobs/query")
                 {
                     DefinitionReads++;
-                    return Ok(new[] { Job });
+                    var activation = Job.Schedule?.Enabled == true ? JobScheduleActivation.Active : JobScheduleActivation.None;
+                    var item = new JobDefinitionListItem(Job.Id, Job.TenantId, Job.FolderPath, Job.Name, Job.Description,
+                        activation, Job.AgentId.HasValue || Job.Target is not null);
+                    return Ok(new JobDefinitionPage([item], [new(Job.TenantId, Job.FolderPath, 1)], [new(Tenant.TenantId, Tenant.Name)], true, 1));
                 }
                 if (path == "/api/v1/jobruns/query")
                 {
