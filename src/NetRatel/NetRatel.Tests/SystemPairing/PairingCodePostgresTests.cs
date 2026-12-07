@@ -14,6 +14,7 @@ using NetRatel.Infrastructure.Flows;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Infrastructure.ServiceIdentity;
 using NetRatel.Infrastructure.SystemPairing;
 using NetRatel.Shared.ServiceIdentity;
@@ -315,14 +316,27 @@ public sealed partial class PairingCodePostgresTests(PostgreSqlPersistenceFixtur
             registrations.AddScoped<IServicePrincipalRegistry, ServicePrincipalRegistry>();
             registrations.AddScoped<IRatelDeskConnectorStore, RatelDeskConnectorStore>();
             registrations.AddScoped<PairingBusinessProfileService>();
+            registrations.AddScoped(p =>
+            {
+                var store = p.GetRequiredService<IRatelDeskConnectorStore>();
+                return new RatelDeskConnectorReceiver(store, new InterruptedConnectorReference(),
+                    (RatelDeskConnectorStore)store, null!, null!, null!, null!, null!, Clock);
+            });
             registrations.AddScoped<PairingService>(p => new(p.GetRequiredService<OrchestratorDbContext>(), p.GetRequiredService<IDataProtectionProvider>(),
                 p.GetRequiredService<InstallationIdentityStore>(), p.GetRequiredService<IServicePublicSettingsResolver>(), p.GetRequiredService<ServiceSigningKeyStore>(),
-                p.GetRequiredService<PairingAuthority>(), p.GetRequiredService<IServicePrincipalRegistry>(), p.GetRequiredService<PairingTransport>(), p.GetRequiredService<IRatelDeskConnectorStore>(), null!, Clock));
+                p.GetRequiredService<PairingAuthority>(), p.GetRequiredService<IServicePrincipalRegistry>(), p.GetRequiredService<PairingTransport>(), p.GetRequiredService<IRatelDeskConnectorStore>(),
+                p.GetRequiredService<RatelDeskConnectorReceiver>(), Clock));
             services = registrations.BuildServiceProvider();
         }
         internal async Task RestartAsync() { await services.DisposeAsync(); Build(); }
         public async ValueTask DisposeAsync() { await services.DisposeAsync(); Peer.Dispose(); Directory.Delete(keyDirectory, true); }
     }
+    private sealed class InterruptedConnectorReference : IRatelDeskConnectorBindingStore
+    {
+        public Task<RatelDeskConnectorAuthentication> GetAuthenticationAsync(int tenantId, Guid connectorId, CancellationToken ct) =>
+            throw new IOException("Synthetic receiver readiness interruption");
+    }
+
     private sealed class Peer : HttpMessageHandler
     {
         private readonly RSA signing = RSA.Create(2048); private readonly object sync = new();

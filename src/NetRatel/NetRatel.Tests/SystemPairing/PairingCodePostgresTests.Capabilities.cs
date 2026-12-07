@@ -62,6 +62,13 @@ public sealed partial class PairingCodePostgresTests
         var connectors = scope.ServiceProvider.GetRequiredService<IRatelDeskConnectorStore>();
         Assert.Equal(mapping.Id, (await profiles.ResolveAsync(tenant, profileId, incidentScope, default)).MappingId);
         Assert.True((await connectors.GetAsync(tenant, mapping.Id, default))?.Configuration.Enabled);
+
+        var interrupted = await service.ReceiveTestAsync(pair, mapping.Id, default);
+        Assert.False(interrupted.Success);
+        Assert.Equal("receiver-response-interrupted", interrupted.Diagnostic?.Code);
+        Assert.True((await db.Set<PairingConnectionRecord>().AsNoTracking().SingleAsync(row => row.Id == mapping.Id)).Active);
+        Assert.Equal(mapping.Id, (await profiles.ResolveAsync(tenant, profileId, incidentScope, default)).MappingId);
+
         if (automation)
         {
             Assert.NotNull(saved.Credential);

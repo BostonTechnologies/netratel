@@ -378,7 +378,8 @@ async function main() {
     await nrPage.getByRole('button', { name: /^(Back to connections|Close)$/ }).click();
     const beforeTest = JSON.parse(execFileSync('python3', [path.join(__dirname, 'native_pair.py'), 'counts'], { encoding: 'utf8' }));
     await selected.getByTestId(identifiers.netratel.test).click();
-    await expect(selected.getByTestId('connection-test-result')).toBeVisible();
+    // The account client allows 45 seconds for verification across both products.
+    await expect(selected.getByTestId('connection-test-result')).toBeVisible({ timeout: 50000 });
     const tested = (await jsonRequest(context, nr, '/api/v1/admin/system-connections'))
       .find(row => row.mapping?.id === first.mapping.id);
     expect(tested?.lastTest?.success, 'Optional test must confirm current authenticated mapping access').toBe(true);

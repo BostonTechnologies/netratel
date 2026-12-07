@@ -223,7 +223,8 @@ public sealed partial class PairingService
             await RequireUnchangedAsync(pair, id, row.OperationId, row.Revision, ct);
             if (!validation.AutomaticDeliveryAvailable)
             {
-                await db.Set<PairingConnectionRecord>().Where(x => x.Id == id && x.DeletedAtUtc == null && x.OperationId == row.OperationId && x.Revision == row.Revision).ExecuteUpdateAsync(x => x.SetProperty(y => y.Active, false), ct);
+                // A readiness diagnostic leaves the approved mapping available for recovery.
+                // Save handles activation failure, and each business request checks current grants.
                 return new(false, validation.Diagnostic is { } diagnostic && PairingReadinessDiagnostics.IsValid(diagnostic)
                     ? PairingReadinessDiagnostics.Describe(diagnostic)
                     : "The saved incident receiver could not be validated. Check the server reference, then retry this connection.",
