@@ -19,6 +19,20 @@ namespace NetRatel.Tests.Mcp;
 
 public sealed class McpCoreIsolationTests
 {
+    private static readonly string[] ScopedJobOperations =
+    [
+        "definition_list", "definition_list_accessible", "definition_get", "definition_details", "definition_create",
+        "definition_update_description", "definition_update", "definition_duplicate", "definition_target_set", "definition_retire",
+        "definition_link_script", "definition_step_update", "definition_step_delete", "definition_parameter_add",
+        "definition_parameter_update", "definition_parameter_delete"
+    ];
+
+    private static readonly string[] ScopedScriptReads =
+        ["shared_list", "shared_get", "shared_validate", "tenant_list", "tenant_get", "tenant_validate"];
+
+    private static readonly string[] ScopedScriptOperations =
+        [.. ScopedScriptReads, "shared_create", "shared_update", "shared_delete", "tenant_create", "tenant_update", "tenant_delete", "copy_to_tenant"];
+
     [Fact]
     public void Client_target_does_not_require_MCP_hosting_and_preserves_its_original_assembly_identity()
     {
@@ -220,10 +234,11 @@ public sealed class McpCoreIsolationTests
         cataloguedTools.Single(tool => tool.GetProperty("Name").GetString() == "netratel_scripts")
             .GetProperty("operations").EnumerateArray()
             .Select(operation => operation.GetProperty("Name").GetString())
-            .Should().BeEquivalentTo("list", "get", "params", "validate", "create", "update", "parse_manifest", "run", "delete");
+            .Should().BeEquivalentTo(["list", "get", "params", "validate", "create", "update", "parse_manifest", "run", "delete", .. ScopedScriptOperations]);
         cataloguedTools.Single(tool => tool.GetProperty("Name").GetString() == "netratel_scripts")
             .GetProperty("operations").EnumerateArray()
-            .Where(operation => operation.GetProperty("Name").GetString() is not "list" and not "get" and not "params" and not "validate")
+            .Where(operation => operation.GetProperty("Name").GetString() is { } name &&
+                name is not "list" and not "get" and not "params" and not "validate" && !ScopedScriptReads.Contains(name))
             .Should().OnlyContain(operation => operation.GetProperty("RequiresConfirmation").GetBoolean());
         cataloguedTools.Single(tool => tool.GetProperty("Name").GetString() == "netratel_files")
             .GetProperty("operations").EnumerateArray()
@@ -560,7 +575,7 @@ public sealed class McpCoreIsolationTests
         var alternatives = AlternativesByOperation(schema);
 
         alternatives.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps",
-            "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate"]);
+            "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate", .. ScopedJobOperations]);
         alternatives["list"].GetProperty("properties").GetProperty("request").GetProperty("additionalProperties").GetBoolean().Should().BeFalse();
         alternatives["list"].GetProperty("properties").GetProperty("request").GetProperty("properties").GetProperty("folder").GetProperty("maxLength").GetInt32().Should().Be(512);
         alternatives["get"].GetProperty("properties").GetProperty("request").GetProperty("properties").GetProperty("jobId").GetProperty("oneOf").GetArrayLength().Should().Be(2);
@@ -577,7 +592,7 @@ public sealed class McpCoreIsolationTests
 
         jobs.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps", "create", "update", "delete",
             "param_add", "param_update", "param_delete", "step_add", "step_update", "step_reorder", "step_delete",
-            "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate"]);
+            "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate", .. ScopedJobOperations]);
         AssertScheduleOperationRequests(jobs);
         runs.Keys.Should().BeEquivalentTo(["list", "query", "get", "steps", "logs", "nodes", "node_steps", "node_logs", "start", "cancel", "delete"]);
         AlternativesByOperation(tools["netratel_execution_groups"].ProtocolTool.InputSchema).Keys.Should()
@@ -749,7 +764,7 @@ public sealed class McpCoreIsolationTests
             .ProtocolTool.InputSchema;
         var alternatives = AlternativesByOperation(developmentSchema);
 
-        alternatives.Keys.Should().BeEquivalentTo(["list", "get", "params", "create_marker", "update_marker", "parse_manifest", "run", "delete"]);
+        alternatives.Keys.Should().BeEquivalentTo(["list", "get", "params", "create_marker", "update_marker", "parse_manifest", "run", "delete", .. ScopedScriptOperations]);
         foreach (var operation in new[] { "list", "get", "params", "create_marker", "update_marker", "parse_manifest", "run", "delete" })
         {
             var request = alternatives[operation].GetProperty("properties").GetProperty("request");
@@ -770,7 +785,7 @@ public sealed class McpCoreIsolationTests
             .Single(tool => tool.ProtocolTool.Name == "netratel_scripts")
             .ProtocolTool.InputSchema;
         var productionAlternatives = AlternativesByOperation(productionSchema);
-        productionAlternatives.Keys.Should().BeEquivalentTo(["list", "get", "params", "validate", "create", "update", "parse_manifest", "run", "delete"]);
+        productionAlternatives.Keys.Should().BeEquivalentTo(["list", "get", "params", "validate", "create", "update", "parse_manifest", "run", "delete", .. ScopedScriptOperations]);
         var create = productionAlternatives["create"].GetProperty("properties").GetProperty("request");
         create.GetProperty("required").EnumerateArray().Select(value => value.GetString()).Should().Equal(
             "tenantId", "agentId", "name", "description", "shellType", "content", "contentHash", "parameters", "timeoutSeconds", "workingDirectory", "declaredSideEffects");

@@ -69,6 +69,8 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
         var folder = ScriptLibraryPlacement.NormalizeFolder(command.FolderPath);
         if (string.IsNullOrWhiteSpace(command.ScriptType)) throw new ArgumentException("Choose a script type.");
         await using var transaction = await ScriptReferenceFence.BeginAsync(_db, ct);
+        if (command.TenantId is { } tenantId && !await _db.Tenants.AnyAsync(tenant => tenant.Id == tenantId, ct))
+            throw new ArgumentException("Choose an available tenant for this script.");
         await EnsurePlacementAvailableAsync(_db, name, folder, null, ct, PlacementScope(command.TenantId));
         var now = DateTimeOffset.UtcNow;
         var script = new ScriptDefinition
@@ -97,6 +99,7 @@ public sealed class ScriptService(OrchestratorDbContext db) : IScriptService
         string? name, string? folderPath, CancellationToken ct = default)
     {
         await using var transaction = await ScriptReferenceFence.BeginAsync(_db, ct);
+        if (!await _db.Tenants.AnyAsync(tenant => tenant.Id == tenantId, ct)) return null;
         await LockPlacementsAsync(ct);
         var source = await _db.CanonicalScripts(ScriptLibraryQuery.Shared).AsNoTracking().Include(script => script.Parameters)
             .AsSingleQuery().SingleOrDefaultAsync(script => script.Id == (long)scriptId, ct);

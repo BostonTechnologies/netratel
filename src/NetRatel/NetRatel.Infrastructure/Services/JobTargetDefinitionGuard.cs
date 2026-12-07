@@ -5,9 +5,9 @@ using NetRatel.Shared.Contracts.Jobs;
 
 namespace NetRatel.Infrastructure.Services;
 
-internal static class JobTargetDefinitionGuard
+public static class JobTargetDefinitionGuard
 {
-    internal static async Task RequireAsync(OrchestratorDbContext db, int? tenantId, JobTargetDefinition? target, CancellationToken ct, bool lockDefinition = true)
+    public static async Task RequireAsync(OrchestratorDbContext db, int? tenantId, JobTargetDefinition? target, CancellationToken ct, bool lockDefinition = true)
     {
         if (target is null) return;
         if (tenantId is not > 0) throw new JobTargetValidationException("target_tenant_required", "A tenant-owned target requires a tenant.");

@@ -65,7 +65,7 @@ public static partial class JobEndpoints
     }
 
     internal static IQueryable<JobDefinition> CanonicalJobs(OrchestratorDbContext db) => db.Jobs.AsNoTracking()
-        .Where(job => job.TenantId != null && !db.McpOperatorJobs.Any(owner => owner.JobId == job.Id) &&
+        .Where(job => db.Tenants.Any(tenant => tenant.Id == job.TenantId) && !db.McpOperatorJobs.Any(owner => owner.JobId == job.Id) &&
             !db.DevelopmentMcpMarkerJobs.Any(owner => owner.JobId == job.Id));
 
     internal static async Task<IResult> ReadCanonicalDefinitionAsync(ulong id, int tenantId, bool details, HttpContext http,

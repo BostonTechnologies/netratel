@@ -7,6 +7,7 @@ using NetRatel.Application.Jobs;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Scripts;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Jobs;
 
 namespace NetRatel.API.Endpoints;
@@ -68,6 +69,7 @@ public static class DevelopmentMcpMarkerJobEndpoints
             return TargetRejected("target_authorization_changed");
         }
 
+        await using var transaction = await JobDefinitionMutationFence.BeginAsync(db, cancellationToken).ConfigureAwait(false);
         var markerJob = await jobs.CreateAsync(new CreateJobDefinitionCommand(
             $"MCP QA marker job {script.Record!.Marker}",
             Folder(tenantId, agentId),
@@ -75,21 +77,6 @@ public static class DevelopmentMcpMarkerJobEndpoints
             tenantId,
             agentId.ToString("D"),
             AgentId: agentId), cancellationToken).ConfigureAwait(false);
-        var step = await jobs.AddStepAsync(new AddJobStepCommand(
-            markerJob.Id,
-            1,
-            JobStepKind.LibraryScript,
-            null,
-            null,
-            checked((ulong)scriptId),
-            null,
-            true), cancellationToken).ConfigureAwait(false);
-        if (step is null)
-        {
-            await jobs.DeleteAsync(markerJob.Id, cancellationToken).ConfigureAwait(false);
-            return Results.Problem(statusCode: StatusCodes.Status500InternalServerError, title: "The Development marker job step could not be created.");
-        }
-
         var now = DateTimeOffset.UtcNow;
         var record = new DevelopmentMcpMarkerJobRecord
         {
@@ -105,6 +92,19 @@ public static class DevelopmentMcpMarkerJobEndpoints
         };
         db.DevelopmentMcpMarkerJobs.Add(record);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        var step = await jobs.AddStepAsync(new AddJobStepCommand(
+            markerJob.Id, 1, JobStepKind.LibraryScript, null, null, checked((ulong)scriptId), null, true),
+            cancellationToken).ConfigureAwait(false);
+        if (step is null)
+        {
+            if (transaction is null)
+            {
+                db.DevelopmentMcpMarkerJobs.Remove(record);
+                await jobs.DeleteAsync(markerJob.Id, cancellationToken).ConfigureAwait(false);
+            }
+            return Results.Problem(statusCode: StatusCodes.Status500InternalServerError, title: "The Development marker job step could not be created.");
+        }
+
         await events.RecordAsync(new DomainEvent
         {
             EventType = NetRatelEventTypes.Job.Created,
@@ -116,6 +116,7 @@ public static class DevelopmentMcpMarkerJobEndpoints
             Message = $"Development marker job {markerJob.Id} created.",
             Payload = new { jobId = markerJob.Id, scriptId, tenantId, agentId, ownershipId = record.Id }
         }, cancellationToken).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return Results.Created(MarkerJobPath(tenantId, agentId, markerJob.Id), ToDto(record));
     }
 

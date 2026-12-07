@@ -4,9 +4,11 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Security.Authorization;
+using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Jobs;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Scripts;
+using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
@@ -47,6 +49,10 @@ public static partial class ManagedOperationEndpoints
         {
             return DefinitionFailure("definition_invalid", decision, StatusCodes.Status400BadRequest);
         }
+        catch (JobTargetValidationException error)
+        {
+            return DefinitionFailure(error.Code, decision, error.StatusCode);
+        }
         if (intent is null)
         {
             var plan = await confirmations.CreatePlanAsync(new McpOperatorConfirmationPlanRequest(decision, hash), ct);
@@ -80,6 +86,8 @@ public static partial class ManagedOperationEndpoints
         { failure = "definition_revision_conflict"; }
         catch (ScriptSourceInUseException) { failure = "script_source_in_use"; }
         catch (JobDefinitionInUseException) { failure = "job_has_active_runs"; }
+        catch (JobTargetValidationException error) { failure = error.Code; }
+        catch (SecretProviderException) { failure = "parameter_secret_unavailable"; }
         catch (ScriptLibraryCollisionException) { failure = "script_library_path_conflict"; }
         catch (Exception error) when (error is ArgumentException or JsonException) { failure = "definition_invalid"; }
 
@@ -90,6 +98,7 @@ public static partial class ManagedOperationEndpoints
         {
             "definition_invalid" => StatusCodes.Status400BadRequest,
             "definition_not_found" => StatusCodes.Status404NotFound,
+            "permission_denied" => StatusCodes.Status403Forbidden,
             _ => StatusCodes.Status409Conflict
         });
     }
@@ -100,8 +109,7 @@ public static partial class ManagedOperationEndpoints
         if (data is CreateInertJobDefinitionRequest jobCreate && tenantId is { } jobTenant)
         {
             var jobs = services.GetRequiredService<IJobDefinitionService>();
-            if (string.IsNullOrWhiteSpace(jobCreate.Name) || jobCreate.Name.Length > 120 || jobCreate.Name.Any(char.IsControl) ||
-                jobCreate.Description?.Length > 512) return InvalidDefinition();
+            if (!ValidDefinitionName(jobCreate.Name) || jobCreate.Description?.Length > 512) return InvalidDefinition();
             var folder = ScriptLibraryPlacement.NormalizeFolder(jobCreate.FolderPath);
             return new(async token => JobReceipt(await jobs.CreateAsync(new CreateJobDefinitionCommand(jobCreate.Name, folder,
                 jobCreate.Description, jobTenant, string.Empty), token)));
@@ -124,10 +132,28 @@ public static partial class ManagedOperationEndpoints
             {
                 case ChangeJobDefinitionMetadataRequest metadata:
                     if (metadata is { Name: null, FolderPath: null, Description: null } ||
-                        metadata.Name is { } name && (string.IsNullOrWhiteSpace(name) || name.Length > 120 || name.Any(char.IsControl)) ||
+                        metadata.Name is { } name && !ValidDefinitionName(name) ||
                         metadata.Description?.Length > 512) return InvalidDefinition();
                     var newPlacement = metadata.FolderPath is null ? null : ScriptLibraryPlacement.NormalizeFolder(metadata.FolderPath);
                     apply = token => jobs.UpdateCanonicalMetadataAsync(jobId, tenant, expected, metadata.Name, newPlacement, metadata.Description, token);
+                    break;
+                case SetJobDefinitionTargetRequest target:
+                    if (existing.ScheduleState?.Activation == JobScheduleActivation.Active)
+                        return new(null, Failure: DefinitionFailure("schedule_reauthorization_required", decision, StatusCodes.Status409Conflict));
+                    var currentPolicy = existing.ExecutionPolicy ?? new JobExecutionPolicy();
+                    var updatedPolicy = currentPolicy with { ThreadCount = target.ThreadCount ?? currentPolicy.ThreadCount,
+                        NodeFailurePolicy = target.NodeFailurePolicy ?? currentPolicy.NodeFailurePolicy };
+                    updatedPolicy.Validate();
+                    await JobTargetDefinitionGuard.RequireAsync(db, tenant, target.Target, ct, lockDefinition: false);
+                    apply = token => jobs.UpdateAsync(new UpdateJobDefinitionCommand(jobId, null, null, null, null, null)
+                    { Target = target.Target, ExecutionPolicy = updatedPolicy }, token);
+                    break;
+                case DuplicateJobDefinitionRequest duplicate:
+                    if (!ValidDefinitionName(duplicate.Name)) return InvalidDefinition();
+                    var destinationFolder = ScriptLibraryPlacement.NormalizeFolder(duplicate.FolderPath ?? existing.FolderPath);
+                    var copy = await jobs.GetDetailsAsync(jobId, ct);
+                    if (copy?.Job.TenantId != tenant) return MissingDefinition();
+                    apply = token => DuplicateInertAsync(jobs, copy, tenant, duplicate.Name, destinationFolder, token);
                     break;
                 case RetireJobDefinitionRequest:
                     apply = token => jobs.DeleteAsync(jobId, token);
@@ -145,6 +171,66 @@ public static partial class ManagedOperationEndpoints
                             null, null, linkedScriptId, null, link.Enabled) { ExpectedSourceRevision = sourceRevision }, token);
                         return step is null ? null : await jobs.GetAsync(jobId, token);
                     };
+                    break;
+                case ChangeJobDefinitionStepRequest stepEdit:
+                    if (!TryDefinitionId(stepEdit.StepId, out var stepId) || stepEdit.Ordinal is <= 0 or int.MaxValue ||
+                        stepEdit is { Enabled: null, Ordinal: null }) return InvalidDefinition();
+                    if (!await db.JobSteps.AnyAsync(row => row.JobId == (long)jobId && row.Id == (long)stepId, ct)) return MissingDefinition();
+                    apply = async token =>
+                    {
+                        if (stepEdit.Enabled is { } enabled && await jobs.UpdateStepAsync(new(stepId, null, null, null, null, null, enabled), token) is null)
+                            return null;
+                        if (stepEdit.Ordinal is { } ordinal && await jobs.ReorderStepAsync(stepId, ordinal, token) is null) return null;
+                        return await jobs.GetAsync(jobId, token);
+                    };
+                    break;
+                case RemoveJobDefinitionStepRequest removeStep:
+                    if (!TryDefinitionId(removeStep.StepId, out var removedStep)) return InvalidDefinition();
+                    if (!await db.JobSteps.AnyAsync(row => row.JobId == (long)jobId && row.Id == (long)removedStep, ct)) return MissingDefinition();
+                    apply = async token => await jobs.DeleteStepAsync(removedStep, token) ? await jobs.GetAsync(jobId, token) : null;
+                    break;
+                case AddJobDefinitionParameterRequest add:
+                    var addition = add.Parameter;
+                    if (!ValidParameter(addition.Name, addition.Type, addition.Default, addition.OptionsJson) ||
+                        addition.DefaultSecretReference is not null && (addition.Type != "secret" || addition.Default is not null)) return InvalidDefinition();
+                    var protectsDefault = addition.DefaultSecretReference is not null || addition.Type == "secret" && addition.Default is not null;
+                    if (protectsDefault && !await HasParameterSecretAuthorityAsync(services, user, tenant, ct)) return new(null, Failure: Results.Forbid());
+                    apply = async token =>
+                    {
+                        if (protectsDefault && !await HasParameterSecretAuthorityAsync(services, user, tenant, token))
+                            throw new McpOperatorAdmissionRejectedException("permission_denied");
+                        var saved = await jobs.AddParamAsync(new AddJobParameterCommand(jobId, addition.Name, addition.Type, addition.Required,
+                            addition.Default, addition.Description, addition.OptionsJson)
+                        { DefaultSecretReference = addition.DefaultSecretReference, ExpectedSecretTenantId = tenant }, token);
+                        return saved is null ? null : await jobs.GetAsync(jobId, token);
+                    };
+                    break;
+                case ChangeJobDefinitionParameterRequest changeParameter:
+                    if (!TryDefinitionId(changeParameter.ParameterId, out var parameterId)) return InvalidDefinition();
+                    var currentParameter = (await jobs.ListParamsAsync(jobId, ct)).SingleOrDefault(row => row.Id == parameterId);
+                    if (currentParameter is null) return MissingDefinition();
+                    var parameterEdit = changeParameter.Parameter;
+                    var nextType = parameterEdit.Type ?? currentParameter.Type;
+                    if (!ValidParameter(parameterEdit.Name ?? currentParameter.Name, nextType, parameterEdit.Default ?? currentParameter.DefaultValue,
+                        parameterEdit.OptionsJson ?? currentParameter.OptionsJson) || parameterEdit.ClearProtectedDefault && parameterEdit.Default is not null ||
+                        parameterEdit.DefaultSecretReference is not null && (nextType != "secret" || parameterEdit.ClearProtectedDefault || parameterEdit.Default is not null))
+                        return InvalidDefinition();
+                    var requiresSecret = parameterEdit.DefaultSecretReference is not null || nextType == "secret" && parameterEdit.Default is not null;
+                    if (requiresSecret && !await HasParameterSecretAuthorityAsync(services, user, tenant, ct)) return new(null, Failure: Results.Forbid());
+                    apply = async token =>
+                    {
+                        if (requiresSecret && !await HasParameterSecretAuthorityAsync(services, user, tenant, token))
+                            throw new McpOperatorAdmissionRejectedException("permission_denied");
+                        var saved = await jobs.UpdateParamAsync(new UpdateJobParameterCommand(parameterId, parameterEdit.Name, parameterEdit.Type,
+                            parameterEdit.Required, parameterEdit.Default, parameterEdit.Description, parameterEdit.OptionsJson)
+                        { ClearProtectedDefault = parameterEdit.ClearProtectedDefault, DefaultSecretReference = parameterEdit.DefaultSecretReference, ExpectedSecretTenantId = tenant }, token);
+                        return saved is null ? null : await jobs.GetAsync(jobId, token);
+                    };
+                    break;
+                case RemoveJobDefinitionParameterRequest removeParameter:
+                    if (!TryDefinitionId(removeParameter.ParameterId, out var removedParameter)) return InvalidDefinition();
+                    if (!await db.JobParameters.AnyAsync(row => row.JobId == (long)jobId && row.Id == (long)removedParameter, ct)) return MissingDefinition();
+                    apply = async token => await jobs.DeleteParamAsync(removedParameter, token) ? await jobs.GetAsync(jobId, token) : null;
                     break;
                 default: return InvalidDefinition();
             }
@@ -216,6 +302,34 @@ public static partial class ManagedOperationEndpoints
 
     private static bool ReadRevision(string text, out long revision) =>
         long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out revision) && revision > 0;
+
+    private static bool ValidDefinitionName(string name) =>
+        name.Length is > 0 and <= 120 && !string.IsNullOrWhiteSpace(name) && !name.Any(char.IsControl);
+
+    private static async Task<JobDefinitionInfo?> DuplicateInertAsync(IJobDefinitionService jobs, JobDefinitionDetails source,
+        int tenant, string name, string folder, CancellationToken ct)
+    {
+        var options = JobExecutionRuntimePolicy.MergeOptionsJson(null, JobExecutionRuntimePolicy.FromJob(source.Job));
+        options = JobExecutionContextPolicy.MergeOptionsJson(options, JobExecutionContextPolicy.FromJob(source.Job));
+        var copy = await jobs.CreateAsync(new(name, folder, source.Job.Description, tenant, string.Empty, options), ct);
+        foreach (var parameter in source.Params)
+            if (await jobs.AddParamAsync(new(copy.Id, parameter.Name, parameter.Type, parameter.Required,
+                parameter.Type.Equals("secret", StringComparison.OrdinalIgnoreCase) ? null : parameter.DefaultValue,
+                parameter.Description, parameter.OptionsJson), ct) is null) return null;
+        foreach (var step in source.Steps)
+            if (await jobs.AddStepAsync(new(copy.Id, step.Ordinal, step.Type, step.Runner, step.Command,
+                step.ScriptId, step.PayloadJson, step.Enabled), ct) is null) return null;
+        return await jobs.GetAsync(copy.Id, ct);
+    }
+
+    private static bool ValidParameter(string name, string type, string? value, string? options) =>
+        name.Length is > 0 and <= 96 && !string.IsNullOrWhiteSpace(name) && !name.Any(char.IsControl) &&
+        (type is "string" or "int" or "bool" or "json" or "select" or "secret") &&
+        JobParameterValue.Validate(type, value, required: false, options) is null &&
+        (type != "select" || JobParameterValue.SelectOptions(options).Count > 0);
+
+    private static Task<bool> HasParameterSecretAuthorityAsync(IServiceProvider services, ClaimsPrincipal user, int tenant, CancellationToken ct) =>
+        services.GetRequiredService<IEffectiveAccessService>().AuthorizeAsync(user, NetRatelPermissions.SecretUse, tenant, ct);
 
     private static DefinitionMutationReceipt? ScriptReceipt(ScriptInfo? source) => source is null ? null :
         new(source.Id.ToString(CultureInfo.InvariantCulture), source.SourceRevision.ToString(CultureInfo.InvariantCulture), false);

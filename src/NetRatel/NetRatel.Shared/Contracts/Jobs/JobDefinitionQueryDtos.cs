@@ -25,7 +25,26 @@ public abstract record EditJobDefinitionRequest(string JobId, string ExpectedRev
 public sealed record ChangeJobDefinitionMetadataRequest(string JobId, string ExpectedRevision,
     string? Name = null, string? FolderPath = null, string? Description = null) : EditJobDefinitionRequest(JobId, ExpectedRevision);
 
+public sealed record SetJobDefinitionTargetRequest(string JobId, string ExpectedRevision, JobTargetDefinition Target,
+    int? ThreadCount = null, JobNodeFailurePolicy? NodeFailurePolicy = null) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+
+public sealed record DuplicateJobDefinitionRequest(string JobId, string ExpectedRevision, string Name,
+    string? FolderPath = null) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+
 public sealed record RetireJobDefinitionRequest(string JobId, string ExpectedRevision) : EditJobDefinitionRequest(JobId, ExpectedRevision);
 
 public sealed record LinkJobLibraryScriptRequest(string JobId, string ExpectedRevision, string ScriptId,
     string ExpectedSourceRevision, int? Ordinal = null, bool Enabled = true) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+
+public sealed record ChangeJobDefinitionStepRequest(string JobId, string ExpectedRevision, string StepId,
+    bool? Enabled = null, int? Ordinal = null) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+
+public sealed record RemoveJobDefinitionStepRequest(string JobId, string ExpectedRevision, string StepId) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+
+public sealed record AddJobDefinitionParameterRequest(string JobId, string ExpectedRevision,
+    AddJobParamRequest Parameter) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+
+public sealed record ChangeJobDefinitionParameterRequest(string JobId, string ExpectedRevision, string ParameterId,
+    UpdateJobParamRequest Parameter) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+
+public sealed record RemoveJobDefinitionParameterRequest(string JobId, string ExpectedRevision, string ParameterId) : EditJobDefinitionRequest(JobId, ExpectedRevision);

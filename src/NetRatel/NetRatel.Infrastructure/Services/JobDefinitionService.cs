@@ -122,7 +122,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
                 .Select(step => new { step.ScriptId, step.Type, step.PayloadJson }).ToArrayAsync(ct);
             foreach (var id in steps.Select(step => ReadScriptReference(step.ScriptId, (JobStepKind)step.Type, step.PayloadJson))
                 .OfType<long>().Distinct().Order())
-                await RequireScriptReferenceAsync(id, command.TenantId, existing: false, ct);
+                await RequireScriptReferenceAsync(job.Id, id, command.TenantId, existing: false, ct);
             job.TenantId = command.TenantId;
             job.LastScheduleOccurrenceAtUtc = null;
             job.LastScheduleOccurrenceJson = null;
@@ -337,14 +337,32 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         scriptId ?? (type == JobStepKind.LibraryScript && PinnedJobExecutionSnapshotCapture.LegacyScriptId(payload) is { } legacy
             ? checked((long)legacy) : null);
 
-    private async Task RequireScriptReferenceAsync(long scriptId, int? tenantId, bool existing, CancellationToken ct, long? revision = null)
+    private async Task RequireScriptReferenceAsync(long jobId, long scriptId, int? tenantId, bool existing, CancellationToken ct, long? revision = null)
     {
         var scripts = existing ? _db.ExecutionScripts(tenantId) : _db.CanonicalScripts(ScriptLibraryQuery.ForTenant(tenantId));
-        if (!await scripts.AnyAsync(script => script.Id == scriptId, ct) ||
-            !await ScriptReferenceFence.LockActiveAsync(_db, scriptId, ct))
+        var visible = await scripts.AnyAsync(script => script.Id == scriptId, ct);
+        if (!visible && !existing && revision is null)
+            visible = await HasOwnedScriptBindingAsync(jobId, scriptId, tenantId, ct);
+        if (!visible || !await ScriptReferenceFence.LockActiveAsync(_db, scriptId, ct))
             throw new ArgumentException("The referenced library script is unavailable in the job's scope.");
         if (revision is { } expected && !await scripts.AnyAsync(script => script.Id == scriptId && script.SourceRevision == expected, ct))
             throw new DbUpdateConcurrencyException();
+    }
+
+    private async Task<bool> HasOwnedScriptBindingAsync(long jobId, long scriptId, int? tenantId, CancellationToken ct)
+    {
+        var legacy = await (from job in _db.McpOperatorJobs
+            join script in _db.McpOperatorScripts on new { job.TenantId, job.Subject, job.ClientId, job.McpResource, job.McpInstance }
+                equals new { script.TenantId, script.Subject, script.ClientId, script.McpResource, script.McpInstance }
+            where job.JobId == jobId && job.TenantId == tenantId && job.DeletedAtUtc == null &&
+                script.ScriptId == scriptId && script.DeletedAtUtc == null
+            select script.Id).AnyAsync(ct);
+        return legacy || await (from job in _db.DevelopmentMcpMarkerJobs
+            join script in _db.DevelopmentMcpScripts on new { job.ScriptId, job.TenantId, job.AgentId }
+                equals new { script.ScriptId, script.TenantId, script.AgentId }
+            where job.JobId == jobId && job.TenantId == tenantId && job.DeletedAtUtc == null &&
+                script.ScriptId == scriptId && script.DeletedAtUtc == null
+            select script.Id).AnyAsync(ct);
     }
 
     public async Task<JobStepInfo?> AddStepAsync(AddJobStepCommand command, CancellationToken ct = default)
@@ -360,7 +378,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         var scriptId = command.ScriptId ?? (command.Type == JobStepKind.LibraryScript
             ? PinnedJobExecutionSnapshotCapture.LegacyScriptId(command.PayloadJson) : null);
         if (scriptId is { } reference)
-            await RequireScriptReferenceAsync(checked((long)reference), job.TenantId, existing: false, ct, command.ExpectedSourceRevision);
+            await RequireScriptReferenceAsync(job.Id, checked((long)reference), job.TenantId, existing: false, ct, command.ExpectedSourceRevision);
 
         var maxOrdinal = job.Steps.Count == 0 ? 0 : job.Steps.Max(x => x.Ordinal);
         var ordinal = command.Ordinal.HasValue && command.Ordinal.Value > 0 ? command.Ordinal.Value : maxOrdinal + 1;
@@ -408,7 +426,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         var scriptId = ReadScriptReference(command.ScriptId is { } id ? checked((long)id) : row.ScriptId,
             command.Type ?? (JobStepKind)row.Type, command.PayloadJson ?? row.PayloadJson);
         if (scriptId is { } reference)
-            await RequireScriptReferenceAsync(reference, job.TenantId, existing: previousId == scriptId, ct);
+            await RequireScriptReferenceAsync(job.Id, reference, job.TenantId, existing: previousId == scriptId, ct);
 
         if (command.Type.HasValue) row.Type = (int)command.Type.Value;
         if (command.Runner is not null) row.Runner = NormalizeNullable(command.Runner);
