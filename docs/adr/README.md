@@ -11,3 +11,4 @@ Architecture decisions document a specific choice and its context. Current deplo
 - [ADR 0007: sensor execution authority](0007-sensor-execution-authority.md)
 - [ADR 0008 — Attended Remote Support V3](0008-attended-remote-support.md)
 - [ADR 0009 — Credential-bound MCP execution identity](0009-credential-bound-mcp-execution-identity.md)
+- [ADR 0010 — Stable monitoring routes and durable incident delivery](0010-stable-monitoring-incident-delivery.md)
