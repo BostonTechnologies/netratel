@@ -13,7 +13,17 @@ public sealed record MonitoringPermissionsDto(int TenantId, bool CanRead, bool C
     bool CanAcknowledge, bool CanClear, bool CanBypass, bool CanTargetAll);
 
 public sealed record MonitoringRuleWriteDto(MonitoringRuleDto Rule, ulong ExpectedConfigurationRevision,
-    string Reason, MonitoringConditionResetPolicy? ResetPolicy = null);
+    string Reason, MonitoringConditionResetPolicy? ResetPolicy = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ChangeFlowBinding { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UseCurrentExecutionAuthority { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ExpectedActiveFlowVersionId { get; init; }
+}
 
 public sealed record MonitoringGroupWriteDto(MonitoringGroupDto Group, ulong ExpectedConfigurationRevision, string Reason);
 
@@ -39,7 +49,18 @@ public sealed record MonitoringTargetPreviewDto(ImmutableArray<Guid> AgentIds, u
     ImmutableArray<MonitoringTargetPreviewEntryDto> Details = default, int Total = 0, bool DetailsTruncated = false, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<MonitoringClientIdentityDto> ClientIdentities = default);
 
 public sealed record MonitoringTenantDto(int TenantId, string Name);
-public sealed record MonitoringPublishedFlowDto(Guid PublishedFlowVersionId, string Name, int Version);
+public sealed record MonitoringPublishedFlowDto(Guid PublishedFlowVersionId, string Name, int Version)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid FlowId { get; init; }
+}
+public enum MonitoringFlowBindingPolicy { DisplayOnly, FollowActive, Pinned }
+public sealed record MonitoringFlowBindingDto(Guid RuleId, ulong RuleRevision, ulong ConfigurationRevision,
+    MonitoringFlowBindingPolicy Policy, Guid? FlowId, MonitoringPublishedFlowDto? EffectiveVersion,
+    MonitoringPublishedFlowDto? ActiveVersion, string? ExecutionPrincipalId, string? ExecutionCredentialId,
+    string Code, bool CanFollowActive);
+public sealed record MonitoringFollowActiveRequest(ulong ExpectedRuleRevision, ulong ExpectedConfigurationRevision,
+    Guid ExpectedPinnedVersionId, Guid ExpectedActiveVersionId, string Reason);
 public sealed record MonitoringClientDto(Guid AgentId, string? DisplayName, ClientServicePlatform? Platform,
     MonitoringTargetSupport ServicesSupport, string Code, MonitoringClientIdentityDto? Identity = null);
 public sealed record MonitoringClientPageDto(ImmutableArray<MonitoringClientDto> Items, string? NextCursor, int Total);

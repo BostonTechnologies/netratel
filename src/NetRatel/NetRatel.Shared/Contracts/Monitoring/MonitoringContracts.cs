@@ -46,6 +46,9 @@ public sealed record MonitoringRuleDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? OfflineGraceSeconds = null)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? FollowActiveFlowId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MonitoringSensorRule? Sensor { get; init; }
 }
 
@@ -156,7 +159,13 @@ public sealed record MonitoringOutboxIntent(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MonitoringPresentationSnapshotDto? Presentation { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MonitoringEvidenceAdmission? EvidenceAdmission { get; init; }
 }
+
+/// <summary>The source registration and accepted cursor at the transactional outbox write.</summary>
+public sealed record MonitoringEvidenceAdmission(Guid ConnectionId, Guid EvidenceStreamId, long RegistrationOrdinal, MonitoringAcceptedCursor Cursor);
 
 public sealed record MonitoringAuditIntent(
     Guid AuditId, MonitoringSeriesKey Series, string Operation, Guid OperatorId, string Reason,

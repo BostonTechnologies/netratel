@@ -1,4 +1,6 @@
 using NetRatel.Application.Flows;
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
 using NetRatel.Application.Monitoring;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Monitoring;
@@ -20,10 +22,12 @@ public sealed class MonitoringFlowOutboxProcessor(IMonitoringStore store, IFlowE
         FlowIngressResult admission;
         try { admission = await ingress.EnqueueAsync(input, cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception)
+        catch (Exception error)
         {
-            // The ingress transaction might already exist. Unknown is later
-            // reconciled by exact event/version lookup, never by a new enqueue.
+            // The ingress transaction might already exist. A verified new intent can retry with
+            // the exact tenant, event, version and fingerprint. Ingress returns the existing run on a match.
+            if (lease.Intent.EvidenceAdmission is not null && error is DbException or DbUpdateException or TimeoutException or IOException)
+                return await store.CompleteOutboxAsync(new(lease, MonitoringOutboxStatus.Pending, Code: "flow_handoff_retry"), cancellationToken).ConfigureAwait(false);
             return await store.CompleteOutboxAsync(new(lease, MonitoringOutboxStatus.DeliveryUnknown,
                 new(null, MonitoringFlowOutcomeKind.DeliveryUnknown, clock.GetUtcNow(), "flow_handoff_unknown"), "flow_handoff_unknown"), cancellationToken).ConfigureAwait(false);
         }

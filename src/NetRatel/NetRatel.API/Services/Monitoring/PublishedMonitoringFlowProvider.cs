@@ -1,14 +1,16 @@
 using System.Collections.Immutable;
-using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Flows;
 using NetRatel.Application.Monitoring;
+using NetRatel.Infrastructure.Flows;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Monitoring;
 
 namespace NetRatel.API.Services.Monitoring;
 
 /// <summary>Resolves immutable published versions; no synthetic choices or publication by this adapter.</summary>
-public sealed class PublishedMonitoringFlowProvider(IFlowDefinitionService flows) : IMonitoringPublishedFlowProvider
+public sealed class PublishedMonitoringFlowProvider(IFlowDefinitionService flows, IServiceScopeFactory? scopes = null) : IMonitoringPublishedFlowProvider
 {
     public async Task<bool> IsPublishedAsync(int tenantId, Guid versionId, CancellationToken cancellationToken)
     {
@@ -32,9 +34,41 @@ public sealed class PublishedMonitoringFlowProvider(IFlowDefinitionService flows
             if (version is null || version.Id != definition.PublishedVersionId || version.TenantId != tenantId ||
                 version.FlowId != definition.Id || !HasValidImmutableGraph(version)) continue;
             if (choices.Count == maximumCount) throw new InvalidOperationException("published_flow_capacity_exceeded");
-            choices.Add(new(version.Id, definition.Name, version.VersionNumber));
+            choices.Add(new(version.Id, definition.Name, version.VersionNumber) { FlowId = definition.Id });
         }
         return choices.ToImmutable();
+    }
+
+    public async Task<Guid?> ResolveActiveAsync(int tenantId, Guid flowId, CancellationToken cancellationToken)
+    {
+        if (tenantId <= 0 || flowId == Guid.Empty) return null;
+        var definition = await flows.GetMetadataAsync(tenantId, flowId, cancellationToken).ConfigureAwait(false);
+        if (definition is not { Enabled: true, DeletedAtUtc: null, PublishedVersionId: { } id }) return null;
+        var version = await flows.GetVersionAsync(tenantId, id, cancellationToken).ConfigureAwait(false);
+        return version is not null && version.FlowId == flowId && version.Id == id && version.TenantId == tenantId &&
+            HasValidImmutableGraph(version) ? id : null;
+    }
+
+    public async Task<bool> CanExecuteAsync(int tenantId, Guid flowVersionId, string principalId, string? credentialId,
+        CancellationToken cancellationToken)
+    {
+        if (scopes is null) return false;
+        var version = await flows.GetVersionAsync(tenantId, flowVersionId, cancellationToken).ConfigureAwait(false);
+        if (version is null || version.TenantId != tenantId || version.Id != flowVersionId || !HasValidImmutableGraph(version)) return false;
+        if (await flows.GetMetadataAsync(tenantId, version.FlowId, cancellationToken).ConfigureAwait(false) is not { Enabled: true, DeletedAtUtc: null })
+            return false;
+        await using var scope = scopes.CreateAsyncScope();
+        return await MonitoringFlowRouteAuthorization.CanExecutePublishedAsync(scope.ServiceProvider, version,
+            new(principalId, credentialId), cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<MonitoringPublishedFlowDto?> ReadVersionAsync(int tenantId, Guid versionId, CancellationToken cancellationToken)
+    {
+        if (tenantId <= 0 || versionId == Guid.Empty) return null;
+        var version = await flows.GetVersionAsync(tenantId, versionId, cancellationToken).ConfigureAwait(false);
+        if (version is null || version.TenantId != tenantId || version.Id != versionId || !HasValidImmutableGraph(version)) return null;
+        var definition = await flows.GetMetadataAsync(tenantId, version.FlowId, cancellationToken).ConfigureAwait(false);
+        return definition is null ? null : new(version.Id, definition.Name, version.VersionNumber) { FlowId = definition.Id };
     }
 
     public static bool HasValidImmutableGraph(FlowVersionDto version) => version.Id != Guid.Empty && version.FlowId != Guid.Empty &&

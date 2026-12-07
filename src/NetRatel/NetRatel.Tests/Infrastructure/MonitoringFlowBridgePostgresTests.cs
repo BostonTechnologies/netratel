@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Akka.Actor;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -238,6 +239,108 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         await other.EvaluateOfflineAsync(rig.Client.TenantId, default);
         (await other.LoadSeriesAsync(key, default))!.Occurrence!.OccurrenceId.Should().Be(occurrence);
         await rig.AssertOneEffectAsync();
+    }
+
+    [Fact]
+    public async Task Unchanged_save_and_layout_only_publication_keep_the_active_version()
+    {
+        await using var rig = await Rig.CreateAsync(postgres);
+        var tenant = rig.Client.TenantId;
+        var definition = (await rig.Definitions.GetAsync(tenant, rig.Version.FlowId))!;
+        var unchanged = await rig.Definitions.SaveDraftAsync(tenant, definition.Id,
+            new(definition.Revision, definition.Name, definition.Draft), rig.Authority.PrincipalId);
+        unchanged.Definition!.Revision.Should().Be(definition.Revision);
+
+        var layout = definition.Draft with { Viewport = new(1.5), Nodes = definition.Draft.Nodes.Select(node =>
+            node with { Position = new(node.Position.X + 25, node.Position.Y) }).ToArray() };
+        var saved = (await rig.Definitions.SaveDraftAsync(tenant, definition.Id,
+            new(definition.Revision, definition.Name, layout), rig.Authority.PrincipalId)).Definition!;
+        saved.Revision.Should().Be(definition.Revision + 1);
+        var publish = await rig.Definitions.PublishAsync(tenant, definition.Id, new(saved.Revision), rig.Authority);
+        publish.Version!.Id.Should().Be(rig.Version.Id);
+        (await rig.Definitions.GetAsync(tenant, definition.Id))!.Draft.Viewport.Should().Be(layout.Viewport);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Active_publication_moves_following_rules_while_legacy_pins_keep_their_version(bool followActive)
+    {
+        await using var rig = await Rig.CreateAsync(postgres);
+        var tenant = rig.Client.TenantId;
+        var definition = (await rig.Definitions.GetAsync(tenant, rig.Version.FlowId))!;
+        if (followActive)
+        {
+            var rule = rig.Rule with { Revision = 2, FollowActiveFlowId = definition.Id, PublishedFlowVersionId = null };
+            var review = new MonitoringRuleSaveRequest(rule, 1, Guid.Parse(rig.Authority.PrincipalId), "Follow approved publication");
+            await Assert.ThrowsAsync<MonitoringActiveFlowConflictException>(() => rig.Configuration.SaveRuleAsync(
+                review with { ExpectedActiveFlowVersionId = Guid.NewGuid() }, default));
+            var stored = await rig.Configuration.SaveRuleAsync(review with { ExpectedActiveFlowVersionId = rig.Version.Id }, default);
+            stored.Disposition.Should().Be(MonitoringConfigurationWriteDisposition.Stored);
+        }
+
+        var changed = definition.Draft with { Nodes = definition.Draft.Nodes.Select(node => node.Mapping is { } mapping
+            ? node with { Mapping = mapping with { TitleTemplate = "Updated alert" } } : node).ToArray() };
+        var saved = await rig.Definitions.SaveDraftAsync(tenant, definition.Id,
+            new(definition.Revision, definition.Name, changed), rig.Authority.PrincipalId);
+        Assert.Equal(FlowWriteDisposition.Stored, saved.Disposition);
+        var published = await rig.Definitions.PublishAsync(tenant, definition.Id, new(saved.Definition!.Revision), rig.Authority);
+        Assert.Equal(FlowWriteDisposition.Stored, published.Disposition);
+        var version = published.Version!;
+        version.Id.Should().NotBe(rig.Version.Id);
+        var occurrence = (await rig.FireAsync()).Occurrence!;
+        occurrence.PinnedRule.PublishedFlowVersionId.Should().Be(followActive ? version.Id : rig.Version.Id);
+        var lease = await rig.ClaimAsync();
+        Assert.Equal(occurrence.PinnedRule.PublishedFlowVersionId, lease.Intent.PublishedFlowVersionId);
+        lease.Intent.PinnedRule.ExecutionCredentialId.Should().Be(rig.Authority.IntegrationCredentialId);
+        var laterDraft = await rig.Definitions.SaveDraftAsync(tenant, definition.Id,
+            new((await rig.Definitions.GetAsync(tenant, definition.Id))!.Revision, definition.Name, definition.Draft), rig.Authority.PrincipalId);
+        var later = await rig.Definitions.PublishAsync(tenant, definition.Id, new(laterDraft.Definition!.Revision), rig.Authority);
+        Assert.Equal(FlowWriteDisposition.Stored, later.Disposition);
+        Assert.NotEqual(version.Id, later.Version!.Id);
+        Assert.True(await rig.Bridge.ProcessLeaseAsync(lease, default));
+        var run = Assert.Single(await rig.Definitions.GetRunsAsync(tenant, definition.Id));
+        Assert.Equal(lease.Intent.PublishedFlowVersionId, run.FlowVersionId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Admitted_occurrence_survives_monitoring_stream_disconnect_before_delivery(bool handedOff)
+    {
+        await using var rig = await Rig.CreateAsync(postgres);
+        var firing = await rig.FireAsync();
+        if (handedOff) (await rig.Bridge.ProcessLeaseAsync(await rig.ClaimAsync(), default)).Should().BeTrue();
+        (await rig.Store.EndEvidenceStreamAsync(rig.Evidence.Current!, default)).Should().BeTrue();
+        if (!handedOff) (await rig.Bridge.ProcessLeaseAsync(await rig.ClaimAsync(), default)).Should().BeTrue();
+
+        await using var successor = rig.NewProvider();
+        (await successor.GetRequiredService<FlowRunProcessor>().ProcessOneAsync()).Should().BeTrue();
+        rig.Dispatcher.Sends.Should().Be(1);
+        rig.Dispatcher.LastRequest!.Event.EventId.Should().Be(firing.Occurrence!.RaisedEventId);
+    }
+
+    [Fact]
+    public async Task Recovered_occurrence_with_a_lost_handoff_response_reuses_the_original_run()
+    {
+        await using var rig = await Rig.CreateAsync(postgres);
+        var firing = await rig.FireAsync();
+        await rig.RecordAsync(4, 60);
+        await rig.RecordAsync(5, 60);
+        var recovered = (await rig.Store.LoadSeriesAsync(rig.Key, default))!.Occurrence!;
+        Assert.Equal(MonitoringClosureDisposition.Recovered, recovered.ClosureDisposition);
+        Assert.Equal(firing.Occurrence!.OccurrenceId, recovered.OccurrenceId);
+
+        rig.Ingress.LoseNextEnqueueReply = true;
+        Assert.True(await rig.Bridge.ProcessLeaseAsync(await rig.ClaimAsync(), default));
+        var original = Assert.Single(await rig.Definitions.GetRunsAsync(rig.Client.TenantId, rig.Version.FlowId));
+        rig.Clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.True(await rig.Bridge.ProcessLeaseAsync(await rig.ClaimAsync(), default));
+        Assert.Equal(2, rig.Ingress.Enqueues);
+        Assert.Equal(original.Id, Assert.Single(await rig.Definitions.GetRunsAsync(rig.Client.TenantId, rig.Version.FlowId)).Id);
+        Assert.True(await rig.Provider.GetRequiredService<FlowRunProcessor>().ProcessOneAsync());
+        Assert.Equal(1, rig.Dispatcher.Sends);
+        Assert.Equal(original.EventId, rig.Dispatcher.LastRequest!.Event.EventId);
     }
 
     [Fact]
@@ -546,10 +649,11 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SameScopedGuardDeniesEndedEvidenceWithoutRetiringPresenceOrSendingIncident(bool throughActor)
+    public async Task SameScopedGuardDeniesEndedEvidenceForLegacyIntentsWithoutRetiringPresence(bool throughActor)
     {
         await using var rig = await Rig.CreateAsync(postgres);
         await rig.FireAsync();
+        await rig.RemoveAdmissionProofAsync();
         var lease = await rig.ClaimAsync();
         (await rig.Bridge.ProcessLeaseAsync(lease, default)).Should().BeTrue();
         var input = MonitoringFlowEventFactory.Create(lease.Intent)!;
@@ -669,6 +773,7 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         await using var rig = await Rig.CreateAsync(postgres);
         var firing = await rig.FireAsync();
+        if (change != "clear") await rig.RemoveAdmissionProofAsync();
         var outboxLease = await rig.ClaimAsync();
         (await rig.Bridge.ProcessLeaseAsync(outboxLease, budget.Token)).Should().BeTrue();
         var store = rig.Provider.GetRequiredService<IFlowExecutionStore>();
@@ -902,6 +1007,7 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         await using var rig = await Rig.CreateAsync(postgres);
         await rig.FireAsync();
+        await rig.RemoveAdmissionProofAsync();
         var outboxLease = await rig.ClaimAsync();
         (await rig.Bridge.ProcessLeaseAsync(outboxLease, budget.Token)).Should().BeTrue();
         var store = rig.Provider.GetRequiredService<IFlowExecutionStore>();
@@ -1219,16 +1325,27 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             state.Phase.Should().Be(MonitoringPhase.Firing);
             return state;
         }
-        public async Task RecordAsync(ulong sequence)
+        public async Task RecordAsync(ulong sequence, double usage = 95)
         {
             Clock.Advance(TimeSpan.FromSeconds(1));
             var fence = Evidence.Current!;
             var telemetry = new MonitoringTelemetryInput(fence, new(Client, fence.ConnectionEpoch, sequence,
-                Clock.GetUtcNow(), Clock.GetUtcNow(), new(95, null, null), null, [], [], null, IsAuthoritative: true));
+                Clock.GetUtcNow(), Clock.GetUtcNow(), new(usage, null, null), null, [], [], null, IsAuthoritative: true));
             (await Actor.Ask<MonitoringInputResult>(new RecordMonitoringTelemetry(telemetry))).Disposition.Should().Be(MonitoringInputDisposition.Accepted);
         }
         public async Task<MonitoringOutboxLease> ClaimAsync() =>
             (await Store.ClaimOutboxAsync(new(Client.TenantId, Guid.NewGuid(), 4, TimeSpan.FromMinutes(1)), default)).Single();
+
+        public async Task RemoveAdmissionProofAsync()
+        {
+            await using var scope = Provider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var row = await db.MonitoringFlowOutbox.SingleAsync();
+            var legacy = JsonNode.Parse(row.IntentJson)!.AsObject();
+            Assert.True(legacy.Remove(nameof(MonitoringOutboxIntent.EvidenceAdmission)));
+            row.IntentJson = legacy.ToJsonString();
+            await db.SaveChangesAsync();
+        }
         public async Task AssertOneEffectAsync()
         {
             await using var scope = Provider.CreateAsyncScope();
@@ -1306,11 +1423,18 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
     }
     private sealed class CountingIngress(IFlowEventIngress inner) : IFlowEventIngress
     {
+        public bool LoseNextEnqueueReply { get; set; }
         public int Enqueues { get; private set; }
         public int Finds { get; private set; }
         public int Gets { get; private set; }
-        public Task<FlowIngressResult> EnqueueAsync(FlowEventEnvelope input, CancellationToken cancellationToken = default)
-        { Enqueues++; return inner.EnqueueAsync(input, cancellationToken); }
+        public async Task<FlowIngressResult> EnqueueAsync(FlowEventEnvelope input, CancellationToken cancellationToken = default)
+        {
+            Enqueues++;
+            var result = await inner.EnqueueAsync(input, cancellationToken);
+            if (!LoseNextEnqueueReply) return result;
+            LoseNextEnqueueReply = false;
+            throw new TimeoutException("Synthetic lost handoff response");
+        }
         public Task<FlowRunSummaryDto?> GetOutcomeAsync(int tenantId, Guid runId, CancellationToken cancellationToken = default)
         { Gets++; return inner.GetOutcomeAsync(tenantId, runId, cancellationToken); }
         public Task<FlowRunSummaryDto?> FindOutcomeAsync(int tenantId, Guid eventId, Guid flowVersionId, CancellationToken cancellationToken = default)

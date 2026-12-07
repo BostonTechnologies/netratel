@@ -282,6 +282,30 @@ public sealed partial class MonitoringApiTests
         fixture.Config.Writes.Should().Be(1);
     }
 
+    [Fact]
+    public async Task Reviewing_a_new_route_does_not_replace_the_stored_execution_credential()
+    {
+        var fixture = new Fixture();
+        fixture.Flows.Published = true;
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowRead, 7));
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowExecute, 7));
+        var old = fixture.Rule with { PublishedFlowVersionId = Guid.NewGuid(), ExecutionPrincipalId = "retained-owner", ExecutionCredentialId = "retained-credential" };
+        fixture.Config.Current = fixture.Config.Current with { Revision = 1, Rules = [old] };
+        var changed = old with { Revision = 2, PublishedFlowVersionId = fixture.Flows.VersionId, ExecutionPrincipalId = "submitted-owner", ExecutionCredentialId = null };
+
+        var unavailable = await Assert.ThrowsAsync<MonitoringApiException>(() => fixture.Api.SaveRuleAsync(7, old.RuleId, new(changed, 1, "Review replacement flow"), User, default));
+        Assert.Equal("monitoring_execution_authority_unavailable", unavailable.Code);
+        Assert.Equal(0, fixture.Config.Writes);
+
+        fixture.Flows.ExecutablePrincipal = old.ExecutionPrincipalId;
+        var result = await fixture.Api.SaveRuleAsync(7, old.RuleId, new(changed, 1, "Review replacement flow"), User, default);
+        var saved = Assert.Single(result.Rules);
+        Assert.Equal(old.ExecutionPrincipalId, saved.ExecutionPrincipalId);
+        Assert.Equal(old.ExecutionCredentialId, saved.ExecutionCredentialId);
+        Assert.Equal(old.EvaluationRevision, saved.EvaluationRevision);
+        Assert.Equal(OperatorId, fixture.Config.SavedRule!.OperatorId);
+    }
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(7, 0)]
@@ -585,10 +609,13 @@ public sealed partial class MonitoringApiTests
         public bool Published { get; set; }
         public int PublishedCalls { get; private set; }
         public int ListCalls { get; private set; }
+        public string? ExecutablePrincipal { get; set; }
         public Task<bool> IsPublishedAsync(int tenantId, Guid versionId, CancellationToken cancellationToken)
         { PublishedCalls++; return Task.FromResult(Published && tenantId == 7 && versionId == VersionId); }
         public Task<ImmutableArray<MonitoringPublishedFlowDto>> ListPublishedAsync(int tenantId, int maximumCount, CancellationToken cancellationToken)
         { ListCalls++; return Task.FromResult<ImmutableArray<MonitoringPublishedFlowDto>>(Published && tenantId == 7 ? [new(VersionId, "Published immutable fixture", 1)] : []); }
+        public Task<bool> CanExecuteAsync(int tenantId, Guid flowVersionId, string principalId, string? credentialId, CancellationToken ct) =>
+            Task.FromResult(tenantId == 7 && flowVersionId == VersionId && principalId == ExecutablePrincipal);
     }
     private sealed class TenantCatalog : IMonitoringTenantCatalog
     { public Task<ImmutableArray<MonitoringTenantDto>> GetAsync(int[]? ids, int max, CancellationToken ct) => Task.FromResult<ImmutableArray<MonitoringTenantDto>>([new(7, "Tenant seven")]); }

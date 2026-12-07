@@ -578,7 +578,8 @@ public partial class MonitoringPage
                 case "rule":
                     var rule = _draft!.Build(tenant);
                     saved = await Api.SaveRuleAsync(tenant, new(rule, _editorConfigurationRevision, reason,
-                        _draft.ResetConfirmed ? MonitoringConditionResetPolicy.SuspendOccurrenceAndRequireNewWindow : null), token); break;
+                        _draft.ResetConfirmed ? MonitoringConditionResetPolicy.SuspendOccurrenceAndRequireNewWindow : null)
+                    { ChangeFlowBinding = _draft.FlowBindingChanged, UseCurrentExecutionAuthority = _draft.UseCurrentExecutionAuthority }, token); break;
                 case "group":
                     if (string.IsNullOrWhiteSpace(_groupName) || _groupName.Length > 128 || _groupMembers.Count == 0) throw new HttpRequestException("Enter a group name and select at least one tenant client.");
                     saved = await Api.SaveGroupAsync(tenant, new(new(tenant, _originalGroup?.GroupId ?? Guid.NewGuid(), (_originalGroup?.Revision ?? 0) + 1, _groupName.Trim(), _groupMembers.Order().ToImmutableArray()), _editorConfigurationRevision, reason), token); break;

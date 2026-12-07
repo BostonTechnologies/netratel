@@ -317,17 +317,27 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
         if (request.Rule is null || request.Rule.Condition is null || request.Rule.Targets is null || request.Rule.TenantId != tenantId || request.Rule.RuleId != ruleId)
             throw new MonitoringApiException(400, "monitoring_rule_route_mismatch");
         var existing = current.Rules.SingleOrDefault(rule => rule.RuleId == ruleId);
-        var rule = request.Rule with
+        var requested = request.Rule;
+        if (existing?.FollowActiveFlowId is { } retainedFlow && requested.FollowActiveFlowId is null && !request.ChangeFlowBinding)
+        {
+            if (requested.PublishedFlowVersionId is not null) throw new MonitoringApiException(409, "explicit_flow_binding_change_required");
+            requested = requested with { FollowActiveFlowId = retainedFlow };
+        }
+        if (requested.FollowActiveFlowId is not null && requested.PublishedFlowVersionId is not null)
+            throw new MonitoringApiException(400, "ambiguous_flow_binding");
+        if (request.ExpectedActiveFlowVersionId is not null && (requested.FollowActiveFlowId is null || request.ExpectedActiveFlowVersionId == Guid.Empty))
+            throw new MonitoringApiException(400, "invalid_active_flow_version");
+        var hasFlow = requested.FollowActiveFlowId is not null || requested.PublishedFlowVersionId is not null;
+        var retainedAuthority = existing?.ExecutionPrincipalId is not null && !request.UseCurrentExecutionAuthority;
+        var rule = requested with
         {
             Condition = request.Rule.Condition with
             {
                 ExpectedServiceStates = request.Rule.Condition.ExpectedServiceStates.IsDefault ? [] : request.Rule.Condition.ExpectedServiceStates,
                 DiskPolicy = MonitoringDiskPolicy.Normalize(request.Rule.Condition.DiskPolicy)
             },
-            ExecutionPrincipalId = request.Rule.PublishedFlowVersionId is null ? null : existing?.PublishedFlowVersionId == request.Rule.PublishedFlowVersionId
-                ? existing.ExecutionPrincipalId : user.FindFirstValue("netratel_principal_id"),
-            ExecutionCredentialId = request.Rule.PublishedFlowVersionId is null ? null : existing?.PublishedFlowVersionId == request.Rule.PublishedFlowVersionId
-                ? existing.ExecutionCredentialId : user.FindFirstValue("netratel_integration_credential_id")
+            ExecutionPrincipalId = !hasFlow ? null : retainedAuthority ? existing!.ExecutionPrincipalId : user.FindFirstValue("netratel_principal_id"),
+            ExecutionCredentialId = !hasFlow ? null : retainedAuthority ? existing!.ExecutionCredentialId : user.FindFirstValue("netratel_integration_credential_id")
         };
         ValidateAuthoringRule(rule);
         if (request.ResetPolicy is { } reset && !Enum.IsDefined(reset)) throw new MonitoringApiException(400, "invalid_monitoring_reset_policy");
@@ -344,17 +354,81 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
         };
         if (rule.FreshnessBudget < minimumFreshness) throw new MonitoringApiException(400, "monitoring_freshness_below_collection_cadence");
         await ResolveTargetsAsync(tenantId, rule.Targets, current, user, NetRatelPermissions.MonitoringManage, cancellationToken).ConfigureAwait(false);
-        if (rule.PublishedFlowVersionId is Guid flowId && existing?.PublishedFlowVersionId != flowId)
+        var bindingChanged = existing?.FollowActiveFlowId != rule.FollowActiveFlowId || existing?.PublishedFlowVersionId != rule.PublishedFlowVersionId;
+        if (hasFlow && (bindingChanged || request.UseCurrentExecutionAuthority || request.ExpectedActiveFlowVersionId is not null || existing is { Enabled: false } && rule.Enabled))
         {
             await RequireFlowSelectionAuthorityAsync(user, tenantId, cancellationToken).ConfigureAwait(false);
-            if (!await flows.IsPublishedAsync(tenantId, flowId, cancellationToken).ConfigureAwait(false))
+            var version = rule.FollowActiveFlowId is { } flowId
+                ? await flows.ResolveActiveAsync(tenantId, flowId, cancellationToken).ConfigureAwait(false) : rule.PublishedFlowVersionId;
+            if (request.ExpectedActiveFlowVersionId is { } expected && version != expected)
+                throw new MonitoringApiException(409, "active_flow_version_conflict");
+            if (version is null || !await flows.IsPublishedAsync(tenantId, version.Value, cancellationToken).ConfigureAwait(false))
                 throw new MonitoringApiException(400, "published_flow_unavailable");
+            if ((retainedAuthority || request.UseCurrentExecutionAuthority || rule.FollowActiveFlowId is not null) &&
+                !await flows.CanExecuteAsync(tenantId, version.Value, rule.ExecutionPrincipalId!, rule.ExecutionCredentialId, cancellationToken).ConfigureAwait(false))
+                throw new MonitoringApiException(403, "monitoring_execution_authority_unavailable");
         }
         var candidate = current with { Rules = current.Rules.Where(item => item.RuleId != ruleId).Append(rule).ToImmutableArray() };
         await ValidateCandidateAsync(candidate, cancellationToken).ConfigureAwait(false);
-        var saved = await configurations.SaveRuleAsync(new(rule, request.ExpectedConfigurationRevision, operatorId, request.Reason, request.ResetPolicy, OperatorDisplayName(user)), cancellationToken).ConfigureAwait(false);
+        MonitoringConfigurationWriteResult saved;
+        try
+        {
+            saved = await configurations.SaveRuleAsync(new(rule, request.ExpectedConfigurationRevision, operatorId, request.Reason, request.ResetPolicy, OperatorDisplayName(user))
+                { ExpectedActiveFlowVersionId = request.ExpectedActiveFlowVersionId }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (MonitoringActiveFlowConflictException) { throw new MonitoringApiException(409, "active_flow_version_conflict"); }
         return await FinishConfigurationWriteAsync(saved, cancellationToken).ConfigureAwait(false);
     }
+
+    public async Task<MonitoringFlowBindingDto> GetFlowBindingAsync(int tenantId, Guid ruleId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(tenantId, MonitoringResourceKind.Rule, ruleId), ct).ConfigureAwait(false);
+        if (!await access.AuthorizeAsync(user, NetRatelPermissions.FlowRead, tenantId, ct).ConfigureAwait(false))
+            throw new MonitoringApiException(403, "flow_selection_permission_required");
+        var configuration = await GetConfigurationAsync(tenantId, ct).ConfigureAwait(false);
+        var rule = configuration.Rules.SingleOrDefault(item => item.RuleId == ruleId) ?? throw new MonitoringApiException(404, "monitoring_rule_not_found");
+        var pinned = rule.PublishedFlowVersionId is { } pin ? await flows.ReadVersionAsync(tenantId, pin, ct).ConfigureAwait(false) : null;
+        var flowId = rule.FollowActiveFlowId ?? pinned?.FlowId;
+        var activeId = flowId is { } flow ? await flows.ResolveActiveAsync(tenantId, flow, ct).ConfigureAwait(false) : null;
+        var active = activeId is { } version ? await flows.ReadVersionAsync(tenantId, version, ct).ConfigureAwait(false) : null;
+        var policy = rule.FollowActiveFlowId is not null ? MonitoringFlowBindingPolicy.FollowActive : rule.PublishedFlowVersionId is not null
+            ? MonitoringFlowBindingPolicy.Pinned : MonitoringFlowBindingPolicy.DisplayOnly;
+        var effective = policy == MonitoringFlowBindingPolicy.FollowActive ? active : pinned;
+        var authorityReady = await CanExecuteRouteAsync(tenantId, effective, rule, ct).ConfigureAwait(false);
+        var canFollow = policy == MonitoringFlowBindingPolicy.Pinned && active is not null &&
+            (active == effective ? authorityReady : await CanExecuteRouteAsync(tenantId, active, rule, ct).ConfigureAwait(false));
+        var code = policy == MonitoringFlowBindingPolicy.DisplayOnly ? "display_only" :
+            effective is null ? "published_flow_unavailable" : authorityReady ? "monitoring_route_ready" : "monitoring_route_blocked";
+        return new(ruleId, rule.Revision, configuration.Revision, policy, flowId, effective, active,
+            rule.ExecutionPrincipalId, rule.ExecutionCredentialId, code, canFollow);
+    }
+
+    public async Task<MonitoringConfigurationDto> FollowActiveAsync(int tenantId, Guid ruleId, MonitoringFollowActiveRequest request,
+        ClaimsPrincipal user, CancellationToken ct)
+    {
+        await RequireAsync(user, NetRatelPermissions.MonitoringManage, new(tenantId, MonitoringResourceKind.Rule, ruleId), ct).ConfigureAwait(false);
+        await RequireFlowSelectionAuthorityAsync(user, tenantId, ct).ConfigureAwait(false);
+        _ = RequireOperator(user, request.Reason);
+        if (request.ExpectedPinnedVersionId == Guid.Empty || request.ExpectedActiveVersionId == Guid.Empty || request.ExpectedRuleRevision is 0 or ulong.MaxValue)
+            throw new MonitoringApiException(400, "invalid_monitoring_flow_migration");
+        var configuration = await GetConfigurationAsync(tenantId, ct).ConfigureAwait(false);
+        var rule = configuration.Rules.SingleOrDefault(item => item.RuleId == ruleId) ?? throw new MonitoringApiException(404, "monitoring_rule_not_found");
+        var source = await flows.ReadVersionAsync(tenantId, request.ExpectedPinnedVersionId, ct).ConfigureAwait(false);
+        if (source is null) throw new MonitoringApiException(409, "published_flow_unavailable");
+        if (rule.Revision == request.ExpectedRuleRevision + 1 && rule.FollowActiveFlowId == source.FlowId)
+            return Bounded(ToDto(configuration));
+        if (configuration.Revision != request.ExpectedConfigurationRevision || rule.Revision != request.ExpectedRuleRevision ||
+            rule.PublishedFlowVersionId != request.ExpectedPinnedVersionId || rule.FollowActiveFlowId is not null)
+            throw new MonitoringApiException(409, "monitoring_rule_revision_conflict");
+        return await SaveRuleAsync(tenantId, ruleId,
+            new(rule with { Revision = rule.Revision + 1, PublishedFlowVersionId = null, FollowActiveFlowId = source.FlowId },
+                configuration.Revision, request.Reason)
+            { ChangeFlowBinding = true, ExpectedActiveFlowVersionId = request.ExpectedActiveVersionId }, user, ct).ConfigureAwait(false);
+    }
+
+    private Task<bool> CanExecuteRouteAsync(int tenantId, MonitoringPublishedFlowDto? version, MonitoringRuleDto rule, CancellationToken ct) =>
+        version is null || rule.ExecutionPrincipalId is null ? Task.FromResult(false) :
+        flows.CanExecuteAsync(tenantId, version.PublishedFlowVersionId, rule.ExecutionPrincipalId, rule.ExecutionCredentialId, ct);
 
     public async Task<MonitoringConfigurationDto> SaveGroupAsync(int tenantId, Guid groupId, MonitoringGroupWriteDto request, ClaimsPrincipal user, CancellationToken cancellationToken)
     {

@@ -23,13 +23,17 @@ public sealed record MonitoringConfigurationSnapshot(int TenantId, ulong Revisio
 }
 
 public sealed record MonitoringRuleSaveRequest(MonitoringRuleDto Rule, ulong ExpectedConfigurationRevision,
-    Guid OperatorId, string Reason, MonitoringConditionResetPolicy? ResetPolicy = null, string? OperatorDisplayName = null);
+    Guid OperatorId, string Reason, MonitoringConditionResetPolicy? ResetPolicy = null, string? OperatorDisplayName = null)
+{
+    public Guid? ExpectedActiveFlowVersionId { get; init; }
+}
 public sealed record MonitoringGroupSaveRequest(MonitoringGroupDto Group, ulong ExpectedConfigurationRevision, Guid OperatorId, string Reason, string? OperatorDisplayName = null);
 public sealed record MonitoringBypassSaveRequest(MonitoringBypassDto Bypass, ulong ExpectedConfigurationRevision, string? OperatorDisplayName = null);
 public sealed record MonitoringConfigurationDeleteRequest(int TenantId, Guid EntityId, ulong ExpectedConfigurationRevision, Guid OperatorId, string Reason, string? OperatorDisplayName = null);
 
 public enum MonitoringConfigurationWriteDisposition { Stored, Conflict, NotFound }
 public sealed record MonitoringConfigurationWriteResult(MonitoringConfigurationWriteDisposition Disposition, MonitoringConfigurationSnapshot Configuration);
+public sealed class MonitoringActiveFlowConflictException : InvalidOperationException { }
 
 /// <summary>Every mutation fences the tenant configuration revision and atomically persists an operator audit.</summary>
 public interface IMonitoringConfigurationStore
@@ -135,6 +139,11 @@ public interface IMonitoringPublishedFlowProvider
 {
     Task<bool> IsPublishedAsync(int tenantId, Guid flowVersionId, CancellationToken cancellationToken);
     Task<ImmutableArray<MonitoringPublishedFlowDto>> ListPublishedAsync(int tenantId, int maximumCount, CancellationToken cancellationToken);
+    Task<Guid?> ResolveActiveAsync(int tenantId, Guid flowId, CancellationToken cancellationToken) => Task.FromResult<Guid?>(null);
+    Task<MonitoringPublishedFlowDto?> ReadVersionAsync(int tenantId, Guid flowVersionId, CancellationToken cancellationToken) =>
+        Task.FromResult<MonitoringPublishedFlowDto?>(null);
+    Task<bool> CanExecuteAsync(int tenantId, Guid flowVersionId, string principalId, string? credentialId,
+        CancellationToken cancellationToken) => Task.FromResult(false);
 }
 
 public sealed class UnavailableMonitoringPublishedFlowProvider : IMonitoringPublishedFlowProvider

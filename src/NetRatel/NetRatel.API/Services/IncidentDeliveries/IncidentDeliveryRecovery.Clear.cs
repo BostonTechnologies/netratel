@@ -42,8 +42,13 @@ public sealed partial class IncidentDeliveryRecovery
         var ruleRow = await db.MonitoringRules.AsNoTracking()
             .SingleOrDefaultAsync(row => row.TenantId == tenant && row.RuleId == occurrence.RuleId, ct);
         var rule = Parse<MonitoringRuleDto>(ruleRow?.DefinitionJson);
-        if (rule is not { Enabled: true, PublishedFlowVersionId: { } published, ExecutionPrincipalId: { } principal })
+        if (rule is not { Enabled: true, ExecutionPrincipalId: { } principal })
             return Blocked("rearm-published-binding-required");
+        var effective = rule.FollowActiveFlowId is { } following
+            ? await db.FlowDefinitions.AsNoTracking().Where(row => row.TenantId == tenant && row.Id == following && row.Enabled && row.DeletedAtUtc == null)
+                .Select(row => row.PublishedVersionId).SingleOrDefaultAsync(ct)
+            : rule.PublishedFlowVersionId;
+        if (effective is not { } published) return Blocked("rearm-published-binding-required");
         var authority = new FlowExecutionAuthorityDto(principal, rule.ExecutionCredentialId);
         var graph = await CurrentPublishedGraphAsync(db, tenant, published, plans, ct);
         if (graph is null) return Blocked("rearm-published-binding-required");
@@ -83,7 +88,8 @@ public sealed partial class IncidentDeliveryRecovery
         var result = await store.ClearDeliveryOccurrenceAsync(command, async (transactionDb, currentRule, token) =>
         {
             await LockOccurrenceAsync(transactionDb, tenant, occurrenceId, token);
-            if (currentRule.PublishedFlowVersionId != published || currentRule.ExecutionPrincipalId != authority.PrincipalId ||
+            if (currentRule.FollowActiveFlowId != rule.FollowActiveFlowId || currentRule.PublishedFlowVersionId != rule.PublishedFlowVersionId ||
+                currentRule.ExecutionPrincipalId != authority.PrincipalId ||
                 currentRule.ExecutionCredentialId != authority.IntegrationCredentialId ||
                 await CurrentPublishedGraphAsync(transactionDb, tenant, published, plans, token, lockFlow: true) is null)
                 return "rearm-published-binding-required";
