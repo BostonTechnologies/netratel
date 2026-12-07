@@ -355,6 +355,7 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
         if (rule.FreshnessBudget < minimumFreshness) throw new MonitoringApiException(400, "monitoring_freshness_below_collection_cadence");
         await ResolveTargetsAsync(tenantId, rule.Targets, current, user, NetRatelPermissions.MonitoringManage, cancellationToken).ConfigureAwait(false);
         var bindingChanged = existing?.FollowActiveFlowId != rule.FollowActiveFlowId || existing?.PublishedFlowVersionId != rule.PublishedFlowVersionId;
+        Guid? reviewedActiveVersion = null;
         if (hasFlow && (bindingChanged || request.UseCurrentExecutionAuthority || request.ExpectedActiveFlowVersionId is not null || existing is { Enabled: false } && rule.Enabled))
         {
             await RequireFlowSelectionAuthorityAsync(user, tenantId, cancellationToken).ConfigureAwait(false);
@@ -367,6 +368,7 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
             if ((retainedAuthority || request.UseCurrentExecutionAuthority || rule.FollowActiveFlowId is not null) &&
                 !await flows.CanExecuteAsync(tenantId, version.Value, rule.ExecutionPrincipalId!, rule.ExecutionCredentialId, cancellationToken).ConfigureAwait(false))
                 throw new MonitoringApiException(403, "monitoring_execution_authority_unavailable");
+            if (rule.FollowActiveFlowId is not null) reviewedActiveVersion = version;
         }
         var candidate = current with { Rules = current.Rules.Where(item => item.RuleId != ruleId).Append(rule).ToImmutableArray() };
         await ValidateCandidateAsync(candidate, cancellationToken).ConfigureAwait(false);
@@ -374,7 +376,7 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
         try
         {
             saved = await configurations.SaveRuleAsync(new(rule, request.ExpectedConfigurationRevision, operatorId, request.Reason, request.ResetPolicy, OperatorDisplayName(user))
-                { ExpectedActiveFlowVersionId = request.ExpectedActiveFlowVersionId }, cancellationToken).ConfigureAwait(false);
+                { ExpectedActiveFlowVersionId = reviewedActiveVersion }, cancellationToken).ConfigureAwait(false);
         }
         catch (MonitoringActiveFlowConflictException) { throw new MonitoringApiException(409, "active_flow_version_conflict"); }
         return await FinishConfigurationWriteAsync(saved, cancellationToken).ConfigureAwait(false);

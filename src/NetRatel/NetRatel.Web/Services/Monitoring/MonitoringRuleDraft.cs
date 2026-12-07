@@ -145,7 +145,7 @@ public sealed class MonitoringRuleDraft
         }
         if (FlowBindingChanged && (PublishedFlowVersionId is { } version && !flows.Any(item => item.PublishedFlowVersionId == version) ||
             FollowActiveFlowId is { } flow && !flows.Any(item => item.FlowId == flow)))
-            return Invalid(nameof(FlowSelection), "Select an available flow or Display only.", out field);
+            return Invalid(nameof(FlowSelection), "Select an available published flow or Display only.", out field);
         if (Original is not null && rule.EvaluationRevision != Original.EvaluationRevision && !ResetConfirmed)
             return Invalid(nameof(ResetConfirmed), "Confirm the condition/scope reset. Any active occurrence is suspended and a new full window is required.", out field);
         if (string.IsNullOrWhiteSpace(Reason) || Reason.Length > MonitoringLimits.MaximumReasonLength)
