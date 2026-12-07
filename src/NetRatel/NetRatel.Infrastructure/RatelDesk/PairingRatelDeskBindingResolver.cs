@@ -1,5 +1,7 @@
 using NetRatel.Application.RatelDesk;
 using NetRatel.Infrastructure.SystemPairing;
+using NetRatel.Shared.SystemPairing;
+using System.Text.Json;
 namespace NetRatel.Infrastructure.RatelDesk;
 public sealed class PairingRatelDeskBindingResolver(IRatelDeskConnectorStore connectors,
     IRatelDeskConnectorAuthorization authorization, PairingBusinessProfileService profiles,
@@ -20,7 +22,11 @@ public sealed class PairingRatelDeskBindingResolver(IRatelDeskConnectorStore con
             profile.AuthorityHash, receiver.ToString("D"), profile.Mapping.RatelDeskOrganizationId, profile.Peer.ApiOrigin,
             profile.Credential.Issuer, profile.Credential.Audience, profile.Credential.TokenEndpoint, profile.Credential.ClientId,
             "netratel_to_rateldesk", source, mappingId, connector.Configuration.OrganizationId, connector.Configuration.CustomerId,
-            connector.Configuration.AssignedToId, connector.Configuration.CategoryIds.Select(x => x.ToString("D")).Order(StringComparer.Ordinal).ToArray());
+            connector.Configuration.AssignedToId, connector.Configuration.CategoryIds.Select(x => x.ToString("D")).Order(StringComparer.Ordinal).ToArray())
+        {
+            SemanticGrantHash = SemanticGrant(profile.Mapping, profile.Peer.InstallationId, profile.PairAdministratorId,
+                profile.AdministratorId, profile.Credential)
+        };
     }
     public Task<string> GetBearerAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer captured, string scope, CancellationToken ct) =>
         ResolveBearerAsync(connector, captured, scope, ct, reuseReceiverToken: true);
@@ -43,16 +49,33 @@ public sealed class PairingRatelDeskBindingResolver(IRatelDeskConnectorStore con
         string scope, CancellationToken ct, bool reuseReceiverToken)
     {
         var current = await CaptureAsync(connector, connector.Authentication!, captured.SourceInstanceId, ct);
-        if (current != captured && !Same(current, captured)) throw new UnauthorizedAccessException("captured-connection-no-longer-authorized");
+        if (!SameApprovedRoute(current, captured)) throw new UnauthorizedAccessException("captured-connection-no-longer-authorized");
         var profile = await profiles.ResolveAsync(connector.TenantId, captured.LinkId!, scope, ct);
+        if (profile.Revision != current.LinkRevision || profile.AuthorityHash != current.GrantHash || profile.Credential.ClientId != current.ClientId)
+            throw new UnauthorizedAccessException("connection-changed-during-token-acquisition");
         // Resolve the live profile before and after reuse. The receiver authenticates
         // its current grant and credential revision on every protected request.
         var bearer = await profiles.GetAccessTokenAsync(profile, scope, ct, reuseReceiverToken);
         var after = await CaptureAsync(connector, connector.Authentication!, captured.SourceInstanceId, ct);
-        if (!Same(after, captured)) throw new UnauthorizedAccessException("connection-changed-during-token-acquisition");
+        if (!Same(after, current)) throw new UnauthorizedAccessException("connection-changed-during-token-acquisition");
         return bearer;
     }
-    public static bool Same(RatelDeskSemanticPeer a, RatelDeskSemanticPeer b) => System.Text.Json.JsonSerializer.Serialize(a) == System.Text.Json.JsonSerializer.Serialize(b);
+    public static bool Same(RatelDeskSemanticPeer a, RatelDeskSemanticPeer b) => JsonSerializer.Serialize(a) == JsonSerializer.Serialize(b);
+
+    public static bool SameApprovedRoute(RatelDeskSemanticPeer original, RatelDeskSemanticPeer current)
+    {
+        if (original.SemanticGrantHash is null || current.SemanticGrantHash is null)
+            return Same(original with { SemanticGrantHash = null }, current with { SemanticGrantHash = null });
+        return Same(original with { LinkRevision = current.LinkRevision, GrantHash = current.GrantHash, ClientId = current.ClientId }, current);
+    }
+
+    internal static string SemanticGrant(PairingMapping mapping, string peerInstallationId, string? pairAdministrator,
+        string administrator, PairingBusinessCredential credential) => PairingService.Hash(JsonSerializer.Serialize(new
+    {
+        Mapping = mapping with { Name = "" }, peerInstallationId, pairAdministrator, administrator,
+        credential.Issuer, credential.Audience, credential.TokenEndpoint, credential.SourceInstanceId, credential.SourceNamespaceId,
+        Scopes = credential.Scopes.Order(StringComparer.Ordinal)
+    }, PairingTransport.Json));
     private async Task CurrentAsync(RatelDeskConnectorState expected, CancellationToken ct)
     {
         var current = await connectors.GetAsync(expected.TenantId, expected.Id, ct);

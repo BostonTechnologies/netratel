@@ -50,6 +50,7 @@ public static class RatelDeskReceiverRegistration
         services.TryAddScoped<IncidentDeliveryQueries>();
         services.TryAddScoped<IncidentDeliveryRecovery>();
         services.AddHostedService<IncidentDeliveryRecoveryWorker>();
+        services.AddHostedService<RatelDeskReadinessReconciliationWorker>();
         return services;
     }
 }

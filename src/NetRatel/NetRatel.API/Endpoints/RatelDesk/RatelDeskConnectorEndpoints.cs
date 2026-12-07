@@ -25,8 +25,7 @@ public static class RatelDeskConnectorEndpoints
             ExecuteAsync(http, false, async () => await service.GetAsync(tenantId, id, http.User, ct) is { } value ? Results.Ok(value) : Results.NotFound()));
         group.MapPut("/{id:guid}", (int tenantId, Guid id, SaveRatelDeskConnectorRequest request, HttpContext http, IRatelDeskConnectorService service, CancellationToken ct) =>
             ExecuteAsync(http, true, async () => Results.Ok(await service.SaveAsync(tenantId, id, request, http.User, ct))));
-        group.MapPost("/{id:guid}/connection-test", (int tenantId, Guid id, HttpContext http, IRatelDeskConnectorService service, CancellationToken ct) =>
-            ExecuteAsync(http, true, async () => Results.Ok(await service.TestAsync(tenantId, id, http.User, ct))));
+        group.MapPost("/{id:guid}/connection-test", VerifyAsync);
         group.MapPost("/{id:guid}/dry-run", (int tenantId, Guid id, RatelDeskDryRunRequest request, HttpContext http, IRatelDeskConnectorService service, CancellationToken ct) =>
             ExecuteAsync(http, false, async () => Results.Ok(await service.DryRunAsync(tenantId, id, request, http.User, ct))));
         group.MapGet("/{id:guid}/incident-templates", (int tenantId, Guid id, HttpContext http,
@@ -40,6 +39,11 @@ public static class RatelDeskConnectorEndpoints
                     NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient.Sample(request.SourceKind)), ct))));
         return app;
     }
+
+    internal static Task<IResult> VerifyAsync(int tenantId, Guid id, long? expectedRevision,
+        HttpContext http, IRatelDeskConnectorService service, CancellationToken ct) =>
+        ExecuteAsync(http, true, async () => Results.Ok(await service.TestAsync(tenantId, id, http.User, ct, expectedRevision)));
+
     private static async Task<IResult> ExecuteAsync(HttpContext http, bool mutation, Func<Task<IResult>> action)
     {
         http.Response.Headers.CacheControl = "no-store";

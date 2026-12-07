@@ -7,7 +7,7 @@ using Npgsql;
 
 namespace NetRatel.Infrastructure.Persistence;
 
-public sealed class RatelDeskConnectorStore(OrchestratorDbContext db) : IRatelDeskConnectorStore, IRatelDeskConnectorBindingStore, IRatelDeskConnectorReadinessStore
+public sealed partial class RatelDeskConnectorStore(OrchestratorDbContext db) : IRatelDeskConnectorStore, IRatelDeskConnectorBindingStore, IRatelDeskConnectorReadinessStore
 {
     public async Task<RatelDeskConnectorState?> GetAsync(int tenantId, Guid id, CancellationToken cancellationToken)
     {
@@ -41,7 +41,7 @@ public sealed class RatelDeskConnectorStore(OrchestratorDbContext db) : IRatelDe
             (record.RowVersion != expectedRowVersion || record.OwnerPrincipalId != state.OwnerPrincipalId || state.Revision < record.Revision || state.CredentialRevision < record.CredentialRevision))
             return false;
         if (record is not null && (state.Revision > record.Revision + 1 ||
-            state.Revision == record.Revision && configurationJson != JsonSerializer.Serialize(
+            state.Revision == record.Revision && !RatelDeskConnectorSemantics.Equivalent(state.Configuration,
                 JsonSerializer.Deserialize<RatelDeskConnectorConfiguration>(record.ConfigurationJson) ?? throw new InvalidOperationException("invalid-connector-record")) ||
             state.Revision == record.Revision && JsonSerializer.Serialize(authentication) != JsonSerializer.Serialize(
                 record.AuthenticationJson is null ? null :
@@ -53,6 +53,16 @@ public sealed class RatelDeskConnectorStore(OrchestratorDbContext db) : IRatelDe
                 throw new InvalidOperationException("connector-capacity-exhausted");
             record = new() { TenantId = state.TenantId, Id = state.Id, OwnerPrincipalId = state.OwnerPrincipalId };
             db.RatelDeskConnectors.Add(record);
+        }
+        var oldObservation = record.ReadinessJson is null ? null : JsonSerializer.Deserialize<RatelDeskReadinessObservation>(record.ReadinessJson);
+        record.LastReadinessSuccessAtUtc ??= oldObservation?.TargetValidatedAtUtc;
+        if (state.Revision != record.Revision || state.CredentialRevision != record.CredentialRevision ||
+            state.Readiness?.TargetValidatedAtUtc != oldObservation?.TargetValidatedAtUtc)
+        {
+            record.ReadinessFailures = 0;
+            record.LastReadinessCode = state.Readiness is null ? null : "receiver-ready";
+            record.NextReadinessCheckAtUtc = state.Readiness?.TargetValidatedAtUtc + HealthyReadinessInterval;
+            if (state.Readiness is { } verified) record.LastReadinessSuccessAtUtc = verified.TargetValidatedAtUtc;
         }
         record.ConfigurationJson = configurationJson;
         record.Revision = state.Revision; record.RowVersion = state.RowVersion;
@@ -91,5 +101,10 @@ public sealed class RatelDeskConnectorStore(OrchestratorDbContext db) : IRatelDe
         r.ProtectedCredential, r.CredentialRevision,
         r.AuthenticationJson is null ? null :
             JsonSerializer.Deserialize<RatelDeskConnectorAuthentication>(r.AuthenticationJson) ?? throw new InvalidOperationException("invalid-connector-authentication"),
-        r.ReadinessJson is null ? null : JsonSerializer.Deserialize<RatelDeskReadinessObservation>(r.ReadinessJson) ?? throw new InvalidOperationException("invalid-connector-readiness"));
+        r.ReadinessJson is null ? null : JsonSerializer.Deserialize<RatelDeskReadinessObservation>(r.ReadinessJson) ?? throw new InvalidOperationException("invalid-connector-readiness"))
+    {
+        NextReadinessCheckAtUtc = r.NextReadinessCheckAtUtc == DateTimeOffset.MaxValue ? null : r.NextReadinessCheckAtUtc,
+        LastReadinessSuccessAtUtc = r.LastReadinessSuccessAtUtc,
+        LastReadinessCode = r.LastReadinessCode
+    };
 }

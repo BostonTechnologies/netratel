@@ -17,6 +17,37 @@ namespace NetRatel.Tests.Infrastructure;
 
 public sealed class RatelDeskConnectorReadinessTests
 {
+    [Fact]
+    public async Task Renaming_a_connector_preserves_its_approved_revision_and_readiness()
+    {
+        var fixture = new Fixture();
+        var before = fixture.Store.Current;
+        var service = new RatelDeskConnectorService(fixture.Store, new Authority(), fixture.Receiver);
+        var saved = await service.SaveAsync(before.TenantId, before.Id,
+            new(before.Revision, before.Configuration with { Name = "Renamed connector" }), new(), default);
+
+        saved.Configuration.Name.Should().Be("Renamed connector");
+        saved.Revision.Should().Be(before.Revision);
+        saved.AutomaticDeliveryAvailable.Should().BeTrue();
+        fixture.Store.Current.Readiness.Should().Be(before.Readiness);
+        fixture.Store.Current.RowVersion.Should().Be(before.RowVersion + 1);
+    }
+
+    [Fact]
+    public void Equivalent_credential_rotation_preserves_only_the_proven_route()
+    {
+        var legacy = RatelDeskReceiverFixture.Peer();
+        var approved = legacy with { SemanticGrantHash = new string('b', 64) };
+        var rotated = approved with { LinkRevision = 2, GrantHash = new string('c', 64), ClientId = "rotated-client" };
+
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated).Should().BeTrue();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(legacy, approved).Should().BeTrue();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(legacy, rotated).Should().BeFalse();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated with { SemanticGrantHash = new string('d', 64) }).Should().BeFalse();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated with { SourceNamespaceId = Guid.NewGuid() }).Should().BeFalse();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated with { LocalTenantId = approved.LocalTenantId + 1 }).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData("capability-endpoint", "receiver-capabilities", "receiver-endpoint-mismatch")]
     [InlineData("receipt-token", "receipt-token", "business-access-rejected")]

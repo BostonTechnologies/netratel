@@ -12,4 +12,8 @@ public sealed class RatelDeskConnectorRecord
     public long CredentialRevision { get; set; }
     public string? AuthenticationJson { get; set; }
     public string? ReadinessJson { get; set; }
+    public DateTimeOffset? NextReadinessCheckAtUtc { get; set; }
+    public DateTimeOffset? LastReadinessSuccessAtUtc { get; set; }
+    public string? LastReadinessCode { get; set; }
+    public int ReadinessFailures { get; set; }
 }

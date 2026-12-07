@@ -3,11 +3,23 @@ using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.Application.RatelDesk;
 
+public static class RatelDeskConnectorSemantics
+{
+    public static bool Equivalent(RatelDeskConnectorConfiguration left, RatelDeskConnectorConfiguration right) =>
+        left with { Name = right.Name, CategoryIds = right.CategoryIds } == right &&
+        left.CategoryIds.Order().SequenceEqual(right.CategoryIds.Order());
+}
+
 /// <summary>Credential ciphertext is an internal persistence value and never part of a response DTO or graph.</summary>
 public sealed record RatelDeskConnectorState(Guid Id, int TenantId, long Revision, long RowVersion,
     string OwnerPrincipalId, RatelDeskConnectorConfiguration Configuration, string? ProtectedCredential,
     long CredentialRevision, RatelDeskConnectorAuthentication? Authentication = null,
-    RatelDeskReadinessObservation? Readiness = null);
+    RatelDeskReadinessObservation? Readiness = null)
+{
+    public DateTimeOffset? NextReadinessCheckAtUtc { get; init; }
+    public DateTimeOffset? LastReadinessSuccessAtUtc { get; init; }
+    public string? LastReadinessCode { get; init; }
+}
 
 public interface IRatelDeskConnectorStore
 {
@@ -34,7 +46,7 @@ public interface IRatelDeskConnectorService
     Task<RatelDeskConnectorDto?> GetAsync(int tenantId, Guid id, ClaimsPrincipal principal, CancellationToken cancellationToken);
     Task<RatelDeskConnectorDto> SaveAsync(int tenantId, Guid id, SaveRatelDeskConnectorRequest request,
         ClaimsPrincipal principal, CancellationToken cancellationToken);
-    Task<RatelDeskConnectionTestResult> TestAsync(int tenantId, Guid id, ClaimsPrincipal principal, CancellationToken cancellationToken);
+    Task<RatelDeskConnectionTestResult> TestAsync(int tenantId, Guid id, ClaimsPrincipal principal, CancellationToken cancellationToken, long? expectedRevision = null);
     Task<RatelDeskDryRunResult> DryRunAsync(int tenantId, Guid id, RatelDeskDryRunRequest request,
         ClaimsPrincipal principal, CancellationToken cancellationToken);
 }

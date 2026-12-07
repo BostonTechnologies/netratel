@@ -16,7 +16,11 @@ public sealed record RatelDeskSemanticPeer(
     string PeerTenantId, string ApiBaseUrl, string? Issuer, string? Audience,
     string? TokenEndpoint, string? ClientId, string? DirectionId,
     Guid SourceInstanceId, Guid SourceNamespaceId, string OrganizationId,
-    string CustomerId, string? AssignedToId, string[] CategoryIds);
+    string CustomerId, string? AssignedToId, string[] CategoryIds)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SemanticGrantHash { get; init; }
+}
 
 public sealed record RatelDeskReceiverEndpoints(
     string Capabilities, string Create, string ReceiptTemplate, string TargetValidation);

@@ -231,6 +231,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             entity.Property(record => record.ConfigurationJson).HasColumnType("jsonb").IsRequired();
             entity.Property(record => record.AuthenticationJson).HasColumnType("jsonb");
             entity.Property(record => record.ReadinessJson).HasColumnType("jsonb");
+            entity.Property(record => record.LastReadinessCode).HasMaxLength(96);
+            entity.HasIndex(record => new { record.NextReadinessCheckAtUtc, record.TenantId, record.Id });
         });
         modelBuilder.ConfigureServiceIdentityModel();
         modelBuilder.ConfigurePairingModel();

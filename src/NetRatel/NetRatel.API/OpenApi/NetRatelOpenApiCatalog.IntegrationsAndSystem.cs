@@ -18,7 +18,7 @@ public static partial class NetRatelOpenApiCatalog
                 new("PUT", "/{id:guid}", "Save a RatelDesk connector",
                     "Creates or updates the tenant's connector using the supplied mapping and revision settings."),
                 new("POST", "/{id:guid}/connection-test", "Test a RatelDesk connection",
-                    "Verifies the saved connector and its current access to the mapped RatelDesk system."),
+                    "Requires tenant integration management and persists a readiness observation for the saved connector. Supply expectedRevision to require the reviewed connector revision. This operation does not create incidents."),
                 new("POST", "/{id:guid}/dry-run", "Preview RatelDesk incident delivery",
                     "Evaluates the proposed incident delivery against the saved connector without creating an incident."),
                 new("GET", "/{id:guid}/incident-templates", "List RatelDesk incident templates",

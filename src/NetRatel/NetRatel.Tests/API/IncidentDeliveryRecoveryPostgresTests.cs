@@ -179,7 +179,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
             .ReviewAsync(Tenant, Operator, discard, false, default))!);
         Assert.Equal("delivery-active", conflict.Code);
 
-        var worker = Assert.Single(firstReplica.GetServices<IHostedService>());
+        var worker = Assert.Single(firstReplica.GetServices<IHostedService>().OfType<IncidentDeliveryRecoveryWorker>());
         await worker.StartAsync(default);
         try
         {
@@ -198,7 +198,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Assert.Equal(1, interrupted.PostAttempts);
         await journal.ExecuteUpdateAsync(update => update.SetProperty(entry => entry.LeaseExpiresAtUtc, DateTimeOffset.UtcNow.AddSeconds(-1)));
 
-        var newWorker = Assert.Single(restarted.GetServices<IHostedService>());
+        var newWorker = Assert.Single(restarted.GetServices<IHostedService>().OfType<IncidentDeliveryRecoveryWorker>());
         await newWorker.StartAsync(default);
         try
         {
@@ -241,7 +241,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Assert.Equal(IncidentDeliveryResolution.Queued, confirmed[0].Resolution);
         Assert.Equal(IncidentDeliveryResolution.Queued, confirmed[1].Resolution);
         Assert.Equal("delivery-not-found", confirmed[2].Code);
-        var worker = Assert.Single(replica.GetServices<IHostedService>());
+        var worker = Assert.Single(replica.GetServices<IHostedService>().OfType<IncidentDeliveryRecoveryWorker>());
         await worker.StartAsync(default);
         try
         {

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using NetRatel.Application.RatelDesk;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Shared.Contracts.RatelDesk;
 using Npgsql;
 using Xunit;
@@ -11,6 +12,43 @@ namespace NetRatel.Tests.Infrastructure;
 [Collection(PostgreSqlPersistenceCollection.Name)]
 public sealed class RatelDeskConnectorStorePostgresTests(PostgreSqlPersistenceFixture fixture)
 {
+    [Fact]
+    public async Task Reconciliation_across_replicas_retains_last_good_and_fences_mutated_configuration()
+    {
+        var connection = await fixture.CreateOrchestratorDatabaseAsync();
+        var options = new DbContextOptionsBuilder<OrchestratorDbContext>().UseNpgsql(connection).Options;
+        var initial = RatelDeskReceiverFixture.Connector();
+        var peer = RatelDeskReceiverFixture.Peer();
+        var observed = RatelDeskReceiverFixture.Now;
+        var capability = ReceiverWireValidation.Capability(RatelDeskReceiverFixture.Capability(peer), peer, observed);
+        var observation = new RatelDeskReadinessObservation(initial.Revision, peer, capability, observed);
+        await using (var setup = new OrchestratorDbContext(options))
+        {
+            var store = new RatelDeskConnectorStore(setup);
+            Assert.True(await store.SaveAsync(initial with { Readiness = observation }, 0, default));
+            Assert.True(await store.SaveAsync(initial with { TenantId = initial.TenantId + 1,
+                Configuration = initial.Configuration with { Enabled = false } }, 0, default));
+        }
+        await using var first = new OrchestratorDbContext(options);
+        await using var second = new OrchestratorDbContext(options);
+        var claims = await Task.WhenAll(new RatelDeskConnectorStore(first).ClaimReadinessCheckAsync(default),
+            new RatelDeskConnectorStore(second).ClaimReadinessCheckAsync(default));
+        var claim = Assert.Single(claims.OfType<RatelDeskConnectorState>());
+        Assert.Equal(initial.TenantId, claim.TenantId);
+        await using var worker = new OrchestratorDbContext(options);
+        var workerStore = new RatelDeskConnectorStore(worker);
+        Assert.True(await workerStore.CompleteReadinessCheckAsync(claim, null,
+            new(RatelDeskConnectionTestStatus.Unavailable, "receiver-transport-unavailable"), default));
+        var current = (await workerStore.GetAsync(initial.TenantId, initial.Id, default))!;
+        Assert.Equal(observed, current.LastReadinessSuccessAtUtc);
+        Assert.NotNull(current.Readiness);
+        Assert.True(current.NextReadinessCheckAtUtc > DateTimeOffset.UtcNow);
+        Assert.Equal("receiver-transport-unavailable", current.LastReadinessCode);
+        await using var oldWorker = new OrchestratorDbContext(options);
+        Assert.False(await new RatelDeskConnectorStore(oldWorker).CompleteReadinessCheckAsync(claim, observation,
+            new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true), default));
+    }
+
     [Fact]
     public async Task Actual_migration_preserves_tenant_ciphertext_and_separate_revisions_across_scope_restart()
     {
