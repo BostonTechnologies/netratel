@@ -25,6 +25,7 @@ public static partial class JobEndpoints
         var scheduleGroup = app.MapGroup("/api/v1/jobs").WithTags("Jobs").RequireAuthorization(ScheduleAccessPolicy);
         scheduleGroup.AddEndpointFilter(HandleJobFailuresAsync);
         MapScheduleEndpoints(scheduleGroup);
+        group.MapGet("/query", QueryDefinitionsAsync);
         group.MapGet("/", async (HttpContext http, IJobDefinitionService jobs, ITenantService tenants, [FromServices] IEffectiveAccessService access, [FromServices] OrchestratorDbContext db, [FromQuery] string? folder, [FromQuery] string? search, CancellationToken ct) =>
         {
             var agentLookup = await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
@@ -77,8 +78,11 @@ public static partial class JobEndpoints
         });
         group.MapPost("/", async ([FromBody] CreateJobRequest request, HttpContext http, [FromServices] IEffectiveAccessService access, IJobDefinitionService jobs, [FromServices] OrchestratorDbContext db, IEventRecorder events, ICorrelationContext correlation, [FromServices] JobScheduleConfiguration schedules, CancellationToken ct) =>
         {
+            if (request.TenantId is not > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["tenantId"] = ["Select the job's tenant."] });
             if (!await CanManageAsync(http, access, request.TenantId, ct)) return Results.Forbid();
-            var targetError = await ValidateTargetAsync(db, request.TenantId, request.AgentId, request.Target, request.ExecutionPolicy, ct); if (targetError is not null) return targetError;
+            if (!await db.Tenants.AnyAsync(tenant => tenant.Id == request.TenantId, ct)) return Results.NotFound();
+            var targetError = await ValidateTargetAsync(db, request.TenantId, request.AgentId, request.Target, request.ExecutionPolicy, ct,
+                allowUnconfigured: request.Schedule?.Enabled != true); if (targetError is not null) return targetError;
             if (request.ExecutionPolicy?.RunAs is { } runAs)
                 await ValidateExecutionAccountAsync(http, request.TenantId, runAs, ct);
             if (string.IsNullOrWhiteSpace(request.Name)) return Results.BadRequest("Name is required.");
@@ -104,11 +108,14 @@ public static partial class JobEndpoints
             if (locked.TenantId != current.TenantId && !await CanManageAsync(http, access, locked.TenantId, ct))
                 return Results.Forbid();
             current = locked;
+            if (request.ExpectedDefinitionRevision is { } revision && revision != current.DefinitionRevision.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                return Results.Conflict(new { code = "definition_revision_conflict", remediation = "Reload the current job definition before saving." });
             var targetTenant = request.TenantId ?? current.TenantId;
             var targetAgent = request.Target is null ? request.AgentId ?? current.AgentId : request.AgentId;
             var target = request.Target ?? (request.AgentId.HasValue ? null : current.Target);
             if (!await CanManageAsync(http, access, targetTenant, ct)) return Results.Forbid();
-            var targetError = await ValidateTargetAsync(db, targetTenant, targetAgent, target, request.ExecutionPolicy ?? current.ExecutionPolicy, ct); if (targetError is not null) return targetError;
+            var targetError = await ValidateTargetAsync(db, targetTenant, targetAgent, target, request.ExecutionPolicy ?? current.ExecutionPolicy, ct,
+                allowUnconfigured: request.Schedule?.Enabled != true); if (targetError is not null) return targetError;
             if ((request.ExecutionPolicy?.RunAs ?? current.ExecutionPolicy?.RunAs) is { } runAs &&
                 (targetTenant != current.TenantId || request.ExecutionPolicy is { } policy && policy.RunAs != current.ExecutionPolicy?.RunAs))
                 await ValidateExecutionAccountAsync(http, targetTenant, request.ExecutionPolicy is null ? runAs : request.ExecutionPolicy.RunAs, ct);
@@ -231,7 +238,8 @@ public static partial class JobEndpoints
         if (requested is not null) await accounts.ValidateJobSettingAsync(tenantId.Value, requested, ct);
     }
 
-    private static async Task<IResult?> ValidateTargetAsync(OrchestratorDbContext db, int? tenantId, Guid? agentId, JobTargetDefinition? target, JobExecutionPolicy? executionPolicy, CancellationToken ct)
+    private static async Task<IResult?> ValidateTargetAsync(OrchestratorDbContext db, int? tenantId, Guid? agentId, JobTargetDefinition? target,
+        JobExecutionPolicy? executionPolicy, CancellationToken ct, bool allowUnconfigured = false)
     {
         try
         {
@@ -256,7 +264,8 @@ public static partial class JobEndpoints
             }
             return null;
         }
-        if (tenantId is null || agentId is null || agentId == Guid.Empty) return Results.ValidationProblem(new Dictionary<string, string[]> { ["target"] = ["TenantId and AgentId are required."] });
+        if (allowUnconfigured && tenantId is > 0 && agentId is null) return null;
+        if (tenantId is null || agentId is null || agentId == Guid.Empty) return Results.ValidationProblem(new Dictionary<string, string[]> { ["target"] = ["Select a tenant and execution target."] });
         var agent = await db.Agents.AsNoTracking().SingleOrDefaultAsync(x => x.TenantId == tenantId && x.Id == agentId, ct);
         return agent is null ? Results.BadRequest(new { code = "agent_not_found" }) : !agent.IsEnabled || agent.Status == AgentStatus.Disabled ? Results.Conflict(new { code = "agent_not_enabled" }) : null;
     }
@@ -281,7 +290,8 @@ public static partial class JobEndpoints
         var target = agent is null ? null : AgentDirectoryPresentation.Create(agent.TenantId, agent.Id,
             agent.Name, agent.IsEnabled, agent.DeviceInfoJson, tenant, agent.Tags, agent.FriendlyName);
         var policy = JobExecutionRuntimePolicy.FromJob(job);
-        return new(job.Id, job.Name, job.FolderPath, job.Description, job.TenantId, job.ClientIdentity, job.CreatedAtUtc.ToUnixTimeMilliseconds() * 1000, job.UpdatedAtUtc.ToUnixTimeMilliseconds() * 1000, tenant, target?.HostName ?? target?.DisplayName ?? agent?.Name, JobExecutionContextPolicy.FromJob(job), policy.ExpectedRuntimeSeconds, policy.GraceSeconds, policy.HardTimeoutSeconds, JobSchedulePolicy.FromJob(job)?.ToDto(job.ScheduleState), job.AgentId, summary) { Target = job.Target, ExecutionPolicy = job.ExecutionPolicy };
+        return new(job.Id, job.Name, job.FolderPath, job.Description, job.TenantId, job.ClientIdentity, job.CreatedAtUtc.ToUnixTimeMilliseconds() * 1000, job.UpdatedAtUtc.ToUnixTimeMilliseconds() * 1000, tenant, target?.HostName ?? target?.DisplayName ?? agent?.Name, JobExecutionContextPolicy.FromJob(job), policy.ExpectedRuntimeSeconds, policy.GraceSeconds, policy.HardTimeoutSeconds, JobSchedulePolicy.FromJob(job)?.ToDto(job.ScheduleState), job.AgentId, summary)
+        { Target = job.Target, ExecutionPolicy = job.ExecutionPolicy, DefinitionRevision = job.DefinitionRevision.ToString(System.Globalization.CultureInfo.InvariantCulture) };
     }
     private static async Task<Dictionary<ulong, string>> BuildSummariesAsync(OrchestratorDbContext db, ulong[] jobIds, CancellationToken ct)
     {

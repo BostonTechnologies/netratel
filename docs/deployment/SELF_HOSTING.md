@@ -177,6 +177,8 @@ docker compose --env-file .env -f compose.images.yaml restart
 Keep PostgreSQL, API state, the shared key ring,
 storage, and the signing key together. To upgrade, use the Compose configuration and verified image digests from the new approved bundle. Preserve local overrides and run the migration service before recreating API and Web with `docker compose up -d`. Keep the existing project name and volumes.
 
+The scoped Script Library migration adds a nullable tenant foreign key to source definitions. Existing canonical sources enter the Shared library with their original IDs, placement, source revisions and job references. Credential-owned sources use their recorded ownership. Rollback to a pre-scope schema requires a backup from before the migration once tenant-owned sources exist. After the upgrade, reconnect MCP clients and verify their loaded catalog. [MCP verification](../mcp-http/troubleshooting.md#bounded-verification)
+
 If the setup code is missing, the API returns 403 during setup, login appears
 on a fresh Local install, migrations fail, or API stops after setup, follow the
 specific checks in [first-run troubleshooting](FIRST_RUN_SETUP.md#troubleshooting).

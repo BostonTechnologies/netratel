@@ -30,6 +30,52 @@ namespace NetRatel.Tests.API;
 public sealed class JobRunHistoryPostgresTests(PostgreSqlPersistenceFixture postgres)
 {
     [Fact]
+    public async Task Definition_query_counts_visible_matches_before_paging()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = await postgres.CreateOrchestratorDatabaseAsync(ct);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddAuthentication("Fixture").AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>("Fixture", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddSingleton<IEffectiveAccessService, TenantAccess>();
+        builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection));
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/api/v1/jobs/query", JobEndpoints.QueryDefinitionsAsync).RequireAuthorization();
+        await app.StartAsync(ct);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var agent = Guid.NewGuid();
+        db.Tenants.AddRange(new Tenant { Id = 7, Name = "Authorized" }, new Tenant { Id = 8, Name = "Other" });
+        db.Agents.Add(new Agent { Id = agent, TenantId = 7, Name = "Fixture desktop" });
+        db.Jobs.AddRange(new JobDefinition { Id = 71, TenantId = 7, Name = "Daily report", Description = "Check disk usage",
+                FolderPath = "/Authorized/Ops/Reports/", TargetJson = System.Text.Json.JsonSerializer.Serialize(JobTargetDefinition.FromLegacy(agent)),
+                OptionsJson = """{"executionEnvironment": 2}""" },
+            new JobDefinition { Id = 72, TenantId = 7, Name = "Disk verification", FolderPath = "/Authorized/Ops/Health/" },
+            new JobDefinition { Id = 81, TenantId = 8, Name = "Private disk report", FolderPath = "/Other/Ops/" },
+            new JobDefinition { Id = 91, Name = "Unassigned disk report" });
+        await db.SaveChangesAsync(ct);
+
+        using var client = app.GetTestClient();
+        var first = await Query("?search=disk&pageSize=1");
+        Assert.Equal(2, first.TotalCount);
+        Assert.Equal(2, first.Folders.Count);
+        Assert.Equal(72UL, Assert.Single(first.Items).Id);
+        Assert.Equal(7, Assert.Single(first.Tenants).Id);
+        Assert.Equal(71UL, Assert.Single((await Query("?search=fixture%20desktop&environment=Prod")).Items).Id);
+        Assert.Equal(71UL, Assert.Single((await Query("?search=disk&pageSize=1&page=1")).Items).Id);
+        var denied = await Query("?tenantId=8");
+        Assert.Equal(0, denied.TotalCount);
+        Assert.Empty(denied.Folders);
+
+        async Task<JobDefinitionPage> Query(string query) =>
+            Assert.IsType<JobDefinitionPage>(await client.GetFromJsonAsync<JobDefinitionPage>("/api/v1/jobs/query" + query, ct));
+    }
+
+    [Fact]
     public async Task Pages_filter_in_postgres_and_only_protect_visible_selected_history()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -128,6 +174,8 @@ public sealed class JobRunHistoryPostgresTests(PostgreSqlPersistenceFixture post
 
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
+        public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default)
+            => Task.FromResult<int[]?>(permission == NetRatelPermissions.JobManagement ? [7] : []);
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 

@@ -1,0 +1,288 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NetRatel.API.Endpoints;
+using NetRatel.API.Security.Authorization;
+using NetRatel.API.Services.Events;
+using NetRatel.API.Services.Jobs;
+using NetRatel.Application.Events;
+using NetRatel.Application.Jobs;
+using NetRatel.Application.Operations;
+using NetRatel.Application.Scripts;
+using NetRatel.Application.Tenants;
+using NetRatel.Infrastructure.Events;
+using NetRatel.Infrastructure.Identity;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Services;
+using NetRatel.Shared.Contracts.Jobs;
+using NetRatel.Shared.Contracts.Scripts;
+using NetRatel.Shared.Operations;
+using Xunit;
+
+namespace NetRatel.Tests.API;
+
+public sealed partial class ManagedOperationIngressTests
+{
+    [Fact]
+    public async Task Independent_production_delegations_read_canonical_ids_and_confirm_only_the_observed_job_edit()
+    {
+        await using var scenario = await Scenario.CreateAsync(includeDefinitions: true);
+        var source = await scenario.CreateViaRestAsync("/api/v1/script-library/",
+            new CreateScriptRequest("Shared marker", "/Linux/", null, "printf marker", "Bash") { Scope = ScriptDefinitionScope.Shared }, HttpStatusCode.OK);
+        var scriptId = source.GetProperty("id").GetUInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var scripts = await scenario.DefinitionAsync("netratel_scripts", "shared_get", new { data = new { scriptId } });
+        Assert.Equal(HttpStatusCode.OK, scripts.StatusCode);
+        Assert.Equal(scriptId, (await scripts.Content.ReadFromJsonAsync<ScriptResponse>())!.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        var saved = await scenario.CreateViaRestAsync("/api/v1/jobs/", new CreateJobRequest("Canonical job", "/Ops/", "REST description", 7, ""), HttpStatusCode.Created);
+        var jobId = saved.Deserialize<JobDto>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var initial = new { tenantId = 7, data = new { jobId } };
+        var response = await scenario.DefinitionAsync("netratel_jobs", "definition_get", initial);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var job = (await response.Content.ReadFromJsonAsync<JobDto>())!;
+        Assert.Equal(jobId, job.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("REST description", job.Description);
+
+        var data = new { jobId, expectedRevision = job.DefinitionRevision, description = "Edited through Production MCP" };
+        var previewRequest = new { tenantId = 7, data };
+        var denied = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description", previewRequest, readOnly: true);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var preview = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description", previewRequest);
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        var plan = await preview.Content.ReadFromJsonAsync<JsonElement>();
+        var planToken = plan.GetProperty("planToken").GetString();
+        var idempotencyKey = plan.GetProperty("idempotencyKey").GetString();
+        var confirm = new { tenantId = 7, data, planToken, idempotencyKey };
+        var tampered = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description",
+            new { tenantId = 7, data = new { data.jobId, data.expectedRevision, description = "Different intent" }, planToken, idempotencyKey }, confirm: true);
+        Assert.Equal(HttpStatusCode.Conflict, tampered.StatusCode);
+        var transferred = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description", confirm, confirm: true, client: "second-client");
+        Assert.Equal(HttpStatusCode.Conflict, transferred.StatusCode);
+        var edited = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description", confirm, confirm: true);
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+
+        var replayed = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description", confirm, confirm: true);
+        Assert.True((await replayed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("replayed").GetBoolean());
+        var other = await scenario.DefinitionAsync("netratel_jobs", "definition_get", initial, client: "second-client");
+        Assert.Equal(HttpStatusCode.OK, other.StatusCode);
+        var readback = (await other.Content.ReadFromJsonAsync<JobDto>())!;
+        Assert.Equal(data.description, readback.Description);
+        Assert.NotEqual(job.DefinitionRevision, readback.DefinitionRevision);
+        var stale = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description", previewRequest);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+
+        using var tenantRead = await scenario.DefinitionAsync("netratel_jobs", "definition_get", initial, tenantActor: true);
+        Assert.Equal(HttpStatusCode.OK, tenantRead.StatusCode);
+        Assert.Equal(job.Id, (await tenantRead.Content.ReadFromJsonAsync<JobDto>())!.Id);
+        var tenantEdit = await scenario.ConfirmDefinitionAsync("definition_update_description",
+            new { jobId, expectedRevision = readback.DefinitionRevision, description = "Edited by tenant operator" }, tenantActor: true);
+        Assert.Equal(jobId, tenantEdit.GetProperty("id").GetString());
+        using var otherTenant = await scenario.DefinitionAsync("netratel_jobs", "definition_get", new { tenantId = 8, data = new { jobId } },
+            tenantActor: true, tenantId: 8);
+        Assert.Equal(HttpStatusCode.Forbidden, otherTenant.StatusCode);
+        using var sharedWrite = await scenario.DefinitionAsync("netratel_scripts", "shared_create",
+            new { data = new { name = "Forbidden shared write", content = "printf fixture", scriptType = "Bash" } }, tenantActor: true);
+        Assert.Equal(HttpStatusCode.Forbidden, sharedWrite.StatusCode);
+    }
+
+    [Fact]
+    public async Task Tenant_definition_link_binds_source_scope_and_revision_and_advances_job_revision()
+    {
+        await using var scenario = await Scenario.CreateAsync(includeDefinitions: true);
+        var job = await scenario.ConfirmDefinitionAsync("definition_create", new { name = "Read a marker" });
+        var jobId = job.GetProperty("id").GetString();
+        var revision = job.GetProperty("revision").GetString();
+        var other = await scenario.CreateViaRestAsync("/api/v1/script-library/",
+            new CreateScriptRequest("Other tenant source", "/", null, "printf fixture", "Bash") { Scope = ScriptDefinitionScope.Tenant, TenantId = 8 }, HttpStatusCode.OK);
+        var otherSourceId = other.GetProperty("id").GetUInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using var outside = await scenario.DefinitionAsync("netratel_jobs", "definition_link_script",
+            new { tenantId = 7, data = new { jobId, expectedRevision = revision, scriptId = otherSourceId, expectedSourceRevision = "1" } });
+        Assert.Equal(HttpStatusCode.NotFound, outside.StatusCode);
+
+        var shared = await scenario.CreateViaRestAsync("/api/v1/script-library/",
+            new CreateScriptRequest("Shared marker", "/", null, "printf fixture", "Bash") { Scope = ScriptDefinitionScope.Shared }, HttpStatusCode.OK);
+        var sharedSourceId = shared.GetProperty("id").GetUInt64();
+        var updated = await scenario.ConfirmDefinitionAsync("definition_link_script", new
+        {
+            jobId, expectedRevision = revision,
+            scriptId = sharedSourceId.ToString(System.Globalization.CultureInfo.InvariantCulture), expectedSourceRevision = "1"
+        });
+        var changedRevision = updated.GetProperty("revision").GetString();
+        Assert.NotEqual(revision, changedRevision);
+        using var details = await scenario.DefinitionAsync("netratel_jobs", "definition_details", new { tenantId = 7, data = new { jobId } });
+        Assert.Equal(HttpStatusCode.OK, details.StatusCode);
+        var step = Assert.Single((await details.Content.ReadFromJsonAsync<JobWithDetailsDto>())!.Steps);
+        Assert.Equal(sharedSourceId, step.ScriptId);
+
+        var sibling = await scenario.ConfirmDefinitionAsync("definition_create", new { name = "Sibling definition" });
+        var stepId = step.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using var wrongParent = await scenario.DefinitionAsync("netratel_jobs", "definition_step_delete", new
+        {
+            tenantId = 7,
+            data = new { jobId = sibling.GetProperty("id").GetString(), expectedRevision = sibling.GetProperty("revision").GetString(), stepId }
+        });
+        Assert.Equal(HttpStatusCode.NotFound, wrongParent.StatusCode);
+        var disabledStep = await scenario.ConfirmDefinitionAsync("definition_step_update",
+            new { jobId, expectedRevision = changedRevision, stepId, enabled = false });
+        changedRevision = disabledStep.GetProperty("revision").GetString();
+        var withParameter = await scenario.ConfirmDefinitionAsync("definition_parameter_add", new
+        {
+            jobId, expectedRevision = changedRevision, parameter = new AddJobParamRequest("count", "int", false, "2", null, null)
+        });
+        changedRevision = withParameter.GetProperty("revision").GetString();
+        using var readback = await scenario.DefinitionAsync("netratel_jobs", "definition_details", new { tenantId = 7, data = new { jobId } });
+        var current = (await readback.Content.ReadFromJsonAsync<JobWithDetailsDto>())!;
+        Assert.False(Assert.Single(current.Steps).Enabled);
+        var parameter = Assert.Single(current.Params);
+        Assert.Equal("2", parameter.Default);
+        var parameterId = parameter.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using var otherParameter = await scenario.DefinitionAsync("netratel_jobs", "definition_parameter_delete", new
+        {
+            tenantId = 7,
+            data = new { jobId = sibling.GetProperty("id").GetString(), expectedRevision = sibling.GetProperty("revision").GetString(), parameterId }
+        });
+        Assert.Equal(HttpStatusCode.NotFound, otherParameter.StatusCode);
+
+        var target = await scenario.ConfirmDefinitionAsync("definition_target_set", new
+        {
+            jobId, expectedRevision = changedRevision, target = JobTargetDefinition.FromLegacy(scenario.AgentId), threadCount = 1
+        });
+        changedRevision = target.GetProperty("revision").GetString();
+        var duplicated = await scenario.ConfirmDefinitionAsync("definition_duplicate", new { jobId, expectedRevision = changedRevision, name = "Inert copy" });
+        var copiedId = duplicated.GetProperty("id").GetString();
+        Assert.NotEqual(jobId, copiedId);
+        using var copyResponse = await scenario.DefinitionAsync("netratel_jobs", "definition_details", new { tenantId = 7, data = new { jobId = copiedId } });
+        var copied = (await copyResponse.Content.ReadFromJsonAsync<JobWithDetailsDto>())!;
+        Assert.Null(copied.Job.Target);
+        Assert.Null(copied.Job.Schedule);
+        Assert.NotEqual(step.Id, Assert.Single(copied.Steps).Id);
+        Assert.Equal("2", Assert.Single(copied.Params).Default);
+
+        using var stale = await scenario.DefinitionAsync("netratel_jobs", "definition_retire",
+            new { tenantId = 7, data = new { jobId, expectedRevision = revision } });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        await scenario.ConfirmDefinitionAsync("definition_retire", new { jobId, expectedRevision = changedRevision });
+        using var retired = await scenario.DefinitionAsync("netratel_jobs", "definition_get", new { tenantId = 7, data = new { jobId } });
+        Assert.Equal(HttpStatusCode.NotFound, retired.StatusCode);
+    }
+
+    private sealed partial class Scenario
+    {
+        private const string ExternalIssuer = "https://identity.example.test";
+        private const string ExternalSubject = "definition-operator";
+        private const string TenantSubject = "tenant-definition-operator";
+        private readonly string _tenantOwner = Guid.NewGuid().ToString("D");
+
+        public void AddDefinitionServices(IServiceCollection services)
+        {
+            services.AddSingleton<IApplicationPrincipalResolver>(new DefinitionPrincipalResolver(Owner, _tenantOwner));
+            services.AddScoped<IJobDefinitionService, JobDefinitionService>();
+            services.AddScoped<IScriptService, ScriptService>();
+            services.AddScoped<IMcpOperatorConfirmationService, McpOperatorConfirmationService>();
+            services.AddScoped<ITenantService, TenantService>();
+            services.AddHttpContextAccessor();
+            services.AddScoped<ICorrelationContext, HttpCorrelationContext>();
+            services.AddScoped<IEventRecorder, OutboxEventRecorder>();
+            services.AddSingleton(TimeProvider.System);
+            services.AddSingleton<JobScheduleCron>();
+            services.AddScoped<JobScheduleClock>();
+            services.AddScoped<JobScheduleConfiguration>();
+            services.AddAuthorization(options =>
+            {
+                options.AddPolicy(ScriptLibraryAuthorization.PolicyName, policy => policy.RequireAuthenticatedUser());
+                options.AddPolicy(JobEndpoints.ScheduleAccessPolicy, policy => policy.RequireAuthenticatedUser());
+            });
+        }
+
+        public void MapDefinitionRoutes()
+        {
+            App.MapJobEndpoints();
+            App.MapScriptEndpoints();
+        }
+
+        public async Task<JsonElement> CreateViaRestAsync(string path, object body, HttpStatusCode status)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Boundary", "Human");
+            using var response = await Client.SendAsync(request);
+            Assert.Equal(status, response.StatusCode);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        public async Task SeedDefinitionGrantsAsync()
+        {
+            await using var scope = App.Services.CreateAsyncScope();
+            var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+            (await identity.Users.SingleAsync(user => user.PrincipalId == Owner)).IsInstanceAdministrator = true;
+            identity.ApplicationPrincipals.Add(new ApplicationPrincipal { Id = _tenantOwner });
+            identity.Users.Add(new LocalUser { Id = Guid.NewGuid().ToString("D"), PrincipalId = _tenantOwner, UserName = "fixture-tenant-operator", IsEnabled = true });
+            var role = new AccessRole { Name = "Tenant definition operator" };
+            foreach (var permission in new[] { NetRatelPermissions.JobManagement, NetRatelPermissions.ScriptEdit, NetRatelPermissions.ScriptExecute })
+                role.Permissions.Add(new AccessRolePermission { Permission = permission });
+            identity.PrincipalRoleAssignments.Add(new PrincipalRoleAssignment { PrincipalId = _tenantOwner, Role = role, RoleId = role.Id, TenantId = 7 });
+            await identity.SaveChangesAsync();
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.Tenants.Add(new Tenant { Id = 8, Name = "Other fixture tenant" });
+            foreach (var descriptor in ManagedOperationCatalog.Operations.Where(operation => operation.DurableConfirmation ||
+                operation.Operation is "shared_get" or "definition_get" or "definition_details" or "definition_list" or "definition_list_accessible"))
+            {
+                var policy = McpOperatorOperationCatalog.Find(descriptor.Tool, descriptor.Operation)!;
+                var subjects = descriptor.ControlPlane ? new[] { ExternalSubject } : [ExternalSubject, TenantSubject];
+                foreach (var subject in subjects)
+                    db.McpOperatorPolicies.Add(new McpOperatorPolicyRecord
+                {
+                    Id = Guid.NewGuid(), Name = descriptor.Operation, Environment = McpOperatorEnvironment.Production, Effect = McpOperatorPolicyEffect.Allow,
+                    PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OAuthSubject, PrincipalSelectorValue = subject,
+                    TargetSelectorKind = descriptor.ControlPlane ? McpOperatorTargetSelectorKind.ControlPlane : McpOperatorTargetSelectorKind.Tenant,
+                    TenantId = descriptor.ControlPlane ? 0 : 7, OperationFamily = policy.OperationFamily,
+                    Operation = $"{descriptor.Tool}/{descriptor.Operation}", ConstraintsJson = "{}", CreatedAtUtc = DateTimeOffset.UtcNow,
+                    CreatedBy = "fixture-owner", Version = 1
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        public async Task<JsonElement> ConfirmDefinitionAsync(string operation, object data, bool tenantActor = false)
+        {
+            using var preview = await DefinitionAsync("netratel_jobs", operation, new { tenantId = 7, data }, tenantActor: tenantActor);
+            Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+            var plan = await preview.Content.ReadFromJsonAsync<JsonElement>();
+            var planToken = plan.GetProperty("planToken").GetString();
+            var idempotencyKey = plan.GetProperty("idempotencyKey").GetString();
+            using var confirm = await DefinitionAsync("netratel_jobs", operation, new { tenantId = 7, data, planToken, idempotencyKey }, confirm: true, tenantActor: tenantActor);
+            Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+            return await confirm.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        public async Task<HttpResponseMessage> DefinitionAsync(string tool, string operation, object payload, bool confirm = false,
+            bool readOnly = false, string client = "first-client", bool tenantActor = false, int tenantId = 7)
+        {
+            var descriptor = ManagedOperationCatalog.Find(tool, operation)!;
+            var scopes = new[] { McpOperationAccessScopeNames.Canonical(readOnly ? McpOperationAccessScope.Observe : descriptor.Scope) };
+            var assertion = new McpOperatorDelegationTokenService(_delegation).Create(
+                new McpOperatorDelegationIdentity(tenantActor ? TenantSubject : ExternalSubject, client, null, [], ["Operator"], scopes) { ExternalIssuer = ExternalIssuer },
+                new McpOperatorDelegationRequest(tool, operation, Guid.NewGuid().ToString("N"), Resource, "prod", descriptor.ControlPlane ? null : tenantId));
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/v2/mcp/operator/application/{tool}/{operation}")
+            { Content = JsonContent.Create(new { request = payload, confirm }) };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", M2mToken());
+            request.Headers.Add(McpOperatorDelegationOptions.HeaderName, assertion);
+            return await Client.SendAsync(request);
+        }
+
+        private sealed class DefinitionPrincipalResolver(string owner, string tenantOwner) : IApplicationPrincipalResolver
+        {
+            public Task<string?> ResolveExternalAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default) =>
+                Task.FromResult(principal.HasClaim("iss", ExternalIssuer) ? principal.FindFirstValue("sub") switch
+                {
+                    ExternalSubject => owner,
+                    TenantSubject => tenantOwner,
+                    _ => null
+                } : null);
+        }
+    }
+}

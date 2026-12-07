@@ -13,5 +13,14 @@ public interface IScriptLibraryService
         int pageSize = 25,
         CancellationToken cancellationToken = default);
 
+    Task<PagedResult<ScriptSummaryDto>> SearchForJobAsync(int? tenantId, string? search, int page, int pageSize,
+        CancellationToken cancellationToken = default) => SearchAsync(search, page, pageSize, cancellationToken);
+
+    async Task<ScriptSummaryDto?> GetForJobAsync(ulong id, int? tenantId, CancellationToken cancellationToken = default)
+    {
+        var script = await GetByIdAsync(id, cancellationToken);
+        return script is not null && (script.Scope == ScriptDefinitionScope.Shared || script.TenantId == tenantId) ? script : null;
+    }
+
     Task<ScriptSummaryDto?> GetByIdAsync(ulong id, CancellationToken cancellationToken = default);
 }

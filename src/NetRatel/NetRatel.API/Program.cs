@@ -637,6 +637,7 @@ builder.Services.AddAuthorization(options =>
         policy.RequireAuthenticatedUser();
         policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.ScriptEdit));
     });
+    options.AddPolicy(ScriptLibraryAuthorization.PolicyName, policy => policy.RequireAuthenticatedUser());
 
     options.AddPolicy("EventDeliveryManager", policy =>
     {

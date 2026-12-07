@@ -19,6 +19,30 @@ the archive together with its SBOM and provenance record. A source checkout is
 appropriate for development rather than a substitute for a promoted release
 bundle.
 
+## Scoped Jobs and Script Library definitions
+
+In the Script Library, select **Shared / Generic**, a tenant library, or **All accessible scripts**. Shared sources have instance ownership. Tenant sources have an explicit tenant ID. A tenant job's picker combines its tenant library with authorized Shared sources. **Copy to Tenant** creates a new source ID and revision history from the selected Shared revision.
+
+After configuring a CLI profile, run these commands in the operator terminal. The example IDs refer to synthetic resources.
+
+```sh
+netratel scripts shared-list --body '{}'
+netratel scripts tenant-get --tenant-id 7 --body '{"scriptId":"61"}'
+netratel jobs definition-list-accessible --body '{"page":0,"pageSize":25}'
+netratel jobs definition-list --tenant-id 7 --body '{"search":"disk","page":0,"pageSize":25}'
+netratel jobs definition-get --tenant-id 7 --body '{"jobId":"71"}'
+```
+
+HTTP and stdio expose the same operations using underscores, such as `netratel_scripts/shared_list` and `netratel_jobs/definition_get`. Put the CLI `--body` fields under `request.data` and put `tenantId`, where applicable, under `request`. Instance-level operations require a control-plane policy and the applicable instance permission for script editing or job management. Tenant operations use the policy and permission for the selected tenant. Keep IDs and revisions returned as decimal strings unchanged.
+
+`shared_validate` and `tenant_validate` accept `content`, `scriptType` and an optional `contentHash` under `request.data`. They return the SHA-256 digest of the exact UTF-8 bytes and the content length. Target-specific review remains part of run admission. Target-bound validation can return a bounded `definitionValidation` issue with field, code and remediation, alongside the correlation ID.
+
+For definition mutations, preview with `confirm: false`, review the scope and revision, and repeat the same request with `confirm: true`, `request.planToken`, and `request.idempotencyKey`. The equivalent CLI flags are `--confirm`, `--plan-token`, and `--idempotency-key`. Use the observed `sourceRevision` for source updates, moves, copies and deletion. `definition_create` saves an inert job in the specified tenant. Pass the job's observed `definitionRevision` as `expectedRevision` for edits, duplication and retirement. When linking a library script, also supply the exact `scriptId` and `expectedSourceRevision` of a Shared or same-tenant source. The link requires `script.execute` in the job's tenant. Target-specific review takes place separately during execution admission.
+
+`definition_details` returns the step and parameter IDs for the selected job. `definition_step_update` accepts `enabled` and `ordinal`. `definition_step_delete`, `definition_parameter_update`, and `definition_parameter_delete` require the parent job ID and the associated child ID. `definition_target_set` saves a tenant-validated target. Disable an active schedule before changing its target, then review and reauthorize the schedule against the new target. `definition_duplicate` copies the job's authoring details into a new inert job. Configure the target, schedule, execution account and protected defaults for the copy before using it.
+
+An active schedule approved on a build with scoped source review stores a fingerprint of its script content and execution metadata. If that material changes, the occurrence history reports `schedule_script_review_required`. Review the updated sources and explicitly reauthorize the schedule before retrying. Reauthorize an existing schedule during its next review to record its source fingerprint.
+
 ## Explicit setup and profiles
 
 Run `netratel setup` or `netratel auth login` to connect a client. Setup is explicit; normal commands and MCP startup never open a wizard. The first page asks only for **Instance web URL**, with the textbox focused. Paste the HTTPS Web root or its `/mcp` URL and press Enter. Setup normalizes either form once, infers the invoked surface and uses the persistent default profile; review the derived destination after discovery.

@@ -68,6 +68,9 @@ public sealed class ScriptLibraryWorkspaceTests : AsyncBunitContext
             var model = provider.FindComponent<NewScriptDialog>().Instance.Model;
             Assert.Equal("/operations/", model.Folder);
             Assert.Contains("/", model.ExistingFolders);
+            Assert.Null(model.Scope);
+            await provider.InvokeAsync(() => provider.FindComponent<MudAutocomplete<ScriptScopeChoice>>().Instance.ValueChanged
+                .InvokeAsync(Assert.Single(model.ScopeChoices)));
             provider.Find("[data-testid=new-script-name]").Input("Inventory.ps1");
             await provider.Find("[data-testid=new-script-create]").ClickAsync(new());
             await opening.WaitAsync(TimeSpan.FromSeconds(5));
@@ -147,6 +150,8 @@ public sealed class ScriptLibraryWorkspaceTests : AsyncBunitContext
             await cut.WaitForAssertionAsync(() => Assert.True(transport.DelayedListStarted));
             opening = cut.Find("[data-testid=script-library-new]").ClickAsync(new());
             provider.WaitForElement("[data-testid=new-script-name]");
+            var scope = Assert.Single(provider.FindComponent<NewScriptDialog>().Instance.Model.ScopeChoices);
+            await provider.InvokeAsync(() => provider.FindComponent<MudAutocomplete<ScriptScopeChoice>>().Instance.ValueChanged.InvokeAsync(scope));
             provider.Find("[data-testid=new-script-name]").Input("New draft.ps1");
             await provider.Find("[data-testid=new-script-create]").ClickAsync(new());
             await opening.WaitAsync(TimeSpan.FromSeconds(5));
@@ -380,14 +385,24 @@ public sealed class ScriptLibraryWorkspaceTests : AsyncBunitContext
         public TaskCompletionSource<HttpResponseMessage>? PendingList { get; set; }
         public TaskCompletionSource<HttpResponseMessage>? PendingUpdate { get; set; }
         public bool DelayedListStarted { get; private set; }
-        public HttpResponseMessage ListResponse() => new(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { new ScriptDto(7, "Existing.ps1", "/operations/", "", "saved content", "PowerShell", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, 9) }) };
+        public HttpResponseMessage ListResponse(bool includeCreated = false)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var scripts = new List<ScriptDto> { new(7, "Existing.ps1", "/operations/", "", "saved content", "PowerShell", now, now, 9) { CanWrite = true } };
+            if (includeCreated && !FailCreate && Created.LastOrDefault() is { } created)
+                scripts.Add(new(73, created.Name, created.FolderPath ?? "/", created.Description ?? "", created.Content ?? "", created.ScriptType,
+                    now, now, 1) { CanWrite = true, Scope = created.Scope ?? ScriptDefinitionScope.Shared, TenantId = created.TenantId });
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(scripts) };
+        }
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { BaseAddress = new Uri("https://api.example.test") };
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Paths.Add(request.RequestUri!.AbsolutePath);
             if (request.Method == HttpMethod.Get)
             {
-                if (PendingList is null) return ListResponse();
+                if (request.RequestUri.AbsolutePath == "/api/v1/script-library/scopes")
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(new ScriptLibraryAccess(true, true, false, [])) };
+                if (PendingList is null || DelayedListStarted) return ListResponse(includeCreated: true);
                 DelayedListStarted = true;
                 return await PendingList.Task;
             }

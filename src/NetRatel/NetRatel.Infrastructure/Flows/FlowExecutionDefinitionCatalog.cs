@@ -1,3 +1,5 @@
+using NetRatel.Infrastructure.Services;
+using NetRatel.Application.Scripts;
 using System.Globalization;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
@@ -27,7 +29,7 @@ public sealed class FlowExecutionDefinitionCatalog(OrchestratorDbContext db, IFl
             ? await db.Jobs.AsNoTracking().Where(job => job.TenantId == tenantId && job.Id > after &&
                 (term == null || term == "" || job.Name.ToLower().Contains(term)))
                 .OrderBy(job => job.Id).Take(limit + 1).Select(job => new Row(job.Id, job.Name, job.AgentId, null)).ToArrayAsync(cancellationToken)
-            : await db.Scripts.AsNoTracking().Where(script => script.Id > after &&
+            : await db.CanonicalScripts(ScriptLibraryQuery.ForTenant(tenantId)).AsNoTracking().Where(script => script.Id > after &&
                 (term == null || term == "" || script.Name.ToLower().Contains(term)))
                 .OrderBy(script => script.Id).Take(limit + 1)
                 .Select(script => new Row(script.Id, script.Name, null, script.SourceRevision)).ToArrayAsync(cancellationToken);
@@ -55,7 +57,7 @@ public sealed class FlowExecutionDefinitionCatalog(OrchestratorDbContext db, IFl
         var rows = sourceKind == FlowExecutionSourceKind.Job
             ? await db.Jobs.AsNoTracking().Where(job => job.TenantId == tenantId && keys.Contains(job.Id))
                 .Select(job => new Row(job.Id, job.Name, null, null)).ToArrayAsync(cancellationToken)
-            : await db.Scripts.AsNoTracking().Where(script => keys.Contains(script.Id))
+            : await db.CanonicalScripts(ScriptLibraryQuery.ForTenant(tenantId)).AsNoTracking().Where(script => keys.Contains(script.Id))
                 .Select(script => new Row(script.Id, script.Name, null, script.SourceRevision)).ToArrayAsync(cancellationToken);
         return rows.Select(row => new FlowExecutionDefinitionOptionDto(sourceKind,
             new(selected[row.Id], row.Name, row.Revision?.ToString(CultureInfo.InvariantCulture)))).ToArray();
@@ -74,7 +76,7 @@ public sealed class FlowExecutionDefinitionCatalog(OrchestratorDbContext db, IFl
             if (row is null) return null;
             agentId = row.TargetJson is null && row.ExecutionPolicyJson is null ? row.AgentId : null;
         }
-        else if (!await db.Scripts.AsNoTracking().AnyAsync(script => script.Id == id, cancellationToken)) return null;
+        else if (!await db.CanonicalScripts(ScriptLibraryQuery.ForTenant(tenantId)).AsNoTracking().AnyAsync(script => script.Id == id, cancellationToken)) return null;
         var node = new FlowNodeDto(Guid.NewGuid(), sourceKind == FlowExecutionSourceKind.Job ? FlowNodeKind.RunJob :
             FlowNodeKind.RunLibraryScript, "Selected execution", new(0, 0))
         { ExecutionAction = new(sourceKind, new(definitionId)) { Target = agentId is { } target ? new(target) : null } };

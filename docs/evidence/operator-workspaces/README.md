@@ -32,3 +32,16 @@ opens the disclosure with the keyboard and checks the panel order at each width.
 | Scheduled | 10 | [Desktop](job-runs/run-inputs-10-1366-zoom100.png) |
 
 [Chromium fixture](../../../src/NetRatel/NetRatel.Web.PlaywrightTests/MultiNodeWorkspacesAcceptanceTests.cs) · [Scheduled job acceptance criteria](https://github.com/BostonTechnologies/netratel/issues/888)
+
+## Jobs and Script Library scopes
+
+The Chromium fixture used synthetic tenants, jobs, and scripts on both builds. The Jobs captures show the definition list before and the tenant and folder tree after. The Script Library captures show the same workspace with the new scope selector.
+
+| Workspace | Viewport | Before | After |
+| --- | --- | --- | --- |
+| Jobs | Desktop, 1366 × 768 | [Before](orchestration/before/jobs-definitions-1366x768-dark-dpr1.png) | [After](orchestration/after/jobs-definitions-1366x768-dark-dpr1.png) |
+| Jobs | Mobile, 390 × 844 | [Before](orchestration/before/jobs-definitions-390x844-dark-dpr1.png) | [After](orchestration/after/jobs-definitions-390x844-dark-dpr1.png) |
+| Script Library | Desktop, 1366 × 768 | [Before](orchestration/before/scripts-short-tree-1366x768-dark-dpr1.png) | [After](orchestration/after/scripts-short-tree-1366x768-dark-dpr1.png) |
+| Script Library | Mobile, 390 × 844 | [Before](orchestration/before/scripts-short-tree-390x844-dark-dpr1.png) | [After](orchestration/after/scripts-short-tree-390x844-dark-dpr1.png) |
+
+[Chromium fixtures](../../../src/NetRatel/NetRatel.Web.PlaywrightTests/OperatorWorkspacesResponsiveTests.cs) · [Jobs tree acceptance](https://github.com/BostonTechnologies/netratel/issues/1050) · [Script Library acceptance](https://github.com/BostonTechnologies/netratel/issues/1051)

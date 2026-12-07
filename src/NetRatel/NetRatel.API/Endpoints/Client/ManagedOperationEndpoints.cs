@@ -71,6 +71,8 @@ public static partial class ManagedOperationEndpoints
             var admitted = await admission.EvaluateAsync(descriptor, request, http, cancellationToken).ConfigureAwait(false);
             if (admitted.FailureCode is { } failure)
                 return Denied(failure);
+            if (descriptor.DurableConfirmation)
+                return await ConfirmDefinitionMutationAsync(descriptor, request, confirmed, http, admission, admitted, cancellationToken).ConfigureAwait(false);
             if (descriptor.Tool == "netratel_flows" && descriptor.Operation == "delete" && !confirmed)
             {
                 var previewOriginal = http.User;
@@ -122,6 +124,9 @@ public static partial class ManagedOperationEndpoints
     internal static Task<IResult> DispatchAsync(ManagedOperationDescriptor descriptor, JsonElement request,
         HttpContext http, CancellationToken ct, ManagedOperationAdmissionResult? admitted = null)
     {
+        if (descriptor.Tool == "netratel_scripts") return CanonicalScriptsAsync(descriptor, request, http, admitted, ct);
+        if (descriptor.Tool == "netratel_jobs" && descriptor.Operation.StartsWith("definition_", StringComparison.Ordinal))
+            return CanonicalJobsAsync(descriptor, request, http, ct);
         var tenant = request.GetProperty("tenantId").GetInt32();
         if (descriptor.Tool == "netratel_secrets")
             return VaultMetadataAsync(descriptor, tenant, request, http.RequestServices.GetRequiredService<NetRatel.Application.Secrets.ITenantSecretService>(), ct);

@@ -10,14 +10,23 @@
                               Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Required="true"
                               MaxLength="@ScriptLibraryPlacement.MaximumNameLength" Validation="@(new Func<string?, string?>(ValidateName))"
                               Disabled="_creating" data-testid="new-script-name" />
-                <MudSelect T="ScriptType?" Label="Script type" @bind-Value="Model.Type"
+                @if (Model.ScopeChoices.Count > 0)
+                {
+                    <MudAutocomplete T="ScriptScopeChoice" Label="Destination scope" Value="Model.Scope" ValueChanged="SelectScope"
+                                     SearchFunc="SearchScopes" ToStringFunc="@(scope => scope?.Name)" Variant="Variant.Outlined"
+                                     Margin="Margin.Dense" Disabled="_creating" Required="true" />
+                }
+                @if (!Model.IsCopy)
+                {
+                    <MudSelect T="ScriptType?" Label="Script type" @bind-Value="Model.Type"
                            Variant="Variant.Outlined" Margin="Margin.Dense" Required="true" Disabled="_creating"
                            data-testid="new-script-type">
-                    @foreach (var option in ScriptLibraryTypes.Options)
-                    {
-                        <MudSelectItem T="ScriptType?" Value="@option.Value">@option.Label</MudSelectItem>
-                    }
-                </MudSelect>
+                        @foreach (var option in ScriptLibraryTypes.Options)
+                        {
+                            <MudSelectItem T="ScriptType?" Value="@option.Value">@option.Label</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
                 <MudSwitch T="bool" @bind-Value="Model.UseNewFolder" Label="New folder / path" Color="Color.Primary"
                            Disabled="_creating" data-testid="new-script-new-folder" />
                 @if (Model.UseNewFolder)
@@ -42,6 +51,10 @@
                 }
                 <div class="new-script-placement" aria-live="polite" data-testid="new-script-placement">
                     <MudText Typo="Typo.caption">Placement</MudText>
+                    @if (Model.Scope is { } scope)
+                    {
+                        <MudText Typo="Typo.caption">@scope.Name</MudText>
+                    }
                     <MudText Typo="Typo.body2">@Model.PlacementPreview</MudText>
                 </div>
                 @if (_error is not null)
@@ -54,7 +67,7 @@
     <DialogActions>
         <MudButton Variant="Variant.Text" OnClick="Cancel" Disabled="_creating">Cancel</MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync" Disabled="_creating"
-                   data-testid="new-script-create">@(_creating ? "Creating…" : "Create")</MudButton>
+                   data-testid="new-script-create">@(Model.IsCopy ? "Copy" : "Create")</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -75,6 +88,17 @@
     private Task<IEnumerable<string>> SearchFolders(string? search, CancellationToken ct) =>
         Task.FromResult(Model.ExistingFolders.Where(folder => string.IsNullOrWhiteSpace(search)
             || FolderLabel(folder).Contains(search, StringComparison.OrdinalIgnoreCase)));
+
+    private Task<IEnumerable<ScriptScopeChoice>> SearchScopes(string? search, CancellationToken ct) =>
+        Task.FromResult(Model.ScopeChoices.Where(scope => string.IsNullOrWhiteSpace(search) || scope.Name.Contains(search, StringComparison.OrdinalIgnoreCase)));
+
+    private void SelectScope(ScriptScopeChoice? scope)
+    {
+        Model.Scope = scope;
+        if (scope is null || Model.FoldersForScope is null) return;
+        Model.ExistingFolders = Model.FoldersForScope(scope);
+        if (!Model.ExistingFolders.Contains(Model.Folder ?? "/", StringComparer.OrdinalIgnoreCase)) Model.Folder = "/";
+    }
 
     private static string FolderLabel(string? folder) => folder is null or "/" ? "/ (root)" : folder;
     private static string? ValidateName(string? name)

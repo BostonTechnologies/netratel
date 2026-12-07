@@ -163,6 +163,17 @@ internal static class JobsWorkspaceFixture
                 if (path.StartsWith("/api/v1/jobruns/9/steps/") && path.EndsWith("/logs"))
                     return Ok(new ExecutionLogDto("fixture-task", null, null, null, []));
                 if (path == "/api/v1/jobs") return Ok(new[] { _job });
+                if (path == "/api/v1/jobs/query")
+                {
+                    var filters = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(request.RequestUri.Query);
+                    var matches = (!filters.TryGetValue("tenantId", out var tenant) || tenant == _job.TenantId?.ToString()) &&
+                        (!filters.TryGetValue("search", out var search) || $"{_job.Name} {_job.FolderPath} {_job.Description}".Contains(search.ToString(), StringComparison.OrdinalIgnoreCase));
+                    var folders = matches ? new[] { new JobDefinitionFolderCount(_job.TenantId, _job.FolderPath, 1) } : [];
+                    var items = matches ? new[] { new JobDefinitionListItem(_job.Id, _job.TenantId, _job.FolderPath, _job.Name,
+                        _job.Description, _job.Schedule is { } savedSchedule ? savedSchedule.Activation == JobScheduleActivation.None
+                            ? JobScheduleActivation.Disabled : savedSchedule.Activation : JobScheduleActivation.None) } : [];
+                    return Ok(new JobDefinitionPage(items, folders, [new(3, "Visual fixture"), new(73, "Review fixture")], true, items.Length));
+                }
                 if (path == "/api/v1/jobruns/query")
                     return history is null
                         ? Ok(multiNode ? new PagedJobRunsDto([_run], 1) : new PagedJobRunsDto([], 0))

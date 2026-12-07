@@ -79,7 +79,7 @@ public sealed class JobTaskBridge
             {
                 var payload = JsonSerializer.Deserialize<ExecLibraryScriptPayload>(build.Invocation.Payload, DeserializeOptions)!;
                 var parameters = reviewedScript?.Parameters ?? await _scripts.GetParamsAsync((ulong)payload.ScriptId, cancellationToken);
-                var script = reviewedScript?.Script ?? await _scripts.GetAsync((ulong)payload.ScriptId, cancellationToken);
+                var script = reviewedScript?.Script ?? await _scripts.GetExecutionScriptAsync((ulong)payload.ScriptId, run.TenantId, cancellationToken);
                 if (script is null || script.SourceRevision != build.Invocation.ScriptRevision ||
                     !string.Equals(ComputeContentHash(script.Content), build.Invocation.ScriptContentHash, StringComparison.Ordinal))
                     return new(false, null, null, "The script source changed while preparing its execution snapshot.");
@@ -392,7 +392,7 @@ public sealed class JobTaskBridge
         payload.ScriptId = scriptId.Value;
         if (reviewedScript is not null && reviewedScript.Script.Id != (ulong)payload.ScriptId)
             return (false, default, "The job payload cannot select a different reviewed script.");
-        var script = reviewedScript?.Script ?? await _scripts.GetAsync((ulong)payload.ScriptId, cancellationToken).ConfigureAwait(false);
+        var script = reviewedScript?.Script ?? await _scripts.GetExecutionScriptAsync((ulong)payload.ScriptId, run.TenantId, cancellationToken).ConfigureAwait(false);
         if (script is null)
         {
             return (false, default, $"Script {payload.ScriptId} not found.");

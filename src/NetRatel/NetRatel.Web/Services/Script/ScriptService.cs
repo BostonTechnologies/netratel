@@ -35,16 +35,24 @@ public class ScriptService : IScriptLibraryService
         return await client.GetFromJsonAsync<ScriptModel>($"/api/v1/script-library/{id}", cancellationToken);
     }
 
-    public async Task<PagedResult<ScriptSummaryDto>> SearchAsync(
-        string? search = null,
-        int page = 1,
-        int pageSize = 25,
+    public async Task<PagedResult<ScriptSummaryDto>> SearchAsync(string? search = null, int page = 1, int pageSize = 25,
+        CancellationToken cancellationToken = default) =>
+        Search(await GetScriptsAsync(cancellationToken), search, page, pageSize);
+
+    public async Task<PagedResult<ScriptSummaryDto>> SearchForJobAsync(int? tenantId, string? search, int page, int pageSize,
         CancellationToken cancellationToken = default)
+    {
+        if (tenantId is null) return await SearchAsync(search, page, pageSize, cancellationToken);
+        using var client = CreateClient();
+        var rows = await client.GetFromJsonAsync<List<ScriptModel>>(
+            $"/api/v1/script-library?scope=tenant&tenantId={tenantId}&includeShared=true&metadataOnly=true", cancellationToken);
+        return Search(rows ?? [], search, page, pageSize);
+    }
+
+    private static PagedResult<ScriptSummaryDto> Search(IReadOnlyList<ScriptModel> scripts, string? search, int page, int pageSize)
     {
         var normalizedPage = Math.Max(page, 1);
         var normalizedPageSize = Math.Max(pageSize, 1);
-
-        var scripts = await GetScriptsAsync(cancellationToken).ConfigureAwait(false);
 
         IEnumerable<ScriptModel> filtered = scripts;
         if (!string.IsNullOrWhiteSpace(search))
@@ -116,7 +124,7 @@ public class ScriptService : IScriptLibraryService
             model.Name,
             model.Description,
             model.ScriptType,
-            tags);
+            tags) { Scope = model.Scope, TenantId = model.TenantId };
     }
 }
 
@@ -129,7 +137,11 @@ public record ScriptModel(
     string? ScriptType,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    long SourceRevision = 1);
+    long SourceRevision = 1)
+{
+    public ScriptDefinitionScope Scope { get; init; } = ScriptDefinitionScope.Shared;
+    public int? TenantId { get; init; }
+}
 
 public record ScriptCreateRequest(
     string Name,

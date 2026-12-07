@@ -223,13 +223,14 @@ public sealed partial class NetRatelCliTests
     }
 
     [Fact]
-    public void ScriptsCommand_Exposes_Only_SourceBacked_Reads()
+    public void ScriptsCommand_Exposes_SourceBacked_Reads_And_Scoped_Authoring()
     {
         var root = NetRatelCli.BuildRoot(new CliRuntime());
         var scripts = root.Children.OfType<System.CommandLine.Command>().Single(command => command.Name == "scripts");
 
         scripts.Children.OfType<System.CommandLine.Command>().Select(command => command.Name).Should().BeEquivalentTo(
-            ["list", "get", "params"]);
+            ["list", "get", "params", "shared-list", "shared-get", "shared-validate", "tenant-list", "tenant-get", "tenant-validate",
+                "shared-create", "shared-update", "shared-delete", "tenant-create", "tenant-update", "tenant-delete", "copy-to-tenant"]);
     }
 
     [Fact]

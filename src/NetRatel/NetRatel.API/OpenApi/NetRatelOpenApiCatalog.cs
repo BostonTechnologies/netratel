@@ -57,6 +57,7 @@ public static partial class NetRatelOpenApiCatalog
             ["TerminalSessionAccess"] = DefaultAuthenticatedSchemes,
             ["RemoteSupportOperator"] = DefaultAuthenticatedSchemes,
             ["ScriptEditor"] = DefaultAuthenticatedSchemes,
+            [ScriptLibraryAuthorization.PolicyName] = DefaultAuthenticatedSchemes,
             ["AuditReader"] = DefaultAuthenticatedSchemes,
             ["EventDeliveryManager"] = DefaultAuthenticatedSchemes,
             ["CommandOperator"] = DefaultAuthenticatedSchemes,

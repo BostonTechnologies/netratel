@@ -35,15 +35,17 @@ internal sealed partial class ManagedOperationAdmission(
     {
         if (!McpOperatorRuntimeEnvironment.TryResolve(environment, out var runtime, out var instance))
             return Denied("environment_not_supported");
-        var tenantId = request.GetProperty("tenantId").GetInt32();
+        var scopeTenant = descriptor.ControlPlane ? (int?)null : request.GetProperty("tenantId").GetInt32();
+        // The existing policy model uses zero for control-plane grants. The caller supplies no tenant in that scope.
+        var tenantId = scopeTenant.GetValueOrDefault();
         Guid? agentId = descriptor.AgentTarget ? request.GetProperty("agentId").GetGuid() : null;
-        var actor = await ResolveActorAsync(descriptor, tenantId, agentId, instance, http, cancellationToken).ConfigureAwait(false);
+        var actor = await ResolveActorAsync(descriptor, scopeTenant, agentId, instance, http, cancellationToken).ConfigureAwait(false);
         if (actor is null)
             return Denied("delegated_identity_invalid");
-        if (!await access.AuthorizeAsync(actor.User, descriptor.Permission, tenantId, cancellationToken).ConfigureAwait(false))
+        if (!await access.AuthorizeAsync(actor.User, descriptor.Permission, scopeTenant, cancellationToken).ConfigureAwait(false))
             return Denied("permission_denied");
         foreach (var permission in descriptor.AdditionalPermissions)
-            if (!await access.AuthorizeAsync(actor.User, permission, tenantId, cancellationToken).ConfigureAwait(false))
+            if (!await access.AuthorizeAsync(actor.User, permission, scopeTenant, cancellationToken).ConfigureAwait(false))
                 return Denied("permission_denied");
 
         var identity = actor.Identity ?? PermissionBoundIdentity(actor.User, descriptor);
@@ -71,9 +73,11 @@ internal sealed partial class ManagedOperationAdmission(
         else
         {
             var visible = await authority.HasTenantVisibilityAsync(runtime, principal, tenantId, cancellationToken).ConfigureAwait(false);
-            var exists = visible && await db.Tenants.AsNoTracking().AnyAsync(tenant => tenant.Id == tenantId, cancellationToken).ConfigureAwait(false);
+            var exists = visible && (descriptor.ControlPlane ||
+                await db.Tenants.AsNoTracking().AnyAsync(tenant => tenant.Id == tenantId, cancellationToken).ConfigureAwait(false));
             var operation = McpOperatorOperationCatalog.Find(descriptor.Tool, descriptor.Operation)!;
-            var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"tenant:{tenantId}")));
+            var scope = descriptor.ControlPlane ? "control-plane" : $"tenant:{tenantId}";
+            var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope)));
             decision = await authority.EvaluateAsync(new McpOperatorAccessRequest(runtime, principal, tenantId, null, null,
                 operation.OperationFamily, $"{descriptor.Tool}/{descriptor.Operation}", scopes, operation.ConfirmationClass,
                 actor.CorrelationId, actor.RequestId, digest, McpResource: actor.Resource, McpInstance: instance,
@@ -117,7 +121,7 @@ internal sealed partial class ManagedOperationAdmission(
             await authority.RecordAcceptedAsync(admitted.Decision!, admitted.ServicePrincipal!, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<ManagedOperationActor?> ResolveActorAsync(ManagedOperationDescriptor descriptor, int tenantId,
+    private async Task<ManagedOperationActor?> ResolveActorAsync(ManagedOperationDescriptor descriptor, int? tenantId,
         Guid? agentId, string instance, HttpContext http, CancellationToken cancellationToken)
     {
         if (http.TryGetMcpOperatorDelegation(out var delegation))

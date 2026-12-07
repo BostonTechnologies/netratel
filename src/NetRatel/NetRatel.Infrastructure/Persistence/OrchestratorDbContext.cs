@@ -1282,6 +1282,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             entity.Property(x => x.Content).IsRequired();
             entity.Property(x => x.ScriptType).IsRequired();
             entity.HasIndex(x => new { x.FolderPath, x.Name });
+            entity.HasIndex(x => new { x.TenantId, x.Id });
+            entity.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(x => x.CreatedAtUtc);
         });
 

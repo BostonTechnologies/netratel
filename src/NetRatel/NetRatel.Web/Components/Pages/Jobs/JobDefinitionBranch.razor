@@ -1,0 +1,41 @@
+@using NetRatel.Shared.Contracts.Jobs
+
+<li class="jobs-branch">
+    @if (!HideHeading)
+    {
+        <button type="button" class="jobs-branch-toggle" aria-expanded="@(IsExpanded ? "true" : "false")"
+                aria-controls="@_listId" aria-current="@(CurrentFolder == Folder.Key ? "location" : null)" @onclick="() => Toggle.InvokeAsync(Folder)">
+            <MudIcon Icon="@(IsExpanded ? Icons.Material.Filled.ExpandMore : Icons.Material.Filled.ChevronRight)" Size="Size.Small" />
+            <MudIcon Icon="@(Folder.IsTenant ? Icons.Material.Outlined.Business : Icons.Material.Outlined.Folder)" Size="Size.Small" />
+            <span class="jobs-branch-name">@Folder.Name</span>
+            <span class="jobs-branch-count">@Folder.Count</span>
+        </button>
+    }
+    <ul id="@_listId" hidden="@(!IsExpanded)" class="@(HideHeading || Depth >= 4 ? "jobs-branch-root" : "jobs-branch-children")">
+        @if (IsExpanded)
+        {
+            @foreach (var job in Folder.Jobs)
+            {
+                <li @key="job.Id">@JobRow(job)</li>
+            }
+            @foreach (var child in Folder.Children)
+            {
+                <JobDefinitionBranch @key="child.Key" Folder="child" Expanded="Expanded" Toggle="Toggle" JobRow="JobRow"
+                                     CurrentFolder="@CurrentFolder" Depth="@(Depth + 1)" />
+            }
+        }
+    </ul>
+</li>
+
+@code {
+    [Parameter, EditorRequired] public JobDefinitionFolder Folder { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlySet<string> Expanded { get; set; } = default!;
+    [Parameter, EditorRequired] public RenderFragment<JobDefinitionListItem> JobRow { get; set; } = default!;
+    [Parameter] public EventCallback<JobDefinitionFolder> Toggle { get; set; }
+    [Parameter] public bool HideHeading { get; set; }
+    [Parameter] public int Depth { get; set; }
+    [Parameter] public string? CurrentFolder { get; set; }
+
+    private readonly string _listId = $"jobs-folder-{Guid.NewGuid():N}";
+    private bool IsExpanded => HideHeading || Expanded.Contains(Folder.Key);
+}

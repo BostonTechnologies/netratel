@@ -28,6 +28,8 @@ public record NetRatelToolFailure(
     string Remediation)
 {
     public NetRatel.Shared.Contracts.Monitoring.MonitoringValidationIssue? Validation { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; init; }
 
     internal static NetRatelToolFailure From(string status, NetRatelToolError? error, string? tool = null, string? operation = null)
     {

@@ -2,6 +2,7 @@
 
 <MudDialog>
     <DialogContent>
+        <MudText Typo="Typo.body2">@ScopeName</MudText>
         <MudText Typo="Typo.body2">Current folder: @_currentFolder</MudText>
         <MudSwitch T="bool" @bind-Value="_newFolder" Label="New folder / path" Disabled="_moving" />
         @if (_newFolder)
@@ -31,6 +32,7 @@
 @code {
     [CascadingParameter] public IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public string CurrentFolder { get; set; } = "/";
+    [Parameter] public string? ScopeName { get; set; }
     [Parameter] public IReadOnlyList<string> ExistingFolders { get; set; } = [];
     [Parameter, EditorRequired] public Func<string, Task> MoveScript { get; set; } = default!;
     [Parameter] public Func<Task<string>>? ReloadSaved { get; set; }

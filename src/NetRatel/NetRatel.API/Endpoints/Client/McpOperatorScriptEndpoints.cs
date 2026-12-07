@@ -149,6 +149,7 @@ public static class McpOperatorScriptEndpoints
                 draft.TimeoutSeconds, draft.WorkingDirectory, draft.DeclaredSideEffects, draft.Parameters.Count,
                 context.Decision.MatchingPolicyIds.Single(), context.Decision.SelectedPolicyVersion!.Value, context.CorrelationId));
         }
+        catch (McpDefinitionValidationException error) { return Failure("script_invalid", context, error.Issue); }
         catch (ArgumentException) { return Failure("script_invalid", context); }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
     }
@@ -173,6 +174,7 @@ public static class McpOperatorScriptEndpoints
             }
             catch (McpDevelopmentScriptException denied) { return Failure(denied.Code, context); }
             catch (ScriptSourceConcurrencyException) { return Failure("script_source_revision_conflict", context); }
+            catch (McpDefinitionValidationException error) { return Failure("script_invalid", context, error.Issue); }
             catch (ArgumentException) { return Failure("script_invalid", context); }
             catch (JsonException) { return Failure("script_invalid", context); }
         }
@@ -200,6 +202,7 @@ public static class McpOperatorScriptEndpoints
                 draft.FolderPath is null ? action == "create" ? $"/mcp-operator/{tenantId}/" : null : NetRatel.Shared.Contracts.Scripts.ScriptLibraryPlacement.NormalizeFolder(draft.FolderPath), draft.ExpectedSourceRevision));
         }
         catch (McpOperatorScriptIntegrityException) { return Failure("script_integrity_invalid", context); }
+        catch (McpDefinitionValidationException error) { return Failure("script_invalid", context, error.Issue); }
         catch (ArgumentException) { return Failure("script_invalid", context); }
     }
 
@@ -223,6 +226,7 @@ public static class McpOperatorScriptEndpoints
             }
             catch (McpDevelopmentScriptException denied) { return Failure(denied.Code, context); }
             catch (ScriptSourceConcurrencyException) { return Failure("script_source_revision_conflict", context); }
+            catch (McpDefinitionValidationException error) { return Failure("script_invalid", context, error.Issue); }
             catch (ArgumentException) { return Failure("script_invalid", context); }
             catch (JsonException) { return Failure("script_invalid", context); }
         }
@@ -311,10 +315,10 @@ public static class McpOperatorScriptEndpoints
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "script_etag_mismatch", CancellationToken.None).ConfigureAwait(false);
             return Failure("script_etag_mismatch", context);
         }
-        catch (ArgumentException)
+        catch (ArgumentException error)
         {
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "script_invalid", CancellationToken.None).ConfigureAwait(false);
-            return Failure("script_invalid", context);
+            return Failure("script_invalid", context, (error as McpDefinitionValidationException)?.Issue);
         }
         catch (Exception)
         {
@@ -645,7 +649,7 @@ public static class McpOperatorScriptEndpoints
         return new(null!, null!, McpOperationAccessScopeNames.Canonical(access.RequiredScope), tenantId, agentId, operation, correlationId);
     }
 
-    private static IResult Failure(string code, McpOperatorScriptContext context)
+    private static IResult Failure(string code, McpOperatorScriptContext context, McpDefinitionValidationIssue? validation = null)
     {
         var status = code switch
         {
@@ -682,15 +686,16 @@ public static class McpOperatorScriptEndpoints
                 requiredScopes = new[] { context.RequiredScope },
                 requiredOperation = $"{Tool}/{context.Operation}",
                 target = code == "tenant_not_authorized" ? null : new { context.TenantId, context.AgentId },
-                remediation = code switch
+                remediation = validation?.Remediation ?? (code switch
                 {
                     "script_source_revision_conflict" => "Reload the canonical source, review its revision and content hash, and create a new preview before confirming.",
                     "script_source_in_use" => "Remove the script's job definition references before deleting it; existing history is retained.",
                     "development_environment_access_required" => "Canonical library access requires the server-admitted full Development environment grant.",
                     "local_operator_identity_not_allowed" => "Ask an API owner to allowlist this exact local OAuth client under both M2M and NetRatel:Mcp:LocalAgent, then review its scope and target policy.",
                     _ => "Review the script ownership, ETag, target policy, and active execution gateway when applicable."
-                }
+                })
             },
+            ["validation"] = validation,
             ["correlationId"] = context.CorrelationId
         });
     }

@@ -19,7 +19,7 @@ public static partial class NetRatelMcpToolDefinitions
         var options = new JsonSerializerOptions(ManagedOperationCatalog.JsonOptions)
         { TypeInfoResolver = resolver };
         var schema = options.GetJsonSchemaAsNode(type);
-        return InlineManagedSchema(schema, schema, new HashSet<string>(StringComparer.Ordinal)).AsObject();
+        return InlineManagedSchema(schema, schema, new HashSet<string>(StringComparer.Ordinal))!.AsObject();
     }
 
     private static void ExcludeSavedAccountSchemaFields(JsonTypeInfo typeInfo)
@@ -32,11 +32,15 @@ public static partial class NetRatelMcpToolDefinitions
 
     private static RequestDefinition ManagedRequestSchema(ManagedOperationDescriptor operation)
     {
-        var properties = new JsonObject
+        var properties = new JsonObject();
+        if (!operation.ControlPlane)
+            properties["tenantId"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1,
+                ["maximum"] = int.MaxValue, ["description"] = "Exact authorized tenant ID from tenant discovery." };
+        if (operation.DurableConfirmation)
         {
-            ["tenantId"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1,
-                ["maximum"] = int.MaxValue, ["description"] = "Exact authorized tenant ID from tenant discovery." }
-        };
+            properties["planToken"] = RequiredPatternString("planToken", "Plan token returned by the preview of this exact definition mutation.", "^[A-Za-z0-9_-]{32,128}$", 128).Schema;
+            properties["idempotencyKey"] = RequiredPatternString("idempotencyKey", "Idempotency key returned by the same preview.", "^[A-Za-z0-9_-]{32,128}$", 128).Schema;
+        }
         foreach (var name in operation.RequiredProperties.Where(name => name == "agentId" || name == operation.IdProperty))
             properties[name] = new JsonObject { ["type"] = "string", ["format"] = "uuid",
                 ["description"] = name == "agentId" ? "Persisted client UUID from this tenant, not its hostname." : "Exact object UUID from this tenant; use a new stable UUID when creating a rule/group." };

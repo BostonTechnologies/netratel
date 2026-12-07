@@ -151,11 +151,17 @@ public sealed class OperatorWorkspacesResponsiveTests(ClientsManagementBrowserFi
             await tree.GetByText("operations", new() { Exact = true }).ClickAsync();
             await page.GetByTestId("script-library-new").ClickAsync();
             var scriptName = page.GetByTestId("new-script-name");
-            await Assertions.Expect(page.GetByTestId("new-script-placement")).ToContainTextAsync("/operations/");
+            var placement = page.GetByTestId("new-script-placement");
+            await Assertions.Expect(placement).ToContainTextAsync("/operations/");
+            await page.GetByLabel("Destination scope", new() { Exact = true }).FillAsync("Shared");
+            await page.Locator(".mud-popover-open").GetByText("Shared / Generic", new() { Exact = true }).ClickAsync();
+            await Assertions.Expect(placement).ToContainTextAsync("Shared / Generic");
+
             await scriptName.FillAsync("Review script");
+            await Assertions.Expect(placement).ToContainTextAsync("/operations/Review script");
             await page.GetByTestId("new-script-new-folder").ClickAsync();
             await page.GetByTestId("new-script-folder-path").FillAsync("/operations/windows/");
-            await Assertions.Expect(page.GetByTestId("new-script-placement")).ToContainTextAsync("/operations/windows/");
+            await Assertions.Expect(placement).ToContainTextAsync("/operations/windows/Review script");
             await ReachableAsync(page.GetByTestId("new-script-create"), width, height);
             await CaptureAsync(page, $"scripts-new-{width}x{height}-{theme}-dpr{dpr}");
             await page.GetByTestId("new-script-create").ClickAsync();

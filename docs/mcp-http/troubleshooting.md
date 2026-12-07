@@ -13,7 +13,9 @@ If you are deciding between client and server modes or setting up a externally m
 5. **Discovery:** external OIDC only: fetch exact `/.well-known/oauth-protected-resource/mcp` and verify resource/authority. Local mode must not advertise OAuth metadata.
 6. **Authentication:** use an approved client to initialize with its proper HttpMcp-purpose credential or explicit OIDC token; check negotiated protocol/server information and errors.
 7. **Backend health:** invoke `netratel_health` with `operation: "get"` through the saved client. Its bounded component results distinguish API liveness/readiness from protected health-route authentication admission. A failed readiness probe retains the liveness result. This observation covers `HealthRead` routing/admission only; use `netratel_auth/status` for delegated authentication and a permitted tenant read for business admission.
-8. **Authorized read:** call `netratel_capabilities` with `operation: "get"` to inspect the catalog, then one permitted business read such as `netratel_clients` `get` for an approved tenant/AgentId. Use the returned closed schema, actual IDs and policy; success of the catalog call alone does not prove delegated tenant access.
+8. **Authorized read.** Call `netratel_capabilities` with `operation: "get"` to inspect the catalog, then make a permitted business read. For scoped orchestration, use `netratel_jobs/definition_get` for a known job and tenant or `netratel_scripts/shared_get` against a known Shared source. [Request shapes](../integrations/CLI_AND_MCP.md#scoped-jobs-and-script-library-definitions)
+
+After an upgrade, reconnect the HTTP integration or restart the process hosting stdio. Request a fresh `tools/list`, then compare the catalog revision and digest reported by `netratel_capabilities/status` with the upgraded host. Use `netratel_capabilities/schema` to confirm that the loaded schema includes `definition_get` and the applicable `shared_*` or `tenant_*` operations. Check a permitted resource read with the expected stable ID. Global search may return discovery metadata marked `metadata_only` under its separate policy.
 
 An unauthenticated route probe needs no secret:
 
@@ -36,6 +38,8 @@ Where the schema offers both forms, `tenantId: 17` and `tenantId: "17"` identify
 For `netratel_search`, omitted `q`, `q: ""` and whitespace-only `q` all mean an unfiltered bounded search. Nonempty Unicode text is retained. Explicit `offset: 0` and valid `false` values remain meaningful, and existing pagination limits and business admission still apply.
 
 ## Common failures
+
+For target-bound `script_invalid` and `job_invalid` responses, use the returned `definitionValidation.field`, code, remediation and correlation ID. `policy.maxScriptBytes` identifies the missing script-size bound. `policy.maxJobTargetCount` identifies the missing target-count bound. Compare the reviewed policy for the exact operation and target before resubmitting. Use `shared_validate` or `tenant_validate` when checking source bytes and SHA-256 alone. [Scoped definition operations](../integrations/CLI_AND_MCP.md#scoped-jobs-and-script-library-definitions)
 
 Local delegation errors include a bounded `failure.code`, `failure.layer`, `failure.retryable`, safe remediation and `correlationId`. `local_credential_permission_denied` identifies an active identity missing an application grant; check the capability's named permission and reviewed target. `local_delegation_target_invalid` requires correcting the published target shape. `local_delegation_binding_mismatch` requires refreshing the permitted persisted reference and target; ownership is never disclosed. Neither denial calls for credential replacement. Known previously issued executions distinguish `local_credential_expired` from `delegated_identity_revoked`; incoming unknown credentials do not disclose lifecycle details. Scope, role and missing/denied policy errors remain the receiving authority's separate classifications.
 

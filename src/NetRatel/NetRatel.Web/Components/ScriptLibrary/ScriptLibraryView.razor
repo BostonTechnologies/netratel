@@ -16,8 +16,8 @@
 <div class="script-library-shell">
     <div class="script-library-toolbar" data-testid="script-library-toolbar">
         <MudText Typo="Typo.h6">Script Library</MudText>
-        <MudText Typo="Typo.caption" Color="Color.Secondary">@(_loading ? "Loading…" : _loadFailed ? "Library refresh unavailable" : $"{_all.Count} shared script{(_all.Count == 1 ? string.Empty : "s")}")</MudText>
-        @if (!ReadOnly && AllowAdding)
+        <MudText Typo="Typo.caption" Color="Color.Secondary">@(_loading ? "Loading…" : _loadFailed ? "Library refresh unavailable" : $"{_all.Count} script{(_all.Count == 1 ? string.Empty : "s")}")</MudText>
+        @if (!ReadOnly && AllowAdding && _writableScopes.Count > 0)
         {
             <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
                        OnClick="NewScript" data-testid="script-library-new">New Script</MudButton>
@@ -25,6 +25,12 @@
         <MudTooltip Text="Refresh list">
             <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="ReloadAsync" aria-label="Refresh script library" />
         </MudTooltip>
+    </div>
+    <div class="script-library-scope">
+        <MudAutocomplete T="ScriptScopeChoice" Label="Scope" Value="_scope" ValueChanged="ChangeScopeAsync"
+                         SearchFunc="SearchScopesAsync" ToStringFunc="@(scope => scope?.Name)" MaxItems="null"
+                         Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(_fullScreenOpen || _draft?.Busy == true)"
+                         data-testid="script-library-scope" />
     </div>
     <div class="script-library-workspace @(ShowViewer ? string.Empty : "script-library-picker")" data-testid="script-library-workspace">
         <div class="script-library-tree-column">
@@ -95,7 +101,7 @@
 
     @if (ShowViewer)
     {
-        <div class="script-library-editor-column">
+        <div class="script-library-editor-column @(_current is null ? "script-library-editor-empty" : string.Empty)">
             <div class="script-library-panel script-library-editor-panel">
                 @if (_current is null)
                 {
@@ -103,7 +109,13 @@
                 }
                 else if (!_fullScreenOpen && _draft is not null)
                 {
-                    <ScriptEditorPane @key="_draft" Draft="_draft" CanEdit="@(AllowEditing && !ReadOnly)"
+                    @if (_current.Scope == ScriptDefinitionScope.Shared && !ReadOnly && _writableScopes.Any(scope => scope.TenantId.HasValue))
+                    {
+                        <div class="script-library-copy">
+                            <MudButton Size="Size.Small" StartIcon="@Icons.Material.Outlined.ContentCopy" OnClick="CopyToTenantAsync">Copy to Tenant</MudButton>
+                        </div>
+                    }
+                    <ScriptEditorPane @key="_draft" Draft="_draft" CanEdit="@(CanEdit(_current))" ScopeName="@ScopeName(_current.TenantId)"
                                       AutoFocus="_focusEditor" SaveRequested="Save" MoveRequested="MoveScript" DeleteRequested="DeleteCurrentScript"
                                       ToggleFullScreen="OpenFullScreen" />
                 }
@@ -122,7 +134,13 @@
     [Parameter] public string? FilterByType { get; set; }
     [Parameter] public string? InitialSearch { get; set; }
 
+    private static readonly ScriptScopeChoice Shared = new(ScriptDefinitionScope.Shared, null, "Shared / Generic");
+    private static readonly ScriptScopeChoice All = new(null, null, "All accessible scripts");
+    private IReadOnlyList<ScriptScopeChoice> _scopes = [];
+    private IReadOnlyList<ScriptScopeChoice> _writableScopes = [];
+    private ScriptScopeChoice? _scope;
     private readonly HashSet<string> _expanded = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _closedScopes = new(StringComparer.OrdinalIgnoreCase);
     private List<ScriptDto> _all = new();
     private List<ScriptTreeNode> _treeRoots = new();
     private List<TreeItemData<ScriptTreeNode>> _tree = new();
@@ -176,19 +194,26 @@
 
         try
         {
-            var scripts = await Api.ListAsync(token);
+            var access = await Api.GetScopesAsync(token);
+            if (_disposed || generation != _listGeneration) return;
+            ApplyScopes(access);
+            var scripts = _scope is null ? [] : await Api.ListAsync(_scope.Scope, _scope.TenantId, token);
             if (_disposed || generation != _listGeneration) return;
             _all = scripts;
             _loadFailed = false;
-            if (_current is not null && !IsDirty && _draft?.Busy != true && !_fullScreenOpen)
+            if (_current is not null)
             {
                 var refreshed = scripts.FirstOrDefault(script => script.Id == _current.Id);
-                if (refreshed is not null)
+                if (refreshed is null)
+                {
+                    _editorDialog?.Close();
+                    SelectNone();
+                }
+                else if (!IsDirty && _draft?.Busy != true && !_fullScreenOpen)
                 {
                     _current = refreshed;
                     _draft = new(refreshed);
                 }
-                else SelectNone();
             }
             _types = _all
                 .Select(s => s.ScriptType)
@@ -198,7 +223,7 @@
 
             RebuildTree();
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (Exception ex) when (!_disposed && generation == _listGeneration)
         {
             _loadFailed = true;
@@ -224,7 +249,9 @@
     private void RebuildTree(bool captureExpansion = true)
     {
         if (captureExpansion) UpdateExpandedSnapshot();
-        _treeRoots = ScriptTreeBuilder.Build(_all, _filterType, _search, _expanded);
+        _treeRoots = _scope == All
+            ? _scopes.Where(scope => scope.Scope.HasValue).Select(BuildScopeRoot).OfType<ScriptTreeNode>().ToList()
+            : ScriptTreeBuilder.Build(_all, _filterType, _search, _expanded, scopedExpansion: true);
         _tree = _treeRoots.Select(CreateTreeItemData).ToList();
 
         if (_current is not null)
@@ -246,34 +273,80 @@
         }
     }
 
+    private ScriptTreeNode? BuildScopeRoot(ScriptScopeChoice scope)
+    {
+        var children = ScriptTreeBuilder.Build(_all.Where(script => script.TenantId == scope.TenantId),
+            _filterType, _search, _expanded, scopedExpansion: true);
+        if (children.Count == 0) return null;
+        var root = new ScriptTreeNode
+        {
+            Name = scope.Name, TenantId = scope.TenantId, FullPath = "/", IsScope = true, IsFolder = true,
+            IsExpanded = !_closedScopes.Contains(ScriptTreeNode.ScopeKey(scope.TenantId, "/")),
+            ScriptCount = children.Sum(child => child.IsFolder ? child.ScriptCount : 1)
+        };
+        root.Children.AddRange(children);
+        return root;
+    }
+
     private void UpdateExpandedSnapshot()
     {
-        _expanded.Clear();
-        foreach (var item in _tree)
-        {
-            Capture(item);
-        }
-
-        void Capture(ITreeItemData<ScriptTreeNode> item)
-        {
-            if (item.Value is { } value)
-            {
-                value.IsExpanded = item.Expanded;
-                if (value.IsFolder && value.IsExpanded)
-                {
-                    _expanded.Add(value.FullPath);
-                }
-            }
-
-            if (item.Children is { Count: > 0 } children)
-            {
-                foreach (var child in children)
-                {
-                    Capture(child);
-                }
-            }
-        }
+        if (!string.IsNullOrWhiteSpace(_search)) return;
+        foreach (var node in _treeRoots.SelectMany(Flatten).Where(node => node.IsFolder))
+            RememberExpansion(node);
     }
+
+    private void RememberExpansion(ScriptTreeNode node)
+    {
+        if (node.IsScope)
+        {
+            if (node.IsExpanded) _closedScopes.Remove(node.ExpansionKey);
+            else _closedScopes.Add(node.ExpansionKey);
+        }
+        else if (node.IsExpanded) _expanded.Add(node.ExpansionKey);
+        else _expanded.Remove(node.ExpansionKey);
+    }
+
+    private void ApplyScopes(ScriptLibraryAccess access)
+    {
+        var tenants = access.Tenants.Select(tenant => new ScriptScopeChoice(ScriptDefinitionScope.Tenant, tenant.Id, tenant.Name)).ToArray();
+        var scopes = new List<ScriptScopeChoice>();
+        if (access.CanViewAll) scopes.Add(All);
+        if (access.CanReadShared) scopes.Add(Shared);
+        scopes.AddRange(tenants);
+        _scopes = scopes;
+        var writableTenantIds = access.Tenants.Where(tenant => tenant.CanWrite).Select(tenant => tenant.Id).ToHashSet();
+        _writableScopes = scopes.Where(scope => scope == Shared && access.CanWriteShared ||
+            scope.TenantId is { } id && writableTenantIds.Contains(id)).ToArray();
+        if (_scope is null || !_scopes.Contains(_scope))
+            _scope = access.CanViewAll ? All : tenants.FirstOrDefault() ?? _scopes.FirstOrDefault();
+    }
+
+    private Task<IEnumerable<ScriptScopeChoice>> SearchScopesAsync(string? search, CancellationToken ct) =>
+        Task.FromResult(_scopes.Where(scope => string.IsNullOrWhiteSpace(search) || scope.Name.Contains(search, StringComparison.OrdinalIgnoreCase)));
+
+    private async Task ChangeScopeAsync(ScriptScopeChoice? scope)
+    {
+        if (scope is null || scope == _scope || _disposed) return;
+        if (IsDirty && !await Confirm("Unsaved changes", "Discard changes and switch scope?")) return;
+        UpdateExpandedSnapshot();
+        _scope = scope;
+        _all = [];
+        _treeRoots = [];
+        _tree = [];
+        _selectedFolder = "/";
+        SelectNone();
+        await ReloadAsync();
+    }
+
+    private bool CanEdit(ScriptDto? script) => AllowEditing && !ReadOnly && script?.CanWrite == true &&
+        _writableScopes.Any(scope => scope.TenantId == script.TenantId);
+
+    private string ScopeName(int? tenantId) => tenantId is { } id
+        ? _scopes.FirstOrDefault(scope => scope.TenantId == id)?.Name ?? $"Tenant {id}" : Shared.Name;
+
+    private IReadOnlyList<string> FolderOptions(ScriptScopeChoice scope) => _all.Where(script => script.TenantId == scope.TenantId)
+        .SelectMany(script => ExistingFolderChain(script.FolderPath)).Append("/")
+        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static TreeItemData<ScriptTreeNode> CreateTreeItemData(ScriptTreeNode node)
     {
@@ -298,6 +371,8 @@
             return Icons.Material.Filled.InsertDriveFile;
         }
 
+        if (value.IsScope)
+            return value.TenantId.HasValue ? Icons.Material.Outlined.Business : Icons.Material.Outlined.Public;
         if (value.IsFolder)
         {
             return item.Expanded
@@ -308,12 +383,13 @@
         return value.Icon ?? Icons.Material.Filled.InsertDriveFile;
     }
 
-    private static void OnExpandedChanged(ITreeItemData<ScriptTreeNode> item, bool expanded)
+    private void OnExpandedChanged(ITreeItemData<ScriptTreeNode> item, bool expanded)
     {
         item.Expanded = expanded;
         if (item.Value is { } value)
         {
             value.IsExpanded = expanded;
+            if (value.IsFolder && string.IsNullOrWhiteSpace(_search)) RememberExpansion(value);
         }
     }
 
@@ -365,7 +441,7 @@
     private async Task Save()
     {
         var draft = _draft;
-        if (draft is null || !AllowEditing || ReadOnly || draft.Busy || _disposed) return;
+        if (draft is null || !CanEdit(draft.Saved) || draft.Busy || _disposed) return;
         var observed = draft.Saved;
         var submittedName = draft.Name;
         var content = draft.Content;
@@ -404,7 +480,8 @@
             var parameters = new DialogParameters<ScriptEditorDialog>
             {
                 { dialog => dialog.Draft, _draft },
-                { dialog => dialog.CanEdit, AllowEditing && !ReadOnly },
+                { dialog => dialog.CanEdit, CanEdit(_draft.Saved) },
+                { dialog => dialog.ScopeName, ScopeName(_draft.Saved.TenantId) },
                 { dialog => dialog.SaveRequested, EventCallback.Factory.Create(this, Save) },
                 { dialog => dialog.MoveRequested, EventCallback.Factory.Create(this, MoveScript) },
                 { dialog => dialog.DeleteRequested, new Func<Task<bool>>(DeleteCurrentScript) }
@@ -425,12 +502,14 @@
     private async Task MoveScript()
     {
         var draft = _draft;
-        if (draft is null || draft.Busy || !AllowEditing || ReadOnly || _disposed) return;
+        if (draft is null || draft.Busy || !CanEdit(draft.Saved) || _disposed) return;
         var observed = draft.Saved;
         var parameters = new DialogParameters<MoveScriptDialog>
         {
             { dialog => dialog.CurrentFolder, NormalizeFolder(observed.FolderPath) },
-            { dialog => dialog.ExistingFolders, _all.SelectMany(script => ExistingFolderChain(script.FolderPath)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() },
+            { dialog => dialog.ScopeName, ScopeName(observed.TenantId) },
+            { dialog => dialog.ExistingFolders, _all.Where(script => script.TenantId == observed.TenantId)
+                .SelectMany(script => ExistingFolderChain(script.FolderPath)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() },
             { dialog => dialog.ReloadSaved, new Func<Task<string>>(async () =>
                 {
                     var fresh = await Api.GetAsync(observed.Id, CancellationToken.None) ?? throw new InvalidOperationException("The saved script is no longer available. Your draft is retained.");
@@ -455,7 +534,7 @@
                         if (index >= 0) _all[index] = saved;
                         draft.AcceptPlacement(saved);
                         if (ReferenceEquals(_draft, draft)) _current = saved;
-                        foreach (var path in ScriptLibraryPlacement.FolderChain(folder)) _expanded.Add(path);
+                        foreach (var path in ScriptLibraryPlacement.FolderChain(folder)) _expanded.Add(ScriptTreeNode.ScopeKey(observed.TenantId, path));
                         _selectedFolder = folder;
                         RebuildTree(captureExpansion: false);
                         Snackbar.Add($"Moved to {folder}. Unsaved edits retained.", Severity.Success);
@@ -471,53 +550,81 @@
 
     private async Task NewScript()
     {
-        if (!AllowAdding || ReadOnly || _draft?.Busy == true || _fullScreenOpen || _disposed)
-        {
-            return;
-        }
-
+        if (!AllowAdding || ReadOnly || _writableScopes.Count == 0 || _draft?.Busy == true || _fullScreenOpen || _disposed) return;
         if (IsDirty && !await Confirm("Unsaved changes", "Discard changes when the new script is created?")) return;
+        var tenantId = _active?.TenantId ?? _scope?.TenantId;
+        var preferredScope = tenantId is not null ? _writableScopes.FirstOrDefault(scope => scope.TenantId == tenantId) : null;
+        var folderScope = preferredScope ?? (_active is not null ? Shared : _scope);
         var model = new NewScriptDialogModel
         {
+            Scope = preferredScope,
+            ScopeChoices = _writableScopes,
             Folder = _selectedFolder,
             Type = ScriptLibraryTypes.Find(_filterType)?.Value ?? ScriptType.PowerShell,
-            ExistingFolders = _all.SelectMany(script => ExistingFolderChain(script.FolderPath))
-                .Append("/").Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToList()
+            ExistingFolders = folderScope is { } scope ? FolderOptions(scope) : ["/"],
+            FoldersForScope = FolderOptions
         };
-        var parameters = new DialogParameters
-        {
-            ["Model"] = model,
-            ["CreateScript"] = new Func<CreateScriptRequest, Task<ulong>>(request => Api.CreateAsync(request, CancellationToken.None))
-        };
-        var dialog = await Dialogs.ShowAsync<NewScriptDialog>("New Script", parameters,
-            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = false, BackdropClick = false });
-        var result = await dialog.Result;
-        if (result is null || result.Canceled || result.Data is not ulong id || _disposed) return;
+        var id = await ShowCreationDialogAsync("New Script", model, request => Api.CreateAsync(request, CancellationToken.None));
+        if (id is { } createdId) await SelectCreatedAsync(createdId, model.Scope);
+    }
 
-        var request = model.ToRequest();
-        InvalidateListReads();
-        var created = new ScriptDto(id, request.Name, request.FolderPath, request.Description, request.Content,
-            request.ScriptType, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
-        _all.Add(created);
-        _types.Add(created.ScriptType!);
-        UpdateExpandedSnapshot();
-        foreach (var folder in ScriptLibraryPlacement.FolderChain(created.FolderPath)) _expanded.Add(folder);
-        // Make the just-created script visible even if the previous search/type
-        // hid its placement. Embedded fixed-type picker scope remains intact.
+    private async Task CopyToTenantAsync()
+    {
+        if (_current is not { Scope: ScriptDefinitionScope.Shared } source || _disposed || ReadOnly) return;
+        if (IsDirty && !await Confirm("Unsaved changes", "Copy the saved source and discard the open draft?")) return;
+        var destinations = _writableScopes.Where(scope => scope.TenantId.HasValue).ToArray();
+        if (destinations.Length == 0) return;
+        var preferred = destinations.Length == 1 ? destinations[0] : null;
+        var model = new NewScriptDialogModel
+        {
+            IsCopy = true,
+            Name = source.Name,
+            Folder = "/",
+            NewFolder = NormalizeFolder(source.FolderPath),
+            UseNewFolder = NormalizeFolder(source.FolderPath) != "/",
+            Scope = preferred,
+            ScopeChoices = destinations,
+            ExistingFolders = preferred is null ? ["/"] : FolderOptions(preferred),
+            FoldersForScope = FolderOptions
+        };
+        var id = await ShowCreationDialogAsync("Copy script to tenant", model, async request =>
+            (await Api.CopyToTenantAsync(source.Id, new(request.TenantId!.Value, source.SourceRevision, request.Name, request.FolderPath),
+                CancellationToken.None)).Id);
+        if (id is { } copiedId) await SelectCreatedAsync(copiedId, model.Scope);
+    }
+
+    private async Task<ulong?> ShowCreationDialogAsync(string title, NewScriptDialogModel model, Func<CreateScriptRequest, Task<ulong>> submit)
+    {
+        var parameters = new DialogParameters<NewScriptDialog>
+        {
+            { dialog => dialog.Model, model }, { dialog => dialog.CreateScript, submit }
+        };
+        var dialog = await Dialogs.ShowAsync<NewScriptDialog>(title, parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = false, BackdropClick = false });
+        return await dialog.Result is { Canceled: false, Data: ulong id } && !_disposed ? id : null;
+    }
+
+    private async Task SelectCreatedAsync(ulong id, ScriptScopeChoice? scope)
+    {
         _search = null;
         _filterType = string.IsNullOrWhiteSpace(FilterByType) ? null : FilterByType;
-        _current = created;
-        _selectedFolder = request.FolderPath!;
-        _draft = new(created);
+        if (_scope != All) _scope = scope;
+        await ReloadAsync();
+        if (_disposed || _all.FirstOrDefault(script => script.Id == id) is not { } script) return;
+        _current = script;
+        _selectedFolder = NormalizeFolder(script.FolderPath);
+        _draft = new(script);
         _focusEditor = ShowViewer;
+        foreach (var folder in ScriptLibraryPlacement.FolderChain(script.FolderPath))
+            _expanded.Add(ScriptTreeNode.ScopeKey(script.TenantId, folder));
+        _closedScopes.Remove(ScriptTreeNode.ScopeKey(script.TenantId, "/"));
         RebuildTree(captureExpansion: false);
-        Snackbar.Add("Script created.", Severity.Success);
     }
 
     private async Task<bool> DeleteCurrentScript()
     {
         var draft = _draft;
-        if (draft is null || !AllowEditing || ReadOnly || draft.Busy || _disposed) return false;
+        if (draft is null || !CanEdit(draft.Saved) || draft.Busy || _disposed) return false;
         var observed = draft.Saved;
         draft.Deleting = true;
         draft.Error = null;

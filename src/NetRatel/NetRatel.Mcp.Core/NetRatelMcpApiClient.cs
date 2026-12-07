@@ -29,6 +29,8 @@ public sealed class NetRatelMcpApiException(string code, string message, int sta
     public string? RemoteCode { get; } = remoteCode;
     public string? CorrelationId { get; init; }
     public NetRatel.Shared.Contracts.Monitoring.MonitoringValidationIssue? Validation { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; init; }
 }
 
 /// <summary>Raised by a host adapter when local operation input is invalid.</summary>

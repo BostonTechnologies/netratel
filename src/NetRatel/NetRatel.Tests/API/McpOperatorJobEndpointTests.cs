@@ -32,6 +32,7 @@ using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Operations;
+using NetRatel.Shared.Contracts.Jobs;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -48,6 +49,39 @@ public sealed class McpOperatorJobEndpointTests
     private const long MutationStepId = 701;
     private static readonly Guid MutationAgentId = Guid.Parse("965d8a10-b2aa-4f11-93c0-a4d2f3a400e0");
     private static string MutationRoot => $"/api/v2/mcp/operator/agents/42/{MutationAgentId:D}/jobs";
+
+    [Fact]
+    public async Task Production_create_preview_accepts_single_node_and_identifies_an_invalid_execution_policy()
+    {
+        await using var app = await BuildMutationAppAsync();
+        using var client = app.GetTestClient();
+        var draft = new McpOperatorJobDraft("disk-report", "/")
+        {
+            Target = new() { Source = JobTargetSource.ExplicitNodes, AgentIds = [MutationAgentId] },
+            ExecutionPolicy = new(1)
+        };
+        using var valid = await client.PostAsJsonAsync(MutationRoot + "/preview/create", new McpOperatorJobMutationRequest(Job: draft));
+        valid.StatusCode.Should().Be(HttpStatusCode.OK, await valid.Content.ReadAsStringAsync());
+
+        using var invalid = await client.PostAsJsonAsync(MutationRoot + "/preview/create",
+            new McpOperatorJobMutationRequest(Job: draft with { ExecutionPolicy = new(0) }));
+        invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var body = JsonDocument.Parse(await invalid.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("correlationId").GetString().Should().Be("definition-correlation");
+        var validation = body.RootElement.GetProperty("validation");
+        validation.GetProperty("field").GetString().Should().Be("job.executionPolicy");
+        validation.GetProperty("code").GetString().Should().Be("job_execution_policy_invalid");
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var policy = await db.McpOperatorPolicies.SingleAsync();
+        policy.ConstraintsJson = JsonSerializer.Serialize(new McpOperatorConstraints(MaxFanOut: 1), McpOperatorJsonContext.Default.McpOperatorConstraints);
+        await db.SaveChangesAsync();
+        using var denied = await client.PostAsJsonAsync(MutationRoot + "/preview/create", new McpOperatorJobMutationRequest(Job: draft));
+        denied.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var policyFailure = JsonDocument.Parse(await denied.Content.ReadAsStringAsync());
+        policyFailure.RootElement.GetProperty("validation").GetProperty("field").GetString().Should().Be("policy.maxJobTargetCount");
+        (await db.Jobs.CountAsync()).Should().Be(1);
+    }
 
     [Theory]
     [InlineData("create", false)]

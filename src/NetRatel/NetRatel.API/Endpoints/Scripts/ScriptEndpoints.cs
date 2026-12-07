@@ -1,22 +1,26 @@
 using System;
 using System.Linq;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using System.Security.Cryptography;
+using System.Text;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Application.Events;
 using NetRatel.Application.Scripts;
 using NetRatel.Shared.Contracts.Scripts;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.API.Endpoints;
 
-public static class ScriptEndpoints
+public static partial class ScriptEndpoints
 {
     public static IEndpointRouteBuilder MapScriptEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v1/script-library")
             .WithTags("Script Library")
-            .RequireAuthorization("ScriptEditor");
+            .RequireAuthorization(ScriptLibraryAuthorization.PolicyName);
 
         group.AddEndpointFilter(async (context, next) =>
         {
@@ -31,42 +35,64 @@ public static class ScriptEndpoints
             { return Results.BadRequest(new { code = "invalid_script_library_input", remediation = exception.Message }); }
         });
 
-        group.MapGet("/", async (IScriptService scripts, CancellationToken ct) =>
+        group.MapGet("/scopes", async (HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct) =>
         {
-            var payload = (await scripts.ListAsync(ct)).Select(MapResponse);
-            return Results.Ok(payload);
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            var read = await ScriptLibraryAuthorization.ReadAsync(http.User, access, write, ct);
+            var tenants = db.Tenants.AsNoTracking();
+            if (read.TenantIds is { } tenantIds) tenants = tenants.Where(tenant => tenantIds.Contains(tenant.Id));
+            var available = await tenants.OrderBy(tenant => tenant.Name).ThenBy(tenant => tenant.Id)
+                .Select(tenant => new { tenant.Id, tenant.Name }).ToArrayAsync(ct);
+            return Results.Ok(new ScriptLibraryAccess(read.IncludeShared, write.IncludeShared, read.TenantIds is null,
+                available.Select(tenant => new ScriptLibraryTenant(tenant.Id, tenant.Name, write.Contains(tenant.Id))).ToArray()));
         });
 
-        group.MapGet("/{id:long}", async (ulong id, IScriptService scripts, CancellationToken ct) =>
+        group.MapGet("/", async (HttpContext http, IEffectiveAccessService access, IScriptService scripts,
+            string? scope, int? tenantId, bool? includeShared, bool? metadataOnly, long? afterId, int? limit, CancellationToken ct) =>
         {
-            var script = await scripts.GetAsync(id, ct);
-            if (script is null)
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            var read = await ScriptLibraryAuthorization.ReadAsync(http.User, access, write, ct);
+            if (scope is null or "shared" && tenantId is null)
+                read = new(read.IncludeShared, []);
+            else if (scope == "tenant" && tenantId is > 0)
             {
-                return Results.NotFound();
+                if (!read.Contains(tenantId)) return Results.NotFound();
+                read = new(read.IncludeShared && includeShared == true, [tenantId.Value]);
             }
+            else if (scope != "all" || tenantId is not null)
+                return Results.BadRequest(new { code = "script_library_scope_invalid" });
 
-            return Results.Ok(MapResponse(script));
+            var rows = await scripts.ListLibraryAsync(read, afterId ?? 0, limit, ct);
+            return Results.Ok(rows.Select(script => MapResponse(script, write, metadataOnly != true)));
         });
 
-        group.MapGet("/{id:long}/params", async (ulong id, IScriptService scripts, CancellationToken ct) =>
+        group.MapGet("/{id:long}", async (ulong id, HttpContext http, IEffectiveAccessService access, IScriptService scripts, CancellationToken ct) =>
         {
-            var rows = (await scripts.GetParamsAsync(id, ct))
-                .Select(x => new
-                {
-                    x.Id,
-                    x.ScriptId,
-                    x.Name,
-                    x.Type,
-                    x.Required,
-                    x.Default,
-                    x.Description,
-                    x.OptionsJson
-                });
-            return Results.Ok(rows);
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            var read = await ScriptLibraryAuthorization.ReadAsync(http.User, access, write, ct);
+            var script = await scripts.GetLibraryScriptAsync(id, read, ct);
+            return script is null ? Results.NotFound() : Results.Ok(MapResponse(script, write));
         });
 
-        group.MapPost("/{id:long}/parse-manifest", async (ulong id, HttpContext ctx, IScriptService scripts, CancellationToken ct) =>
+        group.MapGet("/{id:long}/params", async (ulong id, HttpContext http, IEffectiveAccessService access, IScriptService scripts, CancellationToken ct) =>
         {
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            var read = await ScriptLibraryAuthorization.ReadAsync(http.User, access, write, ct);
+            if (await scripts.GetLibraryScriptAsync(id, read, ct) is null) return Results.NotFound();
+            return Results.Ok(await scripts.GetParamsAsync(id, ct));
+        });
+
+        group.MapPost("/validate", async (ValidateScriptSourceRequest request, int? tenantId, HttpContext http,
+            IEffectiveAccessService access, CancellationToken ct) =>
+        {
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            return write.Contains(tenantId) && tenantId is not <= 0 ? ValidateSource(request, http.TraceIdentifier) : Results.Forbid();
+        });
+
+        group.MapPost("/{id:long}/parse-manifest", async (ulong id, HttpContext ctx, IEffectiveAccessService access, IScriptService scripts, CancellationToken ct) =>
+        {
+            var write = await ScriptLibraryAuthorization.WriteAsync(ctx.User, access, ct);
+            if (await scripts.GetLibraryScriptAsync(id, write, ct) is null) return Results.NotFound();
             string? manifestRaw = null;
             long? expectedSourceRevision = null;
             if (ctx.Request.ContentLength > 0)
@@ -90,42 +116,72 @@ public static class ScriptEndpoints
 
         group.MapPost("/", async (
             [FromBody] CreateScriptRequest request,
-            IScriptService scripts,
+            HttpContext http, IEffectiveAccessService access, IScriptService scripts,
             IEventRecorder events,
             ICorrelationContext correlation,
             CancellationToken ct) =>
         {
+            if (!ValidScope(request)) return Results.BadRequest(new { code = "script_library_scope_invalid" });
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            if (!write.Contains(request.TenantId)) return Results.Forbid();
             var created = await scripts.CreateAsync(new CreateScriptCommand(
                 request.Name,
                 ScriptLibraryPlacement.NormalizeFolder(request.FolderPath),
                 request.Description,
                 request.Content,
                 request.ScriptType ?? string.Empty,
-                ManifestRaw: null), ct);
+                ManifestRaw: null) { TenantId = request.TenantId }, ct);
 
             await events.RecordAsync(new DomainEvent
             {
                 EventType = NetRatelEventTypes.Script.Created,
                 Source = "Orchestration",
                 CorrelationId = correlation.GetOrCreate(),
+                TenantId = created.TenantId?.ToString(),
                 EntityId = created.Id.ToString(),
                 Severity = "Info",
                 Message = $"Script {created.Id} created.",
                 Payload = new ScriptChangedPayload(created.Id, created.Name, created.ScriptType, Actor: null)
             }, ct);
-            return Results.Ok(new { id = created.Id });
+            return Results.Ok(new { id = created.Id, sourceRevision = created.SourceRevision });
+        });
+
+        group.MapPost("/{id:long}/copy-to-tenant", async (ulong id, CopySharedScriptRequest request,
+            HttpContext http, IEffectiveAccessService access, IScriptService scripts, IEventRecorder events, ICorrelationContext correlation, CancellationToken ct) =>
+        {
+            if (request.ExpectedSourceRevision <= 0) return RevisionRequired();
+            if (request.TenantId <= 0) return Results.BadRequest(new { code = "script_library_scope_invalid" });
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            if (!write.Contains(request.TenantId)) return Results.Forbid();
+            var read = await ScriptLibraryAuthorization.ReadAsync(http.User, access, write, ct);
+            if (!read.IncludeShared) return Results.NotFound();
+            var copy = await scripts.CopySharedAsync(id, request.TenantId, request.ExpectedSourceRevision, request.Name, request.FolderPath, ct);
+            if (copy is null) return Results.NotFound();
+            await events.RecordAsync(new DomainEvent
+            {
+                EventType = NetRatelEventTypes.Script.Created,
+                Source = "Orchestration",
+                CorrelationId = correlation.GetOrCreate(),
+                TenantId = copy.TenantId?.ToString(),
+                EntityId = copy.Id.ToString(),
+                Severity = "Info",
+                Message = $"Script {copy.Id} copied into its tenant library.",
+                Payload = new { ScriptId = copy.Id, SharedSourceId = id }
+            }, ct);
+            return Results.Created($"/api/v1/script-library/{copy.Id}", MapResponse(copy, write));
         });
 
         group.MapPut("/{id:long}", async (
             ulong id,
             [FromBody] UpdateScriptRequest request,
-            IScriptService scripts,
+            HttpContext http, IEffectiveAccessService access, IScriptService scripts,
             IEventRecorder events,
             ICorrelationContext correlation,
             CancellationToken ct) =>
         {
             if (request.ExpectedSourceRevision is not > 0) return RevisionRequired();
-            var before = await scripts.GetAsync(id, ct);
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            var before = await scripts.GetLibraryScriptAsync(id, write, ct);
             if (before is null)
             {
                 return Results.NotFound();
@@ -158,6 +214,7 @@ public static class ScriptEndpoints
                     EventType = NetRatelEventTypes.Script.Updated,
                     Source = "Orchestration",
                     CorrelationId = correlation.GetOrCreate(),
+                    TenantId = after.TenantId?.ToString(),
                     EntityId = after.Id.ToString(),
                     Severity = "Info",
                     Message = $"Script {after.Id} updated.",
@@ -170,12 +227,14 @@ public static class ScriptEndpoints
 
         group.MapDelete("/{id:long}", async (
             ulong id, long? expectedSourceRevision,
-            IScriptService scripts,
+            HttpContext http, IEffectiveAccessService access, IScriptService scripts,
             IEventRecorder events,
             ICorrelationContext correlation,
             CancellationToken ct) =>
         {
             if (expectedSourceRevision is not > 0) return RevisionRequired();
+            var write = await ScriptLibraryAuthorization.WriteAsync(http.User, access, ct);
+            if (await scripts.GetLibraryScriptAsync(id, write, ct) is null) return Results.NotFound();
             var existing = await scripts.DeleteAsync(id, expectedSourceRevision.Value, ct);
             if (existing is null)
             {
@@ -187,6 +246,7 @@ public static class ScriptEndpoints
                 EventType = NetRatelEventTypes.Script.Deleted,
                 Source = "Orchestration",
                 CorrelationId = correlation.GetOrCreate(),
+                TenantId = existing.TenantId?.ToString(),
                 EntityId = id.ToString(),
                 Severity = "Warning",
                 Message = $"Script {id} deleted.",
@@ -204,8 +264,22 @@ public static class ScriptEndpoints
         remediation = "Read the script and supply its observed sourceRevision."
     }, statusCode: StatusCodes.Status428PreconditionRequired);
 
-    private static ScriptResponse MapResponse(ScriptInfo script)
-        => new(script.Id, script.Name, script.FolderPath, script.Description, script.Content, script.ScriptType, script.CreatedAtUtc, script.UpdatedAtUtc, script.SourceRevision);
+    private static bool ValidScope(CreateScriptRequest request) => request.Scope switch
+    {
+        null or ScriptDefinitionScope.Shared => request.TenantId is null,
+        ScriptDefinitionScope.Tenant => request.TenantId is > 0,
+        _ => false
+    };
+
+    internal static ScriptResponse MapResponse(ScriptInfo script, ScriptLibraryQuery write, bool includeContent = true) =>
+        new(script.Id, script.Name, script.FolderPath, script.Description, includeContent ? script.Content : string.Empty,
+            script.ScriptType, script.CreatedAtUtc, script.UpdatedAtUtc, script.SourceRevision)
+        {
+            TenantId = script.TenantId,
+            Scope = script.TenantId is null ? ScriptDefinitionScope.Shared : ScriptDefinitionScope.Tenant,
+            CanWrite = write.Contains(script.TenantId),
+            ContentHash = includeContent ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(script.Content))) : null
+        };
 
     private static string NormalizeScriptType(string? scriptType)
     {

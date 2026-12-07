@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Options;
 using NetRatel.API.Services.Jobs;
+using NetRatel.Application.Jobs;
+using NetRatel.Application.Scripts;
 using NetRatel.Shared.Contracts.Jobs;
 using Xunit;
 
@@ -8,6 +10,33 @@ namespace NetRatel.Tests.API;
 public sealed class JobSchedulePolicyTests
 {
     private static readonly DateTimeOffset January = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Daily_Johannesburg_preview_projects_six_am_to_four_am_utc()
+    {
+        var preview = Preview("0 6 * * *", "Africa/Johannesburg", January);
+        Assert.Equal(January.AddHours(4), preview.NextOccurrences[0].Utc);
+        Assert.Equal(6, preview.NextOccurrences[0].Local.Hour);
+    }
+
+    [Fact]
+    public void Scheduled_source_fingerprint_requires_review_for_new_bytes_and_preserves_placement_moves()
+    {
+        var script = new ScriptInfo(16, "Disk check", "/Linux/", "", "printf check", null, "Bash", January, January);
+        var source = new PinnedJobScriptSnapshot(script, [], Hash(script.Content));
+        var job = new JobDefinitionInfo(23, "Daily check", "/Ops/", null, 7, "", January, January, JobScheduleSourcePin.Bind("{}", [source]));
+        var definition = new JobDefinitionDetails(job, [], []);
+        JobScheduleSourcePin.RequireMatches(new(definition,
+            [source with { Script = script with { FolderPath = "/Maintenance/", SourceRevision = 2 } }]));
+
+        var changed = source with { Script = script with { Content = "printf changed", SourceRevision = 2 }, ContentHash = Hash("printf changed") };
+        var error = Assert.Throws<JobTargetValidationException>(() => JobScheduleSourcePin.RequireMatches(new(definition, [changed])));
+        Assert.Equal("schedule_script_review_required", error.Code);
+        var reauthorized = definition with { Job = job with { OptionsJson = JobScheduleSourcePin.Bind(job.OptionsJson!, [changed]) } };
+        JobScheduleSourcePin.RequireMatches(new(reauthorized, [changed]));
+
+        static string Hash(string content) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+    }
 
     [Theory]
     [InlineData(JobSchedulePresets.Every30Seconds, 30)]

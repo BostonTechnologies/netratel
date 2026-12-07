@@ -28,6 +28,7 @@ public record JobDto(
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
+    public string? DefinitionRevision { get; init; }
 }
 
 
@@ -114,6 +115,7 @@ public record UpdateJobRequest(
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReauthorizeSchedule { get; init; }
+    public string? ExpectedDefinitionRevision { get; init; }
 
 }
 

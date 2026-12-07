@@ -298,36 +298,39 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
     {
         ArgumentNullException.ThrowIfNull(draft);
         ValidateDecision(decision, acceptedAudit);
-        if (draft.FolderPath is not null) ScriptLibraryPlacement.NormalizeFolder(draft.FolderPath);
+        if (draft.FolderPath is not null)
+        {
+            try { ScriptLibraryPlacement.NormalizeFolder(draft.FolderPath); }
+            catch (ArgumentException) { throw new McpDefinitionValidationException("script_folder_invalid"); }
+        }
         var constraints = decision.EffectiveConstraints!;
-        var name = NormalizeText(draft.Name, 120, "name");
-        var description = NormalizeText(draft.Description, 512, "description", allowEmpty: true);
+        var name = NormalizeText(draft.Name, 120, "script_name_invalid");
+        var description = NormalizeText(draft.Description, 512, "script_description_invalid", allowEmpty: true);
         var shell = NormalizeShell(draft.ShellType);
         var content = draft.Content ?? string.Empty;
-        var contentBytes = GetUtf8ByteCount(content, "content");
-        if (contentBytes is < 1 or > MaximumContentBytes || contentBytes > constraints.MaxScriptBytes ||
-            !IsSha256(draft.ContentHash) || !CryptographicOperations.FixedTimeEquals(
-                Encoding.ASCII.GetBytes(draft.ContentHash.ToUpperInvariant()),
-                Encoding.ASCII.GetBytes(Hash(content))))
-        {
-            throw new ArgumentException("Script content is invalid, too large, or does not match the supplied SHA-256 hash.", nameof(draft));
-        }
+        var contentBytes = GetUtf8ByteCount(content, "script_content_invalid");
+        if (contentBytes is < 1 or > MaximumContentBytes || contentBytes > constraints.MaxScriptBytes)
+            throw new McpDefinitionValidationException("script_content_invalid");
+        var contentHash = Hash(content);
+        if (!IsSha256(draft.ContentHash) || !CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(draft.ContentHash.ToUpperInvariant()), Encoding.ASCII.GetBytes(contentHash)))
+            throw new McpDefinitionValidationException("script_hash_mismatch");
         if (ContainsSecretLiteral(content))
-            throw new ArgumentException("Script content must use a named target-local secret reference instead of a secret literal.", nameof(draft));
+            throw new McpDefinitionValidationException("script_content_invalid");
         if (constraints.AllowedShells is not { Count: > 0 } || !constraints.AllowedShells.AllowsShell(shell))
-            throw new ArgumentException("The script shell is not policy allowlisted.", nameof(draft));
+            throw new McpDefinitionValidationException("script_shell_not_allowed");
 
         var timeout = draft.TimeoutSeconds;
         if (timeout is < 1 or > MaximumTimeoutSeconds || timeout > constraints.MaxCommandDurationSeconds)
-            throw new ArgumentException("The script timeout is outside the reviewed policy bound.", nameof(draft));
+            throw new McpDefinitionValidationException("script_timeout_invalid");
         var workingDirectory = NormalizeWorkingDirectory(draft.WorkingDirectory);
         if (constraints.WorkingDirectories is not { Count: > 0 } || !constraints.WorkingDirectories.AllowsWorkingDirectory(workingDirectory))
-            throw new ArgumentException("The script working directory is not policy allowlisted.", nameof(draft));
+            throw new McpDefinitionValidationException("script_working_directory_invalid");
 
         var parameters = ValidateParameters(draft.Parameters);
         var sideEffects = ValidateSideEffects(draft.DeclaredSideEffects);
         var manifest = NormalizeManifest(draft.ManifestJson);
-        return new PreparedDraft(name, description, shell, Hash(content), manifest, Hash(manifest ?? string.Empty), parameters, timeout, workingDirectory, sideEffects);
+        return new PreparedDraft(name, description, shell, contentHash, manifest, Hash(manifest ?? string.Empty), parameters, timeout, workingDirectory, sideEffects);
     }
 
     private static void ValidateDecision(McpOperatorDecision decision, McpOperatorAcceptedAudit acceptedAudit)
@@ -336,7 +339,6 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
         if (!decision.IsAllowed || decision.Request.Environment is not (McpOperatorEnvironment.Development or McpOperatorEnvironment.Production) ||
             decision.Request.TenantId <= 0 || decision.Request.AgentId is null || decision.Request.AgentId == Guid.Empty ||
             decision.MatchingPolicyIds.Count != 1 || decision.SelectedPolicyVersion is null || decision.EffectiveConstraints is null ||
-            decision.EffectiveConstraints.MaxScriptBytes is not > 0 || decision.EffectiveConstraints.MaxCommandDurationSeconds is not > 0 ||
             string.IsNullOrWhiteSpace(decision.Request.McpResource) || string.IsNullOrWhiteSpace(decision.Request.McpInstance) ||
             acceptedAudit.PolicyId != decision.MatchingPolicyIds[0] || acceptedAudit.TenantId != decision.Request.TenantId ||
             acceptedAudit.AgentId != decision.Request.AgentId ||
@@ -344,6 +346,10 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
         {
             throw new ArgumentException("The script write is not an allowed Production policy admission.");
         }
+        if (decision.EffectiveConstraints.MaxScriptBytes is not > 0)
+            throw new McpDefinitionValidationException("script_policy_size_required");
+        if (decision.EffectiveConstraints.MaxCommandDurationSeconds is not > 0)
+            throw new McpDefinitionValidationException("script_policy_duration_required");
     }
 
     private static McpOperatorAcceptedAudit AcceptedAuditForValidation(McpOperatorDecision decision) => new(
@@ -369,43 +375,44 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
     private static IReadOnlyList<McpOperatorScriptParameter> ValidateParameters(IReadOnlyList<McpOperatorScriptParameter>? parameters)
     {
         if (parameters is null || parameters.Count > MaximumParameters)
-            throw new ArgumentException("The script parameter schema is invalid.");
+            throw new McpDefinitionValidationException("script_parameters_invalid");
         var normalized = new List<McpOperatorScriptParameter>(parameters.Count);
         foreach (var parameter in parameters)
         {
-            var name = NormalizeIdentifier(parameter.Name, 64, "parameter name");
+            if (parameter is null) throw new McpDefinitionValidationException("script_parameters_invalid");
+            var name = NormalizeIdentifier(parameter.Name, 64, "script_parameters_invalid");
             var type = (parameter.Type ?? string.Empty).Trim().ToLowerInvariant();
             if (type is not ("string" or "integer" or "boolean" or "choice" or "secret_reference"))
-                throw new ArgumentException("The script parameter type is not supported.");
-            var description = parameter.Description is null ? null : NormalizeText(parameter.Description, 256, "parameter description", allowEmpty: true);
+                throw new McpDefinitionValidationException("script_parameters_invalid");
+            var description = parameter.Description is null ? null : NormalizeText(parameter.Description, 256, "script_parameters_invalid", allowEmpty: true);
             var defaultValue = parameter.DefaultValue;
             if (defaultValue is { Length: > 1024 } || defaultValue?.Any(char.IsControl) == true)
-                throw new ArgumentException("The script parameter default is invalid.");
+                throw new McpDefinitionValidationException("script_parameters_invalid");
             var options = parameter.Options ?? [];
             if (options.Count > 32 || options.Any(option => string.IsNullOrWhiteSpace(option) || option.Length > 128 || option.Any(char.IsControl)) ||
                 options.Distinct(StringComparer.Ordinal).Count() != options.Count)
             {
-                throw new ArgumentException("The script parameter choices are invalid.");
+                throw new McpDefinitionValidationException("script_parameters_invalid");
             }
             if (type == "choice" && options.Count == 0)
-                throw new ArgumentException("A choice parameter requires bounded options.");
+                throw new McpDefinitionValidationException("script_parameters_invalid");
             if (type == "secret_reference")
             {
                 if (defaultValue is not null || !IsIdentifier(parameter.SecretReference, 128))
-                    throw new ArgumentException("A secret parameter must contain only a named secret reference and no default value.");
+                    throw new McpDefinitionValidationException("script_parameters_invalid");
             }
             else if (parameter.SecretReference is not null)
             {
-                throw new ArgumentException("Only secret_reference parameters may carry a secret reference.");
+                throw new McpDefinitionValidationException("script_parameters_invalid");
             }
             else if (LooksSensitiveIdentifier(name) && (defaultValue is not null || options.Count > 0))
             {
-                throw new ArgumentException("Sensitive parameters must use secret_reference without a default or inline options.");
+                throw new McpDefinitionValidationException("script_parameters_invalid");
             }
             normalized.Add(new McpOperatorScriptParameter(name, type, parameter.Required, description, defaultValue, options.ToArray(), parameter.SecretReference));
         }
         if (normalized.Select(parameter => parameter.Name).Distinct(StringComparer.Ordinal).Count() != normalized.Count)
-            throw new ArgumentException("Script parameter names must be unique.");
+            throw new McpDefinitionValidationException("script_parameters_invalid");
         return normalized;
     }
 
@@ -415,7 +422,7 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
             sideEffects.Distinct().Count() != sideEffects.Count ||
             (sideEffects.Contains(McpOperatorScriptSideEffect.ReadOnly) && sideEffects.Count != 1))
         {
-            throw new ArgumentException("The script side-effect declaration is invalid.");
+            throw new McpDefinitionValidationException("script_side_effects_invalid");
         }
         return sideEffects.Order().ToArray();
     }
@@ -424,18 +431,18 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
     {
         if (string.IsNullOrWhiteSpace(manifest))
             return null;
-        if (GetUtf8ByteCount(manifest, "manifest") > 16 * 1024)
-            throw new ArgumentException("The script manifest is too large.");
+        if (GetUtf8ByteCount(manifest, "script_manifest_invalid") > 16 * 1024)
+            throw new McpDefinitionValidationException("script_manifest_invalid");
         try
         {
             using var document = JsonDocument.Parse(manifest);
             if (document.RootElement.ValueKind is not JsonValueKind.Object)
-                throw new ArgumentException("The script manifest must be a JSON object.");
+                throw new McpDefinitionValidationException("script_manifest_invalid");
             return JsonSerializer.Serialize(document.RootElement);
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
-            throw new ArgumentException("The script manifest is not valid JSON.", exception);
+            throw new McpDefinitionValidationException("script_manifest_invalid");
         }
     }
 
@@ -472,7 +479,7 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
     {
         var normalized = value?.Trim() ?? string.Empty;
         if (normalized.Length > maximum || normalized.Any(char.IsControl) || (!allowEmpty && normalized.Length == 0))
-            throw new ArgumentException($"The script {name} is invalid.");
+            throw new McpDefinitionValidationException(name);
         return normalized;
     }
 
@@ -480,7 +487,7 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
     {
         "sh" or "bash" => "sh",
         "powershell" or "pwsh" => "powershell",
-        _ => throw new ArgumentException("The script shell is not supported.")
+        _ => throw new McpDefinitionValidationException("script_shell_invalid")
     };
 
     private static string StoredScriptType(string shell) => shell == "sh" ? "bash" : "powershell";
@@ -489,14 +496,14 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
     {
         var normalized = value?.Trim() ?? string.Empty;
         if (normalized.Length is 0 or > 4096 || normalized.Any(char.IsControl))
-            throw new ArgumentException("The script working directory is invalid.");
+            throw new McpDefinitionValidationException("script_working_directory_invalid");
         return normalized;
     }
 
     private static string NormalizeIdentifier(string? value, int maximum, string name)
     {
         if (!IsIdentifier(value, maximum))
-            throw new ArgumentException($"The script {name} is invalid.");
+            throw new McpDefinitionValidationException(name);
         return value!;
     }
 
@@ -510,9 +517,9 @@ public sealed class McpOperatorScriptStore(OrchestratorDbContext db) : IMcpOpera
     private static int GetUtf8ByteCount(string value, string field)
     {
         try { return StrictUtf8.GetByteCount(value); }
-        catch (EncoderFallbackException exception)
+        catch (EncoderFallbackException)
         {
-            throw new ArgumentException($"The script {field} must be valid UTF-8 text.", exception);
+            throw new McpDefinitionValidationException(field);
         }
     }
 

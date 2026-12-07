@@ -121,6 +121,7 @@ GET,/api/v1/jobs,get_api_v1_jobs,Production,Jobs/Tasks,Jobs,Automation & Executi
 POST,/api/v1/jobs,post_api_v1_jobs,Production,Jobs/Tasks,Jobs,Automation & Execution,/api/v1/jobs,JobEndpoints
 DELETE,/api/v1/jobs/params/{id},delete_api_v1_jobs_params_id_long,Production,Jobs/Tasks,Jobs,Automation & Execution,/api/v1/jobs/params/{id:long},JobEndpoints
 PUT,/api/v1/jobs/params/{id},put_api_v1_jobs_params_id_long,Production,Jobs/Tasks,Jobs,Automation & Execution,/api/v1/jobs/params/{id:long},JobEndpoints
+GET,/api/v1/jobs/query,get_api_v1_jobs_query,Production,Jobs,Jobs,Automation & Execution,/api/v1/jobs/query,JobEndpoints
 POST,/api/v1/jobs/schedule/preview,post_api_v1_jobs_schedule_preview,Production,Jobs/Tasks,Jobs,Automation & Execution,/api/v1/jobs/schedule/preview,JobEndpoints
 DELETE,/api/v1/jobs/steps/{id},delete_api_v1_jobs_steps_id_long,Production,Jobs/Tasks,Jobs,Automation & Execution,/api/v1/jobs/steps/{id:long},JobEndpoints
 PUT,/api/v1/jobs/steps/{id},put_api_v1_jobs_steps_id_long,Production,Jobs/Tasks,Jobs,Automation & Execution,/api/v1/jobs/steps/{id:long},JobEndpoints
@@ -155,9 +156,12 @@ PUT,/api/v1/requests/{id}/complete,put_api_v1_requests_id_int_complete,Productio
 PUT,/api/v1/requests/{id}/fail,put_api_v1_requests_id_int_fail,Production,Authentication/Accounts,Requests,Automation & Execution,/api/v1/requests/{id:int}/fail,RequestEndpoints
 GET,/api/v1/script-library,get_api_v1_script_library,Production,Scripts/Commands,Script Library,Automation & Execution,/api/v1/script-library,ScriptEndpoints
 POST,/api/v1/script-library,post_api_v1_script_library,Production,Scripts/Commands,Script Library,Automation & Execution,/api/v1/script-library,ScriptEndpoints
+GET,/api/v1/script-library/scopes,get_api_v1_script_library_scopes,Production,Script Library,Script Library,Automation & Execution,/api/v1/script-library/scopes,ScriptEndpoints
+POST,/api/v1/script-library/validate,post_api_v1_script_library_validate,Production,Script Library,Script Library,Automation & Execution,/api/v1/script-library/validate,ScriptEndpoints
 DELETE,/api/v1/script-library/{id},delete_api_v1_script_library_id_long,Production,Scripts/Commands,Script Library,Automation & Execution,/api/v1/script-library/{id:long},ScriptEndpoints
 GET,/api/v1/script-library/{id},get_api_v1_script_library_id_long,Production,Scripts/Commands,Script Library,Automation & Execution,/api/v1/script-library/{id:long},ScriptEndpoints
 PUT,/api/v1/script-library/{id},put_api_v1_script_library_id_long,Production,Scripts/Commands,Script Library,Automation & Execution,/api/v1/script-library/{id:long},ScriptEndpoints
+POST,/api/v1/script-library/{id}/copy-to-tenant,post_api_v1_script_library_id_long_copy_to_tenant,Production,Script Library,Script Library,Automation & Execution,/api/v1/script-library/{id:long}/copy-to-tenant,ScriptEndpoints
 GET,/api/v1/script-library/{id}/params,get_api_v1_script_library_id_long_params,Production,Scripts/Commands,Script Library,Automation & Execution,/api/v1/script-library/{id:long}/params,ScriptEndpoints
 POST,/api/v1/script-library/{id}/parse-manifest,post_api_v1_script_library_id_long_parse_manifest,Production,Scripts/Commands,Script Library,Automation & Execution,/api/v1/script-library/{id:long}/parse-manifest,ScriptEndpoints
 GET,/api/v1/secrets,get_api_v1_secrets,Production,Authentication/Accounts,Secrets,Secrets & Execution Credentials,/api/v1/secrets,SecretEndpoints

@@ -27,7 +27,7 @@ public sealed class JobShellCompatibility(IJobTargetResolver targets, IAgentJobG
         foreach (var step in ExecutableSteps(definition))
         {
             var scriptId = ScriptId(step);
-            var script = scriptId is { } id ? await scripts.GetAsync(id, cancellationToken) : null;
+            var script = scriptId is { } id ? await scripts.GetExecutionScriptAsync(id, tenantId, cancellationToken) : null;
             if (GetRequirement(step, script) is { } requirement) requirements.Add(requirement);
         }
         if (requirements.Count == 0) return new(true, true);

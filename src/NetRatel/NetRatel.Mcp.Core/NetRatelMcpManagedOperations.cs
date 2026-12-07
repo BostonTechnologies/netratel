@@ -104,7 +104,9 @@ public sealed partial class NetRatelMcpOperationalTools
             return new(false, "failed", "The API did not return the expected authorized preview. Inspect current state before trying again.",
                 Error: new NetRatelToolError("invalid_api_response", false));
         return Confirmation(operation,
-            tool == "netratel_flows" && operation == "incident_deliveries_resolve"
+            descriptor.DurableConfirmation
+                ? "Review the scope, source or job revision, and payload. Confirm the same request with both opaque confirmation values from this preview."
+                : tool == "netratel_flows" && operation == "incident_deliveries_resolve"
                 ? "Review the per-item results. Copy the preview tokens for the eligible deliveries into the original request and confirm it with the same operation ID."
                 : $"Current permissions and MCP policy admit {tool}/{operation}. Review the arguments and repeat the unchanged request with confirm: true. No business state was changed.",
             descriptor.Tool == "netratel_flows" && descriptor.Operation == "delete"

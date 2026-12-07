@@ -10,6 +10,7 @@ using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Shared.Contracts.Services;
 using NetRatel.Shared.Contracts.Secrets;
 using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Contracts.Scripts;
 using NetRatel.Shared.Contracts.SoftwareInventory;
 
 namespace NetRatel.Shared.Operations;
@@ -20,6 +21,8 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
     bool Paged = false, bool ResourceKey = false, bool OffsetPaged = false,
     bool SequencePaged = false, bool ApprovalTarget = false, bool Searchable = false)
 {
+    public bool ControlPlane { get; init; }
+    public bool DurableConfirmation { get; init; }
     public McpOperationAccessScope Scope => Permission switch
     {
         "monitoring.manage" when Operation == "metrics_settings" => McpOperationAccessScope.Observe,
@@ -27,7 +30,9 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         "flow.execute" => McpOperationAccessScope.Execute,
         "sensor.run" => McpOperationAccessScope.Execute,
         "sensor.manage" or "sensor.target-policy.manage" => McpOperationAccessScope.Write,
+        "job.manage" when DurableConfirmation => McpOperationAccessScope.Write,
         "job.manage" when Tool == "netratel_jobs" && Mutation => McpOperationAccessScope.Execute,
+        "script.edit" when Mutation => McpOperationAccessScope.Write,
         "tenant.admin" => McpOperationAccessScope.Admin,
         "flow.delete" or "flow.edit" or "flow.publish" or "monitoring.manage" or "monitoring.ack" or
             "monitoring.clear" or "monitoring.bypass" => McpOperationAccessScope.Write,
@@ -35,7 +40,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
     };
 
     public IReadOnlyList<string> RequiredProperties =>
-        ["tenantId", .. AgentTarget ? new[] { "agentId" } : [],
+        [.. ControlPlane ? Array.Empty<string>() : ["tenantId"], .. AgentTarget ? new[] { "agentId" } : [],
             .. IdProperty is not null ? new[] { IdProperty } : [],
             .. ResourceKey ? new[] { "resourceKey" } : [],
             .. ApprovalTarget ? new[] { "callId" } : [],
@@ -44,7 +49,8 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
     public bool MonitoringQuery => Tool == "netratel_monitoring" && Operation is "series" or "events";
 
     public IReadOnlyList<string> AllowedProperties =>
-        [.. RequiredProperties, .. Paged ? new[] { "limit", "cursor" } : [], .. Searchable ? new[] { "search" } : [],
+        [.. RequiredProperties, .. DurableConfirmation ? new[] { "planToken", "idempotencyKey" } : [],
+            .. Paged ? new[] { "limit", "cursor" } : [], .. Searchable ? new[] { "search" } : [],
             .. OffsetPaged ? new[] { "skip" } : [], .. SequencePaged ? new[] { "after" } : [],
             .. MonitoringQuery ? new[] { "view", "clientId", "severity", "text", "fromUtc", "toExclusiveUtc", "sort" } : []];
 
@@ -56,6 +62,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         ("netratel_flows", "test_incident_connector") => ["flow.execute", "secret.use"],
         ("netratel_flows", "set_support_group") => ["flow.read", "secret.use"],
         ("netratel_secrets", "profiles") => ["secret.use", "execution.run-as"],
+        ("netratel_jobs", "definition_link_script") => ["script.execute"],
         _ => []
     };
 
@@ -101,6 +108,35 @@ public static class ManagedOperationCatalog
         new("netratel_jobs", "schedule_occurrences", "job.manage", false, false, typeof(JobScheduleHistoryRequest)),
         new("netratel_jobs", "schedule_update", "job.manage", true, false, typeof(ManagedJobScheduleUpdateRequest)),
         new("netratel_jobs", "schedule_activate", "job.manage", true, false, typeof(ManagedJobScheduleActivationRequest)),
+        new("netratel_jobs", "definition_list", "job.manage", false, false, typeof(JobDefinitionQuery)),
+        new("netratel_jobs", "definition_list_accessible", "job.manage", false, false, typeof(JobDefinitionQuery)) { ControlPlane = true },
+        new("netratel_jobs", "definition_get", "job.manage", false, false, typeof(JobDefinitionReadRequest)),
+        new("netratel_jobs", "definition_details", "job.manage", false, false, typeof(JobDefinitionReadRequest)),
+        new("netratel_jobs", "definition_create", "job.manage", true, false, typeof(CreateInertJobDefinitionRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_update_description", "job.manage", true, false, typeof(UpdateJobDefinitionDescriptionRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_update", "job.manage", true, false, typeof(ChangeJobDefinitionMetadataRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_duplicate", "job.manage", true, false, typeof(DuplicateJobDefinitionRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_target_set", "job.manage", true, false, typeof(SetJobDefinitionTargetRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_retire", "job.manage", true, false, typeof(RetireJobDefinitionRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_link_script", "job.manage", true, false, typeof(LinkJobLibraryScriptRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_step_update", "job.manage", true, false, typeof(ChangeJobDefinitionStepRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_step_delete", "job.manage", true, false, typeof(RemoveJobDefinitionStepRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_parameter_add", "job.manage", true, false, typeof(AddJobDefinitionParameterRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_parameter_update", "job.manage", true, false, typeof(ChangeJobDefinitionParameterRequest)) { DurableConfirmation = true },
+        new("netratel_jobs", "definition_parameter_delete", "job.manage", true, false, typeof(RemoveJobDefinitionParameterRequest)) { DurableConfirmation = true },
+        new("netratel_scripts", "shared_list", "script.edit", false, false, typeof(ScriptLibraryListRequest)) { ControlPlane = true },
+        new("netratel_scripts", "shared_get", "script.edit", false, false, typeof(ScriptLibraryReadRequest)) { ControlPlane = true },
+        new("netratel_scripts", "shared_validate", "script.edit", false, false, typeof(ValidateScriptSourceRequest)) { ControlPlane = true },
+        new("netratel_scripts", "tenant_list", "script.edit", false, false, typeof(ScriptLibraryListRequest)),
+        new("netratel_scripts", "tenant_get", "script.edit", false, false, typeof(ScriptLibraryReadRequest)),
+        new("netratel_scripts", "tenant_validate", "script.edit", false, false, typeof(ValidateScriptSourceRequest)),
+        new("netratel_scripts", "shared_create", "script.edit", true, false, typeof(CreateLibrarySourceRequest)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_scripts", "shared_update", "script.edit", true, false, typeof(UpdateLibrarySourceRequest)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_scripts", "shared_delete", "script.edit", true, false, typeof(DeleteLibrarySourceRequest)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_scripts", "tenant_create", "script.edit", true, false, typeof(CreateLibrarySourceRequest)) { DurableConfirmation = true },
+        new("netratel_scripts", "tenant_update", "script.edit", true, false, typeof(UpdateLibrarySourceRequest)) { DurableConfirmation = true },
+        new("netratel_scripts", "tenant_delete", "script.edit", true, false, typeof(DeleteLibrarySourceRequest)) { DurableConfirmation = true },
+        new("netratel_scripts", "copy_to_tenant", "script.edit", true, false, typeof(CopyLibrarySourceRequest)) { DurableConfirmation = true },
         new("netratel_software", "policy", "telemetry.read", false, false),
         new("netratel_software", "set_policy", "tenant.admin", true, false, typeof(SoftwareInventoryPolicy)),
         new("netratel_software", "status", "telemetry.read", false, true),
@@ -216,9 +252,14 @@ public static class ManagedOperationCatalog
             names.Except(descriptor.AllowedProperties, StringComparer.Ordinal).Any() ||
             descriptor.RequiredProperties.Except(names, StringComparer.Ordinal).Any())
             return Invalid("Supply only the properties in the selected operation schema, including every required property.", out error);
-        if (request.GetProperty("tenantId").ValueKind != JsonValueKind.Number ||
-            !request.GetProperty("tenantId").TryGetInt32(out var tenantId) || tenantId <= 0)
+        if (!descriptor.ControlPlane && (request.GetProperty("tenantId").ValueKind != JsonValueKind.Number ||
+            !request.GetProperty("tenantId").TryGetInt32(out var tenantId) || tenantId <= 0))
             return Invalid("tenantId must be a positive integer.", out error);
+        if (descriptor.DurableConfirmation)
+            foreach (var name in new[] { "planToken", "idempotencyKey" })
+                if (request.TryGetProperty(name, out var token) && (token.ValueKind != JsonValueKind.String ||
+                    token.GetString() is not { Length: >= 32 and <= 128 } opaque || !opaque.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_')))
+                    return Invalid("Supply the opaque confirmation values returned by the matching preview.", out error);
         foreach (var name in descriptor.RequiredProperties.Where(name => name == "agentId" || name == descriptor.IdProperty))
             if (request.GetProperty(name).ValueKind != JsonValueKind.String ||
                 !request.GetProperty(name).TryGetGuid(out var id) || id == Guid.Empty)

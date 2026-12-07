@@ -270,6 +270,8 @@ public sealed partial class NetRatelMcpOperationalTools
     [McpServerTool(UseStructuredContent = true), Description("Manage explicitly-owned script definitions. The policy-admitted V2 profile (explicitly enabled in Development and default in Production) provides list, get, params, validate, create, update, parse_manifest, run, and delete through target policy, a content-hash preview, explicit confirmation, idempotency, ETags, and immutable revision evidence. Production create/update accept optional folderPath for logical placement (omission preserves the destination on update). To move an existing owned script, get its definition, retain its reviewed content/parameters, supply folderPath and expectedSourceRevision together with expectedVersion, preview, then confirm the unchanged request. Development retains its isolated server-generated marker-script compatibility workflow.")]
     public Task<NetRatelToolResponse> netratel_scripts(string operation, JsonElement? request = null, bool confirm = false, CancellationToken cancellationToken = default)
     {
+        if (ManagedOperationCatalog.Find("netratel_scripts", operation) is not null)
+            return ManagedOperationAsync("netratel_scripts", operation, request, confirm, cancellationToken);
         if (UsesProductionOperatorRoutes)
         {
             return operation switch
@@ -3894,6 +3896,18 @@ public sealed partial class NetRatelMcpOperationalTools
                 {
                     FailureContext = new(safe.Code, "input", false, [], "not_available", null,
                         "The request was rejected before configuration was changed.", safe.Remediation) { Validation = safe }
+                }.WithFailureContext(tool, operation, correlationId: exception.CorrelationId);
+            }
+            if (tool is "netratel_scripts" or "netratel_jobs" && exception.StatusCode == 400 &&
+                exception.DefinitionValidation is { } definition &&
+                McpDefinitionValidationIssue.FromCode(definition.Code) is { } safeDefinition)
+            {
+                var code = exception.RemoteCode is "job_invalid" or "script_invalid" ? exception.RemoteCode : safeDefinition.Code;
+                return new NetRatelToolResponse(false, "invalid_request", "The definition did not pass validation.",
+                    Error: new NetRatelToolError(code, false, 400))
+                {
+                    FailureContext = new(code, "input", false, [], "not_available", null,
+                        "Validation failed before the definition was saved.", safeDefinition.Remediation) { DefinitionValidation = safeDefinition }
                 }.WithFailureContext(tool, operation, correlationId: exception.CorrelationId);
             }
             if (tool == "netratel_marker_jobs" &&

@@ -402,6 +402,7 @@
     [Parameter] public ulong? JobId { get; set; }
     [Parameter] public ulong? CloneFromJobId { get; set; }
     [Parameter] public string? SuggestedFolder { get; set; }
+    [Parameter] public int? SuggestedTenantId { get; set; }
 
     private ulong? _jobId;
     private bool _isSaving;
@@ -542,7 +543,7 @@
         }
         else
         {
-            TryPreselectTenantAndFolderFromSuggestedPath();
+            PreselectTenantAndFolder();
         }
         _savedDefinition = DefinitionSnapshot;
         _isLoading = false;
@@ -752,30 +753,31 @@
         var normalized = NormalizeFolder(folderPath);
         var tenantRoot = NormalizeFolder($"/{tenantName}/");
 
-        if (!normalized.StartsWith(tenantRoot, StringComparison.OrdinalIgnoreCase))
-            return string.Empty;
-
-        var remainder = normalized[tenantRoot.Length..].Trim('/');
+        var remainder = normalized.StartsWith(tenantRoot, StringComparison.OrdinalIgnoreCase)
+            ? normalized[tenantRoot.Length..] : normalized;
         return NormalizeSubfolder(remainder);
     }
 
-    private string EffectiveFolderPath =>
-        _selectedTenant is null ? "/" : BuildTenantLockedFolder(_selectedTenant.Name, _folderSubfolder);
+    private string EffectiveFolderPath
+    {
+        get
+        {
+            if (_selectedTenant is null) return "/";
+            if (!_folderSubfolderOverridden)
+            {
+                if (_definitionOrigin?.TenantId == _selectedTenant.Id) return _definitionOrigin.FolderPath;
+                if (SuggestedTenantId == _selectedTenant.Id && _suggestedFolderNormalized is { } folder) return folder;
+            }
+            return BuildTenantLockedFolder(_selectedTenant.Name, _folderSubfolder);
+        }
+    }
 
     private string EffectiveFolderPathLabel =>
         _selectedTenant is null ? "(select a tenant)" : EffectiveFolderPath;
 
-    private void TryPreselectTenantAndFolderFromSuggestedPath()
+    private void PreselectTenantAndFolder()
     {
-        if (string.IsNullOrWhiteSpace(_suggestedFolderNormalized))
-            return;
-
-        var segments = _suggestedFolderNormalized.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 0)
-            return;
-
-        var tenantName = segments[0];
-        var tenant = _tenants.FirstOrDefault(t => string.Equals(t.Name, tenantName, StringComparison.OrdinalIgnoreCase));
+        var tenant = _tenants.FirstOrDefault(t => t.Id == SuggestedTenantId);
         if (tenant is null)
             return;
 
@@ -805,7 +807,10 @@
                  _validationMessage = "Please select a Tenant.";
                  return;
             }
-            try { _target.Validate(); CurrentExecutionPolicy.Validate(); }
+            var inert = !_scheduleEnabled && _target is { Source: JobTargetSource.ExplicitNodes, AgentIds.Count: 0 } &&
+                _definitionOrigin?.Target is null && _definitionOrigin?.AgentId is null;
+            var target = inert ? null : _target;
+            try { target?.Validate(); CurrentExecutionPolicy.Validate(); }
             catch (ArgumentException error) { _validationMessage = error.Message; _detailsTab = 1; return; }
             if (_scheduleEnabled && _target.Source == JobTargetSource.RuntimeInput && _target.RuntimeInput?.DefaultValues is not { Count: > 0 })
             {
@@ -835,7 +840,7 @@
                     HardTimeoutSeconds: EffectiveHardTimeoutSeconds,
                     Schedule: null,
                     AgentId: finalAgentId,
-                    Environment: _environment) { Target = _target, ExecutionPolicy = CurrentExecutionPolicy };
+                    Environment: _environment) { Target = target, ExecutionPolicy = CurrentExecutionPolicy };
                 job = await JobApi.CreateJobAsync(req);
                 if (job.Id == 0) throw new InvalidOperationException("The server did not return a saved job ID.");
                 _jobId = job.Id;
@@ -885,8 +890,8 @@
                     HardTimeoutSeconds: EffectiveHardTimeoutSeconds,
                     Schedule: schedule,
                     AgentId: PreserveLegacyTarget ? _definitionOrigin!.AgentId : finalAgentId,
-                    Environment: _environment) { Target = PreserveLegacyTarget ? null : _target, ExecutionPolicy = UpdatedExecutionPolicy,
-                    ReauthorizeSchedule = _reauthorizeSchedule };
+                    Environment: _environment) { Target = PreserveLegacyTarget ? null : target, ExecutionPolicy = UpdatedExecutionPolicy,
+                    ReauthorizeSchedule = _reauthorizeSchedule, ExpectedDefinitionRevision = _definitionOrigin?.DefinitionRevision };
                 job = await JobApi.UpdateJobAsync(_jobId.Value, req);
                 _savedDefinition = DefinitionSnapshot;
                 _savedJob = job;
@@ -995,6 +1000,7 @@
             var steps = (await JobApi.GetJobStepsAsync(jobId)).OrderBy(s => s.Ordinal).ToList();
             _params = parameters;
             _steps = steps;
+            await ObserveDetailsRevisionAsync(jobId);
             await LoadScriptSummariesAsync();
             _detailsLoadFailed = false;
         }
@@ -1003,6 +1009,19 @@
             _detailsLoadFailed = true;
             throw;
         }
+    }
+
+    private async Task ObserveDetailsRevisionAsync(ulong jobId)
+    {
+        if (_definitionOrigin is not { DefinitionRevision: not null } original ||
+            await JobApi.GetJobAsync(jobId, _disposeCts.Token) is not { } current) return;
+        if (ComparableDefinition(original) == ComparableDefinition(current))
+            _definitionOrigin = original with { DefinitionRevision = current.DefinitionRevision };
+
+        static string ComparableDefinition(JobDto job) => System.Text.Json.JsonSerializer.Serialize(job with
+        {
+            DefinitionRevision = null, UpdatedAtMicros = 0, StepSummary = null, TenantDisplayName = null, ClientDisplayName = null
+        });
     }
 
     private bool CanModifyParam(JobParamDto param) => !_detailsLoadFailed && _jobId == param.JobId;
@@ -1054,7 +1073,11 @@
             // so the provider can restore it when that dialog closes.
             var dialog = await DialogService.ShowAsync<ParamEditDialog>(param is null ? "Add parameter" : "Edit parameter", parameters, ParameterDialogOptions);
             var result = await dialog.Result;
-            if (result is { Canceled: false, Data: JobParamDto saved }) UpsertParameter(saved);
+            if (result is { Canceled: false, Data: JobParamDto saved })
+            {
+                UpsertParameter(saved);
+                await ObserveDetailsRevisionAsync(_jobId.Value);
+            }
         }
         catch { Snackbar.Add("The parameter editor could not be opened. Try again.", Severity.Error); }
         finally { _parameterDialogOpen = false; _parameterFocusId = param?.Id; _restoreParameterFocus = true; }
@@ -1065,7 +1088,7 @@
         if (_jobId is null || _detailsLoadFailed) return;
         var jobId = _jobId.Value;
 
-        var parameters = new DialogParameters { ["JobId"] = jobId, ["JobParams"] = _params };
+        var parameters = new DialogParameters { ["JobId"] = jobId, ["JobParams"] = _params, ["TenantId"] = _savedJob?.TenantId };
         var dialog = await DialogService.ShowAsync<StepEditDialog>("Add Step", parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
         var result = await dialog.Result;
         if (result is not null && !result.Canceled) await RefreshDetailsAsync(jobId);
@@ -1076,7 +1099,7 @@
         if (!CanModifyStep(step)) return;
         var jobId = _jobId.Value;
 
-        var parameters = new DialogParameters { ["JobId"] = jobId, ["ExistingStep"] = step, ["JobParams"] = _params };
+        var parameters = new DialogParameters { ["JobId"] = jobId, ["ExistingStep"] = step, ["JobParams"] = _params, ["TenantId"] = _savedJob?.TenantId };
         var dialog = await DialogService.ShowAsync<StepEditDialog>("Edit Step", parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
         var result = await dialog.Result;
         if (result is not null && !result.Canceled) await RefreshDetailsAsync(jobId);
@@ -1131,7 +1154,7 @@
             if (_scriptSummaries.ContainsKey(id)) continue;
             try
             {
-                var script = await ScriptLibrary.GetByIdAsync(id, _disposeCts.Token);
+                var script = await ScriptLibrary.GetForJobAsync(id, _savedJob?.TenantId, _disposeCts.Token);
                 if (script is not null) _scriptSummaries[id] = script;
             }
             catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested) { return; }

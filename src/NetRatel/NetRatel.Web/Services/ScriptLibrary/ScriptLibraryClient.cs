@@ -17,11 +17,31 @@ public class ScriptLibraryClient
 
     private HttpClient Api => _http.CreateClient("OrchestratorApi");
 
-    public async Task<List<ScriptDto>> ListAsync(CancellationToken ct)
+    public Task<List<ScriptDto>> ListAsync(CancellationToken ct) => ListAsync(ScriptDefinitionScope.Shared, null, ct);
+
+    public async Task<List<ScriptDto>> ListAsync(ScriptDefinitionScope? scope, int? tenantId, CancellationToken ct)
     {
-        using var resp = await Api.GetAsync("/api/v1/script-library", ct);
+        var query = scope switch
+        {
+            ScriptDefinitionScope.Shared => "scope=shared",
+            ScriptDefinitionScope.Tenant => $"scope=tenant&tenantId={tenantId}",
+            _ => "scope=all"
+        };
+        using var resp = await Api.GetAsync("/api/v1/script-library?" + query, ct);
         await EnsureJsonAsync(resp);
         return (await resp.Content.ReadFromJsonAsync<List<ScriptDto>>(cancellationToken: ct)) ?? new();
+    }
+
+    public async Task<ScriptLibraryAccess> GetScopesAsync(CancellationToken ct) =>
+        await Api.GetFromJsonAsync<ScriptLibraryAccess>("/api/v1/script-library/scopes", ct)
+        ?? throw new InvalidOperationException("Script library scopes are unavailable.");
+
+    public async Task<ScriptDto> CopyToTenantAsync(ulong id, CopySharedScriptRequest request, CancellationToken ct)
+    {
+        using var response = await Api.PostAsJsonAsync($"/api/v1/script-library/{id}/copy-to-tenant", request, ct);
+        await EnsureSuccessJsonOrNoContentAsync(response);
+        return await response.Content.ReadFromJsonAsync<ScriptDto>(cancellationToken: ct)
+            ?? throw new InvalidOperationException("The copy was saved without script details. Refresh the tenant library.");
     }
 
     public async Task<ScriptDto?> GetAsync(ulong id, CancellationToken ct)

@@ -12,6 +12,8 @@ public sealed class AgentClientRemoteException(string code, string message, int 
     public string? ResponseBody { get; } = responseBody;
     public string? RemoteCode { get; } = remoteCode;
     public NetRatel.Shared.Contracts.Monitoring.MonitoringValidationIssue? Validation { get; } = statusCode == 400 ? AgentClientRemoteError.ExtractMonitoringValidation(responseBody) : null;
+    public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; } = statusCode == 400
+        ? AgentClientRemoteError.ExtractDefinitionValidation(responseBody, remoteCode) : null;
     public string? CorrelationId { get; } = AgentClientRemoteError.ExtractSafeCorrelationId(responseBody);
 }
 
@@ -30,6 +32,20 @@ internal static class AgentClientRemoteError
                 !validation.TryGetProperty("code", out var issueCode) || issueCode.ValueKind != JsonValueKind.String ||
                 !validation.TryGetProperty("field", out var field) || field.ValueKind != JsonValueKind.String) return null;
             return NetRatel.Shared.Contracts.Monitoring.MonitoringValidationErrors.FromWire(issueCode.GetString(), field.GetString());
+        }
+        catch (JsonException) { return null; }
+    }
+
+    internal static NetRatel.Shared.Operations.McpDefinitionValidationIssue? ExtractDefinitionValidation(string? body, string? remoteCode)
+    {
+        if (remoteCode is not ("job_invalid" or "script_invalid") || string.IsNullOrWhiteSpace(body) || body.Length > 4096)
+            return null;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("validation", out var validation) && validation.ValueKind == JsonValueKind.Object
+                ? NetRatel.Shared.Operations.McpDefinitionValidationIssue.FromCode(SafeCode(validation)) : null;
         }
         catch (JsonException) { return null; }
     }

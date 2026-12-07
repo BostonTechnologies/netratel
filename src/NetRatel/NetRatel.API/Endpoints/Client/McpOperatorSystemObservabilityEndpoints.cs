@@ -97,7 +97,8 @@ public static class McpOperatorSystemObservabilityEndpoints
             switch (kind)
             {
                 case "scripts":
-                    var query = db.Scripts.AsNoTracking();
+                    var query = NetRatel.Infrastructure.Services.ScriptLibrarySources.CanonicalScripts(db,
+                        NetRatel.Application.Scripts.ScriptLibraryQuery.Shared).AsNoTracking();
                     if (term is not null)
                     {
                         var like = "%" + term.Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal) + "%";
@@ -135,7 +136,7 @@ public static class McpOperatorSystemObservabilityEndpoints
                         task.TaskType, null, task.TenantId, task.AgentId, task.Status)).ToArray();
                     break;
             }
-            return Results.Ok(new { items = rows.Take(limit).ToArray(), limit, hasMore = rows.Length > limit });
+            return Results.Ok(new { items = rows.Take(limit).ToArray(), limit, hasMore = rows.Length > limit, accessMode = "metadata_only" });
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
     }

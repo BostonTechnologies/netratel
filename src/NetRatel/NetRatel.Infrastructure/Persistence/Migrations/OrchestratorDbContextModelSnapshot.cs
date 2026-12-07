@@ -7692,6 +7692,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasDefaultValue(1L);
 
+                    b.Property<int?>("TenantId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -7700,6 +7703,8 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.HasIndex("CreatedAtUtc");
 
                     b.HasIndex("FolderPath", "Name");
+
+                    b.HasIndex("TenantId", "Id");
 
                     b.ToTable("Scripts", (string)null);
                 });
@@ -10056,6 +10061,14 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasForeignKey("RemoteSupportSessionId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.ScriptDefinition", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Persistence.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.ScriptParameterDefinition", b =>

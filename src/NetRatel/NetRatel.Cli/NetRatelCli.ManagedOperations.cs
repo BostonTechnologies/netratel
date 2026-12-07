@@ -23,9 +23,10 @@ internal static partial class NetRatelCli
         return command;
     }
 
-    private static void AddManagedOperations(Command parent, CliRuntime runtime, GlobalOptions globals, string tool)
+    private static void AddManagedOperations(Command parent, CliRuntime runtime, GlobalOptions globals, string tool, string? prefix = null)
     {
-        foreach (var descriptor in ManagedOperationCatalog.Operations.Where(item => item.Tool == tool))
+        foreach (var descriptor in ManagedOperationCatalog.Operations.Where(item => item.Tool == tool &&
+            (prefix is null || item.Operation.StartsWith(prefix, StringComparison.Ordinal))))
             parent.AddCommand(BuildManagedOperationCommand(runtime, globals, descriptor, descriptor.Operation.Replace('_', '-')));
     }
 
@@ -36,8 +37,8 @@ internal static partial class NetRatelCli
             ? $"{action} one exact service. Reuse --operation-id when checking or retrying the same request. Requires {descriptor.Permission}."
             : ManagedOperationDescription(descriptor);
         var command = new Command(name, description);
-        var tenant = RequiredTenantIdOption();
-        command.AddOption(tenant);
+        var tenant = descriptor.ControlPlane ? null : RequiredTenantIdOption();
+        if (tenant is not null) command.AddOption(tenant);
         Option<Guid>? agent = null;
         Option<Guid>? id = null;
         Option<string>? resource = null;
@@ -136,10 +137,18 @@ internal static partial class NetRatelCli
             confirm = new Option<bool>("--confirm") { Description = "Execute the reviewed change. Without this flag the API returns a preview." };
             command.AddOption(confirm);
         }
+        var planToken = new Option<string?>("--plan-token") { Description = "Opaque plan token returned by the exact preview." };
+        var idempotencyKey = new Option<string?>("--idempotency-key") { Description = "Opaque idempotency key from the same preview." };
+        if (descriptor.DurableConfirmation)
+        {
+            command.AddOption(planToken);
+            command.AddOption(idempotencyKey);
+        }
 
         command.SetHandler(async context =>
         {
-            var request = new JsonObject { ["tenantId"] = context.ParseResult.GetValueForOption(tenant) };
+            var request = new JsonObject();
+            if (tenant is not null) request["tenantId"] = context.ParseResult.GetValueForOption(tenant);
             if (agent is not null) request["agentId"] = context.ParseResult.GetValueForOption(agent).ToString("D");
             if (id is not null) request[descriptor.IdProperty!] = context.ParseResult.GetValueForOption(id).ToString("D");
             if (resource is not null) request["resourceKey"] = context.ParseResult.GetValueForOption(resource);
@@ -151,6 +160,11 @@ internal static partial class NetRatelCli
                 if (context.ParseResult.GetValueForOption(option) is { } filterValue) request[property] = filterValue;
             if (skip is not null && context.ParseResult.GetValueForOption(skip) is { } offset) request["skip"] = offset;
             if (after is not null && context.ParseResult.GetValueForOption(after) is { } sequence) request["after"] = sequence;
+            if (descriptor.DurableConfirmation)
+            {
+                if (context.ParseResult.GetValueForOption(planToken) is { } token) request["planToken"] = token;
+                if (context.ParseResult.GetValueForOption(idempotencyKey) is { } key) request["idempotencyKey"] = key;
+            }
 
             if (descriptor.DataType is not null)
             {
