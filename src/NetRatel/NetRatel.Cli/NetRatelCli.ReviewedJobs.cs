@@ -15,7 +15,7 @@ internal static partial class NetRatelCli
 
     private static Command BuildReviewedJobRunsCommand(CliRuntime runtime, GlobalOptions globals)
     {
-        var parent = new Command("operator-job-runs", "Preview and confirm one complete target plan; inspect its parent, nodes and isolated output.");
+        var parent = new Command("operator-job-runs", "Preview and confirm a complete target plan. Read canonical history for an exact job and inspect its nodes and output.");
         foreach (var operation in new[] { "list", "query", "get", "steps", "logs", "nodes", "node_steps", "node_logs", "start", "cancel", "delete" })
             parent.AddCommand(ReviewedJobCommand(runtime, globals, true, operation));
         return parent;
@@ -25,7 +25,9 @@ internal static partial class NetRatelCli
     {
         var command = new Command(operation.Replace('_', '-'), "Use the closed JSON request shared with stdio and HTTP MCP. IDs are exact decimal strings.");
         var tenant = RequiredTenantIdOption();
-        var agent = new Option<Guid>("--agent-id") { Required = true, Description = "The job's persisted caller-ownership context; execution uses its separately reviewed target plan." };
+        var agent = new Option<Guid>("--agent-id") { Required = true, Description = run
+            ? "An authorized client for the reviewed run context. Canonical history requires the client to participate in the run."
+            : "The job's persisted caller-ownership context." };
         var body = new Option<string?>("--body") { Description = "JSON request fields, excluding tenantId and agentId. Use --body-file for inputs." };
         var file = new Option<string?>("--body-file") { Description = "Path to the UTF-8 closed JSON request." };
         var confirm = new Option<bool>("--confirm") { Description = "Consume the exact preview planToken and idempotencyKey in the unchanged request." };

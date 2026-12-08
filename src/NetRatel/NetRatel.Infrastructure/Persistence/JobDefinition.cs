@@ -8,6 +8,7 @@ public sealed class JobDefinition
     public string Name { get; set; } = string.Empty;
     public string FolderPath { get; set; } = "/";
     public string? Description { get; set; }
+    public string? DetailedDescriptionMarkdown { get; set; }
     public int? TenantId { get; set; }
     public Guid? AgentId { get; set; }
     // Retained only to display historical definitions that predate Agent targeting.

@@ -25,6 +25,8 @@ public sealed record JobDefinitionInfo(
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public long DefinitionRevision => Math.Max(1, UpdatedAtUtc.UtcTicks / TimeSpan.TicksPerMicrosecond);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DetailedDescriptionMarkdown { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -79,6 +81,7 @@ public sealed record CreateJobDefinitionCommand(
     string? OptionsJson = null,
     Guid? AgentId = null)
 {
+    public string? DetailedDescriptionMarkdown { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -98,6 +101,7 @@ public sealed record UpdateJobDefinitionCommand(
     string? OptionsJson = null,
     Guid? AgentId = null)
 {
+    public string? DetailedDescriptionMarkdown { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -159,7 +163,8 @@ public sealed record UpdateJobStepCommand(
 public interface IJobDefinitionService
 {
     Task<JobDefinitionInfo?> UpdateCanonicalMetadataAsync(ulong id, int tenantId, long expectedRevision, string? name, string? folder,
-        string? description, CancellationToken ct = default) => throw new NotSupportedException("Scoped job metadata updates are not supported by this implementation.");
+        string? description, string? detailedDescriptionMarkdown, CancellationToken ct = default) =>
+        throw new NotSupportedException("Scoped job metadata updates are not supported by this implementation.");
     Task<IReadOnlyList<JobDefinitionInfo>> ListAsync(CancellationToken ct = default);
     Task<JobDefinitionInfo?> GetAsync(ulong jobId, CancellationToken ct = default);
     Task<JobDefinitionDetails?> GetDetailsAsync(ulong jobId, CancellationToken ct = default);

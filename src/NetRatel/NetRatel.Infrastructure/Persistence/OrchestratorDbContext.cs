@@ -5,6 +5,7 @@ using NetRatel.Infrastructure.Flows;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.ServiceIdentity;
 using NetRatel.Infrastructure.SystemPairing;
+using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Infrastructure.Persistence;
@@ -1306,6 +1307,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         {
             entity.ToTable("Jobs");
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.DetailedDescriptionMarkdown).HasMaxLength(JobDescription.MaximumMarkdownLength);
             // Retain definitions for immutable run/audit references while hiding
             // every retired job, including legacy MCP tombstones, from active readers.
             entity.HasQueryFilter(job => job.DeletedAtUtc == null && !McpOperatorJobs.Any(owner =>

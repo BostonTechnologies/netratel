@@ -60,8 +60,10 @@ public static partial class JobRunEndpoints
         group.MapGet("/{id:long}", async (ulong id, HttpContext http, [FromServices] IEffectiveAccessService access, IJobRunService runs, IJobDefinitionService jobs, ITenantService tenants, [FromServices] OrchestratorDbContext db, CancellationToken ct) =>
         {
             var run = await runs.GetAsync(id, ct); if (run is null) return Results.NotFound();
-            if (!await CanManageAsync(http, access, run.TenantId, ct)) return Results.Forbid();
-            return Results.Ok(await MapCurrentAsync(run, runs, tenants, db, ct));
+            var canManage = await CanManageAsync(http, access, run.TenantId, ct);
+            if (!canManage && !await JobEndpoints.CanReadCanonicalAsync(http, access, db, run.JobId, run.TenantId, ct)) return Results.Forbid();
+            var current = await MapCurrentAsync(run, runs, tenants, db, ct);
+            return Results.Ok(current with { CanManage = canManage });
         });
         group.MapGet("/query", QueryHistoryAsync)
             .WithSummary("Query job run history")
@@ -69,7 +71,7 @@ public static partial class JobRunEndpoints
         group.MapGet("/{id:long}/steps", async (ulong id, HttpContext http, [FromServices] IEffectiveAccessService access, IJobRunService runs, [FromServices] OrchestratorDbContext db, CancellationToken ct) =>
         {
             var detail = await runs.GetDetailsAsync(id, ct); if (detail is null) return Results.NotFound();
-            if (!await CanManageAsync(http, access, detail.Run.TenantId, ct)) return Results.Forbid();
+            if (!await CanReadRunAsync(http, access, db, detail.Run.JobId, detail.Run.TenantId, ct)) return Results.Forbid();
             if (detail.Run.IsAggregate)
             {
                 var plan = await runs.GetResolvedTargetPlanAsync(id, ct);
@@ -84,7 +86,7 @@ public static partial class JobRunEndpoints
         group.MapGet("/{id:long}/steps/{ordinal:int}/logs", async (ulong id, int ordinal, HttpContext http, [FromServices] IEffectiveAccessService access, IJobRunService runs, [FromServices] OrchestratorDbContext db, CancellationToken ct) =>
         {
             var detail = await runs.GetDetailsAsync(id, ct); if (detail is null) return Results.NotFound();
-            if (!await CanManageAsync(http, access, detail.Run.TenantId, ct)) return Results.Forbid();
+            if (!await CanReadRunAsync(http, access, db, detail.Run.JobId, detail.Run.TenantId, ct)) return Results.Forbid();
             if (detail.Run.IsAggregate)
             {
                 var plan = await runs.GetResolvedTargetPlanAsync(id, ct);

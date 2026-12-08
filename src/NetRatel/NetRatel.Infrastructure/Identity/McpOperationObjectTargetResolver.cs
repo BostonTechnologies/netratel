@@ -60,7 +60,28 @@ public sealed class McpOperationObjectTargetResolver(OrchestratorDbContext db) :
         if (owner is { } resolved)
             return resolved.TenantId == delegation.TenantId && resolved.AgentId == delegation.AgentId;
 
+        if (delegation.Tool == "netratel_job_runs" && await MatchesCanonicalJobTargetAsync(delegation, identifier, cancellationToken).ConfigureAwait(false))
+            return true;
         return await MatchesDeletedReplayAsync(delegation, identifier, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task<bool> MatchesCanonicalJobTargetAsync(McpOperatorDelegation delegation, long id, CancellationToken ct)
+    {
+        var tenant = delegation.TenantId;
+        var agent = delegation.AgentId;
+        if (delegation.Operation is "start" or "list" or "query")
+        {
+            // The signed agent provides a policy context. The reviewed start
+            // endpoint independently resolves and authorizes the complete set.
+            return db.Jobs.AsNoTracking().AnyAsync(job => job.Id == id && job.TenantId == tenant &&
+                db.Tenants.Any(row => row.Id == tenant) && db.Agents.Any(row => row.Id == agent && row.TenantId == tenant) &&
+                !db.McpOperatorJobs.Any(owner => owner.JobId == id) && !db.DevelopmentMcpMarkerJobs.Any(owner => owner.JobId == id), ct);
+        }
+        if (delegation.Operation is not ("get" or "steps" or "logs" or "nodes" or "node_steps" or "node_logs")) return Task.FromResult(false);
+        return db.JobRuns.AsNoTracking().AnyAsync(run => run.Id == id && run.TenantId == tenant && run.ParentRunId == null &&
+            db.Jobs.IgnoreQueryFilters().Any(job => job.Id == run.JobId && job.TenantId == tenant) &&
+            !db.McpOperatorJobs.Any(owner => owner.JobId == run.JobId) && !db.DevelopmentMcpMarkerJobs.Any(owner => owner.JobId == run.JobId) &&
+            (run.AgentId == agent || (run.IsAggregate && db.JobRunNodes.Any(node => node.ParentRunId == run.Id && node.TenantId == tenant && node.AgentId == agent))), ct);
     }
 
     private async Task<bool> MatchesDeletedReplayAsync(McpOperatorDelegation delegation, long identifier, CancellationToken cancellationToken)

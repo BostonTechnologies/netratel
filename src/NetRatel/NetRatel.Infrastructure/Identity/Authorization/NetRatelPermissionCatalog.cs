@@ -52,6 +52,8 @@ public static class NetRatelPermissionCatalog
             PermissionCategory.Scripts, PermissionAction.Execute, PermissionSensitivity.Execution),
         new(NetRatelPermissions.JobManagement, "Manage jobs", "Create and manage scheduled work.",
             PermissionCategory.Jobs, PermissionAction.Read | PermissionAction.Create | PermissionAction.Update | PermissionAction.Delete | PermissionAction.Execute, PermissionSensitivity.Execution),
+        new(NetRatelPermissions.JobRead, "Read jobs", "Read canonical job documentation, execution history and redacted output.",
+            PermissionCategory.Jobs, PermissionAction.Read, PermissionSensitivity.Privileged),
         new(NetRatelPermissions.TerminalAccess, "Use terminal", "Open a terminal on authorized clients.",
             PermissionCategory.Terminal, PermissionAction.Execute, PermissionSensitivity.Execution),
         new(NetRatelPermissions.ClientManagement, "Manage clients", "Change client enrollment and settings.",

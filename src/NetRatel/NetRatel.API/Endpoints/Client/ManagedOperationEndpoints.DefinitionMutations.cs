@@ -109,10 +109,11 @@ public static partial class ManagedOperationEndpoints
         if (data is CreateInertJobDefinitionRequest jobCreate && tenantId is { } jobTenant)
         {
             var jobs = services.GetRequiredService<IJobDefinitionService>();
-            if (!ValidDefinitionName(jobCreate.Name) || jobCreate.Description?.Length > 512) return InvalidDefinition();
+            if (!ValidDefinitionName(jobCreate.Name) || jobCreate.Description?.Length > 512 ||
+                !JobDescription.IsValidMarkdown(jobCreate.DetailedDescriptionMarkdown)) return InvalidDefinition();
             var folder = ScriptLibraryPlacement.NormalizeFolder(jobCreate.FolderPath);
             return new(async token => JobReceipt(await jobs.CreateAsync(new CreateJobDefinitionCommand(jobCreate.Name, folder,
-                jobCreate.Description, jobTenant, string.Empty), token)));
+                jobCreate.Description, jobTenant, string.Empty) { DetailedDescriptionMarkdown = jobCreate.DetailedDescriptionMarkdown }, token)));
         }
 
         if (data is UpdateJobDefinitionDescriptionRequest description)
@@ -131,11 +132,12 @@ public static partial class ManagedOperationEndpoints
             switch (jobEdit)
             {
                 case ChangeJobDefinitionMetadataRequest metadata:
-                    if (metadata is { Name: null, FolderPath: null, Description: null } ||
+                    if (metadata is { Name: null, FolderPath: null, Description: null, DetailedDescriptionMarkdown: null } ||
                         metadata.Name is { } name && !ValidDefinitionName(name) ||
-                        metadata.Description?.Length > 512) return InvalidDefinition();
+                        metadata.Description?.Length > 512 || !JobDescription.IsValidMarkdown(metadata.DetailedDescriptionMarkdown)) return InvalidDefinition();
                     var newPlacement = metadata.FolderPath is null ? null : ScriptLibraryPlacement.NormalizeFolder(metadata.FolderPath);
-                    apply = token => jobs.UpdateCanonicalMetadataAsync(jobId, tenant, expected, metadata.Name, newPlacement, metadata.Description, token);
+                    apply = token => jobs.UpdateCanonicalMetadataAsync(jobId, tenant, expected, metadata.Name, newPlacement,
+                        metadata.Description, metadata.DetailedDescriptionMarkdown, token);
                     break;
                 case SetJobDefinitionTargetRequest target:
                     if (existing.ScheduleState?.Activation == JobScheduleActivation.Active)
@@ -311,7 +313,8 @@ public static partial class ManagedOperationEndpoints
     {
         var options = JobExecutionRuntimePolicy.MergeOptionsJson(null, JobExecutionRuntimePolicy.FromJob(source.Job));
         options = JobExecutionContextPolicy.MergeOptionsJson(options, JobExecutionContextPolicy.FromJob(source.Job));
-        var copy = await jobs.CreateAsync(new(name, folder, source.Job.Description, tenant, string.Empty, options), ct);
+        var copy = await jobs.CreateAsync(new(name, folder, source.Job.Description, tenant, string.Empty, options)
+        { DetailedDescriptionMarkdown = source.Job.DetailedDescriptionMarkdown }, ct);
         foreach (var parameter in source.Params)
             if (await jobs.AddParamAsync(new(copy.Id, parameter.Name, parameter.Type, parameter.Required,
                 parameter.Type.Equals("secret", StringComparison.OrdinalIgnoreCase) ? null : parameter.DefaultValue,

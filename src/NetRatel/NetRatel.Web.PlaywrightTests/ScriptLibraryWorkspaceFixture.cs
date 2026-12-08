@@ -16,6 +16,7 @@ internal sealed class ScriptLibraryWorkspaceFixture : HttpMessageHandler, IHttpC
     ];
     public CreateScriptRequest? LastCreate { get; private set; }
     public UpdateScriptRequest? LastUpdate { get; private set; }
+    public int CountNamed(string name, int? tenantId) => _scripts.Count(script => script.Name == name && script.TenantId == tenantId);
     public void Register(IServiceCollection services) => services.AddSingleton(new ScriptLibraryClient(this));
     public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { BaseAddress = new Uri("https://script-fixture.invalid") };
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

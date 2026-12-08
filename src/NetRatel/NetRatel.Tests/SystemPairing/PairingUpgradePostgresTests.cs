@@ -70,7 +70,8 @@ public sealed class PairingUpgradePostgresTests(PostgreSqlPersistenceFixture pos
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddRemoteSupportSessionLimitsMigration)
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddRemoteSupportV3RelayEdgesMigration)
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.ScopeCanonicalScriptLibraryMigration)
-            .Append(CommittedConnectionOwnershipMigrationPostgresTests.RatelDeskReadinessReconciliationMigration),
+            .Append(CommittedConnectionOwnershipMigrationPostgresTests.RatelDeskReadinessReconciliationMigration)
+            .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddJobDetailedDescriptionMigration),
             await db.Database.GetAppliedMigrationsAsync());
         var binding = await db.Set<ManagedOrchestrationRequestBinding>().SingleAsync();
         Assert.Equal(agent, binding.AgentId); Assert.Null(binding.TargetPlanDigest); Assert.Null(binding.OriginContextJson);

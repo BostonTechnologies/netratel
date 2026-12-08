@@ -22,6 +22,7 @@ public static class NetRatelPermissions
     public const string ScriptEdit = "script.edit";
     public const string ScriptExecute = "script.execute";
     public const string JobManagement = "job.manage";
+    public const string JobRead = "job.read";
     public const string TerminalAccess = "terminal.access";
     public const string FileRead = "file.read";
     public const string FileWrite = "file.write";

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using NetRatel.API.Middleware;
 using NetRatel.API.Security.Integration;
+using NetRatel.API.Services.Secrets;
 using NetRatel.Application.Jobs;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Identity;
@@ -23,7 +24,7 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
         var target = snapshot.Definition.Job.Target ?? (snapshot.Definition.Job.AgentId is { } fixedAgent
             ? JobTargetDefinition.FromLegacy(fixedAgent) : throw new McpOperatorAdmissionRejectedException("job_target_invalid"));
         var authority = CaptureAuthority(route, http);
-        await RequireApplicationAsync(authority, ct).ConfigureAwait(false);
+        var caller = await RequireApplicationAsync(authority, ct).ConfigureAwait(false);
         var available = await directory.ReadAsync(route.TenantId, null, false, ct).ConfigureAwait(false);
         var permitted = await policyReader.AllowedAsync(route, available, ct).ConfigureAwait(false);
         var parameters = snapshot.InputSchema.Where(parameter => parameter.Type != "secret_reference")
@@ -32,10 +33,37 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
                 ? value : parameter.DefaultValue! }, StringComparer.Ordinal);
         var resolution = await resolver.ResolveAsync(route.TenantId, target, JobExecutionContextPolicy.FromJob(snapshot.Definition.Job),
             parameters, runtime, permitted.Keys.ToHashSet(), ct).ConfigureAwait(false);
+        if (snapshot.IsCanonical)
+        {
+            var decisions = resolution.Nodes.Select(node => permitted[node.AgentId].EffectiveConstraints!).ToArray();
+            var deadline = decisions.Select(policy => policy.MaxCommandDurationSeconds ?? int.MaxValue).Min();
+            var restrictedDirectory = decisions.Any(policy => policy.WorkingDirectories is { Count: > 0 });
+            var windows = resolution.Nodes.Select(node => node.OperatingSystem?.Contains("windows", StringComparison.OrdinalIgnoreCase) == true).Distinct().ToArray();
+            if (restrictedDirectory && windows.Length != 1)
+                throw new McpOperatorAdmissionRejectedException("job_target_policy_conflict");
+            var directory = restrictedDirectory ? windows[0] ? @"C:\Windows\Temp" : "/tmp" : string.Empty;
+            snapshot = snapshot with { Scripts = snapshot.Scripts.Select(script => script with
+            { WorkingDirectory = directory, TimeoutSeconds = Math.Min(script.TimeoutSeconds, deadline) }).ToArray() };
+        }
         var policy = snapshot.Definition.Job.ExecutionPolicy ?? new JobExecutionPolicy();
+        var nodes = resolution.Nodes;
+        if (snapshot.IsCanonical)
+        {
+            nodes = await http.RequestServices.GetRequiredService<JobAggregateOrchestrator>()
+                .ResolveExecutionAccountsAsync(route.TenantId, nodes, policy.RunAs, ct).ConfigureAwait(false);
+            if (nodes.Any(node => node.ExecutionAccount is not null))
+            {
+                try
+                {
+                    await http.RequestServices.GetRequiredService<ExecutionAccountService>().RequireAsync(caller, route.TenantId, ct).ConfigureAwait(false);
+                }
+                catch (ExecutionAccountException error) { throw new JobTargetValidationException(error.Code, error.Message, error.StatusCode); }
+                authority = authority with { ApplicationPrincipalId = caller.FindFirst("netratel_principal_id")?.Value };
+            }
+        }
         var version = target.Source == JobTargetSource.ExecutionGroup ? 2 : 1;
         var plan = new JobResolvedTargetPlan(version, route.TenantId, snapshot.Definition.Job.Id,
-            snapshot.ComputeDefinitionDigest(), target, resolution.GroupRevision, resolution.Bindings, resolution.Nodes, policy,
+            snapshot.ComputeDefinitionDigest(), target, resolution.GroupRevision, resolution.Bindings, nodes, policy,
             null, null, version == 2 ? resolution.GroupName : null);
         var grants = new List<McpAggregateTargetGrant>(plan.Nodes.Count);
         foreach (var node in plan.Nodes)
@@ -113,7 +141,31 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
         return new(route, delegation.Identity.ExternalIssuer, delegation.IngressCredentialId, []);
     }
 
-    internal async Task RequireApplicationAsync(McpAggregateReviewedAuthority authority, CancellationToken ct)
+    internal async Task<ClaimsPrincipal> RequireApplicationAsync(McpAggregateReviewedAuthority authority, CancellationToken ct)
+    {
+        var principal = await ResolveApplicationPrincipalAsync(authority, ct).ConfigureAwait(false);
+        var tenant = authority.Route.TenantId;
+        if (!await access.AuthorizeAsync(principal, NetRatelPermissions.JobManagement, tenant, ct).ConfigureAwait(false) ||
+            !await access.AuthorizeAsync(principal, NetRatelPermissions.ScriptEdit, tenant, ct).ConfigureAwait(false))
+            throw new McpOperatorAdmissionRejectedException("application_permission_denied");
+        if (authority.ApplicationPrincipalId is { } saved && (saved != principal.FindFirst("netratel_principal_id")?.Value ||
+            !await access.AuthorizeAsync(principal, NetRatelPermissions.RunAs, tenant, ct).ConfigureAwait(false)))
+            throw new McpOperatorAdmissionRejectedException("application_permission_denied");
+        return principal;
+    }
+
+    internal async Task<bool> CanReadCanonicalHistoryAsync(McpOperatorRouteAccessRequest route, HttpContext http, CancellationToken ct)
+    {
+        try
+        {
+            var user = await ResolveApplicationPrincipalAsync(CaptureAuthority(route, http), ct).ConfigureAwait(false);
+            return await access.AuthorizeAsync(user, NetRatelPermissions.JobManagement, route.TenantId, ct).ConfigureAwait(false) ||
+                await access.AuthorizeAsync(user, NetRatelPermissions.JobRead, route.TenantId, ct).ConfigureAwait(false);
+        }
+        catch (McpOperatorAdmissionRejectedException) { return false; }
+    }
+
+    private async Task<ClaimsPrincipal> ResolveApplicationPrincipalAsync(McpAggregateReviewedAuthority authority, CancellationToken ct)
     {
         var route = authority.Route;
         ClaimsIdentity identity;
@@ -134,17 +186,19 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
             identity.AddClaim(new Claim("netratel_principal_id", principalId));
         }
         else throw new McpOperatorAdmissionRejectedException("application_permission_denied");
-        var principal = new ClaimsPrincipal(identity);
-        if (!await access.AuthorizeAsync(principal, NetRatelPermissions.JobManagement, route.TenantId, ct).ConfigureAwait(false) ||
-            !await access.AuthorizeAsync(principal, NetRatelPermissions.ScriptEdit, route.TenantId, ct).ConfigureAwait(false))
-            throw new McpOperatorAdmissionRejectedException("application_permission_denied");
+        return new ClaimsPrincipal(identity);
     }
 
     private static void RequirePlanBounds(McpOperatorJobExecutionSnapshot snapshot, McpOperatorDecision decision, int count)
     {
         if (!decision.IsAllowed || decision.MatchingPolicyIds.Count != 1 || decision.SelectedPolicyVersion is not > 0 ||
-            decision.EffectiveConstraints is not { MaxJobTargetCount: > 0, MaxFanOut: > 0 } constraints ||
-            count > constraints.MaxJobTargetCount || count > constraints.MaxFanOut)
+            decision.EffectiveConstraints is not { } constraints)
+            throw new McpOperatorAdmissionRejectedException("job_target_policy_conflict");
+        if (constraints.MaxJobTargetCount is not > 0)
+            throw new McpOperatorAdmissionRejectedException("job_policy_target_count_required");
+        if (constraints.MaxFanOut is not > 0)
+            throw new McpOperatorAdmissionRejectedException("job_policy_fan_out_required");
+        if (count > constraints.MaxJobTargetCount || count > constraints.MaxFanOut)
             throw new McpOperatorAdmissionRejectedException("job_target_limit_exceeded");
         foreach (var script in snapshot.Scripts)
         {

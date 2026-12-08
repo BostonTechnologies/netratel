@@ -111,6 +111,7 @@ public sealed partial class NetRatelMcpOperationalTools
                 : $"Current permissions and MCP policy admit {tool}/{operation}. Review the arguments and repeat the unchanged request with confirm: true. No business state was changed.",
             descriptor.Tool == "netratel_flows" && descriptor.Operation == "delete"
                 ? [payload.GetProperty("tenantId").ToString(), payload.GetProperty("flowId").GetString()!]
+                : descriptor.ControlPlane ? []
                 : descriptor.AgentTarget ? [payload.GetProperty("agentId").GetString()!] : [payload.GetProperty("tenantId").ToString()])
             with { Data = response.Data };
     }

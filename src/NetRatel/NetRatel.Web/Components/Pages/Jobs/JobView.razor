@@ -1,0 +1,288 @@
+@page "/jobs/{JobId:long}"
+@rendermode InteractiveServer
+@using NetRatel.Shared
+@using NetRatel.Shared.Contracts.Jobs
+@using NetRatel.Shared.Contracts.Secrets
+@implements IDisposable
+@inject IJobApiClient JobApi
+@inject IDialogService Dialogs
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject ILogger<JobView> Logger
+
+<PageTitle>@(_view?.Job.Name ?? "Job")</PageTitle>
+
+<main class="job-view" aria-label="Job view">
+    @if (_loading)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" aria-label="Loading job" />
+    }
+    else if (_view is not { } overview)
+    {
+        <MudLink Href="/jobs">Back to Jobs</MudLink>
+        <MudAlert Severity="Severity.Warning" Class="mt-3">This job is unavailable.</MudAlert>
+    }
+    else
+    {
+        var job = overview.Job;
+        <MudPaper Class="job-view-card" Outlined="true" Elevation="0">
+            <nav class="job-view-breadcrumb" aria-label="Job location">
+                <MudLink Href="/jobs" Typo="Typo.body2">← Jobs</MudLink>
+                <span> / @(job.TenantDisplayName ?? "Unassigned")</span>
+                @foreach (var folder in job.FolderPath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    <span> / @folder</span>
+                }
+            </nav>
+            <h1>@job.Name</h1>
+            @if (JobDescription.ShortLine(job.Description) is { } shortDescription)
+            {
+                <p class="job-view-short">@shortDescription</p>
+            }
+            <div class="job-view-actions">
+                @if (overview.CanManage)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Outlined.PlayCircle"
+                               OnClick="OpenRunAsync" Disabled="@(_dialogOpen || job.Target is null && job.AgentId is null)">Run Now</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Edit"
+                               OnClick="OpenEditAsync" Disabled="@_dialogOpen">Edit</MudButton>
+                }
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Outlined.ContentCopy"
+                           OnClick="CopyIdAsync">Copy ID</MudButton>
+                <code aria-label="Job ID">#@job.Id</code>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(job.DetailedDescriptionMarkdown) || IsMultiline(job.Description))
+            {
+                <section class="job-view-docs" aria-label="Job documentation">
+                    @if (!string.IsNullOrWhiteSpace(job.DetailedDescriptionMarkdown))
+                    {
+                        <JobDocumentation MarkdownText="@job.DetailedDescriptionMarkdown" />
+                    }
+                    @if (IsMultiline(job.Description))
+                    {
+                        <p class="job-view-original-description">@job.Description</p>
+                    }
+                </section>
+            }
+            <section class="job-view-configuration" aria-labelledby="job-configuration-heading">
+                <h2 id="job-configuration-heading">Execution configuration</h2>
+                <dl class="job-view-facts">
+                    <div><dt>Tenant</dt><dd>@(job.TenantDisplayName ?? "Unassigned")</dd></div>
+                    <div><dt>Targets</dt><dd>@TargetLabel(overview)</dd></div>
+                    @if (overview.TargetStatus is { } targetStatus)
+                    {
+                        <div><dt>Resolution</dt><dd>@targetStatus</dd></div>
+                    }
+                    @if (overview.Nodes.Count > 0)
+                    {
+                        <div><dt>Resolved nodes</dt><dd>
+                            <details><summary>@overview.TargetCount @(overview.TargetCount == 1 ? "node" : "nodes")</summary>
+                                <ul>@foreach (var node in overview.Nodes) { <li>@(node.DisplayName ?? node.Hostname)</li> }</ul>
+                                @if (overview.TargetCount > overview.Nodes.Count) { <span>Showing @overview.Nodes.Count of @overview.TargetCount</span> }
+                            </details>
+                        </dd></div>
+                    }
+                    @if (job.Target?.Filter is { } filter) { <div><dt>Node filter</dt><dd><code>@filter</code></dd></div> }
+                    @if (job.Target?.RuntimeInput is { } runtime)
+                    {
+                        <div><dt>Target input</dt><dd>@runtime.Name · @runtime.Kind @if (runtime.AllOf) { <span> · Match all</span> }</dd></div>
+                    }
+                    <div><dt>Environment</dt><dd>@(job.Environment?.ToShortLabel() ?? "Any environment")</dd></div>
+                    <div><dt>Concurrency</dt><dd>@(job.ExecutionPolicy?.ThreadCount ?? 1) @(job.ExecutionPolicy?.ThreadCount > 1 ? "nodes" : "node")</dd></div>
+                    <div><dt>Node failure</dt><dd>@(job.ExecutionPolicy?.NodeFailurePolicy == JobNodeFailurePolicy.ContinueRemaining ? "Continue remaining" : "Stop remaining")</dd></div>
+                    <div><dt>Schedule</dt><dd>@ScheduleLabel(job.Schedule)</dd></div>
+                    @if (job.Schedule?.NextScheduledAtUtc is { } next)
+                    {
+                        <div><dt>Next occurrence</dt><dd>@next.ToString("dd MMM yyyy HH:mm:ss 'UTC'")</dd></div>
+                    }
+                    <div><dt>Run as</dt><dd>@RunAsLabel(overview.RunAsMode)</dd></div>
+                </dl>
+
+                @if (overview.Inputs.Count > 0)
+                {
+                    <section class="job-view-section" aria-labelledby="job-inputs-heading">
+                        <h2 id="job-inputs-heading">Job inputs</h2>
+                        <div class="job-view-table"><table>
+                            <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Default</th><th scope="col">Description</th></tr></thead>
+                            <tbody>
+                                @foreach (var input in overview.Inputs)
+                                {
+                                    <tr><th scope="row">@input.Name</th><td>@input.Type @(input.Required ? "· Required" : "· Optional")</td>
+                                        <td>@InputDefault(input)</td><td>@(input.Description ?? "—")</td></tr>
+                                }
+                            </tbody>
+                        </table></div>
+                    </section>
+                }
+                <details class="job-view-section job-view-steps" open>
+                    <summary>Workflow definition</summary>
+                    @if (overview.Steps.Count == 0) { <p>No steps configured.</p> }
+                    <ol>
+                        @foreach (var step in overview.Steps)
+                        {
+                            <li value="@step.Ordinal">
+                                <div><span>@step.Ordinal. @StepLabel(step)</span><span class="job-view-secondary">@StepRuntime(step)</span></div>
+                                <span class="job-view-secondary">@StepScope(step)@(!step.Enabled ? " · Disabled" : null)</span>
+                            </li>
+                        }
+                    </ol>
+                </details>
+            </section>
+        </MudPaper>
+
+        <MudPaper Class="job-view-card job-view-executions" Outlined="true" Elevation="0">
+            <MudTabs ActivePanelIndex="_tab" ActivePanelIndexChanged="SelectTabAsync" Elevation="0">
+                <MudTabPanel Text="Stats">
+                    <JobViewStats JobId="job.Id" Stats="_stats" Failed="_statsFailed" />
+                </MudTabPanel>
+                <MudTabPanel Text="Activity">
+                    @if (_tab == 1)
+                    {
+                        <JobViewActivity @key="job.Id" JobId="job.Id" TenantId="job.TenantId" />
+                    }
+                </MudTabPanel>
+            </MudTabs>
+        </MudPaper>
+    }
+</main>
+
+@code {
+    [Parameter] public long JobId { get; set; }
+
+    private CancellationTokenSource? _route;
+    private JobViewDto? _view;
+    private JobRunStatsDto? _stats;
+    private bool _loading, _statsFailed, _dialogOpen;
+    private int _tab;
+    private long _loadedId;
+
+    protected override Task OnParametersSetAsync()
+    {
+        if (_loadedId == JobId) return Task.CompletedTask;
+        _tab = 0;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _route?.Cancel();
+        _route?.Dispose();
+        _route = new();
+        var ct = _route.Token;
+        _loadedId = JobId;
+        _view = null;
+        _stats = null;
+        if (JobId <= 0) return;
+        _loading = true;
+        try
+        {
+            var overview = await JobApi.GetJobViewAsync((ulong)JobId, ct);
+            if (!ct.IsCancellationRequested) _view = overview;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        { Logger.LogDebug(error, "Could not read job overview {JobId}.", JobId); }
+        finally { if (!ct.IsCancellationRequested) _loading = false; }
+        if (!ct.IsCancellationRequested && _view is not null) await LoadStatsAsync(ct);
+    }
+
+    private async Task LoadStatsAsync(CancellationToken ct)
+    {
+        _statsFailed = false;
+        var stats = _stats;
+        try { stats = await JobApi.GetJobRunStatsAsync((ulong)JobId, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            if (!ct.IsCancellationRequested) _statsFailed = true;
+            Logger.LogDebug(error, "Could not read execution statistics for job {JobId}.", JobId);
+        }
+        if (!ct.IsCancellationRequested) _stats = stats;
+    }
+
+    private async Task SelectTabAsync(int index)
+    {
+        _tab = index;
+        if (index == 0 && _route is { } route) await LoadStatsAsync(route.Token);
+    }
+
+    private async Task OpenRunAsync()
+    {
+        if (_view is not { CanManage: true } view || _dialogOpen) return;
+        _dialogOpen = true;
+        try
+        {
+            var dialog = await Dialogs.ShowAsync<RunJobDialog>("Run job", new DialogParameters { ["Job"] = view.Job }, DialogOptions(MaxWidth.Large));
+            if (await dialog.Result is { Canceled: false, Data: JobRunDto run })
+                Navigation.NavigateTo($"/jobs/{run.JobId}/runs/{run.Id}");
+        }
+        finally { _dialogOpen = false; }
+    }
+
+    private async Task OpenEditAsync()
+    {
+        if (_view is not { CanManage: true } view || _dialogOpen) return;
+        _dialogOpen = true;
+        try
+        {
+            var dialog = await Dialogs.ShowAsync<JobEditDialog>($"Edit Job: {view.Job.Name}",
+                new DialogParameters { ["JobId"] = view.Job.Id, ["SuggestedFolder"] = view.Job.FolderPath }, DialogOptions(MaxWidth.ExtraLarge));
+            if (await dialog.Result is { Canceled: false }) await LoadAsync();
+        }
+        finally { _dialogOpen = false; }
+    }
+
+    private async Task CopyIdAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", JobId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Snackbar.Add("Job ID copied.", Severity.Success);
+        }
+        catch (JSException) { Snackbar.Add("Clipboard access failed. Select the job ID to copy it.", Severity.Warning); }
+    }
+
+    private static DialogOptions DialogOptions(MaxWidth width) => new()
+    { MaxWidth = width, FullWidth = true, CloseOnEscapeKey = false, BackdropClick = false };
+
+    private static bool IsMultiline(string? description) => description?.Contains('\n') == true || description?.Contains('\r') == true;
+    private static string TargetLabel(JobViewDto view) => view.Job.Target?.Source switch
+    {
+        JobTargetSource.ExecutionGroup => view.GroupName is { } group ? $"HA group · {group}" : "HA group",
+        JobTargetSource.ExplicitNodes => "Selected nodes",
+        JobTargetSource.NodeFilter => "Node filter",
+        JobTargetSource.RuntimeInput => "Run-time selection",
+        _ => view.Job.AgentId is not null ? "Linked client" : "Unconfigured"
+    };
+    private static string ScheduleLabel(JobScheduleDto? schedule) => schedule?.Activation switch
+    {
+        JobScheduleActivation.Active => $"Active · {(schedule.CronExpression is { } cron ? JobSchedulePresets.Describe(cron) ?? cron : schedule.TimeOfDay)} · {schedule.TimeZoneId}",
+        JobScheduleActivation.PendingActivation => "Awaiting activation",
+        JobScheduleActivation.Disabled => "Disabled",
+        _ => "Unscheduled"
+    };
+    private static string RunAsLabel(ExecutionIdentityMode? mode) => mode switch
+    {
+        ExecutionIdentityMode.WindowsPassword => "Saved Windows account",
+        ExecutionIdentityMode.UnixPrivilegedLocal => "Saved Unix account",
+        ExecutionIdentityMode.AgentServiceAccount => "Agent service account",
+        _ => "Client default"
+    };
+    private static string InputDefault(JobParamDto input) => input.HasProtectedDefault || input.HasProviderDefault ||
+        input.Type.Equals("secret", StringComparison.OrdinalIgnoreCase) ? "Protected" : input.Default ?? "—";
+    private static string StepLabel(JobViewStepDto step) => step.Type switch
+    {
+        JobStepTypeDto.LibraryScript => step.SourceName ?? "Library script unavailable",
+        JobStepTypeDto.HttpAction => "HTTP action",
+        _ => "Command"
+    };
+    private static string? StepRuntime(JobViewStepDto step) => step.SourceRuntime ?? step.Runner;
+    private static string StepScope(JobViewStepDto step) => step.SharedSource switch { true => "Shared", false => "Tenant", _ => step.Type.ToString() };
+
+    public void Dispose()
+    {
+        _route?.Cancel();
+        _route?.Dispose();
+    }
+}

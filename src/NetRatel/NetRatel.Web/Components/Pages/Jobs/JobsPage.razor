@@ -11,6 +11,7 @@
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 @inject NavigationManager NavManager
+@inject JobsWorkspaceState Workspace
 
 <PageTitle>Jobs</PageTitle>
 
@@ -21,7 +22,7 @@
             <MudText Typo="Typo.h6">Jobs</MudText>
             <MudSpacer />
             <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
-                       StartIcon="@Icons.Material.Filled.Add" Disabled="@(_definitionActionBusy || _tenantChoices.Count == 0)"
+                       StartIcon="@Icons.Material.Filled.Add" Disabled="@(_definitionActionBusy || !_tenantChoices.Any(tenant => tenant.Id.HasValue && tenant.CanManage) || _selectedTenant is { CanManage: false })"
                        OnClick="@(() => RunDefinitionActionAsync(CreateJobAsync))">New Job</MudButton>
             <MudTooltip Text="Refresh current tab">
                 <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" aria-label="Refresh current Jobs tab"
@@ -203,23 +204,9 @@
                             <MudSelectItem T="ClientEnvironment?" Value="@(ClientEnvironment.Prod)">Prod</MudSelectItem>
                         </MudSelect>
                     </MudItem>
-                    <MudItem xs="12" md="2" Class="d-flex justify-end">
-                        @if (_selectedJobId.HasValue)
-                        {
-                            <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="ClearSelectedJobFilter">
-                                Clear Job Focus
-                            </MudButton>
-                        }
-                    </MudItem>
                 </MudGrid>
 
                 <MudStack Row="true" Spacing="1" Class="flex-wrap">
-                    @if (_selectedJobId.HasValue)
-                    {
-                        <MudChip T="string" OnClose="ClearSelectedJobFilter" Variant="Variant.Outlined" Color="Color.Primary">
-                            Job: @_selectedJobName
-                        </MudChip>
-                    }
                     @if (_runStatus.HasValue)
                     {
                         <MudChip T="string" OnClose="ClearRunStatusFilter" Variant="Variant.Outlined" Color="Color.Secondary">
@@ -308,19 +295,21 @@
 
 @code {
     private RenderFragment<JobDefinitionListItem> DefinitionRow => job => @<div class="jobs-definition">
-        <MudTooltip Text="@(job.HasTarget ? ActionTooltip("Run", job) : "Configure targets before running this job")">
+        <MudTooltip Text="@(!job.CanManage ? "Job management permission is required" : job.HasTarget ? ActionTooltip("Run", job) : "Configure targets before running this job")">
             <MudIconButton Icon="@Icons.Material.Outlined.PlayCircle" Size="Size.Small" Color="Color.Primary"
-                           aria-label="@($"Run {job.Name}")" Disabled="@(_definitionActionBusy || !job.HasTarget)"
+                           aria-label="@($"Run {job.Name}")" Disabled="@(_definitionActionBusy || !job.HasTarget || !job.CanManage)"
                            OnClick="@(() => RunDefinitionActionAsync(() => OpenRunDialogAsync(job)))" />
         </MudTooltip>
-        <button type="button" class="jobs-definition-link" title="@job.Description" @onclick="() => SelectJobHistory(job)">
+        <a class="jobs-definition-link" href="@($"/jobs/{job.Id}")">
             <span class="jobs-definition-name">@job.Name</span>
-            @if (!string.IsNullOrWhiteSpace(job.Description))
+            @if (JobDescription.ShortLine(job.Description) is { } summary)
             {
-                <span class="jobs-definition-description">@job.Description</span>
+                <span class="jobs-definition-description" title="@summary">@summary</span>
             }
-        </button>
+        </a>
         <span class="jobs-row-actions">
+        @if (job.CanManage)
+        {
             @if (job.ScheduleActivation != JobScheduleActivation.None)
             {
                 <MudTooltip Text="Schedule occurrences">
@@ -340,6 +329,7 @@
                 <MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" aria-label="@($"Delete {job.Name}")"
                                Disabled="@_definitionActionBusy" OnClick="@(() => RunDefinitionActionAsync(() => DeleteJobAsync(job)))" />
             </MudTooltip>
+        }
         </span>
     </div>;
 
@@ -406,7 +396,7 @@
     [SupplyParameterFromQuery(Name = "search")]
     public string? Search { get; set; }
 
-    private sealed record TenantChoice(int? Id, string Name);
+    private sealed record TenantChoice(int? Id, string Name, bool CanManage = true);
     private static readonly TenantChoice AllTenants = new(null, "All accessible tenants");
     private const int DefinitionPageSize = 50;
     private IReadOnlyList<TenantChoice> _tenantChoices = [];
@@ -415,18 +405,15 @@
     private int _definitionPage;
     private IReadOnlyList<JobDefinitionFolder> _branches = [];
     private JobDefinitionFolder? _currentFolder;
-    private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _seenFolders = new(StringComparer.Ordinal);
     private readonly HashSet<string> _searchExpanded = new(StringComparer.Ordinal);
-    private HashSet<string> ActiveExpansion => string.IsNullOrWhiteSpace(_jobSearch) ? _expanded : _searchExpanded;
+    private readonly HashSet<string> _searchSeenFolders = new(StringComparer.Ordinal);
+    private HashSet<string> ActiveExpansion => string.IsNullOrWhiteSpace(_jobSearch) ? Workspace.Expanded : _searchExpanded;
     private bool _isLoading;
     private MudTable<JobRunDto>? _runsTable;
     private string? _runSearch;
     private string? _jobSearch;
     private ClientEnvironment? _jobEnvironment;
 
-    private ulong? _selectedJobId;
-    private string _selectedJobName = string.Empty;
 
     private readonly JobRunStatusDto[] _runStatusOptions = Enum.GetValues<JobRunStatusDto>();
     private JobRunStatusDto? _runStatus;
@@ -473,7 +460,9 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _jobSearch = Search;
+        _jobSearch = Search ?? Workspace.Search;
+        Workspace.Search = _jobSearch;
+        _jobEnvironment = Workspace.Environment;
         await ReloadAsync();
     }
 
@@ -504,10 +493,10 @@
         _isLoading = true;
         try
         {
-            var tenantId = _selectedTenant?.Id;
+            var tenantId = _selectedTenant?.Id ?? (_tenantChoices.Count == 0 ? Workspace.TenantId : null);
             var result = await JobApi.QueryDefinitionsAsync(tenantId, _jobSearch, _jobEnvironment, page, DefinitionPageSize);
             if (generation != _definitionsGeneration) return;
-            ApplyTenantChoices(result);
+            ApplyTenantChoices(result, tenantId);
             if (_selectedTenant?.Id != tenantId)
             {
                 await ReloadAsync();
@@ -519,6 +508,8 @@
             _jobPage = result;
             _definitionPage = page;
             _branches = JobDefinitionFolder.Build(result);
+            _currentFolder = _branches.SelectMany(branch => branch.Descendants())
+                .FirstOrDefault(folder => folder.Key == Workspace.FolderKey);
             ApplyExpansion(page);
             _definitionsLoadFailed = false;
         }
@@ -534,29 +525,31 @@
         }
     }
 
-    private void ApplyTenantChoices(JobDefinitionPage result)
+    private void ApplyTenantChoices(JobDefinitionPage result, int? tenantId)
     {
-        var tenants = result.Tenants.Select(tenant => new TenantChoice(tenant.Id, tenant.Name));
+        var tenants = result.Tenants.Select(tenant => new TenantChoice(tenant.Id, tenant.Name, tenant.CanManage));
         _tenantChoices = (result.AllTenantsAvailable ? tenants.Prepend(AllTenants) : tenants).ToArray();
-        _selectedTenant = _tenantChoices.FirstOrDefault(choice => choice.Id == _selectedTenant?.Id)
+        _selectedTenant = _tenantChoices.FirstOrDefault(choice => choice.Id == tenantId)
             ?? _tenantChoices.FirstOrDefault();
+        Workspace.TenantId = _selectedTenant?.Id;
     }
 
     private void ApplyExpansion(int page)
     {
-        var folders = _branches.SelectMany(branch => branch.Descendants());
         if (!string.IsNullOrWhiteSpace(_jobSearch))
         {
             if (page == 0)
             {
                 _searchExpanded.Clear();
-                _searchExpanded.UnionWith(folders.Select(folder => folder.Key));
+                _searchSeenFolders.Clear();
             }
+            foreach (var folder in _branches.SelectMany(branch => branch.Descendants()))
+                if (_searchSeenFolders.Add(folder.Key)) _searchExpanded.Add(folder.Key);
             return;
         }
 
-        foreach (var folder in folders)
-            if (_seenFolders.Add(folder.Key)) _expanded.Add(folder.Key);
+        foreach (var tenant in _branches)
+            if (Workspace.SeenTenantRoots.Add(tenant.Key)) Workspace.Expanded.Add(tenant.Key);
     }
 
     private void ExpandAll() => ActiveExpansion.UnionWith(_branches.SelectMany(branch => branch.Descendants()).Select(folder => folder.Key));
@@ -566,6 +559,7 @@
     private void ToggleFolder(JobDefinitionFolder folder)
     {
         _currentFolder = folder;
+        Workspace.FolderKey = folder.Key;
         if (!ActiveExpansion.Add(folder.Key)) ActiveExpansion.Remove(folder.Key);
     }
 
@@ -577,9 +571,9 @@
     {
         if (tenant is null || tenant == _selectedTenant) return;
         _selectedTenant = tenant;
+        Workspace.TenantId = tenant.Id;
+        Workspace.FolderKey = null;
         _currentFolder = null;
-        _selectedJobId = null;
-        _selectedJobName = string.Empty;
         _branches = [];
         _jobPage = null;
         CloseScheduleHistory();
@@ -686,30 +680,18 @@
         }
     }
 
-    private void SelectJobHistory(JobDefinitionListItem job)
-    {
-        _selectedJobId = job.Id;
-        _selectedJobName = job.Name;
-        SelectWorkspaceTab(RunsTab);
-    }
-
     private async Task OnJobSearchChanged(string? value)
     {
         _jobSearch = value;
+        Workspace.Search = value;
         await ReloadAsync();
     }
 
     private async Task OnJobEnvironmentChanged(ClientEnvironment? env)
     {
         _jobEnvironment = env;
+        Workspace.Environment = env;
         await ReloadAsync();
-    }
-
-    private Task ClearSelectedJobFilter()
-    {
-        _selectedJobId = null;
-        _selectedJobName = string.Empty;
-        return RefreshRunsAsync();
     }
 
     private async Task OpenRunDialogAsync(JobDefinitionListItem job)
@@ -757,7 +739,6 @@
         try
         {
             var paged = await JobApi.QueryJobRunsAsync(
-                jobId: _selectedJobId,
                 tenantId: _selectedTenant?.Id,
                 search: _runSearch,
                 status: _runStatus,

@@ -842,6 +842,25 @@ public sealed class McpCoreIsolationTests
     }
 
     [Fact]
+    public async Task Shared_create_reports_the_instance_preview_without_reading_target_properties()
+    {
+        var client = new RecordingMcpApiClient
+        {
+            Response = new JsonObject { ["requiresConfirm"] = true, ["tenantId"] = null, ["planToken"] = "preview-token" }
+        };
+        var tool = new NetRatelMcpOperationalTools(client);
+        using var request = JsonDocument.Parse("""{"data":{"name":"Shared report","scriptType":"Bash","content":"printf fixture"}}""");
+
+        var preview = await tool.netratel_scripts("shared_create", request.RootElement, confirm: false);
+
+        preview.Status.Should().Be("confirmation_required");
+        preview.Data!["planToken"]!.GetValue<string>().Should().Be("preview-token");
+        var outbound = client.Requests.Should().ContainSingle().Which;
+        outbound.Path.Should().Be("/api/v2/mcp/operator/application/netratel_scripts/shared_create");
+        ((JsonObject)outbound.Body!["request"]!).ContainsKey("tenantId").Should().BeFalse();
+    }
+
+    [Fact]
     public void Stdio_tenant_contract_has_only_closed_source_backed_reads()
     {
         var schema = NetRatelMcpToolDefinitions.CreateForStdio(StdioCompatibilityHandlers)
@@ -1290,6 +1309,7 @@ public sealed class McpCoreIsolationTests
     private sealed class RecordingMcpApiClient : INetRatelMcpApiClient
     {
         public List<(HttpMethod Method, string Path, JsonNode? Body)> Requests { get; } = [];
+        public JsonNode? Response { get; init; }
 
         public Task<JsonNode?> GetAsync(string path, CancellationToken cancellationToken = default)
             => Task.FromResult<JsonNode?>(new JsonObject { ["path"] = path });
@@ -1297,7 +1317,7 @@ public sealed class McpCoreIsolationTests
         public Task<JsonNode?> SendAsync(HttpMethod method, string path, JsonNode? body = null, CancellationToken cancellationToken = default)
         {
             Requests.Add((method, path, body));
-            return Task.FromResult<JsonNode?>(new JsonObject { ["path"] = path });
+            return Task.FromResult<JsonNode?>(Response ?? new JsonObject { ["path"] = path });
         }
     }
 

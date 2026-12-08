@@ -40,8 +40,8 @@
                 @if (!IsRunTerminal(_run)) { <MudText Typo="Typo.caption" Color="Color.Secondary" role="status">@LiveStateLabel</MudText> }
             </div>
             <div class="job-run-actions">
-                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" OnClick="@(() => NavManager.NavigateTo("/jobs"))">Jobs</MudButton>
-                @if (!IsRunTerminal(_run))
+                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="@($"/jobs/{JobId}")">Job</MudButton>
+                @if (_run.CanManage && !IsRunTerminal(_run))
                 {
                     <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default" StartIcon="@Icons.Material.Filled.Cancel"
                                OnClick="CancelRunAsync" Disabled="@(_isLoading || _isCancelling)">Cancel run</MudButton>

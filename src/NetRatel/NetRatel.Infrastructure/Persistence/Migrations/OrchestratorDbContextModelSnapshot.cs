@@ -3960,6 +3960,10 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<string>("Description")
                         .HasColumnType("text");
 
+                    b.Property<string>("DetailedDescriptionMarkdown")
+                        .HasMaxLength(16384)
+                        .HasColumnType("character varying(16384)");
+
                     b.Property<string>("ExecutionPolicyJson")
                         .HasColumnType("text");
 

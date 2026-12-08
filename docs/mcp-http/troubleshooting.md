@@ -17,6 +17,8 @@ If you are deciding between client and server modes or setting up a externally m
 
 After an upgrade, reconnect the HTTP integration or restart the process hosting stdio. Request a fresh `tools/list`, then compare the catalog revision and digest reported by `netratel_capabilities/status` with the upgraded host. Use `netratel_capabilities/schema` to confirm that the loaded schema includes `definition_get` and the applicable `shared_*` or `tenant_*` operations. Check a permitted resource read with the expected stable ID. Global search may return discovery metadata marked `metadata_only` under its separate policy.
 
+For canonical job execution, reconcile each active policy's operation entries against the refreshed catalog. Confirm the Shared write policy is instance scoped and that the start policies for the reviewed targets explicitly set positive `maxJobTargetCount` and `maxFanOut`. Make deliberate policy edits through the existing preview and confirm lifecycle. Re-preview the job after a policy edit. A successful preview or a queued response establishes admission progress. Check the terminal run and its node output before recording execution acceptance.
+
 An unauthenticated route probe needs no secret:
 
 ```sh

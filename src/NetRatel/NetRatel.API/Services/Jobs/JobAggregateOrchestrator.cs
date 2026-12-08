@@ -100,7 +100,7 @@ public sealed class JobAggregateOrchestrator(
         return plan;
     }
 
-    private async Task<IReadOnlyList<JobTargetNode>> ResolveExecutionAccountsAsync(int tenantId, IReadOnlyList<JobTargetNode> nodes,
+    internal async Task<IReadOnlyList<JobTargetNode>> ResolveExecutionAccountsAsync(int tenantId, IReadOnlyList<JobTargetNode> nodes,
         ExecutionIdentitySetting? requested, CancellationToken ct)
     {
         if (requested is { IsValid: false } or { Mode: ExecutionIdentityMode.AgentServiceAccount })
@@ -277,7 +277,9 @@ public sealed class JobAggregateOrchestrator(
         // Reviewed working-directory/timeout material remains in the existing protected MCP snapshot.
         var pin = new PinnedJobExecutionSnapshot(snapshot.Definition, snapshot.Scripts.Select(script =>
             new PinnedJobScriptSnapshot(script.Script, script.Parameters, script.ContentHash)).ToArray());
-        return await PersistAsync(ids.Next(), pin, request, plan, key, null, null, "mcp", snapshot, null, ct);
+        var accountAuthority = snapshot.ReviewedAuthority;
+        return await PersistAsync(ids.Next(), pin, request, plan, key, accountAuthority?.ApplicationPrincipalId,
+            accountAuthority?.IngressCredentialId, "mcp", snapshot, null, ct);
     }
 
     public async Task<JobResolvedTargetPlan> PlanRequestAsync(ulong jobId, string? inputsJson, Guid protectedAgentId, CancellationToken ct)

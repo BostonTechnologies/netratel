@@ -9,6 +9,89 @@ namespace NetRatel.Web.PlaywrightTests;
 public sealed class ScriptLibraryEditorAcceptanceTests(ClientsManagementBrowserFixture browserFixture)
     : IClassFixture<ClientsManagementBrowserFixture>
 {
+    [Fact]
+    public async Task Creation_and_copy_select_one_saved_script_with_a_usable_Monaco_editor()
+    {
+        var scripts = new ScriptLibraryWorkspaceFixture();
+        await using var host = await ClientsManagementFixtureHost.StartAsync(scripts.Register);
+        await using var context = await browserFixture.Browser.NewContextAsync(new() { ViewportSize = new() { Width = 1366, Height = 900 }, ColorScheme = ColorScheme.Dark });
+        await context.AddInitScriptAsync("localStorage.setItem('netratel.theme.preference', 'dark');");
+        var page = await context.NewPageAsync();
+        var errors = new List<string>();
+        page.PageError += (_, error) => errors.Add(error);
+        var evidence = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? Path.GetFullPath("TestResults/playwright");
+        Directory.CreateDirectory(evidence);
+
+        await page.GotoAsync(host.BaseAddress + "/scriptlibrary");
+        var tree = page.GetByTestId("script-library-tree");
+        await tree.GetByRole(AriaRole.Button, new() { Name = "Folder: maintenance", Exact = true }).ClickAsync();
+        await SelectAsync("Disk report");
+        var editor = page.GetByTestId("script-library-editor");
+        var textbox = editor.GetByRole(AriaRole.Textbox, new() { Name = "Editor content", Exact = true });
+        await Assertions.Expect(editor.Locator(".monaco-editor")).ToBeVisibleAsync();
+        await page.GetByTestId("script-library-new").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("new-script-placement")).ToContainTextAsync("Visual fixture");
+        await page.GetByTestId("new-script-name").FillAsync("Tenant health check.ps1");
+        await CaptureAsync(page, evidence, "script-library-create-tenant-dialog");
+        await SubmitAndVerifySelectionAsync("Tenant health check.ps1", "tenant");
+        Assert.Equal(1, scripts.CountNamed("Tenant health check.ps1", 3));
+        Assert.Empty(scripts.LastCreate!.Content);
+        Assert.Equal("PowerShell", scripts.LastCreate.ScriptType);
+        await page.SetViewportSizeAsync(1300, 820);
+        await ReplaceContentAsync(editor, "Write-Output 'tenant acceptance'");
+        await page.GetByTestId("script-editor-save").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("script-editor-save")).ToBeDisabledAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Refresh script library" }).ClickAsync();
+        await Assertions.Expect(tree.GetByRole(AriaRole.Button, new() { Name = "Select script: Tenant health check.ps1", Exact = true })).ToBeVisibleAsync();
+        Assert.Equal("Write-Output 'tenant acceptance'", scripts.LastUpdate!.Content);
+        await CaptureAsync(page, evidence, "script-library-tenant-selected");
+
+        await page.GetByTestId("script-library-new").ClickAsync();
+        await ChooseScopeAsync("Shared", "Shared / Generic");
+        await page.GetByTestId("new-script-name").FillAsync("Shared health check.ps1");
+        await SubmitAndVerifySelectionAsync("Shared health check.ps1", "shared");
+        Assert.Equal(1, scripts.CountNamed("Shared health check.ps1", null));
+        await page.GetByRole(AriaRole.Button, new() { Name = "Copy to Tenant", Exact = true }).ClickAsync();
+        await ChooseScopeAsync("Visual", "Visual fixture");
+        await page.GetByTestId("new-script-name").FillAsync("Copied health check.ps1");
+        await SubmitAndVerifySelectionAsync("Copied health check.ps1", "copy");
+        Assert.Equal(1, scripts.CountNamed("Copied health check.ps1", 3));
+        await SelectAsync("Disk report");
+        await SelectAsync("Tenant health check.ps1");
+        await Assertions.Expect(page.GetByTestId("script-editor-name")).ToHaveValueAsync("Tenant health check.ps1");
+        await Assertions.Expect(editor.Locator(".monaco-editor")).ToHaveCountAsync(1);
+        await Assertions.Expect(page.Locator("#blazor-error-ui")).Not.ToBeVisibleAsync();
+        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
+
+        Task SelectAsync(string name) => tree.GetByRole(AriaRole.Button, new() { Name = $"Select script: {name}", Exact = true }).ClickAsync();
+
+        async Task SubmitAndVerifySelectionAsync(string name, string scenario)
+        {
+            var form = page.GetByTestId("new-script-form");
+            await Assertions.Expect(form.GetByTestId("new-script-name")).ToHaveValueAsync(name);
+            await Assertions.Expect(form.GetByTestId("new-script-placement")).ToContainTextAsync(name);
+            await page.GetByTestId("new-script-create").ClickAsync();
+            try
+            {
+                await Assertions.Expect(form).ToBeHiddenAsync();
+                await Assertions.Expect(page.GetByTestId("script-editor-name")).ToHaveValueAsync(name);
+                await Assertions.Expect(textbox).ToBeFocusedAsync();
+            }
+            catch (PlaywrightException)
+            {
+                await CaptureAsync(page, evidence, $"script-library-{scenario}-selection-failure");
+                throw;
+            }
+        }
+
+        async Task ChooseScopeAsync(string search, string scope)
+        {
+            await page.GetByLabel("Destination scope", new() { Exact = true }).FillAsync(search);
+            await page.Locator(".mud-popover-open").GetByText(scope, new() { Exact = true }).ClickAsync();
+            await Assertions.Expect(page.GetByTestId("new-script-placement")).ToContainTextAsync(scope);
+        }
+    }
+
     [Theory]
     [InlineData(1366, 768, "light")]
     [InlineData(390, 844, "dark")]

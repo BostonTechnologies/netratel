@@ -4,12 +4,32 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Application.Jobs;
 using NetRatel.Application.Operations;
+using NetRatel.Application.Scripts;
 using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.Infrastructure.Services;
 
 public sealed partial class McpOperatorConfirmationService
 {
+    private async Task<bool> CanonicalReviewIsCurrentAsync(McpOperatorJobExecutionSnapshot snapshot, CancellationToken ct)
+    {
+        var job = snapshot.Definition.Job;
+        var id = checked((long)job.Id);
+        if (job.TenantId is not { } tenant || !await _db.Jobs.AsNoTracking().AnyAsync(row => row.Id == id &&
+            row.TenantId == tenant && row.UpdatedAtUtc == job.UpdatedAtUtc && !_db.McpOperatorJobs.Any(owner => owner.JobId == id) &&
+            !_db.DevelopmentMcpMarkerJobs.Any(owner => owner.JobId == id), ct).ConfigureAwait(false)) return false;
+
+        foreach (var script in snapshot.Scripts.OrderBy(binding => binding.Script.Id))
+        {
+            var scriptId = checked((long)script.Script.Id);
+            if (!await ScriptReferenceFence.LockActiveAsync(_db, scriptId, ct).ConfigureAwait(false) ||
+                !await _db.CanonicalScripts(ScriptLibraryQuery.ForTenant(tenant)).AsNoTracking().AnyAsync(source =>
+                    source.Id == scriptId && source.SourceRevision == script.Script.SourceRevision && source.Content == script.Script.Content, ct)
+                    .ConfigureAwait(false)) return false;
+        }
+        return true;
+    }
+
     private async Task SaveReviewedSubmissionAsync(Guid id, McpReviewedJobSubmission submission,
         McpOperatorConfirmationRequest request, CancellationToken ct)
     {

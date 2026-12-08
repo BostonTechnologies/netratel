@@ -36,7 +36,7 @@ public static partial class McpOperatorJobEndpoints
         if (index < 1 || index > 100000 || size is < 1 or > 100) return Failure("job_node_page_invalid", context);
         try
         {
-            var run = await GetOwnedRunAsync(runId, jobs, context, ct).ConfigureAwait(false);
+            var run = await GetReadableRunAsync(runId, jobs, context, http, ct).ConfigureAwait(false);
             if (run is null) return Failure("job_run_not_found", context);
             if (!run.IsAggregate) return Results.Ok(new { items = Array.Empty<object>(), totalCount = 0,
                 legacyRunId = runId.ToString(CultureInfo.InvariantCulture) });
@@ -79,7 +79,7 @@ public static partial class McpOperatorJobEndpoints
         var context = result.Context!;
         try
         {
-            if (await GetOwnedRunAsync(runId, jobs, context, ct).ConfigureAwait(false) is not { IsAggregate: true })
+            if (await GetReadableRunAsync(runId, jobs, context, http, ct).ConfigureAwait(false) is not { IsAggregate: true })
                 return Failure("job_run_not_found", context);
             var node = await db.JobRunNodes.AsNoTracking().SingleOrDefaultAsync(row => row.ParentRunId == checked((long)runId) &&
                 row.TenantId == tenantId && row.AgentId == nodeAgentId, ct).ConfigureAwait(false);
@@ -96,7 +96,9 @@ public static partial class McpOperatorJobEndpoints
                 return Results.Ok(new { node = NodeView(node), steps = details.Steps.OrderBy(step => step.Ordinal)
                     .Select(step => new { stepRunId = step.Id.ToString(CultureInfo.InvariantCulture), nativeRunId = native.ToString(CultureInfo.InvariantCulture),
                         nodeAgentId, parentRunId = runId.ToString(CultureInfo.InvariantCulture), step.Ordinal,
-                        state = step.Status.ToString(), step.Error, step.TaskRequestId, step.StartedAtUtc, step.CompletedAtUtc }) });
+                        state = step.Status.ToString(), step.Error, step.TaskRequestId, step.StartedAtUtc, step.CompletedAtUtc,
+                        exitCode = details.Activities.SingleOrDefault(activity => activity.RequestId == step.TaskRequestId &&
+                            activity.TenantId == tenantId && activity.AgentId == nodeAgentId)?.ExitCode }) });
             var selected = details.Steps.SingleOrDefault(step => step.Id == stepRunId);
             if (selected is null) return Failure("job_step_run_not_found", context);
             var activity = details.Activities.SingleOrDefault(item => item.RequestId == selected.TaskRequestId && item.TenantId == tenantId && item.AgentId == nodeAgentId);
@@ -149,6 +151,19 @@ public static partial class McpOperatorJobEndpoints
                 ulong.TryParse(receipt.ResultReference, NumberStyles.None, CultureInfo.InvariantCulture, out var originalRunId))
             {
                 var originalRun = await GetOwnedRunAsync(originalRunId, jobs, context, ct).ConfigureAwait(false);
+                if (originalRun is null && receipt.IdempotencyId is { } receiptId &&
+                    http.RequestServices.GetService<IJobRunService>() is { } runService &&
+                    await runService.GetMcpExecutionSnapshotAsync(originalRunId, ct).ConfigureAwait(false) is { IsCanonical: true } reviewed &&
+                    reviewed.ReviewIdempotencyId == receiptId && reviewed.Definition.Job.Id == (ulong)jobId &&
+                    reviewed.Subject == context.Request.Principal.Subject && reviewed.ClientId == (context.Request.Principal.ClientId ?? string.Empty) &&
+                    reviewed.McpInstance == context.Request.McpInstance && reviewed.McpResource == context.Request.McpResource &&
+                    await GetReadableRunAsync(originalRunId, jobs, context, http, ct).ConfigureAwait(false) is { IsAggregate: true } canonical)
+                {
+                    try { await RequireParentTargetsAsync(originalRunId, context, admission,
+                        http.RequestServices.GetRequiredService<OrchestratorDbContext>(), ct).ConfigureAwait(false); }
+                    catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
+                    return Results.Ok(new McpOperatorJobRunResult(canonical.JobRunId, canonical.State, true, context.CorrelationId));
+                }
                 if (originalRun is { IsAggregate: false })
                 {
                     var gatewayFailure = await LegacyGatewayFailureAsync(context, http, ct).ConfigureAwait(false);
@@ -187,7 +202,7 @@ public static partial class McpOperatorJobEndpoints
                 var recorded = await jobs.RecordAdmittedRunAsync(id, started.Id, ct).ConfigureAwait(false);
                 await confirmations.CompleteAsync(id, McpOperatorIdempotencyOutcome.Succeeded,
                     started.Id.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
-                return Results.Ok(new McpOperatorJobRunResult(started.Id.ToString(CultureInfo.InvariantCulture), recorded.State, true, context.CorrelationId));
+                return Results.Ok(new McpOperatorJobRunResult(started.Id.ToString(CultureInfo.InvariantCulture), recorded, true, context.CorrelationId));
             }
             catch (Exception denial) when (denial is ExecutionAdmissionDeniedException or McpOperatorAdmissionRejectedException)
             {
@@ -209,6 +224,6 @@ public static partial class McpOperatorJobEndpoints
         var audit = await admission.RecordAcceptedAsync(context.Request, ct).ConfigureAwait(false);
         var owned = await jobs.RecordAdmittedRunAsync(id, run.Id, ct).ConfigureAwait(false);
         await confirmations.CompleteAsync(id, McpOperatorIdempotencyOutcome.Succeeded, run.Id.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
-        return Results.Ok(new McpOperatorJobRunResult(run.Id.ToString(CultureInfo.InvariantCulture), owned.State, true, context.CorrelationId));
+        return Results.Ok(new McpOperatorJobRunResult(run.Id.ToString(CultureInfo.InvariantCulture), owned, true, context.CorrelationId));
     }
 }

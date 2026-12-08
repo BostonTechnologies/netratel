@@ -26,6 +26,8 @@ public static partial class JobEndpoints
         scheduleGroup.AddEndpointFilter(HandleJobFailuresAsync);
         MapScheduleEndpoints(scheduleGroup);
         group.MapGet("/query", QueryDefinitionsAsync);
+        group.MapGet("/{id:long}/view", ReadViewAsync);
+        group.MapGet("/{id:long}/stats", ReadStatsAsync);
         group.MapGet("/", async (HttpContext http, IJobDefinitionService jobs, ITenantService tenants, [FromServices] IEffectiveAccessService access, [FromServices] OrchestratorDbContext db, [FromQuery] string? folder, [FromQuery] string? search, CancellationToken ct) =>
         {
             var agentLookup = await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
@@ -86,6 +88,7 @@ public static partial class JobEndpoints
             if (request.ExecutionPolicy?.RunAs is { } runAs)
                 await ValidateExecutionAccountAsync(http, request.TenantId, runAs, ct);
             if (string.IsNullOrWhiteSpace(request.Name)) return Results.BadRequest("Name is required.");
+            if (!JobDescription.IsValidMarkdown(request.DetailedDescriptionMarkdown)) return InvalidDetailedDescription();
             if (request.Environment is { } environment && !Enum.IsDefined(environment)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["environment"] = ["Environment is invalid."] });
             var options = JobExecutionRuntimePolicy.MergeOptionsJson(null, JobExecutionRuntimePolicy.FromValues(
                 request.ExpectedRuntimeSeconds, request.GraceSeconds, request.HardTimeoutSeconds));
@@ -94,7 +97,8 @@ public static partial class JobEndpoints
                 request.TenantId, http.User, options, ct);
             var created = await jobs.CreateAsync(new CreateJobDefinitionCommand(request.Name.Trim(),
                 NormalizeFolder(request.FolderPath), request.Description, request.TenantId, string.Empty, schedule.OptionsJson, request.AgentId)
-                { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy, ScheduleState = schedule.State }, ct);
+                { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy, ScheduleState = schedule.State,
+                    DetailedDescriptionMarkdown = request.DetailedDescriptionMarkdown }, ct);
             await RecordAsync(events, correlation, NetRatelEventTypes.Job.Created, created, "created", ct);
             return Results.Created($"/api/v1/jobs/{created.Id}", MapJob(created, new Dictionary<int, string>(), await db.Agents.AsNoTracking().ToDictionaryAsync(x => x.Id, ct)));
         });
@@ -102,6 +106,7 @@ public static partial class JobEndpoints
         {
             var current = await jobs.GetAsync(id, ct); if (current is null) return Results.NotFound();
             if (!await CanManageAsync(http, access, current.TenantId, ct)) return Results.Forbid();
+            if (!JobDescription.IsValidMarkdown(request.DetailedDescriptionMarkdown)) return InvalidDetailedDescription();
             await using var transaction = await JobDefinitionMutationFence.BeginAsync(db, ct);
             if (!await JobDefinitionMutationFence.LockActiveAsync(db, checked((long)id), ct)) return Results.NotFound();
             var locked = await jobs.GetAsync(id, ct); if (locked is null) return Results.NotFound();
@@ -130,7 +135,8 @@ public static partial class JobEndpoints
             var updated = await jobs.UpdateAsync(new UpdateJobDefinitionCommand(id, request.Name,
                 request.FolderPath is null ? null : NormalizeFolder(request.FolderPath), request.Description, targetTenant, string.Empty,
                 schedule.OptionsJson, request.Target is null ? targetAgent : request.AgentId)
-                { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy, ScheduleState = schedule.State }, ct);
+                { Target = request.Target, ExecutionPolicy = request.ExecutionPolicy, ScheduleState = schedule.State,
+                    DetailedDescriptionMarkdown = request.DetailedDescriptionMarkdown }, ct);
             if (updated is null) return Results.NotFound();
             if (transaction is not null) await transaction.CommitAsync(ct);
             await RecordAsync(events, correlation, NetRatelEventTypes.Job.StateChanged, updated, "updated", ct);
@@ -291,8 +297,12 @@ public static partial class JobEndpoints
             agent.Name, agent.IsEnabled, agent.DeviceInfoJson, tenant, agent.Tags, agent.FriendlyName);
         var policy = JobExecutionRuntimePolicy.FromJob(job);
         return new(job.Id, job.Name, job.FolderPath, job.Description, job.TenantId, job.ClientIdentity, job.CreatedAtUtc.ToUnixTimeMilliseconds() * 1000, job.UpdatedAtUtc.ToUnixTimeMilliseconds() * 1000, tenant, target?.HostName ?? target?.DisplayName ?? agent?.Name, JobExecutionContextPolicy.FromJob(job), policy.ExpectedRuntimeSeconds, policy.GraceSeconds, policy.HardTimeoutSeconds, JobSchedulePolicy.FromJob(job)?.ToDto(job.ScheduleState), job.AgentId, summary)
-        { Target = job.Target, ExecutionPolicy = job.ExecutionPolicy, DefinitionRevision = job.DefinitionRevision.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        { Target = job.Target, ExecutionPolicy = job.ExecutionPolicy, DefinitionRevision = job.DefinitionRevision.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            DetailedDescriptionMarkdown = job.DetailedDescriptionMarkdown };
     }
+
+    private static IResult InvalidDetailedDescription() => Results.ValidationProblem(new Dictionary<string, string[]>
+    { ["detailedDescriptionMarkdown"] = [$"Use at most {JobDescription.MaximumMarkdownLength} characters of Markdown without null characters."] });
     private static async Task<Dictionary<ulong, string>> BuildSummariesAsync(OrchestratorDbContext db, ulong[] jobIds, CancellationToken ct)
     {
         var ids = jobIds.Select(x => checked((long)x)).ToArray();

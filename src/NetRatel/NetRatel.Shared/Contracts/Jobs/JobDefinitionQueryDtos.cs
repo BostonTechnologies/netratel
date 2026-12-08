@@ -3,11 +3,17 @@ namespace NetRatel.Shared.Contracts.Jobs;
 public sealed record JobDefinitionListItem(
     [property: System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.WriteAsString | System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString)] ulong Id,
     int? TenantId, string FolderPath, string Name, string? Description,
-    JobScheduleActivation ScheduleActivation, bool HasTarget = true);
+    JobScheduleActivation ScheduleActivation, bool HasTarget = true)
+{
+    public bool CanManage { get; init; } = true;
+}
 
 public sealed record JobDefinitionFolderCount(int? TenantId, string FolderPath, int Count);
 
-public sealed record JobDefinitionTenant(int Id, string Name);
+public sealed record JobDefinitionTenant(int Id, string Name)
+{
+    public bool CanManage { get; init; } = true;
+}
 
 public sealed record JobDefinitionPage(IReadOnlyList<JobDefinitionListItem> Items, IReadOnlyList<JobDefinitionFolderCount> Folders,
     IReadOnlyList<JobDefinitionTenant> Tenants, bool AllTenantsAvailable, int TotalCount);
@@ -16,14 +22,22 @@ public sealed record JobDefinitionQuery(string? Search = null, ClientEnvironment
 
 public sealed record JobDefinitionReadRequest(string JobId);
 
-public sealed record CreateInertJobDefinitionRequest(string Name, string FolderPath = "/", string? Description = null);
+public sealed record CreateInertJobDefinitionRequest(string Name, string FolderPath = "/", string? Description = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DetailedDescriptionMarkdown { get; init; }
+}
 
 public sealed record UpdateJobDefinitionDescriptionRequest(string JobId, string ExpectedRevision, string Description);
 
 public abstract record EditJobDefinitionRequest(string JobId, string ExpectedRevision);
 
 public sealed record ChangeJobDefinitionMetadataRequest(string JobId, string ExpectedRevision,
-    string? Name = null, string? FolderPath = null, string? Description = null) : EditJobDefinitionRequest(JobId, ExpectedRevision);
+    string? Name = null, string? FolderPath = null, string? Description = null) : EditJobDefinitionRequest(JobId, ExpectedRevision)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DetailedDescriptionMarkdown { get; init; }
+}
 
 public sealed record SetJobDefinitionTargetRequest(string JobId, string ExpectedRevision, JobTargetDefinition Target,
     int? ThreadCount = null, JobNodeFailurePolicy? NodeFailurePolicy = null) : EditJobDefinitionRequest(JobId, ExpectedRevision);

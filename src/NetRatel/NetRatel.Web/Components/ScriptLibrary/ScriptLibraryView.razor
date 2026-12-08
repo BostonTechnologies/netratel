@@ -182,7 +182,9 @@
         }
     }
 
-    private async Task ReloadAsync()
+    private Task ReloadAsync() => ReloadAsync(null);
+
+    private async Task ReloadAsync(ulong? createdId)
     {
         _listCancellation?.Cancel();
         _listCancellation?.Dispose();
@@ -201,7 +203,21 @@
             if (_disposed || generation != _listGeneration) return;
             _all = scripts;
             _loadFailed = false;
-            if (_current is not null)
+            if (createdId is { } id && scripts.FirstOrDefault(script => script.Id == id) is { } created)
+            {
+                _current = created;
+                _selectedFolder = NormalizeFolder(created.FolderPath);
+                _draft = new(created);
+                _focusEditor = ShowViewer;
+                foreach (var folder in ScriptLibraryPlacement.FolderChain(created.FolderPath))
+                    _expanded.Add(ScriptTreeNode.ScopeKey(created.TenantId, folder));
+                _closedScopes.Remove(ScriptTreeNode.ScopeKey(created.TenantId, "/"));
+            }
+            else if (createdId.HasValue)
+            {
+                Snackbar.Add("The script was saved. Refresh the library to find it.", Severity.Warning);
+            }
+            else if (_current is not null)
             {
                 var refreshed = scripts.FirstOrDefault(script => script.Id == _current.Id);
                 if (refreshed is null)
@@ -209,10 +225,11 @@
                     _editorDialog?.Close();
                     SelectNone();
                 }
-                else if (!IsDirty && _draft?.Busy != true && !_fullScreenOpen)
+                else if (refreshed.SourceRevision != _current.SourceRevision && !IsDirty && _draft?.Busy != true && !_fullScreenOpen)
                 {
                     _current = refreshed;
                     _draft = new(refreshed);
+                    _focusEditor = false;
                 }
             }
             _types = _all
@@ -221,7 +238,7 @@
                 .Select(t => t!.Trim())
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            RebuildTree();
+            RebuildTree(captureExpansion: !createdId.HasValue);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (Exception ex) when (!_disposed && generation == _listGeneration)
@@ -609,16 +626,7 @@
         _search = null;
         _filterType = string.IsNullOrWhiteSpace(FilterByType) ? null : FilterByType;
         if (_scope != All) _scope = scope;
-        await ReloadAsync();
-        if (_disposed || _all.FirstOrDefault(script => script.Id == id) is not { } script) return;
-        _current = script;
-        _selectedFolder = NormalizeFolder(script.FolderPath);
-        _draft = new(script);
-        _focusEditor = ShowViewer;
-        foreach (var folder in ScriptLibraryPlacement.FolderChain(script.FolderPath))
-            _expanded.Add(ScriptTreeNode.ScopeKey(script.TenantId, folder));
-        _closedScopes.Remove(ScriptTreeNode.ScopeKey(script.TenantId, "/"));
-        RebuildTree(captureExpansion: false);
+        await ReloadAsync(id);
     }
 
     private async Task<bool> DeleteCurrentScript()

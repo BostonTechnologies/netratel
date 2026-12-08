@@ -114,14 +114,14 @@
 
     private async Task CreateAsync()
     {
-        if (_creating) return;
+        if (_creating || _form is null) return;
+        _creating = true;
         _error = null;
-        await _form!.Validate();
-        if (!_form.IsValid) return;
         try
         {
+            await _form.ValidateAsync();
+            if (!_form.IsValid) return;
             var request = Model.ToRequest();
-            _creating = true;
             var id = await CreateScript(request);
             MudDialog.Close(DialogResult.Ok(id));
         }

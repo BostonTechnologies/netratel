@@ -91,6 +91,35 @@ public sealed partial class ManagedOperationIngressTests
     }
 
     [Fact]
+    public async Task Shared_creation_confirms_exact_content_once_without_a_tenant()
+    {
+        await using var scenario = await Scenario.CreateAsync(includeDefinitions: true);
+        const string content = "printf 'shared fixture\\n'\n";
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+        var data = new { name = "Shared confirmation fixture", scriptType = "Bash", content, contentHash = hash };
+        using var preview = await scenario.DefinitionAsync("netratel_scripts", "shared_create", new { data });
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        var plan = await preview.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, plan.GetProperty("tenantId").ValueKind);
+        Assert.Equal(hash, plan.GetProperty("contentHash").GetString(), ignoreCase: true);
+        var confirmation = new { data, planToken = plan.GetProperty("planToken").GetString(), idempotencyKey = plan.GetProperty("idempotencyKey").GetString() };
+
+        using var confirm = await scenario.DefinitionAsync("netratel_scripts", "shared_create", confirmation, confirm: true);
+        Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
+        var created = await confirm.Content.ReadFromJsonAsync<JsonElement>();
+        var scriptId = created.GetProperty("id").GetString();
+        Assert.Equal("1", created.GetProperty("revision").GetString());
+        using var replay = await scenario.DefinitionAsync("netratel_scripts", "shared_create", confirmation, confirm: true);
+        var replayed = await replay.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(scriptId, replayed.GetProperty("id").GetString());
+        Assert.True(replayed.GetProperty("replayed").GetBoolean());
+        using var read = await scenario.DefinitionAsync("netratel_scripts", "shared_get", new { data = new { scriptId } });
+        var source = Assert.IsType<ScriptResponse>(await read.Content.ReadFromJsonAsync<ScriptResponse>());
+        Assert.Equal(content, source.Content);
+        Assert.Null(source.TenantId);
+    }
+
+    [Fact]
     public async Task Tenant_definition_link_binds_source_scope_and_revision_and_advances_job_revision()
     {
         await using var scenario = await Scenario.CreateAsync(includeDefinitions: true);

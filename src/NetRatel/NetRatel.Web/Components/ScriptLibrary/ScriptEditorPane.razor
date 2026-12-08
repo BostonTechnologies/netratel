@@ -1,7 +1,6 @@
 @using BlazorMonaco.Editor
 @using NetRatel.Shared.Contracts.Scripts
 @implements IAsyncDisposable
-@inject IJSRuntime JS
 @inject ILogger<ScriptEditorPane> Logger
 
 <section class="script-editor-pane" data-testid="script-editor-pane">
@@ -55,7 +54,7 @@
     {
         <MudAlert Severity="Severity.Error" Dense="true" data-testid="script-editor-error">@Draft.Error</MudAlert>
     }
-    <div @ref="_editorHost" class="script-library-editor-frame" data-testid="script-library-editor-frame">
+    <div class="script-library-editor-frame" data-testid="script-library-editor-frame">
         <div class="script-library-editor" data-testid="script-library-editor">
             <StandaloneCodeEditor @ref="_editor" Id="@_editorId" CssClass="script-library-monaco"
                                   OnDidInit="OnEditorInitialized" OnDidChangeModelContent="OnEditorContentChanged"
@@ -78,20 +77,17 @@
 
     private readonly string _editorId = "script-library-monaco-" + Guid.NewGuid().ToString("N");
     private StandaloneCodeEditor? _editor;
-    private ElementReference _editorHost;
-    private IJSObjectReference? _resizeObserver;
-    private DotNetObjectReference<ScriptEditorPane>? _selfReference;
     private bool _initialized;
-    private bool _focused;
     private bool _disposed;
     private long _readGeneration;
-    private int _layoutQueued;
 
     private StandaloneEditorConstructionOptions EditorOptions(StandaloneCodeEditor _) => new()
     {
         Theme = "vs-dark", AutomaticLayout = true, ReadOnly = !CanEdit,
         Language = ScriptLibraryTypes.Find(Draft.Saved.ScriptType)?.Language ?? "plaintext",
-        Value = Draft.Content, ScrollBeyondLastLine = false
+        Value = Draft.Content, ScrollBeyondLastLine = false,
+        // Monaco can reject a pending occurrence highlight when selection replaces this editor.
+        OccurrencesHighlight = "off"
     };
 
     private void NameChanged(ChangeEventArgs change)
@@ -103,20 +99,32 @@
 
     private async Task OnEditorInitialized()
     {
-        if (_disposed) return;
         _initialized = true;
-        await InvokeAsync(StateHasChanged);
+        if (_disposed)
+        {
+            await DisposeEditorAsync();
+        }
+        else if (AutoFocus && _editor is { } editor)
+        {
+            try { await editor.Focus(); }
+            catch (JSDisconnectedException) { return; }
+            catch (ObjectDisposedException) when (_disposed) { return; }
+        }
     }
 
     private async Task OnEditorContentChanged(ModelContentChangedEvent _) => await CaptureContentAsync();
 
     private async Task CaptureContentAsync()
     {
-        if (!_initialized || _editor is null || _disposed) return;
+        if (!_initialized || _editor is not { } editor || _disposed) return;
         var generation = ++_readGeneration;
-        var value = await _editor.GetValue();
-        if (_disposed || generation != _readGeneration) return;
-        Draft.Content = value;
+        try
+        {
+            var value = await editor.GetValue();
+            if (!_disposed && generation == _readGeneration) Draft.Content = value;
+        }
+        catch (JSDisconnectedException) { return; }
+        catch (ObjectDisposedException) when (_disposed) { return; }
     }
 
     private async Task SaveAsync()
@@ -129,7 +137,7 @@
     private async Task DeleteAsync()
     {
         if (!CanEdit || Draft.Busy || DeleteRequested is null) return;
-        if (await DeleteRequested()) await Deleted.InvokeAsync();
+        if (await DeleteRequested() && !_disposed) await Deleted.InvokeAsync();
     }
 
     private async Task MoveAsync()
@@ -146,63 +154,21 @@
         if (!_disposed) await ToggleFullScreen.InvokeAsync();
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (_disposed) return;
-        if (firstRender)
-        {
-            _selfReference = DotNetObjectReference.Create(this);
-            var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/resizeObserver.js");
-            if (_disposed)
-            {
-                await module.DisposeAsync();
-                return;
-            }
-            _resizeObserver = module;
-            await _resizeObserver.InvokeVoidAsync("observeResize", _editorHost, _selfReference, nameof(OnEditorHostResize));
-        }
-        if (_editor is not null && _initialized && !_disposed)
-        {
-            await _editor.Layout();
-            if (AutoFocus && !_focused)
-            {
-                _focused = true;
-                await _editor.Focus();
-            }
-        }
-    }
-
-    [JSInvokable]
-    public Task OnEditorHostResize()
-    {
-        if (_disposed || Interlocked.Exchange(ref _layoutQueued, 1) != 0) return Task.CompletedTask;
-        return InvokeAsync(async () =>
-        {
-            try
-            {
-                if (_editor is not null && _initialized && !_disposed) await _editor.Layout();
-            }
-            finally { Volatile.Write(ref _layoutQueued, 0); }
-        });
-    }
-
     public async ValueTask DisposeAsync()
     {
+        if (_disposed) return;
         _disposed = true;
-        if (_resizeObserver is not null)
+        await DisposeEditorAsync();
+    }
+
+    private async Task DisposeEditorAsync()
+    {
+        if (_initialized && _editor is { } editor)
         {
-            try
-            {
-                await _resizeObserver.InvokeVoidAsync("unobserveResize", _editorHost);
-                await _resizeObserver.DisposeAsync();
-            }
-            catch (JSDisconnectedException ex) { Logger.LogDebug(ex, "The browser disconnected while detaching the script editor resize observer."); }
-        }
-        if (_editor is not null)
-        {
-            try { await _editor.DisposeEditor(); }
+            _initialized = false;
+            try { await editor.DisposeEditor(); }
             catch (JSDisconnectedException ex) { Logger.LogDebug(ex, "The browser disconnected while disposing the script editor."); }
+            catch (ObjectDisposedException) when (_disposed) { return; }
         }
-        _selfReference?.Dispose();
     }
 }

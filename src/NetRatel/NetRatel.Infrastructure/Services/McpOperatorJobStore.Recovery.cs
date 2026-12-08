@@ -9,7 +9,10 @@ namespace NetRatel.Infrastructure.Services;
 
 public sealed partial class McpOperatorJobStore
 {
-    public async Task<McpOperatorJobRunLease> RecordAdmittedRunAsync(Guid idempotencyId, ulong runId, CancellationToken ct)
+    public async Task<string> RecordAdmittedRunAsync(Guid idempotencyId, ulong runId, CancellationToken ct) =>
+        (await RecordAdmittedRunCoreAsync(idempotencyId, runId, ct).ConfigureAwait(false)).State;
+
+    private async Task<(string State, McpOperatorJobRunLease? Legacy)> RecordAdmittedRunCoreAsync(Guid idempotencyId, ulong runId, CancellationToken ct)
     {
         var receipt = await _db.McpOperatorIdempotencyRecords.AsNoTracking().SingleAsync(row => row.Id == idempotencyId, ct).ConfigureAwait(false);
         var material = await _db.Set<McpReviewedJobAdmissionRecord>().AsNoTracking().SingleAsync(row => row.IdempotencyId == idempotencyId, ct).ConfigureAwait(false);
@@ -41,16 +44,24 @@ public sealed partial class McpOperatorJobStore
         {
             if (existing.IdempotencyId != idempotencyId || existing.JobRunId != checked((long)runId) || existing.JobId != material.JobId)
                 throw new InvalidOperationException("The reviewed receipt is already bound to another parent.");
-            return ToRunLease(existing, projection);
+            var lease = ToRunLease(existing, projection);
+            return (lease.State, lease);
         }
-        var owner = await _db.McpOperatorJobs.SingleOrDefaultAsync(row => row.JobId == material.JobId && row.TenantId == receipt.TenantId &&
-            row.AgentId == receipt.AgentId && row.Subject == receipt.Subject && row.ClientId == receipt.ClientId &&
-            row.McpResource == plan.McpResource && row.McpInstance == plan.McpInstance, ct).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The original reviewed owner binding is unavailable.");
         var audit = await _db.McpOperatorAcceptedAudits.AsNoTracking().SingleOrDefaultAsync(row => row.Id == material.AcceptedAuditId &&
             row.TenantId == receipt.TenantId && row.Subject == receipt.Subject && row.ClientId == receipt.ClientId &&
-            row.Operation == receipt.Operation, ct).ConfigureAwait(false)
+            row.Operation == receipt.Operation && row.AgentId == receipt.AgentId, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The original accepted operation audit is unavailable.");
+        var owner = await _db.McpOperatorJobs.SingleOrDefaultAsync(row => row.JobId == material.JobId, ct).ConfigureAwait(false);
+        if (owner is null)
+        {
+            if (await _db.DevelopmentMcpMarkerJobs.AnyAsync(row => row.JobId == material.JobId, ct).ConfigureAwait(false))
+                throw new InvalidOperationException("The reviewed execution is not a canonical job.");
+            if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
+            return (((JobRunState)projection.Status).ToString(), null);
+        }
+        if (owner.TenantId != receipt.TenantId || owner.AgentId != receipt.AgentId || owner.Subject != receipt.Subject ||
+            owner.ClientId != receipt.ClientId || owner.McpResource != plan.McpResource || owner.McpInstance != plan.McpInstance)
+            throw new InvalidOperationException("The original reviewed owner binding is unavailable.");
         var now = DateTimeOffset.UtcNow;
         var record = new McpOperatorJobRunRecord
         {
@@ -63,6 +74,7 @@ public sealed partial class McpOperatorJobStore
         _db.McpOperatorJobRunAudits.Add(RunAudit(record, "started", audit.Id, now));
         await _db.SaveChangesAsync(ct).ConfigureAwait(false);
         if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
-        return ToRunLease(record, projection);
+        var recorded = ToRunLease(record, projection);
+        return (recorded.State, recorded);
     }
 }

@@ -41,6 +41,8 @@ For definition mutations, preview with `confirm: false`, review the scope and re
 
 `definition_details` returns the step and parameter IDs for the selected job. `definition_step_update` accepts `enabled` and `ordinal`. `definition_step_delete`, `definition_parameter_update`, and `definition_parameter_delete` require the parent job ID and the associated child ID. `definition_target_set` saves a tenant-validated target. Disable an active schedule before changing its target, then review and reauthorize the schedule against the new target. `definition_duplicate` copies the job's authoring details into a new inert job. Configure the target, schedule, execution account and protected defaults for the copy before using it.
 
+`definition_create` and `definition_update` accept `detailedDescriptionMarkdown` under `request.data` or in the CLI `--body` JSON. Use `definition_get` or `definition_details` to read it back. Omit it to retain the current documentation on update and supply `""` to clear it. Shared creation uses the same preview and confirmation fields at instance scope. Supply `request.data` and omit tenant and agent IDs.
+
 An active schedule approved on a build with scoped source review stores a fingerprint of its script content and execution metadata. If that material changes, the occurrence history reports `schedule_script_review_required`. Review the updated sources and explicitly reauthorize the schedule before retrying. Reauthorize an existing schedule during its next review to record its source fingerprint.
 
 ## Explicit setup and profiles
@@ -206,6 +208,10 @@ fallback execution target. Discovery returns stable IDs and hostnames. Old
 single-agent `jobs`/`job-runs` commands retain their compatibility contract.
 Use each command's `--help` and the server's property catalogue for exact
 supported fields; arbitrary selector property paths are rejected.
+
+For a canonical tenant job, use the Production `netratel_job_runs/start` operation or CLI `operator-job-runs start` with the exact tenant, job and an authorized target context. Preview first. The plan binds the current job, exact target set, source revisions and hashes. Both `maxJobTargetCount` and `maxFanOut` must be explicitly positive. A `job_policy_target_count_required` or `job_policy_fan_out_required` response identifies the policy bound to review before obtaining a new plan. Reviewed MCP start accepts library-script workflows with typed non-secret inputs. Use an authorized protected-input workflow for jobs with saved secret bindings.
+
+Supply the exact `jobId` in the Production `query` or `list` request to include authorized canonical runs from Web, REST, MCP, CLI and scheduling. The selected agent must participate in the execution. For multi-node runs, use `nodes`, `node_steps` and `node_logs` with the run's exact parent, node and step identifiers to check status, stdout, stderr and exit code. The legacy credential-owned run list remains available through its ownership context.
 
 If a job-run read is denied for the current caller and target, open the
 authorized incident's retained automation report. Use its exact execution
