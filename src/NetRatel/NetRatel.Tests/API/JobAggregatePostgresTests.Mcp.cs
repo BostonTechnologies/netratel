@@ -81,6 +81,48 @@ public sealed partial class JobAggregatePostgresTests
     }
 
     [Fact]
+    public async Task Canonical_mcp_history_includes_web_runs_for_the_authorized_target()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct = budget.Token;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, reviewedMcp: true);
+        var credential = await SeedReviewedMcpAsync(h, ct);
+        await using var scope = h.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<OrchestratorDbContext>();
+        db.McpOperatorJobs.Remove(await db.McpOperatorJobs.SingleAsync(ct));
+        var policy = await db.McpOperatorPolicies.SingleAsync(row => row.AgentId == h.AgentIds[0], ct);
+        policy.OperationFamily = McpOperatorOperationFamily.JobExecution;
+        policy.Operation = null;
+        policy.Operations = ["netratel_job_runs/query"];
+        policy.ConstraintsJson = "{}";
+        var now = DateTimeOffset.UtcNow;
+        db.JobRuns.AddRange(new JobRunRecord { Id = 201, JobId = 41, TenantId = 7, IsAggregate = true, StartedBy = "web:fixture",
+                CreatedAtUtc = now, StartedAtUtc = now, CompletedAtUtc = now, Status = (int)JobRunState.Succeeded },
+            new JobRunRecord { Id = 202, JobId = 41, TenantId = 7, AgentId = h.AgentIds[1], StartedBy = "schedule:fixture",
+                CreatedAtUtc = now, Status = (int)JobRunState.Pending });
+        db.JobRunNodes.Add(new JobRunNodeRecord { ParentRunId = 201, TenantId = 7, AgentId = h.AgentIds[0],
+            Ordinal = 1, State = JobRunNodeState.Succeeded, TargetJson = "{}" });
+        await db.SaveChangesAsync(ct);
+
+        var http = new DefaultHttpContext { RequestServices = services };
+        http.Request.Path = $"/api/v2/mcp/operator/agents/7/{h.AgentIds[0]:D}/jobs/runs/query";
+        http.Items[McpOperatorDelegationMiddleware.HttpContextItemKey] = new McpOperatorDelegation(
+            new(McpOwner, credential, null, [], ["AutomationOperator"], ["netratel.mcp.observe"]), "synthetic-mcp-service",
+            "netratel_job_runs", "query", "synthetic-history-request", now.AddMinutes(5), McpResource, "prod", 7,
+            h.AgentIds[0], "synthetic-history-correlation") { IngressCredentialId = credential, IngressPermission = NetRatelPermissions.JobManagement };
+        var readiness = new ReviewedReadiness();
+        var result = await McpOperatorJobEndpoints.ListRunsAsync(7, h.AgentIds[0], 41, http, new FixtureEnvironment(), readiness,
+            services.GetRequiredService<IMcpOperatorRouteAdmission>(), new(), readiness, services.GetRequiredService<IMcpOperatorJobStore>(), ct);
+        var run = Assert.Single(ResultValue<List<McpOperatorJobRunSummary>>(result));
+        Assert.Equal("201", run.JobRunId);
+        Assert.Equal("Succeeded", run.State);
+        Assert.Equal("web:fixture", run.StartedBy);
+        Assert.True(run.IsAggregate);
+    }
+
+    [Fact]
     public async Task HA_Mcp_confirmation_keeps_whole_pool_grants_but_admits_and_dispatches_only_one_worker()
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60)); var ct = budget.Token;

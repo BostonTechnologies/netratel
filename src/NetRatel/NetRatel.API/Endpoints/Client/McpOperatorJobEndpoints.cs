@@ -257,7 +257,7 @@ public static partial class McpOperatorJobEndpoints
         }
     }
 
-    private static async Task<IResult> ListRunsAsync(int tenantId, Guid agentId, long? jobId, HttpContext http, IHostEnvironment environment,
+    internal static async Task<IResult> ListRunsAsync(int tenantId, Guid agentId, long? jobId, HttpContext http, IHostEnvironment environment,
         [FromServices] IClientPresenceRouter presence, IMcpOperatorRouteAdmission admission,
         McpOperatorLocalAgentOptions localAgents, IAgentCommandAuthorityDispatcher dispatcher, IMcpOperatorJobStore jobs, CancellationToken cancellationToken)
     {
@@ -302,7 +302,7 @@ public static partial class McpOperatorJobEndpoints
                 http.RequestServices.GetRequiredService<NetRatel.Infrastructure.Persistence.OrchestratorDbContext>(), cancellationToken).ConfigureAwait(false);
             if (run is null) return Failure("job_run_not_found", context);
             var summary = run;
-            if (run.IsAggregate && run.StartedBy is null)
+            if (run.IsAggregate && !run.IsCanonical)
             {
                 var canonical = await http.RequestServices.GetRequiredService<IJobRunService>().GetAsync(runId, cancellationToken).ConfigureAwait(false);
                 if (canonical is not null) summary = summary with { ExecutionPolicy = canonical.ExecutionPolicy,
@@ -328,7 +328,7 @@ public static partial class McpOperatorJobEndpoints
             if (owned.IsAggregate) return Failure("node_identity_required", context);
             var details = await runs.GetDetailsAsync(runId, cancellationToken).ConfigureAwait(false);
             if (details is null) return Failure("job_run_not_found", context);
-            return owned.StartedBy is null ? Results.Ok(details.Steps) : Results.Ok(details.Steps.Select(step =>
+            return !owned.IsCanonical ? Results.Ok(details.Steps) : Results.Ok(details.Steps.Select(step =>
                 JobRunEndpoints.MapStepRun(step, details.Activities.FirstOrDefault(activity => activity.RequestId == step.TaskRequestId)) with { ObservedIdentity = null }));
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
@@ -1071,6 +1071,7 @@ public sealed record McpOperatorJobRunPreview(string PlanToken, string Idempoten
 public sealed record McpOperatorJobRunResult(string JobRunId, string State, bool Replayed, string CorrelationId);
 public sealed record McpOperatorJobRunSummary(string JobRunId, string JobId, string State, int CurrentStepOrdinal, DateTimeOffset CreatedAtUtc, DateTimeOffset? StartedAtUtc, DateTimeOffset? CompletedAtUtc, string? FailureCode, bool CancellationRequested, string CorrelationId)
 {
+    internal bool IsCanonical { get; init; }
     public string? StartedBy { get; init; }
     public bool IsAggregate { get; init; }
     public int TargetCount { get; init; } = 1;

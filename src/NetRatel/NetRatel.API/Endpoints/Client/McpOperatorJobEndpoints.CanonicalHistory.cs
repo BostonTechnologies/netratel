@@ -61,7 +61,7 @@ public static partial class McpOperatorJobEndpoints
         new(Decimal(run.Id), Decimal(run.JobId), run.Status.ToString(), run.CurrentStepOrdinal, run.CreatedAtUtc,
             run.StartedAtUtc, run.CompletedAtUtc, null, false, context.CorrelationId)
         {
-            IsAggregate = run.IsAggregate, TargetCount = run.IsAggregate ? run.TargetCount : 1, TargetPlanDigest = run.TargetPlanDigest,
+            IsCanonical = true, IsAggregate = run.IsAggregate, TargetCount = run.IsAggregate ? run.TargetCount : 1, TargetPlanDigest = run.TargetPlanDigest,
             ExecutionPolicy = run.ExecutionPolicy is { } policy ? policy with { RunAs = null } : null,
             EffectiveConcurrency = run.EffectiveConcurrency, NodeCounts = run.NodeCounts, StartedBy = run.StartedBy
         };
