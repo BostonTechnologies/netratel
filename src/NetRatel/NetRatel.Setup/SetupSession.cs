@@ -30,8 +30,8 @@ public sealed record SetupCheck(string Name, string Status, string Detail, int? 
 public sealed partial class SetupSession : IAsyncDisposable
 {
     private const int MaximumMcpResponseCharacters = 512 * 1024;
-    // The production catalog contains over 600,000 characters of tool definitions and schemas.
-    private const int MaximumMcpCatalogCharacters = 640 * 1024;
+    // The production tools/list response includes the schema-two Flow graph contracts.
+    private const int MaximumMcpCatalogCharacters = 768 * 1024;
     private readonly NetRatelConfigurationService _configuration = new();
     private readonly HttpClient _http;
     private readonly Func<string, string?> _environment;

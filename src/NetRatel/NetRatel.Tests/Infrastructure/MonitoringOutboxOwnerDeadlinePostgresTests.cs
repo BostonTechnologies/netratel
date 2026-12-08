@@ -148,6 +148,7 @@ public sealed class MonitoringOutboxOwnerDeadlinePostgresTests(PostgreSqlPersist
         // Later legitimate admission gives replica B a genuinely later presence deadline.
         var secondOwner = await RegisterOwnerAsync(provider, directory, time, second, TimeSpan.FromMinutes(10));
         var secondOutbox = await FireAsync(provider, directory.Fences[second], time, rule);
+        await MonitoringStorePostgresTests.UseLegacyOutboxIntentsAsync(provider);
         return new(connection, provider, directory, time, first, second, firstOwner, secondOwner, rule, firstOutbox, secondOutbox);
     }
 

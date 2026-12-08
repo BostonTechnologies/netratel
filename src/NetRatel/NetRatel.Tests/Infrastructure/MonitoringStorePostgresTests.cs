@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Data.Common;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Akka.Actor;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -14,6 +15,7 @@ using NetRatel.Application.Presence;
 using NetRatel.Application.Telemetry;
 using NetRatel.Infrastructure.Notifications;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Monitoring;
 using Xunit;
 
@@ -265,11 +267,14 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
         (await rig.Store.CommitAsync(new(admitted, 1, rig.Fence), default)).Disposition.Should().Be(MonitoringStoreWriteDisposition.Stored);
     }
 
-    [Fact]
-    public async Task Issued_new_epoch_fences_old_ingress_and_unstarted_action_before_new_monitoring_evidence()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task New_epoch_fences_old_ingress_and_preserves_only_durably_admitted_occurrences(bool legacy)
     {
         await using var rig = await CreateRigAsync(flow: true);
         var firing = await FireAsync(rig);
+        if (legacy) await UseLegacyOutboxIntentsAsync(rig.Provider);
         var ownership = rig.Provider.GetRequiredService<IClientConnectionEpochStore>();
         var candidate = (await ownership.ReserveAsync(new(rig.Client, Guid.NewGuid(), Guid.NewGuid(), 0,
             rig.Time.GetUtcNow(), rig.Time.GetUtcNow().AddSeconds(30), rig.Time.GetUtcNow().AddMinutes(10),
@@ -285,7 +290,9 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
         rig.Time.Advance(TimeSpan.FromSeconds(2));
         var after = rig.Evaluator.Evaluate(old.State, rig.Rule, rig.Observation(4), rig.Fence.ConnectionEpoch, rig.Fence.EvidenceStreamId, []);
         (await rig.Store.CommitAsync(new(after, 1, rig.Fence), default)).Disposition.Should().Be(MonitoringStoreWriteDisposition.StaleEvidence);
-        (await rig.Store.ClaimOutboxAsync(new(rig.Client.TenantId, Guid.NewGuid(), 10, TimeSpan.FromMinutes(1)), default)).Should().BeEmpty();
+        var retried = await rig.Store.ClaimOutboxAsync(new(rig.Client.TenantId, Guid.NewGuid(), 10, TimeSpan.FromMinutes(1)), default);
+        if (legacy) retried.Should().BeEmpty();
+        else retried.Single().Intent.Should().BeEquivalentTo(eligible.Intent);
         (await rig.Store.LoadSeriesAsync(rig.Key, default))!.Cursor!.Sequence.Should().Be(3);
     }
 
@@ -909,18 +916,21 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
         (await rig.Store.ListUnsettledFlowRunsAsync(rig.Client.TenantId, 10, default)).Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task Known_run_pending_age_expires_to_unknown_with_real_identity_and_lookup_only_reconciliation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Known_run_pending_age_expires_to_unknown_with_real_identity_and_lookup_only_reconciliation(bool legacy)
     {
         await using var rig = await CreateRigAsync(flow: true);
         var firing = await FireAsync(rig);
+        if (legacy) await UseLegacyOutboxIntentsAsync(rig.Provider);
         var lease = (await rig.Store.ClaimOutboxAsync(new(rig.Client.TenantId, Guid.NewGuid(), 1, TimeSpan.FromMinutes(1)), default)).Single();
         var runId = Guid.NewGuid();
         (await rig.Store.MarkOutboxHandedOffAsync(lease, runId, default)).Should().BeTrue();
         (await rig.Store.CompleteOutboxAsync(new(lease, MonitoringOutboxStatus.Pending, Code: "flow_running"), default)).Should().BeTrue();
         await rig.Store.CommitAsync(new(rig.Evaluator.Clear(firing, rig.Rule, Guid.NewGuid(), "clear during pending flow"), 1), default);
         rig.Directory.Current = null;
-        rig.Time.Advance(TimeSpan.FromMinutes(16));
+        rig.Time.Advance((legacy ? TimeSpan.FromMinutes(15) : FlowLimits.MaximumRetryAge) + TimeSpan.FromMinutes(1));
         (await rig.Store.ClaimOutboxAsync(new(rig.Client.TenantId, Guid.NewGuid(), 1, TimeSpan.FromMinutes(1)), default)).Should().BeEmpty();
         var unknown = (await rig.Store.LoadSeriesAsync(rig.Key, default))!;
         unknown.Phase.Should().Be(MonitoringPhase.Cleared);
@@ -935,6 +945,19 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
         (await rig.Store.ReconcileOutboxOutcomeAsync(receipt, outcome, default)).Should().BeTrue();
         (await rig.Store.LoadSeriesAsync(rig.Key, default))!.Occurrence!.FlowOutcome.Should().Be(outcome);
         (await rig.Store.ListUnsettledFlowRunsAsync(rig.Client.TenantId, 10, default)).Should().BeEmpty();
+    }
+
+    internal static async Task UseLegacyOutboxIntentsAsync(IServiceProvider provider)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        foreach (var row in await db.MonitoringFlowOutbox.ToArrayAsync())
+        {
+            var legacy = JsonNode.Parse(row.IntentJson)!.AsObject();
+            Assert.True(legacy.Remove(nameof(MonitoringOutboxIntent.EvidenceAdmission)));
+            row.IntentJson = legacy.ToJsonString();
+        }
+        await db.SaveChangesAsync();
     }
 
     [Fact]

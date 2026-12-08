@@ -724,8 +724,9 @@ preview dependent publications, monitoring rules, sensors and deliveries.
 Use `test-incident-connector --tenant-id 7 --connector-id <uuid>` to probe a
 connector under Flow read, execution and secret-use permissions. Use
 `connector-readiness` for the saved result and `verify-incident-connector`
-with `--body '{"expectedRevision":4}' --confirm` to refresh it under
-`integration.manage`.
+with `--body '{"expectedRevision":4}' --confirm` to refresh it. For
+`connector-impact` and `verify-incident-connector`, use an OAuth user with
+`integration.manage` in the selected tenant.
 
 `incident-deliveries` uses zero-based `page` with `pageSize` 20, 50 or 100.
 `incident-delivery-health` returns the tenant's action backlog, readiness and

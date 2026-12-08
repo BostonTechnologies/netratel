@@ -74,9 +74,14 @@ public sealed partial class MonitoringStore
                 ? await ReadSensorRuleAsync(db, intent.Series, cancellationToken).ConfigureAwait(false)
                 : configuration!.Rules.SingleOrDefault(rule => rule.RuleId == intent.Series.RuleId);
             var state = series is null ? null : ReadState(series);
+            var occurrence = admitted
+                ? await ReadAdmittedOccurrenceAsync(db, state, intent, cancellationToken).ConfigureAwait(false)
+                : state?.Occurrence;
+            var occurrenceAvailable = occurrence is not null && occurrence.OccurrenceId == intent.OccurrenceId &&
+                (occurrence.EndedAtUtc is null || admitted && occurrence.ClosureDisposition == MonitoringClosureDisposition.Recovered);
             if (currentRule is null || !(synthetic ? currentRule.Enabled :
                 offline ? currentRule.Enabled && currentRule.AlertIfOffline : Applicable(currentRule, client.AgentId, configuration!, eligible)) ||
-                !admitted && (state?.Occurrence?.OccurrenceId != intent.OccurrenceId || state.Occurrence.EndedAtUtc is not null))
+                !occurrenceAvailable)
             {
                 if (row.Attempts > 0)
                     await FailUnstartedAsync(db, row, state, "occurrence_unavailable_after_attempt", configRow.Revision, true, cancellationToken).ConfigureAwait(false);
@@ -106,7 +111,6 @@ public sealed partial class MonitoringStore
             }
             else if (admitted)
             {
-                var occurrence = await ReadAdmittedOccurrenceAsync(db, state, intent, cancellationToken).ConfigureAwait(false);
                 if (!new MonitoringSeriesEvaluator(new AdmissionClock(now)).CanDispatchAdmitted(occurrence, currentRule, intent,
                     configuration!.Bypasses, configuration.Groups)) continue;
             }

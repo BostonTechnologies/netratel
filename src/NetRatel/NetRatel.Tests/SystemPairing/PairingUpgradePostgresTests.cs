@@ -69,7 +69,8 @@ public sealed class PairingUpgradePostgresTests(PostgreSqlPersistenceFixture pos
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddRemoteSupportV3ManagedDesktopEnrollmentMigration)
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddRemoteSupportSessionLimitsMigration)
             .Append(CommittedConnectionOwnershipMigrationPostgresTests.AddRemoteSupportV3RelayEdgesMigration)
-            .Append(CommittedConnectionOwnershipMigrationPostgresTests.ScopeCanonicalScriptLibraryMigration),
+            .Append(CommittedConnectionOwnershipMigrationPostgresTests.ScopeCanonicalScriptLibraryMigration)
+            .Append(CommittedConnectionOwnershipMigrationPostgresTests.RatelDeskReadinessReconciliationMigration),
             await db.Database.GetAppliedMigrationsAsync());
         var binding = await db.Set<ManagedOrchestrationRequestBinding>().SingleAsync();
         Assert.Equal(agent, binding.AgentId); Assert.Null(binding.TargetPlanDigest); Assert.Null(binding.OriginContextJson);
@@ -127,7 +128,13 @@ public sealed class PairingUpgradePostgresTests(PostgreSqlPersistenceFixture pos
                 db.Add(principal); principalIds.Add(principal.Id);
                 db.Add(new ServicePrincipalSecret { ServicePrincipalId = principal.Id, CredentialRevision = 1, Salt = new string('1', 64), SecretHash = new string('2', 64), Status = status == "pending" ? "pending" : "active", CreatedAtUtc = DateTimeOffset.UtcNow, ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(1) });
             }
-            db.RatelDeskConnectors.Add(new() { TenantId = 23, Id = Guid.NewGuid(), OwnerPrincipalId = PairingBusinessAuthorityFixture.Administrator, ConfigurationJson = "\"malformed legacy configuration\"", ProtectedCredential = "old-protected-outbound", AuthenticationJson = "{\"Mode\":2,\"ManagedLinkId\":\"old\"}", ReadinessJson = "{}", Revision = 1, RowVersion = 1 });
+            await db.Database.ExecuteSqlInterpolatedAsync($$"""
+                INSERT INTO "RatelDeskConnectors"
+                    ("TenantId", "Id", "OwnerPrincipalId", "ConfigurationJson", "ProtectedCredential", "AuthenticationJson",
+                     "ReadinessJson", "Revision", "RowVersion", "CredentialRevision")
+                VALUES (23, {{Guid.NewGuid()}}, {{PairingBusinessAuthorityFixture.Administrator}}, '"malformed legacy configuration"'::jsonb,
+                    'old-protected-outbound', '{"Mode":2,"ManagedLinkId":"old"}'::jsonb, '{}'::jsonb, 1, 1, 0)
+                """);
         }
         await db.SaveChangesAsync();
         if (upgrade)

@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Akka.Actor;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -1336,16 +1335,7 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         public async Task<MonitoringOutboxLease> ClaimAsync() =>
             (await Store.ClaimOutboxAsync(new(Client.TenantId, Guid.NewGuid(), 4, TimeSpan.FromMinutes(1)), default)).Single();
 
-        public async Task RemoveAdmissionProofAsync()
-        {
-            await using var scope = Provider.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-            var row = await db.MonitoringFlowOutbox.SingleAsync();
-            var legacy = JsonNode.Parse(row.IntentJson)!.AsObject();
-            Assert.True(legacy.Remove(nameof(MonitoringOutboxIntent.EvidenceAdmission)));
-            row.IntentJson = legacy.ToJsonString();
-            await db.SaveChangesAsync();
-        }
+        public Task RemoveAdmissionProofAsync() => MonitoringStorePostgresTests.UseLegacyOutboxIntentsAsync(Provider);
         public async Task AssertOneEffectAsync()
         {
             await using var scope = Provider.CreateAsyncScope();

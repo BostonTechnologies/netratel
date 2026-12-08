@@ -84,7 +84,8 @@ to publish a schema-two draft and `set_incident_connector` to stage a replacemen
 at the reviewed connector and draft revisions. `connector_impact` enumerates
 authorized dependencies. `connector_readiness` reads persisted state,
 `test_incident_connector` probes the receiver, and `verify_incident_connector`
-persists verification under `integration.manage`, Write scope and confirmation.
+persists verification with Write scope and confirmation. Use an OAuth user
+with tenant `integration.manage` for `connector_impact` and `verify_incident_connector`.
 `incident_deliveries` uses zero-based pages. `incident_delivery` reads one action
 and `incident_delivery_health` reads current route and backlog health. `incident_deliveries_resolve` previews
 and confirms up to 20 exact action deliveries and requires an allowed
