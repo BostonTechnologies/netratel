@@ -63,7 +63,8 @@ public sealed class JobViewAcceptanceTests(ClientsManagementBrowserFixture brows
         await Assertions.Expect(page.GetByText("Retain the full original description.", new() { Exact = false })).ToBeVisibleAsync();
         await Assertions.Expect(page.Locator(".job-documentation script")).ToHaveCountAsync(0);
         await Assertions.Expect(page.GetByRole(AriaRole.Link, new() { Name = "Unsafe link" })).ToHaveAttributeAsync("href", "#");
-        await Assertions.Expect(page.GetByText("96.7%", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByText(new System.Text.RegularExpressions.Regex(@"^96[.,]7\s*%$"))).ToBeVisibleAsync();
+        await page.ScreenshotAsync(new() { Path = Path.Combine(evidence, "job-view-overview.png"), Animations = ScreenshotAnimations.Disabled });
         await CaptureAsync("job-view-stats");
         await page.ReloadAsync();
         await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Daily Linux Health Check" })).ToBeVisibleAsync();

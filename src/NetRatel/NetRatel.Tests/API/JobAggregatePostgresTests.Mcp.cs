@@ -38,13 +38,12 @@ public sealed partial class JobAggregatePostgresTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, reviewedMcp: true);
-        var credential = await SeedReviewedMcpAsync(h, ct);
+        var credential = await SeedReviewedMcpAsync(h, ct, sourceTenant);
         await using (var scope = h.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             db.McpOperatorJobs.Remove(await db.McpOperatorJobs.SingleAsync(ct));
             db.McpOperatorScripts.Remove(await db.McpOperatorScripts.SingleAsync(ct));
-            (await db.Scripts.SingleAsync(ct)).TenantId = sourceTenant;
             var job = await db.Jobs.SingleAsync(ct);
             job.TargetJson = JsonSerializer.Serialize(JobTargetDefinition.FromLegacy(h.AgentIds[0]));
             foreach (var step in await db.JobSteps.ToArrayAsync(ct)) step.PayloadJson = null;
@@ -249,7 +248,7 @@ public sealed partial class JobAggregatePostgresTests
         services.AddScoped<IMcpAggregateExecutionAuthority>(provider => provider.GetRequiredService<McpAggregateExecutionAuthority>());
     }
 
-    private static async Task<string> SeedReviewedMcpAsync(AggregateHarness h, CancellationToken ct)
+    private static async Task<string> SeedReviewedMcpAsync(AggregateHarness h, CancellationToken ct, int? sourceTenant = null)
     {
         await using var scope = h.Services.CreateAsyncScope(); var services = scope.ServiceProvider;
         var identity = services.GetRequiredService<NetRatelIdentityDbContext>(); await identity.Database.MigrateAsync(ct);
@@ -283,7 +282,7 @@ public sealed partial class JobAggregatePostgresTests
         const long scriptId = 91;
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ReviewedContent)));
         db.Scripts.Add(new() { Id = scriptId, Name = "Synthetic reviewed script", ScriptType = "bash", Content = ReviewedContent,
-            CreatedAtUtc = now, UpdatedAtUtc = now, SourceRevision = 1 });
+            CreatedAtUtc = now, UpdatedAtUtc = now, SourceRevision = 1, TenantId = sourceTenant });
         db.ScriptParameters.Add(new() { Id = 92, ScriptId = scriptId, Name = "Label", Type = "string" });
         db.JobParameters.Add(new() { Id = 94, JobId = 41, Name = "Label", Type = "string", Required = true });
         db.McpOperatorScripts.Add(new() { Id = Guid.NewGuid(), ScriptId = scriptId, TenantId = 7, Subject = McpOwner,
