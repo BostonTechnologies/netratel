@@ -17,6 +17,8 @@ public interface IJobApiClient
         int page, int pageSize, CancellationToken cancellationToken = default);
     Task<JobDto?> GetJobAsync(ulong id, CancellationToken cancellationToken = default);
     Task<JobWithDetailsDto?> GetJobWithDetailsAsync(ulong id, CancellationToken cancellationToken = default);
+    Task<JobViewDto?> GetJobViewAsync(ulong id, CancellationToken ct = default) => Task.FromResult<JobViewDto?>(null);
+    Task<JobRunStatsDto?> GetJobRunStatsAsync(ulong id, CancellationToken ct = default) => Task.FromResult<JobRunStatsDto?>(null);
     Task<JobShellPreviewDto?> PreviewShellsAsync(ulong jobId, JobShellPreviewRequest request, CancellationToken ct = default)
         => Task.FromResult<JobShellPreviewDto?>(null);
 
@@ -122,6 +124,12 @@ public sealed class JobApiClient : IJobApiClient
 
     public Task<JobWithDetailsDto?> GetJobWithDetailsAsync(ulong id, CancellationToken cancellationToken = default) =>
         _http.GetFromJsonAsync<JobWithDetailsDto>($"/api/v1/jobs/{id}/details", cancellationToken);
+
+    public Task<JobViewDto?> GetJobViewAsync(ulong id, CancellationToken ct = default) =>
+        _http.GetFromJsonAsync<JobViewDto>($"/api/v1/jobs/{id}/view", ct);
+
+    public Task<JobRunStatsDto?> GetJobRunStatsAsync(ulong id, CancellationToken ct = default) =>
+        _http.GetFromJsonAsync<JobRunStatsDto>($"/api/v1/jobs/{id}/stats", ct);
 
     public async Task<IReadOnlyList<JobParamDto>> GetJobParamsAsync(ulong jobId, CancellationToken cancellationToken = default)
     {

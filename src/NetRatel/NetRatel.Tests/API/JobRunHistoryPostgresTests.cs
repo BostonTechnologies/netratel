@@ -30,6 +30,67 @@ namespace NetRatel.Tests.API;
 public sealed class JobRunHistoryPostgresTests(PostgreSqlPersistenceFixture postgres)
 {
     [Fact]
+    public async Task Canonical_statistics_exclude_children_other_jobs_and_runs_without_known_durations()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = await postgres.CreateOrchestratorDatabaseAsync(ct);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddAuthentication("Fixture").AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>("Fixture", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<IEffectiveAccessService>(new TenantAccess(readOnly: true));
+        builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection));
+        builder.Services.AddScoped<IJobDefinitionService, JobDefinitionService>();
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/api/v1/jobs/{id:long}/stats", JobEndpoints.ReadStatsAsync).RequireAuthorization();
+        await app.StartAsync(ct);
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var agent = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow.AddMinutes(-2);
+        db.Tenants.AddRange(new Tenant { Id = 7, Name = "Fixture" }, new Tenant { Id = 8, Name = "Other" });
+        db.Agents.Add(new() { Id = agent, TenantId = 7, Name = "Fixture client" });
+        db.Jobs.AddRange(new JobDefinition { Id = 41, TenantId = 7, Name = "Report" }, new JobDefinition { Id = 42, TenantId = 8, Name = "Outside" });
+        var parent = Run(1, JobRunState.Succeeded, 10);
+        parent.IsAggregate = true;
+        parent.AgentId = null;
+        var child = Run(2, JobRunState.Succeeded, 100);
+        child.ParentRunId = 1;
+        var ancient = Run(6, JobRunState.Succeeded, 900);
+        ancient.CreatedAtUtc = now.AddDays(-31);
+        var foreign = Run(7, JobRunState.Succeeded, 300);
+        foreign.JobId = 42;
+        foreign.TenantId = 8;
+        foreign.AgentId = null;
+        db.JobRuns.AddRange(parent, child, Run(3, JobRunState.Failed, 20), Run(4, JobRunState.Unknown, 100),
+            Run(5, JobRunState.Running, null), ancient, foreign);
+        await db.SaveChangesAsync(ct);
+
+        using var client = app.GetTestClient();
+        var stats = Assert.IsType<JobRunStatsDto>(await client.GetFromJsonAsync<JobRunStatsDto>("/api/v1/jobs/41/stats", ct));
+        Assert.Equal(4, stats.ExecutionCount);
+        Assert.Equal(1, stats.Succeeded);
+        Assert.Equal(1, stats.Failed);
+        Assert.Equal(1, stats.Unknown);
+        Assert.Equal(1, stats.InFlight);
+        Assert.Equal(15d, stats.AverageCompletedSeconds);
+        Assert.Equal(5UL, stats.Last!.Id);
+        Assert.Equal(1, stats.Buckets.Sum(bucket => bucket.Succeeded));
+        using var forbidden = await client.GetAsync("/api/v1/jobs/42/stats", ct);
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, forbidden.StatusCode);
+
+        JobRunRecord Run(long id, JobRunState status, int? duration) => new()
+        {
+            Id = id, JobId = 41, TenantId = 7, AgentId = agent, Status = (int)status,
+            CreatedAtUtc = now, StartedAtUtc = now, CompletedAtUtc = duration is { } seconds ? now.AddSeconds(seconds) : null
+        };
+    }
+
+    [Fact]
     public async Task Definition_query_counts_visible_matches_before_paging()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -163,13 +224,13 @@ public sealed class JobRunHistoryPostgresTests(PostgreSqlPersistenceFixture post
             Assert.IsType<PagedJobRunsDto>(await client.GetFromJsonAsync<PagedJobRunsDto>("/api/v1/jobruns/query" + query, ct));
     }
 
-    private sealed class TenantAccess : IEffectiveAccessService
+    private sealed class TenantAccess(bool readOnly = false) : IEffectiveAccessService
     {
         public List<int?> Scopes { get; } = [];
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default)
         {
             Scopes.Add(tenantId);
-            return Task.FromResult(tenantId == 7 && permission == NetRatelPermissions.JobManagement);
+            return Task.FromResult(tenantId == 7 && permission == (readOnly ? NetRatelPermissions.JobRead : NetRatelPermissions.JobManagement));
         }
 
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default)

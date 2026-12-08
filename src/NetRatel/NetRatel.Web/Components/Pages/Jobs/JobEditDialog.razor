@@ -69,8 +69,15 @@
                                                       Adornment="Adornment.Start"
                                                       AdornmentIcon="@Icons.Material.Filled.Work" />
 
-                                        <MudTextField @bind-Value="_description" Label="Description" Variant="Variant.Outlined"
+                                        <MudTextField @bind-Value="_description" Label="Short description" Variant="Variant.Outlined"
                                                       Margin="Margin.Dense" Lines="2" />
+                                        <MudTextField @bind-Value="_detailedDescription" Label="Detailed description (Markdown)"
+                                                      Variant="Variant.Outlined" Margin="Margin.Dense" Lines="5" Immediate="true"
+                                                      MaxLength="@JobDescription.MaximumMarkdownLength" />
+                                        @if (!string.IsNullOrWhiteSpace(_detailedDescription))
+                                        {
+                                            <details><summary>Preview documentation</summary><JobDocumentation MarkdownText="@_detailedDescription" /></details>
+                                        }
 
                                         <MudAutocomplete T="TenantDto"
                                                          Label="Tenant"
@@ -417,7 +424,7 @@
     private string _savedDefinition = string.Empty;
     private string DefinitionSnapshot => System.Text.Json.JsonSerializer.Serialize(new
     {
-        Name = _name, Description = _description, TenantId = _selectedTenant?.Id, Environment = _environment,
+        Name = _name, Description = _description, DetailedDescriptionMarkdown = _detailedDescription, TenantId = _selectedTenant?.Id, Environment = _environment,
         Target = _target, ExecutionPolicy = CurrentExecutionPolicy, Folder = _folderSubfolder,
         ExpectedMinutes = _expectedRuntimeMinutes, GraceMinutes = _graceRuntimeMinutes,
         Schedule = ScheduleDraft()
@@ -425,6 +432,7 @@
     private bool HasDefinitionChanges => DefinitionSnapshot != _savedDefinition || _reauthorizeSchedule;
     private string _name = string.Empty;
     private string? _description;
+    private string? _detailedDescription;
     private string? _validationMessage;
     private string? _suggestedFolderNormalized;
     private string _folderSubfolder = string.Empty;
@@ -576,6 +584,7 @@
 
             _name = job.Name;
             _description = job.Description;
+            _detailedDescription = job.DetailedDescriptionMarkdown;
             ApplyTargetPolicy(job);
             _environment = job.Environment;
             ApplyRuntimePolicy(job);
@@ -619,6 +628,7 @@
 
             _name = $"{job.Name} (copy)";
             _description = job.Description;
+            _detailedDescription = job.DetailedDescriptionMarkdown;
             ApplyTargetPolicy(job);
             _environment = job.Environment;
             ApplyRuntimePolicy(job);
@@ -840,7 +850,8 @@
                     HardTimeoutSeconds: EffectiveHardTimeoutSeconds,
                     Schedule: null,
                     AgentId: finalAgentId,
-                    Environment: _environment) { Target = target, ExecutionPolicy = CurrentExecutionPolicy };
+                    Environment: _environment) { Target = target, ExecutionPolicy = CurrentExecutionPolicy,
+                        DetailedDescriptionMarkdown = _detailedDescription };
                 job = await JobApi.CreateJobAsync(req);
                 if (job.Id == 0) throw new InvalidOperationException("The server did not return a saved job ID.");
                 _jobId = job.Id;
@@ -882,7 +893,7 @@
                 var req = new UpdateJobRequest(
                     _name,
                     lockedFolder,
-                    _description,
+                    _description == _definitionOrigin?.Description ? null : _description ?? string.Empty,
                     finalTenantId,
                     string.Empty,
                     ExpectedRuntimeSeconds: EffectiveExpectedSeconds,
@@ -891,7 +902,8 @@
                     Schedule: schedule,
                     AgentId: PreserveLegacyTarget ? _definitionOrigin!.AgentId : finalAgentId,
                     Environment: _environment) { Target = PreserveLegacyTarget ? null : target, ExecutionPolicy = UpdatedExecutionPolicy,
-                    ReauthorizeSchedule = _reauthorizeSchedule, ExpectedDefinitionRevision = _definitionOrigin?.DefinitionRevision };
+                    ReauthorizeSchedule = _reauthorizeSchedule, ExpectedDefinitionRevision = _definitionOrigin?.DefinitionRevision,
+                    DetailedDescriptionMarkdown = _detailedDescription == _definitionOrigin?.DetailedDescriptionMarkdown ? null : _detailedDescription ?? string.Empty };
                 job = await JobApi.UpdateJobAsync(_jobId.Value, req);
                 _savedDefinition = DefinitionSnapshot;
                 _savedJob = job;

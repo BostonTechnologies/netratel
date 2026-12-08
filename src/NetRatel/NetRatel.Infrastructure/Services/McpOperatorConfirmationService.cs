@@ -142,6 +142,9 @@ public sealed partial class McpOperatorConfirmationService(OrchestratorDbContext
             if (transaction is not null) await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return replay;
         }
+        if (request.JobSubmission?.Snapshot is { IsCanonical: true } canonical &&
+            !await CanonicalReviewIsCurrentAsync(canonical, cancellationToken).ConfigureAwait(false))
+            return McpOperatorConfirmationAdmission.Denied("confirmation_plan_stale");
 
         foreach (var quota in quotas.Where(quota => quota.MaximumConcurrentJobTargets.HasValue))
         {
@@ -150,10 +153,12 @@ public sealed partial class McpOperatorConfirmationService(OrchestratorDbContext
                                 where reserved.PolicyId == quota.PolicyId &&
                                     (admitted.Outcome == McpOperatorIdempotencyOutcome.Pending ||
                                      admitted.Outcome == McpOperatorIdempotencyOutcome.Succeeded &&
-                                     _db.McpOperatorJobRuns.Any(owned => owned.IdempotencyId == admitted.Id &&
-                                         _db.JobRuns.Any(run => run.Id == owned.JobRunId &&
-                                             run.Status != (int)JobRunState.Succeeded && run.Status != (int)JobRunState.Failed &&
-                                             run.Status != (int)JobRunState.Cancelled && run.Status != (int)JobRunState.TimedOut)))
+                                     _db.JobRuns.Any(run => run.IsAggregate && run.TenantId == admitted.TenantId &&
+                                         (admitted.ResultReference == run.Id.ToString() || _db.McpOperatorJobRuns.Any(owned =>
+                                             owned.IdempotencyId == admitted.Id && run.Id == owned.JobRunId)) &&
+                                         run.Status != (int)JobRunState.Succeeded && run.Status != (int)JobRunState.Failed &&
+                                         run.Status != (int)JobRunState.Cancelled && run.Status != (int)JobRunState.TimedOut &&
+                                         run.Status != (int)JobRunState.Unknown))
                                 select (long)reserved.TargetCount).SumAsync(cancellationToken).ConfigureAwait(false);
             if (active + quota.TargetCount > quota.MaximumConcurrentJobTargets)
                 return McpOperatorConfirmationAdmission.Denied("job_target_quota_exhausted");

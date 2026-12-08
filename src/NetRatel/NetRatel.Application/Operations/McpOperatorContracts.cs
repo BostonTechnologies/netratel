@@ -1405,7 +1405,7 @@ public interface IMcpOperatorJobStore
     Task<McpOperatorJobRunLease?> GetRunOwnedForReplayAsync(ulong runId, int tenantId, Guid agentId, McpOperatorPrincipal principal, string mcpResource, string mcpInstance, CancellationToken cancellationToken);
     Task<IReadOnlyList<McpOperatorJobRunLease>> ListRunsOwnedAsync(long? jobId, int tenantId, Guid agentId, McpOperatorPrincipal principal, string mcpResource, string mcpInstance, CancellationToken cancellationToken);
     /// <summary>Repairs ownership of an already accepted parent using its original durable admission audit.</summary>
-    Task<McpOperatorJobRunLease> RecordAdmittedRunAsync(Guid idempotencyId, ulong runId, CancellationToken ct)
+    Task<string> RecordAdmittedRunAsync(Guid idempotencyId, ulong runId, CancellationToken ct)
         => throw new InvalidOperationException("Reviewed admission recovery is unavailable.");
     Task<McpOperatorJobRunLease> RecordStartedRunAsync(long jobId, ulong runId, Guid idempotencyId, McpOperatorDecision decision, McpOperatorAcceptedAudit acceptedAudit, DateTimeOffset occurredAtUtc, CancellationToken cancellationToken);
     Task<McpOperatorJobRunLease?> RecordCancellationRequestedAsync(ulong runId, McpOperatorDecision decision, McpOperatorAcceptedAudit acceptedAudit, DateTimeOffset occurredAtUtc, CancellationToken cancellationToken);

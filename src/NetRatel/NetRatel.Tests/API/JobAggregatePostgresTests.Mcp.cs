@@ -31,6 +31,53 @@ public sealed partial class JobAggregatePostgresTests
     private const string McpResource = "https://mcp.example.test/mcp";
     private const string ReviewedContent = "printf '%s' \"$1\"";
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(7)]
+    public async Task Canonical_review_pins_shared_or_tenant_source_and_replays_without_a_legacy_owner(int? sourceTenant)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, reviewedMcp: true);
+        var credential = await SeedReviewedMcpAsync(h, ct);
+        await using (var scope = h.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.McpOperatorJobs.Remove(await db.McpOperatorJobs.SingleAsync(ct));
+            db.McpOperatorScripts.Remove(await db.McpOperatorScripts.SingleAsync(ct));
+            (await db.Scripts.SingleAsync(ct)).TenantId = sourceTenant;
+            var job = await db.Jobs.SingleAsync(ct);
+            job.TargetJson = JsonSerializer.Serialize(JobTargetDefinition.FromLegacy(h.AgentIds[0]));
+            foreach (var step in await db.JobSteps.ToArrayAsync(ct)) step.PayloadJson = null;
+            await db.SaveChangesAsync(ct);
+        }
+
+        var draft = new McpOperatorJobRunRequest(new Dictionary<string, string> { ["Label"] = "canonical job fixture" });
+        var preview = ResultValue<McpOperatorJobRunPreview>(await CallReviewedMcpAsync(h, credential, draft, false, ct));
+        preview.TargetCount.Should().Be(1);
+        preview.ResolvedTargets.Should().ContainSingle().Which.AgentId.Should().Be(h.AgentIds[0]);
+        var request = draft with { PlanToken = preview.PlanToken, IdempotencyKey = preview.IdempotencyKey };
+        var accepted = ResultValue<McpOperatorJobRunResult>(await CallReviewedMcpAsync(h, credential, request, true, ct));
+        var replay = ResultValue<McpOperatorJobRunResult>(await CallReviewedMcpAsync(h, credential, request, true, ct));
+        replay.JobRunId.Should().Be(accepted.JobRunId);
+        replay.Replayed.Should().BeTrue();
+        var parentId = ulong.Parse(accepted.JobRunId);
+        await using (var scope = h.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            (await db.McpOperatorJobRuns.CountAsync(ct)).Should().Be(0);
+            (await db.JobRuns.CountAsync(ct)).Should().Be(1);
+            var snapshot = await scope.ServiceProvider.GetRequiredService<IJobRunService>().GetMcpExecutionSnapshotAsync(parentId, ct);
+            snapshot!.IsCanonical.Should().BeTrue();
+            snapshot.Scripts.Should().ContainSingle().Which.Script.Content.Should().Be(ReviewedContent);
+        }
+        await h.FillAsync(parentId, ct);
+        var native = h.Gateway.Active.Should().ContainSingle().Which;
+        JsonSerializer.Deserialize<ExecLibraryScriptPayload>(native.Value.PayloadJson!)!.ScriptContent.Should().Be(ReviewedContent);
+        await h.SucceedNodeAsync(native.Key, ct);
+        await h.FillAsync(parentId, ct);
+        (await h.ReadAsync(parentId, ct)).Status.Should().Be(JobRunState.Succeeded);
+    }
+
     [Fact]
     public async Task HA_Mcp_confirmation_keeps_whole_pool_grants_but_admits_and_dispatches_only_one_worker()
     {

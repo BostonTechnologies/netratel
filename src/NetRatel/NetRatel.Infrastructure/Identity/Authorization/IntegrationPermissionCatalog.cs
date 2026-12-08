@@ -35,6 +35,7 @@ public static class IntegrationPermissionCatalog
         NetRatelPermissions.ScriptEdit,
         NetRatelPermissions.ScriptExecute,
         NetRatelPermissions.JobManagement,
+        NetRatelPermissions.JobRead,
         NetRatelPermissions.TerminalAccess,
         NetRatelPermissions.ClientManagement,
         NetRatelPermissions.RemoteSupport,

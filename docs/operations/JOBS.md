@@ -7,6 +7,18 @@ pool. Each fresh job invocation runs its complete ordered workflow on exactly
 lists continue to run on every selected node. Membership grants no execution
 permission.
 
+## Inspect a job
+
+Open a job by name in **Jobs → Definitions**. Tenant roots open initially and keep their first-level folders collapsed. Search opens the matching branches for the duration of the search. The play icon opens the Run Now dialog. The job name opens `/jobs/{jobId}` for inspection.
+
+Job View shows its documentation, workflow, inputs, target configuration and schedule. Protected defaults appear as **Protected**, and the workflow shows the name and scope of each available library source. The target list is a preview of the saved configuration. Use **Run Now** to review the invocation with its actual input values.
+
+**Stats** counts top-level executions submitted in the previous 30 days UTC. The success rate divides succeeded runs by succeeded, failed, cancelled and timed-out runs. Average duration uses those known terminal runs that recorded valid start and completion times. Unknown outcomes and in-flight runs appear separately. **Activity** lists runs for this exact job and tenant, including executions started through integrations and schedules. Open an execution to inspect its steps and output.
+
+Grant `job.read` in an existing tenant-scoped role to allow inspection of canonical jobs and their redacted execution history. `job.manage` continues to govern Run Now and Edit. Job View checks the job's current tenant for every read.
+
+In the job editor, keep the summary in **Short description** and put operator documentation in **Detailed description (Markdown)**. The full description of older multiline jobs remains visible. The detailed field is optional and limited to 16,384 characters. The API accepts `detailedDescriptionMarkdown` on create and update. An omitted property or `null` preserves the current text on update. Send `""` to clear it. Include the field when transferring a job definition with the REST or CLI JSON contracts.
+
 ## Select an execution engine
 
 Choose **Windows PowerShell (5.1)** for `powershell.exe` or **PowerShell 7 (pwsh)**

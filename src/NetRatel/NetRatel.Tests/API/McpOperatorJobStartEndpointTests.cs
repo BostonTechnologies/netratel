@@ -220,6 +220,28 @@ public sealed partial class McpOperatorJobStartEndpointTests
     }
 
     [Fact]
+    public async Task Missing_reviewed_target_count_is_a_policy_failure_without_a_plan()
+    {
+        await using var app = await BuildAsync();
+        using var client = app.GetTestClient();
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var policy = await db.McpOperatorPolicies.SingleAsync();
+        policy.ConstraintsJson = JsonSerializer.Serialize(new McpOperatorConstraints(MaxFanOut: 1), McpOperatorJsonContext.Default.McpOperatorConstraints);
+        await db.SaveChangesAsync();
+
+        using var response = await client.PostAsJsonAsync(Root + "/preview", new McpOperatorJobRunRequest());
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var failure = body.RootElement.GetProperty("failure");
+        failure.GetProperty("code").GetString().Should().Be("job_policy_target_count_required");
+        failure.GetProperty("remediation").GetString().Should().Contain("maximum job target count");
+        (await db.McpOperatorConfirmationPlans.CountAsync()).Should().Be(0);
+        app.Services.GetRequiredService<DispatchCounter>().Starts.Should().Be(0);
+    }
+
+    [Fact]
     public async Task Execute_only_start_previews_confirms_and_replays_one_owned_pinned_job()
     {
         await using var app = await BuildAsync();

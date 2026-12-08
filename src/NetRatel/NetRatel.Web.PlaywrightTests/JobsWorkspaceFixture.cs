@@ -21,11 +21,13 @@ internal static class JobsWorkspaceFixture
     public static void Configure(IServiceCollection services, int parameterCount = 1, bool mixed = false, JobsRunFixtureStream? stream = null,
         IReadOnlyList<JobParamDto>? parameters = null, Action<RunJobRequest>? runAccepted = null, bool multiNode = false,
         Action<ExecutionGroupWriteDto>? groupSaved = null, int nodeCount = 30, bool haGroup = false, bool secretVault = false,
-        JobScheduleDto? schedule = null, JobRunDto? recordedRun = null, Func<CancellationToken, Task<HttpResponseMessage>>? history = null)
+        JobScheduleDto? schedule = null, JobRunDto? recordedRun = null, Func<CancellationToken, Task<HttpResponseMessage>>? history = null,
+        bool jobView = false)
     {
         services.AddSingleton<IHttpClientFactory>(provider => new JobsTransport(parameterCount, mixed, parameters, runAccepted,
-            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault, schedule, recordedRun, history));
+            multiNode, provider.GetRequiredService<ClientDirectoryFixtureData>(), groupSaved, nodeCount, haGroup, secretVault, schedule, recordedRun, history, jobView));
         services.AddSingleton<IJobApiClient>(provider => new JobApiClient(provider.GetRequiredService<IHttpClientFactory>()));
+        services.AddScoped<JobsWorkspaceState>();
         services.AddSingleton<ITenantApiService, JobsTenants>();
         services.AddSingleton<IJobRunStreamService>(stream ?? new JobsRunFixtureStream());
     }
@@ -43,7 +45,7 @@ internal static class JobsWorkspaceFixture
 
     private sealed class JobsTransport(int parameterCount, bool mixed, IReadOnlyList<JobParamDto>? parameters, Action<RunJobRequest>? runAccepted,
         bool multiNode, ClientDirectoryFixtureData directory, Action<ExecutionGroupWriteDto>? groupSaved, int nodeCount, bool haGroup, bool secretVault, JobScheduleDto? schedule,
-        JobRunDto? recordedRun, Func<CancellationToken, Task<HttpResponseMessage>>? history) : HttpMessageHandler, IHttpClientFactory
+        JobRunDto? recordedRun, Func<CancellationToken, Task<HttpResponseMessage>>? history, bool jobView) : HttpMessageHandler, IHttpClientFactory
     {
         private JobDto _job = new(42, "Nightly backup", "/Visual fixture/Backups/", "Back up the development database", 3, "gateway-agent-01", 0, 0,
             "Visual fixture", "gateway-agent-01", ClientEnvironment.Dev,
@@ -68,6 +70,14 @@ internal static class JobsWorkspaceFixture
         {
             if (_initialized) return;
             _initialized = true;
+            if (jobView)
+            {
+                _job = _job with { Name = "Daily Linux Health Check", FolderPath = "/Monitoring/", Description = "Check disk usage and services.\nRetain the full original description.",
+                    DetailedDescriptionMarkdown = "## Purpose\n\nCheck Linux application servers.\n\n- **Disk capacity**\n- Service status\n\n<script>alert('fixture')</script>\n\n[Unsafe link](javascript:alert%281%29)" };
+                _parameters = [new(1, 42, "disk_threshold", "int", true, "85", "Alert threshold", null),
+                    new(2, 42, "check_services", "bool", false, "true", "Include service checks", null),
+                    new(3, 42, "credential", "secret", false, null, "Protected default", null) { HasProtectedDefault = true }];
+            }
             if (schedule is not null) _job = _job with { Schedule = schedule };
             if (mixed) _parameters = [
                 new(1, 42, "Title with a longer descriptive field label", "string", true, "Fixture", "A longer description that wraps naturally without pushing the label or inputs outside the dialog.", null),
@@ -166,10 +176,26 @@ internal static class JobsWorkspaceFixture
                 if (path == "/api/v1/jobs/query")
                 {
                     var filters = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(request.RequestUri.Query);
+                    if (jobView)
+                    {
+                        var definitions = Enumerable.Range(1, 89).Select(index => new JobDefinitionListItem((ulong)(100 + index), index <= 45 ? 3 : 73,
+                            index % 5 == 0 ? "/" : index % 2 == 0 ? "/Monitoring/Linux/Fleet/" : "/Maintenance/Servers/",
+                            $"Synthetic workflow {index:00}", null, JobScheduleActivation.None))
+                            .Append(new(_job.Id, _job.TenantId, _job.FolderPath, _job.Name, _job.Description, JobScheduleActivation.Active))
+                            .Where(item => (!filters.TryGetValue("tenantId", out var selectedTenant) || selectedTenant == item.TenantId?.ToString()) &&
+                                (!filters.TryGetValue("search", out var term) || $"{item.Name} {item.FolderPath}".Contains(term.ToString(), StringComparison.OrdinalIgnoreCase)))
+                            .OrderBy(item => item.Id).ToArray();
+                        var counts = definitions.GroupBy(item => (item.TenantId, item.FolderPath))
+                            .Select(group => new JobDefinitionFolderCount(group.Key.TenantId, group.Key.FolderPath, group.Count())).ToArray();
+                        var page = int.Parse(filters["page"].ToString());
+                        var size = int.Parse(filters["pageSize"].ToString());
+                        return Ok(new JobDefinitionPage(definitions.Skip(page * size).Take(size).ToArray(), counts,
+                            [new(3, "Visual fixture"), new(73, "Review fixture")], true, definitions.Length));
+                    }
                     var matches = (!filters.TryGetValue("tenantId", out var tenant) || tenant == _job.TenantId?.ToString()) &&
                         (!filters.TryGetValue("search", out var search) || $"{_job.Name} {_job.FolderPath} {_job.Description}".Contains(search.ToString(), StringComparison.OrdinalIgnoreCase));
-                    var folders = matches ? new[] { new JobDefinitionFolderCount(_job.TenantId, _job.FolderPath, 1) } : [];
-                    var items = matches ? new[] { new JobDefinitionListItem(_job.Id, _job.TenantId, _job.FolderPath, _job.Name,
+                    var folders = matches ? new[] { new JobDefinitionFolderCount(_job.TenantId, "/", 1) } : [];
+                    var items = matches ? new[] { new JobDefinitionListItem(_job.Id, _job.TenantId, "/", _job.Name,
                         _job.Description, _job.Schedule is { } savedSchedule ? savedSchedule.Activation == JobScheduleActivation.None
                             ? JobScheduleActivation.Disabled : savedSchedule.Activation : JobScheduleActivation.None) } : [];
                     return Ok(new JobDefinitionPage(items, folders, [new(3, "Visual fixture"), new(73, "Review fixture")], true, items.Length));
@@ -181,6 +207,20 @@ internal static class JobsWorkspaceFixture
                 if (path.EndsWith("/params")) return Ok(_parameters);
                 if (path.EndsWith("/steps")) return Ok(_steps);
                 if (path.EndsWith("/details")) return Ok(new JobWithDetailsDto(_job, _steps, _parameters));
+                if (jobView && path == "/api/v1/jobs/42/view") return Ok(new JobViewDto(_job, true,
+                    [new(1, JobStepTypeDto.LibraryScript, true, null, "Linux disk report", "Bash", true),
+                     new(2, JobStepTypeDto.LibraryScript, true, null, "Service check", "Bash", false),
+                     new(3, JobStepTypeDto.LibraryScript, false, null, "Generate health summary", "Bash", false)],
+                    _parameters, _nodes.Take(3).Select(node => new JobTargetNode(node.AgentId, node.Hostname, node.DisplayName, node.Tags)).ToArray(),
+                    3, null, null, ExecutionIdentityMode.AgentServiceAccount));
+                if (jobView && path == "/api/v1/jobs/42/stats")
+                {
+                    var today = new DateTimeOffset(2026, 12, 8, 5, 0, 0, TimeSpan.Zero);
+                    var from = today.AddDays(-30);
+                    return Ok(new JobRunStatsDto(from, today, 30, 29, 1, 0, 0, 0, 0, 12,
+                        new(9, today.AddHours(-1), JobRunStatusDto.Succeeded),
+                        [new(from, 7, 0), new(from.AddDays(7), 6, 1), new(from.AddDays(14), 7, 0), new(from.AddDays(21), 9, 0)]));
+                }
                 if (path == "/api/v1/jobs/42") return Ok(_job);
             }
             if (request.Method == HttpMethod.Post && path == "/api/v1/jobruns/start/42")
@@ -326,4 +366,6 @@ internal sealed class JobsRunFixtureStream : IJobRunStreamService
         await _updates.Writer.WriteAsync(new("Live", new(Run with { Status = terminal ? JobRunStatusDto.Succeeded : JobRunStatusDto.Running, CurrentStepOrdinal = active },
             Steps(active, terminal), [new(active, [log])])));
     }
+
+    public ValueTask PublishAsync(JobRunDto run) => _updates.Writer.WriteAsync(new("Live", new(run, [], [])));
 }

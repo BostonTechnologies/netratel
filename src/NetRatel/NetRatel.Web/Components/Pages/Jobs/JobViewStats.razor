@@ -1,0 +1,57 @@
+@using NetRatel.Shared.Contracts.Jobs
+
+<section class="job-stats" aria-label="Job execution statistics">
+    @if (Failed)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true">Statistics could not be refreshed.</MudAlert>
+    }
+    @if (Stats is { } stats)
+    {
+        var knownOutcomes = stats.Succeeded + stats.Failed + stats.Cancelled + stats.TimedOut;
+        var successRate = knownOutcomes == 0 ? "N/A" : (stats.Succeeded / (double)knownOutcomes).ToString("P1");
+        var scale = Math.Max(1, stats.Buckets.Select(bucket => Math.Max(bucket.Succeeded, bucket.Unsuccessful)).DefaultIfEmpty().Max());
+        <div class="job-stats-window">Last 30 days · @stats.FromUtc.ToString("dd MMM") – @stats.ToUtc.ToString("dd MMM yyyy 'UTC'")</div>
+        <dl class="job-stats-metrics">
+            <div><dt>Executions</dt><dd>@stats.ExecutionCount</dd></div>
+            <div><dt>Success rate</dt><dd>@successRate</dd></div>
+            <div><dt>Average completed duration</dt><dd>@(stats.AverageCompletedSeconds is { } seconds ? $"{seconds:0.#} s" : "N/A")</dd></div>
+        </dl>
+        @if (stats.Last is { } last)
+        {
+            <div class="job-stats-last">
+                Last execution <MudLink Href="@($"/jobs/{JobId}/runs/{last.Id}")">@last.CreatedAtUtc.ToString("dd MMM HH:mm 'UTC'")</MudLink>
+                · @last.Status
+            </div>
+        }
+        @if (stats.ExecutionCount > 0)
+        {
+            <div class="job-stats-chart" aria-label="Weekly known outcomes">
+                @foreach (var bucket in stats.Buckets)
+                {
+                    <div class="job-stats-column">
+                        <div class="job-stats-bars" role="img" aria-label="@($"From {bucket.FromUtc:dd MMM}: {bucket.Succeeded} succeeded, {bucket.Unsuccessful} unsuccessful")">
+                            <span class="job-stats-succeeded" style="height: @(Percent(bucket.Succeeded, scale))" title="@($"{bucket.Succeeded} succeeded")"></span>
+                            <span class="job-stats-unsuccessful" style="height: @(Percent(bucket.Unsuccessful, scale))" title="@($"{bucket.Unsuccessful} unsuccessful")"></span>
+                        </div>
+                        <span>@bucket.FromUtc.ToString("dd MMM")</span>
+                    </div>
+                }
+            </div>
+            <div class="job-stats-legend"><span><i class="job-stats-succeeded"></i>Succeeded</span><span><i class="job-stats-unsuccessful"></i>Unsuccessful</span></div>
+        }
+        <p class="job-stats-outcomes">@stats.Failed failed · @stats.Cancelled cancelled · @stats.TimedOut timed out · @stats.Unknown unknown · @stats.InFlight in flight</p>
+        <p class="job-stats-note">Runs count by submission time. Success rate uses known terminal outcomes. Duration uses known terminal runs with both timestamps.</p>
+    }
+    else if (!Failed)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" aria-label="Loading execution statistics" />
+    }
+</section>
+
+@code {
+    [Parameter] public ulong JobId { get; set; }
+    [Parameter] public JobRunStatsDto? Stats { get; set; }
+    [Parameter] public bool Failed { get; set; }
+
+    private static string Percent(int value, int maximum) => FormattableString.Invariant($"{value * 100d / maximum:0.##}%");
+}

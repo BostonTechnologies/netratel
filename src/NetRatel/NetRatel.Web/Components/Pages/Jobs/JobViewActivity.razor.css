@@ -1,0 +1,10 @@
+.job-activity { padding: .75rem .25rem .3rem; font-size: .8125rem; }
+.job-activity-scroll { overflow: auto; }
+.job-activity table { width: 100%; border-collapse: collapse; }
+.job-activity :is(td, th) { padding: .5rem .55rem; border-bottom: 1px solid var(--mud-palette-divider); text-align: start; vertical-align: top; }
+.job-activity thead, .job-activity-progress { color: var(--mud-palette-text-secondary); }
+.job-activity-progress { margin-top: .3rem; font-size: .75rem; }
+.job-activity details { margin-top: .25rem; }
+.job-activity details summary { cursor: pointer; }
+.job-activity ul { padding-inline-start: 1rem; }
+.job-activity-pagination { display: flex; justify-content: end; align-items: center; gap: .4rem; padding-top: .45rem; }

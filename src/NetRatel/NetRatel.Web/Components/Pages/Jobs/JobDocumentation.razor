@@ -1,0 +1,29 @@
+@using Markdig
+@using Markdig.Syntax
+@using Markdig.Syntax.Inlines
+
+<div class="job-documentation">@_content</div>
+
+@code {
+    [Parameter, EditorRequired] public string MarkdownText { get; set; } = string.Empty;
+
+    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().DisableHtml().UsePipeTables().Build();
+    private MarkupString _content;
+
+    protected override void OnParametersSet()
+    {
+        var document = Markdown.Parse(MarkdownText, Pipeline);
+        foreach (var link in document.Descendants<LinkInline>())
+        {
+            var url = link.GetDynamicUrl?.Invoke() ?? link.Url;
+            if (link.IsImage || !Uri.TryCreate(url, UriKind.Absolute, out var target) ||
+                target.Scheme is not ("https" or "http"))
+            {
+                link.IsImage = false;
+                link.Url = "#";
+                link.GetDynamicUrl = null;
+            }
+        }
+        _content = (MarkupString)document.ToHtml(Pipeline);
+    }
+}

@@ -33,7 +33,7 @@ public static partial class JobRunEndpoints
         var ct = http.RequestAborted;
         var run = await runs.GetAsync(id, ct);
         if (run is null) { http.Response.StatusCode = StatusCodes.Status404NotFound; return; }
-        if (!await StreamAuthorizedAsync(http, access, run.TenantId, timeProvider, ct))
+        if (!await StreamAuthorizedAsync(http, access, db, run.JobId, run.TenantId, timeProvider, ct))
         { http.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
         // Subscribe first: changes committed during snapshot reads queue another replacement.
         using var subscription = broker.Subscribe(run.TenantId, id, null, null);
@@ -53,7 +53,7 @@ public static partial class JobRunEndpoints
                 pendingRead ??= subscription.Reader.WaitToReadAsync(ct).AsTask();
                 heartbeat ??= timer.WaitForNextTickAsync(ct).AsTask();
                 var completed = await Task.WhenAny(pendingRead, heartbeat);
-                if (!await StreamAuthorizedAsync(http, access, run.TenantId, timeProvider, ct)) return;
+                if (!await StreamAuthorizedAsync(http, access, db, run.JobId, run.TenantId, timeProvider, ct)) return;
                 if (completed == pendingRead)
                 {
                     if (!await pendingRead) return;
@@ -78,8 +78,10 @@ public static partial class JobRunEndpoints
         {
             var snapshot = await BuildStreamSnapshotAsync(id, runs, jobs, tenants, db, ct);
             if (snapshot is null) { await WriteStreamAsync(http, new { kind = "deleted" }, ct); return false; }
-            if (snapshot.Run.TenantId != run.TenantId ||
-                !await StreamAuthorizedAsync(http, access, snapshot.Run.TenantId, timeProvider, ct)) return false;
+            if (snapshot.Run.JobId != run.JobId || snapshot.Run.TenantId != run.TenantId ||
+                !await StreamAuthorizedAsync(http, access, db, run.JobId, run.TenantId, timeProvider, ct)) return false;
+            var canManage = await CanManageAsync(http, access, run.TenantId, ct);
+            snapshot = snapshot with { Run = snapshot.Run with { CanManage = canManage } };
             await WriteStreamAsync(http, new { kind = "snapshot", id = Guid.NewGuid().ToString("N"),
                 snapshot, connected = broker.IsConnected }, ct);
             return !Terminal((JobRunState)snapshot.Run.Status);
@@ -178,7 +180,7 @@ public static partial class JobRunEndpoints
     }
 
     private static async Task<bool> StreamAuthorizedAsync(HttpContext http, IEffectiveAccessService access,
-        int? tenantId, TimeProvider timeProvider, CancellationToken ct)
+        OrchestratorDbContext db, ulong jobId, int? tenantId, TimeProvider timeProvider, CancellationToken ct)
     {
         if (http.User.Identity?.IsAuthenticated != true) return false;
         if (long.TryParse(http.User.FindFirstValue("exp"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var expiration) &&
@@ -192,7 +194,7 @@ public static partial class JobRunEndpoints
             var user = await identityDb.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, ct);
             if (user is null || !LocalSessionValidator.IsValid(http.User, user)) return false;
         }
-        return await CanManageAsync(http, access, tenantId, ct);
+        return await CanReadRunAsync(http, access, db, jobId, tenantId, ct);
     }
 
     private static async Task WriteStreamAsync(HttpContext http, object payload, CancellationToken ct)

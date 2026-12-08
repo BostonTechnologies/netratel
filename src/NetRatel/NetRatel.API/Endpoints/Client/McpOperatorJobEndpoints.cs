@@ -281,6 +281,7 @@ public static partial class McpOperatorJobEndpoints
                 }
                 visible.Add(ToRunSummary(run));
             }
+            if (jobId is > 0) await ListCanonicalRunsAsync(jobId.Value, context, http, admission, visible, cancellationToken).ConfigureAwait(false);
             return Results.Ok(visible);
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
@@ -296,14 +297,14 @@ public static partial class McpOperatorJobEndpoints
         try
         {
             await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            var run = await GetOwnedRunAsync(runId, jobs, context, cancellationToken).ConfigureAwait(false);
+            var run = await GetReadableRunAsync(runId, jobs, context, http, cancellationToken).ConfigureAwait(false);
             if (run?.IsAggregate == true) await RequireParentTargetsAsync(runId, context, admission,
                 http.RequestServices.GetRequiredService<NetRatel.Infrastructure.Persistence.OrchestratorDbContext>(), cancellationToken).ConfigureAwait(false);
             if (run is null) return Failure("job_run_not_found", context);
-            var summary = ToRunSummary(run);
-            if (run.IsAggregate)
+            var summary = run;
+            if (run.IsAggregate && run.StartedBy is null)
             {
-                var canonical = await http.RequestServices.GetRequiredService<IJobRunService>().GetAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+                var canonical = await http.RequestServices.GetRequiredService<IJobRunService>().GetAsync(runId, cancellationToken).ConfigureAwait(false);
                 if (canonical is not null) summary = summary with { ExecutionPolicy = canonical.ExecutionPolicy,
                     EffectiveConcurrency = canonical.EffectiveConcurrency, NodeCounts = canonical.NodeCounts };
             }
@@ -322,11 +323,13 @@ public static partial class McpOperatorJobEndpoints
         try
         {
             await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            var owned = await GetOwnedRunAsync(runId, jobs, context, cancellationToken).ConfigureAwait(false);
+            var owned = await GetReadableRunAsync(runId, jobs, context, http, cancellationToken).ConfigureAwait(false);
             if (owned is null) return Failure("job_run_not_found", context);
             if (owned.IsAggregate) return Failure("node_identity_required", context);
             var details = await runs.GetDetailsAsync(runId, cancellationToken).ConfigureAwait(false);
-            return details is null ? Failure("job_run_not_found", context) : Results.Ok(details.Steps);
+            if (details is null) return Failure("job_run_not_found", context);
+            return owned.StartedBy is null ? Results.Ok(details.Steps) : Results.Ok(details.Steps.Select(step =>
+                JobRunEndpoints.MapStepRun(step, details.Activities.FirstOrDefault(activity => activity.RequestId == step.TaskRequestId)) with { ObservedIdentity = null }));
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
     }
@@ -341,7 +344,7 @@ public static partial class McpOperatorJobEndpoints
         try
         {
             await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            var owned = await GetOwnedRunAsync(runId, jobs, context, cancellationToken).ConfigureAwait(false);
+            var owned = await GetReadableRunAsync(runId, jobs, context, http, cancellationToken).ConfigureAwait(false);
             if (owned is null) return Failure("job_run_not_found", context);
             if (owned.IsAggregate) return Failure("node_identity_required", context);
             var details = await runs.GetDetailsAsync(runId, cancellationToken).ConfigureAwait(false);
@@ -372,8 +375,8 @@ public static partial class McpOperatorJobEndpoints
             var plan = await confirmations.CreatePlanAsync(new McpOperatorConfirmationPlanRequest(context.Decision, RunHash(startValidation.Snapshot!, request))
             { JobRequestHash = JobRequestHash(jobId, request) }, cancellationToken).ConfigureAwait(false);
             return Results.Ok(new McpOperatorJobRunPreview(plan.PlanToken, plan.IdempotencyKey, plan.ExpiresAtUtc, plan.ConfirmationClass, Decimal(jobId), context.Decision.Request.TargetSetDigest!, startValidation.Snapshot!.TargetPlan?.ExecutionTargetCount ?? 1, context.CorrelationId)
-            { TargetPlanDigest = startValidation.Snapshot.TargetPlan?.ComputeDigest(), ExecutionPolicy = startValidation.Snapshot.TargetPlan?.ExecutionPolicy,
-                ResolvedTargets = startValidation.Snapshot.TargetPlan?.Nodes, DefinitionDigest = startValidation.Snapshot.TargetPlan?.DefinitionDigest,
+            { TargetPlanDigest = startValidation.Snapshot.TargetPlan?.ComputeDigest(), ExecutionPolicy = startValidation.Snapshot.TargetPlan?.ExecutionPolicy is { } policy ? policy with { RunAs = null } : null,
+                ResolvedTargets = startValidation.Snapshot.TargetPlan?.Nodes.Select(node => node with { ExecutionAccount = null }).ToArray(), DefinitionDigest = startValidation.Snapshot.TargetPlan?.DefinitionDigest,
                 WorkerPoolCount = startValidation.Snapshot.TargetPlan?.NeedsHaWorkerSelection == true ? startValidation.Snapshot.TargetPlan.Nodes.Count : null,
                 GroupName = startValidation.Snapshot.TargetPlan?.GroupName,
                 GroupRevision = startValidation.Snapshot.TargetPlan?.GroupRevision?.ToString(CultureInfo.InvariantCulture) });
@@ -430,11 +433,11 @@ public static partial class McpOperatorJobEndpoints
             var run = await authority.StartReviewedMcpAsync(submitted,
                 new RunJobRequest($"mcp-reviewed:{context.Request.Principal.Subject}", inputsJson, null)
                 { RuntimeTarget = request.RuntimeTarget, ExpectedTargetPlanDigest = submitted.TargetPlan?.ComputeDigest() }, cancellationToken).ConfigureAwait(false);
-            var owned = submitted.TargetPlan is null
-                ? await jobs.RecordStartedRunAsync(jobId, run.Id, idempotencyId, context.Decision, audit, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false)
+            var state = submitted.TargetPlan is null
+                ? (await jobs.RecordStartedRunAsync(jobId, run.Id, idempotencyId, context.Decision, audit, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false)).State
                 : await jobs.RecordAdmittedRunAsync(idempotencyId, run.Id, cancellationToken).ConfigureAwait(false);
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, run.Id.ToString(), cancellationToken).ConfigureAwait(false);
-            return Results.Accepted($"/api/v2/mcp/operator/agents/{tenantId}/{agentId:D}/jobs/runs/{run.Id}", new McpOperatorJobRunResult(run.Id.ToString(), owned.State, confirmation.IsReplay, context.CorrelationId));
+            return Results.Accepted($"/api/v2/mcp/operator/agents/{tenantId}/{agentId:D}/jobs/runs/{run.Id}", new McpOperatorJobRunResult(run.Id.ToString(), state, confirmation.IsReplay, context.CorrelationId));
         }
         catch (AgentJobGatewaySessionUnavailableException)
         {
@@ -744,10 +747,20 @@ public static partial class McpOperatorJobEndpoints
         // application grants at exchange and route ingress. Keep its Execute
         // assertion intact: validate only the server-owned job and its pinned
         // scripts, without impersonating the public scripts/get operation.
-        var snapshot = await jobs.GetExecutionSnapshotAsync(jobId, context.Decision, cancellationToken).ConfigureAwait(false);
+        McpOperatorJobExecutionSnapshot? snapshot;
+        try
+        {
+            snapshot = await jobs.GetExecutionSnapshotAsync(jobId, context.Decision, cancellationToken).ConfigureAwait(false)
+                ?? await CaptureCanonicalExecutionAsync(jobId, context.Decision, http.RequestServices, cancellationToken).ConfigureAwait(false);
+        }
+        catch (McpDefinitionValidationException error) { return new(error.Issue.Code); }
+        catch (McpOperatorAdmissionRejectedException error) { return new(error.FailureCode); }
         if (snapshot is null) return JobRunStartValidation.Invalid;
-        if (!InputsAreValid(snapshot.InputSchema, request.Inputs)) return JobRunStartValidation.Invalid;
-        if (snapshot.Definition.Job.Target is null && snapshot.Definition.Job.ExecutionPolicy is null)
+        if (!InputsAreValid(snapshot.InputSchema, request.Inputs) || snapshot.IsCanonical &&
+            snapshot.Definition.Params.Any(parameter => JobParameterValue.Validate(parameter.Type,
+                request.Inputs?.GetValueOrDefault(parameter.Name) ?? JobParameterValue.DefaultForRun(parameter.Type, parameter.DefaultValue, parameter.Required),
+                parameter.Required, parameter.OptionsJson) is not null)) return JobRunStartValidation.Invalid;
+        if (!snapshot.IsCanonical && snapshot.Definition.Job.Target is null && snapshot.Definition.Job.ExecutionPolicy is null)
         {
             if (request.RuntimeTarget is not null) return new("job_fixed_target_override", null);
             var gatewayFailure = await LegacyGatewayFailureAsync(context, http, cancellationToken).ConfigureAwait(false);
@@ -960,6 +973,10 @@ public static partial class McpOperatorJobEndpoints
         "node_log_cursor_invalid" or "node_log_page_invalid" => "Use the exact nextCursor returned by the previous output page, limit 1–1000, and maximumBytes 1–65536.",
         "aggregate_history_retained" or "aggregate_node_history_retained" => "Parent and native node history is retained to preserve target and execution receipt identity. Inspect the parent or cancel an active parent.",
         "job_target_quota_exhausted" => "Wait for admitted plans under the policy's shared target quota to settle, or review the policy capacity. No targets from this request were admitted.",
+        "job_policy_target_count_required" or "job_policy_fan_out_required" => McpDefinitionValidationIssue.FromCode(code)!.Remediation,
+        "job_source_unavailable" => "Verify this job links to current Shared sources or sources owned by its tenant, then preview again.",
+        "job_reviewed_steps_unsupported" => "Use a job with enabled library-script steps and parameters within the reviewed execution limits.",
+        "job_provider_input_denied" => "Use a job without protected input bindings for this MCP execution, or run it through an authorized workflow that handles protected inputs.",
         "job_fixed_target_override" => "Runtime target values require a saved RuntimeInput target source. Edit the job target source and preview the complete plan again.",
         "confirmation_plan_stale" => "Preview the complete current target plan again; its source, membership, definition or reviewed policy changed before admission.",
         _ => "Review explicit job ownership, the current ETag, exact library-script revision, current job.manage and script.edit grants, active target policy, and the job gateway for execution."
@@ -1054,6 +1071,7 @@ public sealed record McpOperatorJobRunPreview(string PlanToken, string Idempoten
 public sealed record McpOperatorJobRunResult(string JobRunId, string State, bool Replayed, string CorrelationId);
 public sealed record McpOperatorJobRunSummary(string JobRunId, string JobId, string State, int CurrentStepOrdinal, DateTimeOffset CreatedAtUtc, DateTimeOffset? StartedAtUtc, DateTimeOffset? CompletedAtUtc, string? FailureCode, bool CancellationRequested, string CorrelationId)
 {
+    public string? StartedBy { get; init; }
     public bool IsAggregate { get; init; }
     public int TargetCount { get; init; } = 1;
     public string? TargetPlanDigest { get; init; }

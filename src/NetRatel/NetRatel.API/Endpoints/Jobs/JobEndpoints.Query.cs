@@ -24,6 +24,8 @@ public static partial class JobEndpoints
             return Results.BadRequest(new { code = "job_definition_query_invalid" });
 
         var authorized = await access.GetAuthorizedTenantIdsAsync(http.User, NetRatelPermissions.JobManagement, ct);
+        var readable = !canonicalOnly && authorized is not null
+            ? await access.GetAuthorizedTenantIdsAsync(http.User, NetRatelPermissions.JobRead, ct) : [];
         var tenantQuery = db.Tenants.AsNoTracking();
         var jobs = db.Jobs.AsNoTracking();
         if (canonicalOnly)
@@ -33,12 +35,18 @@ public static partial class JobEndpoints
         }
         if (authorized is not null)
         {
-            tenantQuery = tenantQuery.Where(tenant => authorized.Contains(tenant.Id));
-            jobs = jobs.Where(job => job.TenantId.HasValue && authorized.Contains(job.TenantId.Value));
+            if (readable is not null)
+            {
+                var visibleTenants = authorized.Concat(readable).Distinct().ToArray();
+                tenantQuery = tenantQuery.Where(tenant => visibleTenants.Contains(tenant.Id));
+            }
+            var canonical = CanonicalJobs(db);
+            jobs = jobs.Where(job => job.TenantId.HasValue && (authorized.Contains(job.TenantId.Value) ||
+                (readable == null || readable.Contains(job.TenantId.Value)) && canonical.Any(candidate => candidate.Id == job.Id)));
         }
 
         var tenants = await tenantQuery.OrderBy(tenant => tenant.Name).ThenBy(tenant => tenant.Id)
-            .Select(tenant => new JobDefinitionTenant(tenant.Id, tenant.Name)).ToArrayAsync(ct);
+            .Select(tenant => new JobDefinitionTenant(tenant.Id, tenant.Name) { CanManage = authorized == null || authorized.Contains(tenant.Id) }).ToArrayAsync(ct);
         if (tenantId.HasValue) jobs = jobs.Where(job => job.TenantId == tenantId);
         if (environment is { } selected)
         {
@@ -58,7 +66,8 @@ public static partial class JobEndpoints
         var items = await jobs.OrderBy(job => job.TenantId).ThenBy(job => job.FolderPath).ThenBy(job => job.Name)
             .ThenBy(job => job.Id).Skip(page * pageSize).Take(pageSize)
             .Select(job => new JobDefinitionListItem((ulong)job.Id, job.TenantId, job.FolderPath, job.Name, job.Description,
-                job.ScheduleActivation, job.AgentId != null || job.TargetJson != null))
+                job.ScheduleActivation, job.AgentId != null || job.TargetJson != null)
+            { CanManage = authorized == null || job.TenantId.HasValue && authorized.Contains(job.TenantId.Value) })
             .ToArrayAsync(ct);
         var allTenants = (!canonicalOnly || tenantId is null) && (authorized is null || tenants.Length > 1);
         return Results.Ok(new JobDefinitionPage(items, folders, tenants, allTenants, folders.Sum(folder => folder.Count)));

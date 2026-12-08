@@ -9,7 +9,7 @@ using NetRatel.Shared.Contracts.Jobs;
 namespace NetRatel.Application.Jobs;
 
 /// <summary>
-/// Internal execution material captured from owned database records. It is
+/// Internal execution material captured from authorized database records. It is
 /// never accepted from an HTTP request or included in an ordinary run view.
 /// </summary>
 public sealed record McpOperatorJobExecutionSnapshot(
@@ -23,6 +23,8 @@ public sealed record McpOperatorJobExecutionSnapshot(
     IReadOnlyList<McpOperatorJobParameter> InputSchema,
     IReadOnlyList<McpOperatorScriptExecutionSnapshot> Scripts)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsCanonical { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JobResolvedTargetPlan? TargetPlan { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -39,7 +41,11 @@ public sealed record McpOperatorJobExecutionSnapshot(
 
 /// <summary>Protected, server-captured current-authority facts, never accepted from a public request.</summary>
 public sealed record McpAggregateReviewedAuthority(McpOperatorRouteAccessRequest Route,
-    string? ExternalIssuer, string? IngressCredentialId, IReadOnlyList<McpAggregateTargetGrant> Targets);
+    string? ExternalIssuer, string? IngressCredentialId, IReadOnlyList<McpAggregateTargetGrant> Targets)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ApplicationPrincipalId { get; init; }
+}
 
 public sealed record McpAggregateTargetGrant(Guid AgentId, Guid PolicyId, long PolicyVersion,
     string TargetFactsDigest, string ConstraintsDigest)

@@ -44,7 +44,7 @@ public static partial class JobRunEndpoints
         {
             var parent = await runs.GetAsync(id, ct);
             if (parent is null || parent.ParentRunId is not null) return Results.NotFound();
-            if (!await CanManageAsync(http, access, parent.TenantId, ct)) return Results.Forbid();
+            if (!await CanReadRunAsync(http, access, db, parent.JobId, parent.TenantId, ct)) return Results.Forbid();
             if (page is < 1 or > 10000 || pageSize is < 1 or > 100)
                 return Results.BadRequest(new { code = "node_page_invalid", detail = "Use one-based pages with 1–100 nodes." });
             if (!parent.IsAggregate)
@@ -61,17 +61,18 @@ public static partial class JobRunEndpoints
                 row.NativeRunId is { } native ? steps.GetValueOrDefault(native) : 0)).ToArray(), total));
         });
         group.MapGet("/{id:long}/target-plan", async (ulong id, HttpContext http, IEffectiveAccessService access,
-            IJobRunService runs, [FromQuery] int page = 1, [FromQuery] int pageSize = 25, CancellationToken ct = default) =>
+            IJobRunService runs, [FromServices] OrchestratorDbContext db, [FromQuery] int page = 1, [FromQuery] int pageSize = 25, CancellationToken ct = default) =>
         {
             var parent = await runs.GetAsync(id, ct);
             if (parent is null || parent.ParentRunId is not null) return Results.NotFound();
-            if (!await CanManageAsync(http, access, parent.TenantId, ct)) return Results.Forbid();
+            var canManage = await CanManageAsync(http, access, parent.TenantId, ct);
+            if (!canManage && !await JobEndpoints.CanReadCanonicalAsync(http, access, db, parent.JobId, parent.TenantId, ct)) return Results.Forbid();
             if (page is < 1 or > 10000 || pageSize is < 1 or > 100) return Results.BadRequest(new { code = "target_page_invalid" });
             var plan = await runs.GetResolvedTargetPlanAsync(id, ct);
             if (plan is null) return Results.NotFound(new { code = "target_plan_not_recorded", detail = "This historical single-node run predates immutable target plans." });
             return Results.Ok(new JobLaunchPreviewDto(plan.ComputeDigest(), plan.DefinitionDigest, plan.ExecutionTargetCount,
-                plan.Target, plan.ExecutionPolicy, parent.EffectiveConcurrency, plan.GroupRevision, plan.Bindings,
-                plan.Nodes.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), page, pageSize,
+                plan.Target, canManage ? plan.ExecutionPolicy : plan.ExecutionPolicy with { RunAs = null }, parent.EffectiveConcurrency, plan.GroupRevision, plan.Bindings,
+                plan.Nodes.Skip((page - 1) * pageSize).Take(pageSize).Select(node => canManage ? node : node with { ExecutionAccount = null }).ToArray(), page, pageSize,
                 (long)page * pageSize < plan.Nodes.Count ? page + 1 : null)
             { WorkerPoolCount = plan.HaGroupSelection?.Candidates.Count, GroupName = plan.GroupName });
         });
@@ -80,7 +81,7 @@ public static partial class JobRunEndpoints
         {
             var parent = await runs.GetAsync(id, ct);
             if (parent is null || parent.ParentRunId is not null) return Results.NotFound();
-            if (!await CanManageAsync(http, access, parent.TenantId, ct)) return Results.Forbid();
+            if (!await CanReadRunAsync(http, access, db, parent.JobId, parent.TenantId, ct)) return Results.Forbid();
             var native = await FindNodeExecutionAsync(db, parent, agentId, ct);
             if (native is null)
             {
@@ -98,7 +99,7 @@ public static partial class JobRunEndpoints
         {
             var parent = await runs.GetAsync(id, ct);
             if (parent is null || parent.ParentRunId is not null) return Results.NotFound();
-            if (!await CanManageAsync(http, access, parent.TenantId, ct)) return Results.Forbid();
+            if (!await CanReadRunAsync(http, access, db, parent.JobId, parent.TenantId, ct)) return Results.Forbid();
             try { JobLogPageBuilder.ValidateBounds(limit, maximumBytes); _ = JobLogPageBuilder.ParseCursor(cursor); }
             catch (JobTargetValidationException error) { return Results.BadRequest(new { code = error.Code, detail = error.Message }); }
             var native = await FindNodeExecutionAsync(db, parent, agentId, ct);

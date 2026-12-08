@@ -549,7 +549,8 @@ public sealed partial class McpOperatorJobStore(OrchestratorDbContext db, IJobSh
         var projection = await _db.JobRuns.SingleOrDefaultAsync(candidate => candidate.Id == (long)runId && candidate.JobId == jobId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The job authority did not create the requested run projection.");
         if (projection.IsAggregate && await _db.Set<McpReviewedJobAdmissionRecord>().AnyAsync(material => material.IdempotencyId == idempotencyId, cancellationToken).ConfigureAwait(false))
-            return await RecordAdmittedRunAsync(idempotencyId, runId, cancellationToken).ConfigureAwait(false);
+            return (await RecordAdmittedRunCoreAsync(idempotencyId, runId, cancellationToken).ConfigureAwait(false)).Legacy
+                ?? throw new InvalidOperationException("The reviewed run has no legacy owner.");
         var existing = await _db.McpOperatorJobRuns.SingleOrDefaultAsync(candidate => candidate.IdempotencyId == idempotencyId || candidate.JobRunId == checked((long)runId), cancellationToken).ConfigureAwait(false);
         if (existing is not null)
         {

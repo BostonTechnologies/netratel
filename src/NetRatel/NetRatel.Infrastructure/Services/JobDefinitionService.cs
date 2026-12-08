@@ -63,6 +63,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             Name = command.Name.Trim(),
             FolderPath = NormalizeFolder(command.FolderPath),
             Description = NormalizeNullable(command.Description),
+            DetailedDescriptionMarkdown = NormalizeMarkdown(command.DetailedDescriptionMarkdown),
             TenantId = command.TenantId,
             AgentId = command.Target is null ? command.AgentId : null,
             TargetJson = command.Target is null ? null : JsonSerializer.Serialize(command.Target, JobTargetJsonContext.Default.JobTargetDefinition),
@@ -116,6 +117,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (command.Name is not null) job.Name = command.Name.Trim();
         if (command.FolderPath is not null) job.FolderPath = NormalizeFolder(command.FolderPath);
         if (command.Description is not null) job.Description = NormalizeNullable(command.Description);
+        if (command.DetailedDescriptionMarkdown is { } markdown) job.DetailedDescriptionMarkdown = NormalizeMarkdown(markdown);
         if (command.TenantId.HasValue && command.TenantId != job.TenantId)
         {
             var steps = await _db.JobSteps.AsNoTracking().Where(step => step.JobId == job.Id)
@@ -140,7 +142,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
     }
 
     public async Task<JobDefinitionInfo?> UpdateCanonicalMetadataAsync(ulong id, int tenantId, long expectedRevision,
-        string? name, string? folder, string? description, CancellationToken ct = default)
+        string? name, string? folder, string? description, string? detailedDescriptionMarkdown, CancellationToken ct = default)
     {
         await using var transaction = await JobDefinitionMutationFence.BeginAsync(_db, ct);
         if (!await JobDefinitionMutationFence.LockActiveAsync(_db, checked((long)id), ct)) return null;
@@ -152,6 +154,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
         if (name is not null) job.Name = name.Trim();
         if (folder is not null) job.FolderPath = NormalizeFolder(folder);
         if (description is not null) job.Description = NormalizeNullable(description);
+        if (detailedDescriptionMarkdown is not null) job.DetailedDescriptionMarkdown = NormalizeMarkdown(detailedDescriptionMarkdown);
         job.UpdatedAtUtc = NextDefinitionRevision(job.UpdatedAtUtc);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
@@ -610,6 +613,7 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             row.OptionsJson,
             row.AgentId)
         {
+            DetailedDescriptionMarkdown = row.DetailedDescriptionMarkdown,
             Target = ReadTarget(row.TargetJson),
             ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson),
             ScheduleState = new(row.ScheduleRevision, row.ScheduleActivation,
@@ -660,11 +664,18 @@ public sealed class JobDefinitionService(OrchestratorDbContext db, JobSecretDefa
             row.OptionsJson,
             row.AgentId)
         {
+            DetailedDescriptionMarkdown = row.DetailedDescriptionMarkdown,
             Target = ReadTarget(row.TargetJson),
             ExecutionPolicy = ReadExecutionPolicy(row.ExecutionPolicyJson),
             ScheduleState = new(row.ScheduleRevision, row.ScheduleActivation,
                 row.NextScheduledAtUtc, row.LastScheduleOccurrenceJson)
         };
+
+    private static string? NormalizeMarkdown(string? markdown)
+    {
+        if (!JobDescription.IsValidMarkdown(markdown)) throw new ArgumentException("Detailed description Markdown is invalid.", nameof(markdown));
+        return string.IsNullOrEmpty(markdown) ? null : markdown;
+    }
 
     private static Expression<Func<JobParameterDefinition, JobParameterInfo>> MapParam() =>
         row => new JobParameterInfo(

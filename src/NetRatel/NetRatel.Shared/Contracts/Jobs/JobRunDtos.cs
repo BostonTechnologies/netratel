@@ -57,6 +57,7 @@ public record JobRunDto(
     string? SubmittedDefinitionRevision = null
 )
 {
+    public bool CanManage { get; init; } = true;
     public bool IsAggregate { get; init; }
     [System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.WriteAsString | System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString)]
     public ulong? ParentRunId { get; init; }

@@ -1,0 +1,7 @@
+.job-documentation { line-height: 1.6; overflow-wrap: anywhere; }
+.job-documentation ::deep :is(h1, h2, h3, h4, h5, h6) { font-size: 1.05rem; line-height: 1.35; margin: 0 0 .55rem; font-weight: 600; }
+.job-documentation ::deep :is(p, ul, ol, blockquote, pre, table) { margin: 0 0 .8rem; }
+.job-documentation ::deep :is(ul, ol) { padding-inline-start: 1.35rem; }
+.job-documentation ::deep pre { overflow: auto; padding: .6rem; background: var(--mud-palette-background); }
+.job-documentation ::deep :is(td, th) { padding: .35rem .55rem; border: 1px solid var(--mud-palette-divider); }
+.job-documentation ::deep a { color: var(--mud-palette-primary); text-decoration: underline; }

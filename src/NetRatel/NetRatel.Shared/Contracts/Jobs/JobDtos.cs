@@ -29,6 +29,7 @@ public record JobDto(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
     public string? DefinitionRevision { get; init; }
+    public string? DetailedDescriptionMarkdown { get; init; }
 }
 
 
@@ -89,6 +90,8 @@ public record CreateJobRequest(
 )
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DetailedDescriptionMarkdown { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobExecutionPolicy? ExecutionPolicy { get; init; }
@@ -109,6 +112,9 @@ public record UpdateJobRequest(
     ClientEnvironment? Environment = null
 )
 {
+    // Null or omitted preserves the current value. An empty string clears it.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DetailedDescriptionMarkdown { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JobTargetDefinition? Target { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

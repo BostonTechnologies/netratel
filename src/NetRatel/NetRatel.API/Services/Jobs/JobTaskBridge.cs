@@ -56,7 +56,7 @@ public sealed class JobTaskBridge
                 !mcpSnapshot.Definition.Steps.Contains(step))
                 return new(false, null, null, "The reviewed job step does not match this run.");
             reviewedScript = mcpSnapshot.Scripts.SingleOrDefault(script => script.Script.Id == step.ScriptId);
-            if (reviewedScript is null || string.IsNullOrWhiteSpace(reviewedScript.WorkingDirectory) || reviewedScript.TimeoutSeconds <= 0 ||
+            if (reviewedScript is null || (!mcpSnapshot.IsCanonical && string.IsNullOrWhiteSpace(reviewedScript.WorkingDirectory)) || reviewedScript.TimeoutSeconds <= 0 ||
                 !string.Equals(ComputeContentHash(reviewedScript.Script.Content), reviewedScript.ContentHash, StringComparison.OrdinalIgnoreCase))
                 return new(false, null, null, "The reviewed script snapshot is unavailable or invalid.");
         }
@@ -411,7 +411,7 @@ public sealed class JobTaskBridge
         payload.ScriptContent = script.Content;
         payload.Preferred = executor;
         if (reviewedScript is not null)
-            payload.WorkingDirectory = reviewedScript.WorkingDirectory;
+            payload.WorkingDirectory = string.IsNullOrEmpty(reviewedScript.WorkingDirectory) ? null : reviewedScript.WorkingDirectory;
         _logger.LogInformation(
             "JobRun {RunId} step {Ordinal}: library script snapshot scriptId={ScriptId} scriptType={ScriptType} updated={UpdatedAtUtc} contentHash={ContentHash}",
             run.Id,

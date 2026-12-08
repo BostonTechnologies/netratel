@@ -140,6 +140,7 @@ builder.Services.AddScoped<SecretVaultApi>();
 builder.Services.AddScoped<IClientApiService>(sp => sp.GetRequiredService<ClientApiService>());
 builder.Services.AddScoped<IScriptLibraryService>(sp => sp.GetRequiredService<ScriptService>());
 builder.Services.AddScoped<IJobApiClient, JobApiClient>();
+builder.Services.AddScoped<JobsWorkspaceState>();
 builder.Services.AddScoped<IJobRunStreamService, JobRunStreamService>();
 builder.Services.AddScoped<INetRatelNotificationApiClient, NetRatelNotificationApiClient>();
 builder.Services.AddScoped<INotificationConnectorApiService, NotificationConnectorApiService>();

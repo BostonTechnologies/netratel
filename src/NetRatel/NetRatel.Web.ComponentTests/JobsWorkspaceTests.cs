@@ -38,6 +38,7 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
         Services.AddLogging();
         Services.AddSingleton<IHttpClientFactory>(_transport);
         Services.AddScoped<IJobApiClient, JobApiClient>();
+        Services.AddScoped<JobsWorkspaceState>();
         Services.AddScoped<ClientPresenceApiService>();
         Services.AddScoped<GatewayTelemetryApiService>();
         Services.AddScoped<ClientPresentationService>();
@@ -51,6 +52,7 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
     {
         _transport.PendingHistory = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var page = Render<JobsPage>();
+        page.WaitForElement(".jobs-branch-toggle[aria-expanded='false']").Click();
         page.WaitForElement("button[aria-label='Run Nightly backup']");
         Assert.Equal(0, _transport.HistoryReads);
 
@@ -83,6 +85,7 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
     public async Task Inline_run_opens_correct_parameter_flow_once_and_cancel_does_not_execute()
     {
         var page = Render<JobsPage>();
+        page.WaitForElement(".jobs-branch-toggle[aria-expanded='false']").Click();
         page.WaitForElement("button[aria-label='Run Nightly backup']");
         page.FindAll(".jobs-row-actions button").Should().HaveCount(4);
         page.Markup.Should().NotContain("Workflow Control");
@@ -105,6 +108,7 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
     public async Task Pending_run_ignores_escape_backdrop_and_stale_cancel_without_releasing_page_guard()
     {
         var page = Render<JobsPage>();
+        page.WaitForElement(".jobs-branch-toggle[aria-expanded='false']").Click();
         page.WaitForElement("button[aria-label='Run Nightly backup']");
         page.Find("button[aria-label='Run Nightly backup']").Click();
         _dialogs.WaitForElement(".run-job-dialog");

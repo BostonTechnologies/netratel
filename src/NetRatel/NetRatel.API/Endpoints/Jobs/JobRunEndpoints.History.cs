@@ -31,8 +31,15 @@ public static partial class JobRunEndpoints
             ? [tenantId]
             : await candidates.Select(run => run.TenantId).Distinct().ToArrayAsync(ct);
         var permitted = new List<int?>(scopes.Length);
+        var canManage = true;
         foreach (var scope in scopes)
             if (await CanManageAsync(http, access, scope, ct)) permitted.Add(scope);
+        if (permitted.Count == 0 && jobId is { } exactJob && tenantId.HasValue &&
+            await JobEndpoints.CanReadCanonicalAsync(http, access, db, exactJob, tenantId, ct))
+        {
+            permitted.Add(tenantId);
+            canManage = false;
+        }
 
         if (permitted.Count == 0) return new([], 0);
         var allowedTenants = permitted.ToArray();
@@ -83,9 +90,13 @@ public static partial class JobRunEndpoints
         var result = new List<JobRunDto>(selected.Length);
         foreach (var row in selected)
             if (byKey.TryGetValue((row.Id, row.TenantId), out var run))
-                result.Add(Map(run, row.JobName, row.TenantName, row.AgentName));
+                result.Add(Map(run, row.JobName, row.TenantName, row.AgentName) with { CanManage = canManage });
         return new(result, total);
     }
+
+    private static async Task<bool> CanReadRunAsync(HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db,
+        ulong jobId, int? tenantId, CancellationToken ct) =>
+        await CanManageAsync(http, access, tenantId, ct) || await JobEndpoints.CanReadCanonicalAsync(http, access, db, jobId, tenantId, ct);
 
     private static string EscapeLike(string value) =>
         value.Replace("\\", "\\\\", StringComparison.Ordinal)

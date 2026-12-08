@@ -1,0 +1,220 @@
+@using NetRatel.Shared.Contracts.Jobs
+@implements IDisposable
+@inject IJobApiClient JobApi
+@inject IJobRunStreamService Stream
+@inject ILogger<JobViewActivity> Logger
+
+<section class="job-activity" aria-label="Job activity">
+    @if (_failed)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true">Activity could not be refreshed.</MudAlert>
+    }
+    @if (_loading && _history.Items.Count == 0 && _active.Count == 0)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" aria-label="Loading activity" />
+    }
+    else if (VisibleRuns.Count == 0)
+    {
+        <p>No executions recorded for this job.</p>
+    }
+    else
+    {
+        <div class="job-activity-scroll">
+        <table>
+            <thead><tr><th scope="col">Execution</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col">Duration</th><th scope="col">Initiator</th></tr></thead>
+            <tbody>
+            @foreach (var run in VisibleRuns)
+            {
+                <tr @key="run.Id" data-run-id="@run.Id">
+                    <th scope="row"><MudLink Href="@($"/jobs/{JobId}/runs/{run.Id}")">Run @run.Id</MudLink></th>
+                    <td>
+                        <MudChip T="string" Variant="Variant.Outlined" Size="Size.Small" Color="@StatusColor(run.Status)">@run.Status</MudChip>
+                        @if (run.NodeCounts is { } counts)
+                        {
+                            <div class="job-activity-progress">@counts.Running running · @(counts.Succeeded + counts.Failed + counts.Cancelled + counts.TimedOut + counts.Unknown + counts.Skipped)/@run.TargetCount settled</div>
+                        }
+                        else if (InFlight(run) && run.CurrentStepOrdinal > 0)
+                        {
+                            <div class="job-activity-progress">Step @run.CurrentStepOrdinal</div>
+                        }
+                        @if (InFlight(run) && run.Nodes is { Count: > 0 } nodes)
+                        {
+                            <details><summary>Node progress</summary><ul>
+                                @foreach (var node in nodes)
+                                {
+                                    <li>@(node.DisplayName ?? node.Hostname) · @node.State@if (node.CurrentStepOrdinal > 0) { <span> · Step @node.CurrentStepOrdinal</span> }</li>
+                                }
+                            </ul></details>
+                        }
+                    </td>
+                    <td>@TimeLabel(run.StartedAtMicros)</td>
+                    <td>@Duration(run)</td>
+                    <td>@Initiator(run)</td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        </div>
+    }
+    @if (_history.TotalCount > PageSize || _page > 0)
+    {
+        <nav class="job-activity-pagination" aria-label="Activity pages">
+            <MudButton Size="Size.Small" Disabled="@(_loading || _page == 0)" OnClick="@(() => LoadAsync(_page - 1))">Previous</MudButton>
+            <span>Page @(_page + 1)</span>
+            <MudButton Size="Size.Small" Disabled="@(_loading || (_page + 1) * PageSize >= _history.TotalCount)" OnClick="@(() => LoadAsync(_page + 1))">Next</MudButton>
+        </nav>
+    }
+</section>
+
+@code {
+    [Parameter] public ulong JobId { get; set; }
+    [Parameter] public int? TenantId { get; set; }
+
+    private const int PageSize = 20;
+    private const int MaximumLiveStreams = 10;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Dictionary<ulong, CancellationTokenSource> _subscriptions = [];
+    private readonly Dictionary<ulong, JobRunDto> _live = [];
+    private IReadOnlyList<JobRunDto> _active = [];
+    private PagedJobRunsDto _history = new([], 0);
+    private bool _loading, _failed, _disposed;
+    private int _page;
+
+    private IReadOnlyList<JobRunDto> VisibleRuns => _active.Concat(_history.Items).Where(Matches).DistinctBy(run => run.Id)
+        .Select(run => _live.GetValueOrDefault(run.Id) ?? run).ToArray();
+
+    protected override Task OnInitializedAsync() => LoadAsync(0);
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender && !_disposed) _ = RefreshPeriodicallyAsync(_lifetime.Token);
+    }
+
+    private async Task LoadAsync(int page)
+    {
+        if (_loading || _disposed || page < 0) return;
+        _loading = true;
+        var ct = _lifetime.Token;
+        try
+        {
+            var history = JobApi.QueryJobRunsAsync(jobId: JobId, tenantId: TenantId, page: page, pageSize: PageSize, cancellationToken: ct);
+            var running = JobApi.QueryJobRunsAsync(jobId: JobId, tenantId: TenantId, status: JobRunStatusDto.Running,
+                pageSize: PageSize, cancellationToken: ct);
+            var pending = JobApi.QueryJobRunsAsync(jobId: JobId, tenantId: TenantId, status: JobRunStatusDto.Pending,
+                pageSize: PageSize, cancellationToken: ct);
+            await Task.WhenAll(history, running, pending);
+            if (_disposed) return;
+            _active = (await running).Items.Concat((await pending).Items).Where(Matches).Where(InFlight).DistinctBy(run => run.Id).ToArray();
+            _history = await history;
+            _page = page;
+            _failed = false;
+            ReconcileSubscriptions();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            if (_disposed) return;
+            if (error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound })
+            {
+                _active = [];
+                _history = new([], 0);
+                ReconcileSubscriptions();
+            }
+            _failed = true;
+            Logger.LogDebug(error, "Could not refresh job activity for {JobId}.", JobId);
+        }
+        finally { _loading = false; }
+    }
+
+    private void ReconcileSubscriptions()
+    {
+        var displayed = _active.Concat(_history.Items).Where(Matches).DistinctBy(run => run.Id).ToDictionary(run => run.Id);
+        var streaming = displayed.Values.Where(InFlight).Where(run => !_live.TryGetValue(run.Id, out var current) || InFlight(current))
+            .Take(MaximumLiveStreams).Select(run => run.Id).ToHashSet();
+        foreach (var id in _live.Keys.Where(id => !displayed.TryGetValue(id, out var run) || !InFlight(run)).ToArray()) _live.Remove(id);
+        foreach (var id in _subscriptions.Keys.Where(id => !streaming.Contains(id)).ToArray()) StopSubscription(id);
+        foreach (var id in streaming)
+        {
+            if (_subscriptions.ContainsKey(id)) continue;
+            var source = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _subscriptions.Add(id, source);
+            _ = WatchAsync(id, source, source.Token);
+        }
+    }
+
+    private async Task WatchAsync(ulong id, CancellationTokenSource source, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var update in Stream.SubscribeAsync(id, ct))
+            {
+                if (update.Snapshot?.Run is not { } run || run.Id != id || !Matches(run)) continue;
+                await InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || !_subscriptions.TryGetValue(id, out var current) || current != source) return;
+                    _live[id] = run;
+                    StateHasChanged();
+                });
+                if (!InFlight(run)) break;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (Exception error) { Logger.LogDebug(error, "The job activity stream ended for {RunId}.", id); }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+                await InvokeAsync(() =>
+                {
+                    if (_subscriptions.TryGetValue(id, out var current) && current == source) StopSubscription(id);
+                });
+        }
+    }
+
+    private async Task RefreshPeriodicallyAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+                await InvokeAsync(async () =>
+                {
+                    if (_disposed) return;
+                    await LoadAsync(_page);
+                    if (!_disposed) StateHasChanged();
+                });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+    }
+
+    private void StopSubscription(ulong id)
+    {
+        if (!_subscriptions.Remove(id, out var source)) return;
+        source.Cancel();
+        source.Dispose();
+    }
+
+    private bool Matches(JobRunDto run) => run.JobId == JobId && run.TenantId == TenantId && run.ParentRunId is null;
+    private static bool InFlight(JobRunDto run) => run.Status is JobRunStatusDto.Pending or JobRunStatusDto.Running;
+    private static string TimeLabel(long? micros) => micros is { } value
+        ? DateTimeOffset.FromUnixTimeMilliseconds(value / 1000).ToString("dd MMM HH:mm:ss 'UTC'") : "—";
+    private static string Duration(JobRunDto run) => run.StartedAtMicros is { } start && run.CompletedAtMicros is { } end && end >= start
+        ? $"{(end - start) / 1_000_000d:0.#} s" : "—";
+    private static string Initiator(JobRunDto run) => run.Scheduling is not null ? "Schedule"
+        : run.StartedBy.StartsWith("mcp-reviewed:", StringComparison.Ordinal) ? "MCP"
+        : string.IsNullOrWhiteSpace(run.StartedBy) ? "—" : run.StartedBy;
+    private static Color StatusColor(JobRunStatusDto status) => status switch
+    {
+        JobRunStatusDto.Succeeded => Color.Success,
+        JobRunStatusDto.Failed or JobRunStatusDto.TimedOut => Color.Error,
+        JobRunStatusDto.Pending or JobRunStatusDto.Running => Color.Info,
+        _ => Color.Default
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _lifetime.Cancel();
+        foreach (var id in _subscriptions.Keys.ToArray()) StopSubscription(id);
+        _lifetime.Dispose();
+    }
+}
