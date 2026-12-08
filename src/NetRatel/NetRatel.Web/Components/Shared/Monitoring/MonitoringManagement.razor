@@ -47,7 +47,12 @@
                         <thead><tr><th>Name / state</th><th>Condition</th><th>Severity</th><th>Targets</th><th>Holds</th><th>Linked flow</th><th>Actions</th></tr></thead>
                         <tbody>@foreach (var rule in page.Items)
                         {
-                            <tr @key="rule.RuleId"><td><strong>@rule.Name</strong><div class="monitoring-secondary">@(rule.Enabled ? "Enabled" : "Disabled")</div></td><td>@Condition(rule)</td><td>@rule.Severity</td><td>@Targets(rule)</td><td>Breach @rule.BreachHold.TotalSeconds s<div>Recovery @rule.RecoveryHold.TotalSeconds s</div></td><td>@Flow(rule)</td><td><div class="monitoring-row-actions">
+                            <tr @key="rule.RuleId"><td><strong>@rule.Name</strong><div class="monitoring-secondary">@(rule.Enabled ? "Enabled" : "Disabled")</div></td><td>@Condition(rule)</td><td>@rule.Severity</td><td>@Targets(rule)</td><td>Breach @rule.BreachHold.TotalSeconds s<div>Recovery @rule.RecoveryHold.TotalSeconds s</div></td><td>@Flow(rule)
+                                @if (rule.PublishedFlowVersionId is not null)
+                                {
+                                    <MonitoringFlowBindingReview TenantId="rule.TenantId" RuleId="rule.RuleId" Changed="Refresh" />
+                                }
+                            </td><td><div class="monitoring-row-actions">
                                 <MudTooltip Text="Edit rule"><MudIconButton id="@($"manage-edit-{rule.RuleId:N}")" Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Disabled="@(!Permissions.CanManage || Busy)" OnClick="() => LaunchRule(rule)" aria-label="@($"Edit rule {rule.Name}")" data-testid="monitoring-edit-rule" /></MudTooltip>
                                 <MudTooltip Text="Remove rule"><MudIconButton id="@($"manage-remove-{rule.RuleId:N}")" Icon="@Icons.Material.Filled.DeleteOutline" Color="Color.Error" Size="Size.Small" Disabled="@(!Permissions.CanManage || Busy)" OnClick="() => Remove(rule.RuleId, rule.Name)" aria-label="@($"Remove rule {rule.Name}")" /></MudTooltip>
                             </div></td></tr>

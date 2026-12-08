@@ -69,12 +69,34 @@ public sealed class FlowEditorTests : AsyncBunitContext
         var save = cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         await cut.WaitForAssertionAsync(() => _api.SaveCalls.Should().Be(1)); _api.LastSave!.ExpectedRevision.Should().Be(7);
-        _api.SavePending.SetException(new FlowApiException(HttpStatusCode.Conflict));
+        _api.SavePending.SetException(new FlowApiException(HttpStatusCode.Conflict, "flow-revision-conflict"));
         await save;
-        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-error]").TextContent.Should().Contain("changed in another session"));
+        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-error]").TextContent.Should().Contain("saved flow draft changed"));
         cut.Find("[data-testid=flow-name]").GetAttribute("value").Should().Be("My unsaved flow");
         cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Unsaved");
         _api.PublishCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task An_unchanged_save_receipt_is_authoritative_even_if_the_parent_resends_an_old_draft()
+    {
+        var definition = Definition();
+        var saved = new List<FlowDefinitionDto>();
+        _api.SavePending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cut = RenderEditor(parameters => parameters.Add(editor => editor.Saved, saved.Add), definition);
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-name]").InputAsync(definition.Name + " "));
+        var request = cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
+        await cut.WaitForAssertionAsync(() => _api.SaveCalls.Should().Be(1));
+        cut.Render(parameters => parameters.Add(editor => editor.Definition, definition with { Revision = definition.Revision - 1, Name = "Older draft" }));
+        _api.SavePending.SetResult(definition);
+        await request;
+
+        saved.Should().ContainSingle();
+        cut.Find("[data-testid=flow-name]").GetAttribute("value").Should().Be(definition.Name);
+        cut.Find("[data-testid=flow-dirty]").GetAttribute("title").Should().Contain($"revision {definition.Revision}");
+        cut.Find("[data-testid=flow-save]").HasAttribute("disabled").Should().BeTrue();
+        cut.FindAll("[data-testid=flow-error]").Should().BeEmpty();
     }
 
     [Fact]
@@ -368,9 +390,10 @@ public sealed class FlowEditorTests : AsyncBunitContext
         submitted!.ExpectedRevision.Should().Be(definition.Revision + 1);
         cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Published v1").And.Contain("metadata refresh pending");
         cut.Find("[data-testid=flow-published-version]").GetAttribute("href").Should().Contain(immutableId.ToString("D"));
+        cut.Find("[data-testid=flow-published-version]").TextContent.Should().Be("View v1");
         cut.Find("[data-testid=flow-publish]").HasAttribute("disabled").Should().BeTrue();
 
-        refreshed = definition with { Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph, Revision = 5,
+        refreshed = definition with { Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph, Revision = definition.Revision + 2,
             PublishedVersionId = immutableId, PublishedVersionNumber = 1, DraftMatchesPublishedVersion = true };
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-refresh-publication]").ClickAsync());
         cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Current draft published as v1");

@@ -25,6 +25,21 @@ public sealed class FlowApiServiceTests
     }
 
     [Fact]
+    public async Task Connector_revision_conflict_keeps_review_metadata_and_correlation()
+    {
+        var issue = new FlowValidationIssueDto("connector-revision-conflict", Guid.NewGuid()) { ExpectedRevision = 2, CurrentRevision = 4 };
+        var factory = new Factory(_ => new(HttpStatusCode.Conflict) { Content = JsonContent.Create(
+            new FlowRequestFailureDto(issue.Code) { Issue = issue, CorrelationId = "example-reference" }) });
+        var api = new FlowApiService(factory);
+        var error = await Assert.ThrowsAsync<FlowApiException>(() => api.PublishAsync(17, Guid.NewGuid(), new(7)));
+        Assert.Equal(issue, error.Issue);
+        Assert.Contains("Expected revision 2, current revision 4", error.Message, StringComparison.Ordinal);
+        Assert.Contains("example-reference", error.Message, StringComparison.Ordinal);
+        Assert.Contains("updated target", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("another session", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Receiver_Capability_Rejection_Is_Actionable_Without_Disclosing_Server_Detail()
     {
         var factory = new Factory(_ => new(HttpStatusCode.UnprocessableEntity) { Content = JsonContent.Create(new { code = "receiver-idempotency-unverified", detail = "protected credential must never be shown" }) });

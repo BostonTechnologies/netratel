@@ -240,6 +240,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Stages a binding at the reviewed draft and connector revisions. Review queue and presentation settings after changing the connector identity. Requires tenant Flow read, edit and secret use."),
                 new("GET", "/{flowId:guid}/draft/incident-route-validation", "Validate saved incident routes",
                     "Checks the authorized saved draft and its approved destinations without publishing or creating an incident."),
+                new("POST", "/{flowId:guid}/draft/incident-route-validation", "Validate edited incident routes",
+                    "Checks graph structure, current connector readiness, approved destinations, and monitoring dependencies at the expected draft revision. Requires tenant Flow read. Use the schema header with value 2 for schema-two drafts."),
                 new("POST", "/{flowId:guid}/draft/incident-route-preview", "Preview saved incident routes",
                     "Runs an effect-free simulation of the authorized draft. Supply exactly one synthetic alert or native execution input appropriate to its trigger."),
                 new("POST", "/{flowId:guid}/clone", "Clone a Flow into a new draft",

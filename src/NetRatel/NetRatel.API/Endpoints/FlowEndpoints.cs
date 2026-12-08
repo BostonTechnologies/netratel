@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Application.Flows;
@@ -37,6 +38,7 @@ public static partial class FlowEndpoints
         group.MapPut("/{flowId:guid}/draft/incident-support-group", SetSupportGroupAsync).Produces<FlowDefinitionDto>();
         group.MapPut("/{flowId:guid}/draft/incident-connector", SetIncidentConnectorAsync).Produces<FlowDefinitionDto>();
         group.MapGet("/{flowId:guid}/draft/incident-route-validation", ValidateDraftRoutesAsync).Produces<FlowValidationResultDto>();
+        group.MapPost("/{flowId:guid}/draft/incident-route-validation", ValidateEditedDraftRoutesAsync).Produces<FlowValidationResultDto>();
         group.MapPost("/{flowId:guid}/draft/incident-route-preview", PreviewDraftRoutesAsync).Produces<FlowDryRunResultDto>();
         group.MapPut("/{flowId:guid}/enabled", EnabledAsync); group.MapPost("/{flowId:guid}/publish", PublishAsync);
         group.MapGet("/{flowId:guid}/versions", VersionsAsync); group.MapGet("/{flowId:guid}/runs", RunsAsync);
@@ -68,9 +70,12 @@ public static partial class FlowEndpoints
         var principal = http.User.FindFirst("netratel_principal_id")?.Value;
         return string.IsNullOrWhiteSpace(principal) ? null : new(principal, http.User.FindFirst("netratel_integration_credential_id")?.Value);
     }
-    private static IResult Write(FlowDefinitionWriteResult result) => result.Disposition == FlowWriteDisposition.Stored && result.Definition is not null
-        ? Results.Ok(result.Definition) : Failure(result.Disposition, result.Code);
-    private static IResult Failure(FlowWriteDisposition disposition, string? code) => Results.Json(new { code = SafeCode(code) }, statusCode: disposition switch
+    private static IResult Write(FlowDefinitionWriteResult result, HttpContext? http = null) => result.Disposition == FlowWriteDisposition.Stored && result.Definition is not null
+        ? Results.Ok(result.Definition) : Failure(result.Disposition, result.Code, http, result.Issue);
+    private static string CorrelationId(HttpContext http) => Activity.Current?.TraceId.ToHexString() ?? http.TraceIdentifier;
+    private static IResult Failure(FlowWriteDisposition disposition, string? code, HttpContext? http = null, FlowValidationIssueDto? issue = null) =>
+        Results.Json(new FlowRequestFailureDto(SafeCode(code)) { CorrelationId = http is null ? null : CorrelationId(http), Issue = issue },
+            statusCode: disposition switch
     { FlowWriteDisposition.NotFound => 404, FlowWriteDisposition.Conflict => 409, FlowWriteDisposition.CapacityExceeded => 429,
         FlowWriteDisposition.ConnectorDenied => 422, _ => 400 });
     private static string SafeCode(string? code) => code is { Length: > 0 and <= 128 } && code.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.') ? code : "flow-request-rejected";
@@ -176,7 +181,8 @@ public static partial class FlowEndpoints
     internal static async Task<IResult> SaveAsync(int tenantId, Guid flowId, FlowSaveDraftRequest request, HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
     {
         var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowEdit, http, access, db, ct).ConfigureAwait(false); if (denied is not null) return denied;
-        return await PromptAccessAsync(tenantId, UsesPrompts(request.Graph), http, access, ct).ConfigureAwait(false) ?? Write(await flows.SaveDraftAsync(tenantId, flowId, request, Actor(http), ct).ConfigureAwait(false));
+        return await PromptAccessAsync(tenantId, UsesPrompts(request.Graph), http, access, ct).ConfigureAwait(false)
+            ?? Write(await flows.SaveDraftAsync(tenantId, flowId, request, Actor(http), ct).ConfigureAwait(false), http);
     }
     internal static async Task<IResult> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
     {
@@ -197,7 +203,8 @@ public static partial class FlowEndpoints
         denied = await PromptAccessAsync(tenantId, UsesPrompts(flow.Draft), http, access, ct).ConfigureAwait(false); if (denied is not null) return denied;
         var authority = Authority(http); if (authority is null) return Results.BadRequest(new { code = "canonical-principal-required" });
         var result = await flows.PublishAsync(tenantId, flowId, request, authority, ct).ConfigureAwait(false);
-        return result.Disposition == FlowWriteDisposition.Stored && result.Version is not null ? Results.Ok(result.Version) : Failure(result.Disposition, result.Code);
+        return result.Disposition == FlowWriteDisposition.Stored && result.Version is not null
+            ? Results.Ok(result.Version) : Failure(result.Disposition, result.Code, http, result.Issue);
     }
     internal static async Task<IResult> ValidateAsync(int tenantId, FlowGraphDto graph, HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken ct)
     {

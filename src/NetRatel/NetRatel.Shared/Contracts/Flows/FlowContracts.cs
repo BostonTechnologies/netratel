@@ -79,8 +79,23 @@ public sealed record FlowValidationIssueDto(string Code, Guid? NodeId = null)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? EdgeId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ExpectedRevision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? CurrentRevision { get; init; }
 }
-public sealed record FlowValidationResultDto(bool Valid, IReadOnlyList<FlowValidationIssueDto> Issues);
+public sealed record FlowValidationResultDto(bool Valid, IReadOnlyList<FlowValidationIssueDto> Issues)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CorrelationId { get; init; }
+}
+public sealed record FlowRequestFailureDto(string Code)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FlowValidationIssueDto? Issue { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CorrelationId { get; init; }
+}
 
 public sealed record FlowEventDataDto(Guid AgentId, Guid RuleId, string RuleName, string ClientName, string Resource,
     string Metric, string Severity, double? NumericValue, string? ServiceState, DateTimeOffset ObservedAtUtc)
@@ -111,9 +126,14 @@ public sealed record FlowDryRunResultDto(bool Valid, bool Skipped, string Code, 
 }
 public sealed record FlowCreateRequest(string Name, bool UseTemplate = true);
 public sealed record FlowSaveDraftRequest(long ExpectedRevision, string Name, FlowGraphDto Graph);
+public sealed record FlowDraftRouteValidationRequest(long ExpectedRevision, FlowGraphDto Graph);
 public sealed record FlowIncidentSupportGroupRequest(long ExpectedRevision, Guid ActionId, [property: JsonRequired] string? SupportGroupId);
 public sealed record FlowIncidentConnectorRequest(long ExpectedRevision, Guid ActionId, Guid ConnectorId, long ExpectedConnectorRevision);
-public sealed record FlowRevisionRequest(long ExpectedRevision);
+public sealed record FlowRevisionRequest(long ExpectedRevision)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ExpectedPublishedVersionNumber { get; init; }
+}
 public sealed record FlowCloneRequest(long ExpectedRevision, string Name);
 public sealed record FlowEnabledRequest(long ExpectedRevision, bool Enabled);
 
@@ -131,6 +151,11 @@ public sealed record FlowVersionDto(Guid Id, Guid FlowId, int TenantId, int Vers
     public long? SourceDraftRevision { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceDraftIdentity { get; init; }
+    // Only publication responses carry the accepted draft. A reused version keeps its original provenance.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? AcceptedDraftRevision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AcceptedDraftIdentity { get; init; }
     public DateTimeOffset? FlowDeletedAtUtc { get; init; }
 }
 public sealed record FlowRunSummaryDto(Guid Id, Guid FlowId, Guid FlowVersionId, Guid EventId, Guid OccurrenceId,

@@ -1,0 +1,18 @@
+.route-health-list {
+    display: grid;
+    gap: 0.65rem;
+    margin: 0.5rem 0 0;
+    padding-inline-start: 1.25rem;
+}
+
+.route-health-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.75rem;
+}
+
+.route-health-list details {
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+}

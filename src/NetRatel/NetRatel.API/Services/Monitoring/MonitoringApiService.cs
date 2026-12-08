@@ -365,6 +365,12 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
                 throw new MonitoringApiException(409, "active_flow_version_conflict");
             if (version is null || !await flows.IsPublishedAsync(tenantId, version.Value, cancellationToken).ConfigureAwait(false))
                 throw new MonitoringApiException(400, "published_flow_unavailable");
+            if (!await flows.IsSourceCompatibleAsync(tenantId, version.Value, sensor: false, cancellationToken).ConfigureAwait(false))
+                throw new MonitoringApiException(422, "incident_template_source_incompatible");
+            if (existing?.PublishedFlowVersionId is { } pinned && rule.FollowActiveFlowId is not null &&
+                (rule.ExecutionPrincipalId is null || !await flows.CanFollowActiveAsync(tenantId, pinned, version.Value,
+                    rule.ExecutionPrincipalId, rule.ExecutionCredentialId, cancellationToken).ConfigureAwait(false)))
+                throw new MonitoringApiException(422, "monitoring_route_migration_unavailable");
             if ((retainedAuthority || request.UseCurrentExecutionAuthority || rule.FollowActiveFlowId is not null) &&
                 !await flows.CanExecuteAsync(tenantId, version.Value, rule.ExecutionPrincipalId!, rule.ExecutionCredentialId, cancellationToken).ConfigureAwait(false))
                 throw new MonitoringApiException(403, "monitoring_execution_authority_unavailable");
@@ -397,8 +403,10 @@ public sealed class MonitoringApiService(IMonitoringResourceAuthorizer authoriza
             ? MonitoringFlowBindingPolicy.Pinned : MonitoringFlowBindingPolicy.DisplayOnly;
         var effective = policy == MonitoringFlowBindingPolicy.FollowActive ? active : pinned;
         var authorityReady = await CanExecuteRouteAsync(tenantId, effective, rule, ct).ConfigureAwait(false);
-        var canFollow = policy == MonitoringFlowBindingPolicy.Pinned && active is not null &&
-            (active == effective ? authorityReady : await CanExecuteRouteAsync(tenantId, active, rule, ct).ConfigureAwait(false));
+        var canFollow = policy == MonitoringFlowBindingPolicy.Pinned && pinned is not null && active is not null &&
+            rule.ExecutionPrincipalId is { } owner &&
+            await flows.IsSourceCompatibleAsync(tenantId, active.PublishedFlowVersionId, sensor: false, ct) &&
+            await flows.CanFollowActiveAsync(tenantId, pinned.PublishedFlowVersionId, active.PublishedFlowVersionId, owner, rule.ExecutionCredentialId, ct);
         var code = policy == MonitoringFlowBindingPolicy.DisplayOnly ? "display_only" :
             effective is null ? "published_flow_unavailable" : authorityReady ? "monitoring_route_ready" : "monitoring_route_blocked";
         return new(ruleId, rule.Revision, configuration.Revision, policy, flowId, effective, active,

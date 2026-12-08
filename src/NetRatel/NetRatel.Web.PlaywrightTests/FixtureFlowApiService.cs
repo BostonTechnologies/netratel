@@ -151,7 +151,7 @@ internal sealed class FixtureFlowApiService : IFlowApiService
         SaveCalls++; SavedGraph = request.Graph;
         if (SavePending is not null) return SavePending.Task;
         var flow = Find(tenantId, flowId);
-        if (ConflictNextSave || request.ExpectedRevision != flow.Revision) { ConflictNextSave = false; throw new FlowApiException(HttpStatusCode.Conflict); }
+        if (ConflictNextSave || request.ExpectedRevision != flow.Revision) { ConflictNextSave = false; throw new FlowApiException(HttpStatusCode.Conflict, "flow-revision-conflict"); }
         var saved = flow with { Revision = flow.Revision + 1, Name = request.Name, Draft = request.Graph, UpdatedAtUtc = DateTimeOffset.UtcNow };
         _definitions[flowId] = saved; return Task.FromResult(saved);
     }
@@ -167,10 +167,12 @@ internal sealed class FixtureFlowApiService : IFlowApiService
     public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default)
     {
         PublishCalls++; var flow = Find(tenantId, flowId);
+        if (request.ExpectedRevision != flow.Revision) throw new FlowApiException(HttpStatusCode.Conflict, "flow-revision-conflict");
         if (!FlowGraphValidator.ValidateComplete(flow.Draft).Valid) throw new FlowApiException(HttpStatusCode.BadRequest);
         var version = new FlowVersionDto(Guid.NewGuid(), flowId, tenantId, flow.PublishedVersionNumber + 1, flow.Draft, "fixture-hash", "Fixture operator", DateTimeOffset.UtcNow);
         if (!_versions.TryGetValue(flowId, out var list)) _versions[flowId] = list = [];
-        list.Add(version); _definitions[flowId] = flow with { Revision = flow.Revision + 1, PublishedVersionId = version.Id, PublishedVersionNumber = version.VersionNumber };
+        list.Add(version); _definitions[flowId] = flow with { Revision = flow.Revision + 1, PublishedVersionId = version.Id,
+            PublishedVersionNumber = version.VersionNumber, DraftMatchesPublishedVersion = true };
         return Task.FromResult(version);
     }
     public void SeedPublishedVersion()

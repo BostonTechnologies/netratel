@@ -23,7 +23,9 @@ public static partial class FlowEndpoints
             return Results.BadRequest(new { code = "incident-connector-request-invalid" });
         var flow = await flows.GetAsync(tenantId, flowId, ct);
         if (flow is null) return Results.NotFound();
-        if (flow.Revision != request.ExpectedRevision) return Results.Conflict(new { code = "flow-revision-conflict" });
+        if (flow.Revision != request.ExpectedRevision)
+            return Failure(FlowWriteDisposition.Conflict, "flow-revision-conflict", http,
+                new("flow-revision-conflict") { ExpectedRevision = request.ExpectedRevision, CurrentRevision = flow.Revision });
         denied = await PromptAccessAsync(tenantId, UsesPrompts(flow.Draft) || ContainsPromptBodies(flow.Draft), http, access, ct);
         if (denied is not null) return denied;
         var target = FlowGraphValidator.ActionTargets(flow.Draft).SingleOrDefault(action => action.Id == request.ActionId);
@@ -35,8 +37,10 @@ public static partial class FlowEndpoints
             ? await services.GetRequiredService<IFlowExecutionConnectorCatalog>().GetForExecutionAsync(tenantId, request.ConnectorId, authority, sources, ct)
             : await services.GetRequiredService<IFlowConnectorCatalog>().GetAsync(tenantId, request.ConnectorId, authority, ct);
         if (connector is not { Enabled: true, CanExecute: true, Kind: FlowActionKind.RatelDeskIncident } || connector.TenantId != tenantId || connector.Id != request.ConnectorId)
-            return Failure(FlowWriteDisposition.ConnectorDenied, connector?.UnavailableReason ?? "connector-authority");
-        if (connector.Revision != request.ExpectedConnectorRevision) return Results.Conflict(new { code = "connector-revision-conflict" });
+            return Failure(FlowWriteDisposition.ConnectorDenied, connector?.UnavailableReason ?? "connector-authority", http);
+        if (connector.Revision != request.ExpectedConnectorRevision)
+            return Failure(FlowWriteDisposition.Conflict, "connector-revision-conflict", http,
+                new("connector-revision-conflict") { ExpectedRevision = request.ExpectedConnectorRevision, CurrentRevision = connector.Revision });
         var sameConnector = target.ConnectorId == connector.Id;
         var replacement = target with { ConnectorId = connector.Id, ConnectorRevision = connector.Revision, Name = connector.Name,
             SupportGroup = sameConnector ? target.SupportGroup : null, IncidentPresentation = sameConnector ? target.IncidentPresentation : null };
@@ -94,7 +98,28 @@ public static partial class FlowEndpoints
     {
         var found = await GetAsync(tenantId, flowId, http, access, db, flows, ct);
         return found is IValueHttpResult { Value: FlowDefinitionDto flow }
-            ? await ValidateAsync(tenantId, flow.Draft, http, access, db, ct) : found;
+            ? await ValidateRoutesAsync(tenantId, flowId, new(flow.Revision, flow.Draft), http, access, flows, ct) : found;
+    }
+
+    internal static async Task<IResult> ValidateEditedDraftRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
+        HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
+    {
+        var found = await GetAsync(tenantId, flowId, http, access, db, flows, ct);
+        return found is IValueHttpResult { Value: FlowDefinitionDto }
+            ? await ValidateRoutesAsync(tenantId, flowId, request, http, access, flows, ct) : found;
+    }
+
+    private static async Task<IResult> ValidateRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
+        HttpContext http, IEffectiveAccessService access, IFlowDefinitionService flows, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (request.Graph is null || request.ExpectedRevision <= 0)
+            return Results.BadRequest(new { code = "invalid-route-validation-request" });
+        var denied = await PromptAccessAsync(tenantId, UsesPrompts(request.Graph), http, access, ct);
+        if (denied is not null) return denied;
+        if (Authority(http) is not { } authority) return Results.Forbid();
+        var result = await flows.ValidateRoutesAsync(tenantId, flowId, request, authority, ct);
+        return Results.Ok(result.Valid ? result : result with { CorrelationId = CorrelationId(http) });
     }
 
     internal static async Task<IResult> PreviewDraftRoutesAsync(int tenantId, Guid flowId, FlowDraftRoutePreviewRequest request,

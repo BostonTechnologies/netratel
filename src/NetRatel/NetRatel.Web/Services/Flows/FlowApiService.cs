@@ -19,6 +19,8 @@ public interface IFlowApiService
     Task<FlowDefinitionDto> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, CancellationToken token = default);
     Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default);
     Task<FlowValidationResultDto> ValidateAsync(int tenantId, FlowGraphDto graph, CancellationToken token = default);
+    Task<FlowValidationResultDto> ValidateDraftRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
+        CancellationToken token = default) => ValidateAsync(tenantId, request.Graph, token);
     Task<FlowDryRunResultDto> DryRunAsync(int tenantId, FlowDryRunRequest request, CancellationToken token = default);
     Task<FlowDryRunResultDto> DryRunExecutionAsync(int tenantId, FlowExecutionDryRunRequest request, CancellationToken token = default);
     Task<IReadOnlyList<FlowConnectorReferenceDto>> GetConnectorsAsync(int tenantId, CancellationToken token = default);
@@ -50,10 +52,19 @@ public interface IFlowApiService
         Task.FromException<FlowExecutionActionSettingsDto>(new NotSupportedException("Execution definition details are unavailable."));
 }
 
-public sealed class FlowApiException(HttpStatusCode statusCode, string? code = null) : HttpRequestException(MessageFor(statusCode, code), null, statusCode)
+public sealed class FlowApiException(HttpStatusCode statusCode, string? code = null, FlowValidationIssueDto? issue = null, string? correlationId = null)
+    : HttpRequestException((KnownMessage(code) ?? StatusMessage(statusCode)) + RevisionDetails(issue) +
+        (correlationId is null ? "" : $" Reference {correlationId}."), null, statusCode)
 {
     public string? Code { get; } = code;
-    private static string MessageFor(HttpStatusCode status, string? code) => code switch
+    public FlowValidationIssueDto? Issue { get; } = issue;
+
+    internal static string RevisionDetails(FlowValidationIssueDto? issue) =>
+        issue is { ExpectedRevision: { } expected, CurrentRevision: { } current }
+            ? issue.Code == "active-flow-version-conflict" ? $" Expected v{expected}, active v{current}." : $" Expected revision {expected}, current revision {current}."
+            : "";
+
+    internal static string? KnownMessage(string? code) => code switch
     {
         "receiver-idempotency-unverified" => "Publishing is unavailable until the RatelDesk receiver supports verified incident deduplication. Your draft is preserved; review Flows connectors.",
         "connector-disabled" => "The pinned connector is disabled. Select the verified receiver for a future flow version.",
@@ -61,7 +72,19 @@ public sealed class FlowApiException(HttpStatusCode statusCode, string? code = n
         "connector-pairing-required" => "This connector needs a current paired system connection.",
         "connector-current-authority-denied" => "The saved execution authority no longer permits this connector in the selected tenant.",
         "connector-disabled-or-owner-denied" or "connector-authority" => "The connector is disabled or its owner no longer has permission. Choose an authorized connector in this tenant. Your draft is preserved.",
-        "connector-revision-unavailable" => "The connector changed. Select its current reference and save the draft again.",
+        "connector-revision-conflict" or "connector-revision-unavailable" => "The connector has a newer configuration. Review the current receiver and use the updated target, then save and validate the draft.",
+        "connector-changed-during-readiness" or "receiver-readiness-verifying" => "Connector readiness changed during verification. Refresh the target and check its current readiness.",
+        "receiver-current-grant-rejected" or "connector-destination-changed" or "receiver-semantic-target-changed" or
+            "receiver-paired-grant-changed" => "The receiver destination or grant changed. Review the receiver organization, queue and current approval.",
+        "template-revision-conflict" => "The selected template revision is no longer current for this route. Refresh the template catalogue and review an approved revision.",
+        "incident-presentation-incompatible-or-unavailable" => "The selected incident presentation is unavailable for this event source. Review the connector's template catalogue.",
+        "queue-not-authorized" or "incident-support-group-unavailable" => "The selected support queue is unavailable or its approval changed. Review the authorized queues for this receiver.",
+        "monitoring-dependent-route-unavailable" => "A monitoring rule that follows this flow cannot execute the proposed route. Review the rule's saved execution authority and destination.",
+        "active-flow-version-conflict" => "A different flow version is now active. Refresh publication status and review it before publishing.",
+        "execution-authority-revoked" or "execution-source-read-denied" or "flow-authority" or
+            "receiver-current-authority-unavailable" => "The current execution authority cannot publish this flow. Review its tenant, source and connector permissions.",
+        "receiver-readiness-required" or "receiver-readiness-expired" or "receiver-readiness-invalid" => "The receiver needs current verification. Test the approved connection and validate the draft again.",
+        "flow-unavailable" => "This flow is unavailable in the selected tenant.",
         "connector-unavailable" => "The selected connector is unavailable. Review Flows connectors before publishing; your draft is preserved.",
         "execution-definition-source-unsupported" => "This lifecycle source has no runnable library definition. Choose a job or library script.",
         "execution-definition-unavailable" => "The selected execution definition is unavailable in this tenant.",
@@ -69,14 +92,14 @@ public sealed class FlowApiException(HttpStatusCode statusCode, string? code = n
         "execution-trigger-source-unavailable" => "Request events currently support job-backed definitions. Select Script execution events for library scripts, or remove the unavailable filter. Your draft is preserved.",
         "execution-definition-query-invalid" or "execution-definition-id-invalid" or "execution-target-query-invalid" => "The definition search or selection is invalid. Reload the catalogue.",
         "flow-active-work" => "This flow has unfinished work or a live delivery obligation. Open History and wait for it to settle before deleting. Nothing was disabled or deleted.",
-        "flow-revision-conflict" => "This flow changed. Refresh and review its current revision before deleting.",
+        "flow-revision-conflict" => "The saved flow draft changed. Reload and review the latest revision. Your local edits are preserved.",
         "mapping-output-limit" => "The sample expands beyond the incident field limits. Shorten the title or description template.",
         "canonical-principal-required" => "This session cannot publish. Sign in again with an authorized operator account; your draft is preserved.",
-        _ => StatusMessage(status)
+        _ => null
     };
     private static string StatusMessage(HttpStatusCode code) => code switch
     {
-        HttpStatusCode.Conflict => "This flow changed in another session. Your edits are preserved; reload the latest draft before saving again.",
+        HttpStatusCode.Conflict => "The server reported a conflict with the reviewed flow configuration. Review the draft and route before trying again.",
         HttpStatusCode.Forbidden => "You no longer have permission for this flow or tenant.",
         HttpStatusCode.NotFound => "This flow is unavailable in the selected tenant.",
         HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity => "The flow could not be accepted. Validate the draft and check its fields and connector reference.",
@@ -111,6 +134,8 @@ public sealed class FlowApiService(IHttpClientFactory factory) : IFlowApiService
     public Task<FlowDefinitionDto> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, CancellationToken token = default) => SendAsync<FlowDefinitionDto>(HttpMethod.Put, Flow(tenantId, flowId) + "/enabled", request, token);
     public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default) => SendAsync<FlowVersionDto>(HttpMethod.Post, Flow(tenantId, flowId) + "/publish", request, token);
     public Task<FlowValidationResultDto> ValidateAsync(int tenantId, FlowGraphDto graph, CancellationToken token = default) => SendAsync<FlowValidationResultDto>(HttpMethod.Post, Root(tenantId) + "/validate", graph, token);
+    public Task<FlowValidationResultDto> ValidateDraftRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
+        CancellationToken token = default) => SendAsync<FlowValidationResultDto>(HttpMethod.Post, Flow(tenantId, flowId) + "/draft/incident-route-validation", request, token);
     public Task<FlowDryRunResultDto> DryRunAsync(int tenantId, FlowDryRunRequest request, CancellationToken token = default) => SendAsync<FlowDryRunResultDto>(HttpMethod.Post, Root(tenantId) + "/dry-run", request, token);
     public Task<FlowDryRunResultDto> DryRunExecutionAsync(int tenantId, FlowExecutionDryRunRequest request, CancellationToken token = default) => SendAsync<FlowDryRunResultDto>(HttpMethod.Post, Root(tenantId) + "/dry-run-execution", request, token);
     public Task<IReadOnlyList<FlowConnectorReferenceDto>> GetConnectorsAsync(int tenantId, CancellationToken token = default) => SendAsync<IReadOnlyList<FlowConnectorReferenceDto>>(HttpMethod.Get, Root(tenantId) + "/connectors", null, token);
@@ -174,7 +199,8 @@ public sealed class FlowApiService(IHttpClientFactory factory) : IFlowApiService
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         using var request = new HttpRequestMessage(method, path);
-        if (body is FlowSaveDraftRequest { Graph.SchemaVersion: FlowGraphV2Limits.SchemaVersion } or FlowGraphDto { SchemaVersion: FlowGraphV2Limits.SchemaVersion })
+        if (body is FlowSaveDraftRequest { Graph.SchemaVersion: FlowGraphV2Limits.SchemaVersion } or
+            FlowDraftRouteValidationRequest { Graph.SchemaVersion: FlowGraphV2Limits.SchemaVersion } or FlowGraphDto { SchemaVersion: FlowGraphV2Limits.SchemaVersion })
             request.Headers.Add("X-NetRatel-Flow-Schema", FlowGraphV2Limits.SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (body is not null) request.Content = JsonContent.Create(body, body.GetType());
         try
@@ -183,14 +209,21 @@ public sealed class FlowApiService(IHttpClientFactory factory) : IFlowApiService
             if (!response.IsSuccessStatusCode)
             {
                 string? code = null;
+                string? correlationId = null;
+                FlowValidationIssueDto? issue = null;
                 try
                 {
                     using var error = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(timeout.Token), cancellationToken: timeout.Token).ConfigureAwait(false);
-                    if (error.RootElement.ValueKind == JsonValueKind.Object && error.RootElement.TryGetProperty("code", out var property) && property.ValueKind == JsonValueKind.String && property.GetString() is { Length: <= 128 } candidate)
-                        code = candidate;
+                    if (error.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        code = ReadFailureToken(error.RootElement, "code");
+                        correlationId = ReadFailureToken(error.RootElement, "correlationId");
+                        if (error.RootElement.TryGetProperty("issue", out var details) && details.ValueKind == JsonValueKind.Object)
+                            issue = details.Deserialize<FlowValidationIssueDto>(JsonSerializerOptions.Web);
+                    }
                 }
                 catch (JsonException) { }
-                throw new FlowApiException(response.StatusCode, code);
+                throw new FlowApiException(response.StatusCode, code, issue, correlationId);
             }
             return await response.Content.ReadFromJsonAsync<T>(cancellationToken: timeout.Token).ConfigureAwait(false)
                 ?? throw new HttpRequestException("The flow response was empty.");
@@ -198,4 +231,9 @@ public sealed class FlowApiService(IHttpClientFactory factory) : IFlowApiService
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new HttpRequestException("The flow request timed out. Your unsaved edits are preserved."); }
         catch (JsonException) { throw new HttpRequestException("The flow response was invalid. Reload before continuing."); }
     }
+
+    private static string? ReadFailureToken(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String &&
+        property.GetString() is { Length: > 0 and <= 128 } text &&
+        text.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or ':') ? text : null;
 }

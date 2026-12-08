@@ -415,7 +415,7 @@
     }
     private async Task DefinitionSaved(FlowDefinitionDto flow)
     {
-        if (flow.TenantId != _tenantId || _editorDefinition?.Id != flow.Id) return;
+        if (flow.TenantId != _tenantId || _editorDefinition?.Id != flow.Id || flow.Revision < _editorDefinition.Revision) return;
         _editorDefinition = flow;
         await ReloadAsync();
     }

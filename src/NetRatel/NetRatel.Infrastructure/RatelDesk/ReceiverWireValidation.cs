@@ -14,6 +14,7 @@ public static partial class ReceiverWireValidation
     public const string TargetsPath = "/api/v1/integrations/netratel/targets/validate";
     public const string PresentationCreatePath = "/api/v1/integrations/netratel/incidents";
     public const string TemplateCataloguePath = "/api/v1/integrations/netratel/incident-templates";
+    public const string AlertTemplateCatalogueQuery = "?contextVersion=" + AutomationTrace.Contracts.AutomationTraceContract.AlertContextVersion;
     public const string TemplatePreviewPath = "/api/v1/integrations/netratel/incident-templates/preview";
     public const long MinimumRetention = 7_776_000;
     public const long MaximumReplay = 2_592_000;
@@ -131,6 +132,7 @@ public static partial class ReceiverWireValidation
         value is not null && value.ContractVersion == AutomationTrace.Contracts.AutomationTraceContract.IncidentVersion &&
         value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.ContextVersion &&
         AutomationTrace.AutomationTraceValidation.Presentation(value.Standard) && value.Standard.Mode == "standard" &&
+        value.Standard.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.ContextVersion &&
         value.CreateEndpoint == Endpoint(peer.ApiBaseUrl, PresentationCreatePath) &&
         value.CatalogueEndpoint == Endpoint(peer.ApiBaseUrl, TemplateCataloguePath) &&
         value.PreviewEndpoint == Endpoint(peer.ApiBaseUrl, TemplatePreviewPath) && value.TemplateScope == "rateldesk.incident-templates.read" &&

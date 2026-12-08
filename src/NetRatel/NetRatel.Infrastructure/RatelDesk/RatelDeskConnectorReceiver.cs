@@ -73,15 +73,13 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
                 manualClaim = await observations.BeginManualReadinessCheckAsync(state, token).ConfigureAwait(false);
                 if (manualClaim is null)
                 {
-                    // A scheduled verification may have completed between the caller's read and our lease.
                     var concurrent = await connectors.GetAsync(state.TenantId, state.Id, token).ConfigureAwait(false);
-                    if (concurrent is { Readiness: { } newer } && concurrent.Revision == state.Revision &&
-                        concurrent.CredentialRevision == state.CredentialRevision && concurrent.OwnerPrincipalId == state.OwnerPrincipalId &&
-                        (state.Readiness is null || newer.TargetValidatedAtUtc > state.Readiness.TargetValidatedAtUtc) &&
-                        (await readiness.CurrentAsync(concurrent, token).ConfigureAwait(false)).Available)
-                        return await WithQueueRoutingAsync(new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true),
-                            concurrent, newer.Peer, includeQueueRouting, token).ConfigureAwait(false);
-                    return Failure("connector-changed-during-readiness");
+                    if (concurrent is null) return Failure("connector-changed-during-readiness");
+                    if (ConnectorChange(state, concurrent) is { } change) return Failure(change);
+                    if (await ReuseObservationAsync(state, concurrent, includeQueueRouting, token).ConfigureAwait(false) is { } completed)
+                        return completed;
+                    manualClaim = await observations.BeginManualReadinessCheckAsync(concurrent, token).ConfigureAwait(false);
+                    if (manualClaim is null) return Failure("connector-busy", retry: 5);
                 }
                 state = manualClaim;
             }
@@ -104,19 +102,27 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
             await bindings.VerifyCredentialAsync(state, peer, "rateldesk.incidents.create", token);
             stage = "readiness-persistence";
             var after = await connectors.GetAsync(state.TenantId, state.Id, token);
-            if (after is null || after.Revision != state.Revision || after.RowVersion != state.RowVersion ||
-                after.CredentialRevision != state.CredentialRevision || after.OwnerPrincipalId != state.OwnerPrincipalId)
-                return await FailureAsync(Failure("connector-changed-during-readiness"));
+            if (after is null) return await FailureAsync(Failure("connector-changed-during-readiness"));
+            if (ConnectorChange(state, after) is { } changed) return await FailureAsync(Failure(changed));
             if (!persistReadiness && reconcile is null)
             {
                 var current = await readiness.CurrentAsync(after, token).ConfigureAwait(false);
-                return await WithQueueRoutingAsync(new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-mapping-verified", current.Available), after, peer, includeQueueRouting, ct);
+                return await WithQueueRoutingAsync(new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-mapping-verified", current.Available)
+                    { PersistedReadinessCode = current.Code }, after, peer, includeQueueRouting, token).ConfigureAwait(false);
             }
             var observed = new RatelDeskReadinessObservation(state.Revision, peer, capability, clock.GetUtcNow());
-            var result = new RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true);
-            if (!(reconcile is null ? await observations.CompleteReadinessCheckAsync(after, observed, result, token) : await reconcile(observed, token)))
-                return await FailureAsync(Failure("connector-changed-during-readiness"));
-            return await WithQueueRoutingAsync(result, after, peer, includeQueueRouting, ct);
+            var result = new RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true)
+                { PersistedReadinessCode = "receiver-ready" };
+            // Complete only the original claim. An intervening RowVersion can never be used as a new write fence.
+            if (!(reconcile is null ? await observations.CompleteReadinessCheckAsync(state, observed, result, token) : await reconcile(observed, token)))
+            {
+                var latest = await connectors.GetAsync(state.TenantId, state.Id, token).ConfigureAwait(false);
+                if (latest is null) return await FailureAsync(Failure("connector-changed-during-readiness"));
+                if (ConnectorChange(state, latest) is { } change) return await FailureAsync(Failure(change));
+                return await ReuseObservationAsync(state, latest, includeQueueRouting, token).ConfigureAwait(false)
+                    ?? await FailureAsync(Failure("connector-busy", retry: 5));
+            }
+            return await WithQueueRoutingAsync(result, after, peer, includeQueueRouting, token).ConfigureAwait(false);
         }
         catch (RatelDeskReceiverReadException error)
         {
@@ -143,6 +149,28 @@ public sealed class RatelDeskConnectorReceiver(IRatelDeskConnectorStore connecto
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         { return await FailureAsync(Failure("receiver-readiness-timeout")); }
+    }
+
+    private static string? ConnectorChange(RatelDeskConnectorState before, RatelDeskConnectorState after)
+    {
+        if (after.Id != before.Id || after.TenantId != before.TenantId || after.Revision != before.Revision ||
+            !RatelDeskConnectorSemantics.Equivalent(before.Configuration, after.Configuration))
+            return "connector-changed-during-readiness";
+        if (after.OwnerPrincipalId != before.OwnerPrincipalId) return "receiver-current-authority-denied";
+        if (after.CredentialRevision != before.CredentialRevision || after.Authentication != before.Authentication)
+            return "receiver-current-grant-rejected";
+        return null;
+    }
+
+    private async Task<RatelDeskConnectionTestResult?> ReuseObservationAsync(RatelDeskConnectorState previous,
+        RatelDeskConnectorState current, bool includeQueueRouting, CancellationToken ct)
+    {
+        if (current.Readiness is not { } observation ||
+            previous.Readiness is { } prior && observation.TargetValidatedAtUtc <= prior.TargetValidatedAtUtc ||
+            !(await readiness.CurrentAsync(current, ct).ConfigureAwait(false)).Available)
+            return null;
+        return await WithQueueRoutingAsync(new(RatelDeskConnectionTestStatus.MappingValidated, "receiver-ready", true)
+            { PersistedReadinessCode = "receiver-ready" }, current, observation.Peer, includeQueueRouting, ct).ConfigureAwait(false);
     }
 
     private async Task<RatelDeskConnectionTestResult> WithQueueRoutingAsync(RatelDeskConnectionTestResult result,

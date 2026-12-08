@@ -11,6 +11,7 @@ using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.ServiceIdentity;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Jobs;
+using NetRatel.Shared.Contracts.Monitoring;
 
 namespace NetRatel.Infrastructure.RatelDesk;
 
@@ -21,6 +22,12 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
     public async Task<AutomationIncidentContext> BuildAsync(FlowIncidentActionDraft draft, CancellationToken ct)
     {
         var source = draft.Event.ExecutionEvent;
+        if (draft.IncidentPresentation?.SchemaVersion == AutomationTraceContract.AlertContextVersion)
+        {
+            if (source is not null || draft.Event.Data is not { } data)
+                throw new InvalidOperationException("incident-presentation-source-incompatible");
+            return await BuildAlertAsync(draft, data, ct);
+        }
         var origin = source?.OriginContext;
         var execution = source?.SourceKind == FlowExecutionSourceKind.Request ? source.ParentExecutionId : source?.ExecutionId;
         var bindingExecution = source?.SourceKind == FlowExecutionSourceKind.Script ? source.RootExecutionId ?? source.ParentExecutionId : execution;
@@ -114,6 +121,61 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
         // Bound the complete exported context, including UTF-8 and JSON encoding expansion.
         while (JsonSerializer.SerializeToUtf8Bytes(context, AutomationTraceValidation.Json).Length > AutomationTraceContract.MaximumContextBytes && context.Targets.Count > 0)
             context = context with { Targets = context.Targets.Take(context.Targets.Count - 1).ToArray(), OmittedTargets = context.OmittedTargets + 1, EvidenceState = "truncated" };
+        if (!AutomationTraceValidation.Context(context)) throw new InvalidOperationException("incident-context-invalid");
+        return context;
+    }
+
+    private async Task<AutomationIncidentContext> BuildAlertAsync(FlowIncidentActionDraft draft, FlowEventDataDto data, CancellationToken ct)
+    {
+        var snapshot = data.Presentation;
+        var tenant = draft.TenantId.ToString(CultureInfo.InvariantCulture);
+        var occurrence = draft.Event.OccurrenceId;
+        var key = $"monitoring:v1:{tenant}:{occurrence:D}:{draft.Event.EventId:D}:{draft.Event.FlowVersionId:D}";
+        var retained = await db.MonitoringFlowOutbox.AsNoTracking()
+            .Where(row => row.TenantId == draft.TenantId && row.StableFlowDispatchKey == key)
+            .Select(row => row.IntentJson).SingleOrDefaultAsync(ct);
+        // The original dispatch key identifies the immutable sensor thresholds and captured disk facts.
+        var intent = retained is null ? null : JsonSerializer.Deserialize<MonitoringOutboxIntent>(retained);
+        var links = new List<AutomationLink>();
+        if (snapshot?.AlertUrl is { } alertUrl) links.Add(new("monitoring-occurrence", "Monitoring occurrence", alertUrl));
+        if (data.Sensor is null && snapshot?.ClientUrl is { } clientUrl) links.Add(new("monitoring-client", "Client", clientUrl));
+        if (data.Sensor is { } sensor)
+        {
+            var web = (await settings.ResolveAsync(ct)).Identity.WebBaseUrl.TrimEnd('/');
+            if (Uri.TryCreate(web, UriKind.Absolute, out var origin) && origin.Scheme == "https" &&
+                origin.UserInfo.Length == 0 && origin.Query.Length == 0 && origin.Fragment.Length == 0)
+                links.Add(new("sensor", "Sensor", $"{web}/sensors?tenantId={tenant}&sensorId={sensor.Origin.SensorId:D}"));
+        }
+        var context = new AutomationIncidentContext(AutomationTraceContract.AlertContextVersion, data.Sensor is null ? "monitoring" : "sensor",
+            null, null, new(data.RuleId.ToString("D"), Bound(data.RuleName, 256)), null, draft.RunId.ToString("D"),
+            draft.ActionNodeId.ToString("D"), "Failed", null, null, null, [], 0, "available",
+            links.Where(AutomationTraceValidation.SafeLink).ToArray());
+        if (data.Sensor is { } probe)
+        {
+            var sensorRule = intent?.PinnedRule.Sensor;
+            var measurement = probe.Evidence.Measurements;
+            // The saved target label contains the literal endpoint. Use a protocol label on the cross-product wire.
+            var protocol = probe.Type.ToString().ToUpperInvariant();
+            context = context with { Sensor = new(Bound(snapshot?.TenantName, 128), Bound(data.RuleName, 256)!,
+                protocol, protocol + " endpoint", Bound(probe.Location, 256)!, probe.Evidence.Outcome.ToString(),
+                probe.Evidence.Failure.ToString(), probe.Evidence.ConsecutiveCount, sensorRule?.Condition.BreachCount,
+                sensorRule?.IntervalSeconds, Bound(snapshot?.Condition ?? probe.Condition, 256)!,
+                data.ObservedAtUtc.ToUniversalTime(), measurement.TotalMilliseconds ?? measurement.RoundTripMilliseconds ?? measurement.ConnectMilliseconds,
+                measurement.HttpStatus, measurement.DnsAnswers, measurement.CertificateExpiresAtUtc?.ToUniversalTime()) };
+        }
+        else
+        {
+            var capacity = intent?.PinnedEvidence.DiskFacts ?? snapshot?.Disk;
+            var disk = capacity is { TotalBytes: > 0 } && capacity.FreeBytes <= capacity.TotalBytes
+                ? new IncidentDiskEvidence(capacity.TotalBytes, capacity.FreeBytes, Bound(capacity.Metadata?.FileSystem, 128))
+                : null;
+            context = context with { Monitoring = new(Bound(snapshot?.TenantName, 128), Bound(data.ClientName, 256)!,
+                Bound(snapshot?.Hostname, 256), Bound(data.RuleName, 256)!, Bound(data.Resource, 512)!, Bound(data.Metric, 128)!,
+                Bound(data.Severity, 64)!, "Firing", data.NumericValue, Bound(snapshot?.FormattedValue ?? data.ServiceState, 256),
+                Bound(snapshot?.Condition, 256), Bound(snapshot?.RecoveryCondition, 256), data.ObservedAtUtc.ToUniversalTime(),
+                (snapshot?.RaisedAtUtc ?? draft.Event.OccurredAtUtc).ToUniversalTime(), disk),
+                Supplement = draft.Fields.PresentationSupplement is { } supplement ? supplement with { SourceDetails = null } : null };
+        }
         if (!AutomationTraceValidation.Context(context)) throw new InvalidOperationException("incident-context-invalid");
         return context;
     }

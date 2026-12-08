@@ -38,6 +38,10 @@ public interface IMonitoringApiService
     Task<IReadOnlyList<MonitoringPublishedFlowDto>> GetPublishedFlowsAsync(int tenantId, CancellationToken token = default);
     Task<MonitoringTargetPreviewDto> PreviewTargetsAsync(int tenantId, MonitoringTargetPreviewRequest request, CancellationToken token = default);
     Task<MonitoringConfigurationDto> SaveRuleAsync(int tenantId, MonitoringRuleWriteDto request, CancellationToken token = default);
+    Task<MonitoringFlowBindingDto> GetFlowBindingAsync(int tenantId, Guid ruleId, CancellationToken token = default) =>
+        Task.FromException<MonitoringFlowBindingDto>(new HttpRequestException("The monitoring flow binding is unavailable."));
+    Task FollowActiveAsync(int tenantId, Guid ruleId, MonitoringFollowActiveRequest request, CancellationToken token = default) =>
+        Task.FromException(new HttpRequestException("The monitoring flow binding cannot be updated."));
     Task<MonitoringConfigurationDto> SaveGroupAsync(int tenantId, MonitoringGroupWriteDto request, CancellationToken token = default);
     Task<MonitoringConfigurationDto> SaveBypassAsync(int tenantId, Guid bypassId, MonitoringBypassWriteDto request, CancellationToken token = default);
     Task<MonitoringConfigurationDto> DeleteAsync(int tenantId, string collection, Guid entityId, MonitoringDeleteDto request, CancellationToken token = default);
@@ -136,6 +140,10 @@ public sealed class MonitoringApiService(IHttpClientFactory clients) : IMonitori
     }
     public Task<MonitoringConfigurationDto> SaveRuleAsync(int tenantId, MonitoringRuleWriteDto request, CancellationToken token = default) =>
         WriteConfigurationAsync(HttpMethod.Put, Root(tenantId) + $"/rules/{request.Rule.RuleId:D}", tenantId, request.ExpectedConfigurationRevision, request, token);
+    public Task<MonitoringFlowBindingDto> GetFlowBindingAsync(int tenantId, Guid ruleId, CancellationToken token = default) =>
+        GetAsync<MonitoringFlowBindingDto>(Root(tenantId) + $"/rules/{ruleId:D}/flow-binding", token);
+    public Task FollowActiveAsync(int tenantId, Guid ruleId, MonitoringFollowActiveRequest request, CancellationToken token = default) =>
+        WriteAsync(HttpMethod.Post, Root(tenantId) + $"/rules/{ruleId:D}/follow-active", request, token);
     public Task<MonitoringConfigurationDto> SaveGroupAsync(int tenantId, MonitoringGroupWriteDto request, CancellationToken token = default) =>
         WriteConfigurationAsync(HttpMethod.Put, Root(tenantId) + $"/groups/{request.Group.GroupId:D}", tenantId, request.ExpectedConfigurationRevision, request, token);
     public Task<MonitoringConfigurationDto> SaveBypassAsync(int tenantId, Guid bypassId, MonitoringBypassWriteDto request, CancellationToken token = default) =>
@@ -244,6 +252,9 @@ public sealed class MonitoringApiService(IHttpClientFactory clients) : IMonitori
                 "monitoring_occurrence_closed" => "This alert occurrence has ended or was suspended. Refresh and review its history; your reason is retained.",
                 "monitoring_operator_conflict" => "Another operator changed this alert. Refresh and review the action; your reason is retained.",
                 "monitoring_rule_revision_conflict" or "monitoring_configuration_conflict" => "The rule or configuration changed. Refresh and review it; your edits are retained.",
+                "active_flow_version_conflict" => "The active flow changed. Refresh and inspect the new version before confirming.",
+                "monitoring_route_migration_unavailable" => "The rule cannot follow this publication. Review the destination organization and saved execution authority.",
+                "incident_template_source_incompatible" => "The published incident template does not support this alert source.",
                 _ => message
             };
         }

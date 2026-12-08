@@ -1,0 +1,101 @@
+@using NetRatel.Shared.Contracts.Monitoring
+@using NetRatel.Web.Services.Monitoring
+@inject IMonitoringApiService Api
+@implements IDisposable
+
+<MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_working" OnClick="ReadAsync">Review binding</MudButton>
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" role="alert">@_error</MudAlert>
+}
+@if (_binding is { } binding)
+{
+    <div class="my-2" data-testid="monitoring-flow-binding-review">
+        <MudText Typo="Typo.body2">
+            Effective @binding.Policy
+            @if (binding.EffectiveVersion is { } effective)
+            {
+                <MudLink Href="@VersionLink(effective)">@($"v{effective.Version}")</MudLink>
+            }
+            · Active
+            @if (binding.ActiveVersion is { } active)
+            {
+                <MudLink Href="@VersionLink(active)">@($"v{active.Version}")</MudLink>
+            }
+            else
+            {
+                <span>unavailable</span>
+            }
+        </MudText>
+        @if (binding.Policy == MonitoringFlowBindingPolicy.Pinned)
+        {
+            @if (!binding.CanFollowActive)
+            {
+                <MudText Typo="Typo.caption">Review the active flow's receiver and execution authority before moving this rule.</MudText>
+            }
+            else if (_canManage)
+            {
+                <MudText Typo="Typo.caption">Review the active version's receiver and queue. Confirmation applies to future occurrences.</MudText>
+                <MudTextField T="string" Label="Reason for following active" @bind-Value="_reason" Immediate="true" MaxLength="512" Margin="Margin.Dense" />
+                <MudButton Size="Size.Small" Color="Color.Primary" Disabled="@(_working || string.IsNullOrWhiteSpace(_reason))"
+                           OnClick="ConfirmAsync">Confirm follow active</MudButton>
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public int TenantId { get; set; }
+    [Parameter, EditorRequired] public Guid RuleId { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+    private readonly CancellationTokenSource _lifetime = new();
+    private MonitoringFlowBindingDto? _binding;
+    private bool _working, _canManage;
+    private string? _error, _reason;
+
+    private string VersionLink(MonitoringPublishedFlowDto version) => $"/flows?tenantId={TenantId}&version={version.PublishedFlowVersionId:D}";
+
+    private async Task ReadAsync()
+    {
+        if (_working) return;
+        _working = true;
+        _error = null;
+        try
+        {
+            var permissions = Api.GetPermissionsAsync(TenantId, _lifetime.Token);
+            var binding = Api.GetFlowBindingAsync(TenantId, RuleId, _lifetime.Token);
+            await Task.WhenAll(permissions, binding);
+            _canManage = (await permissions).CanManage;
+            var result = await binding;
+            _binding = result.RuleId == RuleId ? result : throw new HttpRequestException("The returned rule binding could not be verified.");
+        }
+        catch (HttpRequestException exception) { _binding = null; _error = exception.Message; }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+        finally { _working = false; }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_working || !_canManage || string.IsNullOrWhiteSpace(_reason) ||
+            _binding is not { CanFollowActive: true, EffectiveVersion: { } pinned, ActiveVersion: { } active } reviewed)
+            return;
+        _working = true;
+        _error = null;
+        try
+        {
+            await Api.FollowActiveAsync(TenantId, RuleId, new(reviewed.RuleRevision, reviewed.ConfigurationRevision,
+                pinned.PublishedFlowVersionId, active.PublishedFlowVersionId, _reason.Trim()), _lifetime.Token);
+            var current = await Api.GetFlowBindingAsync(TenantId, RuleId, _lifetime.Token);
+            if (current.RuleId != RuleId || current.Policy != MonitoringFlowBindingPolicy.FollowActive || current.FlowId != reviewed.FlowId)
+                throw new HttpRequestException("Binding confirmation is unavailable. Review the current rule before submitting again.");
+            _binding = current;
+            _reason = null;
+            await Changed.InvokeAsync();
+        }
+        catch (HttpRequestException exception) { _binding = null; _error = exception.Message; }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+        finally { _working = false; }
+    }
+
+    public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); }
+}

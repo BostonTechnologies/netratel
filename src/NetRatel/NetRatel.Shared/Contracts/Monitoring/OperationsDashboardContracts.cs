@@ -11,6 +11,7 @@ public sealed record OperationsDashboardDto(int TenantId, long OnlineClients, lo
     int Page, int PageSize, DateTimeOffset GeneratedAtUtc)
 {
     public IncidentDeliveryCountsDto? FailedIncidentDeliveries { get; init; }
+    public MonitoringIncidentRouteHealthDto? IncidentRouteHealth { get; init; }
 }
 
 public sealed record OperationsAlertClientDto(Guid AgentId, MonitoringClientIdentityDto Identity,

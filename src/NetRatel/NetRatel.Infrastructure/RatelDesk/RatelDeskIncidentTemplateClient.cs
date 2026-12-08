@@ -33,11 +33,11 @@ public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore con
         catch (Exception error) when (error is UnauthorizedAccessException or NetRatel.Shared.SystemPairing.PairingException)
         { return new(presentation, [], "approval-required"); }
         var response = await http.ReadAsync(peer.Mode, tenant, id, peer.ApiBaseUrl, peer.SourceInstanceId, bearer,
-            HttpMethod.Get, presentation.CatalogueEndpoint, null, ct);
+            HttpMethod.Get, presentation.CatalogueEndpoint + ReceiverWireValidation.AlertTemplateCatalogueQuery, null, ct);
         RatelDeskReceiverReadException.RequireJsonSuccess(response, "template-catalogue");
         using var parsed = ReceiverWireValidation.Parse(response.Body);
         var items = parsed.Deserialize<IncidentTemplateCatalogueItem[]>(AutomationTraceValidation.Json) ?? [];
-        if (items.Length > 256 || items.Any(x => x.Purpose != "netratel-internal-incident" || x.Retired || x.Revoked ||
+        if (items.Length > 259 || items.Any(x => x.Purpose != "netratel-internal-incident" || x.Retired || x.Revoked ||
                 x.OrganizationId is not null && x.OrganizationId != peer.OrganizationId || !AutomationTraceValidation.Presentation(x.Presentation) ||
                 !AutomationTraceValidation.Text(x.Name, 256) || x.SourceKinds is not { Count: > 0 and <= 6 }))
             throw new InvalidDataException("template-catalogue-unverified");
@@ -55,17 +55,21 @@ public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore con
         if (selected.Mode == "template")
         {
             var catalogue = await BrowseAsync(tenant, connectorId, ct);
+            if (catalogue.CatalogueState != "available") throw new UnauthorizedAccessException("template-approval-required");
             var item = catalogue.Templates.SingleOrDefault(x => x.Presentation == selected);
-            if (item is null || sourceKinds.Any(source => !item.SourceKinds.Contains(source)))
-                throw new InvalidOperationException("incident-presentation-selection-stale");
+            if (item is null) throw new InvalidOperationException("incident-presentation-selection-stale");
+            if (sourceKinds.Any(source => !item.SourceKinds.Contains(source)))
+                throw new InvalidOperationException("incident-presentation-source-incompatible");
         }
-        foreach (var source in sourceKinds.Distinct()) _ = await CheckAsync(connector, peer, capability, new(selected, Sample(source)), ct);
+        foreach (var source in sourceKinds.Distinct())
+            _ = await CheckAsync(connector, peer, capability, new(selected, Sample(source, selected.SchemaVersion)), ct);
     }
     public async Task<IncidentTemplatePreview> CheckAsync(RatelDeskConnectorState connector, RatelDeskSemanticPeer peer,
         RatelDeskVerifiedCapability capability, IncidentTemplatePreviewRequest input, CancellationToken ct)
     {
         if (!ReceiverWireValidation.ValidPresentationCapability(capability.AutomationPresentation, peer) ||
-            !AutomationTraceValidation.Context(input.Context) || !AutomationTraceValidation.Presentation(input.Presentation))
+            !AutomationTraceValidation.Context(input.Context) || !AutomationTraceValidation.Presentation(input.Presentation) ||
+            input.Context.SchemaVersion != input.Presentation.SchemaVersion)
             throw new InvalidOperationException("incident-presentation-incompatible");
         if (input.Presentation.Mode == "standard")
         {
@@ -85,7 +89,32 @@ public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore con
             preview.PlainText is not { Length: <= 65536 }) throw new InvalidDataException("template-preview-unverified");
         return preview;
     }
-    public static AutomationIncidentContext Sample(string kind) => new(AutomationTraceContract.ContextVersion,
+    public static AutomationIncidentContext Sample(string kind, string schema = AutomationTraceContract.ContextVersion)
+    {
+        if (kind is "monitoring" or "alert" or "sensor")
+            return AlertSample(kind, schema);
+        return ExecutionSample(kind);
+    }
+
+    private static AutomationIncidentContext AlertSample(string kind, string schema)
+    {
+        var observed = new DateTimeOffset(2026, 12, 8, 8, 0, 0, TimeSpan.Zero);
+        var sensor = kind == "sensor";
+        var name = sensor ? "Customer portal availability" : "Low disk free space";
+        var context = new AutomationIncidentContext(schema, kind, null, null, new("demo-rule", name), null,
+            "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444",
+            "Failed", null, null, null, [], 0, "available", []);
+        if (schema == AutomationTraceContract.ContextVersion && !sensor)
+            return context with { Supplement = new("Demo tenant · Fileserver · /data · 8% free · warning threshold 10%", null, null) };
+        if (sensor)
+            return context with { Sensor = new("Demo tenant", name, "HTTP", "Customer portal", "Server",
+                "Down", "Unexpected HTTP status", 3, 3, 60, "Availability check failed", observed, 241, HttpStatus: 503) };
+        return context with { Monitoring = new("Demo tenant", "Fileserver", "files.example.test", name, "/data",
+            "Disk free space", "Warning", "Firing", 8, "8% free", "Free space below 10%", "Free space above 15%",
+            observed, observed.AddMinutes(2), new(100_000_000_000, 8_000_000_000, "ext4")) };
+    }
+
+    private static AutomationIncidentContext ExecutionSample(string kind) => new(AutomationTraceContract.ContextVersion,
         kind, null, null, new("67", "Multi-node directory test"), "639300000000000001", "33333333-3333-4333-8333-333333333333",
         "44444444-4444-4444-8444-444444444444", "Failed", null, null, new(5, 0, 5, 0, 0, 0, 0),
         Enumerable.Range(1, 5).Select(i => new IncidentTargetEvidence("demo-node-" + i, "Demo node " + i, $"demo-{i}.example.test",

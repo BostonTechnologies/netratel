@@ -207,25 +207,43 @@ public sealed class RatelDeskConnectorReadinessTests
     }
 
     [Fact]
-    public async Task A_concurrent_success_is_preserved_when_an_old_snapshot_loses_its_row_CAS()
+    public async Task A_compatible_readiness_write_can_race_a_read_only_probe()
     {
         var fixture = new Fixture();
         var before = fixture.Store.Current;
-        var previous = before.Readiness!;
-        var newer = previous with { Capability = previous.Capability with { } };
-        fixture.Store.BeforeManualClaim = () => fixture.Store.Current = before with
+        fixture.Bindings.Bearer = "synthetic";
+        fixture.Transport.OnCapabilities = _ => before.Readiness!.Capability;
+        fixture.Transport.OnTargets = () => fixture.Store.Current = before with
         {
             RowVersion = before.RowVersion + 1,
-            Readiness = newer
+            LastReadinessCode = "receiver-ready"
         };
-        var result = await fixture.Receiver.TestAsync(before, default);
-        result.Status.Should().Be(RatelDeskConnectionTestStatus.Unavailable);
-        result.Code.Should().Be("connector-changed-during-readiness");
-        result.AutomaticDeliveryAvailable.Should().BeFalse();
-        fixture.Store.Current.Readiness.Should().BeSameAs(newer);
+        var result = await fixture.Receiver.ProbeAsync(before, default);
+        result.Status.Should().Be(RatelDeskConnectionTestStatus.MappingValidated);
+        result.Code.Should().Be("receiver-mapping-verified");
+        result.PersistedReadinessCode.Should().Be("receiver-ready");
+        result.AutomaticDeliveryAvailable.Should().BeTrue();
+        fixture.Store.Current.Readiness.Should().BeSameAs(before.Readiness);
         fixture.Store.Current.RowVersion.Should().Be(before.RowVersion + 1);
-        fixture.Bindings.CaptureCalls.Should().Be(0);
-        fixture.Transport.Calls.Should().Be(0);
+        fixture.Transport.Calls.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(true, "receiver-current-grant-rejected")]
+    [InlineData(false, "connector-changed-during-readiness")]
+    public async Task A_probe_rejects_credential_or_connector_changes(bool credential, string code)
+    {
+        var fixture = new Fixture();
+        var before = fixture.Store.Current;
+        fixture.Bindings.Bearer = "synthetic";
+        fixture.Transport.OnCapabilities = _ => before.Readiness!.Capability;
+        fixture.Transport.OnTargets = () => fixture.Store.Current = credential
+            ? before with { RowVersion = before.RowVersion + 1, CredentialRevision = before.CredentialRevision + 1 }
+            : before with { RowVersion = before.RowVersion + 1, Revision = before.Revision + 1 };
+        var result = await fixture.Receiver.ProbeAsync(before, default);
+        result.Code.Should().Be(code);
+        result.AutomaticDeliveryAvailable.Should().BeFalse();
+        fixture.Store.Current.RowVersion.Should().Be(before.RowVersion + 1);
     }
 
     [Fact]

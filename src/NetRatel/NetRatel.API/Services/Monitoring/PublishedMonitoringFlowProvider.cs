@@ -62,6 +62,28 @@ public sealed class PublishedMonitoringFlowProvider(IFlowDefinitionService flows
             new(principalId, credentialId), cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool> CanFollowActiveAsync(int tenantId, Guid pinnedVersionId, Guid activeVersionId, string principalId,
+        string? credentialId, CancellationToken cancellationToken)
+    {
+        if (scopes is null || !await CanExecuteAsync(tenantId, activeVersionId, principalId, credentialId, cancellationToken))
+            return false;
+        if (pinnedVersionId == activeVersionId) return true;
+        var pinned = await flows.GetVersionAsync(tenantId, pinnedVersionId, cancellationToken);
+        var active = await flows.GetVersionAsync(tenantId, activeVersionId, cancellationToken);
+        if (pinned is null || active is null || pinned.FlowId != active.FlowId || !HasValidImmutableGraph(pinned))
+            return false;
+        await using var scope = scopes.CreateAsyncScope();
+        return await MonitoringFlowRouteAuthorization.SameIncidentOrganizationsAsync(scope.ServiceProvider, tenantId,
+            pinned.Graph, active.Graph, new(principalId, credentialId), cancellationToken);
+    }
+
+    public async Task<bool> IsSourceCompatibleAsync(int tenantId, Guid versionId, bool sensor, CancellationToken cancellationToken)
+    {
+        var version = await flows.GetVersionAsync(tenantId, versionId, cancellationToken);
+        return version is not null && version.TenantId == tenantId && version.Id == versionId &&
+            HasValidImmutableGraph(version) && MonitoringFlowRouteAuthorization.SupportsAlertSource(version.Graph, sensor);
+    }
+
     public async Task<MonitoringPublishedFlowDto?> ReadVersionAsync(int tenantId, Guid versionId, CancellationToken cancellationToken)
     {
         if (tenantId <= 0 || versionId == Guid.Empty) return null;

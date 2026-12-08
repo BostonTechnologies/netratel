@@ -144,6 +144,11 @@ public interface IMonitoringPublishedFlowProvider
         Task.FromResult<MonitoringPublishedFlowDto?>(null);
     Task<bool> CanExecuteAsync(int tenantId, Guid flowVersionId, string principalId, string? credentialId,
         CancellationToken cancellationToken) => Task.FromResult(false);
+    Task<bool> CanFollowActiveAsync(int tenantId, Guid pinnedVersionId, Guid activeVersionId, string principalId,
+        string? credentialId, CancellationToken cancellationToken) =>
+        CanExecuteAsync(tenantId, activeVersionId, principalId, credentialId, cancellationToken);
+    Task<bool> IsSourceCompatibleAsync(int tenantId, Guid versionId, bool sensor, CancellationToken cancellationToken) =>
+        IsPublishedAsync(tenantId, versionId, cancellationToken);
 }
 
 public sealed class UnavailableMonitoringPublishedFlowProvider : IMonitoringPublishedFlowProvider

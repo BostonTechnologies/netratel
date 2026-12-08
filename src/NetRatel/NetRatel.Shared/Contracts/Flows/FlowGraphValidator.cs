@@ -156,7 +156,9 @@ public static class FlowGraphValidator
             ? condition.NumericValue is { } value && double.IsFinite(value) && condition.TextValue is null
             : condition.NumericValue is null && IsBoundedText(condition.TextValue, FlowLimits.MaximumEventTextLength) && condition.Comparison is FlowComparison.Equal or FlowComparison.NotEqual);
     public static bool ValidIncidentPresentation(AutomationTrace.Contracts.IncidentPresentationReference value) =>
-        value.Mode is "standard" or "template" && value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.ContextVersion &&
+        (value.Mode is "standard" or "template" && value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.ContextVersion ||
+            value.Mode == "template" && value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.AlertContextVersion &&
+            value.TemplateId is AutomationTrace.Contracts.AutomationTraceContract.MonitoringReportTemplate or AutomationTrace.Contracts.AutomationTraceContract.SensorReportTemplate) &&
         IsBoundedText(value.TemplateId, 256) && IsBoundedText(value.Revision, 32) &&
         value.ContentDigest is { Length: 64 } && value.LayoutDigest is { Length: 64 } &&
         value.ContentDigest.Concat(value.LayoutDigest).All(c => c is >= 'a' and <= 'f' or >= '0' and <= '9');
