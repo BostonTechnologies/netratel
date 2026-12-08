@@ -23,6 +23,7 @@ Route	Page	Router gate	Page attribute	Data authority
 /flows/incident-deliveries	Components/Pages/Flows/IncidentDeliveriesPage.razor	Signed-in route view	Authorize	Current API or protocol authorization
 /flows/rateldesk-connectors	Components/Pages/Flows/RatelDeskConnectors.razor	Signed-in route view	Authorize	Current API or protocol authorization
 /jobs	Components/Pages/Jobs/JobsPage.razor	Signed-in route view		Current API or protocol authorization
+/jobs/{JobId:long}	Components/Pages/Jobs/JobView.razor	Signed-in route view		Job View API enforces the saved job tenant and the effective job.read or job.manage grant.
 /jobs/{JobId:long}/runs/{RunId:long}	Components/Pages/Jobs/JobRunDetails.razor	Signed-in route view		Current API or protocol authorization
 /login	Components/Pages/Login.razor	Public layout and API proof flow		Current API or protocol authorization
 /monitoring	Components/Pages/Monitoring/MonitoringPage.razor	Signed-in route view		Current API or protocol authorization

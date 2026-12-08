@@ -310,7 +310,8 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
     {
         _transport.Job = _transport.Job with
         {
-            Description = "Preserve the workflow description", Environment = ClientEnvironment.Both,
+            Description = "Preserve the workflow description", DetailedDescriptionMarkdown = "## Operator instructions",
+            Environment = ClientEnvironment.Both,
             ExpectedRuntimeSeconds = 61, GraceSeconds = 5, HardTimeoutSeconds = 149,
             Schedule = new(true, "UTC", "09:15", ["Tuesday", "Thursday"])
         };
@@ -321,6 +322,7 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
         _transport.ParamJobId.Should().Be(43);
         _transport.CreateCalls.Should().Be(1);
         _transport.Create!.Description.Should().Be("Preserve the workflow description");
+        _transport.Create.DetailedDescriptionMarkdown.Should().Be("## Operator instructions");
         _transport.Create.Environment.Should().Be(ClientEnvironment.Both);
         _transport.Create.ExpectedRuntimeSeconds.Should().Be(61);
         _transport.Create.GraceSeconds.Should().Be(5);
@@ -331,7 +333,10 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
         _transport.Update!.Schedule!.TimeZoneId.Should().Be("UTC");
         _transport.Update.Schedule.TimeOfDay.Should().Be("09:15");
         _transport.Update.Schedule.DaysOfWeek.Should().Equal("Tuesday", "Thursday");
-        _transport.Update.Description.Should().Be(_transport.Create.Description);
+        _transport.Update.Description.Should().BeNull();
+        _transport.Update.DetailedDescriptionMarkdown.Should().BeNull();
+        _transport.Job.Description.Should().Be(_transport.Create.Description);
+        _transport.Job.DetailedDescriptionMarkdown.Should().Be(_transport.Create.DetailedDescriptionMarkdown);
         _transport.Update.Environment.Should().Be(_transport.Create.Environment);
         _transport.Update.ExpectedRuntimeSeconds.Should().Be(61);
         _transport.Update.GraceSeconds.Should().Be(5);
@@ -548,6 +553,7 @@ public sealed class JobsWorkspaceTests : AsyncBunitContext
                     var body = (await request.Content!.ReadFromJsonAsync<CreateJobRequest>(cancellationToken))!;
                     Create = body;
                     Job = Job with { Id = 43, Name = body.Name, Description = body.Description, FolderPath = body.FolderPath,
+                        DetailedDescriptionMarkdown = body.DetailedDescriptionMarkdown,
                         Schedule = body.Schedule, AgentId = body.AgentId, Environment = body.Environment, Target = body.Target, ExecutionPolicy = body.ExecutionPolicy,
                         ExpectedRuntimeSeconds = body.ExpectedRuntimeSeconds ?? 1800, GraceSeconds = body.GraceSeconds ?? 0,
                         HardTimeoutSeconds = body.HardTimeoutSeconds ?? 1800 };
