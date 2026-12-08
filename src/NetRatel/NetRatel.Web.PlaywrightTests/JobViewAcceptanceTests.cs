@@ -66,7 +66,8 @@ public sealed class JobViewAcceptanceTests(ClientsManagementBrowserFixture brows
         await Assertions.Expect(page.GetByText(new System.Text.RegularExpressions.Regex(@"^96[.,]7\s*%$"))).ToBeVisibleAsync();
         await page.ScreenshotAsync(new() { Path = Path.Combine(evidence, "job-view-overview.png"), Animations = ScreenshotAnimations.Disabled });
         await CaptureAsync("job-view-stats");
-        await page.ReloadAsync();
+        var reload = await page.ReloadAsync();
+        Assert.True(reload?.Ok == true, $"Job View deep link returned {reload?.Status}.");
         await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Daily Linux Health Check" })).ToBeVisibleAsync();
 
         await page.GetByRole(AriaRole.Tab, new() { Name = "Activity", Exact = true }).ClickAsync();

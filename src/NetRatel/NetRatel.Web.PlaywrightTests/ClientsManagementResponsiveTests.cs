@@ -1598,6 +1598,7 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
 [Route("/tasks/new")]
 [Route("/notifications")]
 [Route("/jobs")]
+[Route("/jobs/42")]
 [Route("/requests")]
 [Route("/jobs/42/runs/9")]
 [Route("/account/integration-credentials")]
