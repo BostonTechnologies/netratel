@@ -14,6 +14,7 @@ using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Jobs;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Application.Scripts;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
@@ -36,7 +37,9 @@ public sealed partial class JobAggregatePostgresTests
     [InlineData(7)]
     public async Task Canonical_review_pins_shared_or_tenant_source_and_replays_without_a_legacy_owner(int? sourceTenant)
     {
-        var ct = TestContext.Current.CancellationToken;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct = budget.Token;
         await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, reviewedMcp: true);
         var credential = await SeedReviewedMcpAsync(h, ct, sourceTenant);
         await using (var scope = h.Services.CreateAsyncScope())
@@ -234,6 +237,7 @@ public sealed partial class JobAggregatePostgresTests
     private static void ConfigureReviewedMcp(IServiceCollection services, string connection)
     {
         services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseNpgsql(connection));
+        services.AddScoped<IScriptService, ScriptService>();
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddScoped<IEffectiveAccessService, EffectiveAccessService>();
         services.AddScoped<IApplicationPrincipalResolver, ApplicationPrincipalResolver>();

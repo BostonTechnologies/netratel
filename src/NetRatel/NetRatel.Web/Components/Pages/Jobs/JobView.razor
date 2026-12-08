@@ -257,7 +257,7 @@
     };
     private static string ScheduleLabel(JobScheduleDto? schedule) => schedule?.Activation switch
     {
-        JobScheduleActivation.Active => $"Active · {JobSchedulePresets.Describe(schedule.CronExpression) ?? schedule.CronExpression ?? schedule.TimeOfDay} · {schedule.TimeZoneId}",
+        JobScheduleActivation.Active => $"Active · {(schedule.CronExpression is { } cron ? JobSchedulePresets.Describe(cron) ?? cron : schedule.TimeOfDay)} · {schedule.TimeZoneId}",
         JobScheduleActivation.PendingActivation => "Awaiting activation",
         JobScheduleActivation.Disabled => "Disabled",
         _ => "Unscheduled"
