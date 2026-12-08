@@ -34,7 +34,9 @@ public sealed class JobViewAcceptanceTests(ClientsManagementBrowserFixture brows
         await page.GotoAsync(host.BaseAddress + "/jobs");
         var row = page.GetByRole(AriaRole.Link, new() { Name = "Daily Linux Health Check Check disk usage and services.", Exact = true });
         var tree = page.GetByRole(AriaRole.List, new() { Name = "Job definitions", Exact = true });
-        var monitoring = tree.GetByRole(AriaRole.Button, new() { NameRegex = new System.Text.RegularExpressions.Regex("^Monitoring") }).First;
+        var tenant = tree.Locator(":scope > li").Filter(new()
+        { Has = page.GetByRole(AriaRole.Button, new() { NameRegex = new System.Text.RegularExpressions.Regex("^Visual fixture") }) });
+        var monitoring = tenant.GetByRole(AriaRole.Button, new() { NameRegex = new System.Text.RegularExpressions.Regex("^Monitoring") });
         await Assertions.Expect(monitoring).ToHaveAttributeAsync("aria-expanded", "false");
         await Assertions.Expect(row).ToHaveCountAsync(0);
         await Assertions.Expect(tree.GetByRole(AriaRole.Link, new() { Name = "Synthetic workflow 05" })).ToBeVisibleAsync();

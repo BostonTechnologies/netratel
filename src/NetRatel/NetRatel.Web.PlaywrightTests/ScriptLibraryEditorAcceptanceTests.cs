@@ -28,7 +28,7 @@ public sealed class ScriptLibraryEditorAcceptanceTests(ClientsManagementBrowserF
         await SelectAsync("Disk report");
         var editor = page.GetByTestId("script-library-editor");
         var textbox = editor.GetByRole(AriaRole.Textbox, new() { Name = "Editor content", Exact = true });
-        await Assertions.Expect(textbox).ToBeVisibleAsync();
+        await Assertions.Expect(editor.Locator(".monaco-editor")).ToBeVisibleAsync();
         await page.GetByTestId("script-library-new").ClickAsync();
         await Assertions.Expect(page.GetByTestId("new-script-placement")).ToContainTextAsync("Visual fixture");
         await page.GetByTestId("new-script-name").FillAsync("Tenant health check.ps1");

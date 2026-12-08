@@ -10,6 +10,30 @@ namespace NetRatel.Tests.Infrastructure;
 
 public sealed class McpOperationObjectTargetResolverTests
 {
+    [Fact]
+    public async Task Canonical_run_objects_bind_the_exact_tenant_and_a_participating_target()
+    {
+        await using var db = CreateDb();
+        var agent = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        db.Tenants.Add(new() { Id = 42, Name = "Canonical fixture" });
+        db.Agents.AddRange(new Agent { Id = agent, TenantId = 42 }, new Agent { Id = other, TenantId = 42 });
+        db.Jobs.Add(new() { Id = 1001, TenantId = 42, Name = "Tenant workflow" });
+        db.JobRuns.Add(new() { Id = 1002, JobId = 1001, TenantId = 42, IsAggregate = true });
+        db.JobRunNodes.Add(new() { ParentRunId = 1002, TenantId = 42, AgentId = agent, Ordinal = 1, TargetJson = "{}" });
+        await db.SaveChangesAsync();
+        var resolver = new McpOperationObjectTargetResolver(db);
+        var start = Delegation("netratel_job_runs", "start", "1001", 42, agent);
+        var read = start with { Operation = "get", ObjectReference = "1002" };
+
+        (await resolver.MatchesDelegationAsync(start, default)).Should().BeTrue();
+        (await resolver.MatchesDelegationAsync(read, default)).Should().BeTrue();
+        (await resolver.MatchesDelegationAsync(read with { AgentId = other }, default)).Should().BeFalse();
+        (await resolver.MatchesDelegationAsync(read with { TenantId = 43 }, default)).Should().BeFalse();
+        (await resolver.MatchesDelegationAsync(read with { Operation = "delete" }, default)).Should().BeFalse();
+        (await resolver.MatchesDelegationAsync(start with { Tool = "netratel_jobs", Operation = "update" }, default)).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData("netratel_jobs", "delete", false)]
     [InlineData("netratel_jobs", "update", false)]

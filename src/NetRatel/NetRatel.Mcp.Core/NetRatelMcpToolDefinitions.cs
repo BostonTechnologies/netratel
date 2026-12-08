@@ -1516,12 +1516,12 @@ public static partial class NetRatelMcpToolDefinitions
 
     private static RequestDefinition ProductionJobRunReferenceRequest() => RequiredRequest([
         .. ProductionJobTargetFields(),
-        PositiveIdentifier("jobRunId", "Positive caller-owned job-run identifier. Returned IDs may be decimal strings.")
+        PositiveIdentifier("jobRunId", "Exact authorized canonical or caller-owned job-run identifier. Returned IDs may be decimal strings.")
     ]);
 
     private static RequestDefinition ProductionJobRunListRequest() => Request([
         .. ProductionJobTargetFields(),
-        ("jobId", PositiveLongIdentifier("jobId", "Optional caller-owned job identifier. Returned IDs are decimal strings.").Schema, false)
+        ("jobId", PositiveLongIdentifier("jobId", "Exact job identifier. Include it to read authorized canonical history for this tenant and target.").Schema, false)
     ]);
 
     private static RequestDefinition ProductionJobMutationRequest(string operation)
@@ -1570,7 +1570,7 @@ public static partial class NetRatelMcpToolDefinitions
 
     private static RequestDefinition ProductionJobRunStartRequest() => RequiredRequest([
         .. ProductionJobTargetFields(),
-        PositiveLongIdentifier("jobId", "Positive caller-owned job identifier."),
+        PositiveLongIdentifier("jobId", "Exact authorized tenant job or caller-owned job identifier."),
         ("inputs", new JsonObject { ["type"] = "object", ["additionalProperties"] = new JsonObject { ["type"] = "string", ["maxLength"] = 1024 }, ["description"] = "Optional typed job inputs. Secret parameters accept opaque reference names only." }, false),
         ("runtimeTarget", JobTargetContractSchema(typeof(JobRuntimeTargetInput)), false),
         OpaquePlanToken("planToken", "Opaque credential returned by the start preview."),
