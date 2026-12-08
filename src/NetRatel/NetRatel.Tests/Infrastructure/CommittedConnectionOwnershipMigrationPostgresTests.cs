@@ -41,6 +41,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
     internal const string AddRemoteSupportSessionLimitsMigration = "20261205053152_AddRemoteSupportSessionLimits";
     internal const string AddRemoteSupportV3RelayEdgesMigration = "20261205120000_AddRemoteSupportV3RelayEdges";
     internal const string ScopeCanonicalScriptLibraryMigration = "20261207141255_ScopeCanonicalScriptLibrary";
+    internal const string RatelDeskReadinessReconciliationMigration = "20261207182500_AddRatelDeskReadinessReconciliation";
     private const string ResourcePrefix = "NetRatel.Tests.MigrationBaselines.CommittedConnectionOwnership.";
     private const string FoundationSha256 = "432115f47c10fb74e6b68a5403fa0c9ef4fa74f63855074a212584a9aad42a8e";
     private const string ServicesSha256 = "90af775cdc7f48184d086feaedd45977fbebdeedeb997b4deedec2ce3296f6dc";
@@ -241,7 +242,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                 .Append(RecordFlowPublicationProvenanceMigration)
                 .Append(AddAttendedRemoteSupportV3ControllerMigration).Append(AddAttendedRemoteSupportSettingsMigration)
                 .Append(AddRemoteSupportV3ManagedDesktopEnrollmentMigration)
-                .Append(AddRemoteSupportSessionLimitsMigration).Append(AddRemoteSupportV3RelayEdgesMigration).Append(ScopeCanonicalScriptLibraryMigration),
+                .Append(AddRemoteSupportSessionLimitsMigration).Append(AddRemoteSupportV3RelayEdgesMigration)
+                .Append(ScopeCanonicalScriptLibraryMigration).Append(RatelDeskReadinessReconciliationMigration),
             "the exact historical ownership range precedes the registered additive migrations");
         // These historical Down/Up proofs explicitly stop at the shipped native-refresh range.
         // Later pairing, client metadata/offboarding, notification connector, client operation,
@@ -435,7 +437,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                  AddSensorsMigration, AddSensorClientTestsMigration, AddRemoteSupportV3LifecycleMigration, RecordFlowPublicationProvenanceMigration,
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
-                 AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration, ScopeCanonicalScriptLibraryMigration],
+                 AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration, ScopeCanonicalScriptLibraryMigration,
+                 RatelDeskReadinessReconciliationMigration],
             "the historical range leaves exactly the subsequent migrations unapplied");
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }

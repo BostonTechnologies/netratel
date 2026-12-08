@@ -11,11 +11,19 @@ public sealed record RatelDeskConnectorConfiguration(
 public sealed record RatelDeskConnectorDto(Guid Id, int TenantId, long Revision,
     RatelDeskConnectorConfiguration Configuration, bool HasCredential, long CredentialRevision,
     bool AutomaticDeliveryAvailable, string AvailabilityCode,
-    RatelDeskConnectorAuthenticationDto? Authentication = null, DateTimeOffset? ReadinessObservedAtUtc = null);
+    RatelDeskConnectorAuthenticationDto? Authentication = null, DateTimeOffset? ReadinessObservedAtUtc = null)
+{
+    public DateTimeOffset? LastReadinessSuccessAtUtc { get; init; }
+    public DateTimeOffset? NextReadinessCheckAtUtc { get; init; }
+    public string? LastReadinessCode { get; init; }
+}
 
 public sealed record SaveRatelDeskConnectorRequest(long ExpectedRevision, RatelDeskConnectorConfiguration Configuration,
     RatelDeskConnectorAuthenticationDto? Authentication = null);
 public sealed record RotateRatelDeskConnectorCredentialRequest(long ExpectedCredentialRevision, string Credential);
+public sealed record RatelDeskReadinessVerificationRequest(long ExpectedRevision);
+public sealed record RatelDeskReadinessStatusDto(Guid ConnectorId, long Revision, bool Enabled, bool AutomaticDeliveryAvailable,
+    string Code, DateTimeOffset? LastSuccessfulAtUtc, DateTimeOffset? NextCheckAtUtc);
 public enum RatelDeskConnectionTestStatus { MappingValidated, AuthenticationRejected, MappingRejected, Unavailable }
 public sealed record RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus Status, string Code,
     bool AutomaticDeliveryAvailable = false, int? RetryAfterSeconds = null,

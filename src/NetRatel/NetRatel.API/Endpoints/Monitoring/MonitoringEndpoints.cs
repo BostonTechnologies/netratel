@@ -52,6 +52,10 @@ public static class MonitoringEndpoints
             ExecuteAsync(() => service.PreviewTargetsAsync(tenantId, body, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ManagePolicy);
         group.MapPut("/rules/{ruleId:guid}", (int tenantId, Guid ruleId, [FromBody] MonitoringRuleWriteDto body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.SaveRuleAsync(tenantId, ruleId, body, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ManagePolicy);
+        group.MapGet("/rules/{ruleId:guid}/flow-binding", (int tenantId, Guid ruleId, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.GetFlowBindingAsync(tenantId, ruleId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
+        group.MapPost("/rules/{ruleId:guid}/follow-active", (int tenantId, Guid ruleId, [FromBody] MonitoringFollowActiveRequest body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.FollowActiveAsync(tenantId, ruleId, body, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ManagePolicy);
         group.MapPut("/groups/{groupId:guid}", (int tenantId, Guid groupId, [FromBody] MonitoringGroupWriteDto body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.SaveGroupAsync(tenantId, groupId, body, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ManagePolicy);
         group.MapPut("/bypasses/{bypassId:guid}", (int tenantId, Guid bypassId, [FromBody] MonitoringBypassWriteDto body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>

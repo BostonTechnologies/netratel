@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Monitoring;
+using NetRatel.Infrastructure.Flows;
 using NetRatel.Shared.Contracts.Monitoring;
 
 namespace NetRatel.Infrastructure.Persistence;
@@ -23,6 +24,8 @@ public sealed partial class MonitoringStore
     public Task<MonitoringConfigurationWriteResult> SaveRuleAsync(MonitoringRuleSaveRequest request, CancellationToken cancellationToken)
     {
         MonitoringContractValidator.RequireRule(request.Rule);
+        if (request.Rule.FollowActiveFlowId is not null && request.Rule.PublishedFlowVersionId is not null)
+            throw new ArgumentException("ambiguous_flow_binding");
         MonitoringContractValidator.RequireReason(request.OperatorId, request.Reason);
         return MutateConfigurationAsync(request.Rule.TenantId, request.ExpectedConfigurationRevision, request.OperatorId, request.Reason, "rule", request.Rule.RuleId, "save_rule",
             async (db, before, eligible, ct) =>
@@ -34,6 +37,16 @@ public sealed partial class MonitoringStore
                 var row = await db.MonitoringRules.SingleOrDefaultAsync(item => item.TenantId == rule.TenantId && item.RuleId == rule.RuleId, ct).ConfigureAwait(false);
                 var old = row is null ? null : Deserialize<MonitoringRuleDto>(row.DefinitionJson);
                 if (rule.Revision != checked((old?.Revision ?? 0) + 1)) throw new ArgumentException("invalid_rule_revision");
+                if (rule.FollowActiveFlowId is { } active && (request.ExpectedActiveFlowVersionId is not null || old?.FollowActiveFlowId != active ||
+                    old.ExecutionPrincipalId != rule.ExecutionPrincipalId || old.ExecutionCredentialId != rule.ExecutionCredentialId || !old.Enabled && rule.Enabled))
+                {
+                    var version = await publishedFlows.ResolveActiveAsync(rule.TenantId, active, ct).ConfigureAwait(false);
+                    if (request.ExpectedActiveFlowVersionId is { } expected && version != expected)
+                        throw new MonitoringActiveFlowConflictException();
+                    if (version is null) throw new ArgumentException("active_flow_unavailable");
+                    if (!await publishedFlows.CanExecuteAsync(rule.TenantId, version.Value, rule.ExecutionPrincipalId!, rule.ExecutionCredentialId, ct).ConfigureAwait(false))
+                        throw new UnauthorizedAccessException("monitoring_execution_authority_unavailable");
+                }
                 var definitionChanged = old is not null && MonitoringContractValidator.EvaluationFingerprint(old) != MonitoringContractValidator.EvaluationFingerprint(rule);
                 if (rule.EvaluationRevision != (old is null ? 1UL : definitionChanged ? checked(old.EvaluationRevision + 1) : old.EvaluationRevision) ||
                     definitionChanged && request.ResetPolicy != MonitoringConditionResetPolicy.SuspendOccurrenceAndRequireNewWindow)
@@ -147,6 +160,7 @@ public sealed partial class MonitoringStore
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        if (kind == "rule") await FlowTenantTransactionLock.AcquireAsync(db, tenant, ct).ConfigureAwait(false);
         var row = await LockConfigurationAsync(db, tenant, ct).ConfigureAwait(false);
         var before = await ReadConfigurationAsync(db, tenant, row.Revision, ct).ConfigureAwait(false);
         if (row.Revision != expectedRevision) return new(MonitoringConfigurationWriteDisposition.Conflict, before);
@@ -156,14 +170,22 @@ public sealed partial class MonitoringStore
         after = after with { Revision = row.Revision, GeneratedAtUtc = timeProvider.GetUtcNow() };
         RequireConfigurationSize(after);
         await EnforceHistoryCapacityAsync(db, tenant, 0, 1, 0, ct).ConfigureAwait(false);
+        var previousRule = kind == "rule" ? before.Rules.FirstOrDefault(item => item.RuleId == entity) : null;
+        var savedRule = kind == "rule" ? after.Rules.FirstOrDefault(item => item.RuleId == entity) : null;
         db.MonitoringAudits.Add(new() { AuditId = Guid.NewGuid(), TenantId = tenant, EntityKind = kind, EntityId = entity, Operation = operation,
             OperatorId = operatorId, Reason = reason, AtUtc = timeProvider.GetUtcNow(), ConfigurationRevision = row.Revision, DetailsJson = Serialize(new { BeforeRevision = expectedRevision, EntityId = entity, OperatorDisplayName = operatorDisplayName,
-                EntityName = kind == "rule" ? after.Rules.Concat(before.Rules).FirstOrDefault(item => item.RuleId == entity)?.Name :
-                    kind == "group" ? after.Groups.Concat(before.Groups).FirstOrDefault(item => item.GroupId == entity)?.Name : "Alert bypass" }) });
+                EntityName = kind == "rule" ? (savedRule ?? previousRule)?.Name :
+                    kind == "group" ? after.Groups.Concat(before.Groups).FirstOrDefault(item => item.GroupId == entity)?.Name : "Alert bypass",
+                PreviousRoute = RuleRoute(previousRule), SavedRoute = RuleRoute(savedRule) }) });
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
         return new(MonitoringConfigurationWriteDisposition.Stored, after);
     }
+
+    private static object? RuleRoute(MonitoringRuleDto? rule) => rule is null ? null : new
+    {
+        rule.FollowActiveFlowId, rule.PublishedFlowVersionId, rule.ExecutionPrincipalId, rule.ExecutionCredentialId
+    };
 
     private Task<MonitoringConfigurationSnapshot> ReadConfigurationAsync(OrchestratorDbContext db, int tenant, ulong revision, CancellationToken ct) =>
         ReadConfigurationSnapshotAsync(db, tenant, revision, timeProvider.GetUtcNow(), ct);

@@ -18,9 +18,9 @@ public static class MonitoringContractValidator
             rule.RecoveryHold < MonitoringLimits.MinimumHold || rule.RecoveryHold > MonitoringLimits.MaximumHold ||
             rule.FreshnessBudget < MonitoringLimits.MinimumFreshness || rule.FreshnessBudget > MonitoringLimits.MaximumFreshness ||
             rule.OfflineGraceSeconds is < 1 or > 3600 ||
-            rule.PublishedFlowVersionId == Guid.Empty)
+            rule.PublishedFlowVersionId == Guid.Empty || rule.FollowActiveFlowId == Guid.Empty)
             return Fail("invalid_rule", out error);
-        if (rule.PublishedFlowVersionId is not null
+        if (rule.PublishedFlowVersionId is not null || rule.FollowActiveFlowId is not null
             ? !Text(rule.ExecutionPrincipalId, MonitoringLimits.MaximumExecutionIdentityLength) ||
                 (rule.ExecutionCredentialId is not null && !Text(rule.ExecutionCredentialId, MonitoringLimits.MaximumExecutionIdentityLength))
             : rule.ExecutionPrincipalId is not null || rule.ExecutionCredentialId is not null)

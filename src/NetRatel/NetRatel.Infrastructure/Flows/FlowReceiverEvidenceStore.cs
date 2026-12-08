@@ -111,17 +111,18 @@ public sealed partial class FlowPersistenceService
     Task<bool> IFlowReceiverEvidenceStore.SchedulePreparationRetryAsync(FlowRunLease lease, Guid nodeId,
         TimeSpan? retryAfter, CancellationToken ct) => WithDb(async (db, _) =>
     {
-        var delay = retryAfter ?? TimeSpan.FromSeconds(5);
-        if (delay < TimeSpan.Zero || delay > TimeSpan.FromHours(1)) return false;
+        if (retryAfter < TimeSpan.Zero || retryAfter > TimeSpan.FromHours(1)) return false;
         await using var tx = await BeginAsync(db, ct);
         var run = await CurrentLeaseAsync(db, lease, ct); if (run is null) return false;
+        var baseDelay = TimeSpan.FromSeconds(Math.Min(5 * (1 << Math.Clamp(run.Attempts - 1, 0, 6)), 300));
+        var delay = (retryAfter > baseDelay ? retryAfter.Value : baseDelay) + TimeSpan.FromSeconds(Random.Shared.Next(4));
         var action = await db.FlowActions.SingleOrDefaultAsync(x => x.TenantId == lease.Event.TenantId &&
             x.RunId == lease.RunId && x.NodeId == nodeId, ct);
         if (action is null || action.LeaseFence != lease.Fence || action.Attempts != 0 ||
             action.Status is not (FlowActionStatus.Pending or FlowActionStatus.RetryWaiting) ||
             await db.Set<FlowReceiverEvidenceRecord>().AnyAsync(x => x.RunId == lease.RunId && x.NodeId == nodeId && x.MayHaveCommitted, ct))
             return false;
-        if (Now >= run.CreatedAtUtc + FlowLimits.MaximumRetryAge ||
+        if (Now + delay >= run.CreatedAtUtc + FlowLimits.MaximumRetryAge ||
             run.Attempts >= FlowLimits.MaximumActionAttempts * 2 * Math.Max(1, FlowGraphValidator.ActionTargets(lease.Version.Graph).Count))
         { action.Status = FlowActionStatus.Failed; action.Code = "execution-budget-exhausted"; action.NextAttemptAtUtc = null; }
         else
@@ -129,7 +130,7 @@ public sealed partial class FlowPersistenceService
             action.Status = FlowActionStatus.RetryWaiting; action.Code = "receiver-preparation-retry";
             action.NextAttemptAtUtc = Now + delay;
         }
-        await db.SaveChangesAsync(ct); if (tx is not null) await tx.CommitAsync(ct); return true;
+        await db.SaveChangesAsync(ct); if (tx is not null) await tx.CommitAsync(ct); return action.Status == FlowActionStatus.RetryWaiting;
     });
 
     Task<bool> IFlowReceiverEvidenceStore.MarkPostAttemptAsync(FlowRunLease lease, Guid nodeId,

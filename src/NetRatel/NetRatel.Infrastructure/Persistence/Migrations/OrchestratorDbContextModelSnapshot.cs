@@ -7286,6 +7286,16 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<long>("CredentialRevision")
                         .HasColumnType("bigint");
 
+                    b.Property<string>("LastReadinessCode")
+                        .HasMaxLength(96)
+                        .HasColumnType("character varying(96)");
+
+                    b.Property<DateTimeOffset?>("LastReadinessSuccessAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("NextReadinessCheckAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("OwnerPrincipalId")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -7293,6 +7303,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("ProtectedCredential")
                         .HasColumnType("text");
+
+                    b.Property<int>("ReadinessFailures")
+                        .HasColumnType("integer");
 
                     b.Property<string>("ReadinessJson")
                         .HasColumnType("jsonb");
@@ -7305,6 +7318,8 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint");
 
                     b.HasKey("TenantId", "Id");
+
+                    b.HasIndex("NextReadinessCheckAtUtc", "TenantId", "Id");
 
                     b.ToTable("RatelDeskConnectors", (string)null);
                 });

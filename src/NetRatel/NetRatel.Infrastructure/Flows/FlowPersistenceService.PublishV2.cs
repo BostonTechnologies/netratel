@@ -83,6 +83,11 @@ public sealed partial class FlowPersistenceService
             return new(FlowWriteDisposition.Invalid, Code: "published-graph");
         if (!await verifier.AuthorizeAsync(row.TenantId, authority, ct).ConfigureAwait(false))
             return new(FlowWriteDisposition.ConnectorDenied, Code: "execution-authority-revoked");
+        if (await ReusePublishedVersionAsync(db, row, graph, sourceDraftIdentity, transaction, ct).ConfigureAwait(false) is { } reused)
+            return reused;
+        if (!await CanActivateForMonitoringAsync(db, services, row, graph, authority, ct).ConfigureAwait(false))
+            return new(FlowWriteDisposition.ConnectorDenied, Code: "monitoring-dependent-route-unavailable");
+        if (row.PublishedVersionNumber >= FlowLimits.MaximumVersionsPerFlow) return new(FlowWriteDisposition.CapacityExceeded);
         var json = FlowGraphSerialization.Serialize(graph);
         var version = new FlowVersionRecord { Id = versionId, FlowId = row.Id, TenantId = row.TenantId,
             VersionNumber = row.PublishedVersionNumber + 1, GraphJson = json,

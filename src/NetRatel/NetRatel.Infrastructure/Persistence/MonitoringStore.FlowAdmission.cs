@@ -36,10 +36,11 @@ public sealed partial class MonitoringStore
         var configRow = await LockFlowAdmissionConfigurationSnapshotAsync(db, input.TenantId, ct).ConfigureAwait(false);
         var offline = MonitoringOfflinePresentation.IsSeries(intent.Series);
         var synthetic = intent.Series.Sensor is not null;
+        var admitted = !offline && !synthetic && intent.EvidenceAdmission is not null;
         var client = new ClientKey(input.TenantId, intent.Series.AgentId);
         OwnerKey? ownerKey = null;
         MonitoringEvidenceFence? fence = null;
-        if (!offline && !synthetic)
+        if (!offline && !synthetic && !admitted)
         {
             var observed = await db.MonitoringEvidenceStreams.AsNoTracking().SingleOrDefaultAsync(row =>
                 row.TenantId == client.TenantId && row.AgentId == client.AgentId, ct).ConfigureAwait(false);
@@ -94,6 +95,14 @@ public sealed partial class MonitoringStore
                 return new(false, "monitoring-offline-occurrence-unavailable");
             return new(true, "monitoring-dispatch-admitted");
         }
+        if (admitted)
+        {
+            var occurrence = await ReadAdmittedOccurrenceAsync(db, state, intent, ct).ConfigureAwait(false);
+            var admittedNow = await EvidenceNowAsync(db, clock, ct).ConfigureAwait(false);
+            return new MonitoringSeriesEvaluator(new AdmissionClock(admittedNow)).CanDispatchAdmitted(
+                occurrence, rule, intent, configuration.Bypasses, configuration.Groups)
+                ? new(true, "monitoring-dispatch-admitted") : new(false, "monitoring-admitted-occurrence-unavailable");
+        }
         var currentOwner = await ClientConnectionEpochStore.LockEffectiveOwnerSnapshotAsync(db, ownerKey!.Value, clock, ct).ConfigureAwait(false);
         if (currentOwner is null) return new(false, "monitoring-owner-expired");
         var now = await EvidenceNowAsync(db, clock, ct).ConfigureAwait(false);
@@ -102,6 +111,17 @@ public sealed partial class MonitoringStore
                 configuration.Bypasses, configuration.Groups)) return new(false, "monitoring-evidence-or-occurrence-unavailable");
         ct.ThrowIfCancellationRequested();
         return new(true, "monitoring-dispatch-admitted");
+    }
+
+    private static async Task<MonitoringOccurrenceDto?> ReadAdmittedOccurrenceAsync(OrchestratorDbContext db,
+        MonitoringSeriesState? current, MonitoringOutboxIntent intent, CancellationToken ct)
+    {
+        if (current?.Occurrence is { } occurrence && occurrence.OccurrenceId == intent.OccurrenceId) return occurrence;
+        var key = intent.Series;
+        var history = await db.MonitoringOccurrences.AsNoTracking().Where(row => row.TenantId == key.TenantId &&
+            row.RuleId == key.RuleId && row.AgentId == key.AgentId && row.ResourceKey == key.ResourceKey && row.OccurrenceId == intent.OccurrenceId &&
+            row.RaisedEventId == intent.EventId).Select(row => row.OccurrenceJson).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        return history is null ? null : Deserialize<MonitoringOccurrenceDto>(history);
     }
 
     // A Flow worker reuses its scoped context before and after awaited preparation.

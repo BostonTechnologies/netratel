@@ -98,7 +98,8 @@ public sealed partial class MonitoringSeriesEvaluator(TimeProvider timeProvider,
                     (!isDisk || observation.ObservedAtUtc - observedStart!.Value >= breachHold))
                 {
                     var occurrence = new MonitoringOccurrenceDto(_nextId(), _nextId(), now, start, rule, evidence,
-                        rule.PublishedFlowVersionId is null ? MonitoringFlowDispatchDisposition.NoFlowSelected : MonitoringFlowDispatchDisposition.Suppressed);
+                        rule.PublishedFlowVersionId is null && rule.FollowActiveFlowId is null
+                            ? MonitoringFlowDispatchDisposition.NoFlowSelected : MonitoringFlowDispatchDisposition.Suppressed);
                     working = working with { Phase = MonitoringPhase.Firing, Occurrence = occurrence, WindowStartedAtUtc = null, WindowStartedObservedAtUtc = null, PreviousQualifyingReceivedAtUtc = null };
                     events.Add(new(occurrence.RaisedEventId, MonitoringEventKind.AlertRaised, state.Series, occurrence.OccurrenceId, now, occurrence.PinnedRule, evidence));
                 }
@@ -269,6 +270,21 @@ public sealed partial class MonitoringSeriesEvaluator(TimeProvider timeProvider,
             intent.StableFlowDispatchKey != FlowDispatchKey(state.Series, state.Occurrence, intent.PublishedFlowVersionId) ||
             state.LatestEvidence?.Classification != MonitoringClassification.Breach || !IsCurrentFresh(state.LatestEvidence, currentRule, now)) return false;
         return !WithSuppression(state, bypasses, now, groups).Suppressed;
+    }
+
+    public bool CanDispatchAdmitted(MonitoringOccurrenceDto? occurrence, MonitoringRuleDto rule, MonitoringOutboxIntent intent,
+        IReadOnlyList<MonitoringBypassDto> bypasses, IReadOnlyList<MonitoringGroupDto> groups)
+    {
+        return intent.EvidenceAdmission is { RegistrationOrdinal: > 0, Cursor.ConnectionEpoch: > 0, Cursor.Sequence: > 0 } proof &&
+            proof.ConnectionId != Guid.Empty && proof.EvidenceStreamId != Guid.Empty && rule.Enabled &&
+            rule.EvaluationRevision == intent.PinnedRule.EvaluationRevision && LifecycleFingerprint(rule) == LifecycleFingerprint(intent.PinnedRule) &&
+            occurrence is { } accepted && (accepted.EndedAtUtc is null || accepted.ClosureDisposition == MonitoringClosureDisposition.Recovered) &&
+            accepted.OccurrenceId == intent.OccurrenceId && accepted.RaisedEventId == intent.EventId &&
+            accepted.FlowDispatchDisposition == MonitoringFlowDispatchDisposition.Enqueued &&
+            accepted.RaisedEvidence == intent.PinnedEvidence && accepted.RaisedEvidence is { Quality: MonitoringEvidenceQuality.Fresh, Classification: MonitoringClassification.Breach } &&
+            accepted.PinnedRule.PublishedFlowVersionId == intent.PublishedFlowVersionId && HaveSamePinnedRule(accepted.PinnedRule, intent.PinnedRule) &&
+            intent.StableFlowDispatchKey == FlowDispatchKey(intent.Series, accepted, intent.PublishedFlowVersionId) &&
+            !HasApplicableBypass(intent.Series, bypasses, timeProvider.GetUtcNow(), groups);
     }
 
     private static bool IsDisk(MonitoringRuleDto rule) =>
@@ -497,6 +513,30 @@ public sealed partial class MonitoringSeriesEvaluator(TimeProvider timeProvider,
         var working = state with { StateRevision = checked(state.StateRevision + 1), Phase = phase, EvidenceQuality = MonitoringEvidenceQuality.Unknown,
             Occurrence = occurrence, WindowStartedAtUtc = null, WindowStartedObservedAtUtc = null, PreviousQualifyingReceivedAtUtc = null, NotBeforeObservedAtUtc = now, NotBeforeReceivedAtUtc = now };
         return Result(state, working, events, [], operatorId is { } actor ? [Audit(state, rule, actor, "suspend", reason!, now)] : []);
+    }
+
+    /// <summary>Finishes a new occurrence after the store resolves the active publication in its write transaction.</summary>
+    public MonitoringEvaluationResult PinRaisedFlow(MonitoringEvaluationResult result, Guid? version)
+    {
+        var occurrence = result.State.Occurrence!;
+        var rule = occurrence.PinnedRule with { PublishedFlowVersionId = version };
+        occurrence = occurrence with { PinnedRule = rule };
+        if (version is null)
+            occurrence = occurrence with
+            {
+                FlowDispatchDisposition = MonitoringFlowDispatchDisposition.Failed,
+                FlowOutcome = new(null, MonitoringFlowOutcomeKind.Failed, occurrence.RaisedAtUtc, "active_flow_unavailable")
+            };
+        var state = result.State with { Occurrence = occurrence };
+        var outbox = result.Outbox.ToBuilder();
+        state = AddDispatchIfEligible(state, occurrence.RaisedAtUtc, rule, outbox);
+        return result with
+        {
+            State = state,
+            Events = result.Events.Select(item => item.OccurrenceId == occurrence.OccurrenceId
+                ? item with { PinnedRule = rule } : item).ToImmutableArray(),
+            Outbox = outbox.ToImmutable()
+        };
     }
 
     private MonitoringSeriesState AddDispatchIfEligible(MonitoringSeriesState state, DateTimeOffset now, MonitoringRuleDto rule, ImmutableArray<MonitoringOutboxIntent>.Builder outbox)

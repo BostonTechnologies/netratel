@@ -10,6 +10,8 @@ Node settings show configuration summaries and validation cues. Open **Manage** 
 
 Use **Save draft** to keep edits in the draft. **Save and publish** saves the editor snapshot, validates the confirmed draft and publishes that exact revision. The status shows which immutable version is current, whether the draft has newer changes, and the execution enabled state. Open **View vN** to inspect the stored graph and resolved bindings. If a publication receipt or metadata refresh is interrupted, use **Refresh publication status** to reconcile it before another publication. Legacy versions may lack draft provenance. Publication preserves the execution enabled setting.
 
+An unchanged save keeps the draft revision. Layout-only saves keep the active execution version. Publishing validates current destinations and the authority of enabled monitoring rules that follow this Flow. An equivalent execution graph returns the existing version. A changed approved graph becomes the active publication, and enabled follow-active rules use it on future occurrences. Existing occurrences and fixed pins retain their immutable versions. [Monitoring bindings and migration](MONITORING.md#review-an-existing-version-pin)
+
 
 ## Find and manage flows
 
@@ -148,7 +150,7 @@ Schema-one alert graphs retain their bounded single path: alert, optional condit
 
 Alert mappings retain `{ruleName}`, `{clientName}`, `{resource}`, `{metric}`, `{severity}`, `{value}`, `{serviceState}`, `{occurredAt}`, `{offlineSummary}`, `{offlineCount}` and `{offlineClients}`. Offline alerts add their bounded outage summary even for older templates. Execution mappings use native values such as `{sourceKind}`, `{definitionName}`, `{definitionRevision}`, `{executionId}`, `{attemptId}`, `{targetName}`, `{outcome}`, `{rawStatus}`, `{reason}`, `{exitCode}` and `{executionLink}`. They never manufacture monitoring rule, metric or alert data.
 
-Publication pins execution definitions, library revisions/content hashes, input schemas, job target policy/group ID and binding schema, execution settings, connector configuration revisions and optional investigation guidance. Legacy fixed-target versions retain their original target and digest. A script configured to use the source event target resolves and pins its actual target at canonical admission. Native definition names are retained exactly up to the 512-character flow metadata bound; an overlong name is explicitly unavailable for publication rather than silently truncated into a different pin. Later definition or credential edits cannot change an admitted run's semantic payload. After changing a destination, choose its updated reference and republish the flows that should use it.
+Publication pins execution definitions, library revisions/content hashes, input schemas, job target policy/group ID and binding schema, execution settings, connector semantic revisions and optional investigation guidance. Legacy fixed-target versions retain their original target and digest. A script configured to use the source event target resolves and pins its actual target at canonical admission. Native definition names are retained exactly up to the 512-character flow metadata bound; an overlong name is explicitly unavailable for publication rather than silently truncated into a different pin. A verified equivalent credential rotation preserves the approved receiver route and prepared payload. For a materially changed destination, review the connector dependency preview, stage the intended connector on each affected draft, review its queue and presentation, then publish the corrected route. Recheck pending and uncertain deliveries before retiring the previous connector.
 
 ## Preview and historical playback
 
@@ -164,7 +166,7 @@ Playback and backward stepping are presentation only. They perform zero script/j
 
 ## Authority and durable execution
 
-The API checks `flow.read`, `flow.edit`, `flow.publish` and `flow.execute` for the selected tenant. Existing roles are not widened. A foreign flow/version/run ID grants no access. Monitoring rules list only immutable published versions for an exact authorized tenant with both read and execute permission. Changing a rule's selected version pins its configuring identity; editing unrelated rule fields retains that identity. Source subscriptions and native execution selectors also check their current source permissions. Configuring an action grants no service/global-admin authority.
+The API checks `flow.read`, `flow.edit`, `flow.publish` and `flow.execute` for the selected tenant. Monitoring configuration requires both read and execute permission to select an active Flow or a fixed version. A route edit retains the saved execution principal and credential and checks whether they can use the new route. Transferring a rule's authority requires an explicit request using the configuring identity and records the change in audit. Source subscriptions and native execution selectors check their current source permissions.
 
 Monitoring uses its pinned configuring principal and optional integration credential, retaining occurrence, suppression, bypass and fresh-evidence admission. Job/script/request sources use their own immutable transition and subscription evidence. RequestEventBus is a UI channel, not automation ingress. Native source state, transition fact and selected subscription intent commit durably together, including direct relational callback projections; a job event waits for its complete terminal result. Subscription creation, publication, enable changes and source selection share one tenant transaction order. The occurrence boundary uses trusted live database time after those locks; native Started/Completed timestamps remain separate. A delayed projection may therefore commit after enable even when its native completion was earlier. A later enable cannot resurrect an earlier committed transition or retarget an already selected version.
 
@@ -257,13 +259,16 @@ queue, receiver identity, request and idempotency key.
 Open **Failed incident deliveries** on the tenant Dashboard. The worklist
 counts work at the action level, including failures in partially successful
 runs and ended monitoring occurrences. Use the history filters for recovered,
-discarded or automatically retrying deliveries. Open a row's details to review
+discarded, pending, uncertain or automatically retrying deliveries. Expand
+**Route health** for blocked monitoring routes, recent connector verification
+and the last verified receipt in the selected tenant. Open a row's details to review
 the original failure, action and run references, and the resolution audit.
 Current connector readiness and its verification time describe the saved
 connection. The pinned revision describes the original published binding.
 
-Use **Test current connector** to verify the current tenant mapping and
-authority. Make and publish any future flow correction separately. To recover
+Use **Probe current connector** to inspect the current tenant mapping and
+authority without updating readiness. Use **System Connections** to persist a
+verification. Make and publish any future flow correction separately. To recover
 a historical delivery, select up to 20 rows and choose **Retry or reconcile**.
 Enter an audit reason. Choose the original pins or explicitly select a current
 connector revision for the reviewed rows. Review the original and proposed

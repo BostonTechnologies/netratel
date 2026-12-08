@@ -7,6 +7,8 @@ using NetRatel.Application.Flows;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Flows;
+using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Shared.Operations;
 using Xunit;
 
@@ -14,6 +16,89 @@ namespace NetRatel.Tests.API;
 
 public sealed partial class ManagedOperationAdmissionTests
 {
+    [Theory]
+    [InlineData(7, 8)]
+    [InlineData(8, 7)]
+    public async Task Incident_management_operations_apply_exact_tenant_permissions_and_confirm_mutations(int tenant, int otherTenant)
+    {
+        var id = Guid.NewGuid();
+        var replacement = Guid.NewGuid();
+        (string Tool, string Operation, string Permission, object? Data)[] cases =
+        [
+            ("netratel_flows", "connector_readiness", "secret.use", null),
+            ("netratel_flows", "connector_impact", "integration.manage", null),
+            ("netratel_flows", "incident_delivery_health", "flow.read", null),
+            ("netratel_flows", "verify_incident_connector", "integration.manage", new RatelDeskReadinessVerificationRequest(3)),
+            ("netratel_flows", "set_incident_connector", "secret.use", new FlowIncidentConnectorRequest(4, id, replacement, 3)),
+            ("netratel_monitoring", "flow_binding", "flow.read", null),
+            ("netratel_monitoring", "follow_active", "flow.execute", new MonitoringFollowActiveRequest(1, 2, id, replacement, "Review active version"))
+        ];
+        foreach (var (tool, operation, permission, data) in cases)
+        {
+            await using var scenario = await Scenario.CreateAsync(tool, operation, tenant);
+            var descriptor = scenario.Descriptor;
+            var body = new Dictionary<string, object> { ["tenantId"] = tenant };
+            if (descriptor.IdProperty is { } idProperty) body[idProperty] = id;
+            if (data is not null) body["data"] = data;
+            JsonElement Request(int scope)
+            {
+                body["tenantId"] = scope;
+                return JsonSerializer.SerializeToElement(body, ManagedOperationCatalog.JsonOptions);
+            }
+
+            var allowed = await scenario.Admission.EvaluateAsync(descriptor, Request(tenant), scenario.Http, default);
+            Assert.Null(allowed.FailureCode);
+            var crossTenant = await scenario.InvokeAsync(Request(otherTenant), true);
+            Assert.Equal(403, ((IStatusCodeHttpResult)crossTenant).StatusCode);
+            if (descriptor.Mutation)
+            {
+                Assert.Equal(McpOperationAccessScope.Write, descriptor.Scope);
+                var preview = await scenario.InvokeAsync(Request(tenant), false);
+                Assert.Equal(200, ((IStatusCodeHttpResult)preview).StatusCode);
+                var result = JsonSerializer.SerializeToElement(((IValueHttpResult)preview).Value);
+                Assert.True(result.GetProperty("requiresConfirm").GetBoolean());
+            }
+            Assert.True(scenario.Access.Permissions.Remove(permission));
+            var revoked = await scenario.InvokeAsync(Request(tenant), true);
+            Assert.Equal(403, ((IStatusCodeHttpResult)revoked).StatusCode);
+        }
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    public async Task Managed_schema_two_draft_round_trips_with_confirmation_and_preserves_newer_graphs(int tenant)
+    {
+        await using var scenario = await Scenario.CreateAsync("netratel_flows", "save_draft", tenant);
+        var id = Guid.NewGuid();
+        var trigger = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.ExecutionEvent, "Deployment failure", new(12, 38))
+        { ExecutionTrigger = new([FlowExecutionSourceKind.Request], [FlowExecutionOutcome.Failed], FlowExecutionScope.AllInTenant) };
+        var finish = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.Finish, "Record result", new(356, 44));
+        var graph = new FlowGraphDto(2, [trigger, finish],
+            [new(trigger.Id, FlowNodeCatalogue.Event, finish.Id, FlowNodeCatalogue.Input) { Id = Guid.NewGuid() }], new(1.25, 10, 20));
+        var stored = new FlowDefinitionRecord { Id = id, TenantId = tenant, Name = "Saved flow", Revision = 4,
+            Enabled = true, DraftJson = FlowGraphSerialization.Serialize(graph) };
+        scenario.Db.FlowDefinitions.Add(stored);
+        await scenario.Db.SaveChangesAsync();
+
+        JsonElement Request(int target, FlowSaveDraftRequest data) =>
+            JsonSerializer.SerializeToElement(new { tenantId = target, flowId = id, data }, ManagedOperationCatalog.JsonOptions);
+        var revised = graph with { Viewport = new(2, 3, 4) };
+        var write = new FlowSaveDraftRequest(4, "Saved flow", revised);
+        Assert.Equal(200, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, write), false)).StatusCode);
+        Assert.Equal(4, stored.Revision);
+        Assert.Equal(403, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant + 10, write), true)).StatusCode);
+        var confirmed = await scenario.InvokeAsync(Request(tenant, write), true);
+        Assert.Equal(200, ((IStatusCodeHttpResult)confirmed).StatusCode);
+        var saved = Assert.IsType<FlowDefinitionDto>(((IValueHttpResult)confirmed).Value);
+        Assert.Equal(FlowGraphSerialization.Hash(revised), FlowGraphSerialization.Hash(saved.Draft));
+        Assert.Equal(409, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, write), true)).StatusCode);
+        var downgrade = new FlowSaveDraftRequest(saved.Revision, saved.Name, FlowGraphTemplates.IncidentFromAlert());
+        Assert.Equal(400, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, downgrade), true)).StatusCode);
+        Assert.Equal(saved.Revision, stored.Revision);
+        Assert.Null(stored.PublishedVersionId);
+    }
+
     [Theory]
     [InlineData("edit-only")]
     [InlineData("no-policy")]

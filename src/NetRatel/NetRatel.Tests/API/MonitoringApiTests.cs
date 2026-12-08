@@ -187,15 +187,25 @@ public sealed partial class MonitoringApiTests
     }
 
     [Fact]
-    public async Task Resource_authorizer_denies_an_empty_agent_even_with_monitoring_read_in_the_tenant()
+    public async Task Resource_authorizer_requires_a_valid_monitoring_resource_and_exact_tenant_grant()
     {
         var fixture = new Fixture();
         var authorizer = new MonitoringResourceAuthorizer(fixture.Access);
+        var agent = new MonitoringResource(7, MonitoringResourceKind.Agent, AgentId: fixture.AgentId);
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowRead, agent.TenantId));
 
         Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
-            new(7, MonitoringResourceKind.Agent, AgentId: Guid.Empty), default));
-        Assert.True(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
-            new(7, MonitoringResourceKind.Agent, AgentId: fixture.AgentId), default));
+            agent with { AgentId = Guid.Empty }, default));
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
+            agent with { AgentId = null }, default));
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
+            agent with { TenantId = 0 }, default));
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.FlowRead, agent, default));
+        fixture.Authority.Requests.Should().BeEmpty();
+
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
+            agent with { TenantId = 8 }, default));
+        Assert.True(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead, agent, default));
     }
 
     [Theory]
@@ -282,6 +292,30 @@ public sealed partial class MonitoringApiTests
         fixture.Config.Writes.Should().Be(1);
     }
 
+    [Fact]
+    public async Task Reviewing_a_new_route_does_not_replace_the_stored_execution_credential()
+    {
+        var fixture = new Fixture();
+        fixture.Flows.Published = true;
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowRead, 7));
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowExecute, 7));
+        var old = fixture.Rule with { PublishedFlowVersionId = Guid.NewGuid(), ExecutionPrincipalId = "retained-owner", ExecutionCredentialId = "retained-credential" };
+        fixture.Config.Current = fixture.Config.Current with { Revision = 1, Rules = [old] };
+        var changed = old with { Revision = 2, PublishedFlowVersionId = fixture.Flows.VersionId, ExecutionPrincipalId = "submitted-owner", ExecutionCredentialId = null };
+
+        var unavailable = await Assert.ThrowsAsync<MonitoringApiException>(() => fixture.Api.SaveRuleAsync(7, old.RuleId, new(changed, 1, "Review replacement flow"), User, default));
+        Assert.Equal("monitoring_execution_authority_unavailable", unavailable.Code);
+        Assert.Equal(0, fixture.Config.Writes);
+
+        fixture.Flows.ExecutablePrincipal = old.ExecutionPrincipalId;
+        var result = await fixture.Api.SaveRuleAsync(7, old.RuleId, new(changed, 1, "Review replacement flow"), User, default);
+        var saved = Assert.Single(result.Rules);
+        Assert.Equal(old.ExecutionPrincipalId, saved.ExecutionPrincipalId);
+        Assert.Equal(old.ExecutionCredentialId, saved.ExecutionCredentialId);
+        Assert.Equal(old.EvaluationRevision, saved.EvaluationRevision);
+        Assert.Equal(OperatorId, fixture.Config.SavedRule!.OperatorId);
+    }
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(7, 0)]
@@ -331,6 +365,66 @@ public sealed partial class MonitoringApiTests
         Func<Task> replace = async () => await fixture.Api.SaveRuleAsync(7, changed.RuleId, new(changed, 2, "replace action"), renamingUser, default);
         (await replace.Should().ThrowAsync<MonitoringApiException>()).Which.StatusCode.Should().Be(403);
         fixture.Config.Writes.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Reviewed_follow_active_migration_checks_revisions_preserves_authority_and_can_resume()
+    {
+        var fixture = new Fixture();
+        var flows = fixture.Flows;
+        flows.Published = true;
+        flows.ActiveVersionId = Guid.NewGuid();
+        flows.ExecutablePrincipal = Guid.NewGuid().ToString("N");
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowRead, 7));
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowExecute, 7));
+        var legacy = fixture.Rule with { PublishedFlowVersionId = flows.VersionId,
+            ExecutionPrincipalId = flows.ExecutablePrincipal, ExecutionCredentialId = "approved-credential" };
+        fixture.Config.Current = fixture.Config.Current with { Revision = 4, Rules = [legacy] };
+
+        var preview = await fixture.Api.GetFlowBindingAsync(7, legacy.RuleId, User, default);
+        Assert.Equal(MonitoringFlowBindingPolicy.Pinned, preview.Policy);
+        Assert.Equal(flows.FlowId, preview.FlowId);
+        Assert.Equal(flows.VersionId, preview.EffectiveVersion!.PublishedFlowVersionId);
+        Assert.Equal(flows.ActiveVersionId, preview.ActiveVersion!.PublishedFlowVersionId);
+        Assert.True(preview.CanFollowActive);
+        var request = new MonitoringFollowActiveRequest(legacy.Revision, 4, flows.VersionId,
+            preview.ActiveVersion.PublishedFlowVersionId, "Approved route upgrade");
+
+        var foreign = await Assert.ThrowsAsync<MonitoringApiException>(() =>
+            fixture.Api.FollowActiveAsync(8, legacy.RuleId, request, User, default));
+        Assert.Equal(403, foreign.StatusCode);
+        var stale = await Assert.ThrowsAsync<MonitoringApiException>(() =>
+            fixture.Api.FollowActiveAsync(7, legacy.RuleId, request with { ExpectedActiveVersionId = Guid.NewGuid() }, User, default));
+        Assert.Equal("active_flow_version_conflict", stale.Code);
+        Assert.Equal(0, fixture.Config.Writes);
+
+        var migrated = await fixture.Api.FollowActiveAsync(7, legacy.RuleId, request, User, default);
+        var saved = Assert.Single(migrated.Rules);
+        saved.Should().BeEquivalentTo(legacy with { Revision = legacy.Revision + 1, PublishedFlowVersionId = null,
+            FollowActiveFlowId = flows.FlowId });
+        Assert.Equal(request.ExpectedActiveVersionId, fixture.Config.SavedRule!.ExpectedActiveFlowVersionId);
+        Assert.Equal(migrated.Revision, (await fixture.Api.FollowActiveAsync(7, legacy.RuleId, request, User, default)).Revision);
+        Assert.Equal(1, fixture.Config.Writes);
+
+        var oldWriter = saved with { Revision = saved.Revision + 1, FollowActiveFlowId = null, Name = "Edited by older client" };
+        var updated = await fixture.Api.SaveRuleAsync(7, saved.RuleId, new(oldWriter, migrated.Revision, "Rename rule"), User, default);
+        Assert.Equal(flows.FlowId, Assert.Single(updated.Rules).FollowActiveFlowId);
+    }
+
+    [Fact]
+    public async Task Newly_selected_active_flow_is_fenced_to_the_version_reviewed_by_the_server()
+    {
+        var fixture = new Fixture();
+        fixture.Flows.Published = true;
+        fixture.Flows.ActiveVersionId = Guid.NewGuid();
+        fixture.Flows.ExecutablePrincipal = OperatorId.ToString("N");
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowRead, 7));
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowExecute, 7));
+        var rule = fixture.Rule with { FollowActiveFlowId = fixture.Flows.FlowId };
+
+        await fixture.Api.SaveRuleAsync(7, rule.RuleId, new(rule, 0, "Approve Flow"), User, default);
+
+        Assert.Equal(fixture.Flows.ActiveVersionId, fixture.Config.SavedRule!.ExpectedActiveFlowVersionId);
     }
 
     [Fact]
@@ -582,13 +676,25 @@ public sealed partial class MonitoringApiTests
     private sealed class PublishedFlows : IMonitoringPublishedFlowProvider
     {
         public Guid VersionId { get; } = Guid.NewGuid();
+        public Guid FlowId { get; } = Guid.NewGuid();
+        public Guid? ActiveVersionId { get; set; }
         public bool Published { get; set; }
         public int PublishedCalls { get; private set; }
         public int ListCalls { get; private set; }
+        public string? ExecutablePrincipal { get; set; }
         public Task<bool> IsPublishedAsync(int tenantId, Guid versionId, CancellationToken cancellationToken)
-        { PublishedCalls++; return Task.FromResult(Published && tenantId == 7 && versionId == VersionId); }
+        { PublishedCalls++; return Task.FromResult(MatchesVersion(tenantId, versionId)); }
         public Task<ImmutableArray<MonitoringPublishedFlowDto>> ListPublishedAsync(int tenantId, int maximumCount, CancellationToken cancellationToken)
         { ListCalls++; return Task.FromResult<ImmutableArray<MonitoringPublishedFlowDto>>(Published && tenantId == 7 ? [new(VersionId, "Published immutable fixture", 1)] : []); }
+        public Task<bool> CanExecuteAsync(int tenantId, Guid flowVersionId, string principalId, string? credentialId, CancellationToken ct) =>
+            Task.FromResult(MatchesVersion(tenantId, flowVersionId) && principalId == ExecutablePrincipal);
+        public Task<Guid?> ResolveActiveAsync(int tenantId, Guid flowId, CancellationToken ct) =>
+            Task.FromResult(tenantId == 7 && Published && flowId == FlowId ? ActiveVersionId : null);
+        public Task<MonitoringPublishedFlowDto?> ReadVersionAsync(int tenantId, Guid versionId, CancellationToken ct) =>
+            Task.FromResult<MonitoringPublishedFlowDto?>(MatchesVersion(tenantId, versionId) ?
+                new(versionId, "Published immutable fixture", versionId == VersionId ? 1 : 2) { FlowId = FlowId } : null);
+        private bool MatchesVersion(int tenantId, Guid versionId) => Published && tenantId == 7 &&
+            (versionId == VersionId || versionId == ActiveVersionId);
     }
     private sealed class TenantCatalog : IMonitoringTenantCatalog
     { public Task<ImmutableArray<MonitoringTenantDto>> GetAsync(int[]? ids, int max, CancellationToken ct) => Task.FromResult<ImmutableArray<MonitoringTenantDto>>([new(7, "Tenant seven")]); }

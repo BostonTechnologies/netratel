@@ -33,6 +33,18 @@ public sealed class MonitoringRuleDraft
     public int RecoveryHoldSeconds { get; set; } = 30;
     public int FreshnessSeconds { get; set; } = 90;
     public Guid? PublishedFlowVersionId { get; set; }
+    public Guid? FollowActiveFlowId { get; set; }
+    public bool UseCurrentExecutionAuthority { get; set; }
+    public bool FlowBindingChanged => Original?.PublishedFlowVersionId != PublishedFlowVersionId || Original?.FollowActiveFlowId != FollowActiveFlowId;
+    public string FlowSelection
+    {
+        get => FollowActiveFlowId is { } flow ? $"active:{flow:D}" : PublishedFlowVersionId?.ToString("D") ?? "";
+        set
+        {
+            FollowActiveFlowId = value.StartsWith("active:", StringComparison.Ordinal) && Guid.TryParse(value.AsSpan(7), out var flow) ? flow : null;
+            PublishedFlowVersionId = Guid.TryParse(value, out var version) ? version : null;
+        }
+    }
     public string Reason { get; set; } = "";
     public bool ResetConfirmed { get; set; }
     public MonitoringRuleDto? Original { get; private set; }
@@ -58,6 +70,7 @@ public sealed class MonitoringRuleDraft
             draft.ExpectedStates = rule.Condition.ExpectedServiceStates.IsDefault ? [] : rule.Condition.ExpectedServiceStates.ToHashSet();
             draft.BreachHoldSeconds = (int)rule.BreachHold.TotalSeconds; draft.RecoveryHoldSeconds = (int)rule.RecoveryHold.TotalSeconds;
             draft.FreshnessSeconds = (int)rule.FreshnessBudget.TotalSeconds; draft.PublishedFlowVersionId = rule.PublishedFlowVersionId;
+            draft.FollowActiveFlowId = rule.FollowActiveFlowId;
         }
         draft._initial = draft.Signature();
         return draft;
@@ -93,9 +106,9 @@ public sealed class MonitoringRuleDraft
         var candidate = new MonitoringRuleDto(tenantId, RuleId, (Original?.Revision ?? 0) + 1, Original?.EvaluationRevision ?? 1,
             Name.Trim(), Enabled, Severity, targets, condition, TimeSpan.FromSeconds(BreachHoldSeconds), TimeSpan.FromSeconds(RecoveryHoldSeconds),
             TimeSpan.FromSeconds(FreshnessSeconds), PublishedFlowVersionId,
-            PublishedFlowVersionId == Original?.PublishedFlowVersionId ? Original?.ExecutionPrincipalId : null,
-            PublishedFlowVersionId == Original?.PublishedFlowVersionId ? Original?.ExecutionCredentialId : null,
-            AlertIfOffline, AlertIfOffline ? OfflineGraceSeconds : null);
+            PublishedFlowVersionId is not null || FollowActiveFlowId is not null ? Original?.ExecutionPrincipalId : null,
+            PublishedFlowVersionId is not null || FollowActiveFlowId is not null ? Original?.ExecutionCredentialId : null,
+            AlertIfOffline, AlertIfOffline ? OfflineGraceSeconds : null) { FollowActiveFlowId = FollowActiveFlowId };
         // The evaluator revision changes only through an explicitly acknowledged condition/scope reset.
         if (Original is not null && ValidForDefinition(candidate) &&
             MonitoringContractValidator.EvaluationFingerprint(candidate) != MonitoringContractValidator.EvaluationFingerprint(Original))
@@ -130,8 +143,9 @@ public sealed class MonitoringRuleDraft
                 return Invalid(ExpectedStates.Count == 0 ? nameof(ExpectedStates) : nameof(ResourceName), "Enter an exact stable service name and select its expected states for this platform.", out field);
             return Invalid(nameof(BreachThreshold), "Check the exact volume, units and thresholds. CPU breach must exceed recovery; disk breach must be below recovery.", out field);
         }
-        if (PublishedFlowVersionId is { } flow && !flows.Any(item => item.PublishedFlowVersionId == flow))
-            return Invalid(nameof(PublishedFlowVersionId), "Select a currently published flow version or Display only.", out field);
+        if (FlowBindingChanged && (PublishedFlowVersionId is { } version && !flows.Any(item => item.PublishedFlowVersionId == version) ||
+            FollowActiveFlowId is { } flow && !flows.Any(item => item.FlowId == flow)))
+            return Invalid(nameof(FlowSelection), "Select an available published flow or Display only.", out field);
         if (Original is not null && rule.EvaluationRevision != Original.EvaluationRevision && !ResetConfirmed)
             return Invalid(nameof(ResetConfirmed), "Confirm the condition/scope reset. Any active occurrence is suspended and a new full window is required.", out field);
         if (string.IsNullOrWhiteSpace(Reason) || Reason.Length > MonitoringLimits.MaximumReasonLength)
@@ -142,7 +156,7 @@ public sealed class MonitoringRuleDraft
     private static string Invalid(string name, string message, out string? field) { field = name; return message; }
 
     private static bool ValidForDefinition(MonitoringRuleDto rule) => MonitoringContractValidator.TryValidateRule(
-        rule with { PublishedFlowVersionId = null, ExecutionPrincipalId = null, ExecutionCredentialId = null }, out _);
+        rule with { PublishedFlowVersionId = null, FollowActiveFlowId = null, ExecutionPrincipalId = null, ExecutionCredentialId = null }, out _);
     private static string Lines(ImmutableArray<string> values) => values.IsDefault ? "" : string.Join("\n", values);
     private static ImmutableArray<string> Patterns(string value) => value.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToImmutableArray();
     private MonitoringDiskPolicyDto RawDiskPolicy() => new(Patterns(DiskIncludeMounts), Patterns(DiskExcludeMounts), Patterns(DiskIncludeFileSystems), Patterns(DiskExcludeFileSystems));
@@ -153,5 +167,5 @@ public sealed class MonitoringRuleDraft
         return MonitoringDiskPolicy.TryValidate(policy, out _) ? MonitoringDiskPolicy.Normalize(policy) : policy;
     }
     private string Signature() => JsonSerializer.Serialize(new { Name, Enabled, Severity, TargetMode, Agents = AgentIds.Order(), Groups = GroupIds.Order(), Metric, Unit,
-        BreachThreshold, RecoveryThreshold, ResourceName, DiskIncludeMounts, DiskExcludeMounts, DiskIncludeFileSystems, DiskExcludeFileSystems, Platform, States = ExpectedStates.Order(), BreachHoldSeconds, RecoveryHoldSeconds, FreshnessSeconds, PublishedFlowVersionId, AlertIfOffline, OfflineGraceSeconds });
+        BreachThreshold, RecoveryThreshold, ResourceName, DiskIncludeMounts, DiskExcludeMounts, DiskIncludeFileSystems, DiskExcludeFileSystems, Platform, States = ExpectedStates.Order(), BreachHoldSeconds, RecoveryHoldSeconds, FreshnessSeconds, FlowSelection, UseCurrentExecutionAuthority, AlertIfOffline, OfflineGraceSeconds });
 }

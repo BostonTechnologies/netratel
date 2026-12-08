@@ -61,9 +61,15 @@ A sequential per-client actor evaluates bounded state. PostgreSQL atomically fen
 
 Monitoring events have durable tenant-scoped reads and an atomic display mirror in existing notification storage. The reserved `NetRatel.Monitoring.` namespace is excluded from every legacy global notification query, mutation, retry processor and stream. Notification read/deletion is separate from alert acknowledgement or resolution.
 
-Rules without a validated immutable published flow remain display-only. The fallback published-flow provider returns an empty list and rejects selection. A real automation provider must validate exact flow authority; future occurrences pin the selected version and server-attributed configuring principal/credential. Existing occurrences retain their pinned definition. A local delivery key does not guarantee exactly-once external side effects.
+Choose **Follow active** when adding a Flow to a rule. The rule stores the tenant's stable Flow ID. When an alert is raised, the store records the active publication, approved execution identity and source event together. Later publications govern future occurrences. Choose **Pin a published version** to keep an intentional fixed binding. Rules without a Flow still raise alerts for display.
 
-A handed-off intent retains its real persisted flow run ID. Once the intent exceeds 15 minutes without a verified terminal outcome, the next claim records `DeliveryUnknown` with that same ID and removes it from dispatch claims. Bounded receipt polling continues to look up the existing run and can reconcile a verified terminal outcome, including after manual clear, disconnection or a newer occurrence. This lookup cannot enqueue another run. An interrupted handoff without a recorded run ID also remains explicit Unknown and uses exact event/version lookup to recover an already persisted outcome.
+A telemetry occurrence can retain authenticated evidence at admission. Its admitted delivery can continue after telemetry disconnect or natural recovery. Current rule eligibility, explicit clear, bypasses, agent revocation, execution authority and pairing still govern a fresh effect. Historical intents without that proof retain the live-evidence guard. A proven intent can retry a transient handoff error under the same event and version key. The handoff has an eight-attempt bound and a maximum age of 24 hours. The existing 15-minute handoff observation window remains in effect for legacy intents. Receipt reconciliation looks up the same run and receiver receipt after a cleared or ended occurrence.
+
+### Review an existing version pin
+
+Read the rule's binding with `GET /api/v2/tenants/{tenantId}/monitoring/rules/{ruleId}/flow-binding`. The response shows the persisted version's parent Flow ID, the effective version, the currently active version and the rule's approved execution identity. Leave deliberate pins in place. To adopt follow-active for the same Flow, submit `POST /api/v2/tenants/{tenantId}/monitoring/rules/{ruleId}/follow-active` with `expectedRuleRevision`, `expectedConfigurationRevision`, `expectedPinnedVersionId`, `expectedActiveVersionId` and the change `reason`. The CLI uses `flow-binding` and `follow-active`. MCP uses `flow_binding` and `follow_active`. A conflict requires a fresh review. Repeat an interrupted confirmation with the same reviewed body. Read back the binding and the unchanged evaluation revision. The prior version and identity remain in audit, and a reviewed rule edit can restore the original pin.
+
+Ordinary rule edits keep the existing execution principal and integration credential. To transfer execution to your current approved identity, open **Execution authority** in the rule editor and explicitly select the transfer option. The server checks the resulting route under that identity. Retain any existing principal or credential needed by admitted deliveries until its approved revocation or expiry.
 
 ## Historical metrics
 
@@ -378,9 +384,10 @@ and configuration revisions; increment the resource revision. Condition/target
 changes additionally increment evaluationRevision and require
 `resetPolicy:"SuspendOccurrenceAndRequireNewWindow"`. Renaming or changing only
 the selected flow retains evaluationRevision. Hold/freshness and authorization
-remain enforced. A published flow selection additionally needs `flow.read` and
-`flow.execute`; execution identity is always derived by the server. Read back
-configuration after saving, especially after an uncertain response.
+remain enforced. A Flow selection additionally needs `flow.read` and
+`flow.execute`. Provide `followActiveFlowId` for a logical binding or
+`publishedFlowVersionId` for a fixed pin. Read back configuration after saving,
+especially after an uncertain response.
 
 ## Management tables and alert investigation shortcuts
 

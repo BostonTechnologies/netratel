@@ -79,8 +79,15 @@ Use `netratel_sensors` to read sensor definitions, active alerts, or bounded sam
 Use `netratel_flows/support_groups` to search approved destinations through an
 authorized tenant connector. Use `set_support_group`, `validate_draft_routes`
 and `preview_draft_routes` for saved monitoring or execution-event drafts.
-`incident_deliveries` and `incident_delivery`
-read the tenant's action deliveries. `incident_deliveries_resolve` previews
+Use `validate` and `save_draft` with either Flow graph schema. Use `publish_v2`
+to publish a schema-two draft and `set_incident_connector` to stage a replacement
+at the reviewed connector and draft revisions. `connector_impact` enumerates
+authorized dependencies. `connector_readiness` reads persisted state,
+`test_incident_connector` probes the receiver, and `verify_incident_connector`
+persists verification with Write scope and confirmation. Use an OAuth user
+with tenant `integration.manage` for `connector_impact` and `verify_incident_connector`.
+`incident_deliveries` uses zero-based pages. `incident_delivery` reads one action
+and `incident_delivery_health` reads current route and backlog health. `incident_deliveries_resolve` previews
 and confirms up to 20 exact action deliveries and requires an allowed
 `AutomationWrite` policy, current `flow.execute` and `secret.use`, and the
 source-specific permissions. Clearing also requires `monitoring.clear`. The

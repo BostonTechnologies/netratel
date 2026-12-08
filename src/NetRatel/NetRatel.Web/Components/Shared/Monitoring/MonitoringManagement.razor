@@ -141,7 +141,14 @@
     private static string Condition(MonitoringRuleDto rule) => rule.Condition.Kind == MonitoringMetricKind.ServiceExpectedState
         ? $"{rule.Condition.ResourceName} · {rule.Condition.ServicePlatform} · expected {string.Join(", ", rule.Condition.ExpectedServiceStates)}"
         : $"{MetricLabel(rule.Condition.Kind)} · breach {rule.Condition.BreachThreshold}, recover {rule.Condition.RecoveryThreshold} {rule.Condition.Unit} · {rule.Condition.ResourceName ?? (rule.Condition.Kind == MonitoringMetricKind.CpuUsagePercent ? "CPU" : "All eligible disks")}";
-    private string Flow(MonitoringRuleDto rule) => rule.PublishedFlowVersionId is { } id ? Flows.FirstOrDefault(flow => flow.PublishedFlowVersionId == id)?.Name ?? "Unavailable published flow" : "Display only";
+    private string Flow(MonitoringRuleDto rule)
+    {
+        if (rule.FollowActiveFlowId is { } id)
+            return Flows.FirstOrDefault(flow => flow.FlowId == id) is { } active ? $"{active.Name} · active v{active.Version}" : "Active flow unavailable";
+        if (rule.PublishedFlowVersionId is { } version)
+            return Flows.FirstOrDefault(flow => flow.PublishedFlowVersionId == version) is { } pinned ? $"{pinned.Name} · pinned v{pinned.Version}" : "Pinned version";
+        return "Display only";
+    }
     private string Targets(MonitoringRuleDto rule) => rule.Targets.Mode == MonitoringTargetMode.AllEligible ? "All eligible clients" : $"{rule.Targets.AgentIds.Length} clients · " + string.Join(", ", rule.Targets.GroupIds.Select(id => Configuration.Groups.FirstOrDefault(group => group.GroupId == id)?.Name ?? "Removed group"));
     private int References(MonitoringGroupDto group) => Configuration.Rules.Count(rule => rule.Targets.GroupIds.Contains(group.GroupId));
     private string Scope(MonitoringBypassDto bypass) => $"Rule: {(bypass.RuleId is { } ruleId ? Configuration.Rules.FirstOrDefault(rule => rule.RuleId == ruleId)?.Name ?? "Removed rule" : "All")} · Group: {(bypass.GroupId is { } groupId ? Configuration.Groups.FirstOrDefault(group => group.GroupId == groupId)?.Name ?? "Removed group" : "All")} · Client: {(bypass.AgentId is { } agent ? ClientName(agent) : "All")} · Resource: {bypass.ResourceKey ?? "All"}";

@@ -34,6 +34,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         "job.manage" when Tool == "netratel_jobs" && Mutation => McpOperationAccessScope.Execute,
         "script.edit" when Mutation => McpOperationAccessScope.Write,
         "tenant.admin" => McpOperationAccessScope.Admin,
+        "integration.manage" when Mutation => McpOperationAccessScope.Write,
         "flow.delete" or "flow.edit" or "flow.publish" or "monitoring.manage" or "monitoring.ack" or
             "monitoring.clear" or "monitoring.bypass" => McpOperationAccessScope.Write,
         _ => McpOperationAccessScope.Observe
@@ -59,8 +60,11 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         ("netratel_ai", "create" or "archive") => ["telemetry.read"],
         ("netratel_ai", "send" or "respond" or "reconcile") => ["telemetry.read", "secret.use"],
         ("netratel_flows", "support_groups" or "incident_deliveries_resolve") => ["secret.use"],
-        ("netratel_flows", "test_incident_connector") => ["flow.execute", "secret.use"],
-        ("netratel_flows", "set_support_group") => ["flow.read", "secret.use"],
+        ("netratel_flows", "test_incident_connector" or "connector_readiness") => ["flow.execute", "secret.use"],
+        ("netratel_flows", "set_support_group" or "set_incident_connector") => ["flow.read", "secret.use"],
+        ("netratel_flows", "connector_impact") => ["flow.read"],
+        ("netratel_monitoring", "flow_binding") => ["flow.read"],
+        ("netratel_monitoring", "follow_active") => ["flow.read", "flow.execute"],
         ("netratel_secrets", "profiles") => ["secret.use", "execution.run-as"],
         ("netratel_jobs", "definition_link_script") => ["script.execute"],
         _ => []
@@ -189,6 +193,8 @@ public static class ManagedOperationCatalog
         new("netratel_monitoring", "published_flows", "monitoring.read", false, false),
         new("netratel_monitoring", "preview_targets", "monitoring.manage", false, false, typeof(MonitoringTargetPreviewRequest)),
         new("netratel_monitoring", "save_rule", "monitoring.manage", true, false, typeof(MonitoringRuleWriteDto), "ruleId"),
+        new("netratel_monitoring", "flow_binding", "monitoring.read", false, false, IdProperty: "ruleId"),
+        new("netratel_monitoring", "follow_active", "monitoring.manage", true, false, typeof(MonitoringFollowActiveRequest), "ruleId"),
         new("netratel_monitoring", "save_group", "monitoring.manage", true, false, typeof(MonitoringGroupWriteDto), "groupId"),
         new("netratel_monitoring", "delete_rule", "monitoring.manage", true, false, typeof(MonitoringDeleteDto), "ruleId"),
         new("netratel_monitoring", "delete_group", "monitoring.manage", true, false, typeof(MonitoringDeleteDto), "groupId"),
@@ -204,10 +210,15 @@ public static class ManagedOperationCatalog
         new("netratel_flows", "connectors", "flow.read", false, false),
         new("netratel_flows", "support_groups", "flow.read", false, false, typeof(RatelDeskSupportGroupQuery), "connectorId"),
         new("netratel_flows", "test_incident_connector", "flow.read", false, false, IdProperty: "connectorId"),
+        new("netratel_flows", "connector_readiness", "flow.read", false, false, IdProperty: "connectorId"),
+        new("netratel_flows", "connector_impact", "integration.manage", false, false, IdProperty: "connectorId"),
+        new("netratel_flows", "verify_incident_connector", "integration.manage", true, false, typeof(RatelDeskReadinessVerificationRequest), "connectorId"),
         new("netratel_flows", "incident_deliveries", "flow.read", false, false, typeof(IncidentDeliveryQuery)),
+        new("netratel_flows", "incident_delivery_health", "flow.read", false, false),
         new("netratel_flows", "incident_delivery", "flow.read", false, false, typeof(IncidentDeliveryId)),
         new("netratel_flows", "incident_deliveries_resolve", "flow.execute", true, false, typeof(IncidentDeliveryResolutionRequest)),
         new("netratel_flows", "set_support_group", "flow.edit", true, false, typeof(FlowIncidentSupportGroupRequest), "flowId"),
+        new("netratel_flows", "set_incident_connector", "flow.edit", true, false, typeof(FlowIncidentConnectorRequest), "flowId"),
         new("netratel_flows", "validate_draft_routes", "flow.read", false, false, IdProperty: "flowId"),
         new("netratel_flows", "preview_draft_routes", "flow.read", false, false, typeof(FlowDraftRoutePreviewRequest), "flowId"),
         new("netratel_flows", "publish_v2", "flow.publish", true, false, typeof(FlowRevisionRequest), "flowId"),
@@ -306,8 +317,11 @@ public static class ManagedOperationCatalog
                     FlowSaveDraftRequest save => save.Graph,
                     _ => null
                 };
-                if (descriptor.Tool == "netratel_flows" && flowGraph is not null && flowGraph.SchemaVersion != FlowLimits.SchemaVersion)
-                    return Invalid("Existing managed Flows operations require graph schema one; this graph schema is unsupported.", out error);
+                if (flowGraph is not null && flowGraph.SchemaVersion != FlowLimits.SchemaVersion &&
+                    !(flowGraph.SchemaVersion == FlowGraphV2Limits.SchemaVersion && descriptor.Operation is "validate" or "save_draft"))
+                    return Invalid("This operation does not support the supplied Flow graph schema.", out error);
+                if (body is RatelDeskReadinessVerificationRequest { ExpectedRevision: <= 0 })
+                    return Invalid("expectedRevision must be positive.", out error);
             }
             catch (JsonException)
             {

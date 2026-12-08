@@ -74,6 +74,15 @@ public sealed partial class IntegrationSetupTransactionTests
             var target = McpOperationTargetCatalog.Find(operation.ToolName, operation.OperationName);
             Assert.NotNull(target);
             var scope = scopes.FirstOrDefault(s => s.Value.Any(op => op.ToolName == operation.ToolName && op.OperationName == operation.OperationName));
+            if (key is "netratel_flows/connector_impact" or "netratel_flows/verify_incident_connector")
+            {
+                Assert.Equal(NetRatelPermissions.IntegrationManagement,
+                    McpLocalOperationAuthorizationCatalog.RequiredPermission(operation.ToolName, operation.OperationName));
+                Assert.DoesNotContain(NetRatelPermissions.IntegrationManagement, all);
+                Assert.Null(scope.Value);
+                Assert.DoesNotContain(policies, policy => policy.Operations?.Contains(key) == true);
+                continue;
+            }
             Assert.NotNull(scope.Value);
             var descriptor = McpOperatorOperationCatalog.Find(operation.ToolName, operation.OperationName)!;
             var policy = Assert.Single(policies.Where(p => p.TenantId == scope.Key));

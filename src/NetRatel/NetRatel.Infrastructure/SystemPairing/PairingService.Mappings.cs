@@ -7,6 +7,7 @@ using NetRatel.Shared.ServiceIdentity;
 using NetRatel.Shared.SystemPairing;
 using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Application.RatelDesk;
+using NetRatel.Infrastructure.RatelDesk;
 namespace NetRatel.Infrastructure.SystemPairing;
 public sealed partial class PairingService
 {
@@ -184,9 +185,22 @@ public sealed partial class PairingService
             return;
         }
         var peer = Read<PairingMetadata>(pair.PeerMetadataJson);
-        var config = new RatelDeskConnectorConfiguration(mapping.Name, peer.ApiOrigin, mapping.RatelDeskOrganizationId, mapping.RatelDeskCustomerId!, null, [], new(), true);
-        var state = new RatelDeskConnectorState(mapping.Id, tenant, (existing?.Revision ?? 0) + 1, (existing?.RowVersion ?? 0) + 1, row.AdministratorId,
-            config, null, 0, new(RatelDeskAuthenticationMode.PairedSystem, mapping.Id.ToString("D")), null);
+        var authentication = new RatelDeskConnectorAuthentication(RatelDeskAuthenticationMode.PairedSystem, mapping.Id.ToString("D"));
+        var sameDestination = existing is not null && existing.Authentication == authentication && existing.Configuration.Origin == peer.ApiOrigin &&
+            existing.Configuration.OrganizationId == mapping.RatelDeskOrganizationId && existing.Configuration.CustomerId == mapping.RatelDeskCustomerId;
+        var config = sameDestination ? existing!.Configuration with { Name = mapping.Name } : new RatelDeskConnectorConfiguration(
+            mapping.Name, peer.ApiOrigin, mapping.RatelDeskOrganizationId, mapping.RatelDeskCustomerId!, null, [], new(), existing?.Configuration.Enabled ?? true);
+        var previous = existing?.Readiness?.Peer;
+        var outbound = row.ProtectedOutboundCredential is null ? null :
+            Read<PairingBusinessCredential>(Unprotect(row.Id + "/outbound-business", row.ProtectedOutboundCredential));
+        var equivalent = sameDestination && existing!.OwnerPrincipalId == row.AdministratorId && outbound is not null &&
+            previous is { SemanticGrantHash: { } grant } && previous.ReceiverInstanceId == peer.ReceiverInstanceId &&
+            grant == PairingRatelDeskBindingResolver.SemanticGrant(mapping, peer.InstallationId, pair.AdministratorId, row.AdministratorId, outbound);
+        var credentialChanged = outbound is not null && (existing is null || previous is not null &&
+            (previous.ClientId != outbound.ClientId || previous.LinkRevision != row.Revision));
+        var state = new RatelDeskConnectorState(mapping.Id, tenant, equivalent ? existing!.Revision : checked((existing?.Revision ?? 0) + 1),
+            checked((existing?.RowVersion ?? 0) + 1), row.AdministratorId, config, existing?.ProtectedCredential,
+            checked((existing?.CredentialRevision ?? 0) + (credentialChanged ? 1 : 0)), authentication, equivalent ? existing!.Readiness : null);
         if (!await connectors.SaveAsync(state, existing?.RowVersion ?? 0, ct)) throw new PairingException(409, "connector-revision-conflict", "The Flow connector changed while this mapping was saved. Retry the same connection.");
     }
     public async Task<PairingTestResult> ReceiveTestAsync(SystemPairRecord pair, Guid id, CancellationToken ct, bool includeQueueRouting = false)
@@ -209,7 +223,8 @@ public sealed partial class PairingService
             await RequireUnchangedAsync(pair, id, row.OperationId, row.Revision, ct);
             if (!validation.AutomaticDeliveryAvailable)
             {
-                await db.Set<PairingConnectionRecord>().Where(x => x.Id == id && x.DeletedAtUtc == null && x.OperationId == row.OperationId && x.Revision == row.Revision).ExecuteUpdateAsync(x => x.SetProperty(y => y.Active, false), ct);
+                // A readiness diagnostic leaves the approved mapping available for recovery.
+                // Save handles activation failure, and each business request checks current grants.
                 return new(false, validation.Diagnostic is { } diagnostic && PairingReadinessDiagnostics.IsValid(diagnostic)
                     ? PairingReadinessDiagnostics.Describe(diagnostic)
                     : "The saved incident receiver could not be validated. Check the server reference, then retry this connection.",

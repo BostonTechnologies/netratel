@@ -715,13 +715,26 @@ Use `flows set-support-group` with `--tenant-id`, `--flow-id` and a body contain
 to use Main Queue. Confirm with `--confirm`. This updates one action in a saved
 monitoring or execution-event draft. Use `validate-draft-routes` to validate it or
 `preview-draft-routes` with one synthetic `alert` or execution `input` to simulate it.
-Use `publish` for schema-one monitoring drafts. Schema-two drafts use
-`clone-v2`, `publish-v2` and `set-enabled-v2`.
+`validate` and `save-draft` accept both graph schemas. Use `publish` for
+schema-one drafts. Schema-two drafts use `clone-v2`, `publish-v2` and
+`set-enabled-v2`. `set-incident-connector` stages a replacement for one action
+using the reviewed draft and connector revisions. Use `connector-impact` to
+preview dependent publications, monitoring rules, sensors and deliveries.
 
-Use `test-incident-connector --tenant-id 7 --connector-id <uuid>` to verify a
-connector under current Flow read, execution and secret-use permissions.
-An administrator can refresh persisted readiness using the connector's
-management page.
+Use `test-incident-connector --tenant-id 7 --connector-id <uuid>` to probe a
+connector under Flow read, execution and secret-use permissions. Use
+`connector-readiness` for the saved result and `verify-incident-connector`
+with `--body '{"expectedRevision":4}' --confirm` to refresh it. For
+`connector-impact` and `verify-incident-connector`, use an OAuth user with
+`integration.manage` in the selected tenant.
+
+`incident-deliveries` uses zero-based `page` with `pageSize` 20, 50 or 100.
+`incident-delivery-health` returns the tenant's action backlog, readiness and
+blocked monitoring routes. `netratel monitoring flow-binding` reads the active
+and effective versions plus approved authority for `--rule-id`. Review this
+response before calling `netratel monitoring follow-active`. Supply both
+reviewed version IDs, the rule and configuration revisions, and the reason in
+`--body-file`. Confirm the same request with `--confirm`.
 Use `incident-delivery` with `{"runId":"…","actionId":"…"}` as its body to
 read one delivery and its audit. For a resolution, save a request in
 `delivery-review.json` using the action IDs in that response. Include a stable

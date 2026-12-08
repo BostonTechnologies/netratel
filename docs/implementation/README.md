@@ -14,6 +14,7 @@ These documents include current architecture/development guidance and dated impl
 - [Documentation move map](documentation-move-map.md)
 - [Local-first endpoint and permission inventory](local-first-endpoint-permissions.md)
 - [Local-first implementation progress](local-first-progress.md)
+- [Monitoring incident delivery implementation](monitoring-incident-delivery-1053.md)
 - [rc.3 post-review progress](rc3-post-review-progress.md)
 - [rc.5 PostgreSQL and account UX enhancement progress](rc5-enhancement-progress.md)
 - [Theme first-paint contract](theme-first-paint.md)

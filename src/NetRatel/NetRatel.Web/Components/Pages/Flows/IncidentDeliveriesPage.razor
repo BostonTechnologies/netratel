@@ -33,6 +33,38 @@
     }
     @if (_tenant > 0)
     {
+        @if (_health is { } health)
+        {
+            <div class="delivery-toolbar" aria-label="Tenant incident delivery health">
+                <MudChip T="string" Size="Size.Small">@health.Outstanding outstanding</MudChip>
+                <MudChip T="string" Size="Size.Small">@health.AutomaticRetry retrying</MudChip>
+                <MudChip T="string" Size="Size.Small">@health.Uncertain uncertain</MudChip>
+                <MudChip T="string" Size="Size.Small">@health.PendingActions pending actions</MudChip>
+                @if (health.OldestPendingAtUtc is { } oldest)
+                { <MudText Typo="Typo.caption">Oldest pending @Age(oldest)</MudText> }
+            </div>
+            <details class="mb-2">
+                <summary>Route health · @health.BlockedMonitoringRoutes blocked monitoring rules</summary>
+                <dl class="delivery-details">
+                    <dt>Last successful delivery</dt><dd>@Time(health.LastDeliveryAtUtc)</dd>
+                    <dt>Last verified receipt</dt><dd>@Time(health.LastVerifiedReceiptAtUtc)</dd>
+                    <dt>Last connector verification</dt><dd>@Time(health.LastConnectorVerificationAtUtc)</dd>
+                </dl>
+                @if (health.BlockedRoutes.Count > 0)
+                {
+                    <ul class="delivery-audit">
+                        @foreach (var route in health.BlockedRoutes)
+                        {
+                            <li>@route.RuleName · @route.Code
+                                @if (route.EffectiveVersionId is { } effective)
+                                { <MudLink Href="@($"/flows?tenantId={_tenant}&version={effective:D}")">v@(route.EffectiveVersionNumber)</MudLink> }
+                            </li>
+                        }
+                    </ul>
+                }
+            </details>
+        }
+        @if (_healthUnavailable) { <MudText Typo="Typo.caption" role="status">Current route health is unavailable. Refresh to try again.</MudText> }
         <section aria-label="Delivery filters and actions" class="delivery-toolbar">
             <MudTextField T="string" Label="Search deliveries" Value="_search" ValueChanged="SearchAsync"
                           MaxLength="@IncidentDeliveryLimits.MaximumSearchLength" Variant="Variant.Outlined"
@@ -103,7 +135,7 @@
                 </MudTd>
                 <MudTd DataLabel="Flow">
                     <strong>@context.FlowName</strong>
-                    <span class="delivery-sub">Published v@context.FlowVersion · current v@context.CurrentPublishedVersion · draft rev @context.DraftRevision</span>
+                    <span class="delivery-sub">Published v@(context.FlowVersion) · current v@(context.CurrentPublishedVersion) · draft rev @context.DraftRevision</span>
                     <MudLink Typo="Typo.caption" Href="@($"/flows?tenantId={_tenant}&run={context.Id.RunId:D}")">Run @Short(context.Id.RunId)</MudLink>
                     <span class="delivery-sub">Action @Short(context.Id.ActionId)</span>
                 </MudTd>
@@ -129,7 +161,7 @@
                         <MudTooltip Text="View failure and audit"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Info" aria-label="View failure and audit" OnClick="() => DetailsAsync(context.Id)" /></MudTooltip>
                         <MudTooltip Text="Edit flow draft"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" aria-label="Edit flow draft" Href="@($"/flows?tenantId={_tenant}&draftId={context.FlowId:D}")" /></MudTooltip>
                         <MudTooltip Text="Manage system connections"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.SettingsEthernet" aria-label="Manage system connections" Href="@($"/account/integration-credentials?tab=connections&tenant_id={_tenant}")" /></MudTooltip>
-                        <MudTooltip Text="Test current connector"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.HealthAndSafety" aria-label="Test current connector" Disabled="@(_busy || context.CurrentRevision is null)" OnClick="() => TestAsync(context.ConnectorId)" /></MudTooltip>
+                        <MudTooltip Text="Probe current connector"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.HealthAndSafety" aria-label="Probe current connector" Disabled="@(_busy || context.CurrentRevision is null)" OnClick="() => ProbeAsync(context.ConnectorId)" /></MudTooltip>
                         @if (_page?.CanResolve == true && IsEligible(context))
                         {
                             <MudTooltip Text="Retry or reconcile delivery"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Replay" aria-label="Retry or reconcile delivery" OnClick="() => ReviewAsync(IncidentDeliveryDecision.Retry, [context.Id])" Disabled="_busy" /></MudTooltip>
@@ -241,9 +273,12 @@
     private static readonly DialogOptions DialogOptions = new() { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true };
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _listRequest;
+    private CancellationTokenSource? _healthRequest;
     private IReadOnlyList<FlowTenantAccessDto> _tenants = [];
     private IReadOnlyList<FlowConnectorReferenceDto> _connectors = [];
     private IncidentDeliveryPageDto? _page;
+    private IncidentDeliveryHealthDto? _health;
+    private bool _healthUnavailable;
     private IncidentDeliveryDetailsDto? _detail;
     private IncidentDeliveryResolutionRequest? _plan;
     private IncidentDeliveryItemOutcome[] _outcomes = [];
@@ -275,9 +310,11 @@
         var selected = RequestedTenant is { } tenant ? _tenants.FirstOrDefault(item => item.TenantId == tenant) : _tenants.FirstOrDefault();
         if (selected?.TenantId == _tenant) return;
         _listRequest?.Cancel();
-        _page = null; _detail = null; _operation = null; _notice = null; _connectorFilter = null;
+        _healthRequest?.Cancel();
+        _page = null; _detail = null; _operation = null; _notice = null; _connectorFilter = null; _health = null; _healthUnavailable = false;
         _tenant = selected?.TenantId ?? 0;
-        await ResetPageAsync();
+        _index = 0;
+        await RefreshAsync();
     }
 
     private void ChangeTenant(int tenant) => Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("tenantId", tenant));
@@ -285,12 +322,30 @@
     private Task ChangeFilterAsync(IncidentDeliveryFilter filter) { _filter = filter; return ResetPageAsync(); }
     private Task ChangeSizeAsync(int size) { _pageSize = size; return ResetPageAsync(); }
     private Task ToggleSortAsync() { _oldestFirst = !_oldestFirst; return ResetPageAsync(); }
-    private Task ResetPageAsync() { _index = 0; return RefreshAsync(); }
-    private Task PageAsync(int offset) { _index += offset; return RefreshAsync(); }
+    private Task ResetPageAsync() { _index = 0; return RefreshListAsync(); }
+    private Task PageAsync(int offset) { _index += offset; return RefreshListAsync(); }
     private Task ClearConnectorFilterAsync() { _connectorFilter = null; return ResetPageAsync(); }
     private Task FilterConnectorAsync() { _connectorFilter = _detail?.Delivery.ConnectorId; _detail = null; return ResetPageAsync(); }
 
-    private async Task RefreshAsync()
+    private Task RefreshAsync() => Task.WhenAll(RefreshListAsync(), RefreshHealthAsync());
+
+    private async Task RefreshHealthAsync()
+    {
+        if (_tenant <= 0) return;
+        _healthRequest?.Cancel();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _healthRequest = request;
+        try
+        {
+            var health = await SendAsync<IncidentDeliveryHealthDto>(HttpMethod.Get, $"{Root}/health", null, request.Token);
+            if (!request.IsCancellationRequested) { _health = health; _healthUnavailable = false; }
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
+        catch (HttpRequestException) { if (!request.IsCancellationRequested) { _health = null; _healthUnavailable = true; } }
+        finally { if (ReferenceEquals(request, _healthRequest)) _healthRequest = null; }
+    }
+
+    private async Task RefreshListAsync()
     {
         if (_tenant <= 0) return;
         _listRequest?.Cancel();
@@ -341,17 +396,18 @@
 
     private void DetailVisibility(bool visible) { if (!visible) _detail = null; }
 
-    private async Task TestAsync(Guid id)
+    private async Task ProbeAsync(Guid id)
     {
+        var tenant = _tenant;
         _busy = true;
         try
         {
-            var result = await SendAsync<RatelDeskConnectionTestResult>(HttpMethod.Post,
-                $"/api/v2/tenants/{_tenant}/connectors/rateldesk/{id:D}/connection-test", null, _lifetime.Token);
-            _notice = $"Connector test · {result.Code} {result.QueueRouting?.Description}".TrimEnd();
-            await RefreshAsync();
+            var result = await SendAsync<RatelDeskConnectionTestResult>(HttpMethod.Get,
+                $"/api/v1/tenants/{tenant}/flows/connectors/{id:D}/verification", null, _lifetime.Token);
+            if (_tenant == tenant) _notice = $"Connector probe · {result.Code} {result.QueueRouting?.Description}".TrimEnd();
         }
-        catch (HttpRequestException) { _notice = "The connection test is unavailable. Check your connector management permission."; }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+        catch (HttpRequestException) { if (_tenant == tenant) _notice = "The connector probe is unavailable. Check your connector execution permission."; }
         finally { _busy = false; }
     }
 
@@ -435,6 +491,11 @@
     private static bool IsEligible(IncidentDeliveryRowDto row) => row.DeliveryStatus is FlowActionStatus.Failed or FlowActionStatus.DeliveryUnknown &&
         row.Resolution is null or IncidentDeliveryResolution.RetryFailed;
     private static string Time(DateTimeOffset? at) => at?.ToUniversalTime().ToString("dd MMM yyyy HH:mm 'UTC'") ?? "—";
+    private static string Age(DateTimeOffset at)
+    {
+        var age = DateTimeOffset.UtcNow - at;
+        return age.TotalHours >= 1 ? $"{(int)age.TotalHours}h {age.Minutes}m" : $"{Math.Max(0, (int)age.TotalMinutes)}m";
+    }
     private static string Short(Guid id) => id.ToString("D")[..8];
     private static string Binding(IncidentDeliveryBinding binding) =>
         $"{binding.Name ?? binding.Connector.Id.ToString("D")} · rev {binding.Connector.Revision} · {binding.OrganizationId ?? "—"} / {binding.CustomerId ?? "—"} · {binding.SupportGroup?.Name ?? "Main Queue"}";
@@ -450,7 +511,14 @@
         IncidentDeliveryResolution.Recovered => "Recovered",
         IncidentDeliveryResolution.Discarded => row.DeliveryUncertain ? "Discarded · delivery uncertain" : "Discarded",
         IncidentDeliveryResolution.Cleared => "Discarded · alert cleared",
-        _ => row.DeliveryStatus == FlowActionStatus.RetryWaiting ? "Automatic retry" : row.DeliveryUncertain ? "Delivery uncertain" : "Failed"
+        _ => row.DeliveryStatus switch
+        {
+            FlowActionStatus.Pending => "Pending",
+            FlowActionStatus.Dispatching => "Delivering",
+            FlowActionStatus.RetryWaiting => "Automatic retry",
+            FlowActionStatus.Succeeded => "Delivered",
+            _ => row.DeliveryUncertain ? "Delivery uncertain" : "Failed"
+        }
     };
 
     public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); }

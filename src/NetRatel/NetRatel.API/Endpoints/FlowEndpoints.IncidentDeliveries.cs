@@ -12,9 +12,30 @@ public static partial class FlowEndpoints
     {
         var deliveries = group.MapGroup("/incident-deliveries");
         deliveries.MapGet("", ListIncidentDeliveriesAsync).Produces<IncidentDeliveryPageDto>();
+        deliveries.MapGet("/health", IncidentDeliveryHealthAsync).Produces<IncidentDeliveryHealthDto>();
         deliveries.MapGet("/{runId:guid}/{actionId:guid}", IncidentDeliveryDetailAsync).Produces<IncidentDeliveryDetailsDto>();
         deliveries.MapPost("/preview", PreviewIncidentDeliveriesAsync).Produces<IncidentDeliveryItemOutcome[]>();
         deliveries.MapPost("/resolve", ResolveIncidentDeliveriesAsync).Produces<IncidentDeliveryItemOutcome[]>();
+    }
+
+    internal static async Task<IResult> IncidentDeliveryHealthAsync(int tenantId, HttpContext http, IEffectiveAccessService access,
+        OrchestratorDbContext db, [FromServices] IncidentDeliveryQueries queries, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowRead, http, access, db, ct);
+        if (denied is not null) return denied;
+        var health = await queries.HealthAsync(tenantId, http.User, ct);
+        return health is null ? Results.Forbid() : Results.Ok(health);
+    }
+
+    internal static async Task<IResult> IncidentConnectorImpactAsync(int tenantId, Guid connectorId, HttpContext http, IEffectiveAccessService access,
+        OrchestratorDbContext db, [FromServices] IncidentDeliveryQueries queries, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        var denied = await AdmitAsync(tenantId, NetRatelPermissions.IntegrationManagement, http, access, db, ct);
+        if (denied is not null) return denied;
+        var impact = await queries.ConnectorImpactAsync(tenantId, connectorId, http.User, ct);
+        return impact is null ? Results.NotFound() : Results.Ok(impact);
     }
 
     internal static async Task<IResult> ListIncidentDeliveriesAsync(int tenantId, IncidentDeliveryFilter? filter, string? search,

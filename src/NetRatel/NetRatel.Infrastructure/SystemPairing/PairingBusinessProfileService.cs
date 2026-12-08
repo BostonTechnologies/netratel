@@ -7,7 +7,10 @@ using NetRatel.Shared.SystemPairing;
 namespace NetRatel.Infrastructure.SystemPairing;
 public sealed record PairingBusinessProfile(Guid MappingId, long Revision, string AuthorityHash,
     PairingMapping Mapping, PairingMetadata Peer, PairingBusinessCredential Credential,
-    string AdministratorId, long PairRevision);
+    string AdministratorId, long PairRevision)
+{
+    public string? PairAdministratorId { get; init; }
+}
 public sealed record PairingCallbackAuthorization(string CallbackUrl, string BearerToken);
 public sealed class PairingBusinessProfileService(OrchestratorDbContext db, IDataProtectionProvider protection,
     PairingAuthority authority, InstallationIdentityStore identities, PairingTransport transport,
@@ -32,7 +35,8 @@ public sealed class PairingBusinessProfileService(OrchestratorDbContext db, IDat
         var installed = await identities.GetAsync(ct);
         if (!PairingTransport.ScopesAllowed(credential.Scopes, scope) || (mapping.CreateIncidents ? credential.SourceInstanceId != installed.SourceInstanceId!.Value.ToString("D") || credential.SourceNamespaceId != mappingId : credential.SourceInstanceId is not null || credential.SourceNamespaceId is not null) || credential.TokenEndpoint != peer.ApiOrigin + "/connect/token")
             throw new PairingException(403, "connection-credential-mismatch", "The business credential differs from the saved mapping and producer identity.");
-        return new(id, row.Revision, PairingService.Hash(row.MappingJson), mapping, peer, credential, row.AdministratorId, pair.Revision);
+        return new(id, row.Revision, PairingService.Hash(row.MappingJson), mapping, peer, credential, row.AdministratorId, pair.Revision)
+        { PairAdministratorId = pair.AdministratorId };
     }
     public async Task<string> GetAccessTokenAsync(PairingBusinessProfile profile, string scope, CancellationToken ct, bool reuseReceiverToken = false)
     {

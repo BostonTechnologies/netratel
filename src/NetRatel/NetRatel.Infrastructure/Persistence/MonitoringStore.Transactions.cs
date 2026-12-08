@@ -44,12 +44,13 @@ public sealed partial class MonitoringStore
                 throw new ArgumentException("invalid_unchanged_state");
             return new(MonitoringStoreWriteDisposition.Stored, result.State);
         }
+        result = await ResolveRaisedFlowAsync(db, result, cancellationToken).ConfigureAwait(false);
         result = await AttributeClientIdentityAsync(db, scope.ServiceProvider, result, current, cancellationToken).ConfigureAwait(false);
         try
         {
             if (request.ExpectedEvidenceFence is { } mutationFence && !await CheckEpochAsync(db, mutationFence, cancellationToken).ConfigureAwait(false))
                 return new(MonitoringStoreWriteDisposition.StaleEvidence, null);
-            await ApplyEvaluationAsync(db, result, request.ExpectedConfigurationRevision, cancellationToken).ConfigureAwait(false);
+            await ApplyEvaluationAsync(db, result, request.ExpectedConfigurationRevision, cancellationToken, request.ExpectedEvidenceFence).ConfigureAwait(false);
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             if (request.ExpectedEvidenceFence is { } commitFence && !await CheckEpochAsync(db, commitFence, cancellationToken).ConfigureAwait(false))
                 return new(MonitoringStoreWriteDisposition.StaleEvidence, null);
@@ -63,6 +64,24 @@ public sealed partial class MonitoringStore
             await transaction.DisposeAsync().ConfigureAwait(false);
             return new(MonitoringStoreWriteDisposition.Conflict, await LoadSeriesAsync(result.State.Series, cancellationToken).ConfigureAwait(false));
         }
+    }
+
+    private async Task<MonitoringEvaluationResult> ResolveRaisedFlowAsync(OrchestratorDbContext db,
+        MonitoringEvaluationResult result, CancellationToken ct)
+    {
+        if (result.State.Occurrence is not { PinnedRule.FollowActiveFlowId: { } flowId } raised ||
+            !result.Events.Any(item => item.EventId == raised.RaisedEventId && item.Kind == MonitoringEventKind.AlertRaised))
+            return result;
+
+        // One PostgreSQL statement observes the committed active pointer and its matching
+        // immutable version. The occurrence transaction stores that exact choice with its intent.
+        var tenant = result.State.Series.TenantId;
+        var version = await (from flow in db.FlowDefinitions.AsNoTracking()
+            join candidate in db.FlowVersions.AsNoTracking() on new { flow.TenantId, FlowId = flow.Id, VersionId = flow.PublishedVersionId }
+                equals new { candidate.TenantId, candidate.FlowId, VersionId = (Guid?)candidate.Id }
+            where flow.TenantId == tenant && flow.Id == flowId && flow.Enabled && flow.DeletedAtUtc == null
+            select (Guid?)candidate.Id).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        return _evaluator.PinRaisedFlow(result, version);
     }
 
     private static async Task<MonitoringEvaluationResult> AttributeClientIdentityAsync(OrchestratorDbContext db, IServiceProvider services,
@@ -215,7 +234,8 @@ public sealed partial class MonitoringStore
             throw new ArgumentException("invalid_evidence_fence");
     }
 
-    private async Task ApplyEvaluationAsync(OrchestratorDbContext db, MonitoringEvaluationResult result, ulong configRevision, CancellationToken ct)
+    private async Task ApplyEvaluationAsync(OrchestratorDbContext db, MonitoringEvaluationResult result, ulong configRevision,
+        CancellationToken ct, MonitoringEvidenceFence? admittedBy = null)
     {
         var state = result.State;
         if (MonitoringOfflinePresentation.IsSeries(state.Series))
@@ -274,8 +294,17 @@ public sealed partial class MonitoringStore
             if (intent.Series != state.Series || intent.OccurrenceId != state.Occurrence?.OccurrenceId || intent.EventId != state.Occurrence.RaisedEventId ||
                 intent.PublishedFlowVersionId != state.Occurrence.PinnedRule.PublishedFlowVersionId || intent.StableFlowDispatchKey.Length > 256)
                 throw new ArgumentException("invalid_outbox_identity");
+            // Proof originates only from CommitAsync after it locks the exact accepted registration.
+            // Suppressed occurrences can acquire proof when a fresh authenticated observation releases them.
+            MonitoringEvidenceAdmission? admission = null;
+            if (admittedBy is { } fence && fence.Client == new ClientKey(state.Series.TenantId, state.Series.AgentId) &&
+                state.Series.Sensor is null && !MonitoringOfflinePresentation.IsSeries(state.Series) && !state.Suppressed &&
+                state.LatestEvidence is { } evidence && evidence.Cursor.ConnectionEpoch == fence.ConnectionEpoch && state.Cursor == evidence.Cursor &&
+                _evaluator.CanDispatch(state, state.Occurrence.PinnedRule, intent, fence.EvidenceStreamId, []))
+                admission = new(fence.ConnectionId, fence.EvidenceStreamId, fence.RegistrationOrdinal, evidence.Cursor);
             db.MonitoringFlowOutbox.Add(new() { OutboxId = Guid.NewGuid(), TenantId = state.Series.TenantId, OccurrenceId = intent.OccurrenceId,
-                EventId = intent.EventId, StableFlowDispatchKey = intent.StableFlowDispatchKey, IntentJson = Serialize(intent), CreatedAtUtc = now, Status = MonitoringOutboxStatus.Pending });
+                EventId = intent.EventId, StableFlowDispatchKey = intent.StableFlowDispatchKey,
+                IntentJson = Serialize(intent with { EvidenceAdmission = admission }), CreatedAtUtc = now, Status = MonitoringOutboxStatus.Pending });
         }
         foreach (var audit in result.Audits)
         {
@@ -287,7 +316,9 @@ public sealed partial class MonitoringStore
         if (state.Occurrence is { EndedAtUtc: not null } ended)
         {
             // Leased means started/possibly started and remains fenced for receipt/outcome reconciliation.
-            await db.MonitoringFlowOutbox.Where(item => item.TenantId == state.Series.TenantId && item.OccurrenceId == ended.OccurrenceId && item.Status == MonitoringOutboxStatus.Pending && item.FlowRunId == null && item.Attempts == 0)
+            await db.MonitoringFlowOutbox.Where(item => item.TenantId == state.Series.TenantId && item.OccurrenceId == ended.OccurrenceId &&
+                    item.Status == MonitoringOutboxStatus.Pending && item.FlowRunId == null && item.Attempts == 0 &&
+                    (ended.ClosureDisposition != MonitoringClosureDisposition.Recovered || !EF.Functions.JsonExists(item.IntentJson, nameof(MonitoringOutboxIntent.EvidenceAdmission))))
                 .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Status, MonitoringOutboxStatus.Cancelled), ct).ConfigureAwait(false);
         }
     }

@@ -19,4 +19,20 @@ public static class FlowGraphSerialization
     /// <summary>Identifies the authored draft before publication resolves and pins bindings.</summary>
     public static string DraftIdentity(string name, FlowGraphDto graph) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FlowJsonCanonical.Serialize(new { Name = name.Trim(), Graph = graph }))));
+
+    public static bool SameExecution(FlowGraphDto left, FlowGraphDto right) =>
+        FlowJsonCanonical.Equal(ExecutionGraph(left), ExecutionGraph(right));
+
+    private static FlowGraphDto ExecutionGraph(FlowGraphDto graph) => graph with
+    {
+        Viewport = new(),
+        Nodes = graph.Nodes.Select(node => node with
+        {
+            Position = new(0, 0),
+            Actions = node.Actions?.Select(action => action with { Name = null }).ToArray(),
+            ExecutionAction = node.ExecutionAction is { } action
+                ? action with { PinnedSnapshotReference = null } : null
+        }).ToArray(),
+        Edges = graph.Edges.Select(edge => edge with { Route = null }).ToArray()
+    };
 }

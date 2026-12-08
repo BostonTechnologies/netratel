@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using AwesomeAssertions;
 using Microsoft.Extensions.Options;
 using NetRatel.Application.RatelDesk;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Infrastructure.ServiceIdentity;
 using NetRatel.Shared.Contracts.RatelDesk;
@@ -17,6 +18,37 @@ namespace NetRatel.Tests.Infrastructure;
 
 public sealed class RatelDeskConnectorReadinessTests
 {
+    [Fact]
+    public async Task Renaming_a_connector_preserves_its_approved_revision_and_readiness()
+    {
+        var fixture = new Fixture();
+        var before = fixture.Store.Current;
+        var service = new RatelDeskConnectorService(fixture.Store, new Authority(), fixture.Receiver);
+        var saved = await service.SaveAsync(before.TenantId, before.Id,
+            new(before.Revision, before.Configuration with { Name = "Renamed connector" }), new(), default);
+
+        saved.Configuration.Name.Should().Be("Renamed connector");
+        saved.Revision.Should().Be(before.Revision);
+        saved.AutomaticDeliveryAvailable.Should().BeTrue();
+        fixture.Store.Current.Readiness.Should().Be(before.Readiness);
+        fixture.Store.Current.RowVersion.Should().Be(before.RowVersion + 1);
+    }
+
+    [Fact]
+    public void Equivalent_credential_rotation_preserves_only_the_proven_route()
+    {
+        var legacy = RatelDeskReceiverFixture.Peer();
+        var approved = legacy with { SemanticGrantHash = new string('b', 64) };
+        var rotated = approved with { LinkRevision = 2, GrantHash = new string('c', 64), ClientId = "rotated-client" };
+
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated).Should().BeTrue();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(legacy, approved).Should().BeTrue();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(legacy, rotated).Should().BeFalse();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated with { SemanticGrantHash = new string('d', 64) }).Should().BeFalse();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated with { SourceNamespaceId = Guid.NewGuid() }).Should().BeFalse();
+        PairingRatelDeskBindingResolver.SameApprovedRoute(approved, rotated with { LocalTenantId = approved.LocalTenantId + 1 }).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData("capability-endpoint", "receiver-capabilities", "receiver-endpoint-mismatch")]
     [InlineData("receipt-token", "receipt-token", "business-access-rejected")]
@@ -51,12 +83,15 @@ public sealed class RatelDeskConnectorReadinessTests
         if (fault == "receipt-token") fixture.Bindings.OnBearer = () => throw new NetRatel.Shared.SystemPairing.PairingException(401, "business-access-rejected", privateValue);
         if (fault == "deployment-origin") fixture.Bindings.OnCapture = (_, _) => throw new UnauthorizedAccessException("receiver-deployment-origin-denied");
         if (fault == "deployment-policy") fixture.Bindings.OnCapture = (_, _) => throw new InvalidOperationException("receiver-deployment-policy-invalid");
-        if (fault == "cleanup-failure") fixture.Store.BeforeClear = () =>
+        if (fault == "cleanup-failure") fixture.Store.BeforeComplete = observation =>
         {
-            if (fixture.Store.Current.Readiness is null) throw new DbUpdateException(privateValue);
+            if (observation is null) throw new DbUpdateException(privateValue);
         };
         fixture.Transport.OnTargets = fault == "persistence" ? () => { } : () => throw new JsonException(privateValue);
-        if (fault == "persistence") fixture.Store.BeforeSaveReadiness = () => throw new DbUpdateException(privateValue);
+        if (fault == "persistence") fixture.Store.BeforeComplete = observation =>
+        {
+            if (observation is not null) throw new DbUpdateException(privateValue);
+        };
         var result = await fixture.Receiver.TestAsync(before, default);
         result.Code.Should().Be(reason);
         result.AutomaticDeliveryAvailable.Should().BeFalse();
@@ -70,7 +105,9 @@ public sealed class RatelDeskConnectorReadinessTests
         diagnostic.GetProperty("reference").GetString().Should().Be(Correlation.Reference);
         if (fault != "receipt-token") diagnostic.GetProperty("httpStatus").ValueKind.Should().Be(JsonValueKind.Null);
         else diagnostic.GetProperty("httpStatus").GetInt32().Should().Be(401);
-        fixture.Store.Current.Readiness.Should().BeNull();
+        fixture.Store.Current.Readiness.Should().Be(before.Readiness);
+        fixture.Store.Current.LastReadinessCode.Should().Be(fault == "cleanup-failure"
+            ? RatelDeskConnectorStore.ReadinessVerificationInProgress : reason);
         fixture.Store.Current.Authentication.Should().Be(before.Authentication);
         fixture.Store.Current.Configuration.Should().Be(before.Configuration);
         if (fault == "receipt-token") { result.Status.Should().Be(RatelDeskConnectionTestStatus.AuthenticationRejected); fixture.Transport.Calls.Should().Be(0); }
@@ -90,7 +127,8 @@ public sealed class RatelDeskConnectorReadinessTests
 
         (result with { Diagnostic = null }).Should().Be(new RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus.Unavailable,
             "receiver-identity-mismatch"));
-        fixture.Store.Current.Readiness.Should().BeNull();
+        fixture.Store.Current.Readiness.Should().Be(before.Readiness);
+        (await fixture.Readiness.CurrentAsync(fixture.Store.Current, default)).Should().Be((false, "receiver-identity-mismatch"));
         fixture.Store.Current.Revision.Should().Be(before.Revision);
         fixture.Store.Current.CredentialRevision.Should().Be(before.CredentialRevision);
         fixture.Store.Current.Authentication.Should().Be(before.Authentication);
@@ -101,7 +139,7 @@ public sealed class RatelDeskConnectorReadinessTests
     [Theory]
     [InlineData("invalid-json")]
     [InlineData("incomplete-response")]
-    public async Task A_failed_receiver_response_returns_a_safe_test_result_without_retaining_previous_readiness(string failure)
+    public async Task A_failed_receiver_response_retains_last_success_and_blocks_current_readiness(string failure)
     {
         var fixture = new Fixture();
         var before = fixture.Store.Current;
@@ -117,7 +155,9 @@ public sealed class RatelDeskConnectorReadinessTests
             failure == "invalid-json" ? "receiver-json-unverified" : "receiver-response-interrupted"));
         result.Diagnostic!.Stage.Should().Be("receiver-capabilities");
         PairingReadinessDiagnostics.IsValid(result.Diagnostic).Should().BeTrue();
-        fixture.Store.Current.Readiness.Should().BeNull();
+        fixture.Store.Current.Readiness.Should().Be(before.Readiness);
+        fixture.Store.Current.LastReadinessSuccessAtUtc.Should().Be(before.Readiness!.TargetValidatedAtUtc);
+        (await fixture.Readiness.CurrentAsync(fixture.Store.Current, default)).Should().Be((false, result.Code));
         fixture.Store.Current.Revision.Should().Be(before.Revision);
         fixture.Store.Current.CredentialRevision.Should().Be(before.CredentialRevision);
         fixture.Store.Current.Authentication.Should().Be(before.Authentication);
@@ -128,7 +168,7 @@ public sealed class RatelDeskConnectorReadinessTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_canceled_fresh_probe_cannot_reveal_the_previous_success(bool callerCancellation)
+    public async Task A_canceled_manual_verification_cannot_present_previous_success_as_current(bool callerCancellation)
     {
         var fixture = new Fixture();
         var before = fixture.Store.Current;
@@ -136,8 +176,8 @@ public sealed class RatelDeskConnectorReadinessTests
         using var caller = new CancellationTokenSource();
         fixture.Bindings.OnCapture = (working, _) =>
         {
-            fixture.Store.Current.Readiness.Should().BeNull();
-            working.Readiness.Should().BeNull();
+            fixture.Store.Current.Readiness.Should().Be(before.Readiness);
+            working.LastReadinessCode.Should().Be(RatelDeskConnectorStore.ReadinessVerificationInProgress);
             working.RowVersion.Should().Be(before.RowVersion + 1);
             if (callerCancellation) caller.Cancel();
             throw new OperationCanceledException(new CancellationToken(canceled: true));
@@ -155,24 +195,25 @@ public sealed class RatelDeskConnectorReadinessTests
             result.AutomaticDeliveryAvailable.Should().BeFalse();
         }
         var after = fixture.Store.Current;
-        after.Readiness.Should().BeNull();
+        after.Readiness.Should().Be(before.Readiness);
         after.Revision.Should().Be(before.Revision);
         after.CredentialRevision.Should().Be(before.CredentialRevision);
         after.ProtectedCredential.Should().Be(before.ProtectedCredential);
         after.Authentication.Should().Be(before.Authentication);
         after.Configuration.Should().Be(before.Configuration);
-        (await fixture.Readiness.CurrentAsync(after, default)).Should().Be((false, "receiver-readiness-required"));
+        (await fixture.Readiness.CurrentAsync(after, default)).Should().Be((false, callerCancellation
+            ? RatelDeskConnectorStore.ReadinessVerificationInProgress : "receiver-readiness-timeout"));
         fixture.Transport.Calls.Should().Be(0);
     }
 
     [Fact]
-    public async Task A_concurrent_success_is_preserved_when_old_readiness_invalidation_loses_its_row_CAS()
+    public async Task A_concurrent_success_is_preserved_when_an_old_snapshot_loses_its_row_CAS()
     {
         var fixture = new Fixture();
         var before = fixture.Store.Current;
         var previous = before.Readiness!;
         var newer = previous with { Capability = previous.Capability with { } };
-        fixture.Store.BeforeClear = () => fixture.Store.Current = before with
+        fixture.Store.BeforeManualClaim = () => fixture.Store.Current = before with
         {
             RowVersion = before.RowVersion + 1,
             Readiness = newer
@@ -185,6 +226,25 @@ public sealed class RatelDeskConnectorReadinessTests
         fixture.Store.Current.RowVersion.Should().Be(before.RowVersion + 1);
         fixture.Bindings.CaptureCalls.Should().Be(0);
         fixture.Transport.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_just_completed_verification_can_satisfy_the_manual_request_for_the_same_route()
+    {
+        var fixture = new Fixture();
+        var ready = fixture.Store.Current;
+        var observation = ready.Readiness!;
+        var before = ready with { Readiness = observation with { TargetValidatedAtUtc = observation.TargetValidatedAtUtc.AddSeconds(-1) } };
+        fixture.Store.Current = before;
+        fixture.Bindings.OnCapture = (_, _) => Task.FromResult(observation.Peer);
+        fixture.Store.BeforeManualClaim = () => fixture.Store.Current = ready with { RowVersion = ready.RowVersion + 1 };
+
+        var result = await fixture.Receiver.TestAsync(before, default);
+
+        result.AutomaticDeliveryAvailable.Should().BeTrue();
+        result.Code.Should().Be("receiver-ready");
+        fixture.Transport.Calls.Should().Be(0);
+        fixture.Store.Current.Readiness.Should().Be(ready.Readiness);
     }
 
     [Theory]
@@ -260,8 +320,8 @@ public sealed class RatelDeskConnectorReadinessTests
         IRatelDeskConnectorBindingStore, IRatelDeskConnectorReadinessStore
     {
         internal RatelDeskConnectorState Current { get; set; } = initial;
-        internal Action? BeforeClear { get; set; }
-        internal Action? BeforeSaveReadiness { get; set; }
+        internal Action? BeforeManualClaim { get; set; }
+        internal Action<RatelDeskReadinessObservation?>? BeforeComplete { get; set; }
         internal int AuthenticationReads { get; private set; }
         public Task<RatelDeskConnectorState?> GetAsync(int tenantId, Guid id, CancellationToken ct) =>
             Task.FromResult<RatelDeskConnectorState?>(Current.TenantId == tenantId && Current.Id == id ? Current : null);
@@ -279,15 +339,22 @@ public sealed class RatelDeskConnectorReadinessTests
             AuthenticationReads++;
             return Task.FromResult(Current.Authentication!);
         }
-        public Task<bool> SaveReadinessAsync(RatelDeskConnectorState current, RatelDeskReadinessObservation observation, CancellationToken ct)
+        public async Task<RatelDeskConnectorState?> BeginManualReadinessCheckAsync(RatelDeskConnectorState current, CancellationToken ct)
         {
-            BeforeSaveReadiness?.Invoke();
-            return SaveAsync(current with { RowVersion = current.RowVersion + 1, Readiness = observation }, current.RowVersion, ct);
+            BeforeManualClaim?.Invoke();
+            var claim = current with { RowVersion = current.RowVersion + 1,
+                LastReadinessSuccessAtUtc = current.Readiness?.TargetValidatedAtUtc,
+                LastReadinessCode = RatelDeskConnectorStore.ReadinessVerificationInProgress,
+                NextReadinessCheckAtUtc = RatelDeskReceiverFixture.Now + TimeSpan.FromMinutes(1) };
+            return await SaveAsync(claim, current.RowVersion, ct) ? claim : null;
         }
-        public Task<bool> ClearReadinessAsync(RatelDeskConnectorState current, CancellationToken ct)
+        public Task<bool> CompleteReadinessCheckAsync(RatelDeskConnectorState claim, RatelDeskReadinessObservation? observation,
+            RatelDeskConnectionTestResult result, CancellationToken ct)
         {
-            BeforeClear?.Invoke();
-            return SaveAsync(current with { RowVersion = current.RowVersion + 1, Readiness = null }, current.RowVersion, ct);
+            BeforeComplete?.Invoke(observation);
+            return SaveAsync(claim with { RowVersion = claim.RowVersion + 1, Readiness = observation ?? claim.Readiness,
+                LastReadinessSuccessAtUtc = observation?.TargetValidatedAtUtc ?? claim.LastReadinessSuccessAtUtc,
+                LastReadinessCode = result.Code }, claim.RowVersion, ct);
         }
     }
 

@@ -2,6 +2,8 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Application.RatelDesk;
+using NetRatel.Application.Flows;
+using NetRatel.API.Services.Monitoring;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Flows;
@@ -9,8 +11,9 @@ using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.API.Services.IncidentDeliveries;
 
-public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffectiveAccessService access,
-    IRatelDeskConnectorStore connectors, IRatelDeskConnectorReadiness readiness)
+public sealed partial class IncidentDeliveryQueries(OrchestratorDbContext db, IEffectiveAccessService access,
+    IRatelDeskConnectorStore connectors, IRatelDeskConnectorReadiness readiness, IMonitoringResourceAuthorizer? monitoring = null,
+    IFlowExecutionAuthorityVerifier? flowAuthority = null, IRatelDeskConnectorAuthorization? connectorAuthority = null)
 {
     internal async Task<Visibility> GetVisibilityAsync(int tenant, ClaimsPrincipal actor, CancellationToken ct)
     {
@@ -41,7 +44,8 @@ public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffective
     {
         var visibility = await GetVisibilityAsync(tenant, actor, ct);
         if (!visibility.CanRead) return null;
-        var rows = Filter(Rows(tenant, visibility), filter);
+        var baseline = Filter(Rows(tenant, visibility, includePendingAndSuccessful: filter == IncidentDeliveryFilter.Pending), filter);
+        var rows = baseline;
         if (connectorId is { } connector) rows = rows.Where(row => row.ConnectorId == connector);
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -55,7 +59,7 @@ public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffective
                 row.FailureCode != null && EF.Functions.ILike(row.FailureCode, pattern) ||
                 row.TrackingId != null && EF.Functions.ILike(row.TrackingId, pattern));
             if (Guid.TryParse(search, out var id))
-                rows = Filter(Rows(tenant, visibility), filter).Where(row => (!connectorId.HasValue || row.ConnectorId == connectorId) &&
+                rows = baseline.Where(row => (!connectorId.HasValue || row.ConnectorId == connectorId) &&
                     (row.RunId == id || row.ActionId == id || row.EventId == id || row.OccurrenceId == id || row.FlowId == id));
         }
         var sorted = oldestFirst ? rows.OrderBy(row => row.CreatedAtUtc) : rows.OrderByDescending(row => row.CreatedAtUtc);
@@ -75,7 +79,7 @@ public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffective
     {
         var visibility = await GetVisibilityAsync(tenant, actor, ct);
         if (!visibility.CanRead) return null;
-        var row = await Rows(tenant, visibility).SingleOrDefaultAsync(item => item.RunId == id.RunId && item.ActionId == id.ActionId, ct);
+        var row = await Rows(tenant, visibility, includePendingAndSuccessful: true).SingleOrDefaultAsync(item => item.RunId == id.RunId && item.ActionId == id.ActionId, ct);
         if (row is null) return null;
         var journal = await db.Set<IncidentDeliveryResolutionRecord>().AsNoTracking()
             .Where(entry => entry.TenantId == tenant && entry.RunId == id.RunId && entry.NodeId == id.ActionId)
@@ -103,13 +107,16 @@ public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffective
             row.Resolution != IncidentDeliveryResolution.Recovered && row.Resolution != IncidentDeliveryResolution.Discarded &&
             row.Resolution != IncidentDeliveryResolution.Cleared),
         IncidentDeliveryFilter.AutomaticRetry => rows.Where(row => row.Status == FlowActionStatus.RetryWaiting),
+        IncidentDeliveryFilter.Pending => rows.Where(row => row.Status == FlowActionStatus.Pending || row.Status == FlowActionStatus.Dispatching),
+        IncidentDeliveryFilter.Uncertain => rows.Where(row => row.DeliveryUncertain && row.Resolution != IncidentDeliveryResolution.Recovered &&
+            row.Resolution != IncidentDeliveryResolution.Discarded && row.Resolution != IncidentDeliveryResolution.Cleared),
         IncidentDeliveryFilter.Recovered => rows.Where(row => row.Resolution == IncidentDeliveryResolution.Recovered),
         IncidentDeliveryFilter.Discarded => rows.Where(row => row.Resolution == IncidentDeliveryResolution.Discarded ||
             row.Resolution == IncidentDeliveryResolution.Cleared),
         _ => rows
     };
 
-    private IQueryable<IncidentDeliveryProjection> Rows(int tenant, Visibility visibility) => db.Database.SqlQuery<IncidentDeliveryProjection>($"""
+    private IQueryable<IncidentDeliveryProjection> Rows(int tenant, Visibility visibility, bool includePendingAndSuccessful = false) => db.Database.SqlQuery<IncidentDeliveryProjection>($"""
         SELECT a."RunId", a."NodeId" AS "ActionId", r."FlowId", f."Name" AS "FlowName", r."FlowVersionId",
             v."VersionNumber" AS "FlowVersion", f."PublishedVersionId" AS "CurrentPublishedVersionId",
             f."PublishedVersionNumber" AS "CurrentPublishedVersion", f."Revision" AS "DraftRevision", r."EventId", r."OccurrenceId",
@@ -124,7 +131,8 @@ public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffective
             c."ConfigurationJson" ->> 'Name' AS "ConnectorName",
             a."DraftJson" #>> ARRAY['supportGroup','id'] AS "GroupId",
             a."DraftJson" #>> ARRAY['supportGroup','name'] AS "GroupName",
-            a."Status", a."Code" AS "FailureCode", r."CreatedAtUtc",
+            a."Status", a."Code" AS "FailureCode", r."CreatedAtUtc", COALESCE(m."FinishedAtUtc", r."CompletedAtUtc") AS "CompletedAtUtc",
+            CASE WHEN {visibility.Receipt} THEN COALESCE(m."ReceiptJson" ->> 'committedAtUtc', e."FullReceiptJson" ->> 'committedAtUtc')::timestamptz END AS "ReceiptAtUtc",
             COALESCE(m."PreviousAttempts" + m."PostAttempts", a."Attempts") AS "AttemptCount",
             COALESCE(m."LastAttemptUtc", a."LastAttemptAtUtc", CASE WHEN a."Attempts" = 1 THEN e."FirstPostAttemptAtUtc" END) AS "LastAttemptUtc",
             (a."Status" = 6 OR a."Attempts" > 0 OR e."FirstPostAttemptAtUtc" IS NOT NULL
@@ -147,7 +155,8 @@ public sealed class IncidentDeliveryQueries(OrchestratorDbContext db, IEffective
             WHERE resolution."TenantId" = a."TenantId" AND resolution."RunId" = a."RunId" AND resolution."NodeId" = a."NodeId"
             ORDER BY resolution."Id" DESC LIMIT 1
         ) m ON true
-        WHERE a."TenantId" = {tenant} AND a."Status" IN (3, 5, 6) AND COALESCE(a."DraftJson" ->> 'kind', '0') = '0'
+        WHERE a."TenantId" = {tenant} AND (a."Status" IN (3, 5, 6) OR ({includePendingAndSuccessful} AND a."Status" IN (1, 2, 4)))
+          AND COALESCE(a."DraftJson" ->> 'kind', '0') = '0'
           AND (CASE r."EventJson" #>> ARRAY['executionEvent','sourceKind']
                WHEN '1' THEN {visibility.Jobs} WHEN '2' THEN {visibility.Scripts} WHEN '3' THEN {visibility.Jobs}
                ELSE (NOT (r."EventJson" ? 'executionEvent') AND {visibility.Monitoring}) END)
@@ -209,6 +218,8 @@ internal sealed class IncidentDeliveryProjection
     public FlowActionStatus Status { get; set; }
     public string? FailureCode { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset? CompletedAtUtc { get; set; }
+    public DateTimeOffset? ReceiptAtUtc { get; set; }
     public int AttemptCount { get; set; }
     public DateTimeOffset? LastAttemptUtc { get; set; }
     public bool DeliveryUncertain { get; set; }

@@ -24,7 +24,12 @@ public sealed partial class FlowRunProcessor
         // Current suppression/disablement prevents a fresh effect, while authorized read-only
         // reconciliation can still recover an original committed receipt.
         if (!gate.Allowed && !reconcile)
+        {
+            if (evidence is null && gate.Code == "monitoring-dispatch-unavailable" &&
+                await evidenceStore.SchedulePreparationRetryAsync(lease, draft.ActionNodeId, null, ct).ConfigureAwait(false))
+                return new(FlowIncidentActionResultKind.RetryableSafe, "receiver-preparation-retry");
             return await DenyReceiverAsync(lease, draft.ActionNodeId, existing, evidence, gate.Code, ct).ConfigureAwait(false);
+        }
         if (evidence is null)
         {
             // Historical V1 requests have no receiver wire-key provenance. Retain their bytes and

@@ -80,10 +80,12 @@ public static partial class NetRatelMcpToolDefinitions
                 ["description"] = "Exact callId from the investigation's pendingApprovals. Never invent an approval." };
         if (operation.DataType is { } dataType)
         {
-            // Existing managed Flow graph authoring retains the schema-one contract.
+            // The original dry-run accepts only the alert graph. Draft save and validation
+            // expose both graph schema generations through the same typed request.
+            var legacyFlowGraph = operation.Tool == "netratel_flows" && operation.Operation == "dry_run";
             var resolver = new DefaultJsonTypeInfoResolver();
             resolver.Modifiers.Add(ExcludeSavedAccountSchemaFields);
-            if (operation.Tool == "netratel_flows") resolver.Modifiers.Add(LegacyFlowSchemaMetadata);
+            if (legacyFlowGraph) resolver.Modifiers.Add(LegacyFlowSchemaMetadata);
             var options = new JsonSerializerOptions(ManagedOperationCatalog.JsonOptions)
             { TypeInfoResolver = resolver };
             var schema = options.GetJsonSchemaAsNode(dataType, new JsonSchemaExporterOptions
@@ -91,7 +93,11 @@ public static partial class NetRatelMcpToolDefinitions
                 TreatNullObliviousAsNonNullable = true,
                 TransformSchemaNode = (context, node) =>
                 {
-                    if (operation.Tool == "netratel_flows" && context.TypeInfo.Type == typeof(FlowNodeKind) &&
+                    // Supported validator clients accept the object form of an unconstrained JSON value.
+                    if (context.TypeInfo.Type == typeof(JsonElement) && node is JsonValue value &&
+                        value.TryGetValue<bool>(out var unconstrained) && unconstrained)
+                        return new JsonObject();
+                    if (legacyFlowGraph && context.TypeInfo.Type == typeof(FlowNodeKind) &&
                         node is JsonObject enumSchema && enumSchema["enum"] is JsonArray)
                         enumSchema["enum"] = new JsonArray("AlertRaised", "Condition", "MapIncident", "CreateIncident", "ActionGroup", "InvestigateWithAi");
                     if (operation.Tool == "netratel_monitoring" && context.TypeInfo.Type == typeof(MonitoringConditionDto) && node is JsonObject condition)
@@ -139,6 +145,8 @@ public static partial class NetRatelMcpToolDefinitions
                 fields["reason"]!["maxLength"] = IncidentDeliveryLimits.MaximumReasonLength;
                 properties["data"]!["description"] = "Use exact worklist action IDs and a stable operation ID. Request a preview with confirm false, review per-item results and pass each returned previewToken with confirm true. Keep the original operation ID for transport retries.";
             }
+            if (operation.Tool == "netratel_flows" && operation.Operation == "incident_deliveries")
+                properties["data"]!["properties"]!["page"]!["description"] = "Zero-based page index. The first page is 0.";
             if (operation.Tool == "netratel_flows" && operation.Operation == "delete")
             {
                 properties["data"]!["properties"]!["expectedRevision"]!["minimum"] = 1;

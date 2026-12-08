@@ -10,6 +10,7 @@ using NetRatel.Shared.Contracts.Netclaw;
 using NetRatel.Application.RatelDesk;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Flows;
+using NetRatel.Shared.Contracts.Monitoring;
 
 namespace NetRatel.Infrastructure.Flows;
 
@@ -62,13 +63,25 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         var draft = request.Graph with { Nodes = request.Graph.Nodes.Select(node => node.AiSettings is { } settings
             ? node with { AiSettings = settings with { PinnedPrompts = null } } : node).Select(node =>
                 node.ExecutionAction is { } action ? node with { ExecutionAction = action with { PinnedSnapshotReference = null } } : node).ToArray() };
-        return await MutateAsync(tenantId, flowId, request.ExpectedRevision, actorId, "draft-saved", row => { row.Name = request.Name.Trim(); row.DraftJson = Serialize(draft); }, ct,
+        return await MutateAsync(tenantId, flowId, request.ExpectedRevision, actorId, "draft-saved", row =>
+        {
+            var previous = Parse<FlowGraphDto>(row.DraftJson);
+            var name = request.Name.Trim();
+            var identity = FlowGraphSerialization.DraftIdentity(name, draft);
+            var previousIdentity = FlowGraphSerialization.DraftIdentity(row.Name, previous);
+            if (identity == previousIdentity) return false;
+            if (row.PublishedDraftIdentity == previousIdentity && FlowGraphSerialization.SameExecution(previous, draft))
+                row.PublishedDraftIdentity = identity;
+            row.Name = name;
+            row.DraftJson = Serialize(draft);
+            return true;
+        }, ct,
             row => Parse<FlowGraphDto>(row.DraftJson).SchemaVersion > request.Graph.SchemaVersion ? "graph-schema-downgrade" : null);
     }
     public Task<FlowDefinitionWriteResult> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, string actorId, CancellationToken ct = default) =>
-        MutateAsync(tenantId, flowId, request.ExpectedRevision, actorId, request.Enabled ? "enabled" : "disabled", row => { if (request.Enabled && !row.Enabled) row.EnabledSinceUtc = clock.GetUtcNow(); row.Enabled = request.Enabled; }, ct);
+        MutateAsync(tenantId, flowId, request.ExpectedRevision, actorId, request.Enabled ? "enabled" : "disabled", row => { row.Enabled = request.Enabled; return true; }, ct);
 
-    private Task<FlowDefinitionWriteResult> MutateAsync(int tenantId, Guid flowId, long expected, string actorId, string operation, Action<FlowDefinitionRecord> change, CancellationToken ct, Func<FlowDefinitionRecord, string?>? validate = null) => WithDb(async (db, _) =>
+    private Task<FlowDefinitionWriteResult> MutateAsync(int tenantId, Guid flowId, long expected, string actorId, string operation, Func<FlowDefinitionRecord, bool> change, CancellationToken ct, Func<FlowDefinitionRecord, string?>? validate = null) => WithDb(async (db, _) =>
     {
         if (expected < 1 || !ValidActor(actorId)) return new FlowDefinitionWriteResult(FlowWriteDisposition.Invalid);
         await using var transaction = await BeginAsync(db, ct).ConfigureAwait(false); await TenantLockAsync(db, tenantId, ct).ConfigureAwait(false);
@@ -78,7 +91,7 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         if (row is null || row.DeletedAtUtc is not null) return new(FlowWriteDisposition.NotFound); if (row.Revision != expected) return new(FlowWriteDisposition.Conflict);
         if (validate?.Invoke(row) is { } rejected) return new(FlowWriteDisposition.Invalid, Code: rejected);
         var reenabled = operation == "enabled" && !row.Enabled;
-        change(row);
+        if (!change(row)) return new(FlowWriteDisposition.Stored, Definition(row));
         if (reenabled && row.Enabled) row.EnabledSinceUtc = await ActivationNowAsync(db, ct).ConfigureAwait(false);
         row.Revision = checked(row.Revision + 1); row.UpdatedAtUtc = clock.GetUtcNow(); Audit(db, row, actorId, operation);
         try { await db.SaveChangesAsync(ct).ConfigureAwait(false); } catch (DbUpdateConcurrencyException) { return new(FlowWriteDisposition.Conflict); }
@@ -111,7 +124,6 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
             ? await db.FlowDefinitions.FromSqlInterpolated($"SELECT * FROM \"FlowDefinitions\" WHERE \"TenantId\" = {tenantId} AND \"Id\" = {flowId} FOR UPDATE").SingleOrDefaultAsync(ct).ConfigureAwait(false)
             : await db.FlowDefinitions.SingleOrDefaultAsync(row => row.TenantId == tenantId && row.Id == flowId && row.DeletedAtUtc == null, ct).ConfigureAwait(false);
         if (row is null || row.DeletedAtUtc is not null) return new(FlowWriteDisposition.NotFound); if (row.Revision != request.ExpectedRevision) return new(FlowWriteDisposition.Conflict);
-        if (row.PublishedVersionNumber >= FlowLimits.MaximumVersionsPerFlow) return new(FlowWriteDisposition.CapacityExceeded);
         var graph = Parse<FlowGraphDto>(row.DraftJson);
         var sourceDraftIdentity = FlowGraphSerialization.DraftIdentity(row.Name, graph);
         if (graph.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
@@ -143,6 +155,11 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         graph = await ResolveFlowPromptsAsync(tenantId, graph, true, ct).ConfigureAwait(false);
         if (graph is null) return new(FlowWriteDisposition.Invalid, Code: "ai-prompt-unavailable");
         if (!FlowGraphValidator.ValidatePublished(graph).Valid) return new(FlowWriteDisposition.Invalid, Code: "published-graph");
+        if (!await CanActivateForMonitoringAsync(db, provider, row, graph, authority, ct).ConfigureAwait(false))
+            return new(FlowWriteDisposition.ConnectorDenied, Code: "monitoring-dependent-route-unavailable");
+        if (await ReusePublishedVersionAsync(db, row, graph, sourceDraftIdentity, transaction, ct).ConfigureAwait(false) is { } reused)
+            return reused;
+        if (row.PublishedVersionNumber >= FlowLimits.MaximumVersionsPerFlow) return new(FlowWriteDisposition.CapacityExceeded);
         var json = Serialize(graph); var version = new FlowVersionRecord { Id = Guid.NewGuid(), FlowId = flowId, TenantId = tenantId, VersionNumber = row.PublishedVersionNumber + 1,
             GraphJson = json, ConfigurationHash = FlowContractValidation.Hash(Encoding.UTF8.GetBytes(json)), PublishedBy = authority.PrincipalId,
             PublishedAtUtc = clock.GetUtcNow(), SourceDraftRevision = row.Revision, SourceDraftIdentity = sourceDraftIdentity };
@@ -298,6 +315,40 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         row.PublishedDraftIdentity = version.SourceDraftIdentity;
         row.Revision = checked(row.Revision + 1);
         row.UpdatedAtUtc = version.PublishedAtUtc;
+    }
+
+    private static async Task<FlowPublishResult?> ReusePublishedVersionAsync(OrchestratorDbContext db, FlowDefinitionRecord row,
+        FlowGraphDto graph, string sourceDraftIdentity, IDbContextTransaction? transaction, CancellationToken ct)
+    {
+        if (row.PublishedVersionId is not { } publishedId) return null;
+        var current = await db.FlowVersions.AsNoTracking().SingleOrDefaultAsync(version => version.TenantId == row.TenantId &&
+            version.FlowId == row.Id && version.Id == publishedId, ct).ConfigureAwait(false);
+        if (current is null) return null;
+        var published = Version(current);
+        if (FlowGraphSerialization.Hash(published.Graph) != published.ConfigurationHash ||
+            !FlowGraphSerialization.SameExecution(published.Graph, graph)) return null;
+        if (row.PublishedDraftIdentity != sourceDraftIdentity)
+        {
+            row.PublishedDraftIdentity = sourceDraftIdentity;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+        if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
+        return new(FlowWriteDisposition.Stored, published);
+    }
+
+    private static async Task<bool> CanActivateForMonitoringAsync(OrchestratorDbContext db, IServiceProvider services,
+        FlowDefinitionRecord flow, FlowGraphDto graph, FlowExecutionAuthorityDto publisher, CancellationToken ct)
+    {
+        var rules = await db.MonitoringRules.AsNoTracking().Where(rule => rule.TenantId == flow.TenantId)
+            .Select(rule => rule.DefinitionJson).Take(MonitoringLimits.MaximumRulesPerTenant + 1).ToArrayAsync(ct).ConfigureAwait(false);
+        if (rules.Length > MonitoringLimits.MaximumRulesPerTenant) return false;
+        var authorities = rules.Select(Parse<MonitoringRuleDto>).Where(rule => rule.Enabled && rule.FollowActiveFlowId == flow.Id)
+            .Select(rule => new FlowExecutionAuthorityDto(rule.ExecutionPrincipalId ?? "", rule.ExecutionCredentialId)).Distinct();
+        foreach (var authority in authorities)
+            if ((MonitoringFlowRouteAuthorization.UsesPublishedAuthority(graph) && authority != publisher) ||
+                !await MonitoringFlowRouteAuthorization.CanExecuteAsync(services, flow.TenantId, graph, authority, ct).ConfigureAwait(false))
+                return false;
+        return true;
     }
 
     private static FlowDefinitionDto Definition(FlowDefinitionRecord row, FlowRunRecord? run = null)
