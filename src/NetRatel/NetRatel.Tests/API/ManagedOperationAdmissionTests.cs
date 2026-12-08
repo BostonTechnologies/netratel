@@ -165,7 +165,8 @@ public sealed partial class ManagedOperationAdmissionTests
         public DefaultHttpContext Http { get; } = new() { TraceIdentifier = "request-1" };
         private ServiceProvider _provider = null!;
 
-        public static async Task<Scenario> CreateAsync(string tool, string operation, int tenantId = 7)
+        public static async Task<Scenario> CreateAsync(string tool, string operation, int tenantId = 7,
+            Action<IServiceCollection>? configure = null)
         {
             var scenario = new Scenario { Descriptor = ManagedOperationCatalog.Find(tool, operation)! };
             scenario.Access.TenantId = tenantId;
@@ -186,8 +187,10 @@ public sealed partial class ManagedOperationAdmissionTests
             var policy = new McpOperatorAuthorization(scenario.Db);
             scenario.Admission = new(scenario.Access, scenario.Resolver, policy, new McpOperatorRouteAdmissionService(scenario.Db, policy), scenario.Db,
                 new OfflinePresence(), new HostingEnvironment { EnvironmentName = "Production" });
-            scenario._provider = new ServiceCollection().AddLogging().AddNetRatelFlows().AddSingleton<IEffectiveAccessService>(scenario.Access).AddSingleton(scenario.Db)
-                .AddSingleton(TimeProvider.System).BuildServiceProvider();
+            var services = new ServiceCollection().AddLogging().AddNetRatelFlows()
+                .AddSingleton<IEffectiveAccessService>(scenario.Access).AddSingleton(scenario.Db).AddSingleton(TimeProvider.System);
+            configure?.Invoke(services);
+            scenario._provider = services.BuildServiceProvider();
             scenario.Http.RequestServices = scenario._provider;
             scenario.Http.User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim("netratel_principal_id", "owner-1"), new Claim(IntegrationCredentialAuthenticationHandler.CredentialIdClaimType, "credential-1"),

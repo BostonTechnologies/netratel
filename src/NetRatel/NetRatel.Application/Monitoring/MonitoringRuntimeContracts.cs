@@ -147,8 +147,9 @@ public interface IMonitoringPublishedFlowProvider
     Task<bool> CanFollowActiveAsync(int tenantId, Guid pinnedVersionId, Guid activeVersionId, string principalId,
         string? credentialId, CancellationToken cancellationToken) =>
         CanExecuteAsync(tenantId, activeVersionId, principalId, credentialId, cancellationToken);
+    /// <summary>Checks typed template compatibility for a version that has already been identified.</summary>
     Task<bool> IsSourceCompatibleAsync(int tenantId, Guid versionId, bool sensor, CancellationToken cancellationToken) =>
-        IsPublishedAsync(tenantId, versionId, cancellationToken);
+        Task.FromResult(true);
 }
 
 public sealed class UnavailableMonitoringPublishedFlowProvider : IMonitoringPublishedFlowProvider

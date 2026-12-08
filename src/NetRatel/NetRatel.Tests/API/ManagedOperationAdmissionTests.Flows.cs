@@ -10,6 +10,7 @@ using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Shared.Operations;
+using NetRatel.Tests.Flows;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -62,6 +63,53 @@ public sealed partial class ManagedOperationAdmissionTests
             var revoked = await scenario.InvokeAsync(Request(tenant), true);
             Assert.Equal(403, ((IStatusCodeHttpResult)revoked).StatusCode);
         }
+    }
+
+    [Theory]
+    [InlineData(7, 8)]
+    [InlineData(8, 7)]
+    public async Task Incident_connector_confirmation_updates_only_the_reviewed_pin(int tenant, int otherTenant)
+    {
+        await using var scenario = await Scenario.CreateAsync("netratel_flows", "set_incident_connector", tenant,
+            services => services.AddSingleton<IFlowConnectorCatalog, IncidentConnectorCatalog>());
+        var flows = scenario.Http.RequestServices.GetRequiredService<IFlowDefinitionService>();
+        var draft = (await flows.CreateAsync(tenant, new("Synthetic CPU rule"), "owner-1")).Definition!;
+        var graph = FlowTestData.Graph();
+        var action = graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
+        var presentation = new AutomationTrace.Contracts.IncidentPresentationReference("template", "system-alert", "1",
+            AutomationTrace.Contracts.AutomationTraceContract.ContextVersion, new('a', 64), new('b', 64));
+        var queue = new RatelDeskSupportGroup("sample-queue", "Sample queue");
+        graph = graph with { Nodes = graph.Nodes.Select(node => node.Id == action.Id
+            ? node with { SupportGroup = queue, IncidentPresentation = presentation } : node).ToArray() };
+        var saved = (await flows.SaveDraftAsync(tenant, draft.Id, new(draft.Revision, draft.Name, graph), "owner-1")).Definition!;
+        var data = new FlowIncidentConnectorRequest(saved.Revision, action.Id, FlowTestData.ConnectorId, 3);
+        JsonElement Request(int tenantId, FlowIncidentConnectorRequest change) =>
+            JsonSerializer.SerializeToElement(new { tenantId, flowId = draft.Id, data = change }, ManagedOperationCatalog.JsonOptions);
+
+        Assert.Equal(200, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, data), false)).StatusCode);
+        Assert.Equal(saved.Revision, (await flows.GetAsync(tenant, draft.Id))!.Revision);
+        Assert.Equal(403, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(otherTenant, data), true)).StatusCode);
+        Assert.Equal(409, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, data with { ExpectedConnectorRevision = 2 }), true)).StatusCode);
+        Assert.Equal(200, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, data), true)).StatusCode);
+        var confirmed = (await flows.GetAsync(tenant, draft.Id))!;
+        var selected = confirmed.Draft.Nodes.Single(node => node.Id == action.Id);
+        Assert.Equal(saved.Revision + 1, confirmed.Revision);
+        Assert.Equal(3L, selected.ConnectorRevision);
+        Assert.Equal(queue, selected.SupportGroup);
+        Assert.Equal(presentation, selected.IncidentPresentation);
+        Assert.Null(confirmed.PublishedVersionId);
+        Assert.Equal(409, ((IStatusCodeHttpResult)await scenario.InvokeAsync(Request(tenant, data), true)).StatusCode);
+    }
+
+    private sealed class IncidentConnectorCatalog : IFlowConnectorCatalog
+    {
+        public Task<FlowConnectorReferenceDto?> GetAsync(int tenantId, Guid connectorId, FlowExecutionAuthorityDto authority, CancellationToken ct = default) =>
+            Task.FromResult<FlowConnectorReferenceDto?>(connectorId == FlowTestData.ConnectorId
+                ? new(connectorId, tenantId, "Approved fixture connector", true, true, Revision: 3)
+                : null);
+
+        public Task<IReadOnlyList<FlowConnectorReferenceDto>> ListAsync(int tenantId, FlowExecutionAuthorityDto authority, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<FlowConnectorReferenceDto>>([]);
     }
 
     [Theory]

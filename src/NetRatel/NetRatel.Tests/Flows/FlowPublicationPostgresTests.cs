@@ -93,6 +93,34 @@ public sealed class FlowPublicationPostgresTests(PostgreSqlPersistenceFixture po
     }
 
     [Theory]
+    [InlineData("organization-a", true)]
+    [InlineData("organization-b", false)]
+    public async Task A_replacement_connector_must_point_to_the_same_receiver_organization(string organization, bool compatible)
+    {
+        var original = FlowTestData.Graph();
+        var proposed = original with { Nodes = original.Nodes.Select(node => node.Kind == FlowNodeKind.CreateIncident
+            ? node with { ConnectorId = FlowTestData.SlackConnectorId } : node).ToArray() };
+        using var services = new ServiceCollection().AddSingleton<IFlowConnectorCatalog>(new DestinationCatalog(organization)).BuildServiceProvider();
+        Assert.Equal(compatible, await MonitoringFlowRouteAuthorization.SameIncidentOrganizationsAsync(services, 17,
+            original, proposed, FlowTestData.Authority, TestContext.Current.CancellationToken));
+    }
+
+    private sealed class DestinationCatalog(string replacementOrganization) : IFlowConnectorCatalog
+    {
+        public Task<FlowConnectorReferenceDto?> GetAsync(int tenantId, Guid connectorId, FlowExecutionAuthorityDto authority, CancellationToken ct = default)
+        {
+            var original = connectorId == FlowTestData.ConnectorId;
+            return Task.FromResult<FlowConnectorReferenceDto?>(new(connectorId, tenantId, "Synthetic connector", !original, !original, Revision: 2)
+            {
+                Receiver = new("https://receiver.example.test", original ? "organization-a" : replacementOrganization, null)
+            });
+        }
+
+        public Task<IReadOnlyList<FlowConnectorReferenceDto>> ListAsync(int tenantId, FlowExecutionAuthorityDto authority, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<FlowConnectorReferenceDto>>([]);
+    }
+
+    [Theory]
     [InlineData("request-script", false)]
     [InlineData("script-request", true)]
     [InlineData("legacy-request", true)]

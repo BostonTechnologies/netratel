@@ -142,7 +142,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
         var cut = RenderEditor();
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Count.Should().Be(1));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-validate]").ClickAsync(new()));
-        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-result]").TextContent.Should().Contain("validation found issues"));
+        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-result]").TextContent.Should().Contain("Correct the validation issues"));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-dry-run-toggle]").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-dry-run]").ClickAsync(new()));
         await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-preview]").TextContent.Should().Contain("Preview could not validate"));
@@ -400,6 +400,33 @@ public sealed class FlowEditorTests : AsyncBunitContext
         cut.Markup.Should().Contain("Execution disabled");
         _api.PublishCalls.Should().Be(1);
         cut.FindComponent<FlowCanvas>().Instance.Adapter.ExecutionCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Lost_publish_response_is_reconciled_with_the_exact_immutable_version()
+    {
+        var definition = Definition();
+        definition = definition with { Draft = definition.Draft with { Nodes = definition.Draft.Nodes.Select(node =>
+            node.Kind == FlowNodeKind.CreateIncident ? node with { ConnectorId = Guid.NewGuid() } : node).ToArray() } };
+        var id = Guid.NewGuid();
+        var recovered = new FlowVersionDto(id, definition.Id, definition.TenantId, 1, definition.Draft,
+            FlowGraphSerialization.Hash(definition.Draft), "tester", DateTimeOffset.UtcNow)
+        {
+            SourceDraftRevision = definition.Revision,
+            SourceDraftIdentity = FlowGraphSerialization.DraftIdentity(definition.Name, definition.Draft)
+        };
+        _api.PublishAttempt = (_, _, _, _) => Task.FromException<FlowVersionDto>(new HttpRequestException("Reply interrupted"));
+        _api.ReloadDefinition = definition with { Revision = definition.Revision + 1, PublishedVersionId = id, PublishedVersionNumber = 1,
+            DraftMatchesPublishedVersion = true };
+        _api.VersionLookup = (_, version, _) => Task.FromResult(version == id ? recovered : throw new InvalidOperationException());
+        var cut = RenderEditor(definition: definition);
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-publish]").ClickAsync());
+        cut.Find("[data-testid=flow-error]").TextContent.Should().Contain("receipt was unavailable");
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-refresh-publication]").ClickAsync());
+        cut.Find("[data-testid=flow-result]").TextContent.Should().Contain("The submitted draft was verified");
+        cut.Find("[data-testid=flow-published-version]").TextContent.Should().Be("View v1");
+        _api.PublishCalls.Should().Be(1);
     }
 
     [Fact]

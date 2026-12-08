@@ -467,6 +467,7 @@
             await replacement.RestoreAsync(definition.Draft, token);
             if (!Current(generation, definition.TenantId, definition.Id)) { await replacement.DisposeAsync(); return; }
             var old = _adapter; _adapter = replacement; _canvas = null; _current = definition; _name = definition.Name;
+            _serverDraftChanged = false;
             _initialViewport = definition.Draft.Viewport; _selected = definition.Draft.Nodes.FirstOrDefault(n => n.Id == InitialSelectedNodeId)?.Id ?? definition.Draft.Nodes.FirstOrDefault()?.Id;
             _showProperties = InitialSelectedNodeId is not null && _selected == InitialSelectedNodeId;
             _baseline = Fingerprint(definition.Name, definition.Draft); _dirty = false; _issues = []; _preview = null; _previewGraphHash = null; _previewGraphSchemaVersion = null; _previewSetupGraph = null; _showDryRun = false; _reviewedFingerprint = null; _focusPending = true;
@@ -694,7 +695,8 @@
         var saved = await Api.SaveAsync(tenant, id, new(expected.Value, nameAtSubmit, graph), token);
         if (!Current(generation, tenant, id)) return null;
         if (saved.TenantId != tenant || saved.Id != id || saved.Revision < expected ||
-            saved.Revision == expected && Fingerprint(saved.Name, saved.Draft) != Fingerprint(nameAtSubmit.Trim(), graph))
+            saved.Revision == expected && FlowGraphSerialization.DraftIdentity(saved.Name, saved.Draft) !=
+                FlowGraphSerialization.DraftIdentity(nameAtSubmit, graph))
         {
             _error = "The saved draft could not be confirmed. Refresh the saved draft before retrying.";
             return null;
