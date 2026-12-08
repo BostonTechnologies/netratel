@@ -521,7 +521,10 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
     {
         await using var rig = await CreateRigAsync(flow: true);
         await FireAsync(rig);
-        var bypass = new MonitoringBypassDto(Guid.NewGuid(), rig.Client.TenantId, rig.Rule.RuleId, null, null, Guid.NewGuid(), "maintenance", rig.Time.GetUtcNow(), rig.Time.GetUtcNow().AddMinutes(1));
+        var now = rig.Time.GetUtcNow();
+        var startsAt = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
+        var bypass = new MonitoringBypassDto(Guid.NewGuid(), rig.Client.TenantId, rig.Rule.RuleId, null, null, Guid.NewGuid(),
+            "maintenance", startsAt, startsAt.AddMinutes(1));
         var configurations = rig.Provider.GetRequiredService<IMonitoringConfigurationStore>();
         (await configurations.SaveBypassAsync(new(bypass, 1), default)).Disposition.Should().Be(MonitoringConfigurationWriteDisposition.Stored);
         (await rig.Store.LoadSeriesAsync(rig.Key, default))!.Suppressed.Should().BeTrue();
