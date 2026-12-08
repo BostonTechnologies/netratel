@@ -526,14 +526,15 @@ public sealed class FlowEditorTests : AsyncBunitContext
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-manage-action-group]").ClickAsync());
         await cut.InvokeAsync(() => cut.FindAll(".flow-dialog-option")
             .Single(button => button.TextContent.Contains("Discord notification", StringComparison.Ordinal)).ClickAsync());
-        cut.Find("[data-testid=flow-action-group]").TextContent.Should().Contain("Target configuration changed");
+        cut.Find("[data-testid=flow-action-group]").TextContent.Should().Contain("Select the current connection and apply it");
         group.Actions.Single(action => action.Kind == FlowActionKind.Discord).ConnectorRevision.Should().Be(3);
-        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-action-use-updated-target]").ClickAsync(new()));
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-action-target]").ClickAsync(new()));
+        await cut.InvokeAsync(() => cut.Find($"[data-connector-id='{discord.Id:D}']").ClickAsync(new()));
+        await cut.InvokeAsync(() => cut.Find("fieldset [data-testid=flow-configuration-apply]").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-configuration-apply]").ClickAsync());
         graph = cut.FindComponent<FlowCanvas>().Instance.Adapter.Capture();
         group = graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup);
         group.Actions!.Single(action => action.Kind == FlowActionKind.Discord).ConnectorRevision.Should().Be(4);
-        cut.FindAll("[data-testid=flow-action-use-updated-target]").Should().BeEmpty();
         FlowGraphValidator.ValidateComplete(graph).Valid.Should().BeTrue();
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         _api.LastSave!.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup).Actions.Should().BeEquivalentTo(group.Actions);

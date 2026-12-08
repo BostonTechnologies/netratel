@@ -1,25 +1,74 @@
 @using NetRatel.Shared.Contracts.Flows
 
-<FlowConfiguration TValue="Guid?" Value="SelectedId" Changed="Changed" ReadOnly="ReadOnly"
-                   ContextKey="@((TenantId, Kind, Revision))" Summary="@Summary" Label="Select connector"
-                   Title="@FlowActionGroupFields.KindLabel(Kind)" LauncherId="@LauncherId"
-                   Description="Choose an authorized destination for this tenant.">
+<FlowConfiguration TValue="FlowConnectorChoice?" Value="Selection" Changed="ApplyAsync" ReadOnly="ReadOnly"
+                   ContextKey="@((TenantId, Kind))" Summary="@Summary" Label="Select connector"
+                   Title="@FlowActionGroupFields.KindLabel(Kind)" LauncherId="@LauncherId" CanApply="CanApply">
     <ChildContent Context="draft">
-        <FlowConnectorOptions Items="Available" SelectedId="draft.Value" Changed="draft.Stage" ReadOnly="ReadOnly" />
+        @if (NeedsReview)
+        {
+            <p>Review the destination below. Apply approves the selected connection for future deliveries from this flow.</p>
+        }
+        @if (SelectedId is not null && Current is null)
+        {
+            <p role="status">Saved connection unavailable@UnavailableName. Select an available connection or clear the selection.</p>
+        }
+        <FlowConnectorOptions Items="Available" Selected="draft.Value" TenantName="@TenantName" Changed="draft.Stage" ReadOnly="ReadOnly" />
+        @if (draft.Value is { } choice && Resolve(choice) is { Receiver: { } destination } reviewed)
+        {
+            <details class="flow-help">
+                <summary>Selected destination details</summary>
+                <div>@destination.Origin · organization @destination.OrganizationId</div>
+                <div>Connection <code>@reviewed.Id</code> · configuration @reviewed.Revision</div>
+            </details>
+        }
     </ChildContent>
 </FlowConfiguration>
+@if (NeedsReview)
+{
+    <p class="flow-help" role="status">Select the current connection and apply it to review this route.</p>
+}
+@if (SelectedId is null)
+{
+    <p class="flow-help" data-testid="flow-connector-status">No owned connector selected.</p>
+}
+else
+{
+    <details class="flow-help">
+        <summary>Connection diagnostics</summary>
+        <div>Connection <code>@SelectedId</code></div>
+        @if (Revision is { } revision) { <div>Saved revision @revision</div> }
+        @if (Retained is { } retained) { <div>Current revision @retained.Revision · @retained.UnavailableReason</div> }
+        @if (Retained?.Receiver is { } receiver) { <div>@receiver.Origin · organization @receiver.OrganizationId</div> }
+    </details>
+}
 
 @code {
     [Parameter] public int TenantId { get; set; }
+    [Parameter] public string? TenantName { get; set; }
     [Parameter] public FlowActionKind Kind { get; set; }
     [Parameter] public Guid? SelectedId { get; set; }
     [Parameter] public long? Revision { get; set; }
     [Parameter] public IReadOnlyList<FlowConnectorReferenceDto> Targets { get; set; } = [];
     [Parameter] public bool ReadOnly { get; set; }
     [Parameter] public string? LauncherId { get; set; }
-    [Parameter] public EventCallback<Guid?> Changed { get; set; }
-    private FlowConnectorReferenceDto[] Available => Targets.Where(target => target.TenantId == TenantId && target.Kind == Kind).OrderBy(target => target.Name).ToArray();
-    private string Summary => Available.FirstOrDefault(target => target.Id == SelectedId) is { } target
-        ? $"{target.Name} · revision {Revision?.ToString() ?? "unavailable"}"
-        : SelectedId is null ? "No connector selected" : "Saved connector unavailable";
+    [Parameter] public EventCallback<FlowConnectorReferenceDto?> Changed { get; set; }
+
+    private IEnumerable<FlowConnectorReferenceDto> TenantTargets => Targets.Where(target => target.TenantId == TenantId && target.Kind == Kind);
+    private FlowConnectorReferenceDto[] Available => TenantTargets.Where(target => target.Enabled && target.CanExecute && target.Revision > 0)
+        .OrderBy(target => target.Name).ToArray();
+    private FlowConnectorReferenceDto? Current => Available.FirstOrDefault(target => target.Id == SelectedId);
+    private FlowConnectorReferenceDto? Retained => TenantTargets.FirstOrDefault(target => target.Id == SelectedId);
+    private FlowConnectorChoice? Selection => SelectedId is { } id ? new(id, Revision ?? Current?.Revision) : null;
+    private bool NeedsReview => !ReadOnly && Revision is { } revision && Current is { } current && current.Revision != revision;
+    private string UnavailableName => Retained is { } retained ? $" ({retained.Name})" : "";
+    private string Summary => Current?.Name ?? (SelectedId is null ? "No connection selected" : $"Saved connection unavailable{UnavailableName}");
+
+    private FlowConnectorReferenceDto? Resolve(FlowConnectorChoice choice) => Available
+        .FirstOrDefault(target => target.Id == choice.Id && target.Revision == choice.Revision);
+    private bool CanApply(FlowConnectorChoice? choice) => choice is null || Resolve(choice.Value) is not null;
+    private Task ApplyAsync(FlowConnectorChoice? choice)
+    {
+        if (choice is null) return Changed.InvokeAsync(null);
+        return Resolve(choice.Value) is { } target ? Changed.InvokeAsync(target) : Task.CompletedTask;
+    }
 }

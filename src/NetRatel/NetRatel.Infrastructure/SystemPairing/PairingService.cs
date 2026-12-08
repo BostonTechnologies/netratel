@@ -68,6 +68,9 @@ public sealed partial class PairingService(OrchestratorDbContext db, IDataProtec
             var retained = Read<PairingMetadata>(row.PeerMetadataJson);
             if (retained.InstallationId != peer.InstallationId || retained.Product != peer.Product || retained.SigningPublicKey != peer.SigningPublicKey)
                 throw new PairingException(409, "peer-identity-changed", "The peer's immutable signing identity changed. Restore its original protected signing keys.");
+            if (row.DeletedAtUtc is null && retained.ReceiverInstanceId is not null && retained.ReceiverInstanceId != peer.ReceiverInstanceId)
+                throw new PairingException(409, "peer-receiver-identity-changed",
+                    "Retire this pairing, pair the new receiver installation, and approve a new System Connection.");
             if (row.DeletedAtUtc is not null)
             {
                 if (!allowRenew) throw new PairingException(410, "pair-deleted", "This pairing was deleted. Generate and use a fresh code.");

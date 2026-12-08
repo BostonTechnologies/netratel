@@ -71,11 +71,16 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
             services.AddSingleton<ClientDirectoryFixtureHttpClientFactory>();
             services.AddSingleton<IHttpClientFactory, QueueFixtures>();
         });
-        var connector = Guid.NewGuid();
-        fixture.FlowsData.IncidentConnectors = [new(connector, 17, "Synthetic paired helpdesk", true, true, Revision: 2)];
+        var connector = Guid.Parse("11111111-1111-4111-8111-111111111111");
+        fixture.FlowsData.IncidentConnectors =
+        [
+            new(connector, 17, "Synthetic paired helpdesk", true, true, Revision: 4),
+            new(Guid.NewGuid(), 17, "Retired helpdesk", false, false, Revision: 1)
+        ];
         var flow = Assert.Single(await fixture.FlowsData.ListAsync(17));
         var graph = flow.Draft with { Nodes = flow.Draft.Nodes.Select(node => node.Kind == FlowNodeKind.CreateIncident
-            ? node with { ConnectorId = connector, ConnectorRevision = 1, SupportGroup = new("regional-121", "Regional 121") }
+            ? node with { ConnectorId = connector, ConnectorRevision = 2, SupportGroup = new("regional-121", "Regional 121"),
+                IncidentPresentation = QueueHandler.ReportTemplate }
             : node).ToArray() };
         var initial = await fixture.FlowsData.SaveAsync(17, flow.Id, new(flow.Revision, flow.Name, graph));
         var original = await fixture.FlowsData.PublishAsync(17, flow.Id, new(initial.Revision));
@@ -87,12 +92,15 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         page.SetDefaultTimeout(20_000);
         await page.GotoAsync($"{fixture.BaseAddress}/flows?tenantId=17&draftId={flow.Id:D}&nodeId={action.Id:D}");
         await Assertions.Expect(page.GetByTestId("flow-published-version")).ToHaveTextAsync("View v1");
-        await page.GetByTestId("flow-connector-use-updated-target").ClickAsync();
-        await page.GetByText("Use human summary and source relations", new() { Exact = true }).ClickAsync();
-        await page.GetByText("Use RatelDesk incident template", new() { Exact = true }).ClickAsync();
-        await page.GetByTestId("incident-template-picker").ClickAsync();
-        await page.GetByTestId("incident-template-choice").Filter(new() { HasText = "Monitoring alert" }).ClickAsync();
-        await page.GetByRole(AriaRole.Dialog, new() { Name = "Published report templates" }).GetByTestId("flow-configuration-apply").ClickAsync();
+        await page.GetByTestId("flow-connector").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-connector-choice")).ToHaveCountAsync(1);
+        await page.Locator($"[data-connector-id='{connector:D}']").ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-save")).ToBeDisabledAsync();
+        await page.GetByTestId("flow-connector").ClickAsync();
+        await page.Locator($"[data-connector-id='{connector:D}']").ClickAsync();
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-save")).ToBeEnabledAsync();
         await page.GetByTestId("incident-report-preview").ClickAsync();
         var report = page.GetByTestId("incident-report-dialog");
         await Assertions.Expect(report.FrameLocator("iframe").GetByText("Synthetic incident evidence")).ToBeVisibleAsync();
@@ -110,6 +118,10 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         var published = page.GetByTestId("flow-published-version");
         await Assertions.Expect(published).ToHaveTextAsync("View v2");
         await Assertions.Expect(page.GetByTestId("flow-error")).ToHaveCountAsync(0);
+        await page.GetByTestId("flow-connector").ClickAsync();
+        await page.Locator($"[data-connector-id='{connector:D}']").ClickAsync();
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-save")).ToBeDisabledAsync();
         await published.ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-dirty")).ToHaveTextAsync("Immutable version 2");
         var active = await fixture.FlowsData.GetAsync(17, flow.Id);
@@ -118,9 +130,76 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         Assert.Equal(graph.Edges, exact.Graph.Edges);
         var reviewed = exact.Graph.Nodes.Single(node => node.Id == action.Id);
         Assert.Equal(action.SupportGroup, reviewed.SupportGroup);
-        Assert.Equal(2L, reviewed.ConnectorRevision);
+        Assert.Equal(4L, reviewed.ConnectorRevision);
+        Assert.Equal(4L, active.Draft.Nodes.Single(node => node.Id == action.Id).ConnectorRevision);
         Assert.Equal(QueueHandler.ReportTemplate, reviewed.IncidentPresentation);
         Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
+    }
+
+    [Fact]
+    public async Task Group_connector_reviews_preserve_settings_for_the_same_id_and_clear_them_for_a_replacement()
+    {
+        await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<ClientDirectoryFixtureHttpClientFactory>();
+            services.AddSingleton<IHttpClientFactory, QueueFixtures>();
+        });
+        var connector = Guid.NewGuid();
+        var replacement = Guid.NewGuid();
+        fixture.FlowsData.IncidentConnectors =
+        [
+            new(connector, 17, "Infrastructure helpdesk", true, true, Revision: 4),
+            new(replacement, 17, "Replacement helpdesk", true, true, Revision: 1)
+        ];
+        var flow = Assert.Single(await fixture.FlowsData.ListAsync(17));
+        var action = new FlowActionTargetDto(Guid.NewGuid(), FlowActionKind.RatelDeskIncident, connector, 2)
+            { SupportGroup = new("regional-121", "Regional 121"), IncidentPresentation = QueueHandler.ReportTemplate };
+        var graph = flow.Draft with { Nodes = flow.Draft.Nodes.Select(node => node.Kind == FlowNodeKind.CreateIncident
+            ? node with { Kind = FlowNodeKind.ActionGroup, Actions = [action] } : node).ToArray() };
+        var groupNode = graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup);
+        await fixture.FlowsData.SaveAsync(17, flow.Id, new(flow.Revision, flow.Name, graph));
+
+        await using var context = await browserFixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await page.GotoAsync($"{fixture.BaseAddress}/flows?tenantId=17&draftId={flow.Id:D}&nodeId={groupNode.Id:D}");
+        await page.GetByTestId("flow-manage-action-group").ClickAsync();
+        var manager = page.GetByRole(AriaRole.Dialog, new() { Name = "Manage actions", Exact = true });
+        var applyGroup = manager.Locator(":scope > .configuration-actions").GetByTestId("flow-configuration-apply");
+        var picker = page.GetByRole(AriaRole.Dialog, new() { Name = "RatelDesk incident", Exact = true });
+        await manager.GetByTestId("flow-action-target").ClickAsync();
+        await picker.GetByRole(AriaRole.Button, new() { Name = "Clear selection" }).ClickAsync();
+        await picker.GetByTestId("flow-configuration-apply").ClickAsync();
+        await Assertions.Expect(manager.GetByText("No connection selected")).ToBeVisibleAsync();
+        await manager.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-save")).ToBeDisabledAsync();
+
+        await page.GetByTestId("flow-manage-action-group").ClickAsync();
+        await manager.GetByTestId("flow-action-target").ClickAsync();
+        await picker.Locator($"[data-connector-id='{connector:D}']").ClickAsync();
+        await picker.GetByTestId("flow-configuration-apply").ClickAsync();
+        await Assertions.Expect(picker).ToBeHiddenAsync();
+        await applyGroup.ClickAsync();
+        await page.GetByTestId("flow-save").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-result")).ToContainTextAsync("Draft saved");
+        var reviewed = fixture.FlowsData.SavedGraph!.Nodes.Single(node => node.Id == groupNode.Id).Actions!.Single();
+        Assert.Equal(action.Id, reviewed.Id);
+        Assert.Equal(4, reviewed.ConnectorRevision);
+        Assert.Equal(action.SupportGroup, reviewed.SupportGroup);
+        Assert.Equal(action.IncidentPresentation, reviewed.IncidentPresentation);
+
+        await page.GetByTestId("flow-manage-action-group").ClickAsync();
+        await manager.GetByTestId("flow-action-target").ClickAsync();
+        await picker.Locator($"[data-connector-id='{replacement:D}']").ClickAsync();
+        await picker.GetByTestId("flow-configuration-apply").ClickAsync();
+        await Assertions.Expect(picker).ToBeHiddenAsync();
+        await applyGroup.ClickAsync();
+        await page.GetByTestId("flow-save").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-result")).ToContainTextAsync("Draft saved");
+        var updated = fixture.FlowsData.SavedGraph!.Nodes.Single(node => node.Id == groupNode.Id).Actions!.Single();
+        Assert.Equal(action.Id, updated.Id);
+        Assert.Equal(replacement, updated.ConnectorId);
+        Assert.Null(updated.SupportGroup);
+        Assert.Null(updated.IncidentPresentation);
     }
 
     [Theory]
@@ -209,7 +288,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
             .Select(index => new RatelDeskSupportGroup($"regional-{index}", $"Regional {index:000}")).ToArray();
 
         internal static IncidentPresentationReference ReportTemplate { get; } =
-            new("template", "synthetic-capacity", "3", AutomationTraceContract.ContextVersion, new('a', 64), new('b', 64));
+            new("template", AutomationTraceContract.MonitoringReportTemplate, "1", AutomationTraceContract.AlertContextVersion, new('a', 64), new('b', 64));
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -229,7 +308,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = JsonContent.Create(new RatelDeskIncidentPresentationCatalogue(capability,
-                        [new(ReportTemplate.TemplateId, "Monitoring alert", "demo", "netratel-internal-incident",
+                        [new(ReportTemplate.TemplateId, "Infrastructure monitoring report", "demo", "netratel-internal-incident",
                             ["monitoring"], ReportTemplate, false, false)]))
                 });
             }

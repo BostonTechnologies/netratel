@@ -136,7 +136,9 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Assert.True(ready.Eligible, ready.Code);
         clock.UtcNow += FlowLimits.MaximumRetryAge + TimeSpan.FromMinutes(1);
         var expired = Assert.Single((await recovery.ReviewAsync(Tenant, Operator, retry, false, default))!);
-        Assert.Equal("automatic-replay-horizon-exhausted", expired.Code);
+        Assert.Equal("delivery-resend-window-expired", expired.Code);
+        Assert.Equal(0, expired.AttemptCount);
+        Assert.NotNull(expired.ResendUntilUtc);
         Assert.False(expired.Eligible);
         Assert.Null(expired.PreviewToken);
 
@@ -168,6 +170,54 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Assert.Empty(receiver.Creates);
         Assert.Equal(0, receiver.ReceiptReads);
         Assert.Equal(0, receiver.PreparationReads);
+    }
+
+    [Fact]
+    public async Task Expired_first_delivery_requires_separate_review_and_keeps_the_original_action()
+    {
+        var receiver = new Receiver(holdCreate: false, readyOriginal: true);
+        var clock = new ReviewClock();
+        await using var provider = Services(await postgres.CreateOrchestratorDatabaseAsync(), receiver, clock);
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var failed = await SeedAsync(db, Tenant, FlowActionStatus.Failed, FlowRunStatus.Failed,
+            "connector-revision-unavailable", new("operator-1"));
+        var uncertain = await SeedAsync(db, Tenant, FlowActionStatus.DeliveryUnknown, FlowRunStatus.DeliveryUnknown, "receiver-commit-unconfirmed");
+        clock.UtcNow += FlowLimits.MaximumRetryAge + TimeSpan.FromMinutes(1);
+        var recovery = scope.ServiceProvider.GetRequiredService<IncidentDeliveryRecovery>();
+        var pin = new IncidentDeliveryConnectorPin(failed.Draft.ConnectorId, 4);
+        var retry = new IncidentDeliveryResolutionRequest(Guid.NewGuid(), IncidentDeliveryDecision.Retry,
+            "Review the original connection", [new(failed.Id, pin)]);
+        var expired = Assert.Single((await recovery.ReviewAsync(Tenant, Operator, retry, false, default))!);
+        Assert.Equal("late-first-delivery-available", expired.Code);
+        Assert.False(expired.Eligible);
+        Assert.Equal(0, expired.AttemptCount);
+        Assert.True(expired.ResendUntilUtc < clock.UtcNow);
+
+        var late = retry with { Decision = IncidentDeliveryDecision.LateFirstDelivery, OperationId = Guid.NewGuid(),
+            Items = [new(failed.Id, pin), new(uncertain.Id, pin)] };
+        var reviewed = (await recovery.ReviewAsync(Tenant, Operator, late, false, default))!;
+        Assert.True(reviewed[0].Eligible, reviewed[0].Code);
+        Assert.False(reviewed[1].Eligible);
+        Assert.Empty(receiver.Creates);
+        var confirmed = WithPreview(late, reviewed);
+        var outcomes = (await recovery.ReviewAsync(Tenant, Operator, confirmed, true, default))!;
+        Assert.Equal(IncidentDeliveryResolution.Queued, outcomes[0].Resolution);
+        Assert.Null(outcomes[1].Resolution);
+
+        var claim = (await recovery.ClaimAsync(default))!.Value;
+        await recovery.ExecuteAsync(claim.Id, claim.Token, default);
+        Assert.Null(await recovery.ClaimAsync(default));
+        Assert.Single(receiver.Creates);
+        var detail = await scope.ServiceProvider.GetRequiredService<IncidentDeliveryQueries>().DetailAsync(Tenant, failed.Id, Operator, default);
+        Assert.Equal("INC-0001", detail!.Delivery.Receipt?.TrackingId);
+        var audit = Assert.Single(detail.Audit);
+        Assert.Equal(IncidentDeliveryDecision.LateFirstDelivery, audit.Decision);
+        Assert.Equal(1, audit.PostAttempts);
+        Assert.Equal(0, (await db.FlowActions.AsNoTracking().SingleAsync(row => row.RunId == failed.Id.RunId)).Attempts);
+        var repeat = (await recovery.ReviewAsync(Tenant, Operator, confirmed, true, default))!;
+        Assert.Equal(IncidentDeliveryResolution.Recovered, repeat[0].Resolution);
+        Assert.Single(receiver.Creates);
     }
 
     [Fact]
@@ -379,7 +429,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
     }
 
     private static async Task<(IncidentDeliveryId Id, FlowIncidentActionDraft Draft)> SeedAsync(OrchestratorDbContext db, int tenant,
-        FlowActionStatus status, FlowRunStatus runStatus, string code)
+        FlowActionStatus status, FlowRunStatus runStatus, string code, FlowExecutionAuthorityDto? authority = null)
     {
         var now = DateTimeOffset.UtcNow;
         var flow = Guid.NewGuid();
@@ -391,7 +441,8 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         {
             TenantId = tenant, RunId = run, ActionNodeId = action, IdempotencyKey = Guid.NewGuid().ToString("N"),
             Event = draft.Event with { TenantId = tenant, EventId = Guid.NewGuid(), OccurrenceId = Guid.NewGuid(),
-                FlowVersionId = version, OccurredAtUtc = now, Data = draft.Event.Data! with { RuleName = "Disk warning", ObservedAtUtc = now } }
+                FlowVersionId = version, OccurredAtUtc = now, Authority = authority ?? draft.Event.Authority,
+                Data = draft.Event.Data! with { RuleName = "Disk warning", ObservedAtUtc = now } }
         };
         db.FlowDefinitions.Add(new() { Id = flow, TenantId = tenant, Name = "Disk warning flow", Revision = 3,
             PublishedVersionNumber = 2, PublishedVersionId = version, DraftJson = "{}", CreatedAtUtc = now, UpdatedAtUtc = now });
@@ -433,11 +484,11 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
-    private sealed class Receiver(bool holdCreate = true) : IRatelDeskConnectorStore, IRatelDeskConnectorBindingStore, IRatelDeskConnectorAuthorization,
+    private sealed class Receiver(bool holdCreate = true, bool readyOriginal = false) : IRatelDeskConnectorStore, IRatelDeskConnectorBindingStore, IRatelDeskConnectorAuthorization,
         IRatelDeskOutboundBindingResolver, IRatelDeskReceiverTransport, IRatelDeskConnectorReadiness
     {
-        private readonly RatelDeskConnectorState _retired = RatelDeskReceiverFixture.Connector() with
-        { Revision = 2, Configuration = RatelDeskReceiverFixture.Connector().Configuration with { Enabled = false } };
+        private readonly RatelDeskConnectorState _original = RatelDeskReceiverFixture.Connector() with
+        { Revision = readyOriginal ? 4 : 2, Configuration = RatelDeskReceiverFixture.Connector().Configuration with { Enabled = readyOriginal } };
         internal RatelDeskConnectorState Replacement { get; } = RatelDeskReceiverFixture.Connector() with
         { Id = Guid.NewGuid(), Revision = 2 };
         internal ConcurrentBag<string> Creates { get; } = [];
@@ -449,9 +500,9 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         internal int PreparationReads => _preparationReads;
 
         public Task<RatelDeskConnectorState?> GetAsync(int tenantId, Guid id, CancellationToken ct) =>
-            Task.FromResult(tenantId == Tenant ? id == _retired.Id ? _retired : id == Replacement.Id ? Replacement : null : null);
+            Task.FromResult(tenantId == Tenant ? id == _original.Id ? _original : id == Replacement.Id ? Replacement : null : null);
         public Task<IReadOnlyList<RatelDeskConnectorState>> ListAsync(int tenantId, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<RatelDeskConnectorState>>(tenantId == Tenant ? [_retired, Replacement] : []);
+            Task.FromResult<IReadOnlyList<RatelDeskConnectorState>>(tenantId == Tenant ? [_original, Replacement] : []);
         public Task<bool> SaveAsync(RatelDeskConnectorState state, long expectedRowVersion, CancellationToken ct) =>
             throw new NotSupportedException();
         public Task<RatelDeskConnectorAuthentication> GetAuthenticationAsync(int tenantId, Guid connectorId, CancellationToken ct) =>

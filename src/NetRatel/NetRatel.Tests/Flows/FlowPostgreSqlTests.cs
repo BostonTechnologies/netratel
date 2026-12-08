@@ -35,7 +35,7 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
         current.DraftMatchesPublishedVersion.Should().BeTrue();
         published.SourceDraftRevision.Should().NotBeNull();
         published.SourceDraftIdentity.Should().Be(FlowGraphSerialization.DraftIdentity(current.Name, current.Draft));
-        published.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident).ConnectorRevision.Should().Be(1);
+        published.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident).ConnectorRevision.Should().BeNull();
         var edit = current.Draft with { Nodes = current.Draft.Nodes.Select(node => node.Kind == FlowNodeKind.MapIncident ? node with { Mapping = new("changed", "draft only") } : node).ToArray() };
         var writes = await Task.WhenAll(Enumerable.Range(0, 8).Select(index => h.Definitions.SaveDraftAsync(17, current.Id, new(current.Revision, $"edit-{index}", edit), "editor")));
         writes.Count(write => write.Disposition == FlowWriteDisposition.Stored).Should().Be(1);
@@ -56,7 +56,7 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
         exact.VersionNumber.Should().Be(2);
         exact.SourceDraftRevision.Should().Be(disabled.Revision);
         exact.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.MapIncident).Mapping!.TitleTemplate.Should().Be("changed");
-        exact.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident).ConnectorRevision.Should().Be(1);
+        exact.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident).ConnectorRevision.Should().BeNull();
         (await h.Definitions.GetVersionAsync(17, published.Id))!.Graph.Should().BeEquivalentTo(published.Graph);
         var latest = (await h.Definitions.GetAsync(17, current.Id))!;
         latest.Enabled.Should().BeFalse();
@@ -146,6 +146,43 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     }
 
     [Fact]
+    public async Task Stable_incident_connection_follows_maintenance_only_for_new_action_snapshots()
+    {
+        await using var h = await Harness.CreateAsync(postgres);
+        var version = await h.PublishAsync();
+        var store = h.Store;
+        await h.Ingress.EnqueueAsync(h.Event(version));
+        var lease = (await store.ClaimAsync(Guid.NewGuid()))!;
+        var draft = Draft(lease);
+        var original = await AdmitRequestAsync(store, lease, draft);
+        Assert.Equal(1, original.ConnectorRevision);
+        Assert.True(await store.SavePreparedActionAsync(lease, draft.ActionNodeId, original));
+
+        await using (var scope = h.Provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var connector = await db.RatelDeskConnectors.SingleAsync();
+            connector.Revision = 4;
+            connector.RowVersion++;
+            await db.SaveChangesAsync();
+        }
+        h.Catalog.Revision = 4;
+        var resumed = await store.GetOrCreateActionAsync(lease, draft);
+        Assert.Equal(1, resumed!.AdmittedConnectorRevision);
+        Assert.Equal(original.IdempotencyKey, resumed.Request!.IdempotencyKey);
+        Assert.Equal(original.SemanticFingerprint, resumed.Request.SemanticFingerprint);
+
+        var next = await h.Ingress.EnqueueAsync(h.Event(version));
+        Assert.True(await h.Provider.GetRequiredService<FlowRunProcessor>().ProcessOneAsync());
+        var delivered = (await h.Definitions.GetRunByIdAsync(17, next.RunId!.Value))!;
+        var action = Assert.Single(delivered.Actions);
+        Assert.Equal(4, action.ConnectorRevision);
+        Assert.NotNull(action.Receipt);
+        Assert.Equal(1, h.Dispatcher.Sends);
+        Assert.Equal(version.Id, (await h.Definitions.GetAsync(17, version.FlowId))!.PublishedVersionId);
+    }
+
+    [Fact]
     public async Task Durable_send_fence_rejects_modified_lease_graph_instance_identity_and_mapping_payload()
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); await h.Ingress.EnqueueAsync(h.Event(version));
@@ -164,7 +201,7 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); await h.Ingress.EnqueueAsync(h.Event(version));
         var first = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(first);
-        await h.Store.GetOrCreateActionAsync(first, draft); var prepared = FlowTestData.Prepared(draft);
+        var prepared = await AdmitRequestAsync(h.Store, first, draft);
         (await h.Store.SavePreparedActionAsync(first, draft.ActionNodeId, prepared)).Should().BeTrue();
         (await h.Store.StartActionAsync(first, draft.ActionNodeId))!.Status.Should().Be(FlowActionStatus.Dispatching);
         // The deterministic receiver committed, but the sender crashed before recording its receipt.
@@ -184,8 +221,8 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     public async Task Persisted_receipt_after_crash_finishes_run_without_replaying_even_after_current_grants_are_revoked()
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); var queued = await h.Ingress.EnqueueAsync(h.Event(version));
-        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = FlowTestData.Prepared(draft);
-        await h.Store.GetOrCreateActionAsync(lease, draft); await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request); await h.Store.StartActionAsync(lease, draft.ActionNodeId);
+        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = await AdmitRequestAsync(h.Store, lease, draft);
+        await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request); await h.Store.StartActionAsync(lease, draft.ActionNodeId);
         var receipt = await h.Dispatcher.DispatchAsync(request);
         (await h.Store.CompleteActionAsync(lease, draft.ActionNodeId, receipt)).Should().BeTrue();
         h.Clock.Advance(FlowLimits.LeaseDuration + TimeSpan.FromSeconds(1)); h.Authority.Allowed = false; h.Guard.Allowed = false;
@@ -211,8 +248,8 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     public async Task Verified_safe_replay_reclaims_the_same_key_and_exact_payload_while_stale_worker_cannot_commit()
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); await h.Ingress.EnqueueAsync(h.Event(version));
-        var old = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(old); var request = FlowTestData.Prepared(draft, safeReplay: true);
-        await h.Store.GetOrCreateActionAsync(old, draft); await h.Store.SavePreparedActionAsync(old, draft.ActionNodeId, request); await h.Store.StartActionAsync(old, draft.ActionNodeId);
+        var old = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(old); var request = await AdmitRequestAsync(h.Store, old, draft, safeReplay: true);
+        await h.Store.SavePreparedActionAsync(old, draft.ActionNodeId, request); await h.Store.StartActionAsync(old, draft.ActionNodeId);
         h.Clock.Advance(FlowLimits.LeaseDuration + TimeSpan.FromSeconds(1)); await using var restarted = h.NewProvider();
         var store = restarted.GetRequiredService<IFlowExecutionStore>(); var current = (await store.ClaimAsync(Guid.NewGuid()))!;
         await store.GetOrCreateActionAsync(current, Draft(current)); var retry = (await store.StartActionAsync(current, draft.ActionNodeId))!;
@@ -227,8 +264,8 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     public async Task Last_allowed_safe_replay_send_with_lost_receipt_remains_unknown_at_the_action_attempt_cap()
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); var queued = await h.Ingress.EnqueueAsync(h.Event(version));
-        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = FlowTestData.Prepared(draft, safeReplay: true);
-        await h.Store.GetOrCreateActionAsync(lease, draft); await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request);
+        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = await AdmitRequestAsync(h.Store, lease, draft, safeReplay: true);
+        await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request);
         for (var attempt = 1; attempt < FlowLimits.MaximumActionAttempts; attempt++)
         {
             (await h.Store.StartActionAsync(lease, draft.ActionNodeId))!.Attempts.Should().Be(attempt);
@@ -254,8 +291,8 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     public async Task A_current_non_success_cannot_prove_an_interrupted_prior_safe_replay_send_did_not_commit(FlowIncidentActionResultKind currentResult)
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); var queued = await h.Ingress.EnqueueAsync(h.Event(version));
-        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = FlowTestData.Prepared(draft, safeReplay: true);
-        await h.Store.GetOrCreateActionAsync(lease, draft); await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request); await h.Store.StartActionAsync(lease, draft.ActionNodeId);
+        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = await AdmitRequestAsync(h.Store, lease, draft, safeReplay: true);
+        await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request); await h.Store.StartActionAsync(lease, draft.ActionNodeId);
         await h.Dispatcher.DispatchAsync(request); // committed earlier send, but receipt was lost
         h.Clock.Advance(FlowLimits.LeaseDuration + TimeSpan.FromSeconds(1)); h.Dispatcher.Returns = new(currentResult, "current-connector-rejection");
         await using var restarted = h.NewProvider(); await restarted.GetRequiredService<FlowRunProcessor>().ProcessOneAsync();
@@ -288,8 +325,8 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     public async Task Prepared_payload_and_receipt_are_database_immutable_and_unknown_history_is_retained()
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); var queued = await h.Ingress.EnqueueAsync(h.Event(version));
-        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = FlowTestData.Prepared(draft);
-        await h.Store.GetOrCreateActionAsync(lease, draft); await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request);
+        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = await AdmitRequestAsync(h.Store, lease, draft);
+        await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request);
         var changed = request with { Target = request.Target with { CustomerId = "other-customer" } }; changed = changed with { SemanticFingerprint = FlowContractValidation.Fingerprint(changed) };
         (await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, changed)).Should().BeFalse();
         await using (var connection = new NpgsqlConnection(h.Connection))
@@ -324,8 +361,8 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
     public async Task Exhausted_execution_budget_preserves_verified_receipts_and_ambiguous_sends(bool receiptCommitted, bool ageBudget)
     {
         await using var h = await Harness.CreateAsync(postgres); var version = await h.PublishAsync(); var queued = await h.Ingress.EnqueueAsync(h.Event(version));
-        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = FlowTestData.Prepared(draft);
-        await h.Store.GetOrCreateActionAsync(lease, draft); await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request); await h.Store.StartActionAsync(lease, draft.ActionNodeId);
+        var lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!; var draft = Draft(lease); var request = await AdmitRequestAsync(h.Store, lease, draft);
+        await h.Store.SavePreparedActionAsync(lease, draft.ActionNodeId, request); await h.Store.StartActionAsync(lease, draft.ActionNodeId);
         var result = await h.Dispatcher.DispatchAsync(request);
         if (receiptCommitted) await h.Store.CompleteActionAsync(lease, draft.ActionNodeId, result);
         if (ageBudget) h.Clock.Advance(FlowLimits.MaximumRetryAge + TimeSpan.FromSeconds(1));
@@ -547,7 +584,7 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
                 (await store.CompleteActionAsync(resumed, draft.ActionNodeId, result, ct)).Should().BeTrue(); return result;
             }
             draft.Fields.Description.Should().Contain("Storage evidence identifies a full volume.").And.NotContain("Later manual findings").And.Contain("Value: 90");
-            payload = FlowTestData.Prepared(draft, true); (await store.SavePreparedActionAsync(resumed, draft.ActionNodeId, payload, ct)).Should().BeTrue();
+            payload = FlowTestData.Prepared(draft with { ConnectorRevision = action.AdmittedConnectorRevision!.Value }, true); (await store.SavePreparedActionAsync(resumed, draft.ActionNodeId, payload, ct)).Should().BeTrue();
             (await store.StartActionAsync(resumed, draft.ActionNodeId, ct))!.Request.Should().BeEquivalentTo(payload);
             var receipt = await h.Dispatcher.DispatchAsync(payload, ct); (await store.CompleteActionAsync(resumed, draft.ActionNodeId, receipt, ct)).Should().BeTrue(); return receipt;
         });
@@ -562,11 +599,18 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
         (await restarted.GetRequiredService<FlowRunProcessor>().ProcessOneAsync()).Should().BeFalse();
     }
 
+    private static async Task<FlowIncidentActionRequest> AdmitRequestAsync(IFlowExecutionStore store, FlowRunLease lease,
+        FlowIncidentActionDraft draft, bool safeReplay = false)
+    {
+        var admitted = (await store.GetOrCreateActionAsync(lease, draft))!;
+        return FlowTestData.Prepared(draft with { ConnectorRevision = admitted.AdmittedConnectorRevision!.Value }, safeReplay);
+    }
+
     private static FlowIncidentActionDraft Draft(FlowRunLease lease)
     {
         var node = lease.Version.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
         var mapping = lease.Version.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.MapIncident).Mapping!;
-        return new(lease.Event.TenantId, lease.RunId, node.Id, node.ConnectorId!.Value, node.ConnectorRevision!.Value, lease.SourceInstanceId,
+        return new(lease.Event.TenantId, lease.RunId, node.Id, node.ConnectorId!.Value, node.ConnectorRevision.GetValueOrDefault(), lease.SourceInstanceId,
             FlowActionKeys.Create(lease, node.Id), lease.Event, FlowPureEvaluation.Map(mapping, lease.Event.Data));
     }
 
@@ -666,7 +710,13 @@ public sealed partial class FlowPostgreSqlTests(PostgreSqlPersistenceFixture pos
         {
             var h = new Harness { Connection = await fixture.CreateDatabaseAsync() }; h.Provider = h.NewProvider();
             await using var scope = h.Provider.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-            await db.Database.MigrateAsync(); db.Tenants.AddRange(new Tenant { Id = 17, Name = "Flows fixture" }, new Tenant { Id = 18, Name = "Foreign tenant" }); await db.SaveChangesAsync(); h.Clock.CaptureSystemTime(); return h;
+            await db.Database.MigrateAsync();
+            db.Tenants.AddRange(new Tenant { Id = 17, Name = "Flows fixture" }, new Tenant { Id = 18, Name = "Foreign tenant" });
+            db.RatelDeskConnectors.Add(new() { TenantId = 17, Id = FlowTestData.ConnectorId, Revision = 1,
+                RowVersion = 1, OwnerPrincipalId = FlowTestData.Authority.PrincipalId, ConfigurationJson = "{}" });
+            await db.SaveChangesAsync();
+            h.Clock.CaptureSystemTime();
+            return h;
         }
         public ServiceProvider NewProvider(DbCommandInterceptor? interceptor = null)
         {

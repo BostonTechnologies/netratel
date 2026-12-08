@@ -64,11 +64,9 @@ public sealed class RatelDeskConnectorStorePostgresTests(PostgreSqlPersistenceFi
         await using var initial = new OrchestratorDbContext(options);
         var store = new RatelDeskConnectorStore(initial);
         Assert.True(await store.SaveAsync(connector with { Readiness = observation }, 0, default));
-        var scheduled = Assert.IsType<RatelDeskConnectorState>(await store.ClaimReadinessCheckAsync(default));
-
-        await using var manual = new OrchestratorDbContext(options);
-        var manualStore = new RatelDeskConnectorStore(manual);
-        var claim = Assert.IsType<RatelDeskConnectorState>(await manualStore.BeginManualReadinessCheckAsync(scheduled, default));
+        await using var scheduler = new OrchestratorDbContext(options);
+        var scheduled = Assert.IsType<RatelDeskConnectorState>(await new RatelDeskConnectorStore(scheduler).ClaimReadinessCheckAsync(default));
+        var claim = Assert.IsType<RatelDeskConnectorState>(await store.BeginManualReadinessCheckAsync(scheduled, default));
         Assert.Equal(RatelDeskConnectorStore.ReadinessVerificationInProgress, claim.LastReadinessCode);
         Assert.Equal(now, claim.LastReadinessSuccessAtUtc);
         Assert.NotNull(claim.Readiness);
@@ -81,7 +79,7 @@ public sealed class RatelDeskConnectorStorePostgresTests(PostgreSqlPersistenceFi
         Assert.False(await replicaStore.CompleteReadinessCheckAsync(scheduled, observation, success, default));
         Assert.True(await replicaStore.SaveAsync(claim with { RowVersion = claim.RowVersion + 1, Revision = claim.Revision + 1,
             Readiness = null, Configuration = claim.Configuration with { Enabled = false } }, claim.RowVersion, default));
-        Assert.False(await manualStore.CompleteReadinessCheckAsync(claim, observation, success, default));
+        Assert.False(await store.CompleteReadinessCheckAsync(claim, observation, success, default));
         Assert.False((await replicaStore.GetAsync(connector.TenantId, connector.Id, default))!.Configuration.Enabled);
     }
 

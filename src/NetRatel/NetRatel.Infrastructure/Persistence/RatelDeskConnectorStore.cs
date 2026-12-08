@@ -73,6 +73,9 @@ public sealed partial class RatelDeskConnectorStore(OrchestratorDbContext db) : 
         {
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            // A pairing save can immediately verify in this same scope after a reconciler
+            // advances RowVersion. The verification must load the locked row from PostgreSQL.
+            db.Entry(record).State = EntityState.Detached;
             return true;
         }
         catch (DbUpdateConcurrencyException) { db.Entry(record).State = EntityState.Detached; return false; }

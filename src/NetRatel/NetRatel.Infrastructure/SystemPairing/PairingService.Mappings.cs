@@ -48,6 +48,7 @@ public sealed partial class PairingService
                 return row;
             }
             if (revision <= row.Revision) throw new PairingException(409, "connection-revision-conflict", "The connection changed. Reload its current configuration before saving.");
+            await RequireRetainedIncidentDestinationAsync(pair, row, mapping, ct);
             if (row.InboundPrincipalId is { } old) await principals.RevokeAsync(old, ct);
             row.InboundPrincipalId = null; row.ProtectedInboundCredential = null; row.ProtectedOutboundCredential = null; row.LastTestJson = null;
         }
@@ -160,6 +161,7 @@ public sealed partial class PairingService
         await authority.RequireMappingAsync(mapping, pair.AdministratorId, ct);
         if (row is not null)
         {
+            await RequireRetainedIncidentDestinationAsync(pair, row, mapping, ct);
             if (row.MappingJson == Json(mapping)) return;
             if (row.InboundPrincipalId is { } principal) await principals.RevokeAsync(principal, ct);
             row.InboundPrincipalId = null; row.ProtectedInboundCredential = null; row.ProtectedOutboundCredential = null; row.LastTestJson = null;
@@ -169,6 +171,24 @@ public sealed partial class PairingService
         row.MappingJson = Json(mapping); row.AdministratorId = owner; row.Active = false; row.OperationId = Guid.Empty; row.SaveFingerprint = ""; row.Revision++;
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
     }
+
+    private async Task RequireRetainedIncidentDestinationAsync(SystemPairRecord pair, PairingConnectionRecord row,
+        PairingMapping proposed, CancellationToken ct)
+    {
+        var current = Read<PairingMapping>(row.MappingJson);
+        var tenant = int.Parse(current.NetRatelTenantId, CultureInfo.InvariantCulture);
+        var connection = await connectors.GetAsync(tenant, row.Id, ct);
+        if (connection is null) return;
+        // An incident connection ID is already approved for this destination by dependent routes.
+        // A different destination needs its own centrally approved System Connection identity.
+        var origin = Read<PairingMetadata>(pair.PeerMetadataJson).ApiOrigin;
+        if (current.NetRatelTenantId != proposed.NetRatelTenantId || proposed.CreateIncidents &&
+            (connection.Configuration.Origin != origin || connection.Configuration.OrganizationId != proposed.RatelDeskOrganizationId ||
+             connection.Configuration.CustomerId != proposed.RatelDeskCustomerId))
+            throw new PairingException(409, "incident-connection-destination-changed",
+                "Create a new System Connection for a different incident destination, then review the routes that should use it.");
+    }
+
     private async Task RequireUnchangedAsync(SystemPairRecord pair, Guid id, Guid operation, long revision, CancellationToken ct)
     {
         if (!await db.Set<SystemPairRecord>().AsNoTracking().AnyAsync(x => x.Id == pair.Id && x.Revision == pair.Revision && x.DeletedAtUtc == null, ct) ||

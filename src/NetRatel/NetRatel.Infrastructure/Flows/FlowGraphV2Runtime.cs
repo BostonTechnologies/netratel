@@ -212,7 +212,7 @@ public sealed class FlowGraphV2Runtime(IFlowNodeExecutionStore checkpoints, IFlo
             var results = new Dictionary<Guid, FlowIncidentActionResult>();
             FlowIncidentActionDraft Draft(FlowActionTargetDto target) =>
                 new(lease.Event.TenantId, lease.RunId, target.Id, target.ConnectorId!.Value,
-                    target.ConnectorRevision!.Value, lease.SourceInstanceId, FlowActionKeys.Create(lease, target.Id), lease.Event,
+                    target.ConnectorRevision.GetValueOrDefault(), lease.SourceInstanceId, FlowActionKeys.Create(lease, target.Id), lease.Event,
                     target.Kind == FlowActionKind.NetclawInvestigation ? state.Fields ?? InitialFields(lease) :
                         current!.PreparedActionFields?.GetValueOrDefault(target.Id) ?? FieldsForAction(lease, current))
                 { Kind = target.Kind, IncidentPresentation = target.IncidentPresentation, SupportGroup = target.SupportGroup,

@@ -2,69 +2,108 @@
 
 @if (BlockedCount > 0)
 {
-    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Icon="@Icons.Material.Filled.Route"
-              Class="mb-2" data-testid="monitoring-incident-route-health">
-        <MudText Typo="Typo.subtitle2">@TenantName · @BlockedCount blocked monitoring @(BlockedCount == 1 ? "route" : "routes")</MudText>
-        <ul class="route-health-list">
-            @foreach (var route in Routes)
-            {
-                <li @key="(TenantId, route.RuleId)">
-                    <strong>@route.RuleName</strong> · @Reason(route.Code)
-                    <div class="route-health-actions">
-                        @if (route.EffectiveVersionNumber is { } effective)
-                        {
-                            <span>Effective @($"v{effective}")</span>
-                        }
-                        @if (route.ActiveVersionNumber is > 0)
-                        {
-                            <span>Active @($"v{route.ActiveVersionNumber}")</span>
-                        }
-                        @if (route.FlowId is { } flow)
-                        {
-                            <MudButton Href="@($"/flows?tenantId={TenantId}&draftId={flow:D}")" Size="Size.Small">Review flow</MudButton>
-                        }
-                        <MonitoringFlowBindingReview TenantId="TenantId" RuleId="route.RuleId" Changed="Changed" />
-                    </div>
-                    <details>
-                        <summary>Connector diagnostics</summary>
-                        @if (route.ConnectorId is { } connector)
-                        {
-                            <div>@(route.ConnectorName ?? "Connector") · <code>@connector</code></div>
-                            <div>Pinned revision @(route.PinnedConnectorRevision?.ToString() ?? "unavailable") · current revision @(route.CurrentConnectorRevision?.ToString() ?? "unavailable") · @Reason(route.ConnectorReadiness)</div>
-                        }
-                        <div><code>@route.Code</code></div>
-                        @if (route.EffectiveVersionId is { } version)
-                        {
-                            <MudLink Href="@($"/flows?tenantId={TenantId}&version={version:D}")">Open effective publication</MudLink>
-                        }
-                    </details>
-                </li>
-            }
-        </ul>
-        @if (BlockedCount > Routes.Count)
-        {
-            <MudText Typo="Typo.caption">Showing @Routes.Count of @BlockedCount blocked routes.</MudText>
-        }
-    </MudAlert>
+    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="Open" data-testid="review-incident-routes">Review routes</MudButton>
 }
+<MudDialog Visible="_visible" VisibleChanged="SetVisible" Options="DialogOptions" AriaLabel="Review monitoring routes">
+    <TitleContent><MudText Typo="Typo.h6">Review monitoring routes</MudText></TitleContent>
+    <DialogContent>
+        @if (SelectedRoute is { } route)
+        {
+            <dl class="route-review-details">
+                <dt>Affected rule</dt><dd>@route.RuleName</dd>
+                <dt>Selected flow</dt>
+                <dd>
+                    @(route.FlowName ?? "Unavailable")
+                    @if (route.EffectiveVersionId is { } version)
+                    {
+                        <MudLink Href="@($"/flows?tenantId={TenantId}&version={version:D}")">v@(route.EffectiveVersionNumber)</MudLink>
+                    }
+                </dd>
+                <dt>Actual connection</dt><dd>@(route.ConnectorName ?? "Unavailable")</dd>
+                <dt>Problem</dt><dd>@Reason(route.Code)</dd>
+                <dt>Proposed repair</dt><dd>@Repair(route.Code)</dd>
+            </dl>
+            <div class="route-review-actions">
+                @if (route.FlowId is { } flow)
+                {
+                    <MudButton Href="@($"/flows?tenantId={TenantId}&draftId={flow:D}")" Size="Size.Small">Open flow editor</MudButton>
+                }
+                <MudButton Href="@($"/account/integration-credentials?tab=connections&tenant_id={TenantId}")" Size="Size.Small">System Connections</MudButton>
+            </div>
+            <MonitoringFlowBindingReview @key="(TenantId, route.RuleId)" TenantId="TenantId" RuleId="route.RuleId" Changed="Changed" />
+        }
+        else if (Routes.Count == 0)
+        {
+            <MudText Typo="Typo.body2">No blocked monitoring routes.</MudText>
+        }
+        else
+        {
+            <MudSimpleTable Dense="true" Elevation="0">
+                <thead><tr><th>Rule</th><th>Flow</th><th>Connection</th><th>Problem</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var item in Routes)
+                    {
+                        <tr @key="item.RuleId">
+                            <td>@item.RuleName</td><td>@(item.FlowName ?? "Unavailable")</td>
+                            <td>@(item.ConnectorName ?? "Unavailable")</td><td>@Reason(item.Code)</td>
+                            <td><MudButton Size="Size.Small" OnClick="() => _selected = item.RuleId" aria-label="@($"Review {item.RuleName}")">Review</MudButton></td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+            @if (BlockedCount > Routes.Count)
+            {
+                <MudText Typo="Typo.caption">Showing @Routes.Count of @BlockedCount blocked routes.</MudText>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        @if (SelectedRoute is not null && Routes.Count > 1)
+        {
+            <MudButton OnClick="() => _selected = null">All routes</MudButton>
+        }
+        <MudButton OnClick="() => SetVisible(false)">Close</MudButton>
+    </DialogActions>
+</MudDialog>
 
 @code {
     [Parameter] public int TenantId { get; set; }
-    [Parameter] public string? TenantName { get; set; }
     [Parameter] public int BlockedCount { get; set; }
     [Parameter] public IReadOnlyList<MonitoringIncidentRouteIssueDto> Routes { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
 
+    private static readonly DialogOptions DialogOptions = new() { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true };
+    private bool _visible;
+    private Guid? _selected;
+    private MonitoringIncidentRouteIssueDto? SelectedRoute => Routes.FirstOrDefault(route => route.RuleId == _selected);
+
+    private void Open()
+    {
+        _selected = Routes.Count == 1 ? Routes[0].RuleId : null;
+        _visible = true;
+    }
+
+    private void SetVisible(bool visible) => _visible = visible;
+
     private static string Reason(string? code) => code switch
     {
-        "connector-revision-unavailable" => "The published connector revision is unavailable",
-        "connector-disabled" => "The connector is disabled",
-        "connector-current-authority-denied" or "connector-owner-authority-denied" => "Connector execution authority is unavailable",
-        "published_flow_unavailable" => "The rule's published flow is unavailable",
-        "incident_template_source_incompatible" => "The incident template does not support this alert source",
-        "receiver-semantic-target-changed" or "receiver-paired-grant-changed" => "The receiver destination or grant changed",
-        "receiver-readiness-verifying" => "Receiver verification is in progress",
-        "receiver-ready" => "The current receiver is verified",
-        _ => "The receiver needs verification"
+        "connector-revision-unavailable" => "The flow uses an old connection configuration.",
+        "connector-disabled" => "The connection is disabled.",
+        "connector-current-authority-denied" or "connector-owner-authority-denied" => "Execution authority is unavailable.",
+        "published_flow_unavailable" => "The selected flow publication is unavailable.",
+        "incident_template_source_incompatible" => "The report template does not support this alert source.",
+        "receiver-semantic-target-changed" or "receiver-paired-grant-changed" => "The receiver destination or authorization changed.",
+        "receiver-readiness-verifying" => "Receiver verification is in progress.",
+        _ => "The receiver needs verification."
+    };
+
+    private static string Repair(string? code) => code switch
+    {
+        "connector-revision-unavailable" or "connector-disabled" =>
+            "Select the approved connection in the flow, apply it, and publish. Review the rule's binding for future alerts.",
+        "published_flow_unavailable" => "Publish a compatible flow, then review the rule's binding.",
+        "incident_template_source_incompatible" => "Select a report template for monitoring alerts and publish the flow.",
+        "receiver-readiness-verifying" => "Check System Connections for the latest verification result.",
+        _ => "Review the connection and verify its receiver and execution permissions in System Connections."
     };
 }

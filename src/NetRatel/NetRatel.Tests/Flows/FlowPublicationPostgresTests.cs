@@ -38,10 +38,27 @@ public sealed class FlowPublicationPostgresTests(PostgreSqlPersistenceFixture po
         var created = (await (await http.PostAsJsonAsync(Root, new FlowCreateRequest("Synthetic monitoring route"), ct))
             .Content.ReadFromJsonAsync<FlowDefinitionDto>(ct))!;
         var path = $"{Root}/{created.Id}";
-        var graph = FlowDraftMigration.UpgradeToSchemaTwo(FlowTestData.Graph());
+        var typed = FlowDraftMigration.UpgradeToSchemaTwo(FlowTestData.Graph());
+        var graph = typed with { Nodes = typed.Nodes.Select(node => node.Kind == FlowNodeKind.CreateIncident
+            ? node with { ConnectorRevision = 2 } : node).ToArray() };
         var save = await http.PutAsJsonAsync(path + "/draft", new FlowSaveDraftRequest(created.Revision, created.Name, graph), ct);
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
         var saved = (await save.Content.ReadFromJsonAsync<FlowDefinitionDto>(ct))!;
+        var legacyId = Guid.NewGuid();
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.FlowVersions.Add(new() { Id = legacyId, FlowId = saved.Id, TenantId = 17, VersionNumber = 1,
+                GraphJson = FlowGraphSerialization.Serialize(graph), ConfigurationHash = FlowGraphSerialization.Hash(graph),
+                PublishedBy = FlowTestData.Authority.PrincipalId, PublishedAtUtc = DateTimeOffset.UtcNow });
+            var definition = await db.FlowDefinitions.SingleAsync(row => row.Id == saved.Id, ct);
+            definition.PublishedVersionId = legacyId;
+            definition.PublishedVersionNumber = 1;
+            await db.SaveChangesAsync(ct);
+        }
+        var action = graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
+        var retained = (await http.GetFromJsonAsync<FlowDefinitionDto>(path, ct))!;
+        Assert.Equal(new FlowLegacyIncidentBinding(action.Id, FlowTestData.ConnectorId, 2), Assert.Single(retained.LegacyIncidentBindings!));
         var validation = (await http.GetFromJsonAsync<FlowValidationResultDto>(path + "/draft/incident-route-validation", ct))!;
         var publication = await http.PostAsJsonAsync(path + "/publish", new FlowRevisionRequest(saved.Revision), ct);
         Assert.Equal(HttpStatusCode.Conflict, publication.StatusCode);
@@ -49,30 +66,42 @@ public sealed class FlowPublicationPostgresTests(PostgreSqlPersistenceFixture po
         Assert.False(validation.Valid);
         var issue = Assert.Single(validation.Issues);
         Assert.Equal("connector-revision-conflict", issue.Code);
-        Assert.Equal(1L, issue.ExpectedRevision);
-        Assert.Equal(2L, issue.CurrentRevision);
+        Assert.Equal(2L, issue.ExpectedRevision);
+        Assert.Equal(4L, issue.CurrentRevision);
         Assert.Equal(issue, failure.Issue);
         Assert.False(string.IsNullOrWhiteSpace(failure.CorrelationId));
 
-        var action = graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
+        var unreviewed = graph with { Nodes = graph.Nodes.Select(node => node.Id == action.Id
+            ? node with { ConnectorRevision = null } : node).ToArray() };
+        var withoutReview = await http.PostAsJsonAsync(path + "/draft/incident-route-validation",
+            new FlowDraftRouteValidationRequest(saved.Revision, unreviewed), ct);
+        var unreviewedResult = (await withoutReview.Content.ReadFromJsonAsync<FlowValidationResultDto>(ct))!;
+        Assert.False(unreviewedResult.Valid);
+        Assert.Equal(issue, Assert.Single(unreviewedResult.Issues));
         var corrected = await http.PutAsJsonAsync(path + "/draft/incident-connector",
-            new FlowIncidentConnectorRequest(saved.Revision, action.Id, FlowTestData.ConnectorId, 2), ct);
+            new FlowIncidentConnectorRequest(saved.Revision, action.Id, FlowTestData.ConnectorId, 4), ct);
         Assert.Equal(HttpStatusCode.OK, corrected.StatusCode);
         saved = (await corrected.Content.ReadFromJsonAsync<FlowDefinitionDto>(ct))!;
         Assert.True((await http.GetFromJsonAsync<FlowValidationResultDto>(path + "/draft/incident-route-validation", ct))!.Valid);
         publication = await http.PostAsJsonAsync(path + "/publish", new FlowRevisionRequest(saved.Revision), ct);
         Assert.Equal(HttpStatusCode.OK, publication.StatusCode);
         var version = (await publication.Content.ReadFromJsonAsync<FlowVersionDto>(ct))!;
-        Assert.Equal(2L, version.Graph.Nodes.Single(node => node.Id == action.Id).ConnectorRevision);
+        var publishedAction = version.Graph.Nodes.Single(node => node.Id == action.Id);
+        Assert.Equal(FlowTestData.ConnectorId, publishedAction.ConnectorId);
+        Assert.Null(publishedAction.ConnectorRevision);
         Assert.Equal(saved.Revision, version.AcceptedDraftRevision);
         var active = (await http.GetFromJsonAsync<FlowDefinitionDto>(path, ct))!;
+        Assert.Null(active.Draft.Nodes.Single(node => node.Id == action.Id).ConnectorRevision);
+        Assert.Null(active.LegacyIncidentBindings);
+        var old = (await http.GetFromJsonAsync<FlowVersionDto>(Root + "/versions/" + legacyId, ct))!;
+        Assert.Equal(2L, old.Graph.Nodes.Single(node => node.Id == action.Id).ConnectorRevision);
         var activeConflict = await http.PostAsJsonAsync(path + "/publish", new FlowPublishRequest(active.Revision)
             { ExpectedPublishedVersionNumber = 0 }, ct);
         Assert.Equal(HttpStatusCode.Conflict, activeConflict.StatusCode);
         var versionIssue = (await activeConflict.Content.ReadFromJsonAsync<FlowRequestFailureDto>(ct))!.Issue!;
         Assert.Equal("active-flow-version-conflict", versionIssue.Code);
         Assert.Equal(0L, versionIssue.ExpectedRevision);
-        Assert.Equal(1L, versionIssue.CurrentRevision);
+        Assert.Equal(2L, versionIssue.CurrentRevision);
         var unchanged = await http.PutAsJsonAsync(path + "/draft",
             new FlowSaveDraftRequest(active.Revision, active.Name, active.Draft), ct);
         Assert.Equal(active.Revision, (await unchanged.Content.ReadFromJsonAsync<FlowDefinitionDto>(ct))!.Revision);
@@ -93,7 +122,7 @@ public sealed class FlowPublicationPostgresTests(PostgreSqlPersistenceFixture po
     {
         public Task<FlowConnectorReferenceDto?> GetAsync(int tenantId, Guid connectorId, FlowExecutionAuthorityDto authority, CancellationToken ct = default) =>
             Task.FromResult<FlowConnectorReferenceDto?>(connectorId == FlowTestData.ConnectorId && tenantId == 17
-                ? new(connectorId, tenantId, "Synthetic approved receiver", true, true, Revision: 2) : null);
+                ? new(connectorId, tenantId, "Synthetic approved receiver", true, true, Revision: 4) : null);
 
         public Task<IReadOnlyList<FlowConnectorReferenceDto>> ListAsync(int tenantId, FlowExecutionAuthorityDto authority, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<FlowConnectorReferenceDto>>([]);

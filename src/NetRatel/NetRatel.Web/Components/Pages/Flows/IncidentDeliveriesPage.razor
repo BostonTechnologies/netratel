@@ -41,19 +41,23 @@
                 <MudChip T="string" Size="Size.Small">@health.AutomaticRetry retrying</MudChip>
                 <MudChip T="string" Size="Size.Small">@health.Uncertain uncertain</MudChip>
                 <MudChip T="string" Size="Size.Small">@health.PendingActions pending actions</MudChip>
+                <MudChip T="string" Size="Size.Small">@health.BlockedMonitoringRoutes blocked @(health.BlockedMonitoringRoutes == 1 ? "route" : "routes")</MudChip>
+                <MonitoringIncidentRouteHealth @key="_tenant" TenantId="_tenant" BlockedCount="health.BlockedMonitoringRoutes"
+                                               Routes="health.BlockedRoutes" Changed="RefreshHealthAsync" />
                 @if (health.OldestPendingAtUtc is { } oldest)
                 { <MudText Typo="Typo.caption">Oldest pending @Age(oldest)</MudText> }
             </div>
-            <MonitoringIncidentRouteHealth TenantId="_tenant" TenantName="@_tenants.FirstOrDefault(tenant => tenant.TenantId == _tenant)?.TenantName"
-                                           BlockedCount="health.BlockedMonitoringRoutes" Routes="health.BlockedRoutes" Changed="RefreshHealthAsync" />
-            <details class="mb-2">
-                <summary>Delivery evidence</summary>
-                <dl class="delivery-details">
-                    <dt>Last successful delivery</dt><dd>@Time(health.LastDeliveryAtUtc)</dd>
-                    <dt>Last verified receipt</dt><dd>@Time(health.LastVerifiedReceiptAtUtc)</dd>
-                    <dt>Last connector verification</dt><dd>@Time(health.LastConnectorVerificationAtUtc)</dd>
-                </dl>
-            </details>
+            <div class="delivery-toolbar" aria-label="Delivery evidence" data-testid="delivery-evidence">
+                @foreach (var (label, at) in new[] { ("Last successful delivery", health.LastDeliveryAtUtc),
+                    ("Last verified receipt", health.LastVerifiedReceiptAtUtc), ("Last connector verification", health.LastConnectorVerificationAtUtc) })
+                {
+                    <MudTooltip Text="@($"{label} · {Time(at)}")">
+                        <span tabindex="0" title="@Time(at)" aria-label="@($"{label} · {Time(at)}")">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@label · @CompactTime(at)</MudChip>
+                        </span>
+                    </MudTooltip>
+                }
+            </div>
         }
         @if (_healthUnavailable) { <MudText Typo="Typo.caption" role="status">Current route health is unavailable. Refresh to try again.</MudText> }
         <section aria-label="Delivery filters and actions" class="delivery-toolbar">
@@ -221,14 +225,18 @@
         }
         <MudTextField T="string" Label="Audit reason" Value="_reason" ValueChanged="ChangeReason" Required="true" MaxLength="@IncidentDeliveryLimits.MaximumReasonLength"
                       Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(_busy || _completed)" Immediate="true" />
-        @if (_decision == IncidentDeliveryDecision.Retry)
+        @if (_decision is IncidentDeliveryDecision.Retry or IncidentDeliveryDecision.LateFirstDelivery)
         {
+            @if (_decision == IncidentDeliveryDecision.LateFirstDelivery)
+            {
+                <MudText Typo="Typo.body2">Authorize a first delivery using the original connection's current approved destination and the retained source evidence.</MudText>
+            }
             <MudSelect T="Guid?" Value="_corrected" ValueChanged="ChangeBinding" Margin="Margin.Dense" Variant="Variant.Outlined"
                        Label="Connector for selected deliveries" Disabled="@(_busy || _completed)">
-                <MudSelectItem T="Guid?" Value="@((Guid?)null)">Use each original pin</MudSelectItem>
+                <MudSelectItem T="Guid?" Value="@((Guid?)null)">Use each original configuration</MudSelectItem>
                 @foreach (var connector in _connectors)
                 {
-                    <MudSelectItem T="Guid?" Value="@((Guid?)connector.Id)">@connector.Name · rev @connector.Revision</MudSelectItem>
+                    <MudSelectItem T="Guid?" Value="@((Guid?)connector.Id)">@connector.Name</MudSelectItem>
                 }
             </MudSelect>
         }
@@ -240,10 +248,17 @@
                     <li><strong>@RowLabel(item.Id)</strong> · @item.Diagnostic
                         @if (item.Original is { } original) { <span class="delivery-sub">Original · @Binding(original)</span> }
                         @if (item.Corrected is { } corrected) { <span class="delivery-sub">Reviewed · @Binding(corrected)</span> }
+                        @if (item.AttemptCount is { } attempts) { <span class="delivery-sub">Attempts @attempts of @FlowLimits.MaximumActionAttempts</span> }
+                        @if (item.ResendUntilUtc is { } deadline) { <span class="delivery-sub">Original resend deadline @Time(deadline)</span> }
+                        @if (item.ReceiptLookupOnly) { <span class="delivery-sub">Recovery will only look up the existing receipt.</span> }
                         @if (item.ActivePublishedVersion is { } active) { <span class="delivery-sub">Active published version · @active</span> }
                     </li>
                 }
             </ul>
+            @if (_decision == IncidentDeliveryDecision.Retry && _outcomes.Any(item => item.Code == "late-first-delivery-available"))
+            {
+                <MudButton Size="Size.Small" OnClick="ReviewLateFirstDelivery" Disabled="_busy">Review late first delivery</MudButton>
+            }
         }
         @if (_reviewError is not null) { <MudAlert Dense="true" Severity="Severity.Warning">@_reviewError</MudAlert> }
     </DialogContent>
@@ -405,7 +420,7 @@
     private async Task ReviewAsync(IncidentDeliveryDecision decision, IEnumerable<IncidentDeliveryId> ids)
     {
         _reviewIds = ids.ToArray();
-        _operation = Guid.NewGuid(); _decision = decision; _reason = ""; _corrected = null;
+        _operation = Guid.NewGuid(); _decision = decision; _reason = DefaultReason(decision); _corrected = null;
         _plan = null; _outcomes = []; _reviewError = null; _connectors = []; _completed = false;
         if (decision != IncidentDeliveryDecision.Retry) return;
         _busy = true;
@@ -413,6 +428,9 @@
         {
             _connectors = (await Flows.GetConnectorsAsync(_tenant, _lifetime.Token)).Where(connector =>
                 connector.Kind == FlowActionKind.RatelDeskIncident && connector.Enabled && connector.CanExecute).ToArray();
+            var only = _reviewIds.Length == 1 ? _page?.Items.SingleOrDefault(item => item.Id == _reviewIds[0]) : null;
+            if (only is { AttemptCount: 0 } && _connectors.Any(connector => connector.Id == only.ConnectorId))
+                _corrected = only.ConnectorId;
         }
         catch (HttpRequestException) { _reviewError = "Current connector choices are unavailable."; }
         finally { _busy = false; }
@@ -421,6 +439,15 @@
     private void ChangeReason(string? reason) { _reason = reason ?? ""; InvalidateReview(); }
     private void ChangeBinding(Guid? connector) { _corrected = connector; InvalidateReview(); }
     private void InvalidateReview() { _outcomes = []; _plan = null; _reviewError = null; }
+
+    private void ReviewLateFirstDelivery()
+    {
+        _reviewIds = _outcomes.Where(item => item.Code == "late-first-delivery-available").Select(item => item.Id).ToArray();
+        _operation = Guid.NewGuid();
+        _decision = IncidentDeliveryDecision.LateFirstDelivery;
+        _reason = DefaultReason(_decision);
+        InvalidateReview();
+    }
 
     private async Task PreviewAsync()
     {
@@ -481,7 +508,8 @@
     private string MonitoringLink(IncidentDeliveryRowDto row) => $"/monitoring?tenantId={_tenant}" + (row.AgentId is { } agent && agent != Guid.Empty ? $"&clientId={agent:D}" : "");
     private static bool IsEligible(IncidentDeliveryRowDto row) => row.DeliveryStatus is FlowActionStatus.Failed or FlowActionStatus.DeliveryUnknown &&
         row.Resolution is null or IncidentDeliveryResolution.RetryFailed;
-    private static string Time(DateTimeOffset? at) => at?.ToUniversalTime().ToString("dd MMM yyyy HH:mm 'UTC'") ?? "—";
+    private static string Time(DateTimeOffset? at) => at?.ToUniversalTime().ToString("dd MMM yyyy HH:mm:ss 'UTC'") ?? "Unavailable";
+    private static string CompactTime(DateTimeOffset? at) => at?.ToUniversalTime().ToString("dd MMM HH:mm 'UTC'") ?? "—";
     private static string Age(DateTimeOffset at)
     {
         var age = DateTimeOffset.UtcNow - at;
@@ -494,7 +522,19 @@
     { "receiver-ready" => "Verified", "connector-disabled" => "Disabled", "connector-revision-unavailable" => "Unavailable", _ => "Verification required" };
     private static string FilterLabel(IncidentDeliveryFilter filter) => filter == IncidentDeliveryFilter.AutomaticRetry ? "Automatic retry" : filter.ToString();
     private static string DecisionLabel(IncidentDeliveryDecision decision) => decision switch
-    { IncidentDeliveryDecision.Retry => "Retry or reconcile delivery", IncidentDeliveryDecision.DiscardAndClear => "Discard and clear alert", _ => "Discard delivery" };
+    {
+        IncidentDeliveryDecision.Retry => "Retry or reconcile delivery",
+        IncidentDeliveryDecision.LateFirstDelivery => "Authorize late first delivery",
+        IncidentDeliveryDecision.DiscardAndClear => "Discard and clear alert",
+        _ => "Discard delivery"
+    };
+    private static string DefaultReason(IncidentDeliveryDecision decision) => decision switch
+    {
+        IncidentDeliveryDecision.Retry => "Recover the selected delivery using the reviewed connection.",
+        IncidentDeliveryDecision.LateFirstDelivery => "Deliver the original alert after verifying that no prior request could have committed.",
+        IncidentDeliveryDecision.DiscardAndClear => "Close the selected delivery and clear its alert after reviewing the active route.",
+        _ => "Close the selected delivery after reviewing its outcome."
+    };
     private static string DeliveryStatus(IncidentDeliveryRowDto row) => row.Resolution switch
     {
         IncidentDeliveryResolution.Queued => "Recovery queued",

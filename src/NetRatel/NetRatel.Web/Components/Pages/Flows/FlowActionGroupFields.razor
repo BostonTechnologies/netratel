@@ -20,24 +20,9 @@
             <label>Action type<select disabled="@Disabled" value="@((int)action.Kind)" @onchange="e => ChangeKindAsync(action, e)" data-testid="flow-action-kind">
                 @foreach (var kind in Enum.GetValues<FlowActionKind>()) { <option value="@((int)kind)">@KindLabel(kind)</option> }
             </select></label>
-            <FlowConnectorSelection TenantId="TenantId" Kind="action.Kind" SelectedId="action.ConnectorId" Revision="action.ConnectorRevision"
-                                    Targets="@(Targets.Where(item => item.Enabled && item.CanExecute || item.Id == action.ConnectorId).ToArray())" ReadOnly="Disabled" LauncherId="flow-action-target" Changed="id => SelectTargetAsync(action, id)" />
-            @if (SelectedTarget(action) is { } selected)
-            {
-                @if (selected.Enabled && selected.CanExecute && action.ConnectorRevision is { } revision && revision != selected.Revision)
-                {
-                    <p role="status">Target configuration changed. Use the updated target before publishing.</p>
-                    <button type="button" @onclick="() => UpdateTargetAsync(action, selected)" disabled="@Disabled" data-testid="flow-action-use-updated-target">Use updated target</button>
-                }
-                else
-                {
-                    <p role="status">@(selected.Enabled && selected.CanExecute ? "Ready" : selected.UnavailableReason ?? "Target unavailable")</p>
-                }
-            }
-            else
-            {
-                <p role="status">Configure and enable a @KindLabel(action.Kind) target to publish this action.</p>
-            }
+            <FlowConnectorSelection TenantId="TenantId" TenantName="@TenantName" Kind="action.Kind"
+                                    SelectedId="action.ConnectorId" Revision="@ReviewRevision(action)" Targets="Targets"
+                                    ReadOnly="Disabled" LauncherId="flow-action-target" Changed="target => UpdateTargetAsync(action, target)" />
             @if (action.Kind == FlowActionKind.RatelDeskIncident)
             {
                 <RatelDeskSupportGroupPicker TenantId="TenantId" ConnectorId="action.ConnectorId"
@@ -58,6 +43,8 @@
     [Parameter, EditorRequired] public FlowNodeDto Node { get; set; } = default!;
     [Parameter] public IReadOnlyList<FlowConnectorReferenceDto> Targets { get; set; } = [];
     [Parameter] public int TenantId { get; set; }
+    [Parameter] public string? TenantName { get; set; }
+    [Parameter] public IReadOnlyList<FlowLegacyIncidentBinding>? LegacyIncidentBindings { get; set; }
     [Parameter] public IReadOnlyList<string> IncidentSourceKinds { get; set; } = ["monitoring"];
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public EventCallback<FlowNodeDto> Changed { get; set; }
@@ -69,17 +56,12 @@
 
     private FlowConnectorReferenceDto? SelectedTarget(FlowActionTargetDto action) => Targets.FirstOrDefault(target =>
         target.TenantId == TenantId && target.Kind == action.Kind && target.Id == action.ConnectorId);
+    private long? ReviewRevision(FlowActionTargetDto action) => action.ConnectorRevision ?? LegacyIncidentBindings
+        ?.FirstOrDefault(binding => binding.ActionId == action.Id && binding.ConnectorId == action.ConnectorId)?.Revision;
 
     private Task ChangeKindAsync(FlowActionTargetDto action, ChangeEventArgs args) =>
         Enum.TryParse<FlowActionKind>(args.Value?.ToString(), out var kind) && Enum.IsDefined(kind)
             ? UpdateAsync(action with { Kind = kind, ConnectorId = null, ConnectorRevision = null, Name = null, IncidentPresentation = null, SupportGroup = null }) : Task.CompletedTask;
-
-    private Task SelectTargetAsync(FlowActionTargetDto action, Guid? id)
-    {
-        var target = id.HasValue ? Targets.FirstOrDefault(target => target.Id == id &&
-            target.TenantId == TenantId && target.Kind == action.Kind && target.Enabled && target.CanExecute) : null;
-        return UpdateTargetAsync(action, target);
-    }
 
     private Task UpdateTargetAsync(FlowActionTargetDto action, FlowConnectorReferenceDto? target) =>
         UpdateAsync(action with { ConnectorId = target?.Id, ConnectorRevision = target is { Revision: > 0 } ? target.Revision : null, Name = target?.Name,

@@ -723,9 +723,12 @@ monitoring or execution-event draft. Use `validate-draft-routes` to validate it 
 `preview-draft-routes` with one synthetic `alert` or execution `input` to simulate it.
 `validate` and `save-draft` accept both graph schemas. Use `publish` for
 schema-one drafts. Schema-two drafts use `clone-v2`, `publish-v2` and
-`set-enabled-v2`. `set-incident-connector` stages a replacement for one action
-using the reviewed draft and connector revisions. Use `connector-impact` to
-preview dependent publications, monitoring rules, sensors and deliveries.
+`set-enabled-v2`. `set-incident-connector` stages a reviewed selection for one
+action. Choose the same connection ID to migrate a legacy pin and keep its
+queue and template. The current draft and connector revisions fence the edit.
+Publication records the stable connection ID. New actions capture the current
+approved configuration as they start. Use `connector-impact` to preview dependent
+publications, monitoring rules, sensors and deliveries.
 
 Use `test-incident-connector --tenant-id 7 --connector-id <uuid>` to probe a
 connector under Flow read, execution and secret-use permissions. Use
@@ -744,10 +747,14 @@ reviewed version IDs, the rule and configuration revisions, and the reason in
 Use `incident-delivery` with `{"runId":"…","actionId":"…"}` as its body to
 read one delivery and its audit. For a resolution, save a request in
 `delivery-review.json` using the action IDs in that response. Include a stable
-UUID `operationId`, a `decision` of `Retry`, `Discard` or `DiscardAndClear`,
+UUID `operationId`, a `decision` of `Retry`, `LateFirstDelivery`, `Discard` or `DiscardAndClear`,
 a `reason` and an `items` array of up to 20 entries. Each entry contains an
 `id` object with the run and action IDs. A retry entry can also pin a
-`correctedConnector` with an `id` and `revision`.
+`correctedConnector` with an `id` and `revision`. When the retry preview returns
+`late-first-delivery-available`, start a new `LateFirstDelivery` review for that
+action and the original connection's current approved configuration. Confirm
+with the new preview token. If a request might have committed, recovery uses
+the original receiver evidence and its recorded resend and receipt deadlines.
 
 ```sh
 netratel flows incident-deliveries-resolve --tenant-id 7 --body-file delivery-review.json

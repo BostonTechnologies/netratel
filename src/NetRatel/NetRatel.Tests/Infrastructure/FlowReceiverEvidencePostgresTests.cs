@@ -296,6 +296,8 @@ public sealed class FlowReceiverEvidencePostgresTests(PostgreSqlPersistenceFixtu
                 (await db.Database.GetAppliedMigrationsAsync()).Should().Contain(MigrationId);
                 (await db.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
                 db.Tenants.AddRange(new Tenant { Id = TenantId, Name = "Receiver provider fixture" }, new Tenant { Id = 18, Name = "Foreign tenant" });
+                db.RatelDeskConnectors.Add(new() { TenantId = TenantId, Id = FlowTestData.ConnectorId, Revision = 1,
+                    RowVersion = 1, OwnerPrincipalId = FlowTestData.Authority.PrincipalId, ConfigurationJson = "{}" });
                 await db.SaveChangesAsync();
             }
             h.Clock.CaptureSystemTime();
@@ -310,8 +312,7 @@ public sealed class FlowReceiverEvidencePostgresTests(PostgreSqlPersistenceFixtu
             queued.Disposition.Should().Be(FlowIngressDisposition.Enqueued);
             h.Lease = (await h.Store.ClaimAsync(Guid.NewGuid()))!;
             h.Lease.RunId.Should().Be(queued.RunId!.Value);
-            h.Draft = BuildDraft(h.Lease);
-            (await h.Store.GetOrCreateActionAsync(h.Lease, h.Draft)).Should().NotBeNull();
+            h.Draft = await h.AdmitDraftAsync();
             h.Request = FlowTestData.Prepared(h.Draft, safeReplay: true);
             var original = (await h.Evidence.GetOriginalCreatedAtAsync(h.Lease, default))!.Value;
             var peer = new RatelDeskSemanticPeer(RatelDeskAuthenticationMode.PairedSystem, TenantId, h.Draft.ConnectorId,
@@ -334,16 +335,18 @@ public sealed class FlowReceiverEvidencePostgresTests(PostgreSqlPersistenceFixtu
         public async Task ReclaimAsync()
         {
             Lease = (await Store.ClaimAsync(Guid.NewGuid()))!;
-            Draft = BuildDraft(Lease);
-            (await Store.GetOrCreateActionAsync(Lease, Draft)).Should().NotBeNull();
+            Draft = await AdmitDraftAsync();
         }
 
-        private static FlowIncidentActionDraft BuildDraft(FlowRunLease lease)
+        private async Task<FlowIncidentActionDraft> AdmitDraftAsync()
         {
+            var lease = Lease;
             var node = lease.Version.Graph.Nodes.Single(item => item.Kind == FlowNodeKind.CreateIncident);
             var mapping = lease.Version.Graph.Nodes.Single(item => item.Kind == FlowNodeKind.MapIncident).Mapping!;
-            return new(lease.Event.TenantId, lease.RunId, node.Id, node.ConnectorId!.Value, node.ConnectorRevision!.Value,
+            var draft = new FlowIncidentActionDraft(lease.Event.TenantId, lease.RunId, node.Id, node.ConnectorId!.Value, node.ConnectorRevision.GetValueOrDefault(),
                 lease.SourceInstanceId, FlowActionKeys.Create(lease, node.Id), lease.Event, FlowPureEvaluation.Map(mapping, lease.Event.Data));
+            var admitted = (await Store.GetOrCreateActionAsync(lease, draft))!;
+            return draft with { ConnectorRevision = admitted.AdmittedConnectorRevision!.Value };
         }
 
         public async Task<OriginalV1Bytes> ReadOriginalAsync()

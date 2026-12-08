@@ -173,7 +173,7 @@ public static class FlowGraphV2Validator
             if (node.Kind is FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi)
             {
                 if (complete && node.ConnectorId is null) Error("connector-required", node.Id);
-                if (pinned && node.ConnectorRevision is null) Error("connector-revision-required", node.Id);
+                if (pinned && node.Kind == FlowNodeKind.InvestigateWithAi && node.ConnectorRevision is null) Error("connector-revision-required", node.Id);
                 if (pinned && node.AiSettings?.OptionalPrompts is { Count: > 0 } && node.AiSettings.PinnedPrompts is null)
                     Error("ai-prompts-not-pinned", node.Id);
             }
@@ -185,7 +185,7 @@ public static class FlowGraphV2Validator
                     if (action is null) continue;
                     if (!childActionIds.Add(action.Id)) Error("action-id", node.Id);
                     if (complete && action.ConnectorId is null) Error("connector-required", node.Id);
-                    if (pinned && action.ConnectorRevision is null) Error("connector-revision-required", node.Id);
+                    if (pinned && action.Kind != FlowActionKind.RatelDeskIncident && action.ConnectorRevision is null) Error("connector-revision-required", node.Id);
                 }
             }
         }
