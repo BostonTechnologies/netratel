@@ -23,12 +23,14 @@ public sealed class MonitoringResourceAuthorizer(IEffectiveAccessService access)
         NetRatelPermissions.MonitoringBypass, NetRatelPermissions.MonitoringAllTargets
     };
 
-    public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, MonitoringResource resource, CancellationToken cancellationToken)
+    public async Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, MonitoringResource resource, CancellationToken cancellationToken)
     {
-        if (resource.TenantId <= 0 || !Enum.IsDefined(resource.Kind) || !Permissions.Contains(permission) ||
-            resource.ResourceId == Guid.Empty || resource.AgentId == Guid.Empty ||
-            (resource.Kind is MonitoringResourceKind.Agent or MonitoringResourceKind.Series && resource.AgentId is null))
-            return Task.FromResult(false);
-        return access.AuthorizeAsync(principal, permission, resource.TenantId, cancellationToken);
+        var validRequest = resource.TenantId > 0 && Enum.IsDefined(resource.Kind) && Permissions.Contains(permission) &&
+            resource.ResourceId != Guid.Empty && resource.AgentId != Guid.Empty &&
+            (resource.Kind is not (MonitoringResourceKind.Agent or MonitoringResourceKind.Series) || resource.AgentId.HasValue);
+        // An empty permission is denied by the effective-access service before it loads any grants.
+        var granted = await access.AuthorizeAsync(principal, validRequest ? permission : string.Empty, resource.TenantId, cancellationToken)
+            .ConfigureAwait(false);
+        return validRequest && granted;
     }
 }

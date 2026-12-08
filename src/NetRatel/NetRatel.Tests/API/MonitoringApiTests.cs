@@ -187,15 +187,25 @@ public sealed partial class MonitoringApiTests
     }
 
     [Fact]
-    public async Task Resource_authorizer_denies_an_empty_agent_even_with_monitoring_read_in_the_tenant()
+    public async Task Resource_authorizer_requires_a_valid_monitoring_resource_and_exact_tenant_grant()
     {
         var fixture = new Fixture();
         var authorizer = new MonitoringResourceAuthorizer(fixture.Access);
+        var agent = new MonitoringResource(7, MonitoringResourceKind.Agent, AgentId: fixture.AgentId);
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowRead, agent.TenantId));
 
         Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
-            new(7, MonitoringResourceKind.Agent, AgentId: Guid.Empty), default));
-        Assert.True(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
-            new(7, MonitoringResourceKind.Agent, AgentId: fixture.AgentId), default));
+            agent with { AgentId = Guid.Empty }, default));
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
+            agent with { AgentId = null }, default));
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
+            agent with { TenantId = 0 }, default));
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.FlowRead, agent, default));
+        fixture.Authority.Requests.Should().BeEmpty();
+
+        Assert.False(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead,
+            agent with { TenantId = 8 }, default));
+        Assert.True(await authorizer.AuthorizeAsync(User, NetRatelPermissions.MonitoringRead, agent, default));
     }
 
     [Theory]
