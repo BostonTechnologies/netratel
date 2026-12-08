@@ -85,7 +85,9 @@
     {
         Theme = "vs-dark", AutomaticLayout = true, ReadOnly = !CanEdit,
         Language = ScriptLibraryTypes.Find(Draft.Saved.ScriptType)?.Language ?? "plaintext",
-        Value = Draft.Content, ScrollBeyondLastLine = false
+        Value = Draft.Content, ScrollBeyondLastLine = false,
+        // Monaco can reject a pending occurrence highlight when selection replaces this editor.
+        OccurrencesHighlight = "off"
     };
 
     private void NameChanged(ChangeEventArgs change)

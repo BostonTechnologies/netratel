@@ -33,8 +33,7 @@ public sealed class ScriptLibraryEditorAcceptanceTests(ClientsManagementBrowserF
         await Assertions.Expect(page.GetByTestId("new-script-placement")).ToContainTextAsync("Visual fixture");
         await page.GetByTestId("new-script-name").FillAsync("Tenant health check.ps1");
         await CaptureAsync(page, evidence, "script-library-create-tenant-dialog");
-        await page.GetByTestId("new-script-create").ClickAsync();
-        await SelectedAndFocusedAsync("Tenant health check.ps1");
+        await SubmitAndVerifySelectionAsync("Tenant health check.ps1", "tenant");
         Assert.Equal(1, scripts.CountNamed("Tenant health check.ps1", 3));
         Assert.Empty(scripts.LastCreate!.Content);
         Assert.Equal("PowerShell", scripts.LastCreate.ScriptType);
@@ -50,34 +49,46 @@ public sealed class ScriptLibraryEditorAcceptanceTests(ClientsManagementBrowserF
         await page.GetByTestId("script-library-new").ClickAsync();
         await ChooseScopeAsync("Shared", "Shared / Generic");
         await page.GetByTestId("new-script-name").FillAsync("Shared health check.ps1");
-        await page.GetByTestId("new-script-create").ClickAsync();
-        await SelectedAndFocusedAsync("Shared health check.ps1");
+        await SubmitAndVerifySelectionAsync("Shared health check.ps1", "shared");
         Assert.Equal(1, scripts.CountNamed("Shared health check.ps1", null));
         await page.GetByRole(AriaRole.Button, new() { Name = "Copy to Tenant", Exact = true }).ClickAsync();
         await ChooseScopeAsync("Visual", "Visual fixture");
         await page.GetByTestId("new-script-name").FillAsync("Copied health check.ps1");
-        await page.GetByTestId("new-script-create").ClickAsync();
-        await SelectedAndFocusedAsync("Copied health check.ps1");
+        await SubmitAndVerifySelectionAsync("Copied health check.ps1", "copy");
         Assert.Equal(1, scripts.CountNamed("Copied health check.ps1", 3));
         await SelectAsync("Disk report");
         await SelectAsync("Tenant health check.ps1");
         await Assertions.Expect(page.GetByTestId("script-editor-name")).ToHaveValueAsync("Tenant health check.ps1");
         await Assertions.Expect(editor.Locator(".monaco-editor")).ToHaveCountAsync(1);
         await Assertions.Expect(page.Locator("#blazor-error-ui")).Not.ToBeVisibleAsync();
-        Assert.Empty(errors);
+        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
 
         Task SelectAsync(string name) => tree.GetByRole(AriaRole.Button, new() { Name = $"Select script: {name}", Exact = true }).ClickAsync();
 
-        async Task SelectedAndFocusedAsync(string name)
+        async Task SubmitAndVerifySelectionAsync(string name, string scenario)
         {
-            await Assertions.Expect(page.GetByTestId("script-editor-name")).ToHaveValueAsync(name);
-            await Assertions.Expect(textbox).ToBeFocusedAsync();
+            var form = page.GetByTestId("new-script-form");
+            await Assertions.Expect(form.GetByTestId("new-script-name")).ToHaveValueAsync(name);
+            await Assertions.Expect(form.GetByTestId("new-script-placement")).ToContainTextAsync(name);
+            await page.GetByTestId("new-script-create").ClickAsync();
+            try
+            {
+                await Assertions.Expect(form).ToBeHiddenAsync();
+                await Assertions.Expect(page.GetByTestId("script-editor-name")).ToHaveValueAsync(name);
+                await Assertions.Expect(textbox).ToBeFocusedAsync();
+            }
+            catch (PlaywrightException)
+            {
+                await CaptureAsync(page, evidence, $"script-library-{scenario}-selection-failure");
+                throw;
+            }
         }
 
         async Task ChooseScopeAsync(string search, string scope)
         {
             await page.GetByLabel("Destination scope", new() { Exact = true }).FillAsync(search);
             await page.Locator(".mud-popover-open").GetByText(scope, new() { Exact = true }).ClickAsync();
+            await Assertions.Expect(page.GetByTestId("new-script-placement")).ToContainTextAsync(scope);
         }
     }
 
