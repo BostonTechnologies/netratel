@@ -118,7 +118,7 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         return new(FlowWriteDisposition.Stored, Definition(row));
     });
 
-    public Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, FlowExecutionAuthorityDto authority, CancellationToken ct = default) => WithDb(async (db, provider) =>
+    public Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, FlowExecutionAuthorityDto authority, CancellationToken ct = default) => WithDb(async (db, provider) =>
     {
         if (!FlowContractValidation.ValidAuthority(authority)) return new FlowPublishResult(FlowWriteDisposition.Invalid, Code: "flow-authority");
         await using var transaction = await BeginAsync(db, ct).ConfigureAwait(false); await TenantLockAsync(db, tenantId, ct).ConfigureAwait(false);

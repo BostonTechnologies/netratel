@@ -112,7 +112,7 @@ public interface IFlowDefinitionService
     Task<FlowDefinitionWriteResult> SaveDraftAsync(int tenantId, Guid flowId, FlowSaveDraftRequest request, string actorId, CancellationToken cancellationToken = default);
     Task<FlowDefinitionWriteResult> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, string actorId, CancellationToken cancellationToken = default);
     Task<FlowDefinitionWriteResult> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, string actorId, CancellationToken cancellationToken = default);
-    Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, FlowExecutionAuthorityDto authority, CancellationToken cancellationToken = default);
+    Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, FlowExecutionAuthorityDto authority, CancellationToken cancellationToken = default);
     Task<FlowValidationResultDto> ValidateRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
         FlowExecutionAuthorityDto authority, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FlowVersionDto>> GetVersionsAsync(int tenantId, Guid flowId, CancellationToken cancellationToken = default);

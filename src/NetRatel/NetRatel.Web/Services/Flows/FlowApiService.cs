@@ -17,7 +17,7 @@ public interface IFlowApiService
     Task<FlowDefinitionDto> SaveAsync(int tenantId, Guid flowId, FlowSaveDraftRequest request, CancellationToken token = default);
     Task<FlowDefinitionDto> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, CancellationToken token = default);
     Task<FlowDefinitionDto> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, CancellationToken token = default);
-    Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default);
+    Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, CancellationToken token = default);
     Task<FlowValidationResultDto> ValidateAsync(int tenantId, FlowGraphDto graph, CancellationToken token = default);
     Task<FlowValidationResultDto> ValidateDraftRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
         CancellationToken token = default) => ValidateAsync(tenantId, request.Graph, token);
@@ -132,7 +132,7 @@ public sealed class FlowApiService(IHttpClientFactory factory) : IFlowApiService
     public Task<FlowDefinitionDto> SaveAsync(int tenantId, Guid flowId, FlowSaveDraftRequest request, CancellationToken token = default) => SendAsync<FlowDefinitionDto>(HttpMethod.Put, Flow(tenantId, flowId) + "/draft", request, token);
     public Task<FlowDefinitionDto> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, CancellationToken token = default) => SendAsync<FlowDefinitionDto>(HttpMethod.Post, Flow(tenantId, flowId) + "/clone", request, token);
     public Task<FlowDefinitionDto> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, CancellationToken token = default) => SendAsync<FlowDefinitionDto>(HttpMethod.Put, Flow(tenantId, flowId) + "/enabled", request, token);
-    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default) => SendAsync<FlowVersionDto>(HttpMethod.Post, Flow(tenantId, flowId) + "/publish", request, token);
+    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, CancellationToken token = default) => SendAsync<FlowVersionDto>(HttpMethod.Post, Flow(tenantId, flowId) + "/publish", request, token);
     public Task<FlowValidationResultDto> ValidateAsync(int tenantId, FlowGraphDto graph, CancellationToken token = default) => SendAsync<FlowValidationResultDto>(HttpMethod.Post, Root(tenantId) + "/validate", graph, token);
     public Task<FlowValidationResultDto> ValidateDraftRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
         CancellationToken token = default) => SendAsync<FlowValidationResultDto>(HttpMethod.Post, Flow(tenantId, flowId) + "/draft/incident-route-validation", request, token);

@@ -196,7 +196,7 @@ public static partial class FlowEndpoints
         var flow = await flows.GetAsync(tenantId, flowId, ct).ConfigureAwait(false); if (flow is null) return Results.NotFound();
         return await PromptAccessAsync(tenantId, ContainsPromptBodies(flow.Draft), http, access, ct).ConfigureAwait(false) ?? Write(await flows.SetEnabledAsync(tenantId, flowId, request, Actor(http), ct).ConfigureAwait(false));
     }
-    internal static async Task<IResult> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
+    internal static async Task<IResult> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, IFlowDefinitionService flows, CancellationToken ct)
     {
         var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowPublish, http, access, db, ct).ConfigureAwait(false); if (denied is not null) return denied;
         var flow = await flows.GetAsync(tenantId, flowId, ct).ConfigureAwait(false); if (flow is null) return Results.NotFound();

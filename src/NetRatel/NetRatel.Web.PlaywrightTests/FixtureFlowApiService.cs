@@ -164,7 +164,7 @@ internal sealed class FixtureFlowApiService : IFlowApiService
     {
         var flow = Find(tenantId, flowId); var saved = flow with { Enabled = request.Enabled, Revision = flow.Revision + 1 }; _definitions[flow.Id] = saved; return Task.FromResult(saved);
     }
-    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default)
+    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, CancellationToken token = default)
     {
         PublishCalls++; var flow = Find(tenantId, flowId);
         if (request.ExpectedRevision != flow.Revision) throw new FlowApiException(HttpStatusCode.Conflict, "flow-revision-conflict");

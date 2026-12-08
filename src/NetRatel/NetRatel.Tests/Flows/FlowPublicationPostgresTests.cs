@@ -66,6 +66,13 @@ public sealed class FlowPublicationPostgresTests(PostgreSqlPersistenceFixture po
         Assert.Equal(2L, version.Graph.Nodes.Single(node => node.Id == action.Id).ConnectorRevision);
         Assert.Equal(saved.Revision, version.AcceptedDraftRevision);
         var active = (await http.GetFromJsonAsync<FlowDefinitionDto>(path, ct))!;
+        var activeConflict = await http.PostAsJsonAsync(path + "/publish", new FlowPublishRequest(active.Revision)
+            { ExpectedPublishedVersionNumber = 0 }, ct);
+        Assert.Equal(HttpStatusCode.Conflict, activeConflict.StatusCode);
+        var versionIssue = (await activeConflict.Content.ReadFromJsonAsync<FlowRequestFailureDto>(ct))!.Issue!;
+        Assert.Equal("active-flow-version-conflict", versionIssue.Code);
+        Assert.Equal(0L, versionIssue.ExpectedRevision);
+        Assert.Equal(1L, versionIssue.CurrentRevision);
         var unchanged = await http.PutAsJsonAsync(path + "/draft",
             new FlowSaveDraftRequest(active.Revision, active.Name, active.Draft), ct);
         Assert.Equal(active.Revision, (await unchanged.Content.ReadFromJsonAsync<FlowDefinitionDto>(ct))!.Revision);

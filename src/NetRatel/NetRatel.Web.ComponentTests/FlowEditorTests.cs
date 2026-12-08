@@ -369,7 +369,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
         FlowDefinitionDto? refreshed = null;
         _api.GetDefinition = (_, _, _) => refreshed is { } current ? Task.FromResult(current) :
             Task.FromException<FlowDefinitionDto>(new HttpRequestException("Synthetic metadata failure."));
-        FlowRevisionRequest? submitted = null;
+        FlowPublishRequest? submitted = null;
         _api.PublishAttempt = (tenant, id, request, _) =>
         {
             submitted = request;
@@ -811,9 +811,9 @@ internal sealed class FakeFlowApi : IFlowApiService
     public Task<FlowDefinitionDto> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, CancellationToken token = default) => throw new NotSupportedException();
     public Task<FlowDefinitionDto> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, CancellationToken token = default)
     { EnabledCalls++; return EnabledLookup?.Invoke(tenantId, flowId, request, token) ?? throw new NotSupportedException(); }
-    public Func<int, Guid, FlowRevisionRequest, CancellationToken, Task<FlowVersionDto>>? PublishAttempt;
+    public Func<int, Guid, FlowPublishRequest, CancellationToken, Task<FlowVersionDto>>? PublishAttempt;
     public Func<int, Guid, CancellationToken, Task<FlowDefinitionDto>>? GetDefinition;
-    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default)
+    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, CancellationToken token = default)
     {
         PublishCalls++;
         return PublishAttempt?.Invoke(tenantId, flowId, request, token) ?? throw new NotSupportedException();
