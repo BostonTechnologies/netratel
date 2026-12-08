@@ -69,12 +69,34 @@ public sealed class FlowEditorTests : AsyncBunitContext
         var save = cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
         await cut.WaitForAssertionAsync(() => _api.SaveCalls.Should().Be(1)); _api.LastSave!.ExpectedRevision.Should().Be(7);
-        _api.SavePending.SetException(new FlowApiException(HttpStatusCode.Conflict));
+        _api.SavePending.SetException(new FlowApiException(HttpStatusCode.Conflict, "flow-revision-conflict"));
         await save;
-        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-error]").TextContent.Should().Contain("changed in another session"));
+        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-error]").TextContent.Should().Contain("saved flow draft changed"));
         cut.Find("[data-testid=flow-name]").GetAttribute("value").Should().Be("My unsaved flow");
         cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Unsaved");
         _api.PublishCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task An_unchanged_save_receipt_is_authoritative_even_if_the_parent_resends_an_old_draft()
+    {
+        var definition = Definition();
+        var saved = new List<FlowDefinitionDto>();
+        _api.SavePending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cut = RenderEditor(parameters => parameters.Add(editor => editor.Saved, saved.Add), definition);
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-name]").InputAsync(definition.Name + " "));
+        var request = cut.InvokeAsync(() => cut.Find("[data-testid=flow-save]").ClickAsync(new()));
+        await cut.WaitForAssertionAsync(() => _api.SaveCalls.Should().Be(1));
+        cut.Render(parameters => parameters.Add(editor => editor.Definition, definition with { Revision = definition.Revision - 1, Name = "Older draft" }));
+        _api.SavePending.SetResult(definition);
+        await request;
+
+        saved.Should().ContainSingle();
+        cut.Find("[data-testid=flow-name]").GetAttribute("value").Should().Be(definition.Name);
+        cut.Find("[data-testid=flow-dirty]").GetAttribute("title").Should().Contain($"revision {definition.Revision}");
+        cut.Find("[data-testid=flow-save]").HasAttribute("disabled").Should().BeTrue();
+        cut.FindAll("[data-testid=flow-error]").Should().BeEmpty();
     }
 
     [Fact]
@@ -120,7 +142,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
         var cut = RenderEditor();
         await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Count.Should().Be(1));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-validate]").ClickAsync(new()));
-        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-result]").TextContent.Should().Contain("validation found issues"));
+        await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-result]").TextContent.Should().Contain("Correct the validation issues"));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-dry-run-toggle]").ClickAsync(new()));
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-dry-run]").ClickAsync(new()));
         await cut.WaitForAssertionAsync(() => cut.Find("[data-testid=flow-preview]").TextContent.Should().Contain("Preview could not validate"));
@@ -347,7 +369,7 @@ public sealed class FlowEditorTests : AsyncBunitContext
         FlowDefinitionDto? refreshed = null;
         _api.GetDefinition = (_, _, _) => refreshed is { } current ? Task.FromResult(current) :
             Task.FromException<FlowDefinitionDto>(new HttpRequestException("Synthetic metadata failure."));
-        FlowRevisionRequest? submitted = null;
+        FlowPublishRequest? submitted = null;
         _api.PublishAttempt = (tenant, id, request, _) =>
         {
             submitted = request;
@@ -368,15 +390,43 @@ public sealed class FlowEditorTests : AsyncBunitContext
         submitted!.ExpectedRevision.Should().Be(definition.Revision + 1);
         cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Published v1").And.Contain("metadata refresh pending");
         cut.Find("[data-testid=flow-published-version]").GetAttribute("href").Should().Contain(immutableId.ToString("D"));
+        cut.Find("[data-testid=flow-published-version]").TextContent.Should().Be("View v1");
         cut.Find("[data-testid=flow-publish]").HasAttribute("disabled").Should().BeTrue();
 
-        refreshed = definition with { Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph, Revision = 5,
+        refreshed = definition with { Name = _api.LastSave!.Name, Draft = _api.LastSave.Graph, Revision = definition.Revision + 2,
             PublishedVersionId = immutableId, PublishedVersionNumber = 1, DraftMatchesPublishedVersion = true };
         await cut.InvokeAsync(() => cut.Find("[data-testid=flow-refresh-publication]").ClickAsync());
         cut.Find("[data-testid=flow-dirty]").TextContent.Should().Contain("Current draft published as v1");
         cut.Markup.Should().Contain("Execution disabled");
         _api.PublishCalls.Should().Be(1);
         cut.FindComponent<FlowCanvas>().Instance.Adapter.ExecutionCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Lost_publish_response_is_reconciled_with_the_exact_immutable_version()
+    {
+        var definition = Definition();
+        definition = definition with { Draft = definition.Draft with { Nodes = definition.Draft.Nodes.Select(node =>
+            node.Kind == FlowNodeKind.CreateIncident ? node with { ConnectorId = Guid.NewGuid() } : node).ToArray() } };
+        var id = Guid.NewGuid();
+        var recovered = new FlowVersionDto(id, definition.Id, definition.TenantId, 1, definition.Draft,
+            FlowGraphSerialization.Hash(definition.Draft), "tester", DateTimeOffset.UtcNow)
+        {
+            SourceDraftRevision = definition.Revision,
+            SourceDraftIdentity = FlowGraphSerialization.DraftIdentity(definition.Name, definition.Draft)
+        };
+        _api.PublishAttempt = (_, _, _, _) => Task.FromException<FlowVersionDto>(new HttpRequestException("Reply interrupted"));
+        _api.ReloadDefinition = definition with { Revision = definition.Revision + 1, PublishedVersionId = id, PublishedVersionNumber = 1,
+            DraftMatchesPublishedVersion = true };
+        _api.VersionLookup = (_, version, _) => Task.FromResult(version == id ? recovered : throw new InvalidOperationException());
+        var cut = RenderEditor(definition: definition);
+        await cut.WaitForAssertionAsync(() => cut.FindAll("[data-testid=flow-name]").Should().ContainSingle());
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-publish]").ClickAsync());
+        cut.Find("[data-testid=flow-error]").TextContent.Should().Contain("receipt was unavailable");
+        await cut.InvokeAsync(() => cut.Find("[data-testid=flow-refresh-publication]").ClickAsync());
+        cut.Find("[data-testid=flow-result]").TextContent.Should().Contain("The submitted draft was verified");
+        cut.Find("[data-testid=flow-published-version]").TextContent.Should().Be("View v1");
+        _api.PublishCalls.Should().Be(1);
     }
 
     [Fact]
@@ -761,9 +811,9 @@ internal sealed class FakeFlowApi : IFlowApiService
     public Task<FlowDefinitionDto> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, CancellationToken token = default) => throw new NotSupportedException();
     public Task<FlowDefinitionDto> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, CancellationToken token = default)
     { EnabledCalls++; return EnabledLookup?.Invoke(tenantId, flowId, request, token) ?? throw new NotSupportedException(); }
-    public Func<int, Guid, FlowRevisionRequest, CancellationToken, Task<FlowVersionDto>>? PublishAttempt;
+    public Func<int, Guid, FlowPublishRequest, CancellationToken, Task<FlowVersionDto>>? PublishAttempt;
     public Func<int, Guid, CancellationToken, Task<FlowDefinitionDto>>? GetDefinition;
-    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, CancellationToken token = default)
+    public Task<FlowVersionDto> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, CancellationToken token = default)
     {
         PublishCalls++;
         return PublishAttempt?.Invoke(tenantId, flowId, request, token) ?? throw new NotSupportedException();

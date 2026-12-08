@@ -91,6 +91,7 @@ public sealed class RatelDeskReceiverNetworkPolicy(IOptionsMonitor<RatelDeskRece
         var api = ValidateApprovedApiBase(mode, approvedApiBase);
         if (endpoint is not { Length: > 0 and <= 4096 } || endpoint.Any(char.IsControl) ||
             !ReceiverWireValidation.ValidQueueSearchEndpoint(api, endpoint) &&
+            endpoint != ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TemplateCataloguePath) + ReceiverWireValidation.AlertTemplateCatalogueQuery &&
             (endpoint.IndexOfAny(['\\', '%', '?', '#']) >= 0 ||
             !(endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.CapabilitiesPath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.CreatePath) ||
@@ -106,7 +107,7 @@ public sealed class RatelDeskReceiverNetworkPolicy(IOptionsMonitor<RatelDeskRece
         PairingEndpointPolicy.Validate(WithoutQueueQuery(new Uri(endpoint, UriKind.Absolute)), "RatelDesk receiver endpoint", CurrentAllowPrivateHttp(mode));
     }
 
-    // ValidateEndpoint admits a query only after verifying the fixed queue path and canonical arguments.
+    // ValidateEndpoint admits queries only for canonical queue search and the fixed template capability request.
     internal static Uri WithoutQueueQuery(Uri endpoint) => endpoint.OriginalString.Contains('?')
         ? new Uri(endpoint.GetLeftPart(UriPartial.Path)) : endpoint;
 

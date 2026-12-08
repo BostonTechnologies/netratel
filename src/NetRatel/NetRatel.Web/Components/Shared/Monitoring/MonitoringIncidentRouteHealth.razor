@@ -1,0 +1,70 @@
+@using NetRatel.Shared.Contracts.Flows
+
+@if (BlockedCount > 0)
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Icon="@Icons.Material.Filled.Route"
+              Class="mb-2" data-testid="monitoring-incident-route-health">
+        <MudText Typo="Typo.subtitle2">@TenantName · @BlockedCount blocked monitoring @(BlockedCount == 1 ? "route" : "routes")</MudText>
+        <ul class="route-health-list">
+            @foreach (var route in Routes)
+            {
+                <li @key="(TenantId, route.RuleId)">
+                    <strong>@route.RuleName</strong> · @Reason(route.Code)
+                    <div class="route-health-actions">
+                        @if (route.EffectiveVersionNumber is { } effective)
+                        {
+                            <span>Effective @($"v{effective}")</span>
+                        }
+                        @if (route.ActiveVersionNumber is > 0)
+                        {
+                            <span>Active @($"v{route.ActiveVersionNumber}")</span>
+                        }
+                        @if (route.FlowId is { } flow)
+                        {
+                            <MudButton Href="@($"/flows?tenantId={TenantId}&draftId={flow:D}")" Size="Size.Small">Review flow</MudButton>
+                        }
+                        <MonitoringFlowBindingReview TenantId="TenantId" RuleId="route.RuleId" Changed="Changed" />
+                    </div>
+                    <details>
+                        <summary>Connector diagnostics</summary>
+                        @if (route.ConnectorId is { } connector)
+                        {
+                            <div>@(route.ConnectorName ?? "Connector") · <code>@connector</code></div>
+                            <div>Pinned revision @(route.PinnedConnectorRevision?.ToString() ?? "unavailable") · current revision @(route.CurrentConnectorRevision?.ToString() ?? "unavailable") · @Reason(route.ConnectorReadiness)</div>
+                        }
+                        <div><code>@route.Code</code></div>
+                        @if (route.EffectiveVersionId is { } version)
+                        {
+                            <MudLink Href="@($"/flows?tenantId={TenantId}&version={version:D}")">Open effective publication</MudLink>
+                        }
+                    </details>
+                </li>
+            }
+        </ul>
+        @if (BlockedCount > Routes.Count)
+        {
+            <MudText Typo="Typo.caption">Showing @Routes.Count of @BlockedCount blocked routes.</MudText>
+        }
+    </MudAlert>
+}
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public string? TenantName { get; set; }
+    [Parameter] public int BlockedCount { get; set; }
+    [Parameter] public IReadOnlyList<MonitoringIncidentRouteIssueDto> Routes { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private static string Reason(string? code) => code switch
+    {
+        "connector-revision-unavailable" => "The published connector revision is unavailable",
+        "connector-disabled" => "The connector is disabled",
+        "connector-current-authority-denied" or "connector-owner-authority-denied" => "Connector execution authority is unavailable",
+        "published_flow_unavailable" => "The rule's published flow is unavailable",
+        "incident_template_source_incompatible" => "The incident template does not support this alert source",
+        "receiver-semantic-target-changed" or "receiver-paired-grant-changed" => "The receiver destination or grant changed",
+        "receiver-readiness-verifying" => "Receiver verification is in progress",
+        "receiver-ready" => "The current receiver is verified",
+        _ => "The receiver needs verification"
+    };
+}

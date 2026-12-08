@@ -79,7 +79,9 @@ Use `netratel_sensors` to read sensor definitions, active alerts, or bounded sam
 Use `netratel_flows/support_groups` to search approved destinations through an
 authorized tenant connector. Use `set_support_group`, `validate_draft_routes`
 and `preview_draft_routes` for saved monitoring or execution-event drafts.
-Use `validate` and `save_draft` with either Flow graph schema. Use `publish_v2`
+`validate_draft_routes` checks whether the current route can be published, including
+connector readiness, queue, presentation and monitoring dependencies. `validate` checks
+graph structure. Both graph schemas support `validate` and `save_draft`. Use `publish_v2`
 to publish a schema-two draft and `set_incident_connector` to stage a replacement
 at the reviewed connector and draft revisions. `connector_impact` enumerates
 authorized dependencies. `connector_readiness` reads persisted state,

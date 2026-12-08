@@ -80,10 +80,11 @@ public sealed class OperationsDashboardService(IMonitoringResourceAuthorizer aut
         var deliveries = scope.ServiceProvider.GetService<IncidentDeliveryQueries>();
         var incidentCounts = deliveries is null ? null : await deliveries.CountAsync(tenantId, user, cancellationToken);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        var routeHealth = deliveries is null ? null : await deliveries.RouteHealthAsync(tenantId, user, cancellationToken);
         return new(tenantId, presence.OnlineClients, presence.TotalClients - presence.OnlineClients,
             counts.FiringClients, counts.ActiveOccurrences, counts.PendingSeries, counts.UnknownSeries,
             counts.SuppressedOccurrences, counts.AlertingClients, clients, page, pageSize, now)
-        { FailedIncidentDeliveries = incidentCounts };
+        { FailedIncidentDeliveries = incidentCounts, IncidentRouteHealth = routeHealth };
     }
 }
 

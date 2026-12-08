@@ -1,9 +1,6 @@
-using System.Security.Claims;
-using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using NetRatel.Application.Flows;
-using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Flows;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,23 +18,8 @@ public sealed partial class FlowPersistenceService
             return new(FlowWriteDisposition.Invalid, Code: "flow-publish-transaction-required");
         var validation = FlowGraphV2Validator.ValidateComplete(graph);
         if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code);
-        var verifier = services.GetRequiredService<IFlowExecutionAuthorityVerifier>();
-        if (!await verifier.AuthorizeAsync(row.TenantId, authority, ct).ConfigureAwait(false))
-            return new(FlowWriteDisposition.ConnectorDenied, Code: "execution-authority-revoked");
-        var trigger = graph.Nodes.Single(node => FlowNodeCatalogue.IsTrigger(node.Kind));
-        var sources = trigger.ExecutionTrigger?.Sources;
-        // Native Request records currently have trusted Job backing only. Script executions
-        // produce their own Script facts; a Request-only selector must not promise that source.
-        if (trigger.ExecutionTrigger is { Scope: FlowExecutionScope.SelectedDefinitions } subscription &&
-            !subscription.Sources.Contains(FlowExecutionSourceKind.Script) &&
-            subscription.DefinitionReferences?.Any(reference => reference.SourceKind == FlowExecutionSourceKind.Script) == true)
-            return new(FlowWriteDisposition.Invalid, Code: "execution-trigger-source-unavailable");
-        var access = services.GetRequiredService<IEffectiveAccessService>();
-        var principal = FlowAuthorityPrincipal.Create(authority);
-        foreach (var permission in (sources ?? []).Select(source => source == FlowExecutionSourceKind.Script
-            ? NetRatelPermissions.ScriptExecute : NetRatelPermissions.JobManagement).Distinct())
-            if (!await access.AuthorizeAsync(principal, permission, row.TenantId, ct).ConfigureAwait(false))
-                return new(FlowWriteDisposition.ConnectorDenied, Code: "execution-source-read-denied");
+        if (await ValidateSchemaTwoAuthorityAsync(services, row.TenantId, graph, authority, ct) is { } authorityFailure)
+            return authorityFailure;
         var versionId = Guid.NewGuid();
         FlowExecutionPinsCapture capture;
         try
@@ -48,45 +30,19 @@ public sealed partial class FlowPersistenceService
                 : new FlowExecutionPinsCapture(graph, null);
         }
         catch (FlowExecutionPinException error) { return new(FlowWriteDisposition.Invalid, Code: error.Code); }
-        graph = capture.Graph;
-        var ordinary = services.GetRequiredService<IFlowConnectorCatalog>();
-        var sourceCatalog = services.GetService<IFlowExecutionConnectorCatalog>();
-        var pinned = new Dictionary<Guid, FlowActionTargetDto>();
-        foreach (var action in FlowGraphValidator.ActionTargets(graph))
-        {
-            var connector = sources is not null
-                ? sourceCatalog is null ? null : await sourceCatalog.GetForExecutionAsync(row.TenantId, action.ConnectorId!.Value,
-                    authority, sources, ct).ConfigureAwait(false)
-                : await ordinary.GetAsync(row.TenantId, action.ConnectorId!.Value, authority, ct).ConfigureAwait(false);
-            if (connector is null || connector.TenantId != row.TenantId || connector.Id != action.ConnectorId ||
-                connector.Kind != action.Kind || connector.Revision <= 0)
-                return new(FlowWriteDisposition.ConnectorDenied, Code: "connector-authority");
-            if (!connector.Enabled || !connector.CanExecute)
-                return new(FlowWriteDisposition.ConnectorDenied, Code: connector.UnavailableReason ?? "connector-unavailable");
-            if (action.ConnectorRevision is { } selected && selected != connector.Revision)
-                return new(FlowWriteDisposition.Conflict, Code: "connector-revision-conflict");
-            if (!await ValidateIncidentPresentationAsync(services, row.TenantId, action,
-                    sources?.Select(source => source.ToString().ToLowerInvariant()).ToArray() ?? ["monitoring"], ct))
-                return new(FlowWriteDisposition.Invalid, Code: "incident-presentation-incompatible-or-unavailable");
-            var (group, error) = await ValidateSupportGroupAsync(services, row.TenantId, action, connector.Revision, authority, ct);
-            if (error is not null) return new(FlowWriteDisposition.ConnectorDenied, Code: error);
-            pinned.Add(action.Id, action with { ConnectorRevision = connector.Revision, Name = connector.Name, SupportGroup = group });
-        }
-        graph = graph with { Nodes = graph.Nodes.Select(node => node.Kind switch
-        {
-            FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi => node with { ConnectorRevision = pinned[node.Id].ConnectorRevision, SupportGroup = pinned[node.Id].SupportGroup },
-            FlowNodeKind.ActionGroup => node with { Actions = node.Actions!.Select(action => pinned[action.Id]).ToArray() },
-            _ => node
-        }).ToArray() };
+        await LockIncidentRoutesAsync(db, row.TenantId, capture.Graph, ct);
+        var routes = await PrepareConnectorRoutesAsync(services, row.TenantId, capture.Graph, authority, ct);
+        if (routes.Issue is { } issue) return new(routes.Disposition, Code: issue.Code) { Issue = issue };
+        graph = routes.Graph!;
         graph = await ResolveFlowPromptsAsync(row.TenantId, graph, true, ct).ConfigureAwait(false);
         if (graph is null || !FlowGraphV2Validator.ValidatePublished(graph).Valid)
             return new(FlowWriteDisposition.Invalid, Code: "published-graph");
-        if (!await verifier.AuthorizeAsync(row.TenantId, authority, ct).ConfigureAwait(false))
+        if (!await services.GetRequiredService<IFlowExecutionAuthorityVerifier>().AuthorizeAsync(row.TenantId, authority, ct).ConfigureAwait(false))
             return new(FlowWriteDisposition.ConnectorDenied, Code: "execution-authority-revoked");
-        if (await ReusePublishedVersionAsync(db, row, graph, sourceDraftIdentity, transaction, ct).ConfigureAwait(false) is { } reused)
-            return reused;
         if (!await CanActivateForMonitoringAsync(db, services, row, graph, authority, ct).ConfigureAwait(false))
             return new(FlowWriteDisposition.ConnectorDenied, Code: "monitoring-dependent-route-unavailable");
+        if (await ReusePublishedVersionAsync(db, row, graph, sourceDraftIdentity, transaction, ct).ConfigureAwait(false) is { } reused)
+            return reused;
         if (row.PublishedVersionNumber >= FlowLimits.MaximumVersionsPerFlow) return new(FlowWriteDisposition.CapacityExceeded);
         var json = FlowGraphSerialization.Serialize(graph);
         var version = new FlowVersionRecord { Id = versionId, FlowId = row.Id, TenantId = row.TenantId,
@@ -100,6 +56,6 @@ public sealed partial class FlowPersistenceService
         Audit(db, row, authority.PrincipalId, "version-published");
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
-        return new(FlowWriteDisposition.Stored, Version(version));
+        return new(FlowWriteDisposition.Stored, PublicationReceipt(Version(version), version.SourceDraftRevision, sourceDraftIdentity));
     }
 }

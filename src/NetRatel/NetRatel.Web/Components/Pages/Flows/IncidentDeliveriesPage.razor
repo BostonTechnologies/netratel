@@ -5,6 +5,7 @@
 @using System.Net.Http.Json
 @using NetRatel.Shared.Contracts.Flows
 @using NetRatel.Shared.Contracts.RatelDesk
+@using NetRatel.Web.Components.Shared.Monitoring
 @using NetRatel.Web.Services.Flows
 @inject IFlowApiService Flows
 @inject IHttpClientFactory HttpClients
@@ -43,25 +44,15 @@
                 @if (health.OldestPendingAtUtc is { } oldest)
                 { <MudText Typo="Typo.caption">Oldest pending @Age(oldest)</MudText> }
             </div>
+            <MonitoringIncidentRouteHealth TenantId="_tenant" TenantName="@_tenants.FirstOrDefault(tenant => tenant.TenantId == _tenant)?.TenantName"
+                                           BlockedCount="health.BlockedMonitoringRoutes" Routes="health.BlockedRoutes" Changed="RefreshHealthAsync" />
             <details class="mb-2">
-                <summary>Route health · @health.BlockedMonitoringRoutes blocked monitoring rules</summary>
+                <summary>Delivery evidence</summary>
                 <dl class="delivery-details">
                     <dt>Last successful delivery</dt><dd>@Time(health.LastDeliveryAtUtc)</dd>
                     <dt>Last verified receipt</dt><dd>@Time(health.LastVerifiedReceiptAtUtc)</dd>
                     <dt>Last connector verification</dt><dd>@Time(health.LastConnectorVerificationAtUtc)</dd>
                 </dl>
-                @if (health.BlockedRoutes.Count > 0)
-                {
-                    <ul class="delivery-audit">
-                        @foreach (var route in health.BlockedRoutes)
-                        {
-                            <li>@route.RuleName · @route.Code
-                                @if (route.EffectiveVersionId is { } effective)
-                                { <MudLink Href="@($"/flows?tenantId={_tenant}&version={effective:D}")">v@(route.EffectiveVersionNumber)</MudLink> }
-                            </li>
-                        }
-                    </ul>
-                }
             </details>
         }
         @if (_healthUnavailable) { <MudText Typo="Typo.caption" role="status">Current route health is unavailable. Refresh to try again.</MudText> }

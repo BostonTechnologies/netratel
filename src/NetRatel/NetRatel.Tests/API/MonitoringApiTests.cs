@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authorization;
 using NetRatel.API.Security.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -28,6 +29,7 @@ using NetRatel.Application.Telemetry;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Services;
+using NetRatel.Shared.Operations;
 using Xunit;
 using NetRatel.API.Middleware;
 using System.Text;
@@ -409,6 +411,51 @@ public sealed partial class MonitoringApiTests
         var oldWriter = saved with { Revision = saved.Revision + 1, FollowActiveFlowId = null, Name = "Edited by older client" };
         var updated = await fixture.Api.SaveRuleAsync(7, saved.RuleId, new(oldWriter, migrated.Revision, "Rename rule"), User, default);
         Assert.Equal(flows.FlowId, Assert.Single(updated.Rules).FollowActiveFlowId);
+    }
+
+    [Fact]
+    public async Task Managed_follow_active_confirmation_is_read_back_through_the_binding_operation()
+    {
+        var fixture = new Fixture();
+        var flows = fixture.Flows;
+        flows.Published = true;
+        flows.ActiveVersionId = Guid.NewGuid();
+        flows.ExecutablePrincipal = Guid.NewGuid().ToString("N");
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowRead, 7));
+        fixture.Access.Granted.Add((NetRatelPermissions.FlowExecute, 7));
+        var legacy = fixture.Rule with { PublishedFlowVersionId = flows.VersionId,
+            ExecutionPrincipalId = flows.ExecutablePrincipal, ExecutionCredentialId = "approved-credential" };
+        var fixedPin = legacy with { RuleId = Guid.NewGuid(), Name = "Deliberate pin" };
+        fixture.Config.Current = fixture.Config.Current with { Revision = 4, Rules = [legacy, fixedPin] };
+        var actor = OperatorId.ToString("N");
+        await using var binding = await ManagedOperationAdmissionTests.Scenario.CreateAsync("netratel_monitoring", "flow_binding",
+            configure: services => services.AddSingleton(fixture.Api), principalId: actor);
+        await using var follow = await ManagedOperationAdmissionTests.Scenario.CreateAsync("netratel_monitoring", "follow_active",
+            configure: services => services.AddSingleton(fixture.Api), principalId: actor);
+
+        var bindingRequest = JsonSerializer.SerializeToElement(new { tenantId = 7, ruleId = legacy.RuleId });
+        var before = Assert.IsType<MonitoringFlowBindingDto>(((IValueHttpResult)await binding.InvokeAsync(bindingRequest, false)).Value);
+        Assert.True(before.CanFollowActive);
+        Assert.Equal(MonitoringFlowBindingPolicy.Pinned, before.Policy);
+        var change = new MonitoringFollowActiveRequest(before.RuleRevision, before.ConfigurationRevision,
+            before.EffectiveVersion!.PublishedFlowVersionId, before.ActiveVersion!.PublishedFlowVersionId, "Review approved receiver and queue");
+        JsonElement Request(MonitoringFollowActiveRequest data) => JsonSerializer.SerializeToElement(
+            new { tenantId = 7, ruleId = legacy.RuleId, data }, ManagedOperationCatalog.JsonOptions);
+
+        var preview = await follow.InvokeAsync(Request(change), false);
+        Assert.True(JsonSerializer.SerializeToElement(((IValueHttpResult)preview).Value).GetProperty("requiresConfirm").GetBoolean());
+        Assert.Equal(0, fixture.Config.Writes);
+        Assert.Equal(409, ((IStatusCodeHttpResult)await follow.InvokeAsync(Request(change with { ExpectedConfigurationRevision = 3 }), true)).StatusCode);
+        Assert.Equal(200, ((IStatusCodeHttpResult)await follow.InvokeAsync(Request(change), true)).StatusCode);
+        Assert.Equal(200, ((IStatusCodeHttpResult)await follow.InvokeAsync(Request(change), true)).StatusCode);
+        Assert.Equal(1, fixture.Config.Writes);
+        var after = Assert.IsType<MonitoringFlowBindingDto>(((IValueHttpResult)await binding.InvokeAsync(bindingRequest, false)).Value);
+        Assert.Equal(MonitoringFlowBindingPolicy.FollowActive, after.Policy);
+        Assert.Equal(change.ExpectedActiveVersionId, after.EffectiveVersion!.PublishedFlowVersionId);
+        Assert.Equal(before.ExecutionPrincipalId, after.ExecutionPrincipalId);
+        Assert.Equal(before.ExecutionCredentialId, after.ExecutionCredentialId);
+        Assert.Equal(legacy.EvaluationRevision, fixture.Config.Current.Rules.Single(rule => rule.RuleId == legacy.RuleId).EvaluationRevision);
+        Assert.Equal(fixedPin, fixture.Config.Current.Rules.Single(rule => rule.RuleId == fixedPin.RuleId));
     }
 
     [Fact]

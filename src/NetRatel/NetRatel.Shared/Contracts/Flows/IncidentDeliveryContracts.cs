@@ -11,7 +11,16 @@ public sealed record IncidentDeliveryHealthDto(long Outstanding, long AutomaticR
     DateTimeOffset? OldestPendingAtUtc, DateTimeOffset? LastDeliveryAtUtc, DateTimeOffset? LastVerifiedReceiptAtUtc,
     DateTimeOffset? LastConnectorVerificationAtUtc, int BlockedMonitoringRoutes, IReadOnlyList<MonitoringIncidentRouteIssueDto> BlockedRoutes);
 public sealed record MonitoringIncidentRouteIssueDto(Guid RuleId, string RuleName, Guid? FlowId, Guid? EffectiveVersionId,
-    int? EffectiveVersionNumber, Guid? ConnectorId, string Code);
+    int? EffectiveVersionNumber, Guid? ConnectorId, string Code)
+{
+    public Guid? ActiveVersionId { get; init; }
+    public int? ActiveVersionNumber { get; init; }
+    public string? ConnectorName { get; init; }
+    public long? PinnedConnectorRevision { get; init; }
+    public long? CurrentConnectorRevision { get; init; }
+    public string? ConnectorReadiness { get; init; }
+}
+public sealed record MonitoringIncidentRouteHealthDto(int BlockedCount, IReadOnlyList<MonitoringIncidentRouteIssueDto> BlockedRoutes);
 public sealed record IncidentConnectorImpactDto(Guid ConnectorId, long ConnectorRevision,
     IReadOnlyList<IncidentConnectorFlowDependencyDto> Flows, IReadOnlyList<IncidentConnectorSourceDependencyDto> MonitoringRules,
     IReadOnlyList<IncidentConnectorSourceDependencyDto> SensorConditions, long? PendingActions, long? UncertainActions);

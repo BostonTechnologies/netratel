@@ -88,13 +88,15 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         var row = db.Database.IsNpgsql()
             ? await db.FlowDefinitions.FromSqlInterpolated($"SELECT * FROM \"FlowDefinitions\" WHERE \"TenantId\" = {tenantId} AND \"Id\" = {flowId} FOR UPDATE").SingleOrDefaultAsync(ct).ConfigureAwait(false)
             : await db.FlowDefinitions.SingleOrDefaultAsync(row => row.TenantId == tenantId && row.Id == flowId && row.DeletedAtUtc == null, ct).ConfigureAwait(false);
-        if (row is null || row.DeletedAtUtc is not null) return new(FlowWriteDisposition.NotFound); if (row.Revision != expected) return new(FlowWriteDisposition.Conflict);
+        if (row is null || row.DeletedAtUtc is not null) return new(FlowWriteDisposition.NotFound);
+        if (row.Revision != expected)
+            return new(FlowWriteDisposition.Conflict, Code: "flow-revision-conflict") { Issue = DraftRevisionConflict(expected, row.Revision) };
         if (validate?.Invoke(row) is { } rejected) return new(FlowWriteDisposition.Invalid, Code: rejected);
         var reenabled = operation == "enabled" && !row.Enabled;
         if (!change(row)) return new(FlowWriteDisposition.Stored, Definition(row));
         if (reenabled && row.Enabled) row.EnabledSinceUtc = await ActivationNowAsync(db, ct).ConfigureAwait(false);
         row.Revision = checked(row.Revision + 1); row.UpdatedAtUtc = clock.GetUtcNow(); Audit(db, row, actorId, operation);
-        try { await db.SaveChangesAsync(ct).ConfigureAwait(false); } catch (DbUpdateConcurrencyException) { return new(FlowWriteDisposition.Conflict); }
+        try { await db.SaveChangesAsync(ct).ConfigureAwait(false); } catch (DbUpdateConcurrencyException) { return new(FlowWriteDisposition.Conflict, Code: "flow-revision-conflict"); }
         if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false); return new(FlowWriteDisposition.Stored, Definition(row));
     });
 
@@ -116,42 +118,31 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         return new(FlowWriteDisposition.Stored, Definition(row));
     });
 
-    public Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, FlowExecutionAuthorityDto authority, CancellationToken ct = default) => WithDb(async (db, provider) =>
+    public Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, FlowExecutionAuthorityDto authority, CancellationToken ct = default) => WithDb(async (db, provider) =>
     {
         if (!FlowContractValidation.ValidAuthority(authority)) return new FlowPublishResult(FlowWriteDisposition.Invalid, Code: "flow-authority");
         await using var transaction = await BeginAsync(db, ct).ConfigureAwait(false); await TenantLockAsync(db, tenantId, ct).ConfigureAwait(false);
         var row = db.Database.IsNpgsql()
             ? await db.FlowDefinitions.FromSqlInterpolated($"SELECT * FROM \"FlowDefinitions\" WHERE \"TenantId\" = {tenantId} AND \"Id\" = {flowId} FOR UPDATE").SingleOrDefaultAsync(ct).ConfigureAwait(false)
             : await db.FlowDefinitions.SingleOrDefaultAsync(row => row.TenantId == tenantId && row.Id == flowId && row.DeletedAtUtc == null, ct).ConfigureAwait(false);
-        if (row is null || row.DeletedAtUtc is not null) return new(FlowWriteDisposition.NotFound); if (row.Revision != request.ExpectedRevision) return new(FlowWriteDisposition.Conflict);
+        if (row is null || row.DeletedAtUtc is not null) return new(FlowWriteDisposition.NotFound);
+        if (request.ExpectedPublishedVersionNumber is { } publication && row.PublishedVersionNumber != publication)
+            return new(FlowWriteDisposition.Conflict, Code: "active-flow-version-conflict")
+            {
+                Issue = new("active-flow-version-conflict") { ExpectedRevision = publication, CurrentRevision = row.PublishedVersionNumber }
+            };
+        if (row.Revision != request.ExpectedRevision)
+            return new(FlowWriteDisposition.Conflict, Code: "flow-revision-conflict") { Issue = DraftRevisionConflict(request.ExpectedRevision, row.Revision) };
         var graph = Parse<FlowGraphDto>(row.DraftJson);
         var sourceDraftIdentity = FlowGraphSerialization.DraftIdentity(row.Name, graph);
         if (graph.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
             return await PublishSchemaTwoAsync(db, provider, row, graph, sourceDraftIdentity, authority, transaction, ct).ConfigureAwait(false);
         var validation = FlowGraphValidator.ValidateComplete(graph);
         if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code);
-        var catalog = provider.GetRequiredService<IFlowConnectorCatalog>();
-        var pinned = new Dictionary<Guid, FlowActionTargetDto>();
-        foreach (var action in FlowGraphValidator.ActionTargets(graph))
-        {
-            var connector = await catalog.GetAsync(tenantId, action.ConnectorId!.Value, authority, ct).ConfigureAwait(false);
-            if (connector is null || connector.TenantId != tenantId || connector.Id != action.ConnectorId ||
-                connector.Kind != action.Kind || connector.Revision <= 0) return new(FlowWriteDisposition.ConnectorDenied, Code: "connector-authority");
-            if (!connector.Enabled || !connector.CanExecute) return new(FlowWriteDisposition.ConnectorDenied, Code: connector.UnavailableReason ?? "connector-unavailable");
-            if (action.ConnectorRevision is { } selectedRevision && selectedRevision != connector.Revision)
-                return new(FlowWriteDisposition.Conflict, Code: "connector-revision-conflict");
-            if (!await ValidateIncidentPresentationAsync(provider, tenantId, action, ["monitoring"], ct))
-                return new(FlowWriteDisposition.Invalid, Code: "incident-presentation-incompatible-or-unavailable");
-            var (group, error) = await ValidateSupportGroupAsync(provider, tenantId, action, connector.Revision, authority, ct);
-            if (error is not null) return new(FlowWriteDisposition.ConnectorDenied, Code: error);
-            pinned.Add(action.Id, action with { ConnectorRevision = connector.Revision, Name = connector.Name, SupportGroup = group });
-        }
-        graph = graph with { Nodes = graph.Nodes.Select(node => node.Kind switch
-        {
-            FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi => node with { ConnectorRevision = pinned[node.Id].ConnectorRevision, SupportGroup = pinned[node.Id].SupportGroup },
-            FlowNodeKind.ActionGroup => node with { Actions = node.Actions!.Select(action => pinned[action.Id]).ToArray() },
-            _ => node
-        }).ToArray() };
+        await LockIncidentRoutesAsync(db, tenantId, graph, ct);
+        var routes = await PrepareConnectorRoutesAsync(provider, tenantId, graph, authority, ct);
+        if (routes.Issue is { } issue) return new(routes.Disposition, Code: issue.Code) { Issue = issue };
+        graph = routes.Graph!;
         graph = await ResolveFlowPromptsAsync(tenantId, graph, true, ct).ConfigureAwait(false);
         if (graph is null) return new(FlowWriteDisposition.Invalid, Code: "ai-prompt-unavailable");
         if (!FlowGraphValidator.ValidatePublished(graph).Valid) return new(FlowWriteDisposition.Invalid, Code: "published-graph");
@@ -165,7 +156,7 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
             PublishedAtUtc = clock.GetUtcNow(), SourceDraftRevision = row.Revision, SourceDraftIdentity = sourceDraftIdentity };
         db.FlowVersions.Add(version); SetPublishedVersion(row, version);
         Audit(db, row, authority.PrincipalId, "version-published"); await db.SaveChangesAsync(ct).ConfigureAwait(false); if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
-        return new(FlowWriteDisposition.Stored, Version(version));
+        return new(FlowWriteDisposition.Stored, PublicationReceipt(Version(version), version.SourceDraftRevision, sourceDraftIdentity));
     });
 
     private static async Task<(NetRatel.Shared.Contracts.RatelDesk.RatelDeskSupportGroup? Group, string? Error)>
@@ -180,19 +171,22 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
             : (null, result.Code);
     }
 
-    private static async Task<bool> ValidateIncidentPresentationAsync(IServiceProvider services, int tenantId,
+    private static async Task<string?> ValidateIncidentPresentationAsync(IServiceProvider services, int tenantId,
         FlowActionTargetDto action, IReadOnlyList<string> sources, CancellationToken ct)
     {
-        if (action.IncidentPresentation is null) return true;
+        if (action.IncidentPresentation is null) return null;
         try
         {
             await services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient>()
                 .ValidateSelectionAsync(tenantId, action.ConnectorId!.Value, action.IncidentPresentation, sources, ct);
-            return true;
+            return null;
         }
-        catch (Exception error) when (error is InvalidOperationException or ArgumentException or UnauthorizedAccessException or
+        catch (InvalidOperationException error) when (error.Message is "incident-presentation-selection-stale" or "standard-presentation-revision-changed")
+        { return "template-revision-conflict"; }
+        catch (UnauthorizedAccessException) { return "connector-current-authority-denied"; }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or KeyNotFoundException or
             NetRatel.Shared.SystemPairing.PairingException or IOException or HttpRequestException)
-        { return false; }
+        { return "incident-presentation-incompatible-or-unavailable"; }
     }
 
     public Task<IReadOnlyList<FlowVersionDto>> GetVersionsAsync(int tenantId, Guid flowId, CancellationToken ct = default) => WithDb<IReadOnlyList<FlowVersionDto>>(async (db, _) =>
@@ -333,8 +327,11 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
         if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
-        return new(FlowWriteDisposition.Stored, published);
+        return new(FlowWriteDisposition.Stored, PublicationReceipt(published, row.Revision, sourceDraftIdentity));
     }
+
+    private static FlowVersionDto PublicationReceipt(FlowVersionDto version, long? revision, string identity) =>
+        version with { AcceptedDraftRevision = revision, AcceptedDraftIdentity = identity };
 
     private static async Task<bool> CanActivateForMonitoringAsync(OrchestratorDbContext db, IServiceProvider services,
         FlowDefinitionRecord flow, FlowGraphDto graph, FlowExecutionAuthorityDto publisher, CancellationToken ct)
@@ -342,11 +339,18 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         var rules = await db.MonitoringRules.AsNoTracking().Where(rule => rule.TenantId == flow.TenantId)
             .Select(rule => rule.DefinitionJson).Take(MonitoringLimits.MaximumRulesPerTenant + 1).ToArrayAsync(ct).ConfigureAwait(false);
         if (rules.Length > MonitoringLimits.MaximumRulesPerTenant) return false;
-        var authorities = rules.Select(Parse<MonitoringRuleDto>).Where(rule => rule.Enabled && rule.FollowActiveFlowId == flow.Id)
-            .Select(rule => new FlowExecutionAuthorityDto(rule.ExecutionPrincipalId ?? "", rule.ExecutionCredentialId)).Distinct();
+        var following = rules.Select(Parse<MonitoringRuleDto>).Where(rule => rule.Enabled && rule.FollowActiveFlowId == flow.Id).ToArray();
+        if (following.Length == 0) return true;
+        if (!MonitoringFlowRouteAuthorization.SupportsAlertSource(graph, sensor: false)) return false;
+        var active = await db.FlowVersions.AsNoTracking().Where(version => version.TenantId == flow.TenantId &&
+                version.FlowId == flow.Id && version.Id == flow.PublishedVersionId)
+            .Select(version => version.GraphJson).SingleOrDefaultAsync(ct);
+        var previous = active is null ? null : Parse<FlowGraphDto>(active);
+        var authorities = following.Select(rule => new FlowExecutionAuthorityDto(rule.ExecutionPrincipalId ?? "", rule.ExecutionCredentialId)).Distinct();
         foreach (var authority in authorities)
             if ((MonitoringFlowRouteAuthorization.UsesPublishedAuthority(graph) && authority != publisher) ||
-                !await MonitoringFlowRouteAuthorization.CanExecuteAsync(services, flow.TenantId, graph, authority, ct).ConfigureAwait(false))
+                !await MonitoringFlowRouteAuthorization.CanExecuteAsync(services, flow.TenantId, graph, authority, ct).ConfigureAwait(false) ||
+                previous is not null && !await MonitoringFlowRouteAuthorization.SameIncidentOrganizationsAsync(services, flow.TenantId, previous, graph, authority, ct))
                 return false;
         return true;
     }

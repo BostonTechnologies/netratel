@@ -154,7 +154,7 @@ public sealed partial class ManagedOperationAdmissionTests
     private static McpOperatorDelegation Delegation(string tool, string operation, int tenant, McpOperatorDelegationIdentity identity) =>
         new(identity, "netratel-mcp-http", tool, operation, "request-1", DateTimeOffset.UtcNow.AddMinutes(1), "https://mcp.example/mcp", "prod", tenant, CorrelationId: "correlation-1");
 
-    private sealed class Scenario : IAsyncDisposable
+    internal sealed class Scenario : IAsyncDisposable
     {
         public Guid AgentId { get; } = Guid.NewGuid();
         public OrchestratorDbContext Db { get; } = new(new DbContextOptionsBuilder<OrchestratorDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString("N")).Options);
@@ -165,10 +165,12 @@ public sealed partial class ManagedOperationAdmissionTests
         public DefaultHttpContext Http { get; } = new() { TraceIdentifier = "request-1" };
         private ServiceProvider _provider = null!;
 
-        public static async Task<Scenario> CreateAsync(string tool, string operation, int tenantId = 7)
+        public static async Task<Scenario> CreateAsync(string tool, string operation, int tenantId = 7,
+            Action<IServiceCollection>? configure = null, string principalId = "owner-1")
         {
             var scenario = new Scenario { Descriptor = ManagedOperationCatalog.Find(tool, operation)! };
             scenario.Access.TenantId = tenantId;
+            scenario.Access.PrincipalId = principalId;
             scenario.Access.Permissions.UnionWith(new[] { scenario.Descriptor.Permission }.Concat(scenario.Descriptor.AdditionalPermissions));
             scenario.Db.Tenants.Add(new Tenant { Id = tenantId, Name = "Authorized tenant" });
             scenario.Db.Agents.Add(new Agent { Id = scenario.AgentId, TenantId = tenantId, Name = "gateway", IsEnabled = true, Status = AgentStatus.Active, DeviceInfoJson = "{}" });
@@ -177,7 +179,7 @@ public sealed partial class ManagedOperationAdmissionTests
             scenario.Db.McpOperatorPolicies.Add(new McpOperatorPolicyRecord
             {
                 Id = Guid.NewGuid(), Name = "Exact operation", Environment = McpOperatorEnvironment.Production, Effect = McpOperatorPolicyEffect.Allow,
-                PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OAuthSubject, PrincipalSelectorValue = "owner-1",
+                PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OAuthSubject, PrincipalSelectorValue = principalId,
                 TargetSelectorKind = McpOperatorTargetSelectorKind.Tenant, TenantId = tenantId,
                 OperationFamily = McpOperatorOperationCatalog.Find(tool, operation)!.OperationFamily, Operation = $"{tool}/{operation}",
                 ConstraintsJson = "{}", CreatedAtUtc = DateTimeOffset.UtcNow, CreatedBy = "policy-admin", Version = 1
@@ -186,11 +188,13 @@ public sealed partial class ManagedOperationAdmissionTests
             var policy = new McpOperatorAuthorization(scenario.Db);
             scenario.Admission = new(scenario.Access, scenario.Resolver, policy, new McpOperatorRouteAdmissionService(scenario.Db, policy), scenario.Db,
                 new OfflinePresence(), new HostingEnvironment { EnvironmentName = "Production" });
-            scenario._provider = new ServiceCollection().AddLogging().AddNetRatelFlows().AddSingleton<IEffectiveAccessService>(scenario.Access).AddSingleton(scenario.Db)
-                .AddSingleton(TimeProvider.System).BuildServiceProvider();
+            var services = new ServiceCollection().AddLogging().AddNetRatelFlows()
+                .AddSingleton<IEffectiveAccessService>(scenario.Access).AddSingleton(scenario.Db).AddSingleton(TimeProvider.System);
+            configure?.Invoke(services);
+            scenario._provider = services.BuildServiceProvider();
             scenario.Http.RequestServices = scenario._provider;
             scenario.Http.User = new ClaimsPrincipal(new ClaimsIdentity(
-            [new Claim("netratel_principal_id", "owner-1"), new Claim(IntegrationCredentialAuthenticationHandler.CredentialIdClaimType, "credential-1"),
+            [new Claim("netratel_principal_id", principalId), new Claim(IntegrationCredentialAuthenticationHandler.CredentialIdClaimType, "credential-1"),
                 new Claim("auth_mode", "integration_credential"), new Claim("integration_credential_purpose", "api")], IntegrationCredentialAuthenticationHandler.SchemeName));
             return scenario;
         }
@@ -203,9 +207,10 @@ public sealed partial class ManagedOperationAdmissionTests
         public ValueTask DisposeAsync() => _provider.DisposeAsync();
     }
 
-    private sealed class CurrentAccess : IEffectiveAccessService
+    internal sealed class CurrentAccess : IEffectiveAccessService
     {
         public int TenantId { get; set; } = 7;
+        public string PrincipalId { get; set; } = "owner-1";
         public bool Revoked { get; set; }
         public HashSet<string> Permissions { get; } = new(StringComparer.Ordinal);
         public List<(string? Actor, string Permission, int? Tenant)> Observed { get; } = [];
@@ -213,14 +218,14 @@ public sealed partial class ManagedOperationAdmissionTests
         {
             var actor = principal.FindFirstValue("netratel_principal_id");
             Observed.Add((actor, permission, tenantId));
-            return Task.FromResult(!Revoked && actor == "owner-1" && tenantId == TenantId && Permissions.Contains(permission));
+            return Task.FromResult(!Revoked && actor == PrincipalId && tenantId == TenantId && Permissions.Contains(permission));
         }
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new EffectiveAccessSnapshot("owner-1", false, false, Permissions));
+            Task.FromResult(new EffectiveAccessSnapshot(PrincipalId, false, false, Permissions));
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
-    private sealed class ExternalResolver : IApplicationPrincipalResolver
+    internal sealed class ExternalResolver : IApplicationPrincipalResolver
     {
         public string? LastIssuer { get; private set; }
         public string? LastSubject { get; private set; }

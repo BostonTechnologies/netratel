@@ -3,12 +3,16 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwesomeAssertions;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using NetRatel.Application.RatelDesk;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Infrastructure.ServiceIdentity;
 using NetRatel.Shared.Contracts.RatelDesk;
+using NetRatel.Shared.Operations;
+using NetRatel.Tests.API;
 using Xunit;
 using NetRatel.Application.Events;
 using NetRatel.Shared.SystemPairing;
@@ -207,25 +211,87 @@ public sealed class RatelDeskConnectorReadinessTests
     }
 
     [Fact]
-    public async Task A_concurrent_success_is_preserved_when_an_old_snapshot_loses_its_row_CAS()
+    public async Task A_compatible_readiness_write_can_race_a_read_only_probe()
     {
         var fixture = new Fixture();
         var before = fixture.Store.Current;
-        var previous = before.Readiness!;
-        var newer = previous with { Capability = previous.Capability with { } };
-        fixture.Store.BeforeManualClaim = () => fixture.Store.Current = before with
+        fixture.Bindings.Bearer = "synthetic";
+        fixture.Transport.OnCapabilities = _ => before.Readiness!.Capability;
+        fixture.Transport.OnTargets = () => fixture.Store.Current = before with
         {
             RowVersion = before.RowVersion + 1,
-            Readiness = newer
+            LastReadinessCode = "receiver-ready"
         };
-        var result = await fixture.Receiver.TestAsync(before, default);
-        result.Status.Should().Be(RatelDeskConnectionTestStatus.Unavailable);
-        result.Code.Should().Be("connector-changed-during-readiness");
-        result.AutomaticDeliveryAvailable.Should().BeFalse();
-        fixture.Store.Current.Readiness.Should().BeSameAs(newer);
+        var result = await fixture.Receiver.ProbeAsync(before, default);
+        result.Status.Should().Be(RatelDeskConnectionTestStatus.MappingValidated);
+        result.Code.Should().Be("receiver-mapping-verified");
+        result.PersistedReadinessCode.Should().Be("receiver-ready");
+        result.AutomaticDeliveryAvailable.Should().BeTrue();
+        fixture.Store.Current.Readiness.Should().BeSameAs(before.Readiness);
         fixture.Store.Current.RowVersion.Should().Be(before.RowVersion + 1);
-        fixture.Bindings.CaptureCalls.Should().Be(0);
-        fixture.Transport.Calls.Should().Be(0);
+        fixture.Transport.Calls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Managed_connector_verification_persists_only_after_confirmation_and_can_be_read_back()
+    {
+        var fixture = new Fixture();
+        var before = fixture.Store.Current;
+        var observation = before.Readiness!;
+        before = before with { Readiness = observation with { TargetValidatedAtUtc = observation.TargetValidatedAtUtc.AddMinutes(-2) } };
+        fixture.Store.Current = before;
+        fixture.Bindings.Bearer = "synthetic";
+        fixture.Transport.OnCapabilities = _ => observation.Capability;
+        fixture.Transport.OnTargets = () => { };
+        var authority = new Authority();
+        void Configure(IServiceCollection services) => services
+            .AddSingleton<IRatelDeskConnectorStore>(fixture.Store)
+            .AddSingleton<IRatelDeskConnectorReadiness>(fixture.Readiness)
+            .AddSingleton<IRatelDeskConnectorAuthorization>(authority)
+            .AddSingleton<IRatelDeskConnectorService>(new RatelDeskConnectorService(fixture.Store, authority, fixture.Receiver));
+        var tenantId = before.TenantId;
+        var connectorId = before.Id;
+        await using var verify = await ManagedOperationAdmissionTests.Scenario.CreateAsync("netratel_flows", "verify_incident_connector", tenantId, Configure);
+        await using var readiness = await ManagedOperationAdmissionTests.Scenario.CreateAsync("netratel_flows", "connector_readiness", tenantId, Configure);
+        var read = JsonSerializer.SerializeToElement(new { tenantId, connectorId });
+        var previous = Assert.IsType<RatelDeskReadinessStatusDto>(((IValueHttpResult)await readiness.InvokeAsync(read, false)).Value);
+        JsonElement Request(long expectedRevision) => JsonSerializer.SerializeToElement(new
+        {
+            tenantId, connectorId, data = new RatelDeskReadinessVerificationRequest(expectedRevision)
+        }, ManagedOperationCatalog.JsonOptions);
+
+        var preview = await verify.InvokeAsync(Request(before.Revision), false);
+        Assert.True(JsonSerializer.SerializeToElement(((IValueHttpResult)preview).Value).GetProperty("requiresConfirm").GetBoolean());
+        Assert.Equal(409, ((IStatusCodeHttpResult)await verify.InvokeAsync(Request(before.Revision + 1), true)).StatusCode);
+        Assert.Same(before, fixture.Store.Current);
+        Assert.Equal(0, fixture.Transport.Calls);
+        var verified = Assert.IsType<RatelDeskConnectionTestResult>(((IValueHttpResult)await verify.InvokeAsync(Request(before.Revision), true)).Value);
+        Assert.Equal(RatelDeskConnectionTestStatus.MappingValidated, verified.Status);
+        Assert.Equal("receiver-ready", verified.PersistedReadinessCode);
+        var current = Assert.IsType<RatelDeskReadinessStatusDto>(((IValueHttpResult)await readiness.InvokeAsync(read, false)).Value);
+        Assert.True(current.AutomaticDeliveryAvailable);
+        Assert.Equal("receiver-ready", current.Code);
+        Assert.Equal(before.Revision, current.Revision);
+        Assert.Equal(observation.TargetValidatedAtUtc, current.LastSuccessfulAtUtc);
+        Assert.True(current.LastSuccessfulAtUtc > previous.LastSuccessfulAtUtc);
+    }
+
+    [Theory]
+    [InlineData(true, "receiver-current-grant-rejected")]
+    [InlineData(false, "connector-changed-during-readiness")]
+    public async Task A_probe_rejects_credential_or_connector_changes(bool credential, string code)
+    {
+        var fixture = new Fixture();
+        var before = fixture.Store.Current;
+        fixture.Bindings.Bearer = "synthetic";
+        fixture.Transport.OnCapabilities = _ => before.Readiness!.Capability;
+        fixture.Transport.OnTargets = () => fixture.Store.Current = credential
+            ? before with { RowVersion = before.RowVersion + 1, CredentialRevision = before.CredentialRevision + 1 }
+            : before with { RowVersion = before.RowVersion + 1, Revision = before.Revision + 1 };
+        var result = await fixture.Receiver.ProbeAsync(before, default);
+        result.Code.Should().Be(code);
+        result.AutomaticDeliveryAvailable.Should().BeFalse();
+        fixture.Store.Current.RowVersion.Should().Be(before.RowVersion + 1);
     }
 
     [Fact]

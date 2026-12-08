@@ -385,7 +385,7 @@ public sealed class FlowsResponsiveTests(ClientsManagementBrowserFixture browser
         var page = await context.NewPageAsync(); page.SetDefaultTimeout(30_000); await OpenPageAsync(page, fixture);
         var opener = page.GetByTestId("flow-edit").First; await opener.ClickAsync(); await page.GetByTestId("flow-name").WaitForAsync();
         await page.GetByTestId("flow-name").FillAsync("My preserved changes"); fixture.FlowsData.ConflictNextSave = true;
-        await page.GetByTestId("flow-save").ClickAsync(); await Assertions.Expect(page.GetByTestId("flow-error")).ToContainTextAsync("changed in another session");
+        await page.GetByTestId("flow-save").ClickAsync(); await Assertions.Expect(page.GetByTestId("flow-error")).ToContainTextAsync("saved flow draft changed");
         await Assertions.Expect(page.GetByTestId("flow-name")).ToHaveValueAsync("My preserved changes");
         // Leaving is explicit; Escape only dismisses the inner overlay or fullscreen.
         await page.GetByTestId("flow-close").ClickAsync(); await page.GetByTestId("flow-unsaved").WaitForAsync();

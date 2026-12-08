@@ -56,13 +56,13 @@
                     {
                         <p class="pairing-mapping-empty">Choose the NetRatel tenant, RatelDesk organization and capabilities to complete setup.</p>
                     }
-                    <div aria-live="polite" class="pairing-test-state" aria-label="Latest connection test">
+                    <div aria-live="polite" class="pairing-test-state" aria-label="Latest manual connection test">
                         @if (testing) { <MudText Typo="Typo.caption">Testing connection…</MudText> }
                         else if (connection.LastTest is { } result)
                         {
                             var stale = !Connected(connection) || result.TestedAtUtc.AddMinutes(15) <= DateTimeOffset.UtcNow;
                             <div class="pairing-test-heading">
-                                <MudText Typo="Typo.caption" Color="@(result.Success ? stale ? Color.Warning : Color.Success : Color.Error)">@(result.Success ? "Last test passed" : "Last test failed")@(stale ? " · Stale" : "")</MudText>
+                                <MudText Typo="Typo.caption" Color="@(result.Success ? stale ? Color.Warning : Color.Success : Color.Error)">@(result.Success ? "Last manual test passed" : "Last manual test failed")@(stale ? " · Retest available" : "")</MudText>
                                 <time datetime="@result.TestedAtUtc.ToString("O")">@result.TestedAtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'")</time>
                             </div>
                             <MudText Typo="Typo.caption" data-testid="connection-test-result">@result.Message</MudText>

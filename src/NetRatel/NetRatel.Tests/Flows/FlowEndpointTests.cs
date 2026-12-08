@@ -66,7 +66,9 @@ public sealed partial class FlowEndpointTests
         }
         var publish = await http.PostAsJsonAsync($"{Path}/{flow.Id}/publish", new FlowRevisionRequest(flow.Revision));
         publish.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
-        (await publish.Content.ReadAsStringAsync()).Should().Be("{\"code\":\"receiver-idempotency-unverified\"}");
+        var failure = await publish.Content.ReadFromJsonAsync<FlowRequestFailureDto>();
+        failure!.Code.Should().Be("receiver-idempotency-unverified");
+        failure.CorrelationId.Should().NotBeNullOrWhiteSpace();
         host.Services.GetRequiredService<ExecutionSentinel>().Calls.Should().Be(0);
         await using var scope = host.Services.CreateAsyncScope(); var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         (await db.FlowRuns.CountAsync()).Should().Be(0); (await db.FlowActions.CountAsync()).Should().Be(0); (await db.FlowVersions.CountAsync()).Should().Be(0);
@@ -88,7 +90,8 @@ public sealed partial class FlowEndpointTests
     }
 
     internal static async Task<IHost> HostAsync(string? postgresConnection = null,
-        IEffectiveAccessService? accessOverride = null, IFlowExecutionAuthorityVerifier? authorityOverride = null)
+        IEffectiveAccessService? accessOverride = null, IFlowExecutionAuthorityVerifier? authorityOverride = null,
+        IFlowConnectorCatalog? connectorOverride = null)
     {
         var database = Guid.NewGuid().ToString("N");
         var builder = Host.CreateDefaultBuilder().ConfigureWebHost(web =>
@@ -108,7 +111,8 @@ public sealed partial class FlowEndpointTests
                 if (postgresConnection is not null)
                     services.AddSingleton<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(
                         new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
-                services.AddSingleton<IFlowConnectorCatalog, Catalog>();
+                if (connectorOverride is null) services.AddSingleton<IFlowConnectorCatalog, Catalog>();
+                else services.AddSingleton(connectorOverride);
                 services.AddSingleton<IFlowRuntimeAdapter>(provider => provider.GetRequiredService<ExecutionSentinel>());
                 services.AddSingleton<IFlowIncidentActionDispatcher>(provider => provider.GetRequiredService<ExecutionSentinel>());
             });

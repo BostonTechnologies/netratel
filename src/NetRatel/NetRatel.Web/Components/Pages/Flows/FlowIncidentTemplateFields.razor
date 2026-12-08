@@ -23,6 +23,15 @@
             { <p class="presentation-help" role="status">Enable “Browse and preview internal incident templates” on the saved connection to use a custom report.</p> }
             @if (custom)
             {
+                @if (SourceKinds is ["monitoring"] && available.Templates.Any(item => item.SourceKinds.Contains("sensor")))
+                {
+                    <label>Alert source
+                        <select @bind="alertSource" disabled="@Disabled" aria-label="Alert source">
+                            <option value="monitoring">Infrastructure monitoring</option>
+                            <option value="sensor">Synthetic sensor</option>
+                        </select>
+                    </label>
+                }
                 <FlowConfiguration TValue="IncidentPresentationReference" Value="Presentation" Changed="ChangeTemplateAsync"
                                    ContextKey="@((TenantId, ConnectorId))" ReadOnly="Disabled" Label="Select template" Title="Published report templates"
                                    Description="Select a compatible published revision for this RatelDesk connector." Summary="@TemplateSummary"
@@ -64,19 +73,26 @@
     private CancellationTokenSource? lookup;
     private string? error, scope;
     private bool loading, custom;
+    private string alertSource = "monitoring";
+    private IncidentPresentationReference? previousPresentation;
+    private IReadOnlyList<string> TemplateSourceKinds => SourceKinds is ["monitoring"] ? [alertSource] : SourceKinds;
     private string TemplateSummary => Eligible.FirstOrDefault(item => item.Presentation == Presentation) is { } selected
         ? $"{selected.Name} · revision {selected.Presentation.Revision}"
         : string.IsNullOrEmpty(Presentation?.TemplateId) ? "Choose a published revision" : $"Unavailable revision {Presentation.Revision}";
     private IncidentTemplateCatalogueItem[] Eligible => (catalogue?.Templates ?? []).Where(x => x.Presentation.Mode == "template" &&
-        SourceKinds.All(source => x.SourceKinds.Contains(source))).OrderBy(x => x.Name).ThenBy(x => x.Id).ToArray();
+        TemplateSourceKinds.All(source => x.SourceKinds.Contains(source))).OrderBy(x => x.Name).ThenBy(x => x.Id).ToArray();
     private string Path => $"api/v2/tenants/{TenantId}/connectors/rateldesk/{ConnectorId:D}/incident-templates";
     private PreviewContext? CurrentPreview => Presentation is { Mode: "template" } presentation && ConnectorId is not null
-        ? new(Path + "/preview", presentation, SourceKinds.FirstOrDefault() ?? "monitoring", ConfigurationScope, SupportGroup)
+        ? new(Path + "/preview", presentation, presentation.TemplateId == AutomationTraceContract.SensorReportTemplate
+            ? "sensor" : SourceKinds.FirstOrDefault() ?? "monitoring", ConfigurationScope, SupportGroup)
         : null;
 
     protected override async Task OnParametersSetAsync()
     {
         if (preview != CurrentPreview) preview = null;
+        if (previousPresentation != Presentation && Presentation is { TemplateId.Length: > 0 })
+            alertSource = Presentation.TemplateId == AutomationTraceContract.SensorReportTemplate ? "sensor" : "monitoring";
+        previousPresentation = Presentation;
         custom = Presentation?.Mode == "template";
         var next = $"{TenantId}:{ConnectorId}";
         if (scope == next) return;
@@ -115,12 +131,20 @@
 
     private Task ToggleHumanAsync(bool enabled) => Changed.InvokeAsync(enabled ? catalogue?.Capability.Standard : null);
 
-    private Task ToggleCustomAsync(bool enabled) => !enabled
-        ? Changed.InvokeAsync(catalogue?.Capability.Standard)
-        : catalogue is { } available
-            ? Changed.InvokeAsync(available.Capability.Standard with
-                { Mode = "template", TemplateId = "", Revision = "", ContentDigest = "", LayoutDigest = "" })
-            : Task.CompletedTask;
+    private Task ToggleCustomAsync(bool enabled)
+    {
+        if (!enabled) return Changed.InvokeAsync(catalogue?.Capability.Standard);
+        if (catalogue is not { } available) return Task.CompletedTask;
+        var recommendedId = TemplateSourceKinds.FirstOrDefault() switch
+        {
+            "monitoring" => AutomationTraceContract.MonitoringReportTemplate,
+            "sensor" => AutomationTraceContract.SensorReportTemplate,
+            _ => AutomationTraceContract.ExecutionReportTemplate
+        };
+        var recommended = Eligible.FirstOrDefault(item => item.Id == recommendedId)?.Presentation;
+        return Changed.InvokeAsync(recommended ?? available.Capability.Standard with
+            { Mode = "template", TemplateId = "", Revision = "", ContentDigest = "", LayoutDigest = "" });
+    }
 
     private Task ChangeTemplateAsync(IncidentPresentationReference reference) =>
         Disabled || !Eligible.Any(item => item.Presentation == reference) ? Task.CompletedTask : Changed.InvokeAsync(reference);

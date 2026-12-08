@@ -288,10 +288,12 @@
                     {
                         <details class="policy-detail-section">
                             <summary>Catalogue changes · @review.AddedOperations.Count added · @review.RemovedOperations.Count removed</summary>
-                            <MudSimpleTable Dense="true" Elevation="0">
+                            <MudSimpleTable Dense="true" Elevation="0" Class="policy-catalogue-changes">
                                 <tbody>
-                                    <tr><th scope="row">Added</th><td>@(review.AddedOperations.Count > 0 ? string.Join(", ", review.AddedOperations) : "None")</td></tr>
-                                    <tr><th scope="row">Removed</th><td>@(review.RemovedOperations.Count > 0 ? string.Join(", ", review.RemovedOperations) : "None")</td></tr>
+                                    <tr><th scope="row" aria-label="Added"><MudTooltip Text="@($"{review.AddedOperations.Count} added")"><MudIcon Icon="@Icons.Material.Filled.Add" Color="Color.Success" Size="Size.Small" /></MudTooltip></th>
+                                        <td>@(review.AddedOperations.Count > 0 ? string.Join(", ", review.AddedOperations) : "None")</td></tr>
+                                    <tr><th scope="row" aria-label="Removed"><MudTooltip Text="@($"{review.RemovedOperations.Count} removed")"><MudIcon Icon="@Icons.Material.Filled.Remove" Color="Color.Error" Size="Size.Small" /></MudTooltip></th>
+                                        <td>@(review.RemovedOperations.Count > 0 ? string.Join(", ", review.RemovedOperations) : "None")</td></tr>
                                 </tbody>
                             </MudSimpleTable>
                         </details>

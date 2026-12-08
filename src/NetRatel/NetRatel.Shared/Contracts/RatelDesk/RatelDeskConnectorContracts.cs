@@ -31,6 +31,8 @@ public sealed record RatelDeskConnectionTestResult(RatelDeskConnectionTestStatus
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RatelDeskQueueReadiness? QueueRouting { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PersistedReadinessCode { get; init; }
 }
 
 /// <summary>Subset of the actual RatelDesk CreateIncidentDto; priority is the numeric TicketPriority (0..3).</summary>

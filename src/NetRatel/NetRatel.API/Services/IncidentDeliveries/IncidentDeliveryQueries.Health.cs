@@ -13,6 +13,14 @@ public sealed partial class IncidentDeliveryQueries
 {
     private static readonly JsonSerializerOptions HealthJson = new(JsonSerializerDefaults.Web);
 
+    public async Task<MonitoringIncidentRouteHealthDto?> RouteHealthAsync(int tenant, ClaimsPrincipal actor, CancellationToken ct)
+    {
+        var visibility = await GetVisibilityAsync(tenant, actor, ct).ConfigureAwait(false);
+        if (!visibility.CanRead || !visibility.Monitoring || monitoring is null) return null;
+        var (issues, _) = await MonitoringRoutesAsync(tenant, actor, monitoring, ct).ConfigureAwait(false);
+        return new(issues.Count, issues.Take(50).ToArray());
+    }
+
     public async Task<IncidentDeliveryHealthDto?> HealthAsync(int tenant, ClaimsPrincipal actor, CancellationToken ct)
     {
         var visibility = await GetVisibilityAsync(tenant, actor, ct).ConfigureAwait(false);
@@ -41,7 +49,7 @@ public sealed partial class IncidentDeliveryQueries
         var rules = await db.MonitoringRules.AsNoTracking().Where(row => row.TenantId == tenant).OrderBy(row => row.RuleId)
             .Take(MonitoringLimits.MaximumRulesPerTenant).Select(row => row.DefinitionJson).ToArrayAsync(ct).ConfigureAwait(false);
         var flows = await db.FlowDefinitions.AsNoTracking().Where(row => row.TenantId == tenant && row.Enabled && row.DeletedAtUtc == null)
-            .Select(row => new { row.Id, row.PublishedVersionId }).Take(FlowLimits.MaximumFlowsPerTenant).ToDictionaryAsync(row => row.Id, ct).ConfigureAwait(false);
+            .Select(row => new { row.Id, row.PublishedVersionId, row.PublishedVersionNumber }).Take(FlowLimits.MaximumFlowsPerTenant).ToDictionaryAsync(row => row.Id, ct).ConfigureAwait(false);
         var configured = new List<(MonitoringRuleDto Rule, Guid? Version)>();
         foreach (var raw in rules)
         {
@@ -67,6 +75,13 @@ public sealed partial class IncidentDeliveryQueries
             }
             var graph = JsonSerializer.Deserialize<FlowGraphDto>(version.GraphJson, HealthJson);
             if (graph is null) continue;
+            var active = flows.GetValueOrDefault(version.FlowId);
+            if (!NetRatel.Infrastructure.Flows.MonitoringFlowRouteAuthorization.SupportsAlertSource(graph, sensor: false))
+            {
+                issues.Add(new(rule.RuleId, rule.Name, version.FlowId, versionId, version.VersionNumber, null, "incident_template_source_incompatible")
+                    { ActiveVersionId = active?.PublishedVersionId, ActiveVersionNumber = active?.PublishedVersionNumber });
+                continue;
+            }
             foreach (var action in FlowGraphValidator.ActionTargets(graph).Where(action => action.Kind == FlowActionKind.RatelDeskIncident))
             {
                 var connectorId = action.ConnectorId ?? Guid.Empty;
@@ -80,7 +95,12 @@ public sealed partial class IncidentDeliveryQueries
                 var code = !allowed ? "connector-current-authority-denied" : observed.Revision != action.ConnectorRevision
                     ? "connector-revision-unavailable" : observed.Code;
                 if (code == "receiver-ready") continue;
-                issues.Add(new(rule.RuleId, rule.Name, version.FlowId, versionId, version.VersionNumber, connectorId, code));
+                issues.Add(new(rule.RuleId, rule.Name, version.FlowId, versionId, version.VersionNumber, connectorId, code)
+                {
+                    ActiveVersionId = active?.PublishedVersionId, ActiveVersionNumber = active?.PublishedVersionNumber,
+                    ConnectorName = observed.Name, PinnedConnectorRevision = action.ConnectorRevision,
+                    CurrentConnectorRevision = observed.Revision, ConnectorReadiness = observed.Code
+                });
                 break;
             }
         }

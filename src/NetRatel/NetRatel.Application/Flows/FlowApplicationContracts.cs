@@ -93,8 +93,14 @@ public interface IFlowConnectorCatalog
 }
 
 public enum FlowWriteDisposition { Stored, NotFound, Conflict, Invalid, CapacityExceeded, ConnectorDenied }
-public sealed record FlowDefinitionWriteResult(FlowWriteDisposition Disposition, FlowDefinitionDto? Definition = null, string? Code = null);
-public sealed record FlowPublishResult(FlowWriteDisposition Disposition, FlowVersionDto? Version = null, string? Code = null);
+public sealed record FlowDefinitionWriteResult(FlowWriteDisposition Disposition, FlowDefinitionDto? Definition = null, string? Code = null)
+{
+    public FlowValidationIssueDto? Issue { get; init; }
+}
+public sealed record FlowPublishResult(FlowWriteDisposition Disposition, FlowVersionDto? Version = null, string? Code = null)
+{
+    public FlowValidationIssueDto? Issue { get; init; }
+}
 public interface IFlowDefinitionService
 {
     Task<FlowPageDto> QueryAsync(int tenantId, FlowQueryDto query, CancellationToken cancellationToken = default);
@@ -106,7 +112,9 @@ public interface IFlowDefinitionService
     Task<FlowDefinitionWriteResult> SaveDraftAsync(int tenantId, Guid flowId, FlowSaveDraftRequest request, string actorId, CancellationToken cancellationToken = default);
     Task<FlowDefinitionWriteResult> CloneAsync(int tenantId, Guid flowId, FlowCloneRequest request, string actorId, CancellationToken cancellationToken = default);
     Task<FlowDefinitionWriteResult> SetEnabledAsync(int tenantId, Guid flowId, FlowEnabledRequest request, string actorId, CancellationToken cancellationToken = default);
-    Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowRevisionRequest request, FlowExecutionAuthorityDto authority, CancellationToken cancellationToken = default);
+    Task<FlowPublishResult> PublishAsync(int tenantId, Guid flowId, FlowPublishRequest request, FlowExecutionAuthorityDto authority, CancellationToken cancellationToken = default);
+    Task<FlowValidationResultDto> ValidateRoutesAsync(int tenantId, Guid flowId, FlowDraftRouteValidationRequest request,
+        FlowExecutionAuthorityDto authority, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FlowVersionDto>> GetVersionsAsync(int tenantId, Guid flowId, CancellationToken cancellationToken = default);
     Task<FlowVersionDto?> GetVersionAsync(int tenantId, Guid versionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FlowRunSummaryDto>> GetRunsAsync(int tenantId, Guid flowId, CancellationToken cancellationToken = default);

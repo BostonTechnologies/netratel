@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @implements IAsyncDisposable
 @using NetRatel.Shared.Contracts.Monitoring
+@using NetRatel.Web.Components.Shared.Monitoring
 @using NetRatel.Web.Services.Monitoring
 @inject IMonitoringApiService MonitoringApi
 @inject IOperationsDashboardApiService DashboardApi
@@ -56,6 +57,11 @@
                 </a>
             }
         </div>
+        @if (_snapshot?.IncidentRouteHealth is { } routes)
+        {
+            <MonitoringIncidentRouteHealth TenantId="_tenantId" TenantName="@_tenants.FirstOrDefault(tenant => tenant.TenantId == _tenantId)?.Name"
+                                           BlockedCount="routes.BlockedCount" Routes="routes.BlockedRoutes" Changed="RefreshAsync" />
+        }
         <div class="dashboard-sections">
         <MudPaper Outlined="true" Class="dashboard-panel">
             <div class="dashboard-section-heading">

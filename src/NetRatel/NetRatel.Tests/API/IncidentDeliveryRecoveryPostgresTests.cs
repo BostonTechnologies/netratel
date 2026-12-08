@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,6 +57,21 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         Assert.Equal(1, health.PendingActions);
         Assert.NotNull(health.OldestPendingAtUtc);
         Assert.Null(await queries.HealthAsync(Tenant + 1, Operator, default));
+        await using var managedHealth = await ManagedOperationAdmissionTests.Scenario.CreateAsync("netratel_flows", "incident_delivery_health",
+            Tenant, services => services.AddSingleton(queries), principalId: "operator-1");
+        var healthRequest = JsonSerializer.SerializeToElement(new { tenantId = Tenant });
+        var readHealth = Assert.IsType<IncidentDeliveryHealthDto>(((IValueHttpResult)await managedHealth.InvokeAsync(healthRequest, false)).Value);
+        Assert.Equal(health.Outstanding, readHealth.Outstanding);
+        Assert.Equal(health.PendingActions, readHealth.PendingActions);
+
+        await using var managedImpact = await ManagedOperationAdmissionTests.Scenario.CreateAsync("netratel_flows", "connector_impact",
+            Tenant, services => services.AddSingleton(queries), principalId: "operator-1");
+        var impactRequest = JsonSerializer.SerializeToElement(new { tenantId = Tenant, connectorId = failed.Draft.ConnectorId });
+        var impact = Assert.IsType<IncidentConnectorImpactDto>(((IValueHttpResult)await managedImpact.InvokeAsync(impactRequest, false)).Value);
+        Assert.Equal(failed.Draft.ConnectorId, impact.ConnectorId);
+        Assert.Equal(2, impact.ConnectorRevision);
+        Assert.Equal(1, impact.PendingActions);
+        Assert.Equal(1, impact.UncertainActions);
         var page = await queries.ListAsync(Tenant, Operator, IncidentDeliveryFilter.Outstanding, "Disk warning", null, 0, 20, false, default);
         Assert.NotNull(page);
         Assert.Equal(2, page.Total);
@@ -406,7 +422,7 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
                 NetRatelPermissions.FlowRead or NetRatelPermissions.MonitoringRead => true,
                 NetRatelPermissions.FlowExecute or NetRatelPermissions.SecretUse =>
                     principal.FindFirst("netratel_principal_id")?.Value is "operator-1" or "monitoring-operator",
-                NetRatelPermissions.JobManagement or NetRatelPermissions.ScriptExecute =>
+                NetRatelPermissions.JobManagement or NetRatelPermissions.ScriptExecute or NetRatelPermissions.IntegrationManagement =>
                     principal.FindFirst("netratel_principal_id")?.Value == "operator-1",
                 _ => false
             }));

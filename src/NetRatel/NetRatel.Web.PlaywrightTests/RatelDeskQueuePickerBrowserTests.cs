@@ -62,6 +62,68 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Published_monitoring_flow_can_be_edited_previewed_and_published_in_one_session(bool directPublish)
+    {
+        await using var fixture = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<ClientDirectoryFixtureHttpClientFactory>();
+            services.AddSingleton<IHttpClientFactory, QueueFixtures>();
+        });
+        var connector = Guid.NewGuid();
+        fixture.FlowsData.IncidentConnectors = [new(connector, 17, "Synthetic paired helpdesk", true, true, Revision: 2)];
+        var flow = Assert.Single(await fixture.FlowsData.ListAsync(17));
+        var graph = flow.Draft with { Nodes = flow.Draft.Nodes.Select(node => node.Kind == FlowNodeKind.CreateIncident
+            ? node with { ConnectorId = connector, ConnectorRevision = 1, SupportGroup = new("regional-121", "Regional 121") }
+            : node).ToArray() };
+        var initial = await fixture.FlowsData.SaveAsync(17, flow.Id, new(flow.Revision, flow.Name, graph));
+        var original = await fixture.FlowsData.PublishAsync(17, flow.Id, new(initial.Revision));
+        var action = graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident);
+
+        await using var context = await browserFixture.Browser.NewContextAsync(new()
+            { ViewportSize = new() { Width = 1366, Height = 768 } });
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(20_000);
+        await page.GotoAsync($"{fixture.BaseAddress}/flows?tenantId=17&draftId={flow.Id:D}&nodeId={action.Id:D}");
+        await Assertions.Expect(page.GetByTestId("flow-published-version")).ToHaveTextAsync("View v1");
+        await page.GetByTestId("flow-connector-use-updated-target").ClickAsync();
+        await page.GetByText("Use human summary and source relations", new() { Exact = true }).ClickAsync();
+        await page.GetByText("Use RatelDesk incident template", new() { Exact = true }).ClickAsync();
+        await page.GetByTestId("incident-template-picker").ClickAsync();
+        await page.GetByTestId("incident-template-choice").Filter(new() { HasText = "Monitoring alert" }).ClickAsync();
+        await page.GetByRole(AriaRole.Dialog, new() { Name = "Published report templates" }).GetByTestId("flow-configuration-apply").ClickAsync();
+        await page.GetByTestId("incident-report-preview").ClickAsync();
+        var report = page.GetByTestId("incident-report-dialog");
+        await Assertions.Expect(report.FrameLocator("iframe").GetByText("Synthetic incident evidence")).ToBeVisibleAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(report).ToBeHiddenAsync();
+        if (!directPublish)
+        {
+            await page.GetByTestId("flow-save").ClickAsync();
+            await Assertions.Expect(page.GetByTestId("flow-result")).ToContainTextAsync("Draft saved");
+            await page.GetByTestId("flow-validate").ClickAsync();
+            await Assertions.Expect(page.GetByTestId("flow-result")).ToContainTextAsync("Graph and incident routes passed validation");
+        }
+        else await Assertions.Expect(page.GetByTestId("flow-publish")).ToHaveTextAsync("Save and publish");
+        await page.GetByTestId("flow-publish").ClickAsync();
+        var published = page.GetByTestId("flow-published-version");
+        await Assertions.Expect(published).ToHaveTextAsync("View v2");
+        await Assertions.Expect(page.GetByTestId("flow-error")).ToHaveCountAsync(0);
+        await published.ClickAsync();
+        await Assertions.Expect(page.GetByTestId("flow-dirty")).ToHaveTextAsync("Immutable version 2");
+        var active = await fixture.FlowsData.GetAsync(17, flow.Id);
+        var exact = await fixture.FlowsData.GetVersionAsync(17, active.PublishedVersionId!.Value);
+        Assert.NotEqual(original.Id, exact.Id);
+        Assert.Equal(graph.Edges, exact.Graph.Edges);
+        var reviewed = exact.Graph.Nodes.Single(node => node.Id == action.Id);
+        Assert.Equal(action.SupportGroup, reviewed.SupportGroup);
+        Assert.Equal(2L, reviewed.ConnectorRevision);
+        Assert.Equal(QueueHandler.ReportTemplate, reviewed.IncidentPresentation);
+        Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
+    }
+
+    [Theory]
     [InlineData(1366, 768, 1, false)]
     [InlineData(390, 844, 1, true)]
     [InlineData(640, 400, 2, true)]
@@ -167,7 +229,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = JsonContent.Create(new RatelDeskIncidentPresentationCatalogue(capability,
-                        [new(ReportTemplate.TemplateId, "Synthetic capacity report", "demo", "netratel-internal-incident",
+                        [new(ReportTemplate.TemplateId, "Monitoring alert", "demo", "netratel-internal-incident",
                             ["monitoring"], ReportTemplate, false, false)]))
                 });
             }
