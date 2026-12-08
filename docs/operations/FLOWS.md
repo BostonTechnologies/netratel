@@ -150,7 +150,9 @@ Schema-one alert graphs retain their bounded single path: alert, optional condit
 
 Alert mappings retain `{ruleName}`, `{clientName}`, `{resource}`, `{metric}`, `{severity}`, `{value}`, `{serviceState}`, `{occurredAt}`, `{offlineSummary}`, `{offlineCount}` and `{offlineClients}`. Offline alerts add their bounded outage summary even for older templates. Execution mappings use native values such as `{sourceKind}`, `{definitionName}`, `{definitionRevision}`, `{executionId}`, `{attemptId}`, `{targetName}`, `{outcome}`, `{rawStatus}`, `{reason}`, `{exitCode}` and `{executionLink}`. They never manufacture monitoring rule, metric or alert data.
 
-Publication pins execution definitions, library revisions/content hashes, input schemas, job target policy/group ID and binding schema, execution settings, connector semantic revisions and optional investigation guidance. Legacy fixed-target versions retain their original target and digest. A script configured to use the source event target resolves and pins its actual target at canonical admission. Native definition names are retained exactly up to the 512-character flow metadata bound; an overlong name is explicitly unavailable for publication rather than silently truncated into a different pin. A verified equivalent credential rotation preserves the approved receiver route and prepared payload. For a materially changed destination, review the connector dependency preview, stage the intended connector on each affected draft, review its queue and presentation, then publish the corrected route. Recheck pending and uncertain deliveries before retiring the previous connector.
+Publication pins execution definitions, library revisions and content hashes, input schemas, job target policy and binding, execution settings and optional investigation guidance. RatelDesk incident actions publish a stable System Connection ID. Each new action captures the current approved configuration when it is admitted. A verified equivalent credential rotation preserves the approved receiver route and prepared payload. Create a new System Connection for a different incident destination, then review the dependent routes and their queues and reports before publishing. Review pending and uncertain deliveries before retiring the previous connection.
+
+Legacy fixed-target versions retain their original target and digest. A script configured to use the source event target resolves and pins its actual target at canonical admission. Native definition names are retained exactly up to the 512-character flow metadata bound. An overlong name makes the definition unavailable for publication.
 
 ## Preview and historical playback
 
@@ -259,24 +261,28 @@ queue, receiver identity, request and idempotency key.
 Open **Failed incident deliveries** on the tenant Dashboard. The worklist
 counts work at the action level, including failures in partially successful
 runs and ended monitoring occurrences. Use the history filters for recovered,
-discarded, pending, uncertain or automatically retrying deliveries. Expand
-**Route health** for blocked monitoring routes, recent connector verification
-and the last verified receipt in the selected tenant. Open a row's details to review
+discarded, pending, uncertain or automatically retrying deliveries. Use
+**Review routes** for blocked monitoring rules and their proposed repairs.
+The evidence chips show the last delivery, receipt and connector verification.
+Open a row's details to review
 the original failure, action and run references, and the resolution audit.
 Current connector readiness and its verification time describe the saved
-connection. The pinned revision describes the original published binding.
+connection. The recorded revision describes the configuration used by the action.
 
 Use **Probe current connector** to inspect the current tenant mapping and
 authority without updating readiness. Use **System Connections** to persist a
 verification. Make and publish any future flow correction separately. To recover
 a historical delivery, select up to 20 rows and choose **Retry or reconcile**.
-Enter an audit reason. Choose the original pins or explicitly select a current
-connector revision for the reviewed rows. Review the original and proposed
+Review or edit the audit reason. Choose the original configuration or select a
+current connection for the reviewed rows. Review the original and proposed
 bindings, eligible rows and blocked reasons, then confirm. Refresh to see the
 durable per-action results. Recovery resumes an interrupted lease, looks up a
 possible receipt before resending, and reuses the original request and key
 whenever any prior create could have committed. An expired resend window can
 still permit receipt lookup within the receiver's verified retention period.
+When the preview finds durable evidence that no request was dispatched, choose
+**Review late first delivery** and confirm the new preview. The original action,
+event and audit remain available in delivery history.
 
 **Discard delivery** records a manual resolution and preserves the original
 status and evidence. A discarded uncertain delivery still shows its

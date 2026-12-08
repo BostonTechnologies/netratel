@@ -6,6 +6,7 @@ public sealed record FlowActionExecutionState(FlowActionStatus Status, int Attem
     FlowActionReceiptDto? Receipt, string? Code, DateTimeOffset? NextAttemptAtUtc = null)
 {
     public FlowAiResultDto? AiResult { get; init; }
+    public long? AdmittedConnectorRevision { get; init; }
 }
 /// <summary>Every mutation verifies the current run lease token/fence/expiry using a scoped transaction.</summary>
 public interface IFlowExecutionStore

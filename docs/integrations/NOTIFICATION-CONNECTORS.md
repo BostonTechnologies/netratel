@@ -16,7 +16,7 @@ Save the destination, then use **Send test notification** to verify delivery whe
 
 Webhook URLs are credentials. They are encrypted with the API's persisted Data Protection key ring and bound to the tenant and connector ID. Reads return only whether a webhook is configured; the URL does not appear in the browser response, flow graph, run history or diagnostic text. Leave the password field blank when editing to preserve the credential. A provider change requires a replacement URL. Deleting a destination disables it and clears its stored credential while retaining its identity to prevent old versions from silently reusing it.
 
-The connector uses the existing tenant integration-management and credential-use permissions. A target's owner and the flow's current execution principal must still be authorized at dispatch. Configuration updates increment the target revision. Choose **Use updated target** in each affected flow's action settings and publish a new version before expecting it to run with the change.
+The connector uses the existing tenant integration-management and credential-use permissions. A target's owner and the flow's current execution principal must still be authorized at dispatch. Configuration updates increment the target revision. Open **Select connector** in each affected notification action, select the current connection and click **Apply**. Publish the reviewed flow.
 
 ## Add actions to a flow
 

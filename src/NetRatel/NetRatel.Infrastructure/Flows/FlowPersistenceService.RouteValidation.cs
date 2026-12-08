@@ -28,7 +28,7 @@ public sealed partial class FlowPersistenceService
         if (await ResolveFlowPromptsAsync(tenantId, graph, false, ct) is null)
             return new(false, [new("ai-prompt-unavailable")]);
 
-        var routes = await PrepareConnectorRoutesAsync(services, tenantId, graph, authority, ct);
+        var routes = await PrepareConnectorRoutesAsync(db, services, row, graph, authority, ct);
         if (routes.Issue is { } issue) return new(false, [issue]);
         return await CanActivateForMonitoringAsync(db, services, row, routes.Graph!, authority, ct)
             ? validation : new(false, [new("monitoring-dependent-route-unavailable")]);
@@ -59,10 +59,12 @@ public sealed partial class FlowPersistenceService
     }
 
     private static async Task<(FlowGraphDto? Graph, FlowWriteDisposition Disposition, FlowValidationIssueDto? Issue)>
-        PrepareConnectorRoutesAsync(IServiceProvider services, int tenantId, FlowGraphDto graph,
+        PrepareConnectorRoutesAsync(OrchestratorDbContext db, IServiceProvider services, FlowDefinitionRecord flow, FlowGraphDto graph,
             FlowExecutionAuthorityDto authority, CancellationToken ct)
     {
+        var tenantId = flow.TenantId;
         var sources = graph.Nodes.FirstOrDefault(node => node.Kind == FlowNodeKind.ExecutionEvent)?.ExecutionTrigger?.Sources;
+        var legacy = await LegacyIncidentPinsAsync(db, flow, ct);
         var ordinary = services.GetRequiredService<IFlowConnectorCatalog>();
         var execution = services.GetService<IFlowExecutionConnectorCatalog>();
         var pinned = new Dictionary<Guid, FlowActionTargetDto>();
@@ -78,7 +80,8 @@ public sealed partial class FlowPersistenceService
                 return (null, FlowWriteDisposition.ConnectorDenied, new("connector-authority", node.Id));
             if (!connector.Enabled)
                 return (null, FlowWriteDisposition.ConnectorDenied, new(connector.UnavailableReason ?? "connector-disabled", node.Id));
-            if (action.ConnectorRevision is { } selected && selected != connector.Revision)
+            var reviewed = action.ConnectorRevision ?? legacy.GetValueOrDefault((action.Id, connectorId));
+            if (reviewed is { } selected && selected != connector.Revision)
                 return (null, FlowWriteDisposition.Conflict, new("connector-revision-conflict", node.Id)
                     { ExpectedRevision = selected, CurrentRevision = connector.Revision });
             if (!connector.CanExecute)
@@ -91,7 +94,8 @@ public sealed partial class FlowPersistenceService
             var (group, error) = await ValidateSupportGroupAsync(services, tenantId, action, connector.Revision, authority, ct);
             if (error is not null)
                 return (null, FlowWriteDisposition.ConnectorDenied, new(error, node.Id));
-            pinned.Add(action.Id, action with { ConnectorRevision = connector.Revision, Name = connector.Name, SupportGroup = group });
+            pinned.Add(action.Id, action with { ConnectorRevision = action.Kind == FlowActionKind.RatelDeskIncident ? null : connector.Revision,
+                Name = connector.Name, SupportGroup = group });
         }
 
         var nodes = graph.Nodes.Select(node => node.Kind switch
@@ -102,6 +106,31 @@ public sealed partial class FlowPersistenceService
             _ => node
         }).ToArray();
         return (graph with { Nodes = nodes }, FlowWriteDisposition.Stored, null);
+    }
+
+    private static async Task<Dictionary<(Guid ActionId, Guid ConnectorId), long?>> LegacyIncidentPinsAsync(
+        OrchestratorDbContext db, FlowDefinitionRecord flow, CancellationToken ct)
+    {
+        if (flow.PublishedVersionId is not { } versionId) return [];
+        var json = await db.FlowVersions.AsNoTracking().Where(version => version.TenantId == flow.TenantId &&
+            version.FlowId == flow.Id && version.Id == versionId).Select(version => version.GraphJson).SingleOrDefaultAsync(ct);
+        var graph = json is null ? null : Parse<FlowGraphDto>(json);
+        return graph?.Nodes is not { Count: > 0 } ? [] : FlowGraphValidator.ActionTargets(graph)
+            .Where(action => action.Kind == FlowActionKind.RatelDeskIncident && action.ConnectorId is not null && action.ConnectorRevision is not null)
+            .ToDictionary(action => (action.Id, action.ConnectorId!.Value), action => action.ConnectorRevision);
+    }
+
+    private static void StabilizeIncidentDraft(FlowDefinitionRecord row, FlowGraphDto draft)
+    {
+        var stable = draft with { Nodes = draft.Nodes.Select(node => node.Kind switch
+        {
+            FlowNodeKind.CreateIncident => node with { ConnectorRevision = null },
+            FlowNodeKind.ActionGroup => node with { Actions = node.Actions!.Select(action =>
+                action.Kind == FlowActionKind.RatelDeskIncident ? action with { ConnectorRevision = null } : action).ToArray() },
+            _ => node
+        }).ToArray() };
+        row.DraftJson = Serialize(stable);
+        row.PublishedDraftIdentity = FlowGraphSerialization.DraftIdentity(row.Name, stable);
     }
 
     private static async Task LockIncidentRoutesAsync(OrchestratorDbContext db, int tenantId, FlowGraphDto graph, CancellationToken ct)

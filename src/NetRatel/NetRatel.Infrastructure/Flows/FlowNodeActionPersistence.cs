@@ -15,7 +15,7 @@ public sealed partial class FlowPersistenceService
             return null;
         var target = FlowGraphValidator.ActionTargets(lease.Version.Graph).SingleOrDefault(action => action.Id == draft.ActionNodeId);
         if (target is null || target.Kind != draft.Kind || target.ConnectorId != draft.ConnectorId ||
-            target.ConnectorRevision != draft.ConnectorRevision ||
+            target.ConnectorRevision.GetValueOrDefault() != draft.ConnectorRevision ||
             target.SupportGroup != draft.SupportGroup || target.IncidentPresentation != draft.IncidentPresentation) return null;
         await using var transaction = await BeginAsync(db, ct).ConfigureAwait(false);
         var run = await CurrentLeaseAsync(db, lease, ct).ConfigureAwait(false);
@@ -36,6 +36,7 @@ public sealed partial class FlowPersistenceService
             row.RunId == draft.RunId && row.NodeId == draft.ActionNodeId, ct).ConfigureAwait(false);
         if (action is not null)
         {
+            if (draft.ConnectorRevision == 0) draft = draft with { ConnectorRevision = action.ConnectorRevision.GetValueOrDefault() };
             // The previously frozen draft wins even after a worker crash or a later mapping/AI node.
             if (!FlowJsonCanonical.Equal(Parse<FlowIncidentActionDraft>(action.DraftJson), draft)) return null;
             if (action.Status == FlowActionStatus.Dispatching && action.LeaseFence < lease.Fence &&
@@ -56,6 +57,7 @@ public sealed partial class FlowPersistenceService
                 expected = draft with { Fields = frozen };
             }
             if (!FlowJsonCanonical.Equal(expected, draft)) return null;
+            draft = await CaptureIncidentConnectorAsync(db, draft, ct).ConfigureAwait(false);
             action = new FlowActionRecord { RunId = draft.RunId, NodeId = draft.ActionNodeId, TenantId = draft.TenantId,
                 IdempotencyKey = draft.IdempotencyKey, DraftJson = Serialize(draft), ConnectorRevision = draft.ConnectorRevision,
                 Status = FlowActionStatus.Pending, LeaseFence = lease.Fence };

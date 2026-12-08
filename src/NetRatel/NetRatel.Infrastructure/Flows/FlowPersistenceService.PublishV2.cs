@@ -31,7 +31,8 @@ public sealed partial class FlowPersistenceService
         }
         catch (FlowExecutionPinException error) { return new(FlowWriteDisposition.Invalid, Code: error.Code); }
         await LockIncidentRoutesAsync(db, row.TenantId, capture.Graph, ct);
-        var routes = await PrepareConnectorRoutesAsync(services, row.TenantId, capture.Graph, authority, ct);
+        var draft = graph;
+        var routes = await PrepareConnectorRoutesAsync(db, services, row, capture.Graph, authority, ct);
         if (routes.Issue is { } issue) return new(routes.Disposition, Code: issue.Code) { Issue = issue };
         graph = routes.Graph!;
         graph = await ResolveFlowPromptsAsync(row.TenantId, graph, true, ct).ConfigureAwait(false);
@@ -41,7 +42,7 @@ public sealed partial class FlowPersistenceService
             return new(FlowWriteDisposition.ConnectorDenied, Code: "execution-authority-revoked");
         if (!await CanActivateForMonitoringAsync(db, services, row, graph, authority, ct).ConfigureAwait(false))
             return new(FlowWriteDisposition.ConnectorDenied, Code: "monitoring-dependent-route-unavailable");
-        if (await ReusePublishedVersionAsync(db, row, graph, sourceDraftIdentity, transaction, ct).ConfigureAwait(false) is { } reused)
+        if (await ReusePublishedVersionAsync(db, row, draft, graph, sourceDraftIdentity, authority.PrincipalId, transaction, ct).ConfigureAwait(false) is { } reused)
             return reused;
         if (row.PublishedVersionNumber >= FlowLimits.MaximumVersionsPerFlow) return new(FlowWriteDisposition.CapacityExceeded);
         var json = FlowGraphSerialization.Serialize(graph);
@@ -52,6 +53,7 @@ public sealed partial class FlowPersistenceService
             PublishedAtUtc = await ActivationNowAsync(db, ct).ConfigureAwait(false), ProtectedExecutionPinsJson = capture.ProtectedPinsJson, ExecutionAuthorityJson = Serialize(authority) };
         db.FlowVersions.Add(version);
         SetPublishedVersion(row, version);
+        StabilizeIncidentDraft(row, draft);
         if (row.Enabled && row.EnabledSinceUtc is null) row.EnabledSinceUtc = version.PublishedAtUtc;
         Audit(db, row, authority.PrincipalId, "version-published");
         await db.SaveChangesAsync(ct).ConfigureAwait(false);

@@ -128,7 +128,11 @@ public sealed record FlowCreateRequest(string Name, bool UseTemplate = true);
 public sealed record FlowSaveDraftRequest(long ExpectedRevision, string Name, FlowGraphDto Graph);
 public sealed record FlowDraftRouteValidationRequest(long ExpectedRevision, FlowGraphDto Graph);
 public sealed record FlowIncidentSupportGroupRequest(long ExpectedRevision, Guid ActionId, [property: JsonRequired] string? SupportGroupId);
-public sealed record FlowIncidentConnectorRequest(long ExpectedRevision, Guid ActionId, Guid ConnectorId, long ExpectedConnectorRevision);
+public sealed record FlowIncidentConnectorRequest(long ExpectedRevision, Guid ActionId,
+    [property: System.ComponentModel.Description("Stable tenant System Connection ID. Use the same ID to review a legacy binding.")]
+    Guid ConnectorId,
+    [property: System.ComponentModel.Description("Configuration revision reviewed for this draft edit. Publication stores the stable connection ID.")]
+    long ExpectedConnectorRevision);
 public sealed record FlowRevisionRequest(long ExpectedRevision);
 public sealed record FlowPublishRequest(long ExpectedRevision)
 {
@@ -137,6 +141,7 @@ public sealed record FlowPublishRequest(long ExpectedRevision)
 }
 public sealed record FlowCloneRequest(long ExpectedRevision, string Name);
 public sealed record FlowEnabledRequest(long ExpectedRevision, bool Enabled);
+public sealed record FlowLegacyIncidentBinding(Guid ActionId, Guid ConnectorId, long Revision);
 
 public sealed record FlowDefinitionDto(Guid Id, int TenantId, string Name, long Revision, bool Enabled,
     FlowGraphDto Draft, Guid? PublishedVersionId, int PublishedVersionNumber, DateTimeOffset UpdatedAtUtc,
@@ -144,6 +149,8 @@ public sealed record FlowDefinitionDto(Guid Id, int TenantId, string Name, long 
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? DraftMatchesPublishedVersion { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FlowLegacyIncidentBinding>? LegacyIncidentBindings { get; init; }
 }
 public sealed record FlowVersionDto(Guid Id, Guid FlowId, int TenantId, int VersionNumber, FlowGraphDto Graph,
     string ConfigurationHash, string PublishedBy, DateTimeOffset PublishedAtUtc)
@@ -201,7 +208,11 @@ public sealed record FlowConnectorReferenceDto(Guid Id, int TenantId, string Nam
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FlowIncidentReceiverReferenceDto? Receiver { get; init; }
 }
-public sealed record FlowIncidentReceiverReferenceDto(string Origin, string OrganizationId, DateTimeOffset? LastVerifiedAtUtc);
+public sealed record FlowIncidentReceiverReferenceDto(string Origin, string OrganizationId, DateTimeOffset? LastVerifiedAtUtc)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OrganizationName { get; init; }
+}
 public sealed record FlowTenantAccessDto(int TenantId, string TenantName, bool CanEdit, bool CanPublish, bool CanExecute)
 {
     public bool CanDelete { get; init; }

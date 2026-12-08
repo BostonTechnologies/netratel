@@ -71,7 +71,7 @@
                         @IssueText(issue) @FlowApiException.RevisionDetails(issue) @NodeLabel(issue.NodeId)
                         @if (EditingAllowed && issue.NodeId is { } nodeId && issue.Code is "connector-revision-conflict" or "connector-revision-unavailable")
                         {
-                            <MudButton Size="MudBlazor.Size.Small" Disabled="_busy" OnClick="() => ReviewCurrentTargetAsync(nodeId)">Review current target</MudButton>
+                            <MudButton Size="MudBlazor.Size.Small" Disabled="_busy" OnClick="() => OpenConnectionSettingsAsync(nodeId)">Open connection settings</MudButton>
                         }
                     </li>
                 }
@@ -206,30 +206,9 @@
                             }
                             @if (selected.Kind is FlowNodeKind.CreateIncident or FlowNodeKind.InvestigateWithAi)
                             {
-                                <FlowConnectorSelection TenantId="Definition.TenantId" Kind="TargetKind(selected)" Targets="AvailableConnectors"
-                                    SelectedId="selected.ConnectorId" Revision="selected.ConnectorRevision" ReadOnly="NodeReadOnly"
-                                    LauncherId="flow-connector" Changed="id => SelectConnector(selected, id)" />
-                                @if (selected.ConnectorId is { } pinnedConnector)
-                                {
-                                    <p class="flow-help" data-testid="flow-connector-pin">Pinned connector <code>@pinnedConnector</code> · revision @(selected.ConnectorRevision?.ToString() ?? "unavailable")</p>
-                                }
-                                @if (SelectedConnector(selected) is { } reference)
-                                {
-                                    @if (reference.Receiver is { } receiver)
-                                    {
-                                        <p class="flow-help" data-testid="flow-connector-receiver">Receiver @receiver.Origin · organization @receiver.OrganizationId · current revision @reference.Revision</p>
-                                        @if (receiver.LastVerifiedAtUtc is { } checkedAt) { <p class="flow-help">Last verified @checkedAt.ToString("u")</p> }
-                                    }
-                                    @if (reference.Enabled && reference.CanExecute && selected.ConnectorRevision is { } revision && revision != reference.Revision)
-                                    {
-                                        <p role="status" data-testid="flow-connector-status">Target configuration changed. Use the updated target before publishing.</p>
-                                        <button type="button" @onclick="() => UpdateNode(selected with { ConnectorRevision = reference.Revision })" disabled="@NodeReadOnly" data-testid="flow-connector-use-updated-target">Use updated target</button>
-                                    }
-                                    else
-                                    { <p role="status" data-testid="flow-connector-status">@(reference.Enabled && reference.CanExecute ? "Available for authorized server execution" : !reference.Enabled ? "Connector disabled. Select the reviewed replacement for a future flow version." :
-                                        $"Unavailable: {reference.UnavailableReason ?? "Receiver capability is not verified"}")</p> }
-                                }
-                                else { <p role="status" data-testid="flow-connector-status">@(selected.Kind == FlowNodeKind.InvestigateWithAi ? "No owned Netclaw connection is available. Pair and verify one before publishing this action." : "No owned connector reference is available. Configure one in Flows connectors before publishing this action.")</p> }
+                                <FlowConnectorSelection TenantId="Definition.TenantId" TenantName="@TenantName" Kind="TargetKind(selected)" Targets="AvailableConnectors"
+                                    SelectedId="selected.ConnectorId" Revision="@ReviewRevision(selected)" ReadOnly="NodeReadOnly"
+                                    LauncherId="flow-connector" Changed="target => SelectConnector(selected, target)" />
                                 @if (selected.Kind == FlowNodeKind.InvestigateWithAi)
                                 {
                                     var ai = selected.AiSettings ?? new FlowAiSettingsDto();
@@ -295,7 +274,8 @@
                                                    Summary="@ActionGroupSummary(selected)" Title="Manage actions" Label="Manage actions"
                                                    LauncherId="flow-manage-action-group" Description="Configure each action and its destination. Actions retain their own retry state.">
                                     <ChildContent Context="draft">
-                                        <FlowActionGroupFields Node="draft.Value" Targets="AvailableConnectors" TenantId="Definition.TenantId"
+                                        <FlowActionGroupFields Node="draft.Value" Targets="AvailableConnectors" TenantId="Definition.TenantId" TenantName="@TenantName"
+                                            LegacyIncidentBindings="@_current?.LegacyIncidentBindings"
                                             IncidentSourceKinds="IncidentSourceKinds" Disabled="NodeReadOnly" Changed="draft.Stage" />
                                     </ChildContent>
                                 </FlowConfiguration>
@@ -433,6 +413,8 @@
     }
 
     private FlowNodeDto? SelectedDefinition => _adapter?.Capture().Nodes.FirstOrDefault(n => n.Id == _selected);
+    private long? ReviewRevision(FlowNodeDto node) => node.ConnectorRevision ?? _current?.LegacyIncidentBindings
+        ?.FirstOrDefault(binding => binding.ActionId == node.Id && binding.ConnectorId == node.ConnectorId)?.Revision;
     protected override async Task OnParametersSetAsync()
     {
         if (_current is { } current && current.Id == Definition.Id && current.TenantId == Definition.TenantId)
@@ -595,7 +577,7 @@
         _error ??= "The saved draft changed on the server. Local edits are preserved. Reload the saved draft to review the new revision.";
     }
 
-    private Task ReviewCurrentTargetAsync(Guid nodeId) => CommandAsync("review-target", async (tenant, id, token) =>
+    private Task OpenConnectionSettingsAsync(Guid nodeId) => CommandAsync("connection-settings", async (tenant, id, token) =>
     {
         var generation = _generation;
         var connectors = await Api.GetConnectorsAsync(tenant, token);
@@ -702,6 +684,7 @@
             return null;
         }
         _history.BreakGroup();
+        saved = saved with { LegacyIncidentBindings = saved.LegacyIncidentBindings ?? _current?.LegacyIncidentBindings };
         _current = saved;
         if (_name == nameAtSubmit) _name = saved.Name;
         _baseline = Fingerprint(saved.Name, saved.Draft);
@@ -1109,9 +1092,8 @@
         UpdateNode(node with { Condition = (node.Condition ?? new(FlowValueField.NumericValue, FlowComparison.GreaterThan)) with { NumericValue = value, TextValue = null } });
     }
     private void UpdatePriority(FlowNodeDto node, ChangeEventArgs e) => UpdateNode(node with { Mapping = (node.Mapping ?? new("{ruleName}", "")) with { Priority = int.TryParse(e.Value?.ToString(), out var priority) ? priority : null } });
-    private void SelectConnector(FlowNodeDto node, Guid? id)
+    private void SelectConnector(FlowNodeDto node, FlowConnectorReferenceDto? reference)
     {
-        var reference = id is not null ? AvailableConnectors.FirstOrDefault(c => c.Id == id && c.TenantId == Definition.TenantId && c.Kind == TargetKind(node) && c.Enabled && c.CanExecute) : null;
         UpdateNode(node with { ConnectorId = reference?.Id, ConnectorRevision = reference is { Revision: > 0 } ? reference.Revision : null,
             IncidentPresentation = node.ConnectorId == reference?.Id ? node.IncidentPresentation : null,
             SupportGroup = node.ConnectorId == reference?.Id ? node.SupportGroup : null });

@@ -790,8 +790,10 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         }, budget.Token);
         captured.Status.Should().Be(FlowRunStatus.Failed);
         draft.Should().NotBeNull();
-        (await store.GetOrCreateActionAsync(lease, draft!, budget.Token))!.Status.Should().Be(FlowActionStatus.Pending);
-        var preparation = await rig.Dispatcher.PrepareAsync(draft!, budget.Token);
+        var admitted = (await store.GetOrCreateActionAsync(lease, draft!, budget.Token))!;
+        admitted.Status.Should().Be(FlowActionStatus.Pending);
+        var preparation = await rig.Dispatcher.PrepareAsync(draft! with
+            { ConnectorRevision = admitted.AdmittedConnectorRevision!.Value }, budget.Token);
         preparation.Status.Should().Be(FlowIncidentPreparationStatus.Ready);
         preparation.Action.Should().NotBeNull();
         (await store.SavePreparedActionAsync(lease, draft!.ActionNodeId, preparation.Action!, budget.Token)).Should().BeTrue();
@@ -909,8 +911,10 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         }, budget.Token);
         captured.Status.Should().Be(FlowRunStatus.Failed);
         draft.Should().NotBeNull();
-        (await store.GetOrCreateActionAsync(lease, draft!, budget.Token))!.Status.Should().Be(FlowActionStatus.Pending);
-        var preparation = await rig.Dispatcher.PrepareAsync(draft!, budget.Token);
+        var admitted = (await store.GetOrCreateActionAsync(lease, draft!, budget.Token))!;
+        admitted.Status.Should().Be(FlowActionStatus.Pending);
+        var preparation = await rig.Dispatcher.PrepareAsync(draft! with
+            { ConnectorRevision = admitted.AdmittedConnectorRevision!.Value }, budget.Token);
         preparation.Status.Should().Be(FlowIncidentPreparationStatus.Ready);
         preparation.Action.Should().NotBeNull();
         (await store.SavePreparedActionAsync(lease, draft!.ActionNodeId, preparation.Action!, budget.Token)).Should().BeTrue();
@@ -1024,8 +1028,10 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         }, budget.Token);
         captured.Status.Should().Be(FlowRunStatus.Failed);
         draft.Should().NotBeNull();
-        (await store.GetOrCreateActionAsync(lease, draft!, budget.Token))!.Status.Should().Be(FlowActionStatus.Pending);
-        var preparation = await rig.Dispatcher.PrepareAsync(draft!, budget.Token);
+        var admitted = (await store.GetOrCreateActionAsync(lease, draft!, budget.Token))!;
+        admitted.Status.Should().Be(FlowActionStatus.Pending);
+        var preparation = await rig.Dispatcher.PrepareAsync(draft! with
+            { ConnectorRevision = admitted.AdmittedConnectorRevision!.Value }, budget.Token);
         preparation.Status.Should().Be(FlowIncidentPreparationStatus.Ready);
         preparation.Action.Should().NotBeNull();
         (await store.SavePreparedActionAsync(lease, draft!.ActionNodeId, preparation.Action!, budget.Token)).Should().BeTrue();
@@ -1213,6 +1219,8 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
                 var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
                 db.Tenants.Add(new() { Id = rig.Client.TenantId, Name = "Bridge tenant" });
                 db.Agents.Add(new() { Id = rig.Client.AgentId, TenantId = rig.Client.TenantId, CreatedAtUtc = rig.Clock.GetUtcNow() });
+                db.RatelDeskConnectors.Add(new() { TenantId = rig.Client.TenantId, Id = FlowTestData.ConnectorId, Revision = 1,
+                    RowVersion = 1, OwnerPrincipalId = rig.Authority.PrincipalId, ConfigurationJson = "{}" });
                 await db.SaveChangesAsync();
                 var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
                 await identity.Database.MigrateAsync();

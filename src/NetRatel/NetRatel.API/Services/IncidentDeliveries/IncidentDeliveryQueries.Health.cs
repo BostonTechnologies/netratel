@@ -49,7 +49,7 @@ public sealed partial class IncidentDeliveryQueries
         var rules = await db.MonitoringRules.AsNoTracking().Where(row => row.TenantId == tenant).OrderBy(row => row.RuleId)
             .Take(MonitoringLimits.MaximumRulesPerTenant).Select(row => row.DefinitionJson).ToArrayAsync(ct).ConfigureAwait(false);
         var flows = await db.FlowDefinitions.AsNoTracking().Where(row => row.TenantId == tenant && row.Enabled && row.DeletedAtUtc == null)
-            .Select(row => new { row.Id, row.PublishedVersionId, row.PublishedVersionNumber }).Take(FlowLimits.MaximumFlowsPerTenant).ToDictionaryAsync(row => row.Id, ct).ConfigureAwait(false);
+            .Select(row => new { row.Id, row.Name, row.PublishedVersionId, row.PublishedVersionNumber }).Take(FlowLimits.MaximumFlowsPerTenant).ToDictionaryAsync(row => row.Id, ct).ConfigureAwait(false);
         var configured = new List<(MonitoringRuleDto Rule, Guid? Version)>();
         foreach (var raw in rules)
         {
@@ -79,7 +79,7 @@ public sealed partial class IncidentDeliveryQueries
             if (!NetRatel.Infrastructure.Flows.MonitoringFlowRouteAuthorization.SupportsAlertSource(graph, sensor: false))
             {
                 issues.Add(new(rule.RuleId, rule.Name, version.FlowId, versionId, version.VersionNumber, null, "incident_template_source_incompatible")
-                    { ActiveVersionId = active?.PublishedVersionId, ActiveVersionNumber = active?.PublishedVersionNumber });
+                    { FlowName = active?.Name, ActiveVersionId = active?.PublishedVersionId, ActiveVersionNumber = active?.PublishedVersionNumber });
                 continue;
             }
             foreach (var action in FlowGraphValidator.ActionTargets(graph).Where(action => action.Kind == FlowActionKind.RatelDeskIncident))
@@ -92,11 +92,12 @@ public sealed partial class IncidentDeliveryQueries
                         await connectorAuthority.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, tenant, ct).ConfigureAwait(false);
                 if (!current.TryGetValue(connectorId, out var observed))
                     current[connectorId] = observed = await ReadConnectorAsync(tenant, connectorId, ct).ConfigureAwait(false);
-                var code = !allowed ? "connector-current-authority-denied" : observed.Revision != action.ConnectorRevision
+                var code = !allowed ? "connector-current-authority-denied" : action.ConnectorRevision is { } revision && observed.Revision != revision
                     ? "connector-revision-unavailable" : observed.Code;
                 if (code == "receiver-ready") continue;
                 issues.Add(new(rule.RuleId, rule.Name, version.FlowId, versionId, version.VersionNumber, connectorId, code)
                 {
+                    FlowName = active?.Name,
                     ActiveVersionId = active?.PublishedVersionId, ActiveVersionNumber = active?.PublishedVersionNumber,
                     ConnectorName = observed.Name, PinnedConnectorRevision = action.ConnectorRevision,
                     CurrentConnectorRevision = observed.Revision, ConnectorReadiness = observed.Code

@@ -68,7 +68,8 @@ public static class MonitoringFlowRouteAuthorization
         {
             var connector = await catalog.GetAsync(tenantId, action.ConnectorId!.Value, authority, ct).ConfigureAwait(false);
             if (connector is not { Enabled: true, CanExecute: true } || connector.TenantId != tenantId ||
-                connector.Id != action.ConnectorId || connector.Revision != action.ConnectorRevision || connector.Kind != action.Kind)
+                connector.Id != action.ConnectorId || connector.Kind != action.Kind ||
+                action.ConnectorRevision is { } revision && connector.Revision != revision)
                 return false;
             if (action.SupportGroup is { } group)
             {

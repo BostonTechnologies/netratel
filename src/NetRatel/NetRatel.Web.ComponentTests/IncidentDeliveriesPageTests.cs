@@ -3,11 +3,13 @@ using Bunit;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
+using MudBlazor;
 using MudBlazor.Services;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Web.Components.Pages.Flows;
 using NetRatel.Web.Services.Flows;
+using NetRatel.Web.Services.Monitoring;
 using Xunit;
 
 namespace NetRatel.Web.ComponentTests;
@@ -28,6 +30,40 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
         await page.WaitForAssertionAsync(() => Assert.Contains(page.FindAll(".delivery-sub"), item =>
             item.TextContent.Contains("Published v1 · current v6", StringComparison.Ordinal)));
         Assert.DoesNotContain("v@context", page.Markup);
+    }
+
+    [Fact]
+    public async Task Evidence_and_blocked_route_counts_use_compact_controls()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddSingleton<IFlowApiService>(new FakeFlowApi());
+        Services.AddSingleton<IHttpClientFactory>(new DeliveryTransport());
+        Services.AddSingleton<IMonitoringApiService>(new MonitoringTestApi());
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        var dialogs = Render<MudDialogProvider>();
+        var page = Render<IncidentDeliveriesPage>();
+
+        await page.WaitForAssertionAsync(() =>
+        {
+            var chips = page.Find("[data-testid=delivery-evidence]");
+            Assert.Equal(3, chips.QuerySelectorAll(".mud-chip").Length);
+            Assert.Contains("Last successful delivery", chips.TextContent);
+            Assert.Contains("Last verified receipt", chips.TextContent);
+            Assert.Contains("Last connector verification", chips.TextContent);
+            Assert.Contains(chips.QuerySelectorAll("[tabindex='0']"), item =>
+                item.GetAttribute("title") == "08 Dec 2026 08:09:10 UTC");
+            Assert.Empty(chips.QuerySelectorAll("details"));
+            Assert.Contains("1 blocked route", page.Markup);
+            Assert.DoesNotContain("Sustained CPU", page.Markup);
+        });
+        await page.Find("[data-testid=review-incident-routes]").ClickAsync(new MouseEventArgs());
+        await dialogs.WaitForAssertionAsync(() =>
+        {
+            Assert.Contains("Sustained CPU", dialogs.Markup);
+            Assert.Contains("Synthetic monitoring flow", dialogs.Markup);
+            Assert.Contains("Lab connector", dialogs.Markup);
+            Assert.Contains("Proposed repair", dialogs.Markup);
+        });
     }
 
     [Fact]
@@ -55,8 +91,13 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.RequestUri!.AbsolutePath.EndsWith("/health", StringComparison.Ordinal))
+            {
+                var at = new DateTimeOffset(2026, 12, 8, 8, 9, 10, TimeSpan.Zero);
+                var blocked = new MonitoringIncidentRouteIssueDto(Guid.NewGuid(), "Sustained CPU", Guid.NewGuid(), Guid.NewGuid(),
+                    1, Guid.NewGuid(), "connector-revision-unavailable") { FlowName = "Synthetic monitoring flow", ConnectorName = "Lab connector" };
                 return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new IncidentDeliveryHealthDto(
-                    1, 0, 0, 0, null, null, null, null, 0, [])) });
+                    1, 0, 0, 0, null, at, at, at, 1, [blocked])) });
+            }
             if (request.RequestUri.AbsolutePath.EndsWith("/verification", StringComparison.Ordinal))
             {
                 ProbeMethod = request.Method;

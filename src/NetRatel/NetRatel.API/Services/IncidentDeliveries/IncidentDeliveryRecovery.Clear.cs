@@ -60,13 +60,17 @@ public sealed partial class IncidentDeliveryRecovery
         var routeService = services.GetRequiredService<RatelDeskSupportGroupService>();
         if (!await services.GetRequiredService<IFlowExecutionAuthorityVerifier>().AuthorizeAsync(tenant, authority, ct))
             return Blocked("rearm-connector-unready");
+        var reviewedConnectors = new Dictionary<Guid, long>();
         foreach (var target in targets.DistinctBy(target => (target.ConnectorId, target.ConnectorRevision, target.SupportGroup?.Id)))
         {
             var connector = await authorizedTargets.GetAsync(tenant, target.ConnectorId!.Value, authority, ct);
-            if (connector is null || connector.Revision != target.ConnectorRevision)
+            if (connector is null || target.ConnectorRevision is { } revision && connector.Revision != revision)
                 return Blocked("connector-revision-unavailable");
             if (!connector.Enabled || !connector.CanExecute)
                 return Blocked("rearm-connector-unready");
+            if (reviewedConnectors.TryGetValue(connector.Id, out var reviewedRevision) && reviewedRevision != connector.Revision)
+                return Blocked("preview-changed");
+            reviewedConnectors[connector.Id] = connector.Revision;
             if (target.SupportGroup is { } group)
             {
                 var available = await routeService.SearchAsync(tenant, connector.Id, connector.Revision, authority, null, group.Id, 1, ct);
@@ -98,12 +102,12 @@ public sealed partial class IncidentDeliveryRecovery
                     NetRatelPermissions.MonitoringClear, tenant, token) ||
                 !(await queries.GetVisibilityAsync(tenant, user, token)).Resolve)
                 return "delivery-authority-denied";
-            foreach (var target in targets.OrderBy(target => target.ConnectorId).DistinctBy(target => target.ConnectorId))
+            foreach (var (connectorId, revision) in reviewedConnectors.OrderBy(target => target.Key))
             {
                 var connector = await transactionDb.RatelDeskConnectors.FromSqlInterpolated($"""
-                    SELECT * FROM "RatelDeskConnectors" WHERE "TenantId" = {tenant} AND "Id" = {target.ConnectorId!.Value} FOR SHARE
+                    SELECT * FROM "RatelDeskConnectors" WHERE "TenantId" = {tenant} AND "Id" = {connectorId} FOR SHARE
                     """).AsNoTracking().SingleOrDefaultAsync(token);
-                if (connector?.Revision != target.ConnectorRevision) return "connector-revision-unavailable";
+                if (connector?.Revision != revision) return "connector-revision-unavailable";
             }
             foreach (var plan in reviewed.OrderBy(plan => plan.Id.RunId))
                 if (await RecheckAsync(transactionDb, plan, token) is { } conflict) return conflict;

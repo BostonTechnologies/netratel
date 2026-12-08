@@ -105,7 +105,7 @@ public sealed partial class VeloxFlowRuntimeAdapter : IFlowRuntimeAdapter, IFlow
                     var incidentFields = FlowPureEvaluation.Map(mapping, state.Lease.Event.Data,
                         definition.Kind == FlowNodeKind.InvestigateWithAi ? null : state.AiResult);
                     var draft = new FlowIncidentActionDraft(state.Lease.Event.TenantId, state.Lease.RunId, definition.Id,
-                        definition.ConnectorId!.Value, definition.ConnectorRevision!.Value, state.Lease.SourceInstanceId,
+                        definition.ConnectorId!.Value, definition.ConnectorRevision.GetValueOrDefault(), state.Lease.SourceInstanceId,
                         FlowActionKeys.Create(state.Lease, definition.Id), state.Lease.Event, incidentFields)
                     { Kind = definition.Kind == FlowNodeKind.InvestigateWithAi ? FlowActionKind.NetclawInvestigation : FlowActionKind.RatelDeskIncident,
                         AiSettings = definition.AiSettings, IncidentPresentation = definition.IncidentPresentation, SupportGroup = definition.SupportGroup,
@@ -144,7 +144,7 @@ public sealed partial class VeloxFlowRuntimeAdapter : IFlowRuntimeAdapter, IFlow
         private async Task<FlowIncidentActionResult> ExecuteChildAsync(FlowActionTargetDto target, CancellationToken ct)
         {
             var draft = new FlowIncidentActionDraft(state.Lease.Event.TenantId, state.Lease.RunId, target.Id,
-                target.ConnectorId!.Value, target.ConnectorRevision!.Value, state.Lease.SourceInstanceId,
+                target.ConnectorId!.Value, target.ConnectorRevision.GetValueOrDefault(), state.Lease.SourceInstanceId,
                 FlowActionKeys.Create(state.Lease, target.Id), state.Lease.Event, state.Fields!) { Kind = target.Kind, IncidentPresentation = target.IncidentPresentation, SupportGroup = target.SupportGroup,
                     AiDeadlineAtUtc = target.Kind == FlowActionKind.NetclawInvestigation
                         ? (state.Lease.CreatedAtUtc == default ? state.Lease.Event.OccurredAtUtc : state.Lease.CreatedAtUtc).AddMinutes(15) : null };

@@ -49,6 +49,14 @@ public sealed partial class IncidentDeliveryRecovery
             await FinishAsync(id, lease, "delivery-active", null, null, null, ct);
             return;
         }
+        var late = recovery.Decision == IncidentDeliveryDecision.LateFirstDelivery;
+        if (late && (action is null || recovery.ConnectorId != draft.ConnectorId || !NeverDispatched(action, null) ||
+            await db.Set<FlowReceiverEvidenceRecord>().AnyAsync(row => row.TenantId == recovery.TenantId &&
+                row.RunId == recovery.RunId && row.NodeId == recovery.NodeId, ct)))
+        {
+            await FinishAsync(id, lease, "late-first-delivery-unavailable", null, null, null, ct);
+            return;
+        }
 
         var authority = new FlowExecutionAuthorityDto(recovery.Actor, recovery.IntegrationCredentialId);
         var principal = FlowAuthorityPrincipal.Create(authority);
@@ -56,7 +64,8 @@ public sealed partial class IncidentDeliveryRecovery
         {
             var visibility = await queries.GetVisibilityAsync(recovery.TenantId, principal, token);
             if (!visibility.Resolve || !visibility.CanReadSource(draft.Event.ExecutionEvent?.SourceKind) ||
-                !await connectorAccess.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, recovery.TenantId, token))
+                !await connectorAccess.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, recovery.TenantId, token) ||
+                late && !await services.GetRequiredService<IFlowExecutionAuthorityVerifier>().AuthorizeAsync(recovery.TenantId, draft.Event.Authority, token))
                 return new(false, "delivery-authority-denied");
             return await Active(id, lease).AnyAsync(token)
                 ? new(true, "delivery-authorized") : new(false, "action-lease-lost");
@@ -76,6 +85,7 @@ public sealed partial class IncidentDeliveryRecovery
         }
         var prepared = Parse<RatelDeskReceiverPreparationV2>(recovery.PreparationJson);
         var request = Parse<FlowIncidentActionRequest>(recovery.ActionJson);
+        var origin = late ? recovery.RequestedAtUtc : await VerifiedPreparationOriginAsync(run, recovery.NodeId, prepared, ct);
 
         async Task<bool> MarkPost(CancellationToken token)
         {
@@ -95,10 +105,10 @@ public sealed partial class IncidentDeliveryRecovery
         try
         {
             if (prepared is null && !recovery.MayHaveCommitted && recovery.PreviousAttempts + recovery.PostAttempts == 0 &&
-                time.GetUtcNow() < run.CreatedAtUtc + FlowLimits.MaximumRetryAge)
+                time.GetUtcNow() < origin + FlowLimits.MaximumRetryAge)
             {
                 var preparation = await adapter.PrepareReceiverAsync(draft with { ConnectorId = connector, ConnectorRevision = revision },
-                    run.CreatedAtUtc, authority, ct);
+                    origin, authority, ct);
                 if (preparation is not { Status: FlowIncidentPreparationStatus.Ready, Evidence: { } frozen, Action: { } frozenAction })
                 {
                     await FinishAsync(id, lease, preparation.Code ?? "receiver-preparation-unavailable", null, null, null, ct);
@@ -118,16 +128,16 @@ public sealed partial class IncidentDeliveryRecovery
             }
 
             if (prepared is null || request is null || !ReceiverPreparedBinding.Valid(prepared, request, draft with
-                { ConnectorId = prepared.ConnectorId, ConnectorRevision = prepared.ConnectorRevision }, run.CreatedAtUtc, fingerprint))
+                { ConnectorId = prepared.ConnectorId, ConnectorRevision = prepared.ConnectorRevision }, origin, fingerprint))
             {
                 await FinishAsync(id, lease, "historical-receiver-evidence-unavailable", null, null, null, ct);
                 return;
             }
 
             var startedAt = time.GetUtcNow();
-            if (startedAt >= run.CreatedAtUtc.AddSeconds(Math.Min(prepared.Capability.MinimumReceiptRetentionSeconds, ReceiverWireValidation.MinimumRetention)))
+            if (startedAt >= ReceiptLookupUntil(origin, prepared))
             {
-                await FinishAsync(id, lease, "automatic-replay-horizon-exhausted", null, null, null, ct);
+                await FinishAsync(id, lease, "receiver-receipt-retention-expired", null, null, null, ct);
                 return;
             }
             var attempts = recovery.PreviousAttempts + recovery.PostAttempts;

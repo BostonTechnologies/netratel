@@ -42,6 +42,8 @@ public sealed partial class FlowRunProcessor(IFlowExecutionStore store, IFlowRun
         var existing = await store.GetOrCreateActionAsync(lease, draft, ct).ConfigureAwait(false);
         if (existing is null) return new(FlowIncidentActionResultKind.Failed, "action-lease-lost");
         if (Terminal(existing) is { } terminal) return terminal;
+        if (draft.ConnectorRevision == 0 && existing.AdmittedConnectorRevision is { } admitted)
+            draft = draft with { ConnectorRevision = admitted };
         await using var scope = scopes.CreateAsyncScope(); var provider = scope.ServiceProvider;
         if (existing.Status == FlowActionStatus.RetryWaiting && existing.NextAttemptAtUtc > provider.GetRequiredService<TimeProvider>().GetUtcNow())
             return new(FlowIncidentActionResultKind.RetryableSafe, "retry-waiting");

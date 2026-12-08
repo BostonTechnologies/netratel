@@ -3,7 +3,7 @@ using NetRatel.Shared.Contracts.RatelDesk;
 namespace NetRatel.Shared.Contracts.Flows;
 
 public enum IncidentDeliveryFilter { Outstanding, AutomaticRetry, Recovered, Discarded, All, Uncertain, Pending }
-public enum IncidentDeliveryDecision { Retry = 1, Discard = 2, DiscardAndClear = 3 }
+public enum IncidentDeliveryDecision { Retry = 1, Discard = 2, DiscardAndClear = 3, LateFirstDelivery = 4 }
 public enum IncidentDeliveryResolution { Queued = 1, Processing = 2, RetryFailed = 3, Recovered = 4, Discarded = 5, Cleared = 6 }
 
 public sealed record IncidentDeliveryCountsDto(long Outstanding, long AffectedConnectors, long AutomaticRetry);
@@ -15,6 +15,7 @@ public sealed record MonitoringIncidentRouteIssueDto(Guid RuleId, string RuleNam
 {
     public Guid? ActiveVersionId { get; init; }
     public int? ActiveVersionNumber { get; init; }
+    public string? FlowName { get; init; }
     public string? ConnectorName { get; init; }
     public long? PinnedConnectorRevision { get; init; }
     public long? CurrentConnectorRevision { get; init; }
@@ -61,7 +62,12 @@ public sealed record IncidentDeliveryResolutionRequest(Guid OperationId, Inciden
 
 public sealed record IncidentDeliveryItemOutcome(IncidentDeliveryId Id, bool Eligible, string Code, string Diagnostic,
     IncidentDeliveryBinding? Original = null, IncidentDeliveryBinding? Corrected = null, string? PreviewToken = null,
-    Guid? OccurrenceId = null, Guid? ActivePublishedVersion = null, IncidentDeliveryResolution? Resolution = null);
+    Guid? OccurrenceId = null, Guid? ActivePublishedVersion = null, IncidentDeliveryResolution? Resolution = null)
+{
+    public int? AttemptCount { get; init; }
+    public DateTimeOffset? ResendUntilUtc { get; init; }
+    public bool ReceiptLookupOnly { get; init; }
+}
 
 public static class IncidentDeliveryLimits
 {

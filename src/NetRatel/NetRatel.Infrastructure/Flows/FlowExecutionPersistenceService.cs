@@ -117,7 +117,7 @@ public sealed partial class FlowPersistenceService
     }
     private static FlowActionExecutionState ActionState(FlowActionRecord row) => new(row.Status, row.Attempts,
         row.PreparedJson is null ? null : Parse<FlowIncidentActionRequest>(row.PreparedJson), row.ReceiptJson is null ? null : Parse<FlowActionReceiptDto>(row.ReceiptJson), row.Code, row.NextAttemptAtUtc)
-        { AiResult = row.AiResultJson is null ? null : Parse<FlowAiResultDto>(row.AiResultJson) };
+        { AiResult = row.AiResultJson is null ? null : Parse<FlowAiResultDto>(row.AiResultJson), AdmittedConnectorRevision = row.ConnectorRevision };
 
     public Task<FlowActionExecutionState?> GetOrCreateActionAsync(FlowRunLease lease, FlowIncidentActionDraft draft, CancellationToken ct = default) => WithDb<FlowActionExecutionState?>(async (db, _) =>
     {
@@ -126,7 +126,7 @@ public sealed partial class FlowPersistenceService
         if (draft.RunId != lease.RunId || draft.TenantId != lease.Event.TenantId || draft.SourceInstanceId != lease.SourceInstanceId ||
             draft.IdempotencyKey != FlowActionKeys.Create(lease, draft.ActionNodeId) || Serialize(draft.Event) != Serialize(lease.Event)) return null;
         var target = FlowGraphValidator.ActionTargets(lease.Version.Graph).SingleOrDefault(action => action.Id == draft.ActionNodeId);
-        if (target is null || target.Kind != draft.Kind || target.ConnectorId != draft.ConnectorId || target.ConnectorRevision != draft.ConnectorRevision ||
+        if (target is null || target.Kind != draft.Kind || target.ConnectorId != draft.ConnectorId || target.ConnectorRevision.GetValueOrDefault() != draft.ConnectorRevision ||
             target.SupportGroup != draft.SupportGroup || target.IncidentPresentation != draft.IncidentPresentation) return null;
         var mapping = lease.Version.Graph.Nodes.SingleOrDefault(node => node.Kind == FlowNodeKind.MapIncident)?.Mapping;
         if (mapping is null) return null;
@@ -152,6 +152,7 @@ public sealed partial class FlowPersistenceService
         var action = await db.FlowActions.SingleOrDefaultAsync(row => row.RunId == lease.RunId && row.NodeId == draft.ActionNodeId && row.TenantId == draft.TenantId, ct).ConfigureAwait(false);
         if (action is not null)
         {
+            if (draft.ConnectorRevision == 0) draft = draft with { ConnectorRevision = action.ConnectorRevision.GetValueOrDefault() };
             if (Serialize(Parse<FlowIncidentActionDraft>(action.DraftJson)) != Serialize(draft)) return null;
             if (action.Status == FlowActionStatus.Dispatching && action.LeaseFence < lease.Fence &&
                 (draft.Kind is not (FlowActionKind.RatelDeskIncident or FlowActionKind.NetclawInvestigation) || action.PreparedJson is not null && !Parse<FlowIncidentActionRequest>(action.PreparedJson).SupportsSafeReplay))
@@ -160,11 +161,23 @@ public sealed partial class FlowPersistenceService
             await db.SaveChangesAsync(ct).ConfigureAwait(false); if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
             return ActionState(action);
         }
+        draft = await CaptureIncidentConnectorAsync(db, draft, ct).ConfigureAwait(false);
         action = new() { RunId = lease.RunId, NodeId = draft.ActionNodeId, TenantId = draft.TenantId, IdempotencyKey = draft.IdempotencyKey,
             DraftJson = Serialize(draft), ConnectorRevision = draft.ConnectorRevision, Status = FlowActionStatus.Pending, LeaseFence = lease.Fence };
         db.FlowActions.Add(action); await db.SaveChangesAsync(ct).ConfigureAwait(false); if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
         return ActionState(action);
     });
+
+    private static async Task<FlowIncidentActionDraft> CaptureIncidentConnectorAsync(OrchestratorDbContext db,
+        FlowIncidentActionDraft draft, CancellationToken ct)
+    {
+        if (draft is not { Kind: FlowActionKind.RatelDeskIncident, ConnectorRevision: 0 }) return draft;
+        // Resolve a stable graph binding once. The receiver rechecks this exact snapshot and
+        // its current execution grants before preparing a request, and again before POST.
+        var revision = await db.RatelDeskConnectors.AsNoTracking().Where(row => row.TenantId == draft.TenantId && row.Id == draft.ConnectorId)
+            .Select(row => row.Revision).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        return draft with { ConnectorRevision = revision };
+    }
 
     public Task<bool> SavePreparedActionAsync(FlowRunLease lease, Guid nodeId, FlowIncidentActionRequest request, CancellationToken ct = default) => WithDb(async (db, _) =>
     {

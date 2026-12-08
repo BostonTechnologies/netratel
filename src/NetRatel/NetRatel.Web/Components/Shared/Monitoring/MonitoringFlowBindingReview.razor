@@ -68,6 +68,9 @@
             _canManage = (await permissions).CanManage;
             var result = await binding;
             _binding = result.RuleId == RuleId ? result : throw new HttpRequestException("The returned rule binding could not be verified.");
+            _reason = result is { EffectiveVersion: { } pinned, ActiveVersion: { } active }
+                ? $"Move future alerts from flow v{pinned.Version} to the reviewed active flow v{active.Version}."
+                : null;
         }
         catch (HttpRequestException exception) { _binding = null; _error = exception.Message; }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }

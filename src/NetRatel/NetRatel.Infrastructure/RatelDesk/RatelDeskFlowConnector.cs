@@ -79,6 +79,7 @@ public sealed class RatelDeskFlowConnector(IRatelDeskConnectorStore store, IRate
         var receiver = Uri.TryCreate(state.Configuration.Origin, UriKind.Absolute, out var origin) && origin.Scheme is "http" or "https"
             ? new FlowIncidentReceiverReferenceDto(origin.GetComponents(UriComponents.SchemeAndServer, UriFormat.SafeUnescaped),
                 state.Configuration.OrganizationId, state.Readiness?.TargetValidatedAtUtc)
+                { OrganizationName = state.Readiness?.Capability?.OrganizationName }
             : null;
         return new(state.Id, state.TenantId, state.Configuration.Name, state.Configuration.Enabled, current.Available, current.Code, state.Revision)
         { Receiver = receiver };

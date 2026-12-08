@@ -82,8 +82,10 @@ and `preview_draft_routes` for saved monitoring or execution-event drafts.
 `validate_draft_routes` checks whether the current route can be published, including
 connector readiness, queue, presentation and monitoring dependencies. `validate` checks
 graph structure. Both graph schemas support `validate` and `save_draft`. Use `publish_v2`
-to publish a schema-two draft and `set_incident_connector` to stage a replacement
-at the reviewed connector and draft revisions. `connector_impact` enumerates
+to publish a schema-two draft and `set_incident_connector` to review the current
+configuration of an existing connection or select a replacement. The expected
+draft and connector revisions fence that specific edit. Publication stores the
+stable connection ID for future executions. `connector_impact` enumerates
 authorized dependencies. `connector_readiness` reads persisted state,
 `test_incident_connector` probes the receiver, and `verify_incident_connector`
 persists verification with Write scope and confirmation. Use an OAuth user
@@ -92,6 +94,8 @@ with tenant `integration.manage` for `connector_impact` and `verify_incident_con
 and `incident_delivery_health` reads current route and backlog health. `incident_deliveries_resolve` previews
 and confirms up to 20 exact action deliveries and requires an allowed
 `AutomationWrite` policy, current `flow.execute` and `secret.use`, and the
-source-specific permissions. Clearing also requires `monitoring.clear`. The
+source-specific permissions. A `LateFirstDelivery` decision requires separate
+preview and confirmation and durable evidence that the original action never
+dispatched. Clearing also requires `monitoring.clear`. The
 [CLI and MCP guide](../integrations/CLI_AND_MCP.md#rateldesk-destinations-and-incident-delivery-recovery)
 describes the shared request and confirmation fields.

@@ -43,22 +43,19 @@ public sealed class OperationsDashboardTests : AsyncBunitContext
     }
 
     [Fact]
-    public async Task A_blocked_monitoring_route_is_visible_with_zero_outstanding_deliveries()
+    public async Task Blocked_routes_are_reviewed_in_the_delivery_worklist()
     {
         Services.AddSingleton<IOperationsDashboardApiService>(new DashboardApi(blocked: true));
         Services.GetRequiredService<NavigationManager>().NavigateTo("/?tenantId=2");
         var cut = Render<Home>();
         await cut.WaitForAssertionAsync(() =>
         {
-            var health = cut.Find("[data-testid=monitoring-incident-route-health]");
-            Assert.Contains("1 blocked monitoring route", health.TextContent);
-            Assert.Contains("Sustained CPU", health.TextContent);
-            Assert.Contains("Effective v2", health.TextContent);
-            Assert.Contains("Active v3", health.TextContent);
-            Assert.Contains("The published connector revision is unavailable", health.TextContent);
-            Assert.Contains(health.QuerySelectorAll("a"), link =>
-                link.GetAttribute("href") == $"/flows?tenantId=2&draftId={DashboardApi.FlowId:D}");
-            Assert.Contains("0 affected connectors", cut.Find("[data-testid=dashboard-failed-incident-deliveries]").TextContent);
+            Assert.Empty(cut.FindComponents<NetRatel.Web.Components.Shared.Monitoring.MonitoringIncidentRouteHealth>());
+            Assert.DoesNotContain("Sustained CPU", cut.Markup);
+            var deliveries = cut.Find("[data-testid=dashboard-failed-incident-deliveries]");
+            Assert.Equal("/flows/incident-deliveries?tenantId=2", deliveries.GetAttribute("href"));
+            Assert.Contains("0 affected connectors", deliveries.TextContent);
+            Assert.Contains("Sample workstation", cut.Markup);
         });
     }
 

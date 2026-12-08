@@ -26,6 +26,12 @@ internal static class IncidentDeliveryDiagnostic
         "receiver-continuity-unverified" => "The new binding could not be verified as the original receiver, source and destination.",
         "automatic-replay-horizon-exhausted" or "delivery-horizon-exhausted-unknown" or "action-budget-exhausted" =>
             "The original request's resend window or attempt limit has expired.",
+        "delivery-resend-window-expired" => "The original resend window expired. Review the delivery for an audited disposition.",
+        "delivery-attempt-limit-reached" => "The delivery reached its attempt limit. Review the delivery for an audited disposition.",
+        "receiver-receipt-retention-expired" => "The resend window and the receiver's guaranteed receipt retention have expired. Check RatelDesk before discarding the work item.",
+        "late-first-delivery-available" => "The resend window expired before any request was sent. You can review and authorize a first delivery.",
+        "late-first-delivery-unavailable" => "A late first delivery requires an expired window and durable evidence that no request could have committed. Review the retained work item.",
+        "late-first-delivery-connection-mismatch" => "Use the current approved configuration of the original System Connection for a late first delivery.",
         "delivery-active" => "The action is still running or has a queued retry.",
         "delivery-resolved" => "This action already has a manual resolution.",
         "preview-changed" => "The delivery or reviewed binding changed. Refresh the preview.",

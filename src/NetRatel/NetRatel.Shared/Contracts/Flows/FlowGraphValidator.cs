@@ -72,7 +72,7 @@ public static class FlowGraphValidator
                 if (!actionIds.Add(node.Id)) Error("action-id", node.Id);
                 if (node.ConnectorId == Guid.Empty || node.ConnectorRevision is <= 0) Error("connector-reference", node.Id);
                 if (complete && node.ConnectorId is null) Error("connector-required", node.Id);
-                if (pinned && node.ConnectorRevision is null) Error("connector-revision-required", node.Id);
+                if (pinned && node.Kind == FlowNodeKind.InvestigateWithAi && node.ConnectorRevision is null) Error("connector-revision-required", node.Id);
             }
             if (node.Kind == FlowNodeKind.ActionGroup)
             {
@@ -89,7 +89,7 @@ public static class FlowGraphValidator
                     if (action.Name is not null && !IsBoundedText(action.Name, FlowLimits.MaximumNameLength)) Error("action-name", node.Id);
                     if (action.ConnectorId == Guid.Empty || action.ConnectorRevision is <= 0) Error("connector-reference", node.Id);
                     if (complete && action.ConnectorId is null) Error("connector-required", node.Id);
-                    if (pinned && action.ConnectorRevision is null) Error("connector-revision-required", node.Id);
+                    if (pinned && action.Kind != FlowActionKind.RatelDeskIncident && action.ConnectorRevision is null) Error("connector-revision-required", node.Id);
                 }
                 if ((node.Actions ?? []).Where(action => action?.ConnectorId is not null)
                     .GroupBy(action => (action.Kind, action.ConnectorId, action.SupportGroup?.Id)).Any(group => group.Count() > 1)) Error("duplicate-action-target", node.Id);

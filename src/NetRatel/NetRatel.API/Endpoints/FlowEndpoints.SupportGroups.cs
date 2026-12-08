@@ -42,6 +42,10 @@ public static partial class FlowEndpoints
             return Failure(FlowWriteDisposition.Conflict, "connector-revision-conflict", http,
                 new("connector-revision-conflict") { ExpectedRevision = request.ExpectedConnectorRevision, CurrentRevision = connector.Revision });
         var sameConnector = target.ConnectorId == connector.Id;
+        var reviewedRevision = target.ConnectorRevision ?? flow.LegacyIncidentBindings
+            ?.FirstOrDefault(binding => binding.ActionId == target.Id && binding.ConnectorId == connector.Id)?.Revision;
+        if (sameConnector && (reviewedRevision is null || reviewedRevision == connector.Revision))
+            return await SaveAsync(tenantId, flowId, new(request.ExpectedRevision, flow.Name, flow.Draft), http, access, db, flows, ct);
         var replacement = target with { ConnectorId = connector.Id, ConnectorRevision = connector.Revision, Name = connector.Name,
             SupportGroup = sameConnector ? target.SupportGroup : null, IncidentPresentation = sameConnector ? target.IncidentPresentation : null };
         var graph = flow.Draft with { Nodes = flow.Draft.Nodes.Select(node => node.Kind switch
