@@ -211,6 +211,9 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             });
             await db.SaveChangesAsync();
         }
+        // The effective clock also observes PostgreSQL time. Anchor the simulated
+        // observation intervals after the setup and database migrations finish.
+        rig.Clock.ResetToSystem();
         await rig.Store.EvaluateOfflineAsync(rig.Client.TenantId, default);
         rig.Clock.Advance(TimeSpan.FromSeconds(2));
         await rig.Store.EvaluateOfflineAsync(rig.Client.TenantId, default);

@@ -11,6 +11,7 @@ export NETRATEL_PAIRING_SOURCE_ROOT=/srv/lab/source/netratel
 export RATELDESK_PAIRING_SOURCE_ROOT=/srv/lab/source/rateldesk
 export NETRATEL_PAIRING_RUNTIME_ROOT=/srv/lab/checks/pairing-candidate
 export PAIRING_REQUIRE_CLEAN_SOURCE=1
+export PAIRING_AUTOMATION_TRACEABILITY=1
 bash "$NETRATEL_PAIRING_SOURCE_ROOT/tools/ci/run-pairing-acceptance.sh"
 ```
 
@@ -38,11 +39,25 @@ HTTP/1.1 409 Conflict
 
 Beta.36 publication rejected the connector pin after the draft revision matched. Its Web client treated the unrecognized 409 as a concurrent edit. The editor also rejected an unchanged save that correctly returned the existing draft revision. The revised API checks the operational route during validation and checks it again within publication. A layout-only save may advance the draft revision and reuse an immutable publication. The publication response identifies the accepted draft separately from the version's original provenance. [Beta.36 publication source](https://github.com/BostonTechnologies/netratel/blob/145dd016aae624e961a42befc14eaa966c5aa651/src/NetRatel/NetRatel.Infrastructure/Flows/FlowPersistenceService.PublishV2.cs#L56-L74) · [Beta.36 Web response mapping](https://github.com/BostonTechnologies/netratel/blob/145dd016aae624e961a42befc14eaa966c5aa651/src/NetRatel/NetRatel.Web/Services/Flows/FlowApiService.cs#L53-L80)
 
+A parent refresh can complete after a save while carrying an older draft revision. The editor keeps the latest accepted revision and retains canvas changes that arrive after capture. When a publish response is lost, it reads the exact active version and checks it against the submitted draft before showing a confirmed receipt.
+
 1. On the Operations Dashboard or incident-delivery worklist, open **Review flow** for the rule. Inspect the effective publication and the active version. If the effective version is healthy and the active version has the wrong destination, keep the effective pin during repair.
 2. Read connector impact and readiness. Verify the connector in **System Connections** at the current revision, then read back readiness. Review the exact receiver organization and approved queue.
 3. In the Flow editor select the incident action and review the current target. For the same connector identity, use **Use updated target** to advance the pin while keeping the selected template and queue. For a different identity, review and explicitly reselect the approved presentation and queue from that connector.
 4. In one browser session, enable **Use human summary and source relations**, select the matching report template and apply it. Open **Preview report**. Save, validate, publish, and open the exact version from the **View v…** link. Repeat with **Save and publish**. Record the graph, action, connector revision, queue, template, validation outcome and publication receipt for both paths.
 5. Open **Review binding** in the dashboard, worklist or Monitoring rule list. Inspect the effective version and the exact active version before confirming. Submit a reason for each selected rule. Re-read its policy, active version, execution identity, evaluation revision, targets, conditions and hold times. Run another delivery health read after the last selected rule migrates.
+
+### Rehearse the four existing bindings
+
+Use a separate snapshot of the two lab tenants to exercise legacy pins. Use observed revision numbers if setup yields different sequences. Begin with two blocked routes in tenant A, one blocked route in tenant B and one retained failed run in tenant A. Use a distinct retired connector and a distinct test organization in tenant B.
+
+| Rule | Initial binding | Required read-back |
+| --- | --- | --- |
+| Tenant A CPU and disk | Both pin v1, whose incident action uses connector revision 2. The same approved connector is ready at revision 4. | Advance the draft pin to revision 4 while preserving the template and queue. Validate and publish once. Migrate the CPU and disk rules separately and read the new configuration revision between confirmations. Both follow the corrected active publication. The old failed run remains in the worklist. |
+| Tenant B CPU | The rule pins v2, which uses the retired connector. Active v3 uses the approved tenant B organization and queue. | Review v3 and migrate the CPU rule. The effective version is v3 and the rule has no blocked route. |
+| Tenant B disk | The rule pins healthy v6. Active v7 uses the test organization. | Confirm that migration to v7 is denied and the v6 pin is intact. Select the approved tenant B connector and verify the intended presentation and queue. Publish the repaired version, then review and migrate the disk rule. |
+
+Read route health in both tenants and require zero blocked routes. Raise fresh CPU and disk breaches after the last migration. Inspect separate RatelDesk organization and queue views and record one verified receipt per eligible action.
 
 ### CLI and REST
 
@@ -64,12 +79,14 @@ jq -n --arg draft "$DRAFT_REVISION" --arg action "$ACTION" --arg connector "$CON
 netratel flows set-incident-connector --tenant-id "$LAB_TENANT" --flow-id "$FLOW" --body-file target.json
 netratel flows set-incident-connector --tenant-id "$LAB_TENANT" --flow-id "$FLOW" --body-file target.json --confirm
 netratel flows get --tenant-id "$LAB_TENANT" --flow-id "$FLOW"
-netratel flows validate-draft-routes --tenant-id "$LAB_TENANT" --flow-id "$FLOW"
 ```
 
-Set `REVIEWED_DRAFT_REVISION` from that read after any queue or template edit. Confirm publication only after valid route validation. Then read the rule binding again and populate the four expected values for the migration from that response.
+Changing the connector ID clears the previous receiver's queue and template selection. Use `flows support-groups` to look up the approved queue on the replacement connector. Read `GET /api/v2/tenants/{tenantId}/connectors/rateldesk/{connectorId}/incident-templates` with tenant management authority to obtain the intended template's full current `presentation` reference. In the Web editor select and preview both choices, or use `flows set-support-group` with `expectedRevision`, `actionId` and `supportGroupId`. Re-read the full draft after that write. For `flows save-draft`, keep the existing `name` and `graph`, set `expectedRevision` to the fresh revision, and set `incidentPresentation` on the exact action to the catalogue reference. Preview and confirm each write. [CLI and MCP guide](../integrations/CLI_AND_MCP.md#rateldesk-destinations-and-incident-delivery-recovery)
+
+Re-read the completed draft and set `REVIEWED_DRAFT_REVISION` after the last write. Confirm publication only after valid route validation. Then read the rule binding again and populate the four expected values for the migration from that response.
 
 ```bash
+netratel flows validate-draft-routes --tenant-id "$LAB_TENANT" --flow-id "$FLOW"
 jq -n --arg revision "$REVIEWED_DRAFT_REVISION" '{expectedRevision:$revision}' > publication.json
 netratel flows publish-v2 --tenant-id "$LAB_TENANT" --flow-id "$FLOW" --body-file publication.json
 netratel flows publish-v2 --tenant-id "$LAB_TENANT" --flow-id "$FLOW" --body-file publication.json --confirm
