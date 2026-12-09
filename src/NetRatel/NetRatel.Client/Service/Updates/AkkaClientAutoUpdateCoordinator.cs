@@ -301,7 +301,7 @@ public sealed partial class AkkaClientAutoUpdateCoordinator : IAgentGatewayUpdat
             CancellationTokenSource operation;
             lock (_offerGate)
             {
-                if (_selectedAttempt is not { Queued: true } selected) continue;
+                if (_cacheCleanupActive || _selectedAttempt is not { Queued: true } selected) continue;
                 attempt = selected;
                 attempt.Queued = false;
                 attempt.Active = true;
@@ -359,10 +359,13 @@ public sealed partial class AkkaClientAutoUpdateCoordinator : IAgentGatewayUpdat
 
     private async Task MonitorResultsAsync(CancellationToken cancellationToken)
     {
-        await _resultDelivery.DeliverPendingAsync(cancellationToken).ConfigureAwait(false);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), _timeProvider);
-        while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+        do
+        {
+            ReconcileAcceptedExtractionCache(cancellationToken);
             await _resultDelivery.DeliverPendingAsync(cancellationToken).ConfigureAwait(false);
+        }
+        while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false));
     }
 
     private async Task StageAsync(UpdateAttempt attempt, CancellationToken cancellationToken)
@@ -931,7 +934,8 @@ public sealed partial class AkkaClientAutoUpdateCoordinator : IAgentGatewayUpdat
     private sealed record UpdateRequest(string Schema, Guid AttemptId, Guid ReleaseId, string AdmissionNonce,
         string RuntimeId, string FromVersion, string ToVersion, string PackagePath, string Sha256,
         string ReadyPath, string PresencePath, string ResultPath, string LogPath, DateTimeOffset RequestedAtUtc);
-    private sealed record UpdateResult(Guid AttemptId, Guid ReleaseId, string State, string? FailureCode, string? Message, string? Schema);
+    private sealed record UpdateResult(Guid AttemptId, Guid ReleaseId, string State, string? FailureCode, string? Message, string? Schema,
+        string? RuntimeId = null, string? Version = null, string? PreviousTarget = null, string? ActiveTarget = null);
     private sealed record PendingState(string State, string Version, DateTimeOffset UpdatedAtUtc, Guid? AttemptId);
     private sealed record PendingReady(string Schema, Guid AttemptId, Guid ReleaseId, string Version, Guid ConfirmationId);
     private sealed record ActivationDiagnostic(string Schema, Guid AttemptId, Guid ReleaseId, string TargetVersion,
