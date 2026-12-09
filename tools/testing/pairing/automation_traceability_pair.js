@@ -170,9 +170,10 @@ async function rendered(h, ids) {
         await expect(fields.getByLabel('Use RatelDesk incident template', { exact: true })).toBeChecked();
         const preview = fields.getByRole('button', { name: 'Preview report', exact: true });
         await preview.focus(); await expect(preview).toBeFocused(); await editor.keyboard.press('Enter');
-        await expect(editor.getByText('Primary incident description · Messages', { exact: true })).toBeVisible();
+        const reportDialog = editor.getByTestId('incident-report-dialog');
+        await expect(reportDialog.getByText('Primary incident description · Messages', { exact: true })).toBeVisible();
         const staffFrame = 'iframe[title="Read-only internal incident report preview"]';
-        const staffPreview = fields.frameLocator(staffFrame);
+        const staffPreview = reportDialog.frameLocator(staffFrame);
         await expect(staffPreview.getByText('5 of 5 targets failed', { exact: false }).first()).toBeVisible();
         const history = await context.newPage(); history.setDefaultTimeout(30000);
         await history.goto(nr.web + `/flows?tenantId=${ids.tenant}&run=${ids.flowRunId}`);
@@ -198,11 +199,11 @@ async function rendered(h, ids) {
             if (surface.name === 'template') {
               await expect(preview).toBeEnabled();
               expect(await preview.evaluate(element => parseFloat(getComputedStyle(element).borderTopWidth))).toBeGreaterThan(0);
-              const surfaceColor = await fields.evaluate(element => getComputedStyle(element).backgroundColor);
+              const surfaceColor = await reportDialog.evaluate(element => getComputedStyle(element).backgroundColor);
               await expect(staffPreview.locator('body')).toHaveCSS('background-color', surfaceColor);
-              const dividerColor = await fields.evaluate(element => getComputedStyle(element).borderTopColor);
+              const dividerColor = await reportDialog.evaluate(element => getComputedStyle(element).borderTopColor);
               await expect(staffPreview.locator('td').first()).toHaveCSS('border-top-color', dividerColor);
-              await fields.locator(staffFrame).scrollIntoViewIfNeeded();
+              await reportDialog.locator(staffFrame).scrollIntoViewIfNeeded();
               const summary = staffPreview.getByText('5 of 5 targets failed', { exact: false }).first();
               await summary.scrollIntoViewIfNeeded();
               await expect(summary).toBeInViewport();
