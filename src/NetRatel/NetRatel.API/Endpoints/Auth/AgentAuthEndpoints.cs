@@ -200,7 +200,7 @@ public static class AuthEndpoints
             [FromQuery] int? page,
             [FromQuery] int? pageSize,
             HttpContext http,
-            IEffectiveAccessService access,
+            [FromServices] IEffectiveAccessService access,
             IAgentManagementService agents,
             CancellationToken ct) =>
         {
@@ -224,7 +224,7 @@ public static class AuthEndpoints
             int tenantId,
             Guid agentId,
             HttpContext http,
-            IEffectiveAccessService access,
+            [FromServices] IEffectiveAccessService access,
             OrchestratorDbContext db,
             IAgentManagementService agents,
             CancellationToken ct) =>

@@ -18,6 +18,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Endpoints;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Application.Agents;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
@@ -316,6 +317,7 @@ public sealed class AgentLifecycleEndpointsTests
                 {
                     options.AddPolicy("Operator", p => p.RequireAuthenticatedUser());
                     options.AddPolicy("ClientManager", p => p.RequireAuthenticatedUser());
+                    ClientMetadataAuthorization.AddPolicies(options);
                 });
 
                 services.AddDbContext<OrchestratorDbContext>(opts =>

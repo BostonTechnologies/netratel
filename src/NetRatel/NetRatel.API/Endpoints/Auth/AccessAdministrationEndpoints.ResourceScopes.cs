@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Services.AgentDirectory;
 using NetRatel.API.Services.Secrets;
@@ -18,12 +19,12 @@ public static partial class AccessAdministrationEndpoints
     {
         group.MapGet("/resource-options/{kind}", (AccessResourceKind kind, int tenantId, string? search, int? page,
             ClaimsPrincipal actor, NetRatelIdentityDbContext identity, OrchestratorDbContext app, IEffectiveAccessService access,
-            ExecutionAccountService accounts, HttpContext http, CancellationToken ct) =>
+            [FromServices] ExecutionAccountService accounts, HttpContext http, CancellationToken ct) =>
             ResourceOptionsAsync(kind, tenantId, search, page ?? 1, null, actor, identity, app, access, accounts, http, ct))
             .RequireAuthorization("InteractiveAccount").Produces<AccessResourceOptionPage>();
-        group.MapPost("/resource-options/{kind}/resolve", (AccessResourceKind kind, int tenantId, Guid[] ids,
+        group.MapPost("/resource-options/{kind}/resolve", (AccessResourceKind kind, int tenantId, [FromBody] Guid[] ids,
             ClaimsPrincipal actor, NetRatelIdentityDbContext identity, OrchestratorDbContext app, IEffectiveAccessService access,
-            ExecutionAccountService accounts, HttpContext http, CancellationToken ct) =>
+            [FromServices] ExecutionAccountService accounts, HttpContext http, CancellationToken ct) =>
             ResourceOptionsAsync(kind, tenantId, null, 1, ids, actor, identity, app, access, accounts, http, ct))
             .RequireAuthorization("InteractiveAccount").Produces<AccessResourceOptionPage>();
     }

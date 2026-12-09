@@ -107,7 +107,8 @@ public sealed class ApiEndpointRegistrationSourceTests
 
         source.Should().Contain("/api/v2/client-presence");
         source.Should().Contain("IClientPresenceReadModel");
-        source.Should().Contain("RequireAuthorization(\"InstanceAdministrator\")");
+        source.Should().Contain("RequireAuthorization(\"InteractiveAccount\")");
+        source.Should().Contain("GetAuthorizedTenantResourcesAsync").And.Contain("AgentDirectorySearch.Restrict");
         source.Should().Contain("[FromQuery] int? limit");
         source.Should().Contain(".Take(batchSize)");
         source.Should().Contain("while (matches.Count < boundedLimit)");
