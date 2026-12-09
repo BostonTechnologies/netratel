@@ -775,3 +775,9 @@ credential needs the underlying tenant and source permissions and an
 allowing policy for the chosen operation. See
 [Flows](../operations/FLOWS.md#recover-a-failed-incident-delivery) for recovery
 eligibility.
+
+### Job retention
+
+Use `netratel_jobs` with `job_retention_settings`, `job_retention_status`, `job_retention_preview` or `save_job_retention_settings` through HTTP or stdio. Supply `tenantId`, a current tenant `tenant.admin` grant and an allowing exact-tenant policy. Reads use `netratel.mcp.observe`, and saving uses `netratel.mcp.admin` with `confirm: true`. A preview takes `data: {}` for the current periods or `data.periods` for proposed periods. Saving takes `data.expectedRevision`, `data.enabled`, `data.periods` and `data.reason`.
+
+The CLI equivalents are `netratel jobs job-retention-settings --tenant-id 1`, `job-retention-status`, `job-retention-preview` and `save-job-retention-settings`. Supply typed JSON with `--body-file` on preview and save, plus `--confirm` on save. Operator skills should read the current policy, show tenant and eligible counts before enabling maintenance, and keep the same revision through review. Use maintenance status to verify the result.

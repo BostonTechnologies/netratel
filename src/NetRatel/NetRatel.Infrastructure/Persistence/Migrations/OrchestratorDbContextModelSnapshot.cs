@@ -4123,6 +4123,89 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobRetentionPolicyAuditRecord", b =>
+                {
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset>("ChangedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PolicyJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("TenantId", "Revision");
+
+                    b.ToTable("JobRetentionPolicyAudits", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobRetentionPolicyRecord", b =>
+                {
+                    b.Property<int>("TenantId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("LastAttemptUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<int>("LastObservations")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LastOutputLogs")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LastOutputPayloads")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LastRunDetails")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LastSuccessfulPurgeUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ObservationDays")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("OutputDays")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<int?>("RunDetailDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("TenantId");
+
+                    b.HasIndex("Enabled", "TenantId");
+
+                    b.ToTable("JobRetentionPolicies", (string)null);
+                });
+
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobRunControlRecord", b =>
                 {
                     b.Property<long>("RunId")
@@ -4343,6 +4426,8 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "AgentId", "CreatedAtUtc");
 
+                    b.HasIndex("TenantId", "CompletedAtUtc", "Id");
+
                     b.ToTable("JobRuns", null, t =>
                         {
                             t.HasCheckConstraint("CK_JobRuns_AggregateTarget", "NOT \"IsAggregate\" OR (\"AgentId\" IS NULL AND \"ParentRunId\" IS NULL AND \"TenantId\" IS NOT NULL)");
@@ -4507,6 +4592,8 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_JobShadowObservation_Source");
 
                     b.HasIndex("TenantId", "TaskRequestId");
+
+                    b.HasIndex("TenantId", "RecordedAtUtc", "Id");
 
                     b.ToTable("JobShadowObservations", (string)null);
                 });
@@ -4687,6 +4774,8 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "AgentId", "CreatedAtUtc");
 
+                    b.HasIndex("TenantId", "CompletedAtUtc", "Id");
+
                     b.ToTable("JobTaskActivities", (string)null);
                 });
 
@@ -4739,6 +4828,8 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("RequestId", "Sequence", "Stream")
                         .IsUnique();
+
+                    b.HasIndex("TenantId", "TimestampUtc", "Id");
 
                     b.ToTable("JobTaskLogs", (string)null);
                 });
@@ -9554,6 +9645,15 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobRetentionPolicyRecord", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Persistence.Tenant", null)
+                        .WithOne()
+                        .HasForeignKey("NetRatel.Infrastructure.Persistence.JobRetentionPolicyRecord", "TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.JobRunControlRecord", b =>

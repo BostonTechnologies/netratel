@@ -944,6 +944,8 @@ builder.Services.AddSingleton<NetRatel.Application.Metrics.IMetricHistoryIngesti
     provider.GetRequiredService<NetRatel.Infrastructure.Metrics.MetricHistoryWorker>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<NetRatel.Infrastructure.Metrics.MetricHistoryWorker>());
 builder.Services.AddHostedService<NetRatel.Infrastructure.Metrics.MetricHistoryMaintenance>();
+builder.Services.AddScoped<NetRatel.Infrastructure.Services.JobRetentionStore>();
+builder.Services.AddHostedService<NetRatel.API.Services.Jobs.JobRetentionWorker>();
 builder.Services.AddScoped<MetricHistoryApiService>();
 builder.Services.AddNetRatelServiceIdentityApi(builder.Configuration);
 builder.Services.AddSystemPairing(builder.Configuration);

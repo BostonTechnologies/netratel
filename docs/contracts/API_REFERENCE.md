@@ -299,3 +299,7 @@ uses `POST /api/v1/jobs/{id}/schedule/activate`. The tenant-filtered outcome
 ledger is available at `GET /api/v1/jobs/{id}/schedule/occurrences`.
 See [recurring schedules](../operations/JOBS.md#recurring-schedules) for
 request examples and upgrade behavior.
+
+### Tenant job retention
+
+The Job Runs group includes `GET` and `PUT /api/v2/tenants/{tenantId}/jobs/retention/settings`, `GET .../status` and `POST .../preview`. Require `tenant.admin` on the exact tenant. Preview accepts optional proposed periods and changes no execution records. A save requires the observed `expectedRevision` and an audit reason. Revision and maintenance conflicts return 409.

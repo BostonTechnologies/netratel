@@ -27,7 +27,8 @@ public static class McpOperatorOperationCatalog
     [
         .. ManagedOperationCatalog.Operations.Select(operation => new McpOperatorOperationDescriptor(
             operation.Tool, operation.Operation,
-            operation.Tool == "netratel_jobs" && operation.Mutation && !operation.DurableConfirmation ? McpOperatorOperationFamily.JobExecution :
+            operation.Tool == "netratel_jobs" && operation.Permission == "tenant.admin" ? McpOperatorOperationFamily.TenantAdministration :
+                operation.Tool == "netratel_jobs" && operation.Mutation && !operation.DurableConfirmation ? McpOperatorOperationFamily.JobExecution :
                 operation.Tool == "netratel_scripts" ? operation.Mutation ? McpOperatorOperationFamily.ScriptsWrite : McpOperatorOperationFamily.ScriptsRead :
                 operation.Tool is "netratel_clients" or "netratel_services" ? McpOperatorOperationFamily.ClientAdministration :
                 operation.Mutation ? McpOperatorOperationFamily.AutomationWrite : McpOperatorOperationFamily.AutomationRead,

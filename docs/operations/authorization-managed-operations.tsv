@@ -17,6 +17,10 @@ netratel_job_targets	identities	job.manage		False	False	False		Observe
 netratel_job_targets	preview	job.manage		False	False	False		Observe
 netratel_job_targets	resolve_preview	job.manage		False	False	False		Observe
 netratel_job_targets	validate	job.manage		False	False	False		Observe
+netratel_jobs	job_retention_settings	tenant.admin		False	False	False		Observe
+netratel_jobs	job_retention_status	tenant.admin		False	False	False		Observe
+netratel_jobs	job_retention_preview	tenant.admin		False	False	False		Observe
+netratel_jobs	save_job_retention_settings	tenant.admin		True	False	False		Admin
 netratel_jobs	schedule_preview	job.manage		False	False	False		Observe
 netratel_jobs	schedule_get	job.manage		False	False	False		Observe
 netratel_jobs	schedule_occurrences	job.manage		False	False	False		Observe

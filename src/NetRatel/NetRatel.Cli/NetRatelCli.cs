@@ -1834,6 +1834,8 @@ internal static partial class NetRatelCli
         jobs.AddCommand(BodyCommand(runtime, globals, "schedule-activate", HttpMethod.Post, "/api/v1/jobs/{id}/schedule/activate"));
         jobs.AddCommand(GetByIdCommand(runtime, globals, "schedule-occurrences", "/api/v1/jobs/{id}/schedule/occurrences"));
         AddManagedOperations(jobs, runtime, globals, "netratel_jobs", prefix: "definition_");
+        AddManagedOperations(jobs, runtime, globals, "netratel_jobs", prefix: "job_retention_");
+        AddManagedOperations(jobs, runtime, globals, "netratel_jobs", prefix: "save_job_retention_settings");
         return jobs;
     }
 
