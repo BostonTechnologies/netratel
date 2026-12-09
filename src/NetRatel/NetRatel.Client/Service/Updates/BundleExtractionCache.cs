@@ -127,20 +127,17 @@ internal static class BundleExtractionCache
         {
             using (process)
             {
+                string? runningId;
                 try
                 {
                     var image = process.MainModule?.FileName;
-                    if (image is not null && ReadBundleId(image) is { } runningId)
-                    {
-                        if (runningId == bundleId) return true;
-                        continue;
-                    }
+                    runningId = image is null ? null : ReadBundleId(image);
                 }
                 catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException)
                 {
-                    // The image can disappear while inspecting a process that has exited.
+                    runningId = null;
                 }
-                if (!HasExited(process)) return true;
+                if (runningId == bundleId || runningId is null && !HasExited(process)) return true;
             }
         }
         return false;
