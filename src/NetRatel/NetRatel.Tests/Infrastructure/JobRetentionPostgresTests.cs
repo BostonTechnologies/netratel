@@ -55,6 +55,15 @@ public sealed class JobRetentionPostgresTests(PostgreSqlPersistenceFixture fixtu
         var other = SeedRun(20, 52, 2, JobRunState.Succeeded);
         var active = SeedRun(30, 51, 1, JobRunState.Running);
         var unresolved = SeedRun(40, 51, 1, JobRunState.Unknown);
+        string[] retainedPayloads = ["{\"metadata\":{\"stdout\":true}}", "{\"stdout\":", "{\"stdout\":1,\"stdout\":2}"];
+        for (var index = 0; index < retainedPayloads.Length; index++)
+        {
+            first.Activities.Add(new()
+            {
+                Id = 100 + index, TenantId = 51, RequestId = $"retained-task-{index}", Status = "Completed",
+                CreatedAtUtc = now.AddDays(-70), CompletedAtUtc = now.AddDays(-70), ResultJson = retainedPayloads[index]
+            });
+        }
         db.JobRuns.AddRange(first, other, active, unresolved);
         db.Set<JobGatewayLifecycleReceiptRecord>().Add(new()
         {
@@ -101,6 +110,8 @@ public sealed class JobRetentionPostgresTests(PostgreSqlPersistenceFixture fixtu
         Assert.Null(retained.InputsJson);
         Assert.Equal("{}", retained.ProtectedExecutionJson);
         Assert.Equal("{\"metadata\":1}", (await db.JobTaskActivities.AsNoTracking().SingleAsync(row => row.Id == first.Id, ct)).ResultJson);
+        Assert.Equal(retainedPayloads, await db.JobTaskActivities.AsNoTracking().Where(row => row.Id >= 100)
+            .OrderBy(row => row.Id).Select(row => row.ResultJson).ToArrayAsync(ct));
 
         JobRunRecord SeedRun(long id, int tenant, long definition, JobRunState state)
         {

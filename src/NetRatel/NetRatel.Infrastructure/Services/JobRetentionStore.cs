@@ -80,9 +80,10 @@ public sealed class JobRetentionStore(OrchestratorDbContext db, TimeProvider clo
         Validate(periods);
         var now = clock.GetUtcNow();
         var runs = SettledRuns(tenant);
-        var output = OutputActivities(tenant, runs, Cutoff(now, periods.OutputDays));
-        var logs = await OutputLogs(tenant, output, Cutoff(now, periods.OutputDays)).LongCountAsync(ct);
-        var payloads = await OutputPayloads(output).LongCountAsync(ct);
+        var outputCutoff = Cutoff(now, periods.OutputDays);
+        var output = SettledActivities(db.JobTaskActivities, tenant, runs, outputCutoff);
+        var logs = await OutputLogs(tenant, output, outputCutoff).LongCountAsync(ct);
+        var payloads = await OutputPayloads(tenant, runs, outputCutoff).LongCountAsync(ct);
         var observations = await Observations(tenant, runs, Cutoff(now, periods.ObservationDays)).LongCountAsync(ct);
         var details = await RunDetails(runs, Cutoff(now, periods.RunDetailDays)).LongCountAsync(ct);
         return new(policy.Revision, policy.Enabled, periods, now, new(logs, payloads, observations, details));
@@ -102,8 +103,9 @@ public sealed class JobRetentionStore(OrchestratorDbContext db, TimeProvider clo
         var now = clock.GetUtcNow();
         var runs = SettledRuns(tenant);
         var outputCutoff = Cutoff(now, policy.OutputDays);
-        var output = OutputActivities(tenant, runs, outputCutoff);
+        var output = SettledActivities(db.JobTaskActivities, tenant, runs, outputCutoff);
         var logs = OutputLogs(tenant, output, outputCutoff);
+        var outputPayloads = OutputPayloads(tenant, runs, outputCutoff);
         var observations = Observations(tenant, runs, Cutoff(now, policy.ObservationDays));
         var details = RunDetails(runs, Cutoff(now, policy.RunDetailDays));
         var outputIds = await logs.OrderBy(x => x.TimestampUtc).ThenBy(x => x.Id).Take(BatchSize)
@@ -111,7 +113,7 @@ public sealed class JobRetentionStore(OrchestratorDbContext db, TimeProvider clo
         var observationIds = await observations.OrderBy(x => x.RecordedAtUtc).ThenBy(x => x.Id).Take(BatchSize)
             .Select(x => (long)x.JobRunId).ToArrayAsync(ct);
         var detailIds = await details.OrderBy(x => x.CompletedAtUtc).ThenBy(x => x.Id).Take(BatchSize).Select(x => x.Id).ToArrayAsync(ct);
-        var payloadIds = await OutputPayloads(output).OrderBy(x => x.CompletedAtUtc).ThenBy(x => x.Id).Take(BatchSize)
+        var payloadIds = await outputPayloads.OrderBy(x => x.CompletedAtUtc).ThenBy(x => x.Id).Take(BatchSize)
             .Select(x => x.JobRunId!.Value).ToArrayAsync(ct);
         var candidateIds = outputIds.Concat(observationIds).Concat(detailIds).Concat(payloadIds).Distinct().ToArray();
         var locked = candidateIds.Length == 0 ? [] : await LockRunsAsync(candidateIds, ct);
@@ -124,7 +126,7 @@ public sealed class JobRetentionStore(OrchestratorDbContext db, TimeProvider clo
             .OrderBy(x => x.CompletedAtUtc).ThenBy(x => x.Id).Take(BatchSize)
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.InputsJson, (string?)null)
                 .SetProperty(x => x.OptionsJson, (string?)null), ct);
-        var payloads = await ExpireOutputPayloadsAsync(OutputPayloads(output).Where(x => locked.Contains(x.JobRunId!.Value)), ct);
+        var payloads = await ExpireOutputPayloadsAsync(outputPayloads.Where(x => locked.Contains(x.JobRunId!.Value)), ct);
 
         policy.LastSuccessfulPurgeUtc = now;
         policy.LastAttemptUtc = now;
@@ -158,8 +160,9 @@ public sealed class JobRetentionStore(OrchestratorDbContext db, TimeProvider clo
             parent.Id == run.ParentRunId && TerminalRuns.Contains(parent.Status) && parent.CompletedAtUtc != null &&
             !db.Set<JobAggregateControlRecord>().Any(control => control.ParentRunId == parent.Id && control.TerminalReadyAtUtc == null))));
 
-    private IQueryable<JobTaskActivityRecord> OutputActivities(int tenant, IQueryable<JobRunRecord> runs, DateTimeOffset cutoff) =>
-        db.JobTaskActivities.Where(task => task.TenantId == tenant && task.CompletedAtUtc < cutoff &&
+    private static IQueryable<JobTaskActivityRecord> SettledActivities(IQueryable<JobTaskActivityRecord> activities,
+        int tenant, IQueryable<JobRunRecord> runs, DateTimeOffset cutoff) =>
+        activities.Where(task => task.TenantId == tenant && task.CompletedAtUtc < cutoff &&
             TerminalTasks.Contains(task.Status) && runs.Any(run => run.Id == task.JobRunId && run.CompletedAtUtc < cutoff));
 
     private IQueryable<JobTaskLogRecord> OutputLogs(int tenant, IQueryable<JobTaskActivityRecord> activities, DateTimeOffset cutoff) =>
@@ -167,9 +170,15 @@ public sealed class JobRetentionStore(OrchestratorDbContext db, TimeProvider clo
             (log.Stream == "stdout" || log.Stream == "stderr") &&
             activities.Any(task => task.Id == log.JobTaskActivityId && task.RequestId == log.RequestId));
 
-    private static IQueryable<JobTaskActivityRecord> OutputPayloads(IQueryable<JobTaskActivityRecord> activities) =>
-        activities.Where(x => x.ResultJson != null && x.ProtectedLegacyOutputJson == null &&
-            (x.ResultJson.Contains("\"stdout\"") || x.ResultJson.Contains("\"stderr\"")));
+    private IQueryable<JobTaskActivityRecord> OutputPayloads(int tenant, IQueryable<JobRunRecord> runs, DateTimeOffset cutoff) =>
+        SettledActivities(db.JobTaskActivities.FromSqlRaw("""
+            SELECT * FROM "JobTaskActivities"
+            WHERE "ProtectedLegacyOutputJson" IS NULL AND CASE
+                WHEN "ResultJson" IS JSON OBJECT WITH UNIQUE KEYS AND pg_input_is_valid("ResultJson", 'jsonb')
+                THEN "ResultJson"::jsonb ?| ARRAY['stdout', 'stderr']
+                ELSE FALSE
+            END
+            """), tenant, runs, cutoff);
 
     private async Task<int> ExpireOutputPayloadsAsync(IQueryable<JobTaskActivityRecord> query, CancellationToken ct)
     {

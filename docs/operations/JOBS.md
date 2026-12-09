@@ -650,4 +650,4 @@ Open **Tenants → Edit → Job Retention** to review the policy revision, previ
 
 Maintenance expires old stdout and stderr and their ordinary stored result copies only after the owning run and activity settle. It removes older step observations whose terminal replay evidence retains their identity. It expires ordinary input and option projections when a protected execution snapshot exists. Job summaries, active or unresolved runs, gateway lifecycle receipts, terminal replay evidence and protected execution or audit records remain available.
 
-A maintenance pass commits bounded batches per tenant. Preview counts describe logical eligibility. PostgreSQL can retain freed pages for reuse, so logical deletion may precede any change in filesystem usage.
+A maintenance pass commits bounded batches per tenant. Preview and maintenance use PostgreSQL 16 or newer to check result envelopes and preserve malformed or ambiguous historical payloads. Preview counts describe logical eligibility. PostgreSQL can retain freed pages for reuse, so logical deletion may precede any change in filesystem usage.
