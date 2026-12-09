@@ -18,7 +18,7 @@ The authenticated account or integration credential needs the **instance** `arti
 | `enable`, `disable` | Exact runtime `releaseId` and current `expectedRevision` from `get`. Enabling verifies the archive checksum. |
 | `download` | Exact `version` and `runtimeId`. Returns a pinned path, file name, size and SHA-256. Fetch the path on the same API origin with authorized REST credentials and verify the bytes. |
 
-Use `request: { "data": {} }` for default query options. Operations without request data take `request: {}`. Mutations first accept the exact request with `confirm: false` or omitted. Review the result, then repeat the data with `confirm: true` and the returned `request.planToken` and `request.idempotencyKey`. Keep opaque values out of ordinary logs and task summaries. The CLI uses `--body-file` or `--body-json` for data and `--confirm --plan-token … --idempotency-key …` for confirmation. Add `--save-to ./client.zip` to `netratel client-releases download` to save the archive after verifying its size and SHA-256.
+Use `request: { "data": {} }` for default query options. Operations without request data take `request: {}`. Mutations first accept the exact request with `confirm: false` or omitted. Review the result, then repeat the data with `confirm: true` and the returned `request.planToken` and `request.idempotencyKey`. Keep opaque values out of ordinary logs and task summaries. The CLI uses `--body-file` or `--body` for data and `--confirm --plan-token … --idempotency-key …` for confirmation. Add `--save-to ./client.zip` to `netratel client-releases download` to save the archive after verifying its size and SHA-256.
 
 ## Inventory, deletion and retention
 

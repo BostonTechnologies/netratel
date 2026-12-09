@@ -778,4 +778,4 @@ eligibility.
 
 ### Client release artifacts
 
-Use `netratel client-releases` for the instance release catalog and artifact retention. Run `netratel client-releases --help` for exact operation names and `netratel client-releases get --body-json '{"version":"1.2.3"}'` to inspect a version. The same instance permission, policy and confirmation checks apply to CLI, HTTP and stdio. See the [client release artifact guide](../mcp-http/client-release-artifacts.md).
+Use `netratel client-releases` for the instance release catalog and artifact retention. Run `netratel client-releases --help` for exact operation names and `netratel client-releases get --body '{"version":"1.2.3"}'` to inspect a version. The same instance permission, policy and confirmation checks apply to CLI, HTTP and stdio. See the [client release artifact guide](../mcp-http/client-release-artifacts.md).
