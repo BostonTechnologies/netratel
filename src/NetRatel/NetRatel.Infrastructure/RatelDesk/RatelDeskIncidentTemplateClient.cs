@@ -33,11 +33,11 @@ public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore con
         catch (Exception error) when (error is UnauthorizedAccessException or NetRatel.Shared.SystemPairing.PairingException)
         { return new(presentation, [], "approval-required"); }
         var response = await http.ReadAsync(peer.Mode, tenant, id, peer.ApiBaseUrl, peer.SourceInstanceId, bearer,
-            HttpMethod.Get, presentation.CatalogueEndpoint + ReceiverWireValidation.AlertTemplateCatalogueQuery, null, ct);
+            HttpMethod.Get, presentation.CatalogueEndpoint + ReceiverWireValidation.PrimaryTemplateCatalogueQuery, null, ct);
         RatelDeskReceiverReadException.RequireJsonSuccess(response, "template-catalogue");
         using var parsed = ReceiverWireValidation.Parse(response.Body);
         var items = parsed.Deserialize<IncidentTemplateCatalogueItem[]>(AutomationTraceValidation.Json) ?? [];
-        if (items.Length > 259 || items.Any(x => x.Purpose != "netratel-internal-incident" || x.Retired || x.Revoked ||
+        if (items.Length > 261 || items.Any(x => x.Purpose != "netratel-internal-incident" || x.Retired || x.Revoked ||
                 x.OrganizationId is not null && x.OrganizationId != peer.OrganizationId || !AutomationTraceValidation.Presentation(x.Presentation) ||
                 !AutomationTraceValidation.Text(x.Name, 256) || x.SourceKinds is not { Count: > 0 and <= 6 }))
             throw new InvalidDataException("template-catalogue-unverified");
@@ -86,36 +86,86 @@ public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore con
         var preview = parsed.Deserialize<IncidentTemplatePreview>(AutomationTraceValidation.Json);
         if (preview is null || preview.Presentation != input.Presentation || !AutomationTraceValidation.Text(preview.Subject, 200) ||
             !AutomationTraceValidation.Text(preview.Summary, 2000, multiline: true) || preview.Html is not { Length: <= 65536 } ||
-            preview.PlainText is not { Length: <= 65536 }) throw new InvalidDataException("template-preview-unverified");
+            preview.PlainText is not { Length: <= 65536 } || preview.PrimaryHtml is { Length: > 16384 } ||
+            preview.StaffLinks is { Count: > 6 } || preview.StaffLinks?.Any(link => !MatchesSourceLink(link, input.Context)) == true)
+            throw new InvalidDataException("template-preview-unverified");
         return preview;
     }
-    public static AutomationIncidentContext Sample(string kind, string schema = AutomationTraceContract.ContextVersion)
+
+    private static bool MatchesSourceLink(AutomationLink? link, AutomationIncidentContext context)
+    {
+        if (link?.Kind != "job-definition")
+            return AutomationTraceValidation.SafeLink(link) &&
+                (context.Links.Contains(link!) || context.Origin?.Links.Contains(link!) == true);
+        var run = context.Links.FirstOrDefault(source => source.Kind == "job-run");
+        var suffix = run?.Url.LastIndexOf("/runs/", StringComparison.Ordinal) ?? -1;
+        return suffix > 0 && link.Url == run!.Url[..suffix] &&
+            AutomationTraceValidation.SafeLink(link with { Kind = "job-run" });
+    }
+
+    public static AutomationIncidentContext Sample(string kind, string schema = AutomationTraceContract.ContextVersion, string? scenario = null)
     {
         if (kind is "monitoring" or "alert" or "sensor")
-            return AlertSample(kind, schema);
+            return AlertSample(kind, schema, scenario);
         return ExecutionSample(kind);
     }
 
-    private static AutomationIncidentContext AlertSample(string kind, string schema)
+    private static AutomationIncidentContext AlertSample(string kind, string schema, string? scenario)
     {
         var observed = new DateTimeOffset(2026, 12, 8, 8, 0, 0, TimeSpan.Zero);
         var sensor = kind == "sensor";
-        var name = sensor ? "Customer portal availability" : "Low disk free space";
+        var name = sensor ? "Customer portal availability" : scenario switch
+        {
+            "cpu" => "High CPU usage",
+            "service" => "Database service stopped",
+            "availability" => "Monitored clients offline",
+            _ => "Low disk free space"
+        };
         var context = new AutomationIncidentContext(schema, kind, null, null, new("demo-rule", name), null,
             "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444",
             "Failed", null, null, null, [], 0, "available", []);
         if (schema == AutomationTraceContract.ContextVersion && !sensor)
-            return context with { Supplement = new("Demo tenant · Fileserver · /data · 8% free · warning threshold 10%", null, null) };
+            return context with { Supplement = new(name, null, null) };
         if (sensor)
-            return context with { Sensor = new("Demo tenant", name, "HTTP", "Customer portal", "Server",
-                "Down", "Unexpected HTTP status", 3, 3, 60, "Availability check failed", observed, 241, HttpStatus: 503) };
-        return context with { Monitoring = new("Demo tenant", "Fileserver", "files.example.test", name, "/data",
-            "Disk free space", "Warning", "Firing", 8, "8% free", "Free space below 10%", "Free space above 15%",
-            observed, observed.AddMinutes(2), new(100_000_000_000, 8_000_000_000, "ext4")) };
+            return context with { Sensor = SensorSample(scenario, name, observed) };
+        var disk = new IncidentMonitoringEvidence("Demo tenant", "Fileserver", "files.example.test", name, "/data",
+            "DiskFreePercent", "Warning", "Firing", 8, "8% free", "Free space below 10%", "Free space above 15%",
+            observed, observed.AddMinutes(2), new(100_000_000_000, 8_000_000_000, "ext4"));
+        var monitoring = scenario switch
+        {
+            "cpu" => disk with { Resource = "cpu", Metric = "CpuUsagePercent", MeasuredValue = 96,
+                DisplayValue = "96%", BreachCondition = "CPU above 90% for 60 s", RecoveryCondition = "CPU below 85% for 30 s", Disk = null },
+            "service" => disk with { Resource = "PostgreSQL", Metric = "ServiceExpectedState", MeasuredValue = null,
+                DisplayValue = "Stopped", BreachCondition = "Stopped for 30 s", RecoveryCondition = "Running", Disk = null },
+            "availability" => disk with { Client = "Monitored clients", Hostname = null, Resource = "Monitored fleet",
+                Metric = "ClientAvailability", MeasuredValue = 3, DisplayValue = "3 clients offline", BreachCondition = "Offline for 120 s",
+                RecoveryCondition = "Client connections restored", Disk = null },
+            _ => disk
+        };
+        return context with { Monitoring = monitoring };
+    }
+
+    private static IncidentSensorEvidence SensorSample(string? scenario, string name, DateTimeOffset observed)
+    {
+        var http = new IncidentSensorEvidence("Demo tenant", name, "HTTP", "HTTP endpoint", "Server",
+            "Down", "UnexpectedStatus", 3, 3, 60, "Availability check failed", observed, 241, HttpStatus: 503);
+        return scenario switch
+        {
+            "TCP" => http with { Protocol = "TCP", TargetLabel = "TCP endpoint", Status = "ConnectionRefused", HttpStatus = null },
+            "DNS" => http with { Protocol = "DNS", TargetLabel = "DNS endpoint", Status = "NameNotFound", HttpStatus = null, DnsAnswers = 0 },
+            "ICMP" => http with { Protocol = "ICMP", TargetLabel = "ICMP endpoint", Status = "TimedOut", HttpStatus = null, ResponseMilliseconds = null },
+            "TLS" => http with { Protocol = "TLS", TargetLabel = "TLS endpoint", Status = "CertificateExpired", HttpStatus = null, CertificateExpiresAtUtc = observed.AddDays(-1) },
+            _ => http
+        };
     }
 
     private static AutomationIncidentContext ExecutionSample(string kind) => new(AutomationTraceContract.ContextVersion,
-        kind, null, null, new("67", "Multi-node directory test"), "639300000000000001", "33333333-3333-4333-8333-333333333333",
+        kind, null, null, new("67", kind switch
+        {
+            "script" => "Check directory permissions",
+            "request" => "Provision shared directory",
+            _ => "Multi-node directory test"
+        }), "639300000000000001", "33333333-3333-4333-8333-333333333333",
         "44444444-4444-4444-8444-444444444444", "Failed", null, null, new(5, 0, 5, 0, 0, 0, 0),
         Enumerable.Range(1, 5).Select(i => new IncidentTargetEvidence("demo-node-" + i, "Demo node " + i, $"demo-{i}.example.test",
             (639300000000000001L + i).ToString(System.Globalization.CultureInfo.InvariantCulture), "Failed",

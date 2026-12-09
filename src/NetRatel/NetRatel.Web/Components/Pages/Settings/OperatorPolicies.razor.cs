@@ -60,6 +60,9 @@ public partial class OperatorPolicies
         : _editing ? _editExisting ? "Edit policy" : "Create operator policy"
         : _selected?.Name ?? "Policy details";
     private bool HasListFilters => !string.IsNullOrWhiteSpace(_search) || _lifecycleFilter != McpOperatorPolicyLifecycleState.Active || _tenantFilter is not null || _targetFilter is not null;
+    private PolicyLimitSelection EditorLimitSelection => new(_editor.TenantId, _editor.Effect,
+        _editor.Families.Aggregate(McpOperatorOperationFamily.None, (families, family) => families | family),
+        _editor.Operations, _editor.Operation, _editor.ParentPolicyId.HasValue) { AllOperations = _editor.Constraints.AllOperations };
     private IEnumerable<McpOperatorPolicy> FilteredPolicies => _policies.Where(p => p.ParentPolicyId is null && (_lifecycleFilter != McpOperatorPolicyLifecycleState.Active || p.LifecycleState == McpOperatorPolicyLifecycleState.Active && (p.ExpiresAtUtc is null || p.ExpiresAtUtc > DateTimeOffset.UtcNow)) && (MatchesListFilters(p) || Children(p).Any(MatchesListFilters)))
         .OrderBy(p => PrincipalName(p.PrincipalSelector)).ThenBy(p => TenantName(p.TargetSelector.TenantId));
 

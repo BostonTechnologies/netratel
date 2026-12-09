@@ -42,6 +42,12 @@
                 </FlowConfiguration>
                 @if (Presentation.Mode == "template" && !Eligible.Any(x => x.Presentation == Presentation))
                 { <p class="presentation-error" role="alert">Choose an available published revision before publishing this flow.</p> }
+                @if (ActionableUpgrade is { } upgrade)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="Disabled"
+                               OnClick="@(() => ChangeTemplateAsync(upgrade))">Select revision @upgrade.Revision</MudButton>
+                    <p class="presentation-help">Preview the revised ticket message and publish this draft to apply the template to future incidents.</p>
+                }
             }
             <div class="presentation-actions">
                 <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Visibility"
@@ -80,9 +86,14 @@
         ? $"{selected.Name} · revision {selected.Presentation.Revision}"
         : string.IsNullOrEmpty(Presentation?.TemplateId) ? "Choose a published revision" : $"Unavailable revision {Presentation.Revision}";
     private IncidentTemplateCatalogueItem[] Eligible => (catalogue?.Templates ?? []).Where(x => x.Presentation.Mode == "template" &&
-        TemplateSourceKinds.All(source => x.SourceKinds.Contains(source))).OrderBy(x => x.Name).ThenBy(x => x.Id).ToArray();
+        TemplateSourceKinds.All(source => x.SourceKinds.Contains(source))).OrderBy(x => x.Name)
+        .ThenByDescending(x => int.TryParse(x.Presentation.Revision, out var revision) ? revision : 0).ThenBy(x => x.Id).ToArray();
+    private IncidentPresentationReference? ActionableUpgrade => Presentation is { Revision: "1" } current &&
+        current.TemplateId is AutomationTraceContract.MonitoringReportTemplate or AutomationTraceContract.SensorReportTemplate
+            ? Eligible.FirstOrDefault(item => item.Id == current.TemplateId &&
+                item.Presentation.Revision == AutomationTraceContract.ActionableAlertRevision)?.Presentation : null;
     private string Path => $"api/v2/tenants/{TenantId}/connectors/rateldesk/{ConnectorId:D}/incident-templates";
-    private PreviewContext? CurrentPreview => Presentation is { Mode: "template" } presentation && ConnectorId is not null
+    private PreviewContext? CurrentPreview => Presentation is { TemplateId.Length: > 0 } presentation && ConnectorId is not null
         ? new(Path + "/preview", presentation, presentation.TemplateId == AutomationTraceContract.SensorReportTemplate
             ? "sensor" : SourceKinds.FirstOrDefault() ?? "monitoring", ConfigurationScope, SupportGroup)
         : null;

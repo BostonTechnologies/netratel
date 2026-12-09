@@ -136,20 +136,28 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
             .Select(row => row.IntentJson).SingleOrDefaultAsync(ct);
         // The original dispatch key identifies the immutable sensor thresholds and captured disk facts.
         var intent = retained is null ? null : JsonSerializer.Deserialize<MonitoringOutboxIntent>(retained);
+        var clientId = data.Sensor is null && data.OfflineSummary is null && data.AgentId != Guid.Empty
+            ? data.AgentId.ToString("D") : null;
         var links = new List<AutomationLink>();
-        if (snapshot?.AlertUrl is { } alertUrl) links.Add(new("monitoring-occurrence", "Monitoring occurrence", alertUrl));
-        if (data.Sensor is null && snapshot?.ClientUrl is { } clientUrl) links.Add(new("monitoring-client", "Client", clientUrl));
-        if (data.Sensor is { } sensor)
+        var web = (await settings.ResolveAsync(ct)).Identity.WebBaseUrl.TrimEnd('/');
+        if (Uri.TryCreate(web, UriKind.Absolute, out var origin) && origin.Scheme == "https" &&
+            origin.UserInfo.Length == 0 && origin.Query.Length == 0 && origin.Fragment.Length == 0)
         {
-            var web = (await settings.ResolveAsync(ct)).Identity.WebBaseUrl.TrimEnd('/');
-            if (Uri.TryCreate(web, UriKind.Absolute, out var origin) && origin.Scheme == "https" &&
-                origin.UserInfo.Length == 0 && origin.Query.Length == 0 && origin.Fragment.Length == 0)
-                links.Add(new("sensor", "Sensor", $"{web}/sensors?tenantId={tenant}&sensorId={sensor.Origin.SensorId:D}"));
+            if (occurrence != Guid.Empty)
+                links.Add(new("monitoring-occurrence", data.Sensor is null ? "View monitoring occurrence" : "View sensor occurrence",
+                    $"{web}/monitoring?tenantId={tenant}&alert={occurrence:D}"));
+            if (clientId is not null)
+                links.Add(new("monitoring-client", "Open client", $"{web}/clients?tenantId={tenant}&clientId={clientId}"));
+            if (data.Sensor is { } sensor)
+                links.Add(new("sensor", "Open sensor", $"{web}/sensors?tenantId={tenant}&sensorId={sensor.Origin.SensorId:D}"));
+            links.Add(new("flow-run", "View Flow execution", $"{web}/flows?tenantId={tenant}&run={draft.RunId:D}"));
         }
         var context = new AutomationIncidentContext(AutomationTraceContract.AlertContextVersion, data.Sensor is null ? "monitoring" : "sensor",
-            null, null, new(data.RuleId.ToString("D"), Bound(data.RuleName, 256)), null, draft.RunId.ToString("D"),
+            null, null, new((data.Sensor?.Origin.SensorId ?? data.RuleId).ToString("D"), Bound(data.RuleName, 256)), null, draft.RunId.ToString("D"),
             draft.ActionNodeId.ToString("D"), "Failed", null, null, null, [], 0, "available",
             links.Where(AutomationTraceValidation.SafeLink).ToArray());
+        if (draft.IncidentPresentation?.Revision == AutomationTraceContract.ActionableAlertRevision && occurrence != Guid.Empty)
+            context = context with { AlertSource = new(occurrence.ToString("D"), clientId) };
         if (data.Sensor is { } probe)
         {
             var sensorRule = intent?.PinnedRule.Sensor;
@@ -169,9 +177,13 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
             var disk = capacity is { TotalBytes: > 0 } && capacity.FreeBytes <= capacity.TotalBytes
                 ? new IncidentDiskEvidence(capacity.TotalBytes, capacity.FreeBytes, Bound(capacity.Metadata?.FileSystem, 128))
                 : null;
+            var display = data.OfflineSummary is { } offline
+                ? FormattableString.Invariant($"{offline.OfflineCount - offline.SuppressedCount} clients offline")
+                : snapshot?.FormattedValue ?? data.ServiceState;
             context = context with { Monitoring = new(Bound(snapshot?.TenantName, 128), Bound(data.ClientName, 256)!,
-                Bound(snapshot?.Hostname, 256), Bound(data.RuleName, 256)!, Bound(data.Resource, 512)!, Bound(data.Metric, 128)!,
-                Bound(data.Severity, 64)!, "Firing", data.NumericValue, Bound(snapshot?.FormattedValue ?? data.ServiceState, 256),
+                Bound(snapshot?.Hostname, 256), Bound(data.RuleName, 256)!, Bound(data.Resource, 512)!,
+                data.OfflineSummary is null ? Bound(data.Metric, 128)! : "ClientAvailability",
+                Bound(data.Severity, 64)!, "Firing", data.NumericValue, Bound(display, 256),
                 Bound(snapshot?.Condition, 256), Bound(snapshot?.RecoveryCondition, 256), data.ObservedAtUtc.ToUniversalTime(),
                 (snapshot?.RaisedAtUtc ?? draft.Event.OccurredAtUtc).ToUniversalTime(), disk),
                 Supplement = draft.Fields.PresentationSupplement is { } supplement ? supplement with { SourceDetails = null } : null };

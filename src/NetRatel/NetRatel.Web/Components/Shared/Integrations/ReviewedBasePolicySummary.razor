@@ -1,5 +1,6 @@
 @using NetRatel.Shared.Connectivity
 @using NetRatel.Web.Services
+@using NetRatel.Web.Services.OperatorPolicy
 @if(Policies is { Count: > 0 }) {
     <MudExpansionPanels Elevation="0" MultiExpansion="true" Class="my-3" data-testid="reviewed-base-policies">
         @foreach(var policy in Policies) {
@@ -12,10 +13,28 @@
                 { <MudText Typo="Typo.body2">@(policy.SelectedClients is null ? "Match" : "AND match") any tag · @string.Join(", ", tags)</MudText> }
                 <MudExpansionPanels Elevation="0"><MudExpansionPanel Text="Inspect exact operations and limits">
                     <MudText Typo="Typo.body2">@string.Join(", ", policy.Operations)</MudText>
-                    <MudSimpleTable Dense="true"><tbody>@foreach(var limit in policy.Limits) { <tr><th>@limit.Key</th><td>@limit.Value</td></tr> }</tbody></MudSimpleTable>
+                    <MudSimpleTable Dense="true">
+                        <tbody>
+                            @foreach (var limit in policy.Limits)
+                            {
+                                <tr><th scope="row">@OperatorPolicyLimitFields.Label(limit.Key)</th><td>@LimitValue(limit.Key, limit.Value)</td></tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
                 </MudExpansionPanel></MudExpansionPanels>
             </MudExpansionPanel>
         }
     </MudExpansionPanels>
 }
-@code { [Parameter] public IReadOnlyList<ReviewedMcpBasePolicy>? Policies { get; set; } }
+@code {
+    [Parameter] public IReadOnlyList<ReviewedMcpBasePolicy>? Policies { get; set; }
+
+    private static string LimitValue(string key, string value)
+    {
+        if (OperatorPolicyLimitFields.All.FirstOrDefault(field => field.Key == key) is { } field &&
+            int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var exact)) return field.Format(exact);
+        if (key is "destructiveOperationsAllowed" or "allowActiveTenantDeletion" && bool.TryParse(value, out var flag))
+            return OperatorPolicyLimitFields.Flag(flag, "Operation default");
+        return value;
+    }
+}

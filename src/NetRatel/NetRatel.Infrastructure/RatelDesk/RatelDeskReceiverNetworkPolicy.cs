@@ -92,6 +92,7 @@ public sealed class RatelDeskReceiverNetworkPolicy(IOptionsMonitor<RatelDeskRece
         if (endpoint is not { Length: > 0 and <= 4096 } || endpoint.Any(char.IsControl) ||
             !ReceiverWireValidation.ValidQueueSearchEndpoint(api, endpoint) &&
             endpoint != ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TemplateCataloguePath) + ReceiverWireValidation.AlertTemplateCatalogueQuery &&
+            endpoint != ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TemplateCataloguePath) + ReceiverWireValidation.PrimaryTemplateCatalogueQuery &&
             (endpoint.IndexOfAny(['\\', '%', '?', '#']) >= 0 ||
             !(endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.CapabilitiesPath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.CreatePath) ||

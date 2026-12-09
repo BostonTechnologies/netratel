@@ -15,6 +15,36 @@ public sealed class OperatorPolicyDialogFocusTests(ClientsManagementBrowserFixtu
     private ClientsManagementFixtureHost? _host;
 
     [Theory]
+    [InlineData(1440, 900, ColorScheme.Light)]
+    [InlineData(390, 844, ColorScheme.Dark)]
+    public async Task Execution_limits_expand_with_the_keyboard_and_fit_the_dialog(int width, int height, ColorScheme theme)
+    {
+        await using var context = await browserFixture.Browser.NewContextAsync(new()
+        {
+            ViewportSize = new() { Width = width, Height = height },
+            ColorScheme = theme
+        });
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(30_000);
+        await page.GotoAsync(_host!.BaseAddress + "/admin/operator-policies");
+        await page.GetByTestId($"policy-inspect-{_api.Policies[0].PolicyId:D}").ClickAsync();
+        await page.GetByTestId("policy-edit").ClickAsync();
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Execution identity", Exact = true }).ClickAsync();
+        await Assertions.Expect(page.Locator("[data-testid^='policy-limits-']")).ToHaveCountAsync(6);
+
+        var jobs = page.GetByTestId("policy-limits-jobs");
+        var heading = jobs.GetByRole(AriaRole.Button, new() { NameRegex = new("Jobs and task execution") });
+        await heading.FocusAsync();
+        await Assertions.Expect(heading).ToBeFocusedAsync();
+        await page.Keyboard.PressAsync("Enter");
+        await Assertions.Expect(jobs.GetByLabel("Shared concurrent job target capacity", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(jobs).ToContainTextAsync("two full five-target jobs");
+        Assert.True(await jobs.EvaluateAsync<bool>("element => element.scrollWidth <= element.clientWidth + 1"));
+        Assert.Equal(0, _api.Writes);
+        Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
+    }
+
+    [Theory]
     [InlineData(1366, 681)]
     [InlineData(2124, 1093)]
     public async Task Inspect_restores_its_exact_later_page_trigger_after_Escape_or_Close(int width, int height)

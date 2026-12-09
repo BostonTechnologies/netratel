@@ -36,7 +36,8 @@ public static class RatelDeskConnectorEndpoints
             IRatelDeskConnectorAuthorization authorization, NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient templates, CancellationToken ct) =>
             ExecuteAsync(http, false, async () => !await authorization.CanManageAsync(http.User, tenantId, ct) ? Results.Forbid() :
                 Results.Ok(await templates.PreviewAsync(tenantId, id, new(request.Presentation,
-                    NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient.Sample(request.SourceKind, request.Presentation.SchemaVersion)), ct))));
+                    NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient.Sample(
+                        request.SourceKind, request.Presentation.SchemaVersion, request.Scenario)), ct))));
         return app;
     }
 

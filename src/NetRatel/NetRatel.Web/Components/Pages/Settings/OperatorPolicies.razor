@@ -252,14 +252,18 @@
                         </MudTabPanel>
 
                         <MudTabPanel Text="Execution identity" Icon="@Icons.Material.Outlined.Lock">
-                            <MudText Typo="Typo.subtitle2">Existing execution behavior</MudText>
+                            @if (!_editor.Constraints.Unrestricted)
+                            {
+                            <MudText Typo="Typo.subtitle2">Execution paths and shells</MudText>
                             <MudGrid Spacing="2" Class="mt-1">
                                 <MudItem xs="12" md="6"><MudTextField Label="Exact working directories" Lines="3" @bind-Value="_editor.WorkingDirectories" Disabled="_busy" data-testid="policy-working-directories" HelperText="Add each allowed working directory." /></MudItem>
                                 <MudItem xs="12" md="6"><MudSelect T="string" Label="Allowed shells" MultiSelection="true" SelectedValues="EditorShells" SelectedValuesChanged="@(shells => _editor.Shells = string.Join('\n', shells))" Disabled="_busy">@foreach (var shell in KnownShells) { <MudSelectItem Value="shell">@shell</MudSelectItem> }</MudSelect></MudItem>
                                 <MudItem xs="12" md="6"><MudTextField Label="Read roots" Lines="3" @bind-Value="_editor.ReadRoots" Disabled="_busy" /></MudItem>
                                 <MudItem xs="12" md="6"><MudTextField Label="Write roots" Lines="3" @bind-Value="_editor.WriteRoots" Disabled="_busy" /></MudItem>
                             </MudGrid>
-                            <details class="policy-detail-section"><summary>Limits and confirmation requirements</summary><OperatorPolicyLimitsEditor @bind-Value="_editor.Constraints" Disabled="_busy" /></details>
+                            }
+                            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-2">Limits and confirmation requirements</MudText>
+                            <OperatorPolicyLimitsEditor @bind-Value="_editor.Constraints" Selection="EditorLimitSelection" Disabled="_busy" />
                         </MudTabPanel>
 
                         <MudTabPanel Text="Review" Icon="@Icons.Material.Outlined.VerifiedUser">
@@ -282,7 +286,7 @@
                 <div data-testid="policy-preview-review">
                     <MudText Typo="Typo.h6">Confirm @prepared.Action.ToString().ToLowerInvariant()</MudText>
                     <MudText Typo="Typo.body2">@(prepared.PolicyId is { } id ? $"Policy {id} · expected version {prepared.ExpectedVersion}" : "New policy")</MudText>
-                    @if ((preview.Review?.Proposed ?? prepared.Draft) is { } draft) { <PolicyDefinitionView Draft="draft" TenantName="@TenantName(draft.TargetSelector.TenantId)" PrincipalName="@PrincipalName(draft.PrincipalSelector)" ClientNames="@ClientsLabel(draft.TargetSelector)" /> }
+                    @if ((preview.Review?.Proposed ?? prepared.Draft) is { } draft) { <PolicyDefinitionView Draft="draft" TenantName="@TenantName(draft.TargetSelector.TenantId)" PrincipalName="@PrincipalName(draft.PrincipalSelector)" ClientNames="@ClientsLabel(draft.TargetSelector)" PreviousLimits="preview.Review?.Saved?.Constraints" /> }
                     else if (_selected is { } current) { <PolicyDefinitionView Draft="@ToDraft(current)" TenantName="@TenantName(current.TargetSelector.TenantId)" PrincipalName="@PrincipalName(current.PrincipalSelector)" ClientNames="@ClientsLabel(current.TargetSelector)" /> }
                     @if (preview.Review is { } review)
                     {

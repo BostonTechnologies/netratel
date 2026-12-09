@@ -15,6 +15,7 @@ public static partial class ReceiverWireValidation
     public const string PresentationCreatePath = "/api/v1/integrations/netratel/incidents";
     public const string TemplateCataloguePath = "/api/v1/integrations/netratel/incident-templates";
     public const string AlertTemplateCatalogueQuery = "?contextVersion=" + AutomationTrace.Contracts.AutomationTraceContract.AlertContextVersion;
+    public const string PrimaryTemplateCatalogueQuery = AlertTemplateCatalogueQuery + "&primaryMessage=true";
     public const string TemplatePreviewPath = "/api/v1/integrations/netratel/incident-templates/preview";
     public const long MinimumRetention = 7_776_000;
     public const long MaximumReplay = 2_592_000;

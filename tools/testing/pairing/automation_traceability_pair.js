@@ -156,6 +156,9 @@ async function rendered(h, ids) {
         await login(incident, rd); await incident.goto(rd.web + `/incidents/${ids.incidentId}`);
         await expect(incident.getByTestId('app-main-content')).toHaveAttribute('data-interactive', 'true');
         const automationTab = incident.getByRole('tab', { name: 'Automation', exact: true });
+        const messages = incident.getByRole('tabpanel', { name: 'Messages', exact: true });
+        await expect(messages.getByRole('button', { name: 'Staff automation report and source links' })).toBeVisible();
+        await expect(messages.frameLocator('iframe').getByText('1 of 1 targets failed', { exact: false })).toBeVisible();
         await automationTab.click();
         await expect(automationTab).toHaveAttribute('aria-selected', 'true');
         const editor = await context.newPage(); editor.setDefaultTimeout(30000);
@@ -167,6 +170,7 @@ async function rendered(h, ids) {
         await expect(fields.getByLabel('Use RatelDesk incident template', { exact: true })).toBeChecked();
         const preview = fields.getByRole('button', { name: 'Preview report', exact: true });
         await preview.focus(); await expect(preview).toBeFocused(); await editor.keyboard.press('Enter');
+        await expect(editor.getByText('Primary incident description · Messages', { exact: true })).toBeVisible();
         await expect(fields.frameLocator('iframe').getByText('5 of 5 targets failed', { exact: false }).first()).toBeVisible();
         const history = await context.newPage(); history.setDefaultTimeout(30000);
         await history.goto(nr.web + `/flows?tenantId=${ids.tenant}&run=${ids.flowRunId}`);

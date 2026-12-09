@@ -1,0 +1,48 @@
+@using NetRatel.Web.Services.OperatorPolicy
+
+<div class="policy-limit-input">
+    <div class="policy-limit-value">
+        <MudNumericField T="int?" Label="@Field.Label" Value="@(Value / _unit.Scale)" ValueChanged="ChangeAsync"
+                         Min="1" Max="@(int.MaxValue / _unit.Scale)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                         Disabled="Disabled" />
+        @if (Field.Units.Count > 1)
+        {
+            <MudSelect T="PolicyLimitUnit" Label="Unit" aria-label="@($"{Field.Label} unit")" Value="_unit"
+                       ToStringFunc="@(unit => unit?.Label ?? string.Empty)" ValueChanged="SelectUnit" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="Disabled">
+                @foreach (var unit in Field.Units)
+                {
+                    <MudSelectItem T="PolicyLimitUnit" Value="unit" Disabled="@(Value is { } value && value % unit.Scale != 0)">@unit.Label</MudSelectItem>
+                }
+            </MudSelect>
+        }
+    </div>
+    <MudText Typo="Typo.caption">@Field.Help</MudText>
+    <MudText Typo="Typo.caption" Class="policy-limit-detail">@(Value is { } configured ? Field.Format(configured) : UnsetText)</MudText>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PolicyLimitField Field { get; set; } = default!;
+    [Parameter] public int? Value { get; set; }
+    [Parameter] public EventCallback<int?> ValueChanged { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? UnsetText { get; set; }
+    private PolicyLimitUnit _unit = default!;
+    private PolicyLimitField? _previousField;
+
+    protected override void OnParametersSet()
+    {
+        if (_previousField != Field || Value is { } value && value % _unit.Scale != 0)
+        {
+            _unit = Field.ExactUnit(Value);
+            _previousField = Field;
+        }
+    }
+
+    private void SelectUnit(PolicyLimitUnit unit)
+    {
+        if (!Disabled && (Value is null || Value.Value % unit.Scale == 0)) _unit = unit;
+    }
+
+    private Task ChangeAsync(int? value) => Disabled || value is < 1 || value > int.MaxValue / _unit.Scale
+        ? Task.CompletedTask : ValueChanged.InvokeAsync(value * _unit.Scale);
+}
