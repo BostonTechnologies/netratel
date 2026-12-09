@@ -1,6 +1,6 @@
 // Presentation only: the report remains in its existing script-disabled sandbox.
-function reportStyles() {
-    const theme = getComputedStyle(document.body);
+function reportStyles(frame) {
+    const theme = getComputedStyle(frame.closest('dialog') ?? document.body);
     const css = (name, fallback) => (theme.getPropertyValue(name).trim() || fallback).replaceAll('<', '\\3c ');
     return `
         body { margin: 0; padding: 14px; font: 13px/1.5 ${css('--mud-typography-default-family', 'system-ui, sans-serif')};
@@ -19,19 +19,21 @@ function reportStyles() {
 }
 
 export function bindReport(frame, html) {
-    let scheduled = 0, previousStyles;
+    let scheduled = 0, previousStyles, renderedHtml;
     const dispose = () => { observer.disconnect(); cancelAnimationFrame(scheduled); };
     const render = () => {
         scheduled = 0;
         if (!frame.isConnected) { dispose(); return; }
-        const styles = reportStyles();
-        if (styles === previousStyles) return;
-        previousStyles = styles;
-        const report = new DOMParser().parseFromString(html, 'text/html');
-        const style = report.createElement('style');
-        style.textContent = styles;
-        report.head.prepend(style);
-        frame.srcdoc = '<!doctype html>' + report.documentElement.outerHTML;
+        const styles = reportStyles(frame);
+        if (styles !== previousStyles) {
+            previousStyles = styles;
+            const report = new DOMParser().parseFromString(html, 'text/html');
+            const style = report.createElement('style');
+            style.textContent = styles;
+            report.head.prepend(style);
+            renderedHtml = '<!doctype html>' + report.documentElement.outerHTML;
+        }
+        if (frame.srcdoc !== renderedHtml) frame.srcdoc = renderedHtml;
     };
     // MudBlazor replaces theme style text; custom palettes can also change root variables.
     const observer = new MutationObserver(() => {
@@ -39,6 +41,7 @@ export function bindReport(frame, html) {
     });
     observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
         attributes: true, attributeFilter: ['class', 'style', 'data-netratel-theme'] });
+    observer.observe(frame, { attributes: true, attributeFilter: ['srcdoc'] });
     render();
     return { dispose };
 }

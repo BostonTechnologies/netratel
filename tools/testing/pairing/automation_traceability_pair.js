@@ -199,14 +199,18 @@ async function rendered(h, ids) {
             if (surface.name === 'template') {
               await expect(preview).toBeEnabled();
               expect(await preview.evaluate(element => parseFloat(getComputedStyle(element).borderTopWidth))).toBeGreaterThan(0);
-              const surfaceColor = await reportDialog.evaluate(element => getComputedStyle(element).backgroundColor);
-              await expect(staffPreview.locator('body')).toHaveCSS('background-color', surfaceColor);
-              const dividerColor = await reportDialog.evaluate(element => getComputedStyle(element).borderTopColor);
-              await expect(staffPreview.locator('td').first()).toHaveCSS('border-top-color', dividerColor);
               await reportDialog.locator(staffFrame).scrollIntoViewIfNeeded();
               const summary = staffPreview.getByText('5 of 5 targets failed', { exact: false }).first();
               await summary.scrollIntoViewIfNeeded();
               await expect(summary).toBeInViewport();
+              await expect.poll(async () => {
+                const surface = await reportDialog.evaluate(element => getComputedStyle(element).backgroundColor);
+                return await staffPreview.locator('body').evaluate(element => getComputedStyle(element).backgroundColor) === surface;
+              }).toBe(true);
+              await expect.poll(async () => {
+                const divider = await reportDialog.evaluate(element => getComputedStyle(element).borderTopColor);
+                return await staffPreview.locator('td').first().evaluate(element => getComputedStyle(element).borderTopColor) === divider;
+              }).toBe(true);
             } else {
               const native = surface.name !== 'rateldesk';
               const region = page.getByRole('region', { name: native ? 'Related automation resources' : 'Automation reports', exact: true });
