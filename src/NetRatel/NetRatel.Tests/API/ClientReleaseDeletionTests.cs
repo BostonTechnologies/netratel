@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
 using NetRatel.Shared.Contracts;
@@ -489,18 +490,35 @@ public sealed class ClientReleaseDeletionTests(PostgreSqlPersistenceFixture post
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(Version, "fixture", default,
             expectedInventoryToken: original.InventoryToken));
 
-        var evidence = Observed(client, Version);
-        db.ClientConnectionOwners.Add(evidence);
-        await db.SaveChangesAsync();
+        await using var presenceServices = new ServiceCollection().AddDbContext<OrchestratorDbContext>(options =>
+            options.UseNpgsql(db.Database.GetConnectionString())).BuildServiceProvider();
+        var clock = TimeProvider.System;
+        var owners = new ClientConnectionEpochStore(presenceServices.GetRequiredService<IServiceScopeFactory>(), clock,
+            new OwnershipPolicy(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(10)));
+        await ObserveAsync(Version, retire: true);
         var installed = Assert.Single((await service.PreviewAsync(Version, default)).Dependencies!);
         Assert.Equal("client_version_installed", installed.Code);
         Assert.Equal("last_known", installed.State);
         Assert.NotNull(installed.EvidenceAtUtc);
         Assert.True(File.Exists(Path.Combine(_root, "linux-x64", Version, "archive.zip")));
 
-        evidence.MetadataJson = JsonSerializer.Serialize(new PresenceMetadata("2.0.0", [], null));
-        await db.SaveChangesAsync();
+        await ObserveAsync("2.0.0", retire: false);
         Assert.Equal("Deleted", (await service.DeleteAsync(Version, "fixture", default, expectedInventoryToken: original.InventoryToken)).State);
+
+        async Task ObserveAsync(string version, bool retire)
+        {
+            var key = new ClientKey(tenant.Id, client.Id);
+            var received = clock.GetUtcNow();
+            var ct = TestContext.Current.CancellationToken;
+            var reserved = await owners.ReserveAsync(new(key, Guid.NewGuid(), Guid.NewGuid(), 0, received,
+                received.AddSeconds(30), received.AddMinutes(10), new(version, [], null)), ct);
+            Assert.Equal(OwnershipDisposition.Accepted, reserved.Disposition);
+            var claim = Assert.IsType<Reservation>(reserved.Reservation);
+            Assert.Equal(OwnershipDisposition.Accepted,
+                (await owners.CommitAsync(claim, new(claim.Owner, 1, clock.GetUtcNow()), ct)).Disposition);
+            if (retire) Assert.Equal(OwnershipDisposition.Accepted,
+                (await owners.RetireAsync(claim.Owner, RetirementReason.ExplicitClose, null, ct)).Disposition);
+        }
     }
 
     [Fact]
