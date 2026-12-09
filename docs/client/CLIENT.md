@@ -634,6 +634,14 @@ exit status and protected state receipt, and remove only that owned deployment
 task afterwards. The archive is protected by release checksum and publication
 attestation; this entry point does not claim an Authenticode signature.
 
+### Single-file extraction cache after an update
+
+Native Windows and systemd Linux clients reconcile the .NET extraction cache after the updater records acceptance and the client has a matching gateway readiness receipt. The running executable and the previous executable recorded by the updater identify which bundle directories to retain. The client resolves the cache from the running apphost, including an absolute custom `DOTNET_BUNDLE_EXTRACT_BASE_DIR`.
+
+Cleanup touches complete `NetRatel.Client` extraction directories on a protected local filesystem. Active file claims, unrecognized cache identities, linked paths and inaccessible files defer reclamation. Logs report removed directories and allocated bytes. An interrupted cleanup can resume from its accepted receipt. A failed upgrade leaves the cache available for recovery.
+
+Linux musl, macOS, console and container installations use their existing external upgrade lifecycle. Cache reconciliation through native update acceptance applies only to the managed Linux and Windows services.
+
 ### Repair an older installed Linux updater
 
 An installation from beta.35 or beta.36 can retain an updater that calls

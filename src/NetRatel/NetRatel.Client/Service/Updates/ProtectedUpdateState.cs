@@ -32,10 +32,15 @@ internal static class ProtectedUpdateState
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    public static bool IsProtectedFile(string path, bool protectContainingDirectory = false)
+    public static bool IsProtectedFile(string path, bool protectContainingDirectory = false) =>
+        Path.IsPathFullyQualified(path) && File.Exists(path) && IsProtected(new FileInfo(path), protectContainingDirectory);
+
+    internal static bool IsProtectedDirectory(string path) =>
+        Path.IsPathFullyQualified(path) && Directory.Exists(path) && IsProtected(new DirectoryInfo(path), true);
+
+    private static bool IsProtected(FileSystemInfo path, bool protectContainingDirectory)
     {
-        if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) return false;
-        for (FileSystemInfo? entry = new FileInfo(path); entry is not null; entry = entry is FileInfo file ? file.Directory : ((DirectoryInfo)entry).Parent)
+        for (FileSystemInfo? entry = path; entry is not null; entry = entry is FileInfo file ? file.Directory : ((DirectoryInfo)entry).Parent)
         {
             if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) return false;
             if (OperatingSystem.IsWindows())
@@ -50,7 +55,8 @@ internal static class ProtectedUpdateState
                 {
                     if (new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl is null)
                         return false;
-                    if (entry.FullName == Path.GetDirectoryName(path)) writes |= FileSystemRights.Write;
+                    if (entry.FullName == (path is DirectoryInfo ? path.FullName : Path.GetDirectoryName(path.FullName)))
+                        writes |= FileSystemRights.Write;
                 }
                 if (entry is FileInfo) writes |= FileSystemRights.Write;
                 foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
