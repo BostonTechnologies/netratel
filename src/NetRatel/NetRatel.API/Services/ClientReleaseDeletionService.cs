@@ -5,6 +5,8 @@ using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.API.Services.AgentDirectory;
+using NetRatel.API.Models;
 using NuGet.Versioning;
 
 namespace NetRatel.API.Services;
@@ -55,7 +57,8 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
             .Concat(Runtimes.Where(r => Directory.Exists(PackagePath(r, version)))).Distinct().Order().ToArray();
         foreach (var runtime in runtimes) ValidateRuntime(runtime);
         var paths = Paths(version, runtimes, imports.Select(x => x.Id).ToArray(), uploads.Select(x => x.Id).ToArray()).ToArray();
-        var blockers = await BlockersAsync(version, releases, imports, runtimes, ct);
+        var clientDependencies = await ClientDependenciesAsync(version, ct);
+        var blockers = await BlockersAsync(version, releases, imports, runtimes, clientDependencies, ct);
         blockers.AddRange(uploadBlockers);
         long bytes = 0;
         foreach (var path in paths)
@@ -84,10 +87,11 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
             suppressed = receipt?.Suppressed
         }))));
         return new(version, runtimes, imports.Select(x => x.Id).ToArray(), releases.Select(x => x.PublicId).ToArray(),
-            bytes, blockers.Distinct().ToArray(), history, uploads.Select(x => x.Id).ToArray(), await DependenciesAsync(version, ct), inventoryToken);
+            bytes, blockers.Distinct().ToArray(), history, uploads.Select(x => x.Id).ToArray(), [.. await DependenciesAsync(version, ct), .. clientDependencies], inventoryToken);
     }
 
-    public async Task<ClientReleaseDeletionStatus> DeleteAsync(string version, string requestedBy, CancellationToken ct, bool disableAllRuntimes = false, string? expectedInventoryToken = null)
+    public async Task<ClientReleaseDeletionStatus> DeleteAsync(string version, string requestedBy, CancellationToken ct, bool disableAllRuntimes = false, string? expectedInventoryToken = null,
+        Func<CancellationToken, Task>? ensureEligible = null)
     {
         ValidateVersion(version);
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
@@ -96,16 +100,20 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
             // All package consumers lock the admission fence before persisting work. PostgreSQL
             // dependency table locks also cover concurrent tenant-policy edits and old writers.
             if (db.Database.IsNpgsql())
-                await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"ClientUpdateReleases\", \"ClientUpdateAttempts\", \"ClientReleaseImportOperations\", \"ClientInstallGrants\", \"Tenants\", \"ClientArtifactDownloadLeases\" IN SHARE ROW EXCLUSIVE MODE", ct);
+                await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"ClientUpdateReleases\", \"ClientUpdateAttempts\", \"ClientReleaseImportOperations\", \"ClientInstallGrants\", \"Tenants\", \"ClientArtifactDownloadLeases\", \"Agents\", \"ClientConnectionOwners\" IN SHARE ROW EXCLUSIVE MODE", ct);
             var receipt = await db.ClientReleaseDeletionReceipts.SingleOrDefaultAsync(x => x.Version == version, ct);
             if (receipt?.State == "Deleted" && receipt.Suppressed) return Status(receipt);
             if (receipt is null || !receipt.Suppressed)
             {
+                if (ensureEligible is not null) await ensureEligible(ct);
                 if (expectedInventoryToken is not null && !string.Equals(expectedInventoryToken,
                     (await PreviewAsync(version, ct)).InventoryToken, StringComparison.Ordinal))
                     throw new InvalidOperationException("Local inventory changed after this preview. Refresh and review the current packages before deleting; newly imported content was retained.");
                 if (disableAllRuntimes)
                 {
+                    if (await db.ClientUpdateReleases.AnyAsync(x => x.Version == version && x.Enabled, ct) &&
+                        await db.Tenants.AnyAsync(x => x.AutoUpdate, ct))
+                        throw new InvalidOperationException("An active rollout can use this enabled version. Review tenant rollout policies and disable its runtimes before deleting.");
                     foreach (var release in await db.ClientUpdateReleases.Where(x => x.Version == version && x.Enabled).ToListAsync(ct))
                     {
                         release.Enabled = false; release.DisabledAtUtc = clock.GetUtcNow(); release.DisabledBy = requestedBy;
@@ -161,10 +169,11 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
             ValidateVersion(plan.Version);
             if (plan.Version != version) throw new InvalidDataException("The cleanup journal version differs from its receipt.");
             if (db.Database.IsNpgsql())
-                await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"ClientUpdateReleases\", \"ClientUpdateAttempts\", \"ClientReleaseImportOperations\", \"ClientInstallGrants\", \"Tenants\", \"ClientArtifactDownloadLeases\" IN SHARE ROW EXCLUSIVE MODE", ct);
+                await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"ClientUpdateReleases\", \"ClientUpdateAttempts\", \"ClientReleaseImportOperations\", \"ClientInstallGrants\", \"Tenants\", \"ClientArtifactDownloadLeases\", \"Agents\", \"ClientConnectionOwners\" IN SHARE ROW EXCLUSIVE MODE", ct);
             var releases = await db.ClientUpdateReleases.Where(x => x.Version == version).ToListAsync(ct);
             var imports = await db.ClientReleaseImportOperations.Include(x => x.Assets).Where(x => x.Version == version).ToListAsync(ct);
-            var blockers = await BlockersAsync(version, releases, imports, plan.RuntimeIds, ct);
+            var clientDependencies = await ClientDependenciesAsync(version, ct);
+            var blockers = await BlockersAsync(version, releases, imports, plan.RuntimeIds, clientDependencies, ct);
             if (blockers.Count != 0) throw new InvalidOperationException(string.Join(" ", blockers));
             foreach (var id in plan.UploadStagingIds ?? [])
             {
@@ -194,7 +203,12 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
             db.ClientReleaseImportOperations.RemoveRange(imports);
             db.ClientArtifactDownloadLeases.RemoveRange(await db.ClientArtifactDownloadLeases
                 .Where(x => x.Version == version).ToListAsync(ct));
-            receipt.PlanJson = JsonSerializer.Serialize(plan with { ReclaimedBytes = plan.ReclaimedBytes + removedBytes });
+            // A process can stop after unlinking files and before persisting progress.
+            // The fenced plan's measured bytes include those already removed on an earlier attempt.
+            receipt.PlanJson = JsonSerializer.Serialize(plan with
+            {
+                ReclaimedBytes = Math.Max(plan.ReclaimableBytes, plan.ReclaimedBytes + removedBytes)
+            });
             receipt.State = "Deleted";
             receipt.Error = null;
             receipt.UpdatedAtUtc = clock.GetUtcNow();
@@ -236,7 +250,8 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
     }
 
     public async Task<IReadOnlyList<ClientReleaseBatchResult>> DeleteBatchAsync(string[] versions, string actor,
-        bool disableAllRuntimes, CancellationToken ct, IReadOnlyDictionary<string, string>? inventoryTokens = null)
+        bool disableAllRuntimes, CancellationToken ct, IReadOnlyDictionary<string, string>? inventoryTokens = null,
+        Func<string, CancellationToken, Task>? ensureEligible = null)
     {
         ValidateBatch(versions);
         var results = new List<ClientReleaseBatchResult>();
@@ -245,7 +260,8 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
             ct.ThrowIfCancellationRequested();
             try
             {
-                var receipt = await DeleteAsync(version, actor, ct, disableAllRuntimes, inventoryTokens?.GetValueOrDefault(version));
+                var receipt = await DeleteAsync(version, actor, ct, disableAllRuntimes, inventoryTokens?.GetValueOrDefault(version),
+                    ensureEligible is null ? null : verify => ensureEligible(version, verify));
                 results.Add(new(version, receipt.State, receipt.Error, receipt));
             }
             catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or IOException or DbUpdateException)
@@ -286,7 +302,8 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
         var agent = await db.Agents.IgnoreQueryFilters().SingleOrDefaultAsync(x => x.Id == attempt.AgentId && x.TenantId == attempt.TenantId, ct);
         if (agent is null || agent.DeletedAtUtc == null || agent.RevokedAtUtc == null || agent.IsEnabled || agent.Status != AgentStatus.Disabled)
             throw new InvalidOperationException("This client is not decommissioned. Complete its real update/recovery in Activity, or deliberately decommission it in Clients before retiring this authority.");
-        if (attempt.State > ClientUpdateAttemptState.GatewayReadmitted && attempt.State != ClientUpdateAttemptState.RollbackUnverified)
+        if (attempt.State > ClientUpdateAttemptState.GatewayReadmitted && attempt.State != ClientUpdateAttemptState.RollbackUnverified &&
+            attempt.ReconciliationState != "accepted_authority_conflict")
             throw new InvalidOperationException("This attempt is already terminal; retain its recorded result.");
         attempt.RetiredAtUtc = clock.GetUtcNow(); attempt.RetiredBy = actor;
         attempt.RetirementReason = reason.Trim();
@@ -321,7 +338,8 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
         foreach (var grant in await BoundedAsync(db.ClientInstallGrants.AsNoTracking().Where(x => x.ArtifactVersion == version && x.RevokedAtUtc == null && x.ExpiresAtUtc > now).OrderBy(x => x.Id)))
             details.Add(new("install_grant", "An unexpired install link references this package.", "Revoke install link", grant.RuntimeId, grant.Id, grant.TenantId, EvidenceAtUtc: grant.ExpiresAtUtc, CanResolve: true));
         foreach (var attempt in await BoundedAsync(db.ClientUpdateAttempts.AsNoTracking().Where(x => (x.TargetVersion == version || x.FromVersion == version) &&
-            (x.State <= ClientUpdateAttemptState.GatewayReadmitted || x.State == ClientUpdateAttemptState.RollbackUnverified) && x.RetiredAtUtc == null).OrderBy(x => x.Id)))
+            (x.State <= ClientUpdateAttemptState.GatewayReadmitted || x.State == ClientUpdateAttemptState.RollbackUnverified ||
+             x.ReconciliationState == "accepted_authority_conflict") && x.RetiredAtUtc == null).OrderBy(x => x.Id)))
         {
             var retiredClient = await db.Agents.IgnoreQueryFilters().AsNoTracking().AnyAsync(x => x.Id == attempt.AgentId &&
                 x.TenantId == attempt.TenantId && x.DeletedAtUtc != null && x.RevokedAtUtc != null && !x.IsEnabled && x.Status == AgentStatus.Disabled, ct);
@@ -332,6 +350,52 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
                 attempt.TargetVersion == version && attempt.FromVersion == version ? "Target and rollback source" : attempt.TargetVersion == version ? "Target version" : "Rollback source version", retiredClient));
         }
         return details.ToArray();
+    }
+
+    private async Task<ClientReleaseDeletionBlocker[]> ClientDependenciesAsync(string version, CancellationToken ct)
+    {
+        const int limit = 100;
+        var now = clock.GetUtcNow();
+        var accepted = db.ClientUpdateAttempts.AsNoTracking()
+            .Where(attempt => attempt.State == ClientUpdateAttemptState.Accepted && attempt.RetiredAtUtc == null &&
+                attempt.ReconciliationState == null);
+        var previous = await accepted.Where(attempt => attempt.FromVersion == version &&
+            !accepted.Any(newer => newer.TenantId == attempt.TenantId && newer.AgentId == attempt.AgentId && newer.Id > attempt.Id))
+            .Select(attempt => new { attempt.TenantId, attempt.AgentId, attempt.TargetVersion, attempt.RuntimeId, attempt.PublicId })
+            .ToDictionaryAsync(attempt => (attempt.TenantId, attempt.AgentId), ct);
+        var clients = from agent in db.Agents.AsNoTracking()
+                      join owner in db.ClientConnectionOwners.AsNoTracking()
+                          on new { agent.TenantId, AgentId = agent.Id } equals new { owner.TenantId, owner.AgentId } into owners
+                      from owner in owners.DefaultIfEmpty()
+                      orderby agent.TenantId, agent.Id
+                      select new { agent.TenantId, agent.Id, Owner = owner };
+        var blockers = new List<ClientReleaseDeletionBlocker>();
+        await foreach (var client in clients.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            var evidence = ClientVersionEvidence.Read(client.Owner, now);
+            if (evidence.Version is null || string.Equals(evidence.Version, version, StringComparison.OrdinalIgnoreCase))
+            {
+                blockers.Add(new(evidence.Version is null ? "client_version_unknown" : "client_version_installed",
+                    evidence.Version is null ? "No authenticated installed version is available for this client." :
+                        "The client's current or last-known installed version matches this release.",
+                    "Check the client's authenticated presence or decommission the retired client.",
+                    TenantId: client.TenantId, AgentId: client.Id, State: evidence.State, EvidenceAtUtc: evidence.ObservedAtUtc,
+                    VersionRole: evidence.Version));
+            }
+            else if (previous.TryGetValue((client.TenantId, client.Id), out var fallback) &&
+                string.Equals(fallback.TargetVersion, evidence.Version, StringComparison.OrdinalIgnoreCase))
+            {
+                blockers.Add(new("client_rollback_version", "The last accepted upgrade can roll back to this version.",
+                    "Retain the rollback package until a newer upgrade is accepted.", fallback.RuntimeId, fallback.PublicId,
+                    client.TenantId, client.Id, evidence.State, evidence.ObservedAtUtc, version));
+            }
+
+            if (blockers.Count <= limit) continue;
+            blockers[limit] = new("additional_client_dependencies", "Additional client dependencies remain.",
+                "Use tenant and client discovery to inspect version evidence.");
+            break;
+        }
+        return blockers.ToArray();
     }
 
     public async Task<IReadOnlyList<string>> StagedVersionsAsync(CancellationToken ct)
@@ -360,9 +424,11 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
     }
 
     private async Task<List<string>> BlockersAsync(string version, List<ClientUpdateReleaseRecord> releases,
-        List<ClientReleaseImportOperation> imports, string[] runtimes, CancellationToken ct)
+        List<ClientReleaseImportOperation> imports, string[] runtimes, ClientReleaseDeletionBlocker[] clientDependencies, CancellationToken ct)
     {
         var blockers = new List<string>();
+        if (clientDependencies.Length > 0)
+            blockers.Add("Installed, unknown, or rollback client versions require this package. Review the client version evidence.");
         var now = clock.GetUtcNow();
         if (releases.Any(x => x.Enabled)) blockers.Add("Disable every runtime release for this version before deletion.");
         if (imports.Any(x => x.State <= ClientReleaseImportState.Importing || x.LeaseUntilUtc > now))
@@ -370,7 +436,8 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
         if (await db.ClientArtifactDownloadLeases.AnyAsync(x => x.Version == version && x.ExpiresAtUtc > now, ct))
             blockers.Add("An archive download lease or upload staging lease is active; wait for it to finish before deletion.");
         if (await db.ClientUpdateAttempts.AnyAsync(x => (x.TargetVersion == version || x.FromVersion == version) &&
-            (x.State <= ClientUpdateAttemptState.GatewayReadmitted || x.State == ClientUpdateAttemptState.RollbackUnverified) && x.RetiredAtUtc == null, ct))
+            (x.State <= ClientUpdateAttemptState.GatewayReadmitted || x.State == ClientUpdateAttemptState.RollbackUnverified ||
+             x.ReconciliationState == "accepted_authority_conflict") && x.RetiredAtUtc == null, ct))
             blockers.Add("An update or unverified rollback depends on this version; finish recovery before deletion.");
         var pins = await db.Tenants.AsNoTracking().Where(x => x.AutoUpdateTargetVersion == version).OrderBy(x => x.Id).Select(x => x.Name).Take(100).ToListAsync(ct);
         if (pins.Count != 0) blockers.Add($"Tenant rollout pins still reference this version: {string.Join(", ", pins)}.");
@@ -451,6 +518,22 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
         }
         catch (JsonException) { return null; }
     }
+    internal long ArchiveLength(ClientArtifactSummaryDto package)
+    {
+        if (!Runtimes.Contains(package.Rid) || !IsCanonicalVersion(package.Version) ||
+            string.IsNullOrWhiteSpace(package.FileName) || Path.GetFileName(package.FileName) != package.FileName)
+            return -1;
+        var path = Path.Combine(PackagePath(package.Rid, package.Version), package.FileName);
+        try
+        {
+            ValidateOwnedTree(path);
+            var file = new FileInfo(path);
+            return file.Exists ? file.Length : -1;
+        }
+        catch (IOException) { return -1; }
+        catch (UnauthorizedAccessException) { return -1; }
+    }
+
     private string PackagePath(string runtime, string version) => Path.Combine(Root, runtime, version);
     private static long Size(string path) => Directory.Exists(path)
         ? Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length)
@@ -478,9 +561,12 @@ public sealed class ClientReleaseDeletionService(OrchestratorDbContext db,
     }
     private static void ValidateVersion(string version)
     {
-        if (!NuGetVersion.TryParse(version, out var parsed) || parsed.ToNormalizedString() != version)
+        if (!IsCanonicalVersion(version))
             throw new ArgumentException("Version must be a canonical semantic version.", nameof(version));
     }
+    internal static bool IsCanonicalVersion(string? version) =>
+        NuGetVersion.TryParse(version, out var parsed) && parsed.ToNormalizedString() == version;
+
     private static void ValidateRuntime(string runtime)
     {
         if (!Runtimes.Contains(runtime)) throw new IOException("Cleanup contains an unsupported runtime identifier.");

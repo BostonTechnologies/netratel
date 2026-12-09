@@ -121,6 +121,15 @@ public static class ClientArtifactsEndpoints
         .RequireAuthorization("ClientArtifactsWrite")
         .WithName("ClientArtifacts_RetryImport");
 
+        group.MapGet("imports/{id:guid}/verify", async (Guid id,
+            [FromServices] ClientReleaseManagementService management, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await management.VerifyAsync(id, ct)); }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
+            catch (Exception error) when (error is IOException or InvalidOperationException or ClientArtifactConflictException)
+            { return Results.Conflict(new { message = "The imported archive or its manifest could not be verified." }); }
+        }).RequireAuthorization("ArtifactPublisher");
+
         group.MapPost("imports/{id:guid}/publish", async (
             Guid id, ClientReleasePublishRequest request, HttpContext context,
             [FromServices] ClientReleaseImportService imports, CancellationToken ct) =>

@@ -13,8 +13,8 @@ namespace NetRatel.Tests.Mcp;
 public sealed class McpCatalogDiscoveryTests
 {
     [Theory]
-    [InlineData(NetRatelMcpTransport.StreamableHttp, "dev", 31, "d482009a155780df1e38dde14e1d034416fbae1c0b9a06b2c4ff7112f8b86d14")]
-    [InlineData(NetRatelMcpTransport.Stdio, "prod", 37, "3390653db5ead64fa5bd7d29f32bfe7a10c55bdce33cdfc2679c25d0a484027c")]
+    [InlineData(NetRatelMcpTransport.StreamableHttp, "dev", 32, "0b9e5da6214d694d701b5d530439d7fc835c4bcde7ef8947ab436902bd0e83ff")]
+    [InlineData(NetRatelMcpTransport.Stdio, "prod", 38, "360ce7fd8d05c1c1202915b4e60543258d7e56dcef558fa07514cf82521b86d1")]
     public void Factory_preserves_frozen_schema_bytes_for_selected_surfaces(
         NetRatelMcpTransport transport, string instance, int count, string expectedDigest)
     {
@@ -64,6 +64,25 @@ public sealed class McpCatalogDiscoveryTests
             File.WriteAllText(Path.Combine(export, transport + ".sha256"), digest + "\n");
         }
         Assert.Equal(expectedDigest, digest);
+    }
+
+    [Fact]
+    public void ClientReleaseOperationsUseIdenticalTypedInstanceAuthorizationInBothTransports()
+    {
+        var http = NetRatelMcpToolDefinitions.CreateForHttp("prod").Single(x => x.ProtocolTool.Name == "netratel_client_releases").ProtocolTool;
+        var stdio = NetRatelMcpToolDefinitions.CreateForStdio(new Dictionary<string, Type>(StringComparer.Ordinal)
+        {
+            ["netratel_config"] = typeof(ReadOnlyTools),
+            ["netratel_remote_support_v2"] = typeof(MutationTools)
+        }, "prod").Single(x => x.ProtocolTool.Name == http.Name).ProtocolTool;
+        Assert.True(JsonElement.DeepEquals(http.InputSchema, stdio.InputSchema));
+        foreach (var descriptor in ManagedOperationCatalog.Operations.Where(x => x.Tool == http.Name))
+        {
+            Assert.True(descriptor.ControlPlane);
+            Assert.Equal("artifact.publish", descriptor.Permission);
+            Assert.Equal(McpOperationAccessScope.Admin, descriptor.Scope);
+            Assert.Equal(descriptor.Mutation, descriptor.DurableConfirmation);
+        }
     }
 
     [Theory]

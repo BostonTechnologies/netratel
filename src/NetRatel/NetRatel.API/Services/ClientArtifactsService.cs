@@ -1057,11 +1057,13 @@ public sealed class ClientArtifactsService : IClientArtifactsService
     private async Task CollectRidSummariesAsync(string rid, string ridDir, List<ClientArtifactSummaryDto> destination, CancellationToken ct)
     {
         var storageRoot = EnsureStorageRoot();
-        if (!IsCanonicalRidDirectory(rid, ridDir, storageRoot)) return;
+        if (!IsCanonicalRidDirectory(rid, ridDir, storageRoot) ||
+            (File.GetAttributes(ridDir) & FileAttributes.ReparsePoint) != 0) return;
 
         foreach (var versionDir in Directory.EnumerateDirectories(ridDir))
         {
             ct.ThrowIfCancellationRequested();
+            if ((File.GetAttributes(versionDir) & FileAttributes.ReparsePoint) != 0) continue;
             var version = Path.GetFileName(versionDir);
             if (string.IsNullOrWhiteSpace(version) ||
                 (!IsLatest(version) && !SemanticVersion.TryParse(version, out _)))
@@ -1070,7 +1072,7 @@ public sealed class ClientArtifactsService : IClientArtifactsService
             }
 
             var metadataPath = Path.Combine(versionDir, "metadata.json");
-            if (!File.Exists(metadataPath))
+            if (!File.Exists(metadataPath) || (File.GetAttributes(metadataPath) & FileAttributes.ReparsePoint) != 0)
             {
                 continue;
             }

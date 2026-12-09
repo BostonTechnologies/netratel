@@ -1,11 +1,9 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Text.Json;
 using NetRatel.API.Gateway;
 using NetRatel.API.Services;
 using NetRatel.API.Services.AgentDirectory;
 using NetRatel.Infrastructure.Persistence;
-using NetRatel.Application.Presence;
 using NetRatel.Shared;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -263,28 +261,28 @@ public static class ClientUpdatesEndpoints
             return Results.Ok(states);
         });
 
-        admin.MapPost("/releases/{releaseId:guid}/enable", async (Guid releaseId, [FromServices] OrchestratorDbContext db,
-            [FromServices] IClientArtifactsService artifacts, [FromServices] ClientUpdateAuthorityService updates, CancellationToken ct) =>
+        admin.MapPost("/releases/{releaseId:guid}/enable", async (Guid releaseId,
+            [FromServices] ClientReleaseManagementService management, CancellationToken ct) =>
         {
-            var release = await db.ClientUpdateReleases.AsNoTracking().SingleOrDefaultAsync(x => x.PublicId == releaseId, ct);
-            if (release is null) return Results.NotFound();
             try
             {
-                var download = await artifacts.DownloadRawAsync(release.RuntimeId, release.Version, ct);
-                await using var content = download.Content;
-                var checksum = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(content, ct));
-                await updates.EnableReleaseAsync(releaseId, checksum, ct);
+                await management.SetEnabledAsync(releaseId, true, string.Empty, ct);
                 return Results.NoContent();
             }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
             catch (Exception e) when (e is InvalidOperationException or IOException)
             { return Results.Conflict(new { message = "The approved local package could not be verified. Refresh its integrity and cleanup state before enabling updates." }); }
         });
 
         admin.MapPost("/releases/{releaseId:guid}/disable", async (Guid releaseId, HttpContext http,
-            ClientUpdateAuthorityService updates, CancellationToken cancellationToken) =>
+            [FromServices] ClientReleaseManagementService management, CancellationToken ct) =>
         {
-            await updates.DisableReleaseAsync(releaseId, http.User.Identity?.Name, cancellationToken).ConfigureAwait(false);
-            return Results.NoContent();
+            try
+            {
+                await management.SetEnabledAsync(releaseId, false, http.User.Identity?.Name, ct);
+                return Results.NoContent();
+            }
+            catch (KeyNotFoundException) { return Results.NotFound(); }
         });
 
         // A release is normally created as part of an artifact upload. This additive repair
@@ -493,12 +491,7 @@ public static class ClientUpdatesEndpoints
             row.AgentIsEnabled,
             row.AgentDeviceInfoJson,
             row.TenantName ?? $"Tenant {row.TenantId}");
-        string? observedVersion = null;
-        if (row.OwnerMetadataJson is not null)
-        {
-            try { observedVersion = JsonSerializer.Deserialize<PresenceMetadata>(row.OwnerMetadataJson)?.AgentVersion; }
-            catch (JsonException) { /* Legacy metadata is not proof of a running version. */ }
-        }
+        var observedVersion = ClientVersionEvidence.ParseVersion(row.OwnerMetadataJson);
         var now = DateTimeOffset.UtcNow;
         return new ClientUpdateHistoryItemDto(
             row.AttemptId,

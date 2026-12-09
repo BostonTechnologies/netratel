@@ -52,3 +52,12 @@ public sealed class ClientReleaseBatchResultModel
     public string? Error { get; set; }
     public ClientReleaseDeletionStatusModel? Receipt { get; set; }
 }
+
+public sealed record ClientReleaseRetentionPolicyModel(int KeepStablePerRuntime, int KeepPrereleasePerRuntime,
+    int MaximumBatchSize, bool ApplyEnabled);
+public sealed record ClientReleaseStorageSummaryModel(long OwnedBytes, long ReclaimableBytes, int CatalogMismatchCount);
+public sealed record ClientReleaseRetentionEntryModel(string Version, string[] RuntimeIds, long OwnedBytes,
+    string[] Reasons, string? InventoryToken, bool Eligible);
+public sealed record ClientReleaseRetentionPreviewModel(ClientReleaseRetentionPolicyModel Policy,
+    ClientReleaseStorageSummaryModel Storage, ClientReleaseRetentionEntryModel[] Items, int Page, bool HasMore);
+public sealed record ClientReleaseRetentionResultModel(ClientReleaseBatchResultModel[] Items, long ReclaimedBytes);
