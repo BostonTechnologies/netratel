@@ -9,7 +9,9 @@ public sealed record GlobalSearchAgentDto(
     string? TenantName,
     string? OperatingSystem,
     string? AgentVersion,
-    bool Enabled);
+    bool Enabled,
+    DateTimeOffset? AgentVersionObservedAtUtc = null,
+    string? AgentVersionState = null);
 
 /// <summary>Current PostgreSQL request result for Global Search.</summary>
 public sealed record GlobalSearchRequestDto(

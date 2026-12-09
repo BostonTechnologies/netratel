@@ -93,7 +93,7 @@ public sealed class ClientUpdateAuthorityService(
 
     public async Task PublishImportedPackAsync(Guid operationId, IReadOnlyList<ClientPackPublishItem> items,
         string publishedBy, bool confirmPrerelease, CancellationToken cancellationToken,
-        bool automatic = false)
+        bool automatic = false, DateTimeOffset? expectedUpdatedAtUtc = null)
     {
         if (items.Count == 0 || items.Select(x => x.Artifact.Rid).Distinct(StringComparer.Ordinal).Count() != items.Count)
             throw new InvalidOperationException("A complete client pack with unique runtimes is required.");
@@ -110,6 +110,8 @@ public sealed class ClientUpdateAuthorityService(
                 .SequenceEqual(items.Select(x => x.Artifact.Rid).OrderBy(x => x, StringComparer.Ordinal)) == false)
             throw new InvalidOperationException("The client pack is not completely imported.");
         if (operation.PublishedAtUtc.HasValue) return;
+        if (expectedUpdatedAtUtc is not null && operation.UpdatedAtUtc != expectedUpdatedAtUtc)
+            throw new InvalidOperationException("The import changed. Review its current status before approval.");
         if (!NuGetVersion.TryParse(operation.Version, out var parsedVersion) ||
             parsedVersion.ToNormalizedString() != operation.Version)
             throw new InvalidOperationException("The imported client pack has an invalid version.");
@@ -634,7 +636,8 @@ public sealed class ClientUpdateAuthorityService(
         return Result(ClientUpdateReportOutcome.Applied, "report_applied");
     }
 
-    public async Task EnableReleaseAsync(Guid releaseId, string verifiedSha256, CancellationToken cancellationToken)
+    public async Task EnableReleaseAsync(Guid releaseId, string verifiedSha256, CancellationToken cancellationToken,
+        long? expectedRevision = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await ClientReleaseDeletionService.LockAdmissionsAsync(db, cancellationToken);
@@ -644,23 +647,33 @@ public sealed class ClientUpdateAuthorityService(
         if (await ClientReleaseDeletionService.IsSuppressedAsync(db, release.Version, cancellationToken) ||
             !string.Equals(release.Sha256, verifiedSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The approved package changed or is suppressed for cleanup. Refresh and verify it before enabling updates.");
+        if (expectedRevision is not null && release.Revision != expectedRevision)
+            throw new InvalidOperationException("The runtime revision changed. Review its current state.");
+        if (release.Enabled) return;
         release.Enabled = true; release.DisabledAtUtc = null; release.DisabledBy = null;
         var revision = await IncrementRevisionAsync(cancellationToken);
+        release.Revision = revision;
         await db.SaveChangesAsync(cancellationToken);
         await NotifyAsync(revision, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         await RefreshCatalogSafelyAsync(cancellationToken);
     }
 
-    public async Task DisableReleaseAsync(Guid releaseId, string? disabledBy, CancellationToken cancellationToken)
+    public async Task DisableReleaseAsync(Guid releaseId, string? disabledBy, CancellationToken cancellationToken,
+        long? expectedRevision = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await ClientReleaseDeletionService.LockAdmissionsAsync(db, cancellationToken).ConfigureAwait(false);
         var release = await db.ClientUpdateReleases.SingleOrDefaultAsync(x => x.PublicId == releaseId, cancellationToken)
             .ConfigureAwait(false) ?? throw new KeyNotFoundException("Release was not found.");
+        if (expectedRevision is not null && release.Revision != expectedRevision)
+            throw new InvalidOperationException("The runtime revision changed. Review its current state.");
+        if (!release.Enabled) return;
         release.Enabled = false;
         release.DisabledAtUtc = timeProvider.GetUtcNow();
         release.DisabledBy = disabledBy;
         var revision = await IncrementRevisionAsync(cancellationToken).ConfigureAwait(false);
+        release.Revision = revision;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await NotifyAsync(revision, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);

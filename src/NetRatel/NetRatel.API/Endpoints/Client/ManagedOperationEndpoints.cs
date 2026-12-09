@@ -73,6 +73,8 @@ public static partial class ManagedOperationEndpoints
             var admitted = await admission.EvaluateAsync(descriptor, request, http, cancellationToken).ConfigureAwait(false);
             if (admitted.FailureCode is { } failure)
                 return Denied(failure);
+            if (descriptor.Tool == ClientReleaseTool)
+                return await ClientReleaseOperationAsync(descriptor, request, confirmed, http, admission, admitted, cancellationToken);
             if (descriptor.DurableConfirmation)
                 return await ConfirmDefinitionMutationAsync(descriptor, request, confirmed, http, admission, admitted, cancellationToken).ConfigureAwait(false);
             if (descriptor.Tool == "netratel_flows" && descriptor.Operation == "delete" && !confirmed)

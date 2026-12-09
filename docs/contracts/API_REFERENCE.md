@@ -299,3 +299,7 @@ uses `POST /api/v1/jobs/{id}/schedule/activate`. The tenant-filtered outcome
 ledger is available at `GET /api/v1/jobs/{id}/schedule/occurrences`.
 See [recurring schedules](../operations/JOBS.md#recurring-schedules) for
 request examples and upgrade behavior.
+
+### Client artifact retention
+
+Under `/api/v1/client-updates/local-releases`, `GET /retention` previews current policy and eligible versions. `POST /retention/apply` takes `{ "confirmed": true, "inventoryTokens": { "<version>": "<preview token>" } }` and returns per-version receipts and reclaimed bytes. `GET /{version}/{rid}/archive` streams the exact archive under a transfer lease. `GET /api/v1/client-artifacts/imports/{id}/verify` checks imported checksums and manifests. These routes require the instance `artifact.publish` permission. See the [MCP and CLI lifecycle guide](../mcp-http/client-release-artifacts.md).

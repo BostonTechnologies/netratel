@@ -90,6 +90,8 @@ internal static partial class NetRatelCli
             "Read cached or live service inventories and control an exact Windows or systemd service. Read inventory before selecting its canonical name and platform."));
         root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_monitoring", "monitoring",
             "Read monitoring data and manage tenant rules, groups, silences and alert occurrences. Read configuration before edits and preserve its revision."));
+        root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_client_releases", "client-releases",
+            "Discover, approve and maintain instance client release artifacts."));
         root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_sensors", "sensors",
             "Read and manage synthetic monitoring sensors, approved targets, polls and retained history."));
         root.AddCommand(BuildManagedOperationsCommand(runtime, globals, "netratel_flows", "flows",

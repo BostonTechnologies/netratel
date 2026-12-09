@@ -36,7 +36,8 @@ public static class McpOperatorClientSearchEndpoints
         [FromServices] OrchestratorDbContext db,
         IMcpOperatorAccessEvaluation access,
         IMcpOperatorSearchAuthorization authorization,
-        [FromQuery] string? q, [FromQuery] int? offset, [FromQuery] int? limit, CancellationToken cancellationToken)
+        [FromQuery] string? q, [FromQuery] int? offset, [FromQuery] int? limit,
+        TimeProvider clock, CancellationToken cancellationToken)
     {
         var admission = Authenticate(Operation, http, environment, m2m, q);
         if (admission.Failure is { } failure) return failure;
@@ -71,9 +72,23 @@ public static class McpOperatorClientSearchEndpoints
                 { TargetProfileInvalid = invalid };
         }).ToArray();
         var decisions = await authorization.EvaluateAsync(requests, cancellationToken).ConfigureAwait(false);
+        var now = clock.GetUtcNow();
         var items = window.Zip(decisions).Select((pair, index) => new { pair.First, pair.Second, Index = index })
             .Where(pair => pair.Second.IsAllowed)
-            .Select(pair => new { Item = GlobalSearchEndpoints.MapAgent(pair.First.Agent), pair.Index }).ToArray();
+            .Select(pair =>
+            {
+                var evidence = ClientVersionEvidence.Read(pair.First.Owner, now);
+                return new
+                {
+                    Item = GlobalSearchEndpoints.MapAgent(pair.First.Agent) with
+                    {
+                        AgentVersion = evidence.Version,
+                        AgentVersionObservedAtUtc = evidence.ObservedAtUtc,
+                        AgentVersionState = evidence.State
+                    },
+                    pair.Index
+                };
+            }).ToArray();
         if (start == 0 && !hasMoreCandidates && candidates.Count > 0 && items.Length == 0)
             return Failure("target_operation_not_authorized", correlation);
         var selected = items.Take(size).ToArray();
@@ -159,11 +174,14 @@ public static class McpOperatorClientSearchEndpoints
         join profile in db.McpOperatorTargetProfiles.AsNoTracking()
             on new { agent.TenantId, AgentId = agent.Id } equals new { profile.TenantId, profile.AgentId } into profiles
         from profile in profiles.DefaultIfEmpty()
+        join owner in db.ClientConnectionOwners.AsNoTracking()
+            on new { agent.TenantId, AgentId = agent.Id } equals new { owner.TenantId, owner.AgentId } into owners
+        from owner in owners.DefaultIfEmpty()
         orderby tenant.Name, agent.Name, agent.Id
         select new ClientSearchCandidate(
             new AgentDirectoryRow(agent.TenantId, agent.Id, agent.Name, agent.IsEnabled, agent.DeviceInfoJson, tenant.Name),
             agent.IsEnabled && agent.Status != AgentStatus.Disabled,
-            profile == null ? null : profile.Classification, profile == null ? null : profile.TagsJson);
+            profile == null ? null : profile.Classification, profile == null ? null : profile.TagsJson, owner);
 
     private static IReadOnlySet<string>? ReadTags(string? json)
     {
@@ -202,6 +220,6 @@ public static class McpOperatorClientSearchEndpoints
     }
 }
 
-internal sealed record ClientSearchCandidate(AgentDirectoryRow Agent, bool Enabled, McpOperatorTargetClassification? Classification, string? TagsJson);
+internal sealed record ClientSearchCandidate(AgentDirectoryRow Agent, bool Enabled, McpOperatorTargetClassification? Classification, string? TagsJson, ClientConnectionOwnerRecord? Owner);
 
 public sealed record McpOperatorTenantDiscovery(int Id, string Name);

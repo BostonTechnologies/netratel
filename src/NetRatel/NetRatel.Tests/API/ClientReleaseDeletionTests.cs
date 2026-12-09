@@ -2,7 +2,10 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Agents;
+using NetRatel.Application.Presence;
+using NetRatel.Shared.Contracts;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
@@ -467,6 +470,103 @@ public sealed class ClientReleaseDeletionTests(PostgreSqlPersistenceFixture post
         Assert.Equal("3.0.301-beta.1", restarted.Items[0].Version);
     }
 
+    [Fact]
+    public async Task ConfirmationRechecksUnknownAndOfflineInstalledVersionsAcrossTenants()
+    {
+        await using var db = new OrchestratorDbContext(_options);
+        await SeedAsync(db);
+        var service = Service(db);
+        var original = await service.PreviewAsync(Version, default);
+        Assert.Empty(original.Blockers);
+
+        var tenant = new Tenant { Id = 81, Name = "Another tenant" };
+        var client = new Agent { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = "Offline client" };
+        db.Tenants.Add(tenant);
+        db.Agents.Add(client);
+        await db.SaveChangesAsync();
+        var unknown = Assert.Single((await service.PreviewAsync(Version, default)).Dependencies!);
+        Assert.Equal("client_version_unknown", unknown.Code);
+        Assert.Equal(tenant.Id, unknown.TenantId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(Version, "fixture", default,
+            expectedInventoryToken: original.InventoryToken));
+
+        await using var presenceServices = new ServiceCollection().AddDbContext<OrchestratorDbContext>(options =>
+            options.UseNpgsql(db.Database.GetConnectionString())).BuildServiceProvider();
+        var clock = TimeProvider.System;
+        var owners = new ClientConnectionEpochStore(presenceServices.GetRequiredService<IServiceScopeFactory>(), clock,
+            new OwnershipPolicy(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(10)));
+        await ObserveAsync(Version, retire: true);
+        var installed = Assert.Single((await service.PreviewAsync(Version, default)).Dependencies!);
+        Assert.Equal("client_version_installed", installed.Code);
+        Assert.Equal("last_known", installed.State);
+        Assert.NotNull(installed.EvidenceAtUtc);
+        Assert.True(File.Exists(Path.Combine(_root, "linux-x64", Version, "archive.zip")));
+
+        await ObserveAsync("2.0.0", retire: false);
+        Assert.Equal("Deleted", (await service.DeleteAsync(Version, "fixture", default, expectedInventoryToken: original.InventoryToken)).State);
+
+        async Task ObserveAsync(string version, bool retire)
+        {
+            var key = new ClientKey(tenant.Id, client.Id);
+            var received = clock.GetUtcNow();
+            var ct = TestContext.Current.CancellationToken;
+            var reserved = await owners.ReserveAsync(new(key, Guid.NewGuid(), Guid.NewGuid(), 0, received,
+                received.AddSeconds(30), received.AddMinutes(10), new(version, [], null)), ct);
+            Assert.Equal(OwnershipDisposition.Accepted, reserved.Disposition);
+            var claim = Assert.IsType<Reservation>(reserved.Reservation);
+            Assert.Equal(OwnershipDisposition.Accepted,
+                (await owners.CommitAsync(claim, new(claim.Owner, 1, clock.GetUtcNow()), ct)).Disposition);
+            if (retire) Assert.Equal(OwnershipDisposition.Accepted,
+                (await owners.RetireAsync(claim.Owner, RetirementReason.ExplicitClose, null, ct)).Disposition);
+        }
+    }
+
+    [Fact]
+    public async Task RetentionKeepsTwoVersionsPerChannelAndUsesTheDeletionReceipt()
+    {
+        await using var db = new OrchestratorDbContext(_options);
+        await SeedAsync(db);
+        foreach (var version in new[] { "1.3.0", "1.4.0", "2.0.0-beta.9", "2.0.0-beta.10", "2.0.0-beta.11" })
+        {
+            var directory = Path.Combine(_root, "linux-x64", version);
+            Directory.CreateDirectory(directory);
+            await File.WriteAllTextAsync(Path.Combine(directory, "metadata.json"), JsonSerializer.Serialize(new
+                { rid = "linux-x64", version, fileName = "archive.zip", sha256 = new string('a', 64), size = 3 }));
+            await File.WriteAllTextAsync(Path.Combine(directory, "archive.zip"), "abc");
+        }
+
+        var options = new RetentionOptions(new() { ApplyEnabled = true });
+        var retention = new ClientReleaseRetentionService(db, Artifacts(db), Service(db), options);
+        var preview = await retention.PreviewAsync(new(), default);
+        var eligible = preview.Items.Where(row => row.Eligible).ToArray();
+        Assert.Equal(["2.0.0-beta.9", Version], eligible.Select(row => row.Version));
+        Assert.Equal(eligible.Sum(row => row.OwnedBytes), preview.Storage.ReclaimableBytes);
+        var intent = new ClientReleaseRetentionIntent(eligible.ToDictionary(row => row.Version, row => row.InventoryToken!));
+        var applied = await retention.ApplyAsync(intent, "fixture-publisher", default);
+        Assert.All(applied.Items, row => Assert.Equal("Deleted", row.Receipt?.State));
+        Assert.Equal(preview.Storage.ReclaimableBytes, applied.ReclaimedBytes);
+        var replay = await retention.ApplyAsync(intent, "fixture-publisher", default);
+        Assert.Equal(applied.Items.Select(item => item.Receipt!.Id), replay.Items.Select(item => item.Receipt!.Id));
+        Assert.Equal(0, (await retention.PreviewAsync(new(), default)).Storage.ReclaimableBytes);
+    }
+
+    private static ClientConnectionOwnerRecord Observed(Agent client, string version)
+    {
+        var now = DateTimeOffset.UtcNow.AddHours(-1);
+        return new()
+        {
+            TenantId = client.TenantId, AgentId = client.Id, Active = false,
+            LastReceivedAtUtc = now, AcceptanceGuardAtUtc = now,
+            MetadataJson = JsonSerializer.Serialize(new PresenceMetadata(version, [], null))
+        };
+    }
+
+    private sealed class RetentionOptions(ClientReleaseRetentionOptions options) : IOptionsSnapshot<ClientReleaseRetentionOptions>
+    {
+        public ClientReleaseRetentionOptions Value => options;
+        public ClientReleaseRetentionOptions Get(string? name) => options;
+    }
+
     private sealed class OfflineCatalog : IGitHubClientReleaseCatalog
     {
         public Task<GitHubClientReleasePage> ListAsync(string channel, int page, bool refresh, CancellationToken ct) => throw new HttpRequestException("fixture offline");
@@ -517,6 +617,7 @@ public sealed class ClientReleaseDeletionTests(PostgreSqlPersistenceFixture post
         {
             var agent = new Agent { Id = Guid.NewGuid(), TenantId = 7, Name = "Fixture" };
             db.Agents.Add(agent);
+            db.ClientConnectionOwners.Add(Observed(agent, "2.0.0"));
             db.ClientUpdateAttempts.Add(new() { PublicId = Guid.NewGuid(), ReleaseId = release.Id, TenantId = 7, AgentId = agent.Id,
                 RuntimeId = release.RuntimeId, FromVersion = "1.2.2", TargetVersion = Version, State = ClientUpdateAttemptState.Accepted,
                 AdmissionNonceHash = new string('b', 64), CreatedAtUtc = DateTimeOffset.UtcNow, UpdatedAtUtc = DateTimeOffset.UtcNow });

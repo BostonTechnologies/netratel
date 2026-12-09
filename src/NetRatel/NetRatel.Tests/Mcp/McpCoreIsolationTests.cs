@@ -172,8 +172,9 @@ public sealed class McpCoreIsolationTests
         var httpToolNames = httpTools.Select(tool => tool.GetProperty("Name").GetString()).ToArray();
         var stdioToolNames = stdioTools.Select(tool => tool.GetProperty("Name").GetString()).ToArray();
 
-        httpToolNames.Should().HaveCount(31).And.NotContain(["netratel_config", "netratel_remote_support_v2", "netratel_connectivity", "netratel_events"]);
-        stdioToolNames.Should().HaveCount(33).And.Contain(["netratel_config", "netratel_remote_support_v2", "netratel_secrets"]);
+        httpToolNames.Should().HaveCount(32).And.Contain("netratel_client_releases")
+            .And.NotContain(["netratel_config", "netratel_remote_support_v2", "netratel_connectivity", "netratel_events"]);
+        stdioToolNames.Should().HaveCount(34).And.Contain(["netratel_config", "netratel_remote_support_v2", "netratel_secrets", "netratel_client_releases"]);
         httpToolNames.Should().Contain(["netratel_services", "netratel_monitoring", "netratel_sensors", "netratel_flows", "netratel_ai", "netratel_software", "netratel_execution_groups", "netratel_job_targets"]);
         stdioToolNames.Should().Contain(["netratel_services", "netratel_monitoring", "netratel_sensors", "netratel_flows", "netratel_ai", "netratel_software", "netratel_execution_groups", "netratel_job_targets"]);
         httpDocument.RootElement.GetProperty("toolCount").GetInt32().Should().Be(httpTools.Length);
@@ -314,7 +315,7 @@ public sealed class McpCoreIsolationTests
             .ToArray();
 
         sharedHttpToolNames.Should().Equal(cataloguedHttpToolNames);
-        sharedHttpToolNames.Should().HaveCount(37).And.Contain(["netratel_sensors", "netratel_software", "netratel_execution_groups", "netratel_job_targets", "netratel_secrets"]);
+        sharedHttpToolNames.Should().HaveCount(38).And.Contain(["netratel_sensors", "netratel_software", "netratel_execution_groups", "netratel_job_targets", "netratel_secrets", "netratel_client_releases"]);
         sharedHttpToolNames.Should().NotContain("netratel_config");
         sharedHttpToolNames.Should().Contain("netratel_remote_support_v2");
         sharedHttpToolNames.Should().Contain("netratel_computer_use");
@@ -366,8 +367,8 @@ public sealed class McpCoreIsolationTests
         var productionTools = NetRatelMcpToolDefinitions.CreateForHttp("prod")
             .ToDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
 
-        tools.Should().HaveCount(36);
-        productionTools.Should().HaveCount(36);
+        tools.Should().HaveCount(37).And.ContainKey("netratel_client_releases");
+        productionTools.Should().HaveCount(37).And.ContainKey("netratel_client_releases");
         tools.Should().ContainKey("netratel_computer_use");
         productionTools.Should().ContainKey("netratel_computer_use");
         tools.Should().ContainKeys("netratel_services", "netratel_monitoring", "netratel_sensors", "netratel_flows", "netratel_ai", "netratel_software", "netratel_execution_groups", "netratel_job_targets", "netratel_secrets");

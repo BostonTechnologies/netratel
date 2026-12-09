@@ -99,3 +99,5 @@ preview and confirmation and durable evidence that the original action never
 dispatched. Clearing also requires `monitoring.clear`. The
 [CLI and MCP guide](../integrations/CLI_AND_MCP.md#rateldesk-destinations-and-incident-delivery-recovery)
 describes the shared request and confirmation fields.
+
+- [Client release artifacts](client-release-artifacts.md) covers trusted imports, instance approval, dependency inspection and reviewed retention.
