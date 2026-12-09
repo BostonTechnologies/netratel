@@ -13,6 +13,7 @@ using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Identity.Branding;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Sensors;
 
 namespace NetRatel.API.Services.Sensors;
@@ -34,6 +35,19 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
 
     public Task<bool> AllowsAsync(ClaimsPrincipal actor, int tenantId, string permission, CancellationToken ct) =>
         access.AuthorizeAsync(actor, permission, tenantId, ct);
+
+    public Task<Guid[]?> ReadScopeAsync(ClaimsPrincipal actor, int tenantId, string permission, AccessResourceKind kind, CancellationToken ct) =>
+        access.GetAuthorizedResourceIdsAsync(actor, permission, tenantId, kind, ct);
+
+    public async Task<Guid[]?> RequireSensorReadAsync(ClaimsPrincipal actor, int tenantId, string permission, Guid? sensorId, CancellationToken ct)
+    {
+        var ids = await ReadScopeAsync(actor, tenantId, permission, AccessResourceKind.Sensor, ct).ConfigureAwait(false);
+        if (tenantId <= 0 || sensorId == Guid.Empty || ids is { Length: 0 } ||
+            sensorId is { } id && ids is not null && !ids.Contains(id) ||
+            !await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId && row.DeletedAtUtc == null, ct).ConfigureAwait(false))
+            throw new SensorAdmissionException("sensor_tenant_permission_required");
+        return ids;
+    }
 
     public async Task RequireAsync(ClaimsPrincipal actor, int tenantId, string permission, CancellationToken ct)
     {

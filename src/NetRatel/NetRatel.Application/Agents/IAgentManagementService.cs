@@ -4,7 +4,11 @@ public sealed record AgentListQuery(
     string? Search,
     bool? IsEnabled,
     int Page,
-    int PageSize);
+    int PageSize)
+{
+    public Guid[]? AuthorizedAgentIds { get; init; }
+    public bool CurrentOnly { get; init; }
+}
 
 public sealed record AgentSummaryDto(
     int TenantId,

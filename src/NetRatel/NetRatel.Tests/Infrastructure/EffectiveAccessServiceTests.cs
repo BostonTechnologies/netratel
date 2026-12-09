@@ -160,6 +160,61 @@ public sealed class EffectiveAccessServiceTests
     }
 
     [Fact]
+    public async Task Resource_permissions_and_profile_pairs_follow_current_direct_and_group_grant_boundaries()
+    {
+        await using var db = CreateDb();
+        const int tenant = 7;
+        const string vendor = "synthetic-vendor";
+        var selected = Guid.NewGuid();
+        var excluded = Guid.NewGuid();
+        var approvedProfile = Guid.NewGuid();
+        var excludedProfile = Guid.NewGuid();
+        db.ApplicationPrincipals.Add(new() { Id = vendor, RequiresResourceAuthorization = true });
+        db.Users.Add(new() { Id = "vendor", UserName = "vendor", PrincipalId = vendor, IsEnabled = true });
+        db.TenantMemberships.Add(new() { TenantId = tenant, PrincipalId = vendor });
+
+        var observer = Role("Scoped observer", NetRatelPermissions.ClientRead, NetRatelPermissions.TerminalAccess,
+            NetRatelPermissions.RunAs, NetRatelPermissions.SecretUse);
+        observer.TenantId = tenant;
+        observer.ResourceScopeJson = Encode([selected, excluded], [approvedProfile]);
+        var group = new AccessGroup { TenantId = tenant, Name = "Synthetic equipment vendors" };
+        var membership = new AccessGroupMembership { GroupId = group.Id, PrincipalId = vendor };
+        db.AccessGroups.Add(group);
+        db.AccessGroupMemberships.Add(membership);
+        db.AccessGroupRoleAssignments.Add(new() { GroupId = group.Id, RoleId = observer.Id, ResourceScopeJson = Encode([selected], [approvedProfile]) });
+
+        var edit = Role("Edit another client", NetRatelPermissions.ClientUpdate, NetRatelPermissions.SecretUse);
+        edit.TenantId = tenant;
+        edit.ResourceScopeJson = Encode([excluded], [excludedProfile]);
+        var empty = Role("Empty selection", NetRatelPermissions.ClientDelete);
+        empty.TenantId = tenant;
+        empty.ResourceScopeJson = Encode([], []);
+        db.AccessRoles.AddRange(observer, edit, empty);
+        db.PrincipalRoleAssignments.AddRange(new PrincipalRoleAssignment { TenantId = tenant, PrincipalId = vendor, RoleId = edit.Id },
+            new PrincipalRoleAssignment { TenantId = tenant, PrincipalId = vendor, RoleId = empty.Id });
+        await db.SaveChangesAsync();
+
+        var access = new EffectiveAccessService(db, Configuration());
+        var principal = Principal(vendor);
+        (await access.GetAuthorizedResourceIdsAsync(principal, NetRatelPermissions.ClientRead, tenant, AccessResourceKind.Client)).Should().Equal(selected);
+        (await access.GetAuthorizedResourceIdsAsync(principal, NetRatelPermissions.ClientUpdate, tenant, AccessResourceKind.Client)).Should().Equal(excluded);
+        (await access.GetAuthorizedResourceIdsAsync(principal, NetRatelPermissions.ClientDelete, tenant, AccessResourceKind.Client)).Should().BeEmpty();
+        (await access.GetAuthorizedResourceIdsAsync(principal, NetRatelPermissions.ClientRead, tenant + 1, AccessResourceKind.Client)).Should().BeEmpty();
+        (await access.AuthorizeAsync(principal, NetRatelPermissions.ClientRead, tenant)).Should().BeFalse();
+        (await access.GetTerminalCredentialProfileIdsAsync(principal, tenant, selected)).Should().Equal(approvedProfile);
+        (await access.GetTerminalCredentialProfileIdsAsync(principal, tenant, excluded)).Should().BeEmpty();
+
+        db.AccessGroupMemberships.Remove(membership);
+        await db.SaveChangesAsync();
+        (await access.GetAuthorizedResourceIdsAsync(principal, NetRatelPermissions.ClientRead, tenant, AccessResourceKind.Client)).Should().BeEmpty();
+        (await access.GetTerminalCredentialProfileIdsAsync(principal, tenant, selected)).Should().BeEmpty();
+        (await access.HasRestrictedGrantsAsync(principal)).Should().BeTrue();
+
+        static string Encode(Guid[] clients, Guid[] profiles) => AccessResourceScopeStorage.Write(new(
+            new(AccessResourceMode.Selected, clients), CredentialProfiles: new(AccessResourceMode.Selected, profiles)));
+    }
+
+    [Fact]
     public async Task Legacy_operator_is_a_deliberate_compatibility_path()
     {
         await using var db = CreateDb();

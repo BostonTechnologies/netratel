@@ -31,7 +31,13 @@ public sealed record ClientPresenceDto(
     string? ReportedAddress = null,
     IReadOnlyList<string>? Tags = null,
     string? FriendlyName = null,
-    bool CanManage = false);
+    bool CanManage = false)
+{
+    public ClientActionPermissions? Actions { get; init; }
+}
+
+public sealed record ClientActionPermissions(bool Telemetry, bool MetricsHistory, bool Terminal, bool SavedTerminalAccountRequired,
+    bool Files, bool LogsAndInventory, bool RemoteSupport);
 
 public sealed record GatewayTerminalCapabilityDto(
     bool Supported,

@@ -119,11 +119,13 @@
                Elevation="2"
                Class="netratel-app-drawer"
                data-testid="app-navigation-drawer">
-        <NavMenu />
+        <NavMenu AccessLoaded="@(access => _workspaceAccess = access)" />
     </MudDrawer>
     <MudMainContent Class="netratel-main-content" data-testid="app-main-content">
         <CascadingValue Value="_workspaceNavigation" IsFixed="true">
-            @Body
+            <CascadingValue Value="_workspaceAccess">
+                @Body
+            </CascadingValue>
         </CascadingValue>
     </MudMainContent>
     <GlobalSearchOverlay Open="_searchOpen" OpenChanged="OnSearchOpenChanged" />
@@ -138,6 +140,7 @@
 
 @code {
     private readonly NetRatel.Web.Components.Shared.Navigation.WorkspaceNavigation _workspaceNavigation = new();
+    private NetRatel.Web.Services.Access.EffectiveAccessSummaryDto? _workspaceAccess;
     private bool _drawerOpen = true;
     private bool _searchOpen;
     private AppBarVersionDetails _appBarVersion = new("NetRatel.Web", "vdev", "dev", "Fallback", "unknown");

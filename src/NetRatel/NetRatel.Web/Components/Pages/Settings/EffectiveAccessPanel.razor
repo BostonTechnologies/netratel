@@ -62,6 +62,10 @@
                 <MudTd DataLabel="Source">
                     <MudText Typo="Typo.body2">@context.Source</MudText>
                     <MudText Typo="Typo.caption">@context.RoleName @context.GroupName</MudText>
+                    @if (context.ResourceScope is { } resourceScope)
+                    {
+                        <MudText Typo="Typo.caption">@AccessScopeLabels.Summary(NetRatel.Shared.Contracts.Access.AccessResourceScopeSummary.From(resourceScope))</MudText>
+                    }
                 </MudTd>
                 <MudTd DataLabel="Scope">@(context.TenantId.HasValue ? ScopeName : "Instance-wide")</MudTd>
                 <MudTd DataLabel="Additional checks">

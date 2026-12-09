@@ -1,20 +1,25 @@
 @using NetRatel.Web.Components.Pages.Jobs
 @using NetRatel.Web.Services.OperatorPolicy
+@using NetRatel.Shared.Contracts.Jobs
 @inject IMcpOperatorPolicyApiService PolicyApi
 
 <MudDialog>
     <DialogContent>
         <JobNodePicker TenantId="TenantId" @bind-Value="_clients" MaximumSelection="@MaximumSelection"
-                       SearchNodes="PolicyApi.SearchClientsAsync" ResolveNodes="PolicyApi.ResolveClientsAsync"
-                       AlwaysExpanded="true" Label="Selected clients" />
-        @if (_clients.Count > 100)
+                       SearchNodes="@(SearchNodes ?? PolicyApi.SearchClientsAsync)" ResolveNodes="@(ResolveNodes ?? PolicyApi.ResolveClientsAsync)"
+                       AlwaysExpanded="true" Label="@($"Selected {ResourceName}s")" ResourceName="@ResourceName" ShowPresence="@ShowPresence"
+                       SelectionReadOnly="ReadOnly" StartWithSelected="ReadOnly" />
+        @if (_clients.Count > Limit)
         {
-            <MudAlert Severity="Severity.Warning" Dense="true">A policy supports up to 100 explicitly selected clients.</MudAlert>
+            <MudAlert Severity="Severity.Warning" Dense="true">Select up to @Limit @(ResourceName)s.</MudAlert>
         }
     </DialogContent>
     <DialogActions>
-        <MudButton OnClick="Cancel">Cancel</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Apply" Disabled="@(_clients.Count > 100)">Apply selection</MudButton>
+        <MudButton OnClick="Cancel">@(ReadOnly ? "Close" : "Cancel")</MudButton>
+        @if (!ReadOnly)
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Apply" Disabled="@(_clients.Count > Limit)">Apply selection</MudButton>
+        }
     </DialogActions>
 </MudDialog>
 
@@ -23,6 +28,12 @@
     [Parameter] public int TenantId { get; set; }
     [Parameter] public int? MaximumSelection { get; set; }
     [Parameter] public IReadOnlyList<Guid> Clients { get; set; } = [];
+    [Parameter] public int Limit { get; set; } = 100;
+    [Parameter] public string ResourceName { get; set; } = "client";
+    [Parameter] public bool ShowPresence { get; set; } = true;
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public Func<int, string, int, CancellationToken, Task<JobNodePageDto>>? SearchNodes { get; set; }
+    [Parameter] public Func<int, IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyList<JobNodeInventoryDto>>>? ResolveNodes { get; set; }
     private IReadOnlyList<Guid> _clients = [];
 
     protected override void OnInitialized() => _clients = Clients.ToArray();

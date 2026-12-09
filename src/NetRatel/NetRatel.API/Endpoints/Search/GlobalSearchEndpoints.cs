@@ -40,7 +40,7 @@ public static partial class GlobalSearchEndpoints
         group.MapGet("/flows", SearchFlowsAsync);
         group.MapGet("/investigations", SearchInvestigationsAsync);
         app.MapGet("/api/v2/tenants/{tenantId:int}/monitoring/alerts/{occurrenceId:guid}", AlertDetailAsync)
-            .RequireAuthorization(NetRatel.API.Security.Authorization.MonitoringAuthorization.ReadPolicy)
+            .RequireAuthorization(NetRatel.API.Security.Authorization.MonitoringAuthorization.ResourceAccountPolicy)
             .WithMetadata(new NetRatel.API.Middleware.MonitoringHttpBounds()).WithTags("Monitoring");
         return app;
     }
@@ -161,12 +161,14 @@ public static partial class GlobalSearchEndpoints
     {
         var term = NormalizeTerm(q);
         var take = NormalizePageSize(pageSize);
-        var tenantIds = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.ClientManagement, ct)
+        var resources = await access.GetAuthorizedTenantResourcesAsync(principal, NetRatelPermissions.ClientRead,
+            NetRatel.Shared.Contracts.Access.AccessResourceKind.Client, ct)
             .ConfigureAwait(false);
         commandMetrics.Reset();
         var started = Stopwatch.GetTimestamp();
         var queryStarted = Stopwatch.GetTimestamp();
-        var rows = await BuildAgentQuery(db, term, tenantIds)
+        var query = AgentDirectorySearch.Project(db, AgentDirectorySearch.Restrict(AgentDirectorySearch.MatchingAgents(db, term), resources));
+        var rows = await query
             .Take(take)
             .ToListAsync(ct)
             .ConfigureAwait(false);

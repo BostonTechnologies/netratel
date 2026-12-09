@@ -1,0 +1,97 @@
+@using NetRatel.Shared.Contracts.Access
+@using NetRatel.Shared.Contracts.Jobs
+@using NetRatel.Web.Components.Shared.OperatorPolicy
+@using NetRatel.Web.Services.Access
+@inject IAccessAdministrationApiService AccessApi
+@inject IDialogService Dialogs
+
+@if (Value is null)
+{
+    <MudText Typo="Typo.body2">Tenant-wide permissions apply to eligible resources in this tenant.</MudText>
+    @if (!ReadOnly)
+    {
+        <MudButton Variant="Variant.Outlined" OnClick="@(() => ValueChanged.InvokeAsync(new AccessResourceScope()))">Restrict by resource</MudButton>
+    }
+}
+else
+{
+    <MudTabs Elevation="0" MinimumTabWidth="0" Class="mt-2">
+        <MudTabPanel Text="Clients">@Selection(AccessResourceKind.Client, "client", "Clients")</MudTabPanel>
+        <MudTabPanel Text="Sensors">@Selection(AccessResourceKind.Sensor, "sensor", "Sensors")</MudTabPanel>
+        <MudTabPanel Text="Credentials">@Selection(AccessResourceKind.CredentialProfile, "profile", "Credential profiles")</MudTabPanel>
+    </MudTabs>
+}
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public AccessResourceScope? Value { get; set; }
+    [Parameter] public EventCallback<AccessResourceScope?> ValueChanged { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+
+    private const int PageSize = 25;
+
+    private RenderFragment Selection(AccessResourceKind kind, string resource, string label) => @<MudStack Spacing="2" Class="pa-2">
+        @{ var selection = Value!.For(kind); }
+        <MudText Typo="Typo.subtitle1">@label</MudText>
+        <MudRadioGroup T="AccessResourceMode" Value="@(selection?.Mode ?? AccessResourceMode.None)" Disabled="ReadOnly"
+                       ValueChanged="@((AccessResourceMode mode) => SetModeAsync(kind, mode))">
+            <MudRadio T="AccessResourceMode" Value="AccessResourceMode.All">All @(resource)s in this tenant</MudRadio>
+            <MudRadio T="AccessResourceMode" Value="AccessResourceMode.Selected">Selected @(resource)s only</MudRadio>
+            <MudRadio T="AccessResourceMode" Value="AccessResourceMode.None">No @resource access</MudRadio>
+        </MudRadioGroup>
+        @if (selection is { Mode: AccessResourceMode.Selected })
+        {
+            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                <MudText Typo="Typo.body2">@(selection.Ids?.Length ?? 0) selected</MudText>
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => PickAsync(kind, resource))">
+                    @(ReadOnly ? "View selection" : $"Choose {resource}s")
+                </MudButton>
+            </MudStack>
+        }
+    </MudStack>;
+
+    private Task SetModeAsync(AccessResourceKind kind, AccessResourceMode mode) =>
+        SetSelectionAsync(kind, new(mode, mode == AccessResourceMode.Selected ? Value!.For(kind)?.Ids ?? [] : null));
+
+    private Task SetSelectionAsync(AccessResourceKind kind, AccessResourceSelection selection)
+    {
+        var scope = Value ?? new();
+        return ValueChanged.InvokeAsync(kind switch
+        {
+            AccessResourceKind.Client => scope with { Clients = selection },
+            AccessResourceKind.Sensor => scope with { Sensors = selection },
+            AccessResourceKind.CredentialProfile => scope with { CredentialProfiles = selection },
+            _ => scope
+        });
+    }
+
+    private async Task PickAsync(AccessResourceKind kind, string resource)
+    {
+        var options = new DialogParameters<PolicyClientDialog>
+        {
+            { dialog => dialog.TenantId, TenantId }, { dialog => dialog.Clients, Value!.For(kind)?.Ids ?? [] },
+            { dialog => dialog.ResourceName, resource }, { dialog => dialog.ShowPresence, false },
+            { dialog => dialog.Limit, 1000 }, { dialog => dialog.ReadOnly, ReadOnly },
+            { dialog => dialog.SearchNodes, (tenant, search, page, ct) => SearchAsync(kind, tenant, search, page, ct) },
+            { dialog => dialog.ResolveNodes, (tenant, ids, ct) => ResolveAsync(kind, tenant, ids, ct) }
+        };
+        var picker = await Dialogs.ShowAsync<PolicyClientDialog>(ReadOnly ? $"Selected {resource}s" : $"Choose {resource}s", options,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true });
+        if (!ReadOnly && await picker.Result is { Canceled: false, Data: IReadOnlyList<Guid> selected })
+            await SetSelectionAsync(kind, new(AccessResourceMode.Selected, selected.ToArray()));
+    }
+
+    private async Task<JobNodePageDto> SearchAsync(AccessResourceKind kind, int tenant, string term, int page, CancellationToken ct)
+    {
+        var result = await AccessApi.SearchResourceOptionsAsync(tenant, kind, term, page, ct);
+        return new(result.Items.Select(ToNode).ToArray(), page, PageSize, result.TotalCount,
+            result.TotalCount > page * PageSize ? page + 1 : null);
+    }
+
+    private async Task<IReadOnlyList<JobNodeInventoryDto>> ResolveAsync(AccessResourceKind kind, int tenant,
+        IReadOnlyList<Guid> ids, CancellationToken ct) =>
+        (await AccessApi.ResolveResourceOptionsAsync(tenant, kind, ids, ct)).Items.Select(ToNode).ToArray();
+
+    private static JobNodeInventoryDto ToNode(AccessResourceOption option) => new(option.Id, option.Hostname ?? "", option.Name,
+        option.Name, [], option.OperatingSystem ?? option.Detail, null, null, false, true, null);
+}

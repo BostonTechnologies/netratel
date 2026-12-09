@@ -80,10 +80,9 @@ that account. The last-administrator check also applies independently of the
 guard designation. Local-cookie administration mutations use the
 `X-NetRatel-Account-Request: 1` header, which the Web client supplies.
 
-Accounts created in the Web workspace require an explicit authorization policy
-for protected operations. Existing accounts and account-creation clients retain
-their compatibility treatment. Third-party onboarding still requires the resource
-authorization checks and coverage specified in #994–#997.
+Accounts created in the Web workspace require explicit authorization for
+protected operations. When an existing account receives a restricted resource
+grant, it also requires explicit authorization after that grant is removed.
 
 ### Roles, groups, effective access and audit
 
@@ -105,9 +104,43 @@ and after values, captured reasons and revisions. Audit reads require `audit.rea
 in the selected administration scope.
 
 The PostgreSQL upgrade preserves existing role and direct-assignment rows. Once
-the database contains tenant-owned roles, archived roles or groups, restore a
-pre-upgrade backup to roll back. The previous schema cannot represent these grants
-or preserve their revocation state.
+the database contains restricted grants, restore a pre-upgrade backup to roll
+back. The upgrade writes an explicit tenant-wide marker to existing roles and
+assignments and retains their resource IDs and permissions. The prior schema
+cannot enforce restrictions created after the upgrade.
+
+### Set up a restricted vendor
+
+1. In **Admin → Access → Users**, activate a local account and give it
+   membership in the intended tenant. Review its existing assignments first.
+2. Under **Roles & permissions**, create a role owned by that tenant. Choose the
+   individual actions. Typical read permissions are `client.read`,
+   `sensor.read`, `sensor.history.read`, `monitoring.alert.read`,
+   `monitoring.alert.history.read`, `metrics.history.read`, and
+   `telemetry.read`. Add `monitoring.ack` only for staff who acknowledge
+   alerts.
+3. Open **Resource scope**. Choose **Selected** and pick the equipment, sensors
+   and credential profiles approved for the vendor. Use **None** for kinds
+   they do not need. An empty selection grants access to zero resources. Review
+   the exact selections before applying the role changes.
+4. In **Groups**, select a group in the same tenant. Use **Add member** and
+   **Assign role**, then review the group in **Effective access**. A direct
+   assignment can also carry the restriction.
+5. Sign in as a synthetic vendor and exercise permitted and excluded objects
+   before onboarding a live account. Confirm that removing the group membership
+   or narrowing the role revokes the relevant access. Review the audit entry.
+
+Each assignment stores its resource scope. Current role scope is an additional
+ceiling, so expanding a role's defaults does not expand an existing restricted
+assignment. Any independent grant that legitimately covers the same action
+remains effective. Permissions from separate grants cannot be combined to
+authorize a client and credential pair.
+
+Scoped alerts and alert history include authorized client and sensor occurrences.
+Tenant aggregate offline series, configuration, rules, groups and dashboard
+totals still require their tenant-wide permissions. Sensor history access is
+independent of sensor definition access. Scoped monitoring views omit identity,
+flow and credential metadata outside the authorized object.
 
 ## Enforcement and change semantics
 
@@ -125,9 +158,28 @@ Use **Tenants → Edit Tenant → Metrics** to manage collection, retention and 
 
 Operators who lack the full directory can use the existing **Tenants** navigation to discover manageable tenants they can read through Monitoring. A manage-only operator with a known tenant ID can open the Metrics editor directly, for example at `/tenants?editTenant=42&tab=metrics`.
 
-Reading retained history requires `monitoring.read`. The client telemetry dialog's **Live** tab requires `telemetry.read`. An operator with historical access alone opens the dialog on **History**. [Historical metrics](MONITORING.md#historical-metrics)
+Reading retained history requires `metrics.history.read` on the selected
+client or the existing tenant-wide `monitoring.read` permission. The client
+telemetry dialog's **Live** tab requires `telemetry.read` on the client.
+An operator with historical access alone opens the dialog on **History**.
+[Historical metrics](MONITORING.md#historical-metrics)
 
 ### Execution and delegated operations
+
+For a scoped terminal, grant `terminal.access`, `execution.run-as`, and
+`secret.use` together with the approved client and an explicitly selected
+credential profile. The execution account picker shows the eligible profile
+metadata. Open and account switching use the existing protected native shell
+mechanism. Access requires a current credential mapping, and revocation is
+rechecked on use and periodically during streaming. A scoped session requires
+an approved account at launch and on continuation.
+
+Remote Support V3 applies client scope to attended viewing, attended control,
+and independently enrolled managed desktop. Step-up, local consent and
+enrollment still apply. Managed Windows OS sign-in is outside this phase. The
+scoped saved-account path covers the interactive terminal. Jobs, tasks, files,
+managed graphical sign-in, and unsupported delegated execution require their
+existing independent authority.
 
 Execution groups reuse tenant authority: `tenant.admin` manages groups;
 `tenant.admin` or `job.manage` reads groups and permitted target-directory

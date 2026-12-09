@@ -25,6 +25,28 @@ namespace NetRatel.Tests.Infrastructure;
 public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fixture)
 {
     [Fact]
+    public async Task Scoped_alert_queries_enforce_current_client_scope_before_returning_counts_and_events()
+    {
+        await using var rig = await CreateRigAsync();
+        await FireAsync(rig);
+        var tenant = rig.Client.TenantId;
+        var query = new MonitoringQueryDto(tenant, View: MonitoringView.All, MaximumCount: 1);
+        var granted = new MonitoringResourceFilter([rig.Client.AgentId], []);
+        var excluded = new MonitoringResourceFilter([Guid.NewGuid()], []);
+        var store = (MonitoringStore)rig.Store;
+        var series = await store.ReadTenantSeriesAsync(query, null, default, granted);
+        series.MatchingCount.Should().Be(1);
+        Assert.Equal(rig.Client.AgentId, Assert.Single(series.Items).Series.AgentId);
+        series.NextCursor.Should().BeNull();
+        (await store.ReadTenantSeriesAsync(query, null, default, excluded)).MatchingCount.Should().Be(0);
+        (await store.ReadTenantEventsAsync(query, null, default, granted)).Items.Should().ContainSingle();
+        var withheld = await store.ReadTenantEventsAsync(query, null, default, excluded);
+        withheld.MatchingCount.Should().Be(0);
+        withheld.Items.Should().BeEmpty();
+        withheld.Audits.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task New_occurrence_atomically_pins_authoritative_tenant_identity_into_outbox_and_never_renames_it_on_retry()
     {
         await using var rig = await CreateRigAsync(flow: true);

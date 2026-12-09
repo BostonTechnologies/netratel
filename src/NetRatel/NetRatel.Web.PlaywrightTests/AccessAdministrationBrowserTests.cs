@@ -3,6 +3,7 @@ using Microsoft.Playwright;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Contracts.Access;
 using NetRatel.Web.Services.Access;
+using NetRatel.Web.Services.OperatorPolicy;
 
 namespace NetRatel.Web.PlaywrightTests;
 
@@ -16,7 +17,11 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
     public async Task Access_workspace_stays_in_view_and_category_selection_excludes_sensitive_permissions(int width, int height)
     {
         var api = new SampleAccessApi();
-        await using var host = await ClientsManagementFixtureHost.StartAsync(services => services.AddSingleton<IAccessAdministrationApiService>(api));
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IAccessAdministrationApiService>(api);
+            services.AddScoped<IMcpOperatorPolicyApiService, McpOperatorPolicyApiService>();
+        });
         await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
         var page = await context.NewPageAsync();
         var browserErrors = new List<string>();
@@ -62,6 +67,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.GetByRole(AriaRole.Button, new() { Name = "New role", Exact = true }).ClickAsync();
         var dialog = page.GetByRole(AriaRole.Dialog);
         await dialog.GetByLabel("Role name", new() { Exact = true }).FillAsync("Tenant flow editor");
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Permissions", Exact = true }).ClickAsync();
         await dialog.GetByText("Automation", new() { Exact = true }).ClickAsync();
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Select standard permissions" }).ClickAsync();
         await Assertions.Expect(dialog.GetByRole(AriaRole.Checkbox, new() { Name = "Read flows" })).ToBeCheckedAsync();
@@ -75,12 +81,28 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(dialog).ToBeHiddenAsync();
         Assert.Equal(new[] { NetRatelPermissions.FlowEdit, NetRatelPermissions.FlowRead }, api.Saved?.Permissions);
 
+        await page.GetByRole(AriaRole.Button, new() { Name = "Edit permissions", Exact = true }).ClickAsync();
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByText("3 selected", new() { Exact = true })).ToBeVisibleAsync();
+        await CaptureAsync(page, $"access-role-scope-{width}");
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Choose clients", Exact = true }).ClickAsync();
+        var picker = page.GetByRole(AriaRole.Dialog).Last;
+        await Assertions.Expect(picker.GetByText("App Server 01", new() { Exact = true }).First).ToBeVisibleAsync();
+        await CaptureAsync(page, $"access-role-client-picker-{width}");
+        await picker.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Credentials", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByText("1 selected", new() { Exact = true })).ToBeVisibleAsync();
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+
         await page.GetByRole(AriaRole.Tab, new() { Name = "Groups", Exact = true }).ClickAsync();
         var groups = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Groups", Exact = true });
         await groups.GetByRole(AriaRole.Button, new() { Name = "Example support group", Exact = true }).ClickAsync();
         await Assertions.Expect(groups.GetByText("Example analyst", new() { Exact = true })).ToBeVisibleAsync();
         await Assertions.Expect(groups.GetByText("Example observer", new() { Exact = true })).ToBeVisibleAsync();
         await CaptureAsync(page, $"access-groups-{width}");
+        await groups.GetByRole(AriaRole.Button, new() { Name = "Add member", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Apply", Exact = true })).ToBeDisabledAsync();
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
 
         await page.Locator(".access-workspace .mud-tab").GetByText("Users", new() { Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Inspect effective access", Exact = true }).First.ClickAsync();
@@ -106,6 +128,17 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
 
     private sealed class SampleAccessApi : IAccessAdministrationApiService
     {
+        private static readonly AccessResourceOption[] Clients =
+        [
+            new(Guid.Parse("bc8059f4-f815-4560-85fd-0d82d0e07f01"), "App Server 01", OperatingSystem: "Windows Server"),
+            new(Guid.Parse("bc8059f4-f815-4560-85fd-0d82d0e07f02"), "App Server 02", OperatingSystem: "Windows Server"),
+            new(Guid.Parse("bc8059f4-f815-4560-85fd-0d82d0e07f03"), "SQL Server", OperatingSystem: "Windows Server"),
+            new(Guid.Parse("bc8059f4-f815-4560-85fd-0d82d0e07f04"), "Backup Server", OperatingSystem: "Linux")
+        ];
+        private readonly AccessResourceScope _scope = new(
+            new(AccessResourceMode.Selected, Clients.Take(3).Select(client => client.Id).ToArray()),
+            new(AccessResourceMode.None), new(AccessResourceMode.Selected, [Guid.NewGuid()]));
+
         public AccessRoleDraftDto? Saved { get; private set; }
 
         public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
@@ -129,7 +162,22 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
 
         public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AccessRoleDto>>([new("example-role", "Example observer", "Read tenant flows", false, false, 10,
-                [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2 }]);
+                [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2, ResourceScope = _scope }]);
+
+        public Task<AccessRoleImpactDto?> GetRoleImpactAsync(AccessRoleDto role) => Task.FromResult<AccessRoleImpactDto?>(null);
+
+        public Task<AccessResourceOptionPage> SearchResourceOptionsAsync(int tenantId, AccessResourceKind kind, string search, int page, CancellationToken ct)
+        {
+            var results = Clients.Where(client => client.Name.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+            return Task.FromResult(new AccessResourceOptionPage(results, results.Length));
+        }
+
+        public Task<AccessResourceOptionPage> ResolveResourceOptionsAsync(int tenantId, AccessResourceKind kind, IReadOnlyList<Guid> ids,
+            CancellationToken ct)
+        {
+            var results = Clients.Where(client => ids.Contains(client.Id)).ToArray();
+            return Task.FromResult(new AccessResourceOptionPage(results, results.Length));
+        }
 
         public Task<IReadOnlyList<NetRatelPermissionDefinition>> GetPermissionCatalogAsync(int? tenantId) => Task.FromResult(NetRatelPermissionCatalog.Definitions);
 
@@ -140,7 +188,8 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         }
 
         public Task<IReadOnlyList<AccessGroupDto>> GetGroupsAsync(int tenantId) => Task.FromResult<IReadOnlyList<AccessGroupDto>>(
-            [new("example-group", tenantId, "Example support group", 1, ["example-principal"], ["example-role"])]);
+            [new("example-group", tenantId, "Example support group", 1, ["example-principal"], ["example-role"])
+            { RoleScopes = [new("example-role", 2, AccessResourceScopeSummary.From(_scope))] }]);
 
         public Task<EffectiveAccessInspection?> InspectAccessAsync(string principalId, int? tenantId) =>
             Task.FromResult<EffectiveAccessInspection?>(principalId == "example-principal" ? new(principalId, tenantId, false,

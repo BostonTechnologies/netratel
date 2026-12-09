@@ -18,6 +18,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Endpoints;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Application.Agents;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
@@ -311,11 +312,13 @@ public sealed class AgentLifecycleEndpointsTests
             {
                 services.AddRouting();
                 services.AddAuthentication("Test")
-                    .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
+                    .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { })
+                    .AddPolicyScheme("Bearer", null, options => options.ForwardDefault = "Test");
                 services.AddAuthorization(options =>
                 {
                     options.AddPolicy("Operator", p => p.RequireAuthenticatedUser());
                     options.AddPolicy("ClientManager", p => p.RequireAuthenticatedUser());
+                    ClientMetadataAuthorization.AddPolicies(options);
                 });
 
                 services.AddDbContext<OrchestratorDbContext>(opts =>

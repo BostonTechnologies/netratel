@@ -37,7 +37,7 @@
 
             <MudTabs ActivePanelIndex="_tab" ActivePanelIndexChanged="SelectTabAsync" KeepPanelsAlive="true"
                      Class="telemetry-tabs" TabPanelsClass="pt-3">
-                <MudTabPanel Text="Live">
+                <MudTabPanel Text="Live" Disabled="@(!AllowLive)">
                     @if (_liveDenied)
                     {
                         <MudAlert Severity="Severity.Warning">You do not have permission to read live telemetry for this tenant.</MudAlert>
@@ -91,7 +91,7 @@
                                                    CadenceLabel="@(IsFresh ? _streamState : "Last received")" />
                     }
                 </MudTabPanel>
-                <MudTabPanel Text="History">
+                <MudTabPanel Text="History" Disabled="@(!AllowHistory)">
                     @if (_historyOpened)
                     {
                         <MetricHistoryWorkspace @key="(TenantId, AgentId)" TenantId="TenantId" AgentId="AgentId"
@@ -115,6 +115,8 @@
     [Parameter] public string HostLabel { get; set; } = "Client telemetry";
     [Parameter] public string TenantLabel { get; set; } = "";
     [Parameter] public GatewayTelemetrySummary? InitialSnapshot { get; set; }
+    [Parameter] public bool AllowLive { get; set; } = true;
+    [Parameter] public bool AllowHistory { get; set; } = true;
 
     private readonly TelemetryRingBuffer _cpuHistory = new(120);
     private readonly TelemetryRingBuffer _memoryHistory = new(120);
@@ -143,17 +145,17 @@
         if (_scope == scope) return;
         _scope = scope;
         ++_transition;
-        _tab = LiveTab;
-        _historyOpened = _historyReady = false;
+        _tab = AllowLive ? LiveTab : HistoryTab;
+        _historyOpened = _historyReady = !AllowLive && AllowHistory;
         ClearHistorySelection();
         ClearLiveSamples();
         _seed = MatchesScope(InitialSnapshot) ? InitialSnapshot : null;
-        StartLive(preferHistoryOnDenial: true);
+        StartLive(preferHistoryOnDenial: AllowHistory);
     }
 
     private async Task SelectTabAsync(int tab)
     {
-        if (_disposed || tab == _tab) return;
+        if (_disposed || tab == _tab || tab == LiveTab && !AllowLive || tab == HistoryTab && !AllowHistory) return;
         var transition = ++_transition;
         _tab = tab;
         _historyReady = false;

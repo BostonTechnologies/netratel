@@ -29,6 +29,7 @@
     [Parameter] public int TenantId { get; set; }
     [Parameter] public string EmptyLabel { get; set; } = "All computers";
     [Parameter] public bool SelectFirst { get; set; }
+    [Parameter] public bool ForMetrics { get; set; }
     [Parameter] public Guid? Value { get; set; }
     [Parameter] public EventCallback<Guid?> ValueChanged { get; set; }
 
@@ -92,7 +93,8 @@
         var token = read.Token;
         try
         {
-            var identities = await Api.GetClientIdentitiesAsync(tenant, [agent], token).WaitAsync(token);
+            var identities = await (ForMetrics ? Api.GetMetricClientIdentitiesAsync(tenant, [agent], token) :
+                Api.GetClientIdentitiesAsync(tenant, [agent], token)).WaitAsync(token);
             if (!_disposed && tenant == TenantId && Value == agent && identities.FirstOrDefault(item => item.AgentId == agent) is { } identity)
                 _selection = new(agent, ClientIdentityPresentation.Name(identity));
         }
@@ -132,7 +134,9 @@
         var token = read.Token;
         try
         {
-            var page = await Api.SearchClientsAsync(tenant, query.Length == 0 ? null : query, cursor, token).WaitAsync(token);
+            var search = query.Length == 0 ? null : query;
+            var page = await (ForMetrics ? Api.SearchMetricClientsAsync(tenant, search, cursor, token) :
+                Api.SearchClientsAsync(tenant, search, cursor, token)).WaitAsync(token);
             if (!Current()) return _results;
             _results = page.Items.DistinctBy(client => client.AgentId).Select(client => new ComputerOption(
                 client.AgentId, ClientIdentityPresentation.Name(client.Identity ?? new(client.AgentId, client.DisplayName ?? "Client metadata unavailable")))).ToArray();

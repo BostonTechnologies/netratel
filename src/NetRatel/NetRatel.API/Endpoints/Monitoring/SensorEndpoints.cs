@@ -6,6 +6,7 @@ using NetRatel.API.Services.Sensors;
 using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Sensors;
@@ -22,18 +23,19 @@ public static class SensorEndpoints
 
     public static void AddSensorPolicies(AuthorizationOptions options)
     {
-        foreach (var permission in new[] { Read, Manage, Run, Policy })
+        foreach (var permission in new[] { Manage, Run, Policy })
             MonitoringFlowPermissionAuthorization.AddSinglePolicy(options, permission, permission);
-        MonitoringFlowPermissionAuthorization.AddDiscoveryPolicy(options, DiscoveryPolicy, Read);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, Read);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, DiscoveryPolicy);
     }
 
     public static void MapSensorEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapGet("/api/v2/sensors/tenants", async (HttpContext http, OrchestratorDbContext db, IEffectiveAccessService access, CancellationToken ct) =>
         {
-            var allowed = await access.GetAuthorizedTenantIdsAsync(http.User, Read, ct).ConfigureAwait(false);
-            allowed = MonitoringFlowPermissionAuthorization.RestrictDiscoveryTenantIds(http, Read, allowed);
-            var query = db.Tenants.AsNoTracking();
+            var scopes = await access.GetAuthorizedTenantResourcesAsync(http.User, Read, AccessResourceKind.Sensor, ct).ConfigureAwait(false);
+            var allowed = scopes?.Select(scope => scope.TenantId).ToArray();
+            var query = db.Tenants.AsNoTracking().Where(tenant => tenant.DeletedAtUtc == null);
             if (allowed is not null) query = query.Where(row => allowed.Contains(row.Id));
             return await query.OrderBy(row => row.Name).ThenBy(row => row.Id)
                 .Select(row => new SensorTenant(row.Id, row.Name)).ToArrayAsync(ct).ConfigureAwait(false);

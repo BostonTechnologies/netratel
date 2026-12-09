@@ -5,6 +5,7 @@ using NetRatel.API.Security.Integration;
 using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Operations;
+using Microsoft.EntityFrameworkCore;
 
 namespace NetRatel.API.Middleware;
 
@@ -20,6 +21,7 @@ public sealed class McpOperatorDelegationMiddleware(
     McpOperatorDelegationTokenService tokens)
 {
     public const string HttpContextItemKey = "netratel.mcp.operator.delegation";
+    internal static readonly object RestrictedCallerKey = new();
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -52,7 +54,14 @@ public sealed class McpOperatorDelegationMiddleware(
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(delegation!.IngressCredentialId))
+        if (!await AdmitSignedDelegationAsync(context, delegation!).ConfigureAwait(false)) return;
+        context.Items[HttpContextItemKey] = delegation;
+        await next(context);
+    }
+
+    private static async Task<bool> AdmitSignedDelegationAsync(HttpContext context, McpOperatorDelegation delegation)
+    {
+        if (!string.IsNullOrWhiteSpace(delegation.IngressCredentialId))
         {
             var currentCredentials = context.RequestServices.GetService<IIntegrationCredentialCurrentVerifier>();
             var access = context.RequestServices.GetService<IEffectiveAccessService>();
@@ -75,7 +84,7 @@ public sealed class McpOperatorDelegationMiddleware(
                     code = failure.Code, layer = failure.Layer, failure,
                     correlationId = delegation.CorrelationId ?? context.TraceIdentifier
                 }, context.RequestAborted);
-                return;
+                return false;
             }
         }
         else if ((delegation.Tool is "netratel_files" or "netratel_connectivity" or "netratel_computer_use" ||
@@ -92,11 +101,42 @@ public sealed class McpOperatorDelegationMiddleware(
                 failure = McpDelegationFailure.ForCode("application_permission_denied"),
                 correlationId = delegation.CorrelationId ?? context.TraceIdentifier
             }, context.RequestAborted);
-            return;
+            return false;
         }
 
-        context.Items[HttpContextItemKey] = delegation;
-        await next(context);
+        if (delegation.IngressCredentialId is null && await ResolveRestrictedExternalCallerAsync(delegation, context.RequestServices,
+            context.RequestAborted).ConfigureAwait(false) is { } restricted)
+        {
+            var access = context.RequestServices.GetRequiredService<IEffectiveAccessService>();
+            var scopedRead = (delegation.Tool, delegation.Operation) == ("netratel_search", "clients") ||
+                McpScopedReads.Permission(delegation.Tool, delegation.Operation) is not null;
+            if (!scopedRead && (!McpLocalDelegationTargetRequirements.TryGetAuthorizationTenant(delegation, out var tenant) ||
+                !await McpLocalDelegationPermissionMapper.AuthorizeAsync(access, restricted, delegation.Tool, delegation.Operation, tenant,
+                    context.RequestAborted).ConfigureAwait(false)))
+            {
+                var failure = McpDelegationFailure.ForOperation("application_permission_denied", delegation.Tool, delegation.Operation)!;
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new { success = false, code = failure.Code, layer = failure.Layer, failure,
+                    correlationId = delegation.CorrelationId ?? context.TraceIdentifier }, context.RequestAborted).ConfigureAwait(false);
+                return false;
+            }
+            context.Items[RestrictedCallerKey] = restricted;
+        }
+
+        return true;
+    }
+
+    private static async Task<ClaimsPrincipal?> ResolveRestrictedExternalCallerAsync(McpOperatorDelegation delegation,
+        IServiceProvider services, CancellationToken ct)
+    {
+        if (delegation.Identity.ExternalIssuer is not { Length: > 0 } issuer ||
+            services.GetService<NetRatelIdentityDbContext>() is not { } identity ||
+            services.GetService<IEffectiveAccessService>() is not { } access) return null;
+        var id = await identity.ApplicationPrincipals.AsNoTracking().Where(candidate => candidate.ExternalIssuer == issuer &&
+            candidate.ExternalSubject == delegation.Identity.Subject).Select(candidate => candidate.Id).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        if (id is null) return null;
+        var actor = new ClaimsPrincipal(new ClaimsIdentity([new("netratel_principal_id", id)], "Oidc"));
+        return await access.HasRestrictedGrantsAsync(actor, ct).ConfigureAwait(false) ? actor : null;
     }
 
     private static async Task RecordComputerUseRefusalAsync(HttpContext context, McpOperatorDelegation? delegation, string code)

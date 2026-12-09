@@ -1,16 +1,19 @@
 using Microsoft.AspNetCore.Authorization;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Security.Authorization;
 
 public sealed class EffectiveAccessRequirement(
     string permission,
     bool instanceScope = false,
-    string? legacyRequiredScope = null) : IAuthorizationRequirement
+    string? legacyRequiredScope = null,
+    AccessResourceKind? resourceKind = null) : IAuthorizationRequirement
 {
     public string Permission { get; } = permission;
     public bool InstanceScope { get; } = instanceScope;
     public string? LegacyRequiredScope { get; } = legacyRequiredScope;
+    public AccessResourceKind? ResourceKind { get; } = resourceKind;
 }
 
 public sealed class EffectiveAccessHandler(IEffectiveAccessService access) : AuthorizationHandler<EffectiveAccessRequirement>
@@ -40,6 +43,10 @@ public sealed class EffectiveAccessHandler(IEffectiveAccessService access) : Aut
             : (int?)null;
         var snapshot = await access.GetSnapshotAsync(context.User, tenantId).ConfigureAwait(false);
         var authorized = snapshot.Permissions.Contains(requirement.Permission);
+        if (!authorized && requirement.ResourceKind is { } kind && tenantId is int resourceTenant &&
+            context.Resource is HttpContext target && Guid.TryParse(target.Request.RouteValues["agentId"]?.ToString(), out var agent))
+            authorized = await access.AuthorizeResourceAsync(context.User, requirement.Permission, resourceTenant,
+                new(kind, agent), target.RequestAborted).ConfigureAwait(false);
         if (authorized && (!snapshot.IsLegacyOperator || HasLegacyScope(context.User, requirement.LegacyRequiredScope)))
         {
             context.Succeed(requirement);

@@ -14,6 +14,12 @@ public sealed partial class AgentTerminalSessionRegistry
 
     internal async Task<GatewayTerminalSession> BeginAccountSwitchAsync(string sessionId, ulong generation, Guid switchId,
         ExecutionIdentitySetting requested, string owner, Func<ClientKey, CancellationToken, Task<RunAsCredential?>> resolveCredential,
+        CancellationToken ct) => await BeginAccountSwitchWithMappingAsync(sessionId, generation, switchId, requested, owner,
+            async (client, token) => (await resolveCredential(client, token), null), ct);
+
+    internal async Task<GatewayTerminalSession> BeginAccountSwitchWithMappingAsync(string sessionId, ulong generation, Guid switchId,
+        ExecutionIdentitySetting requested, string owner,
+        Func<ClientKey, CancellationToken, Task<(RunAsCredential? Credential, long? MappingRevision)>> resolveCredential,
         CancellationToken ct)
     {
         TerminalSession original;
@@ -45,12 +51,14 @@ public sealed partial class AgentTerminalSessionRegistry
         {
             using var resolution = CancellationTokenSource.CreateLinkedTokenSource(ct);
             resolution.CancelAfter(TimeSpan.FromSeconds(20));
-            credential = await resolveCredential(original.Client, resolution.Token);
+            var resolved = await resolveCredential(original.Client, resolution.Token);
+            credential = resolved.Credential;
             if (!original.Opened)
                 throw new TerminalGatewayActionException("terminal_account_switch_unavailable", "The original terminal closed during the account switch.");
             var grid = original.Snapshot();
             var replacement = await OpenCoreAsync(original.Client, handover.Replacement, checked(generation + 1),
-                original.ShellType, original.WorkingDirectory, grid.Columns, grid.Rows, ct, requested, credential, owner, handover);
+                original.ShellType, original.WorkingDirectory, grid.Columns, grid.Rows, ct,
+                requested with { BoundMappingRevision = resolved.MappingRevision }, credential, owner, handover);
             lock (_transportSync)
             {
                 if (handover.State == AccountSwitchState.Starting) handover.State = AccountSwitchState.Opened;

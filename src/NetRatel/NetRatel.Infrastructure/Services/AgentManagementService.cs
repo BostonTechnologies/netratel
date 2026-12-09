@@ -27,6 +27,8 @@ public sealed class AgentManagementService : IAgentManagementService
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
 
         var q = _db.Agents.Where(a => a.TenantId == tenantId);
+        if (query.CurrentOnly) q = q.Where(agent => agent.DeletedAtUtc == null && agent.RevokedAtUtc == null && agent.SupersededAtUtc == null);
+        if (query.AuthorizedAgentIds is { } ids) q = q.Where(agent => ids.Contains(agent.Id));
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
             var term = query.Search.Trim();

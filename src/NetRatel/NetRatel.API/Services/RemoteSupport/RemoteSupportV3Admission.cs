@@ -17,6 +17,7 @@ using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Identity.Branding;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.RemoteSupport;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Services.RemoteSupport;
 
@@ -129,7 +130,8 @@ internal sealed class RemoteSupportV3Admission(
         if (!await IsCurrentLoginAsync(login, services).ConfigureAwait(false)) return false;
 
         var access = services.GetRequiredService<IEffectiveAccessService>();
-        var permitted = await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupport, client.TenantId, ct)
+        var permitted = await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupport, client.TenantId,
+            new(AccessResourceKind.Client, client.AgentId), ct)
             .ConfigureAwait(false);
         if (!permitted || !client.IsValid)
             return false;
@@ -189,10 +191,11 @@ internal sealed class RemoteSupportV3Admission(
 
         await using var scope = scopeFactory.CreateAsyncScope();
         var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
-        if (!await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktop,
-                client.TenantId, ct).ConfigureAwait(false) ||
-            control && !await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktopControl,
-                client.TenantId, ct).ConfigureAwait(false))
+        var resource = new AccessResource(AccessResourceKind.Client, client.AgentId);
+        if (!await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktop,
+                client.TenantId, resource, ct).ConfigureAwait(false) ||
+            control && !await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktopControl,
+                client.TenantId, resource, ct).ConfigureAwait(false))
             return null;
 
         var current = await policy.ReadAsync(client.TenantId, client.AgentId, ct).ConfigureAwait(false);
@@ -224,7 +227,8 @@ internal sealed class RemoteSupportV3Admission(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
-        return await access.AuthorizeAsync(login.Principal, NetRatelPermissions.RemoteSupportControl, client.TenantId, ct)
+        return await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupportControl, client.TenantId,
+            new(AccessResourceKind.Client, client.AgentId), ct)
             .ConfigureAwait(false);
     }
 

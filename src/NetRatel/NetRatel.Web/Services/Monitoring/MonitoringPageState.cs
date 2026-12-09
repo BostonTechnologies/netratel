@@ -83,16 +83,21 @@ public sealed class MonitoringPageState(IMonitoringApiService api) : IDisposable
         {
             var permissions = await api.GetPermissionsAsync(tenantId, token);
             if (!IsCurrent(tenantId, generation)) return;
-            if (permissions.TenantId != tenantId || !permissions.CanRead)
+            var canReadAlerts = permissions.CanReadAlerts ?? permissions.CanRead;
+            var canReadHistory = permissions.CanReadAlertHistory ?? permissions.CanRead;
+            if (permissions.TenantId != tenantId || !(canReadAlerts || canReadHistory || (permissions.CanReadMetrics ?? permissions.CanRead)))
             { Snapshot = null; Error = "You do not have permission to read monitoring for this tenant."; return; }
-            var configuration = api.GetConfigurationAsync(tenantId, token);
-            var summary = api.GetSummaryAsync(tenantId, token);
-            var series = api.GetSeriesAsync(SeriesQuery, token: token);
-            var history = api.GetEventsAsync(HistoryQuery, token: token);
-            var flows = api.GetPublishedFlowsAsync(tenantId, token);
-            var clients = api.GetClientsAsync(tenantId, token: token);
+            var configuration = permissions.CanRead ? api.GetConfigurationAsync(tenantId, token) :
+                Task.FromResult(new MonitoringConfigurationDto(tenantId, 0, [], [], [], DateTimeOffset.UtcNow));
+            var summary = canReadAlerts ? api.GetSummaryAsync(tenantId, token) :
+                Task.FromResult(new MonitoringSummaryDto(tenantId, 0, 0, 0, 0, 0, 0, DateTimeOffset.UtcNow));
+            var series = canReadAlerts ? api.GetSeriesAsync(SeriesQuery, token: token) : Task.FromResult(new MonitoringSeriesPageDto([], null));
+            var history = canReadHistory ? api.GetEventsAsync(HistoryQuery, token: token) : Task.FromResult(new MonitoringEventPageDto([], null));
+            var flows = permissions.CanRead ? api.GetPublishedFlowsAsync(tenantId, token) : Task.FromResult<IReadOnlyList<MonitoringPublishedFlowDto>>([]);
+            var clients = canReadAlerts || canReadHistory ? api.GetClientsAsync(tenantId, token: token) : Task.FromResult(new MonitoringClientPageDto([], null, 0));
             var selectedClient = Query.ClientId;
-            var selectedIdentities = selectedClient is { } client ? api.GetClientIdentitiesAsync(tenantId, [client], token) : Task.FromResult<IReadOnlyList<MonitoringClientIdentityDto>>([]);
+            var selectedIdentities = selectedClient is { } client && (canReadAlerts || canReadHistory) ?
+                api.GetClientIdentitiesAsync(tenantId, [client], token) : Task.FromResult<IReadOnlyList<MonitoringClientIdentityDto>>([]);
             await Task.WhenAll(configuration, summary, series, history, flows, clients, selectedIdentities);
             if (!IsCurrent(tenantId, generation)) return;
             var config = await configuration;

@@ -584,8 +584,7 @@ public sealed class McpOperatorDelegationTokenService
         ValidateOptional(request.IngressCredentialId, nameof(request.IngressCredentialId));
         ValidateOptional(request.IngressPermission, nameof(request.IngressPermission));
         if (request.ReplayBinding is { } replay && (!replay.IsValid || !request.ObjectTargetResolutionEnabled ||
-            !(request.Tool == "netratel_jobs" && McpOperatorJobConfirmationPayload.IsMutation(request.Operation) ||
-              request.Tool == "netratel_job_runs" && request.Operation is "cancel" or "delete")))
+            !McpOperatorJobConfirmationPayload.SupportsBinding(request.Tool, request.Operation)))
             throw new InvalidOperationException("Delegation replay binding is invalid for this operation.");
         if (request.TenantId is <= 0)
             throw new InvalidOperationException("Delegation TenantId must be positive when supplied.");

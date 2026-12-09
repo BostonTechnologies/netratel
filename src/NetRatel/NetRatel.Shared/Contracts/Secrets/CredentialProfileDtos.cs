@@ -11,6 +11,9 @@ public enum ExecutionIdentityMode
 
 public sealed record ExecutionIdentitySetting(ExecutionIdentityMode Mode, Guid? CredentialProfileId = null, bool OverrideClientDefault = true)
 {
+    // Set by the terminal gateway after current profile mapping validation.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long? BoundMappingRevision { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsValid => Mode switch
     {

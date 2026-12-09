@@ -14,6 +14,7 @@ using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Operations;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Endpoints.Client;
 
@@ -42,7 +43,8 @@ internal sealed partial class ManagedOperationAdmission(
         var actor = await ResolveActorAsync(descriptor, scopeTenant, agentId, instance, http, cancellationToken).ConfigureAwait(false);
         if (actor is null)
             return Denied("delegated_identity_invalid");
-        if (!await access.AuthorizeAsync(actor.User, descriptor.Permission, scopeTenant, cancellationToken).ConfigureAwait(false))
+        if (!await access.AuthorizeAsync(actor.User, descriptor.Permission, scopeTenant, cancellationToken).ConfigureAwait(false) &&
+            !await AllowsScopedReadAsync(actor.User, descriptor, scopeTenant, request, cancellationToken).ConfigureAwait(false))
             return Denied("permission_denied");
         foreach (var permission in descriptor.AdditionalPermissions)
             if (!await access.AuthorizeAsync(actor.User, permission, scopeTenant, cancellationToken).ConfigureAwait(false))
@@ -96,6 +98,23 @@ internal sealed partial class ManagedOperationAdmission(
         return IsOfflineMonitoringOperation(descriptor)
             ? await AdmitOfflineOccurrenceAsync(request, admitted, cancellationToken).ConfigureAwait(false)
             : admitted;
+    }
+
+    private async Task<bool> AllowsScopedReadAsync(ClaimsPrincipal actor, ManagedOperationDescriptor descriptor, int? tenant,
+        JsonElement request, CancellationToken ct)
+    {
+        if (tenant is not int tenantId || McpScopedReads.Permission(descriptor.Tool, descriptor.Operation) is not { } scoped) return false;
+        if (scoped.Kind == AccessResourceKind.Sensor && request.TryGetProperty("sensorId", out var sensor))
+            return sensor.TryGetGuid(out var sensorId) && await access.AuthorizeResourceAsync(actor, scoped.Permission, tenantId,
+                new(AccessResourceKind.Sensor, sensorId), ct).ConfigureAwait(false);
+        if (scoped.Kind == AccessResourceKind.Client && request.TryGetProperty("agentId", out var agent))
+            return agent.TryGetGuid(out var agentId) && await access.AuthorizeResourceAsync(actor, scoped.Permission, tenantId,
+                new(AccessResourceKind.Client, agentId), ct).ConfigureAwait(false);
+        var ids = await access.GetAuthorizedResourceIdsAsync(actor, scoped.Permission, tenantId, scoped.Kind, ct).ConfigureAwait(false);
+        if (ids is not { Length: 0 }) return true;
+        return descriptor.Tool == "netratel_monitoring" && scoped.Permission is NetRatelPermissions.AlertRead or NetRatelPermissions.AlertHistoryRead &&
+            await access.GetAuthorizedResourceIdsAsync(actor, scoped.Permission, tenantId, AccessResourceKind.Sensor, ct)
+                .ConfigureAwait(false) is not { Length: 0 };
     }
 
     public async Task RecordAcceptedAsync(ManagedOperationAdmissionResult admitted, CancellationToken cancellationToken)

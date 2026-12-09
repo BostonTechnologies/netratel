@@ -19,35 +19,35 @@ public static class MonitoringEndpoints
     public static IEndpointRouteBuilder MapMonitoringEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapGet("/api/v2/monitoring/tenants", (HttpContext http, MonitoringApiService service, CancellationToken ct) =>
-            ExecuteAsync(async () => MonitoringFlowPermissionAuthorization.RestrictDiscoveryRows(
-                http, NetRatelPermissions.MonitoringRead,
-                await service.GetTenantsAsync(http.User, ct).ConfigureAwait(false), tenant => tenant.TenantId)))
-            .RequireAuthorization(MonitoringAuthorization.DiscoveryPolicy).WithTags("Monitoring").WithMetadata(new MonitoringHttpBounds());
+            ExecuteAsync(() => service.GetTenantsAsync(http.User, ct)))
+            .RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy).WithTags("Monitoring").WithMetadata(new MonitoringHttpBounds());
         var group = app.MapGroup("/api/v2/tenants/{tenantId:int}/monitoring").WithTags("Monitoring").WithMetadata(new MonitoringHttpBounds());
         group.MapGet("/permissions", (int tenantId, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.GetPermissionsAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.PermissionsSummaryPolicy);
+            ExecuteAsync(() => service.GetPermissionsAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy);
         group.MapGet("/configuration", (int tenantId, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.GetConfigurationAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
         group.MapGet("/summary", (int tenantId, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.GetSummaryAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
+            ExecuteAsync(() => service.GetSummaryAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy);
         group.MapGet("/series", (int tenantId, HttpContext http, MonitoringApiService service, int? maximumCount, string? cursor,
             MonitoringView? view, Guid? clientId, MonitoringSeverity? severity, string? text, DateTimeOffset? fromUtc,
             DateTimeOffset? toExclusiveUtc, MonitoringSort? sort, MonitoringSource? source, CancellationToken ct) =>
             ExecuteAsync(() => service.GetSeriesAsync(new MonitoringQueryDto(tenantId, view ?? MonitoringView.All, clientId, severity,
-                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50) { Source = source }, cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
+                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50) { Source = source }, cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy);
         group.MapGet("/events", (int tenantId, HttpContext http, MonitoringApiService service, int? maximumCount, string? cursor,
             MonitoringView? view, Guid? clientId, MonitoringSeverity? severity, string? text, DateTimeOffset? fromUtc,
             DateTimeOffset? toExclusiveUtc, MonitoringSort? sort, MonitoringSource? source, CancellationToken ct) =>
             ExecuteAsync(() => service.GetEventsAsync(new MonitoringQueryDto(tenantId, view ?? MonitoringView.All, clientId, severity,
-                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50) { Source = source }, cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
+                text, fromUtc, toExclusiveUtc, sort, maximumCount ?? 50) { Source = source }, cursor, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy);
         group.MapGet("/published-flows", (int tenantId, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.GetPublishedFlowsAsync(tenantId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadOrManagePolicy);
-        group.MapGet("/clients", (int tenantId, HttpContext http, MonitoringApiService service, int? maximumCount, string? cursor, string? search, CancellationToken ct) =>
-            ExecuteAsync(() => service.GetClientsAsync(tenantId, maximumCount ?? 25, cursor, http.User, ct, search))).RequireAuthorization(MonitoringAuthorization.ReadOrManagePolicy);
-        group.MapPost("/clients/identities", (int tenantId, [FromBody] ImmutableArray<Guid> ids, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.GetClientIdentitiesAsync(tenantId, ids, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadOrManagePolicy);
+        group.MapGet("/clients", (int tenantId, HttpContext http, MonitoringApiService service, int? maximumCount, string? cursor, string? search, bool? metrics, CancellationToken ct) =>
+            ExecuteAsync(() => service.GetClientsAsync(tenantId, maximumCount ?? 25, cursor, http.User, ct, search, metrics == true)))
+            .RequireAuthorization(MonitoringAuthorization.MetricsResourceReadPolicy);
+        group.MapPost("/clients/identities", (int tenantId, [FromBody] ImmutableArray<Guid> ids, HttpContext http, MonitoringApiService service, bool? metrics, CancellationToken ct) =>
+            ExecuteAsync(() => service.GetClientIdentitiesAsync(tenantId, ids, http.User, ct, metrics == true)))
+            .RequireAuthorization(MonitoringAuthorization.MetricsResourceReadPolicy);
         group.MapGet("/agents/{agentId:guid}/series", (int tenantId, Guid agentId, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.GetClientAsync(tenantId, agentId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ReadPolicy);
+            ExecuteAsync(() => service.GetClientAsync(tenantId, agentId, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy);
         group.MapPost("/targets/preview", (int tenantId, [FromBody] MonitoringTargetPreviewRequest body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.PreviewTargetsAsync(tenantId, body, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ManagePolicy);
         group.MapPut("/rules/{ruleId:guid}", (int tenantId, Guid ruleId, [FromBody] MonitoringRuleWriteDto body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
@@ -68,10 +68,10 @@ public static class MonitoringEndpoints
             ExecuteAsync(() => service.DeleteAsync(tenantId, bypassId, MonitoringResourceKind.Bypass, body, http.User, ct))).RequireAuthorization(MonitoringAuthorization.BypassPolicy);
         group.MapPost("/agents/{agentId:guid}/rules/{ruleId:guid}/ack", (int tenantId, Guid agentId, Guid ruleId, string resourceKey,
             [FromBody] MonitoringOperatorActionDto body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.ActAsync(tenantId, agentId, ruleId, resourceKey, body, false, http.User, ct))).RequireAuthorization(MonitoringAuthorization.AcknowledgePolicy);
+            ExecuteAsync(() => service.ActAsync(tenantId, agentId, ruleId, resourceKey, body, false, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy);
         group.MapPost("/agents/{agentId:guid}/rules/{ruleId:guid}/clear", (int tenantId, Guid agentId, Guid ruleId, string resourceKey,
             [FromBody] MonitoringOperatorActionDto body, HttpContext http, MonitoringApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.ActAsync(tenantId, agentId, ruleId, resourceKey, body, true, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ClearPolicy);
+            ExecuteAsync(() => service.ActAsync(tenantId, agentId, ruleId, resourceKey, body, true, http.User, ct))).RequireAuthorization(MonitoringAuthorization.ResourceAccountPolicy);
         group.MapMetricHistory();
         return app;
     }

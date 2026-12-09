@@ -102,9 +102,18 @@ public static partial class AccessAdministrationEndpoints
                 .SingleOrDefaultAsync(candidate => candidate.Id == request.RoleId, token).ConfigureAwait(false);
             if (role is null) return Results.NotFound();
             if (!await CanManageAssignmentsAsync(actor, role, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
-            if (role.ArchivedAtUtc.HasValue || request.ExpectedRoleRevision is long revision && role.Revision != revision) return Results.Conflict(new { error = "role_changed" });
+            var roleScope = AccessResourceScopeStorage.Read(role.ResourceScopeJson);
+            var grantScope = AccessResourceScopeStorage.Intersect(roleScope, request.ResourceScope);
+            if (role.ArchivedAtUtc.HasValue ||
+                (grantScope is not null || request.ExpectedRoleRevision.HasValue) && request.ExpectedRoleRevision != role.Revision)
+                return Results.Conflict(new { error = "role_changed" });
             if (tenantId.HasValue && !SupportsTenant(role))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["roleId"] = ["This role contains authority unavailable at tenant scope."] });
+            if (request.ResourceScope is { } requested && (tenantId is not > 0 || !AccessResourceScopeStorage.IsValid(requested)))
+                return InvalidResourceScope();
+            if (!await CanDelegateResourcesAsync(actor, access, tenantId, request.ResourceScope, token).ConfigureAwait(false))
+                return Results.Forbid();
+            if (!await ValidResourceScopeAsync(request.ResourceScope, tenantId, app, token).ConfigureAwait(false)) return InvalidResourceScope();
 
             if (await db.PrincipalRoleAssignments.AnyAsync(assignment => assignment.PrincipalId == principalId &&
                     assignment.RoleId == role.Id && assignment.TenantId == tenantId, token).ConfigureAwait(false))
@@ -112,10 +121,17 @@ public static partial class AccessAdministrationEndpoints
             var assignment = new PrincipalRoleAssignment
             {
                 PrincipalId = principalId, RoleId = role.Id, TenantId = tenantId, CreatedAtUtc = clock.GetUtcNow(),
-                CreatedByPrincipalId = actor.FindFirst("netratel_principal_id")?.Value
+                CreatedByPrincipalId = actor.FindFirst("netratel_principal_id")?.Value,
+                ResourceScopeJson = grantScope is null ? AccessResourceScopeStorage.TenantWide : AccessResourceScopeStorage.Write(grantScope)
             };
             db.PrincipalRoleAssignments.Add(assignment);
-            var response = new RoleAssignmentResponse(assignment.Id, principalId, role.Id, role.Name, tenantId, assignment.CreatedAtUtc);
+            if (assignment.ResourceScopeJson != AccessResourceScopeStorage.TenantWide)
+                await MarkResourceRestrictedAsync(db, principalId, token).ConfigureAwait(false);
+            var response = new RoleAssignmentResponse(assignment.Id, principalId, role.Id, role.Name, tenantId, assignment.CreatedAtUtc)
+            {
+                ResourceScope = grantScope,
+                RoleRevision = role.Revision
+            };
             IdentityAccessAudit.Record(db, http, clock, principalId, tenantId, "assignment.created", null, response, role.Revision);
             await db.SaveChangesAsync(token).ConfigureAwait(false);
             return Results.Created($"/api/v2/access/principals/{principalId}/assignments/{assignment.Id}", response);

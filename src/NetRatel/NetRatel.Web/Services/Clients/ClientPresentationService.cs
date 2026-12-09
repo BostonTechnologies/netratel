@@ -53,7 +53,9 @@ public sealed class ClientPresentationService(
             }
         }
 
-        var telemetryByAgent = (await GetTelemetryOrEmptyAsync(cancellationToken).ConfigureAwait(false))
+        var telemetrySnapshots = presence.Items.Any(client => client.Actions?.LogsAndInventory != false)
+            ? await GetTelemetryOrEmptyAsync(cancellationToken).ConfigureAwait(false) : [];
+        var telemetryByAgent = telemetrySnapshots
             .GroupBy(snapshot => (snapshot.TenantId, snapshot.AgentId))
             .ToDictionary(group => group.Key, group => group.OrderByDescending(snapshot => snapshot.ReceivedAtUtc).First());
 
@@ -81,7 +83,7 @@ public sealed class ClientPresentationService(
                 client.ReportedAddress,
                 client.Tags,
                 client.FriendlyName,
-                client.CanManage))
+                client.CanManage) { Actions = client.Actions })
             .OrderBy(client => client.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(client => client.TenantId)
             .ThenBy(client => client.AgentId)

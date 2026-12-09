@@ -18,6 +18,7 @@ using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Netclaw;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Web.Services.Monitoring;
 using System.Text.Json;
@@ -29,6 +30,56 @@ namespace NetRatel.Tests.API;
 [Collection(PostgreSqlPersistenceCollection.Name)]
 public sealed class GlobalSearchAuthorizationEndpointTests(PostgreSqlPersistenceFixture postgres)
 {
+    [Fact]
+    public async Task PostgreSQL_client_search_filters_tenant_and_equipment_before_pagination_and_after_revocation()
+    {
+        using var app = await BuildAppAsync(await postgres.CreateDatabaseAsync());
+        await SeedAsync(app.Services);
+        const string vendor = "synthetic-vendor";
+        var selected = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var excluded = await db.Agents.SingleAsync(agent => agent.TenantId == 1);
+            excluded.Name = "Vendor Excluded";
+            for (var index = 0; index < selected.Length; index++)
+                db.Agents.Add(new() { TenantId = 1, Id = selected[index], Name = $"Vendor Approved {index}" });
+            await db.SaveChangesAsync();
+
+            var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+            identity.ApplicationPrincipals.Add(new() { Id = vendor, RequiresResourceAuthorization = true });
+            identity.TenantMemberships.Add(new() { TenantId = 1, PrincipalId = vendor });
+            var role = new AccessRole { Name = "Restricted vendor", TenantId = 1,
+                ResourceScopeJson = AccessResourceScopeStorage.Write(new(new(AccessResourceMode.Selected, selected))) };
+            role.Permissions.Add(new() { Permission = NetRatelPermissions.ClientRead });
+            identity.AccessRoles.Add(role);
+            var group = new AccessGroup { TenantId = 1, Name = "Equipment vendors" };
+            identity.AccessGroups.Add(group);
+            identity.AccessGroupMemberships.Add(new() { GroupId = group.Id, PrincipalId = vendor });
+            identity.AccessGroupRoleAssignments.Add(new() { GroupId = group.Id, RoleId = role.Id, ResourceScopeJson = role.ResourceScopeJson });
+            await identity.SaveChangesAsync();
+        }
+
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", vendor);
+        var visible = await client.GetStringAsync("/api/v1/global-search/clients?pageSize=3");
+        using var result = JsonDocument.Parse(visible);
+        Assert.Equal(3, result.RootElement.GetProperty("items").GetArrayLength());
+        Assert.All(selected, id => Assert.Contains(id.ToString("D"), visible));
+        Assert.DoesNotContain("Vendor Excluded", visible);
+        Assert.DoesNotContain("Tenant B", visible);
+        using var empty = JsonDocument.Parse(await client.GetStringAsync("/api/v1/global-search/clients?q=Vendor%20Excluded"));
+        Assert.Empty(empty.RootElement.GetProperty("items").EnumerateArray());
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+            identity.AccessGroupMemberships.Remove(await identity.AccessGroupMemberships.SingleAsync(entry => entry.PrincipalId == vendor));
+            await identity.SaveChangesAsync();
+        }
+        using var revoked = JsonDocument.Parse(await client.GetStringAsync("/api/v1/global-search/clients"));
+        Assert.Empty(revoked.RootElement.GetProperty("items").EnumerateArray());
+    }
+
     [Fact]
     public async Task Reference_backfill_resumes_after_restart_and_does_not_infer_legacy_payload_authority()
     {
@@ -239,7 +290,7 @@ public sealed class GlobalSearchAuthorizationEndpointTests(PostgreSqlPersistence
             policy.AddAuthenticationSchemes(TestAuthenticationHandler.SchemeName);
             policy.RequireAuthenticatedUser();
         }));
-        builder.Services.AddAuthorization(options => options.AddPolicy(NetRatel.API.Security.Authorization.MonitoringAuthorization.ReadPolicy, policy =>
+        builder.Services.AddAuthorization(options => options.AddPolicy(NetRatel.API.Security.Authorization.MonitoringAuthorization.ResourceAccountPolicy, policy =>
         {
             policy.AddAuthenticationSchemes(TestAuthenticationHandler.SchemeName);
             policy.RequireAuthenticatedUser();

@@ -15,17 +15,18 @@ public sealed class MonitoringOpenApiProductionAuthorizationTests(ApiFactory fac
     private sealed record Operation(string Method, string Path, string Policy);
     private static readonly Operation[] Operations =
     [
-        new("GET", "/api/v2/monitoring/tenants", MonitoringAuthorization.DiscoveryPolicy),
-        new("GET", "/api/v2/tenants/{tenantId}/monitoring/permissions", MonitoringAuthorization.PermissionsSummaryPolicy),
+        new("GET", "/api/v2/monitoring/tenants", MonitoringAuthorization.ResourceAccountPolicy),
+        new("GET", "/api/v2/tenants/{tenantId}/monitoring/permissions", MonitoringAuthorization.ResourceAccountPolicy),
         new("GET", "/api/v2/tenants/{tenantId}/monitoring/configuration", MonitoringAuthorization.ReadPolicy),
-        new("GET", "/api/v2/tenants/{tenantId}/monitoring/summary", MonitoringAuthorization.ReadPolicy),
-        new("GET", "/api/v2/tenants/{tenantId}/monitoring/series", MonitoringAuthorization.ReadPolicy),
-        new("GET", "/api/v2/tenants/{tenantId}/monitoring/events", MonitoringAuthorization.ReadPolicy),
+        new("GET", "/api/v2/tenants/{tenantId}/monitoring/summary", MonitoringAuthorization.ResourceAccountPolicy),
+        new("GET", "/api/v2/tenants/{tenantId}/monitoring/series", MonitoringAuthorization.ResourceAccountPolicy),
+        new("GET", "/api/v2/tenants/{tenantId}/monitoring/events", MonitoringAuthorization.ResourceAccountPolicy),
         new("GET", "/api/v2/tenants/{tenantId}/monitoring/published-flows", MonitoringAuthorization.ReadOrManagePolicy),
-        new("GET", "/api/v2/tenants/{tenantId}/monitoring/clients", MonitoringAuthorization.ReadOrManagePolicy),
-        new("GET", "/api/v2/tenants/{tenantId}/monitoring/agents/{agentId}/series", MonitoringAuthorization.ReadPolicy),
-        new("GET", "/api/v2/tenants/{tenantId}/monitoring/metrics/agents/{agentId}/catalogue", MonitoringAuthorization.ReadPolicy),
-        new("POST", "/api/v2/tenants/{tenantId}/monitoring/metrics/agents/{agentId}/query", MonitoringAuthorization.ReadPolicy),
+        new("GET", "/api/v2/tenants/{tenantId}/monitoring/clients", MonitoringAuthorization.MetricsResourceReadPolicy),
+        new("POST", "/api/v2/tenants/{tenantId}/monitoring/clients/identities", MonitoringAuthorization.MetricsResourceReadPolicy),
+        new("GET", "/api/v2/tenants/{tenantId}/monitoring/agents/{agentId}/series", MonitoringAuthorization.ResourceAccountPolicy),
+        new("GET", "/api/v2/tenants/{tenantId}/monitoring/metrics/agents/{agentId}/catalogue", MonitoringAuthorization.MetricsResourceReadPolicy),
+        new("POST", "/api/v2/tenants/{tenantId}/monitoring/metrics/agents/{agentId}/query", MonitoringAuthorization.MetricsResourceReadPolicy),
         new("GET", "/api/v2/tenants/{tenantId}/monitoring/metrics/settings", MonitoringAuthorization.ReadOrManagePolicy),
         new("PUT", "/api/v2/tenants/{tenantId}/monitoring/metrics/settings", MonitoringAuthorization.ManagePolicy),
         new("POST", "/api/v2/tenants/{tenantId}/monitoring/targets/preview", MonitoringAuthorization.ManagePolicy),
@@ -35,8 +36,8 @@ public sealed class MonitoringOpenApiProductionAuthorizationTests(ApiFactory fac
         new("DELETE", "/api/v2/tenants/{tenantId}/monitoring/rules/{ruleId}", MonitoringAuthorization.ManagePolicy),
         new("DELETE", "/api/v2/tenants/{tenantId}/monitoring/groups/{groupId}", MonitoringAuthorization.ManagePolicy),
         new("DELETE", "/api/v2/tenants/{tenantId}/monitoring/bypasses/{bypassId}", MonitoringAuthorization.BypassPolicy),
-        new("POST", "/api/v2/tenants/{tenantId}/monitoring/agents/{agentId}/rules/{ruleId}/ack", MonitoringAuthorization.AcknowledgePolicy),
-        new("POST", "/api/v2/tenants/{tenantId}/monitoring/agents/{agentId}/rules/{ruleId}/clear", MonitoringAuthorization.ClearPolicy),
+        new("POST", "/api/v2/tenants/{tenantId}/monitoring/agents/{agentId}/rules/{ruleId}/ack", MonitoringAuthorization.ResourceAccountPolicy),
+        new("POST", "/api/v2/tenants/{tenantId}/monitoring/agents/{agentId}/rules/{ruleId}/clear", MonitoringAuthorization.ResourceAccountPolicy),
     ];
 
     [Fact]

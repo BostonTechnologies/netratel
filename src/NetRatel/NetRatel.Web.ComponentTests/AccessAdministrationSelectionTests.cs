@@ -135,6 +135,7 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         Services.GetRequiredService<NavigationManager>().NavigateTo("/admin/access?principalId=external-other");
         access.Complete("external-other", "Existing scoped role");
 
+        var dialogs = Render<MudDialogProvider>();
         var cut = Render<AccessAdministration>();
         cut.WaitForAssertion(() => cut.Markup.Should().Contain("Existing scoped role"));
         var search = cut.FindComponents<MudTextField<string>>().Single(field => field.Instance.Label == "Find an OIDC user");
@@ -147,6 +148,9 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         var role = cut.FindComponent<MudSelect<string>>();
         await cut.InvokeAsync(() => role.Instance.ValueChanged.InvokeAsync("role"));
         cut.Find("[data-testid='access-add-assignment']").Click();
+        dialogs.WaitForElement(".mud-dialog");
+        access.Assigned.Should().BeNull();
+        dialogs.FindAll("button").Single(button => button.TextContent.Trim() == "Assign role").Click();
 
         cut.WaitForAssertion(() =>
         {

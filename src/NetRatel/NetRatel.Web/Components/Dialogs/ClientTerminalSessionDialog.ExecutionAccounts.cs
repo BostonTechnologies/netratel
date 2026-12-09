@@ -14,6 +14,18 @@ public partial class ClientTerminalSessionDialog
     private bool _accountSwitchRunning;
     private bool _attachAccountSessionAfterRender;
 
+    private async Task<ExecutionIdentitySetting?> ChooseInitialAccountAsync()
+    {
+        var picker = await AccountDialogs.ShowAsync<TerminalAccountSwitchDialog>("Choose a terminal account",
+            new DialogParameters<TerminalAccountSwitchDialog>
+            {
+                { dialog => dialog.TenantId, TenantId!.Value }, { dialog => dialog.AgentId, AgentId!.Value },
+                { dialog => dialog.Opening, true }, { dialog => dialog.SavedAccountRequired, true }
+            }, SecretVaultPresentation.Options);
+        return await picker.Result is { Canceled: false, Data: ExecutionIdentitySetting { CredentialProfileId: not null } account }
+            ? account : null;
+    }
+
     private bool CanSwitchAccount => !_accountSwitchRunning && !IsCloseRequested &&
         _session is { Generation: > 0, AttachmentLeaseId.Length: > 0, AwaitingAccountSwitch: false } session &&
         IsSessionInputCapable(session) && !IsGatewayTerminalAttachmentOwnershipLost(session.SessionId, session.Generation.Value) &&
@@ -23,7 +35,8 @@ public partial class ClientTerminalSessionDialog
     {
         if (!CanSwitchAccount || _session is not { } original) return;
         var picker = await AccountDialogs.ShowAsync<TerminalAccountSwitchDialog>("Change execution context",
-            new DialogParameters<TerminalAccountSwitchDialog> { { dialog => dialog.TenantId, TenantId!.Value }, { dialog => dialog.AgentId, AgentId!.Value } },
+            new DialogParameters<TerminalAccountSwitchDialog> { { dialog => dialog.TenantId, TenantId!.Value }, { dialog => dialog.AgentId, AgentId!.Value },
+                { dialog => dialog.SavedAccountRequired, SavedAccountRequired } },
             _isFullscreen ? new DialogOptions { FullScreen = true, CloseOnEscapeKey = true } : SecretVaultPresentation.Options);
         if (await picker.Result is not { Canceled: false, Data: ExecutionIdentitySetting requested } ||
             !CanSwitchAccount || _session?.SessionId != original.SessionId) return;

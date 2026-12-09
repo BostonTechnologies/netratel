@@ -10,7 +10,8 @@ namespace NetRatel.Infrastructure.Persistence;
 
 public sealed partial class SensorStore
 {
-    public async Task<SensorListPage> ListAsync(int tenantId, SensorListQuery request, CancellationToken ct)
+    public async Task<SensorListPage> ListAsync(int tenantId, SensorListQuery request, CancellationToken ct,
+        Guid[]? authorizedSensors = null, Guid[]? authorizedClients = null, Guid[]? historySensors = null)
     {
         RequireTenant(tenantId);
         if (request.Offset is < 0 or > SensorLimits.MaximumSensorsPerTenant ||
@@ -22,6 +23,7 @@ public sealed partial class SensorStore
             throw new SensorValidationException("sensor_invalid_query");
 
         var query = ListRows(tenantId);
+        if (authorizedSensors is not null) query = query.Where(row => authorizedSensors.Contains(row.SensorId));
         if (!string.IsNullOrWhiteSpace(request.Search))
         {
             var pattern = "%" + EscapeLike(request.Search.Trim()) + "%";
@@ -47,25 +49,29 @@ public sealed partial class SensorStore
         var rows = await ordered.ThenBy(row => row.SensorId).Skip(request.Offset).Take(request.PageSize)
             .ToArrayAsync(ct).ConfigureAwait(false);
         var ids = rows.Select(row => row.SensorId).ToArray();
+        if (historySensors is not null) ids = ids.Intersect(historySensors).ToArray();
         var after = timeProvider.GetUtcNow().AddHours(-24);
         var availability = await db.SensorPolls.AsNoTracking().Where(row => row.TenantId == tenantId && ids.Contains(row.SensorId) &&
             row.Trigger == SensorTrigger.Scheduled && row.SlotUtc >= after && (row.Outcome == SensorOutcome.Up || row.Outcome == SensorOutcome.Down))
             .GroupBy(row => row.SensorId).Select(group => new { Id = group.Key, Up = group.Count(row => row.Outcome == SensorOutcome.Up),
                 Known = group.Count() }).ToDictionaryAsync(row => row.Id, row => (double?)row.Up * 100 / row.Known, ct).ConfigureAwait(false);
         var agents = rows.Select(row => row.AgentId).OfType<Guid>().Distinct().ToArray();
+        if (authorizedClients is not null) agents = agents.Intersect(authorizedClients).ToArray();
         var names = await db.Agents.AsNoTracking().Where(row => row.TenantId == tenantId && agents.Contains(row.Id))
             .ToDictionaryAsync(row => row.Id, row => row.FriendlyName ?? row.Name, ct).ConfigureAwait(false);
         var items = rows.Select(row => new SensorListItem(row.SensorId, row.Revision, row.Name, row.Kind,
-            new(row.SourceKind, row.AgentId), row.TargetLabel, row.State, row.Tags.ToImmutableArray(), row.LastPollUtc,
+            new(row.SourceKind, row.AgentId is { } sourceId && agents.Contains(sourceId) ? sourceId : null), row.TargetLabel, row.State, row.Tags.ToImmutableArray(), row.LastPollUtc,
             ReadResult(row.ResultJson), row.NextSlotUtc, row.LastKnownOutcome, row.LastKnownAtUtc,
             row.AgentId is { } agent ? names.GetValueOrDefault(agent) : null, availability.GetValueOrDefault(row.SensorId))).ToArray();
         return new(items, total, request.Offset, request.PageSize);
     }
 
-    public async Task<SensorStateCount[]> CountStatesAsync(int tenantId, CancellationToken ct)
+    public async Task<SensorStateCount[]> CountStatesAsync(int tenantId, CancellationToken ct, Guid[]? authorizedSensors = null)
     {
         RequireTenant(tenantId);
-        return await ListRows(tenantId).GroupBy(row => row.State)
+        var query = ListRows(tenantId);
+        if (authorizedSensors is not null) query = query.Where(row => authorizedSensors.Contains(row.SensorId));
+        return await query.GroupBy(row => row.State)
             .Select(group => new SensorStateCount(group.Key, group.Count())).ToArrayAsync(ct).ConfigureAwait(false);
     }
 

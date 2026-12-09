@@ -541,7 +541,7 @@ builder.Services.AddAuthorization(options =>
     options.DefaultPolicy = new AuthorizationPolicyBuilder("Bearer")
         .RequireAuthenticatedUser()
         .RequireAssertion(async context => IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(context.User) &&
-            (!context.User.HasClaim("netratel_explicit_access", "true") ||
+            (!await RequiresExplicitAccountPermissionsAsync(context).ConfigureAwait(false) ||
              await HasInstanceAdministratorOrLegacyOperatorAsync(context).ConfigureAwait(false)))
         .Build();
 
@@ -617,7 +617,8 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("TerminalOperator", policy =>
     {
         policy.RequireAuthenticatedUser();
-        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.TerminalAccess));
+        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.TerminalAccess,
+            resourceKind: NetRatel.Shared.Contracts.Access.AccessResourceKind.Client));
     });
 
     options.AddPolicy("TerminalSessionAccess", policy =>
@@ -631,6 +632,7 @@ builder.Services.AddAuthorization(options =>
         policy.RequireAuthenticatedUser();
         policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.RemoteSupport));
     });
+    MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, AgentRemoteSupportV3Endpoints.AuthorizationPolicy);
 
     options.AddPolicy("ScriptEditor", policy =>
     {
@@ -1191,6 +1193,14 @@ static async Task<bool> HasInstanceAdministratorOrLegacyOperatorAsync(Authorizat
     var access = http.RequestServices.GetRequiredService<IEffectiveAccessService>();
     var snapshot = await access.GetSnapshotAsync(context.User, tenantId: null, http.RequestAborted).ConfigureAwait(false);
     return snapshot.IsLegacyOperator || snapshot.IsInstanceAdministrator;
+}
+
+static Task<bool> RequiresExplicitAccountPermissionsAsync(AuthorizationHandlerContext context)
+{
+    if (context.User.HasClaim("netratel_explicit_access", "true")) return Task.FromResult(true);
+    return context.Resource is HttpContext http
+        ? http.RequestServices.GetRequiredService<IEffectiveAccessService>().HasRestrictedGrantsAsync(context.User, http.RequestAborted)
+        : Task.FromResult(false);
 }
 
 static bool HasAllowedM2MClient(ClaimsPrincipal user, IEnumerable<string> allowedClientIds, string? requiredScope)

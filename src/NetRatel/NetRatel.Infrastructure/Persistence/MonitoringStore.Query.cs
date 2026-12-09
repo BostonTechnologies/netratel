@@ -9,17 +9,24 @@ using NetRatel.Shared.Contracts.Monitoring;
 
 namespace NetRatel.Infrastructure.Persistence;
 
+/// <summary>Resource IDs already authorized for one monitoring action. A null element permits that resource kind in the tenant.</summary>
+public sealed record MonitoringResourceFilter(Guid[]? Clients, Guid[]? Sensors);
+
 public sealed partial class MonitoringStore
 {
-    public async Task<MonitoringSeriesPageDto> ReadTenantSeriesAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken)
+    public Task<MonitoringSeriesPageDto> ReadTenantSeriesAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken) =>
+        ReadTenantSeriesAsync(requested, cursor, cancellationToken, resources: null);
+
+    public async Task<MonitoringSeriesPageDto> ReadTenantSeriesAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken,
+        MonitoringResourceFilter? resources)
     {
         var query = requested.Normalize();
         var last = ReadPageCursor(cursor, query, false);
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         var now = timeProvider.GetUtcNow();
-        var matching = await SelectSeries(db, query, null, now).LongCountAsync(cancellationToken).ConfigureAwait(false);
-        var rows = await SelectSeries(db, query, last, now).AsNoTracking()
+        var matching = await SelectSeries(db, query, null, now, resources).LongCountAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await SelectSeries(db, query, last, now, resources).AsNoTracking()
             .OrderBy(row => row.RuleId).ThenBy(row => row.AgentId).ThenBy(row => row.ResourceKey)
             .Take(query.MaximumCount + 1).ToArrayAsync(cancellationToken).ConfigureAwait(false);
         var page = BudgetPage(rows.Take(query.MaximumCount), ReadState);
@@ -29,12 +36,14 @@ public sealed partial class MonitoringStore
     }
 
     private static IQueryable<MonitoringSeriesRecord> SelectSeries(OrchestratorDbContext db, MonitoringQueryDto query,
-        PageCursor? last, DateTimeOffset now)
+        PageCursor? last, DateTimeOffset now, MonitoringResourceFilter? resources = null)
     {
         var client = query.ClientId ?? Guid.Empty;
         var severity = query.Severity is { } selectedSeverity ? (int)selectedSeverity : -1;
         var view = (int)query.View;
         var text = query.Text ?? "";
+        var clients = resources?.Clients ?? [];
+        var sensors = resources?.Sensors ?? [];
         // PostgreSQL rounds JSON timestamp text to microseconds, whereas Npgsql's binary
         // DateTimeOffset parameter truncates sub-microsecond ticks. Parse both clocks alike
         // so evidence at the exact current instant cannot become spuriously future-dated.
@@ -61,18 +70,30 @@ public sealed partial class MonitoringStore
                     ELSE COALESCE(sl."FreshUntilUtc" - sl."ReceivedAtUtc", (r."DefinitionJson" ->> 'FreshnessBudget')::interval, interval '0') END
                 AS unknown) evidence
             WHERE s."TenantId"={query.TenantId}
+                AND ({resources == null} OR (
+                    (s."ResourceKey" LIKE 'sensor:%' AND ({resources?.Sensors == null} OR s."RuleId" = ANY({sensors})) AND EXISTS (
+                        SELECT 1 FROM "Sensors" approved WHERE approved."TenantId"=s."TenantId"
+                            AND approved."SensorId"=s."RuleId" AND approved."RetiredAtUtc" IS NULL))
+                    OR (s."ResourceKey" NOT LIKE 'sensor:%' AND s."AgentId" <> {Guid.Empty}
+                        AND ({resources?.Clients == null} OR s."AgentId" = ANY({clients})) AND a."Id" IS NOT NULL
+                        AND a."DeletedAtUtc" IS NULL AND a."RevokedAtUtc" IS NULL AND a."SupersededAtUtc" IS NULL)))
                 AND ({query.Source == null} OR (s."ResourceKey" LIKE 'sensor:%') = {query.Source == MonitoringSource.Sensors})
-                AND ({query.ClientId == null} OR s."AgentId"={client}
-                    OR COALESCE(s."StateJson" -> 'OfflineAgentIds','[]'::jsonb) @> jsonb_build_array({client.ToString("D")}::text))
+                AND ({query.ClientId == null} OR (s."AgentId"={client} AND ({resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%'))
+                    OR ({resources == null} AND COALESCE(s."StateJson" -> 'OfflineAgentIds','[]'::jsonb) @> jsonb_build_array({client.ToString("D")}::text)))
                 AND ({severity}=-1 OR COALESCE((s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Severity'])::integer,
                     (r."DefinitionJson" ->> 'Severity')::integer)={severity})
                 AND ({query.FromUtc == null} OR (s."StateJson" #>> ARRAY['Occurrence','RaisedAtUtc'])::timestamptz >= {query.FromUtc ?? DateTimeOffset.MinValue})
                 AND ({query.ToExclusiveUtc == null} OR (s."StateJson" #>> ARRAY['Occurrence','RaisedAtUtc'])::timestamptz < {query.ToExclusiveUtc ?? DateTimeOffset.MaxValue})
                 AND ({text}='' OR strpos(lower(concat_ws(' ', r."DefinitionJson" ->> 'Name',
-                    s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Name'], a."FriendlyName", a."Name", a."DeviceInfoJson",
+                    s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Name'],
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN a."FriendlyName" END,
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN a."Name" END,
+                    CASE WHEN {resources == null} THEN a."DeviceInfoJson" END,
                     s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Sensor','Condition','Name'],
-                    s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','DisplayName'], s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','Hostname'],
-                    s."ResourceKey", s."StateJson" #>> ARRAY['LatestEvidence','OfflineSummary','ClientNames'])), {text}) > 0)
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','DisplayName'] END,
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','Hostname'] END,
+                    CASE WHEN {resources == null} THEN s."ResourceKey" END,
+                    CASE WHEN {resources == null} THEN s."StateJson" #>> ARRAY['LatestEvidence','OfflineSummary','ClientNames'] END)), {text}) > 0)
                 AND ({view}={(int)MonitoringView.All} OR (
                     NOT (s."AgentId"={Guid.Empty} AND s."ResourceKey"={MonitoringOfflinePresentation.ResourceKey}
                         AND s."Phase" IN ({(short)MonitoringPhase.Suspended},{(short)MonitoringPhase.NotApplicable}))
@@ -89,14 +110,18 @@ public sealed partial class MonitoringStore
             """);
     }
 
-    public async Task<MonitoringEventPageDto> ReadTenantEventsAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken)
+    public Task<MonitoringEventPageDto> ReadTenantEventsAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken) =>
+        ReadTenantEventsAsync(requested, cursor, cancellationToken, resources: null);
+
+    public async Task<MonitoringEventPageDto> ReadTenantEventsAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken,
+        MonitoringResourceFilter? resources)
     {
         var query = requested.Normalize(history: true);
         var last = ReadPageCursor(cursor, query, true);
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-        var matching = await SelectHistory(db, query, null).LongCountAsync(cancellationToken).ConfigureAwait(false);
-        var candidates = await SelectHistory(db, query, last).OrderByDescending(row => row.AtUtc).ThenByDescending(row => row.ItemId)
+        var matching = await SelectHistory(db, query, null, resources).LongCountAsync(cancellationToken).ConfigureAwait(false);
+        var candidates = await SelectHistory(db, query, last, resources).OrderByDescending(row => row.AtUtc).ThenByDescending(row => row.ItemId)
             .Take(query.MaximumCount + 1).ToArrayAsync(cancellationToken).ConfigureAwait(false);
         var page = candidates.Take(query.MaximumCount).ToArray();
         var eventIds = page.Where(row => !row.IsAudit).Select(row => row.ItemId).ToArray();
@@ -117,26 +142,39 @@ public sealed partial class MonitoringStore
             Audits: historyAudits.Where(item => retained.Contains(item.AuditId)).ToImmutableArray(), MatchingCount: matching);
     }
 
-    private static IQueryable<HistoryRow> SelectHistory(OrchestratorDbContext db, MonitoringQueryDto query, PageCursor? last)
+    private static IQueryable<HistoryRow> SelectHistory(OrchestratorDbContext db, MonitoringQueryDto query, PageCursor? last,
+        MonitoringResourceFilter? resources)
     {
         var client = query.ClientId ?? Guid.Empty;
         var severity = query.Severity is { } value ? (int)value : -1;
         var text = query.Text ?? "";
+        var clients = resources?.Clients ?? [];
+        var sensors = resources?.Sensors ?? [];
         return db.Database.SqlQuery<HistoryRow>($"""
             SELECT "AtUtc", "ItemId", "IsAudit" FROM (
                 SELECT e."AtUtc", e."EventId" AS "ItemId", FALSE AS "IsAudit" FROM "MonitoringEvents" e
                 JOIN "MonitoringOccurrences" o ON o."TenantId"=e."TenantId" AND o."OccurrenceId"=e."OccurrenceId"
                 WHERE e."TenantId"={query.TenantId}
+                    AND ({resources == null} OR (
+                        (o."ResourceKey" LIKE 'sensor:%' AND ({resources?.Sensors == null} OR o."RuleId" = ANY({sensors})) AND EXISTS (
+                            SELECT 1 FROM "Sensors" approved WHERE approved."TenantId"=o."TenantId"
+                                AND approved."SensorId"=o."RuleId" AND approved."RetiredAtUtc" IS NULL))
+                        OR (o."ResourceKey" NOT LIKE 'sensor:%' AND o."AgentId" <> {Guid.Empty}
+                            AND ({resources?.Clients == null} OR o."AgentId" = ANY({clients})) AND EXISTS (
+                                SELECT 1 FROM "Agents" approved WHERE approved."TenantId"=o."TenantId" AND approved."Id"=o."AgentId"
+                                    AND approved."DeletedAtUtc" IS NULL AND approved."RevokedAtUtc" IS NULL AND approved."SupersededAtUtc" IS NULL))))
                     AND ({query.Source == null} OR (o."ResourceKey" LIKE 'sensor:%') = {query.Source == MonitoringSource.Sensors})
-                    AND ({query.ClientId == null} OR o."AgentId"={client}
-                        OR COALESCE(e."EventJson" -> 'OfflineAgentIds','[]'::jsonb) @> jsonb_build_array({client.ToString("D")}::text))
+                    AND ({query.ClientId == null} OR (o."AgentId"={client} AND ({resources == null} OR o."ResourceKey" NOT LIKE 'sensor:%'))
+                        OR ({resources == null} AND COALESCE(e."EventJson" -> 'OfflineAgentIds','[]'::jsonb) @> jsonb_build_array({client.ToString("D")}::text)))
                     AND ({severity}=-1 OR (e."EventJson" #>> ARRAY['PinnedRule','Severity'])::integer={severity})
-                    AND ({text}='' OR strpos(lower(concat_ws(' ', e."EventJson" #>> ARRAY['PinnedRule','Name'], o."ResourceKey",
-                        e."EventJson" #>> ARRAY['ClientIdentity','DisplayName'], e."EventJson" #>> ARRAY['ClientIdentity','Hostname'],
-                        e."EventJson" #>> ARRAY['Evidence','OfflineSummary','ClientNames'])), {text})>0)
+                    AND ({text}='' OR strpos(lower(concat_ws(' ', e."EventJson" #>> ARRAY['PinnedRule','Name'],
+                        CASE WHEN {resources == null} THEN o."ResourceKey" END,
+                        CASE WHEN {resources == null} OR o."ResourceKey" NOT LIKE 'sensor:%' THEN e."EventJson" #>> ARRAY['ClientIdentity','DisplayName'] END,
+                        CASE WHEN {resources == null} OR o."ResourceKey" NOT LIKE 'sensor:%' THEN e."EventJson" #>> ARRAY['ClientIdentity','Hostname'] END,
+                        CASE WHEN {resources == null} THEN e."EventJson" #>> ARRAY['Evidence','OfflineSummary','ClientNames'] END)), {text})>0)
                 UNION ALL
                 SELECT a."AtUtc", a."AuditId" AS "ItemId", TRUE AS "IsAudit" FROM "MonitoringAudits" a
-                WHERE a."TenantId"={query.TenantId} AND a."EntityKind"<>'series' AND {query.Source != MonitoringSource.Sensors}
+                WHERE a."TenantId"={query.TenantId} AND a."EntityKind"<>'series' AND {query.Source != MonitoringSource.Sensors} AND {resources == null}
                     AND {query.ClientId == null} AND {query.Severity == null}
                     AND ({text}='' OR strpos(lower(concat_ws(' ', a."Operation", a."Reason", a."DetailsJson" ->> 'EntityName',
                         a."DetailsJson" ->> 'OperatorDisplayName')), {text})>0)
@@ -145,6 +183,25 @@ public sealed partial class MonitoringStore
                 AND ({query.ToExclusiveUtc == null} OR "AtUtc"<{query.ToExclusiveUtc ?? DateTimeOffset.MaxValue})
                 AND ({last == null} OR ("AtUtc","ItemId")<({(last == null ? DateTimeOffset.MaxValue : last.AtUtc)},{(last == null ? Guid.Empty : last.RuleId)}))
             """);
+    }
+
+    public async Task<MonitoringSummaryDto> ReadScopedSummaryAsync(int tenantId, MonitoringResourceFilter resources, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var query = new MonitoringQueryDto(tenantId);
+        var now = timeProvider.GetUtcNow();
+        var counts = await SelectSeries(db, query, null, now, resources).GroupBy(_ => 1).Select(group => new
+        {
+            Series = group.LongCount(), Active = group.LongCount(row => row.ActiveOccurrenceId != null),
+            Pending = group.LongCount(row => row.Phase == MonitoringPhase.Pending),
+            Acknowledged = group.LongCount(row => row.ActiveOccurrenceId != null && row.Acknowledged),
+            Suppressed = group.LongCount(row => row.ActiveOccurrenceId != null && row.Suppressed),
+            Firing = group.LongCount(row => row.ActiveOccurrenceId != null && row.Phase == MonitoringPhase.Firing)
+        }).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+        if (counts is null) return new(tenantId, 0, 0, 0, 0, 0, 0, now);
+        var unknown = await SelectSeries(db, query with { View = MonitoringView.Unknown }, null, now, resources).LongCountAsync(ct).ConfigureAwait(false);
+        return new(tenantId, counts.Series, counts.Active, counts.Pending, unknown, counts.Acknowledged, counts.Suppressed, now, counts.Firing);
     }
 
     private sealed record PageCursor(Guid RuleId, Guid AgentId, string ResourceKey, DateTimeOffset AtUtc);

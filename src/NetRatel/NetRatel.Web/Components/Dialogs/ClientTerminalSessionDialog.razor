@@ -60,7 +60,7 @@
                    Icon="@GetConnectionIcon()">@_connectionLabel</MudChip>
           @if (_session is not null)
           {
-            var account = _session.ObservedIdentity?.Account ?? "Agent service account";
+            var account = _session.ObservedIdentity?.Account ?? (SavedAccountRequired ? "Awaiting account verification" : "Agent service account");
             <MudTooltip Text="Change execution context">
               <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Person"
                        Disabled="@(!CanSwitchAccount)" OnClick="SwitchExecutionAccountAsync" aria-label="Change execution context">
@@ -119,6 +119,7 @@
   [Parameter] public string? WorkingDirectory { get; set; }
   [Parameter] public int? Cols { get; set; }
   [Parameter] public int? Rows { get; set; }
+  [Parameter] public bool SavedAccountRequired { get; set; }
 
   private TerminalSessionDto? _session;
   private TerminalConsole? _console;
@@ -208,6 +209,16 @@
       {
         _openError = "A tenant and Agent ID are required to open a terminal session.";
         return;
+      }
+      if (SavedAccountRequired)
+      {
+        var account = await ChooseInitialAccountAsync();
+        if (IsCloseRequested || account is null)
+        {
+          _openError = "Choose an approved account to open this terminal.";
+          return;
+        }
+        request = request with { RunAs = account };
       }
 
       var response = await Term.OpenGatewaySessionAsync(TenantId.Value, agentId, request);

@@ -6,6 +6,7 @@ using NetRatel.Application.Presence;
 using NetRatel.Application.Services;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Metrics;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Services;
 
@@ -13,24 +14,24 @@ namespace NetRatel.API.Services.Monitoring;
 
 public sealed class MetricHistoryApiService(MetricHistoryStore store, MetricHistoryWorker worker, IAgentManagementService agents,
     IMonitoringResourceAuthorizer authorization, IMonitoringClientDirectory directory, IMonitoringConfigurationStore configurations,
-    IClientServicesRouter services, IClientPresenceReadModel presence, TimeProvider time)
+    IClientServicesRouter services, IClientPresenceReadModel presence, TimeProvider time, IEffectiveAccessService access)
 {
     public async Task<MetricCatalogue> CatalogueAsync(int tenant, Guid agent, int count, string? cursor, ClaimsPrincipal user, CancellationToken ct)
     {
-        await RequireAgentAsync(tenant, agent, NetRatelPermissions.MonitoringRead, user, ct).ConfigureAwait(false);
+        var tenantWide = await RequireHistoryAsync(tenant, agent, user, ct).ConfigureAwait(false);
         if (count is < 1 or > MetricHistoryLimits.MaximumCataloguePage) throw new MonitoringApiException(400, "invalid_metrics_page");
         var after = ReadCursor(cursor, tenant, agent);
         var catalogue = await store.CatalogueAsync(tenant, agent, after, count, ct).ConfigureAwait(false);
         var current = await presence.GetClientSnapshotAsync(new ClientKey(tenant, agent), ct).ConfigureAwait(false);
-        await RequireAgentAsync(tenant, agent, NetRatelPermissions.MonitoringRead, user, ct).ConfigureAwait(false);
-        return catalogue with { Status = worker.IncludeQueue(tenant, catalogue.Status),
+        tenantWide &= await RequireHistoryAsync(tenant, agent, user, ct).ConfigureAwait(false);
+        return catalogue with { Status = tenantWide ? worker.IncludeQueue(tenant, catalogue.Status) : ScopedStatus(catalogue.Status),
             ClientOnline = current is null ? null : current.Status == ClientPresenceStatus.Online };
     }
 
     public async Task<MetricHistoryResponse> QueryAsync(int tenant, Guid agent, MetricHistoryRange range, ClaimsPrincipal user, CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        await RequireAgentAsync(tenant, agent, NetRatelPermissions.MonitoringRead, user, ct).ConfigureAwait(false);
+        var tenantWide = await RequireHistoryAsync(tenant, agent, user, ct).ConfigureAwait(false);
         if (range.SeriesIds is null || range.SeriesIds.Length is < 1 or > MetricHistoryLimits.MaximumSeriesPerQuery ||
             range.SeriesIds.Any(id => id <= 0) || range.SeriesIds.Distinct().Count() != range.SeriesIds.Length)
             throw new MonitoringApiException(400, "invalid_metrics_series_selection");
@@ -42,19 +43,39 @@ public sealed class MetricHistoryApiService(MetricHistoryStore store, MetricHist
 
         var series = await store.ScopeAsync(tenant, agent, range.SeriesIds, ct).ConfigureAwait(false);
         if (series.Count != range.SeriesIds.Length) throw new MonitoringApiException(404, "metrics_series_not_found");
-        foreach (var item in series)
-            await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(tenant, MonitoringResourceKind.Series, AgentId: agent,
-                ResourceKey: item.ResourceKey), ct).ConfigureAwait(false);
+        if (tenantWide)
+        {
+            foreach (var item in series)
+                await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(tenant, MonitoringResourceKind.Series, AgentId: agent,
+                    ResourceKey: item.ResourceKey), ct).ConfigureAwait(false);
+        }
         try
         {
             var response = await store.QueryAsync(tenant, range.ForAgent(agent), ct).ConfigureAwait(false);
-            await RequireAgentAsync(tenant, agent, NetRatelPermissions.MonitoringRead, user, ct).ConfigureAwait(false);
-            return MonitoringApiService.Bounded(response with { Status = worker.IncludeQueue(tenant, response.Status) });
+            tenantWide &= await RequireHistoryAsync(tenant, agent, user, ct).ConfigureAwait(false);
+            return MonitoringApiService.Bounded(response with { Status = tenantWide ? worker.IncludeQueue(tenant, response.Status) : ScopedStatus(response.Status) });
         }
         catch (KeyNotFoundException) { throw new MonitoringApiException(404, "metrics_series_not_found"); }
         catch (MetricHistoryBusyException) { throw new MonitoringApiException(429, "metrics_query_capacity"); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new MonitoringApiException(503, "metrics_query_timeout"); }
     }
+
+    private async Task<bool> RequireHistoryAsync(int tenant, Guid agent, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var target = new MonitoringResource(tenant, MonitoringResourceKind.Agent, AgentId: agent);
+        var tenantWide = await authorization.AuthorizeAsync(user, NetRatelPermissions.MonitoringRead, target, ct).ConfigureAwait(false);
+        var granted = tenantWide || await access.AuthorizeResourceAsync(user, NetRatelPermissions.MetricHistoryRead, tenant,
+            new(AccessResourceKind.Client, agent), ct).ConfigureAwait(false);
+        if (agent == Guid.Empty) throw new MonitoringApiException(400, "invalid_metrics_agent");
+        if (!granted) throw new MonitoringApiException(403, "monitoring_permission_required");
+        var current = await agents.GetAsync(tenant, agent, ct).ConfigureAwait(false);
+        if (current is null || current.TenantId != tenant || current.AgentId != agent || current.DeletedAtUtc is not null ||
+            !tenantWide && current.RevokedAtUtc is not null) throw new MonitoringApiException(404, "metrics_agent_not_found");
+        return tenantWide;
+    }
+
+    private static MetricCollectionStatus ScopedStatus(MetricCollectionStatus status) => new(
+        status.Enabled, null, null, null, null, null, 0, 0, 0, 0, 0, null, 0, 0, 0, null, null);
 
     public async Task<MetricHistorySettings> SettingsAsync(int tenant, Guid? agent, ClaimsPrincipal user, CancellationToken ct)
     {

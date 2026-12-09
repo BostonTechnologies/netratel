@@ -20,6 +20,10 @@ public static class MonitoringFlowPermissionAuthorization
             .AddRequirements(new EffectiveAccessRequirement(permission)));
     }
 
+    /// <summary>The handler must apply application permission and exact resource authorization.</summary>
+    public static void AddResourceAccountPolicy(AuthorizationOptions options, string policyName) =>
+        options.AddPolicy(policyName, policy => AccountPolicy(policy));
+
     public static void AddAnyPolicy(AuthorizationOptions options, string policyName, params string[] permissions)
     {
         if (permissions.Length == 0)

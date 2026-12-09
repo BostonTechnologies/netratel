@@ -37,6 +37,18 @@ public static class McpOperatorJobConfirmationPayload
     public static bool IsMutation(string action) => action is "create" or "update" or "delete" or
         "param_add" or "param_update" or "param_delete" or "step_add" or "step_update" or "step_reorder" or "step_delete";
 
+    public static bool SupportsBinding(string tool, string operation) => Classify(tool, operation) != ReplayOperation.Unsupported;
+
+    private static ReplayOperation Classify(string tool, string operation) => (tool, operation) switch
+    {
+        ("netratel_jobs", _) when IsMutation(operation) => ReplayOperation.JobMutation,
+        ("netratel_job_runs", "start") => ReplayOperation.StartRun,
+        ("netratel_job_runs", "cancel" or "delete") => ReplayOperation.RunAction,
+        _ => ReplayOperation.Unsupported
+    };
+
+    private enum ReplayOperation { Unsupported, JobMutation, StartRun, RunAction }
+
     public static string MutationHash(string action, JsonElement request)
     {
         if (!IsMutation(action)) throw new ArgumentException("A job mutation is required.", nameof(action));
@@ -59,13 +71,14 @@ public static class McpOperatorJobConfirmationPayload
     public static bool TryCreateBinding(string tool, string operation, JsonElement request, out McpOperatorReplayBinding? binding)
     {
         binding = null;
-        if (request.ValueKind != JsonValueKind.Object || !HasUnambiguousProperties(request)) return false;
+        var replayOperation = Classify(tool, operation);
+        if (replayOperation == ReplayOperation.Unsupported || request.ValueKind != JsonValueKind.Object || !HasUnambiguousProperties(request)) return false;
         try
         {
             string? planToken;
             string? idempotencyKey;
             string payloadHash;
-            if (tool == "netratel_jobs" && IsMutation(operation))
+            if (replayOperation == ReplayOperation.JobMutation)
             {
                 var body = request.Deserialize<MutationBody>(ReadOptions);
                 if (body is null) return false;
@@ -73,14 +86,14 @@ public static class McpOperatorJobConfirmationPayload
                 idempotencyKey = body.IdempotencyKey;
                 payloadHash = MutationHash(operation, body);
             }
-            else if (tool == "netratel_job_runs" && operation == "start")
+            else if (replayOperation == ReplayOperation.StartRun)
             {
                 var body = request.Deserialize<RunStartBody>(ReadOptions);
                 if (body?.JobId is not > 0) return false;
                 planToken = body.PlanToken; idempotencyKey = body.IdempotencyKey;
                 payloadHash = RunStartRequestHash(body.JobId.Value, body.Inputs, body.RuntimeTarget);
             }
-            else if (tool == "netratel_job_runs" && operation is "cancel" or "delete")
+            else
             {
                 var body = request.Deserialize<RunActionBody>(ReadOptions);
                 if (body?.JobRunId is not > 0) return false;
@@ -88,8 +101,6 @@ public static class McpOperatorJobConfirmationPayload
                 idempotencyKey = body.IdempotencyKey;
                 payloadHash = RunActionHash(operation, body.JobRunId.Value, body.Reason);
             }
-            else return false;
-
             if (!IsOpaque(planToken) || !IsOpaque(idempotencyKey)) return false;
             binding = new(McpOperatorReplayBinding.Hash(planToken!), McpOperatorReplayBinding.Hash(idempotencyKey!), payloadHash);
             return true;

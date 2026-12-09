@@ -10,7 +10,12 @@ public sealed record MonitoringConfigurationDto(int TenantId, ulong Revision,
     ImmutableArray<MonitoringBypassDto> Bypasses, DateTimeOffset GeneratedAtUtc, bool WatchPolicyUpdatePending = false);
 
 public sealed record MonitoringPermissionsDto(int TenantId, bool CanRead, bool CanManage,
-    bool CanAcknowledge, bool CanClear, bool CanBypass, bool CanTargetAll);
+    bool CanAcknowledge, bool CanClear, bool CanBypass, bool CanTargetAll)
+{
+    public bool? CanReadAlerts { get; init; }
+    public bool? CanReadAlertHistory { get; init; }
+    public bool? CanReadMetrics { get; init; }
+}
 
 public sealed record MonitoringRuleWriteDto(MonitoringRuleDto Rule, ulong ExpectedConfigurationRevision,
     string Reason, MonitoringConditionResetPolicy? ResetPolicy = null)

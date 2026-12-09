@@ -1,0 +1,26 @@
+@using NetRatel.Shared.Contracts.Access
+@using NetRatel.Web.Services.Access
+
+<MudDialog>
+    <DialogContent>
+        <MudText Typo="Typo.h6">@Role.Name</MudText>
+        @if (Role.ResourceScope is { } ceiling)
+        {
+            <MudText Typo="Typo.body2">Role scope · @AccessScopeLabels.Summary(AccessResourceScopeSummary.From(ceiling))</MudText>
+        }
+        <AccessResourceScopeEditor TenantId="TenantId" @bind-Value="_scope" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => Dialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@(() => Dialog.Close(DialogResult.Ok(_scope)))">Assign role</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    [Parameter] public int TenantId { get; set; }
+    [Parameter, EditorRequired] public AccessRoleDto Role { get; set; } = default!;
+    private AccessResourceScope? _scope;
+
+    protected override void OnInitialized() => _scope = Role.ResourceScope;
+}

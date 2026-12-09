@@ -4,6 +4,7 @@ using NetRatel.Application.Monitoring;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Sensors;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Sensors;
 
@@ -14,12 +15,13 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
 {
     public async Task<SensorPermissions> PermissionsAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct)
     {
-        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorRead, null, ct).ConfigureAwait(false);
         return new(await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false),
             await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false),
             await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorTargetPolicyManage, ct).ConfigureAwait(false))
         {
-            CanReadAlerts = await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.MonitoringRead, ct).ConfigureAwait(false)
+            CanReadAlerts = await admission.ReadScopeAsync(actor, tenantId, NetRatelPermissions.AlertRead, AccessResourceKind.Sensor, ct)
+                .ConfigureAwait(false) is not { Length: 0 }
         };
     }
 
@@ -33,14 +35,18 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
 
     public async Task<SensorListPage> ListAsync(int tenantId, SensorListQuery query, ClaimsPrincipal actor, CancellationToken ct)
     {
-        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
-        return await store.ListAsync(tenantId, query, ct).ConfigureAwait(false);
+        var sensors = await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorRead, null, ct).ConfigureAwait(false);
+        if (await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false))
+            return await store.ListAsync(tenantId, query, ct).ConfigureAwait(false);
+        var clients = await admission.ReadScopeAsync(actor, tenantId, NetRatelPermissions.ClientRead, AccessResourceKind.Client, ct).ConfigureAwait(false);
+        var history = await admission.ReadScopeAsync(actor, tenantId, NetRatelPermissions.SensorHistoryRead, AccessResourceKind.Sensor, ct).ConfigureAwait(false);
+        return await store.ListAsync(tenantId, query, ct, sensors, clients, history).ConfigureAwait(false);
     }
 
     public async Task<SensorStateCount[]> SummaryAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct)
     {
-        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
-        return await store.CountStatesAsync(tenantId, ct).ConfigureAwait(false);
+        var scope = await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorRead, null, ct).ConfigureAwait(false);
+        return await store.CountStatesAsync(tenantId, ct, scope).ConfigureAwait(false);
     }
 
     public async Task<SensorClientOption[]> ClientsAsync(int tenantId, string? search, int limit, ClaimsPrincipal actor,
@@ -52,8 +58,22 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
 
     public async Task<SensorDefinition> GetAsync(int tenantId, Guid sensorId, ClaimsPrincipal actor, CancellationToken ct)
     {
-        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
-        return await store.GetDetailsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorRead, sensorId, ct).ConfigureAwait(false);
+        var definition = await store.GetDetailsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        if (await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false)) return definition;
+        var settings = definition.Settings;
+        var clients = await admission.ReadScopeAsync(actor, tenantId, NetRatelPermissions.ClientRead, AccessResourceKind.Client, ct).ConfigureAwait(false);
+        var hideClient = settings.Source.AgentId is { } agentId && clients is not null && !clients.Contains(agentId);
+        return definition with
+        {
+            ClientName = hideClient ? null : definition.ClientName,
+            Settings = settings with
+            {
+                Source = hideClient ? settings.Source with { AgentId = null } : settings.Source,
+                Target = settings.Target is HttpSensorTarget http ? http with { Authentication = null } : settings.Target,
+                Conditions = settings.Conditions.IsDefault ? [] : [.. settings.Conditions.Select(condition => condition with { PublishedFlowVersionId = null })]
+            }
+        };
     }
 
     public async Task<SensorDefinition> CreateAsync(int tenantId, SensorSettings settings, ClaimsPrincipal actor, CancellationToken ct)
@@ -109,14 +129,15 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
     public async Task<SensorHistoryPage> HistoryAsync(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
         DateTimeOffset toUtc, long? before, int limit, ClaimsPrincipal actor, CancellationToken ct)
     {
-        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorHistoryRead, sensorId, ct).ConfigureAwait(false);
         return await store.HistoryAsync(tenantId, sensorId, fromUtc, toUtc, before, limit, ct).ConfigureAwait(false);
     }
 
     public async Task<SensorAlertLink[]> ActiveAlertsAsync(int tenantId, Guid sensorId, ClaimsPrincipal actor, CancellationToken ct)
     {
-        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
-        if (!await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.MonitoringRead, ct).ConfigureAwait(false)) return [];
+        await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorRead, sensorId, ct).ConfigureAwait(false);
+        var allowed = await admission.ReadScopeAsync(actor, tenantId, NetRatelPermissions.AlertRead, AccessResourceKind.Sensor, ct).ConfigureAwait(false);
+        if (allowed is not null && !allowed.Contains(sensorId)) return [];
         return await store.ActiveAlertsAsync(tenantId, sensorId,
             await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.FlowRead, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
     }
@@ -124,7 +145,7 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
     public async Task<SensorAvailabilityPoint[]> AvailabilityAsync(int tenantId, Guid sensorId, DateTimeOffset fromUtc,
         DateTimeOffset toUtc, int points, ClaimsPrincipal actor, CancellationToken ct)
     {
-        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorHistoryRead, sensorId, ct).ConfigureAwait(false);
         return await store.AvailabilityAsync(tenantId, sensorId, fromUtc, toUtc, points, ct).ConfigureAwait(false);
     }
 

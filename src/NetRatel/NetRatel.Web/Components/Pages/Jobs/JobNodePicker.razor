@@ -3,7 +3,7 @@
 @implements IDisposable
 @inject IHttpClientFactory HttpClients
 
-<section class="node-picker" aria-label="Node selection" data-testid="job-node-picker">
+<section class="node-picker" aria-label="@($"{ResourceName} selection")" data-testid="job-node-picker">
     @if (!AlwaysExpanded)
     {
     <div class="node-picker-summary">
@@ -19,8 +19,8 @@
     {
         <div class="node-picker-editor">
             <div class="node-picker-toolbar">
-                <MudTextField T="string" Value="_search" ValueChanged="SearchTextChangedAsync" DebounceInterval="300" Label="Search nodes" Placeholder="Hostname, name, tag, OS or architecture" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Disabled="Disabled" OnKeyDown="SearchKeyAsync" />
-                <MudButton OnClick="ToggleSelectedAsync" Disabled="Disabled" Size="Size.Small" Variant="Variant.Text">@(_selectedOnly ? "Available nodes" : $"Selected nodes ({_selected.Count})")</MudButton>
+                <MudTextField T="string" Value="_search" ValueChanged="SearchTextChangedAsync" DebounceInterval="300" Label="@($"Search {ResourceName}s")" Placeholder="@(ShowPresence ? "Hostname, name, tag, OS or architecture" : "Name")" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Disabled="Disabled" OnKeyDown="SearchKeyAsync" />
+                <MudButton OnClick="ToggleSelectedAsync" Disabled="Disabled" Size="Size.Small" Variant="Variant.Text">@(_selectedOnly ? $"Available {ResourceName}s" : $"Selected {ResourceName}s ({_selected.Count})")</MudButton>
             </div>
             @if (_error is not null)
             {
@@ -28,7 +28,7 @@
             }
             @if (_loading) { <MudProgressLinear Indeterminate="true" aria-label="Loading nodes" /> }
             <div class="node-picker-actions">
-                @if (MaximumSelection != 1)
+                @if (MaximumSelection != 1 && !SelectionReadOnly)
                 {
                     <MudButton Size="Size.Small" OnClick="SelectVisibleAsync" Disabled="@(Disabled || _loading || _items.Count == 0)">Select visible (@_items.Count(node => node.IsEnabled))</MudButton>
                     <MudButton Size="Size.Small" OnClick="ClearVisibleAsync" Disabled="@(Disabled || _loading)">Clear visible</MudButton>
@@ -36,7 +36,7 @@
                 <span role="status">@(_selectedOnly ? $"{_selected.Count} selected" : $"{_selected.Count} selected · {_total} matching")</span>
             </div>
             <div class="node-picker-list" tabindex="0" role="region" aria-label="Selectable nodes">
-                <MudChipSet T="Guid" SelectionMode="@(MaximumSelection == 1 ? SelectionMode.SingleSelection : SelectionMode.MultiSelection)" SelectedValues="VisibleSelection" SelectedValuesChanged="SelectionChangedAsync" SelectedValue="@_selected.FirstOrDefault()" SelectedValueChanged="SingleSelectionChangedAsync" CheckMark="true" Size="Size.Small" Variant="Variant.Outlined" SelectedColor="Color.Primary" Disabled="Disabled">
+                <MudChipSet T="Guid" SelectionMode="@(MaximumSelection == 1 ? SelectionMode.SingleSelection : SelectionMode.MultiSelection)" SelectedValues="VisibleSelection" SelectedValuesChanged="SelectionChangedAsync" SelectedValue="@_selected.FirstOrDefault()" SelectedValueChanged="SingleSelectionChangedAsync" CheckMark="true" Size="Size.Small" Variant="Variant.Outlined" SelectedColor="Color.Primary" Disabled="@(Disabled || SelectionReadOnly)">
                     @foreach (var node in _items)
                     {
                         <MudTooltip Text="@NodeDetails(node)" @key="node.AgentId">
@@ -44,7 +44,7 @@
                         </MudTooltip>
                     }
                 </MudChipSet>
-                @if (!_loading && _items.Count == 0) { <MudText Typo="Typo.body2" Class="pa-2">No nodes match this view.</MudText> }
+                @if (!_loading && _items.Count == 0) { <MudText Typo="Typo.body2" Class="pa-2">No @(ResourceName)s match this view.</MudText> }
             </div>
             @if (Candidates is null && !_selectedOnly && (_page > 1 || _total > PageSize))
             {
@@ -69,6 +69,10 @@
     [Parameter] public string Label { get; set; } = "Nodes";
     [Parameter] public bool ForCredentialProfiles { get; set; }
     [Parameter] public bool AlwaysExpanded { get; set; }
+    [Parameter] public string ResourceName { get; set; } = "node";
+    [Parameter] public bool ShowPresence { get; set; } = true;
+    [Parameter] public bool SelectionReadOnly { get; set; }
+    [Parameter] public bool StartWithSelected { get; set; }
     [Parameter] public Func<int, string, int, CancellationToken, Task<JobNodePageDto>>? SearchNodes { get; set; }
     [Parameter] public Func<int, IReadOnlyList<Guid>, CancellationToken, Task<IReadOnlyList<JobNodeInventoryDto>>>? ResolveNodes { get; set; }
     private const int PageSize = 25;
@@ -87,7 +91,11 @@
     private readonly CancellationTokenSource _dispose = new();
     private long _generation;
 
-    protected override void OnInitialized() => _expanded = AlwaysExpanded;
+    protected override void OnInitialized()
+    {
+        _expanded = AlwaysExpanded;
+        _selectedOnly = StartWithSelected;
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -199,7 +207,9 @@
             .Any(value => value?.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) == true);
     private static JobNodeInventoryDto Unavailable(Guid id) => new(id, "", "Unavailable node", null, [], null, null, null, false, false, $"Metadata unavailable · {id:D}");
     private static string NodeName(JobNodeInventoryDto node) => !string.IsNullOrWhiteSpace(node.Hostname) ? node.Hostname : node.DisplayName;
-    private static string NodeDetails(JobNodeInventoryDto node) => string.Join(" · ", new[]
+    private string NodeDetails(JobNodeInventoryDto node) => !ShowPresence
+        ? node.OperatingSystem ?? node.UnavailableReason ?? node.DisplayName
+        : string.Join(" · ", new[]
     {
         string.IsNullOrWhiteSpace(node.Hostname) ? "Hostname unavailable" : node.Hostname,
         node.DisplayName != node.Hostname ? node.DisplayName : null,

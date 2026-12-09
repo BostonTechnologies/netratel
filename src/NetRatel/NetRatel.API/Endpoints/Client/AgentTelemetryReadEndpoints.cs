@@ -1,8 +1,13 @@
 using NetRatel.API.Gateway;
 using NetRatel.API.Realtime;
+using NetRatel.API.Security.Authorization;
+using NetRatel.API.Services.AgentDirectory;
 using NetRatel.Application.Telemetry;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Access;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Threading.Channels;
 
@@ -27,14 +32,14 @@ public static class AgentTelemetryReadEndpoints
         app.MapGet("/api/v2/agents/{tenantId:int}/{agentId:guid}/telemetry", GetAsync)
             .WithName("AgentTelemetry_Get")
             .WithTags("Agent Telemetry")
-            .RequireAuthorization("TelemetryReader")
+            .RequireAuthorization(MonitoringAuthorization.TelemetryResourceReadPolicy)
             .Produces<AgentTelemetrySnapshotResponse>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status404NotFound);
 
         app.MapGet("/api/v2/agents/{tenantId:int}/{agentId:guid}/telemetry/stream", StreamAsync)
             .WithName("AgentTelemetry_Stream")
             .WithTags("Agent Telemetry")
-            .RequireAuthorization("TelemetryReader")
+            .RequireAuthorization(MonitoringAuthorization.TelemetryResourceReadPolicy)
             .Produces(StatusCodes.Status200OK);
 
         return app;
@@ -56,17 +61,24 @@ public static class AgentTelemetryReadEndpoints
         [FromServices] IClientTelemetryRouter telemetry,
         CancellationToken cancellationToken)
     {
-        // Keep the tenant scope enforcement adjacent to this resource as a
-        // defence-in-depth guard. The policy performs the same check, while
-        // this guard ensures a missing telemetry target can never mask an
-        // out-of-scope integration credential as a 404.
-        if (!await access.AuthorizeAsync(http.User, NetRatelPermissions.TelemetryRead, tenantId, cancellationToken).ConfigureAwait(false))
+        if (!await CanReadAsync(http, access, tenantId, agentId, cancellationToken).ConfigureAwait(false))
         {
             return Results.Forbid();
         }
 
         var state = await telemetry.GetSnapshotAsync(new(tenantId, agentId), cancellationToken).ConfigureAwait(false);
+        http.Response.Headers.CacheControl = "no-store";
         return state.Latest is null ? Results.NotFound() : Results.Ok(Map(state.Latest));
+    }
+
+    private static async Task<bool> CanReadAsync(HttpContext http, IEffectiveAccessService access, int tenantId, Guid agentId, CancellationToken ct)
+    {
+        if (await access.AuthorizeAsync(http.User, NetRatelPermissions.TelemetryRead, tenantId, ct).ConfigureAwait(false)) return true;
+        if (!await access.AuthorizeResourceAsync(http.User, NetRatelPermissions.TelemetryRead, tenantId,
+            new(AccessResourceKind.Client, agentId), ct).ConfigureAwait(false)) return false;
+        var db = http.RequestServices.GetRequiredService<OrchestratorDbContext>();
+        return await AgentDirectorySearch.Current(db.Agents.AsNoTracking()).AnyAsync(agent =>
+            agent.TenantId == tenantId && agent.Id == agentId, ct).ConfigureAwait(false);
     }
 
     private static AgentTelemetrySnapshotResponse Map(TelemetrySnapshot snapshot) => new(
@@ -87,12 +99,18 @@ public static class AgentTelemetryReadEndpoints
         Guid agentId,
         [FromQuery] int? samplePeriodMs,
         HttpContext http,
+        [FromServices] IEffectiveAccessService access,
         [FromServices] IClientTelemetryRouter telemetry,
         [FromServices] IGatewayTelemetryLiveRegistry live,
         [FromServices] ITelemetryInteractiveDemandRegistry demand,
         [FromServices] IAgentTelemetryGatewaySessionRegistry sessions,
         [FromServices] TimeProvider timeProvider)
     {
+        if (!await CanReadAsync(http, access, tenantId, agentId, http.RequestAborted).ConfigureAwait(false))
+        {
+            http.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
         var client = new NetRatel.Application.Presence.ClientKey(tenantId, agentId);
         var period = Math.Clamp(samplePeriodMs ?? 1000, 1000, 60_000);
         TelemetryInteractiveLease? lease = null;
@@ -126,9 +144,10 @@ public static class AgentTelemetryReadEndpoints
                 pendingRead ??= subscription.Reader.ReadAsync(streamCancellation.Token).AsTask();
                 pendingTick ??= timer.WaitForNextTickAsync(streamCancellation.Token).AsTask();
                 var completed = await Task.WhenAny(pendingRead, pendingTick).ConfigureAwait(false);
-                if (completed == pendingTick)
+                if (completed == pendingTick || pendingTick.IsCompleted)
                 {
                     if (!await pendingTick.ConfigureAwait(false)) break;
+                    if (!await CanReadAsync(http, access, tenantId, agentId, streamCancellation.Token).ConfigureAwait(false)) break;
                     pendingTick = null;
                     demand.Renew(lease);
                     await http.Response.WriteAsync(": keep-alive\n\n", streamCancellation.Token).ConfigureAwait(false);

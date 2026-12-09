@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Clients;
+using NetRatel.Infrastructure.Identity.Authorization;
 
 namespace NetRatel.API.Services.AgentDirectory;
 
@@ -71,8 +72,11 @@ internal static class AgentDirectorySearch
         OrchestratorDbContext db,
         string? term,
         int[]? tenantIds = null)
+        => Project(db, MatchingAgents(db, term, tenantIds));
+
+    public static IQueryable<AgentDirectoryRow> Project(OrchestratorDbContext db, IQueryable<Agent> agents)
     {
-        var directory = from agent in MatchingAgents(db, term, tenantIds)
+        var directory = from agent in agents
                         join tenant in db.Tenants.AsNoTracking()
                             on agent.TenantId equals tenant.Id
                         select new { Agent = agent, TenantName = tenant.Name };
@@ -89,6 +93,24 @@ internal static class AgentDirectorySearch
                 row.Agent.DeviceInfoJson,
                 row.TenantName));
     }
+
+    public static IQueryable<Agent> Restrict(IQueryable<Agent> agents, AuthorizedTenantResources[]? scopes)
+    {
+        if (scopes is null) return agents;
+        agents = Current(agents);
+        var tenants = scopes.Where(scope => scope.ResourceIds is null).Select(scope => scope.TenantId).ToArray();
+        var permitted = agents.Where(agent => tenants.Contains(agent.TenantId));
+        foreach (var scope in scopes.Where(scope => scope.ResourceIds is { Length: > 0 }))
+        {
+            var tenant = scope.TenantId;
+            var ids = scope.ResourceIds!;
+            permitted = permitted.Concat(agents.Where(agent => agent.TenantId == tenant && ids.Contains(agent.Id)));
+        }
+        return permitted;
+    }
+
+    public static IQueryable<Agent> Current(IQueryable<Agent> agents) =>
+        agents.Where(agent => agent.DeletedAtUtc == null && agent.RevokedAtUtc == null && agent.SupersededAtUtc == null);
 
     public static IQueryable<Agent> MatchingAgents(OrchestratorDbContext db, string? term, int[]? tenantIds = null)
     {
