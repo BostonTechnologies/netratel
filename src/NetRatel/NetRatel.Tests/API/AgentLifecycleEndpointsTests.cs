@@ -312,7 +312,8 @@ public sealed class AgentLifecycleEndpointsTests
             {
                 services.AddRouting();
                 services.AddAuthentication("Test")
-                    .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
+                    .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { })
+                    .AddPolicyScheme("Bearer", null, options => options.ForwardDefault = "Test");
                 services.AddAuthorization(options =>
                 {
                     options.AddPolicy("Operator", p => p.RequireAuthenticatedUser());
