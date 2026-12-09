@@ -19,7 +19,13 @@
             <MudText Typo="Typo.body2">@context.Name</MudText>
             <MudText Typo="Typo.caption" Color="Color.Secondary">@context.Description</MudText>
         </MudTd>
-        <MudTd DataLabel="Scope">@(context.TenantId.HasValue ? "Tenant-owned" : "Instance template")</MudTd>
+        <MudTd DataLabel="Scope">
+            @(context.TenantId.HasValue ? "Tenant-owned" : "Instance template")
+            @if (context.ResourceScope is { } scope)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Secondary">@AccessScopeLabels.Summary(NetRatel.Shared.Contracts.Access.AccessResourceScopeSummary.From(scope))</MudText>
+            }
+        </MudTd>
         <MudTd DataLabel="Authority">
             @if (context.IsInstanceAdministratorRole)
             {

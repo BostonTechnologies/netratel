@@ -11,7 +11,16 @@ public sealed record EffectiveAccessSnapshot(
     string? PrincipalId,
     bool IsLegacyOperator,
     bool IsInstanceAdministrator,
-    IReadOnlySet<string> Permissions);
+    IReadOnlySet<string> Permissions)
+{
+    internal IReadOnlyList<EffectiveResourceGrant> ResourceGrants { get; init; } = [];
+}
+
+internal sealed record EffectiveResourceGrant(string AssignmentId, string RoleId, string RoleName, long RoleRevision,
+    string? GroupId, string? GroupName, long? GroupRevision, int TenantId, AccessResourceScope Scope, string[] Permissions);
+
+/// <summary>A null resource ID list includes all resources of the requested kind in this tenant.</summary>
+public sealed record AuthorizedTenantResources(int TenantId, Guid[]? ResourceIds);
 
 /// <summary>
 /// The sole evaluator for application principal roles. It evaluates a
@@ -22,6 +31,30 @@ public interface IEffectiveAccessService
 {
     Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default);
     Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default);
+
+    async Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,
+        AccessResourceKind kind, CancellationToken cancellationToken = default) =>
+        await AuthorizeAsync(principal, permission, tenantId, cancellationToken).ConfigureAwait(false) ? null : [];
+
+    async Task<AuthorizedTenantResources[]?> GetAuthorizedTenantResourcesAsync(ClaimsPrincipal principal, string permission,
+        AccessResourceKind kind, CancellationToken cancellationToken = default)
+    {
+        var tenants = await GetAuthorizedTenantIdsAsync(principal, permission, cancellationToken).ConfigureAwait(false);
+        return tenants?.Select(tenant => new AuthorizedTenantResources(tenant, null)).ToArray();
+    }
+
+    async Task<bool> AuthorizeResourceAsync(ClaimsPrincipal principal, string permission, int tenantId,
+        AccessResource resource, CancellationToken cancellationToken = default)
+    {
+        if (tenantId <= 0 || resource.Id == Guid.Empty || !Enum.IsDefined(resource.Kind)) return false;
+        var ids = await GetAuthorizedResourceIdsAsync(principal, permission, tenantId, resource.Kind, cancellationToken).ConfigureAwait(false);
+        return ids is null || ids.Contains(resource.Id);
+    }
+
+    Task<Guid[]> GetTerminalCredentialProfileIdsAsync(ClaimsPrincipal principal, int tenantId, Guid agentId,
+        CancellationToken cancellationToken = default) => Task.FromResult<Guid[]>([]);
+
+    Task<bool> HasRestrictedGrantsAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
     /// <summary>
     /// Resolves the caller's complete tenant scope for one permission without
@@ -59,7 +92,11 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         return snapshot.Permissions.Contains(permission);
     }
 
-    public async Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default)
+    public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) =>
+        ReadSnapshotAsync(principal, tenantId, includeResources: false, cancellationToken);
+
+    private async Task<EffectiveAccessSnapshot> ReadSnapshotAsync(ClaimsPrincipal principal, int? tenantId,
+        bool includeResources, CancellationToken cancellationToken)
     {
         if (principal.Identity?.IsAuthenticated != true ||
             principal.HasClaim("token_use", "netratel_service") || principal.HasClaim("auth_mode", "service"))
@@ -129,7 +166,7 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             }
         }
 
-        var assignments = await DirectAssignments(principalId)
+        var assignments = await TenantWide(DirectAssignments(principalId))
             .Where(assignment => assignment.TenantId == null || assignment.TenantId == tenantId)
             .Select(assignment => new
             {
@@ -146,7 +183,7 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             .ToHashSet(StringComparer.Ordinal);
         if (tenantId is int tenant)
         {
-            var groupPermissions = await GroupAssignments(principalId)
+            var groupPermissions = await TenantWide(GroupAssignments(principalId))
                 .Where(assignment => assignment.Group!.TenantId == tenant)
                 .SelectMany(assignment => assignment.Role!.Permissions.Select(permission => permission.Permission))
                 .ToArrayAsync(cancellationToken).ConfigureAwait(false);
@@ -155,6 +192,9 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         var assignedInstanceAdministrator = assignments.Any(assignment =>
             assignment.TenantId is null && assignment.IsInstanceAdministratorRole);
         var administrator = localInstanceAdministrator || assignedInstanceAdministrator || externalOperator;
+        var resourceGrants = includeResources && tenantId is int resourceTenant && (!administrator || credential is not null)
+            ? await ReadResourceGrantsAsync(principalId, resourceTenant, cancellationToken).ConfigureAwait(false)
+            : [];
 
         if (credential is not null)
         {
@@ -171,11 +211,97 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
 
             // A bearer credential is always attenuated. It cannot turn the
             // owner's instance-administrator status into wildcard authority.
-            return new(principalId, false, false, permissions);
+            return new(principalId, false, false, permissions)
+            {
+                ResourceGrants = resourceGrants.Select(grant => grant with
+                    { Permissions = grant.Permissions.Where(granted.Contains).ToArray() }).ToArray()
+            };
         }
 
-        return new(principalId, false, administrator, administrator ? NetRatelPermissions.All : permissions);
+        return new(principalId, false, administrator, administrator ? NetRatelPermissions.All : permissions) { ResourceGrants = resourceGrants };
     }
+
+    public async Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,
+        AccessResourceKind kind, CancellationToken cancellationToken = default)
+    {
+        if (tenantId <= 0 || !NetRatelPermissions.All.Contains(permission) || !Enum.IsDefined(kind)) return [];
+        var snapshot = await ReadSnapshotAsync(principal, tenantId, includeResources: true, cancellationToken).ConfigureAwait(false);
+        if (snapshot.Permissions.Contains(permission) ||
+            LegacyResourcePermission(permission) is { } legacy && snapshot.Permissions.Contains(legacy)) return null;
+
+        var selections = snapshot.ResourceGrants.Where(grant => grant.Permissions.Contains(permission, StringComparer.Ordinal))
+            .Select(grant => grant.Scope.For(kind)).ToArray();
+        if (selections.Any(selection => selection?.Mode == AccessResourceMode.All)) return null;
+        return selections.Where(selection => selection?.Mode == AccessResourceMode.Selected)
+            .SelectMany(selection => selection!.Ids ?? []).Distinct().ToArray();
+    }
+
+    public async Task<Guid[]> GetTerminalCredentialProfileIdsAsync(ClaimsPrincipal principal, int tenantId, Guid agentId,
+        CancellationToken cancellationToken = default)
+    {
+        if (tenantId <= 0 || agentId == Guid.Empty) return [];
+        var snapshot = await ReadSnapshotAsync(principal, tenantId, includeResources: true, cancellationToken).ConfigureAwait(false);
+        var client = new AccessResource(AccessResourceKind.Client, agentId);
+        return snapshot.ResourceGrants.Where(grant => grant.Permissions.Contains(NetRatelPermissions.TerminalAccess, StringComparer.Ordinal) &&
+                grant.Permissions.Contains(NetRatelPermissions.RunAs, StringComparer.Ordinal) &&
+                grant.Permissions.Contains(NetRatelPermissions.SecretUse, StringComparer.Ordinal) && AccessResourceScopeStorage.Allows(grant.Scope, client))
+            .Select(grant => grant.Scope.CredentialProfiles)
+            .Where(selection => selection?.Mode == AccessResourceMode.Selected)
+            .SelectMany(selection => selection!.Ids ?? []).Distinct().ToArray();
+    }
+
+    public async Task<bool> HasRestrictedGrantsAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
+    {
+        if (principal.FindFirstValue("netratel_principal_id") is not { Length: > 0 } id) return false;
+        if (await db.ApplicationPrincipals.AsNoTracking().AnyAsync(candidate => candidate.Id == id && candidate.RequiresResourceAuthorization,
+            cancellationToken).ConfigureAwait(false)) return true;
+        const string wide = AccessResourceScopeStorage.TenantWide;
+        if (await DirectAssignments(id).AnyAsync(grant => grant.ResourceScopeJson != wide || grant.Role!.ResourceScopeJson != wide, cancellationToken)
+            .ConfigureAwait(false)) return true;
+        return await GroupAssignments(id).AnyAsync(grant => grant.ResourceScopeJson != wide || grant.Role!.ResourceScopeJson != wide, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<AuthorizedTenantResources[]?> GetAuthorizedTenantResourcesAsync(ClaimsPrincipal principal, string permission,
+        AccessResourceKind kind, CancellationToken cancellationToken = default)
+    {
+        if (!NetRatelPermissions.All.Contains(permission) || !Enum.IsDefined(kind)) return [];
+        var broad = await GetAuthorizedTenantIdsAsync(principal, permission, cancellationToken).ConfigureAwait(false);
+        if (broad is null) return null;
+        if (LegacyResourcePermission(permission) is { } legacy)
+        {
+            var compatible = await GetAuthorizedTenantIdsAsync(principal, legacy, cancellationToken).ConfigureAwait(false);
+            if (compatible is null) return null;
+            broad = broad.Union(compatible).ToArray();
+        }
+
+        var result = broad.Select(tenant => new AuthorizedTenantResources(tenant, null)).ToList();
+        if (principal.Identity?.IsAuthenticated != true || principal.FindFirstValue("netratel_principal_id") is not { Length: > 0 } principalId)
+            return result.ToArray();
+
+        var direct = DirectAssignments(principalId)
+            .Where(grant => grant.TenantId.HasValue && !broad.Contains(grant.TenantId.Value) &&
+                grant.Role!.Permissions.Any(item => item.Permission == permission))
+            .Select(grant => grant.TenantId!.Value);
+        var groups = GroupAssignments(principalId)
+            .Where(grant => !broad.Contains(grant.Group!.TenantId) && grant.Role!.Permissions.Any(item => item.Permission == permission))
+            .Select(grant => grant.Group!.TenantId);
+        var candidates = await direct.Union(groups).ToArrayAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var candidate in candidates)
+        {
+            var ids = await GetAuthorizedResourceIdsAsync(principal, permission, candidate, kind, cancellationToken).ConfigureAwait(false);
+            if (ids is not { Length: 0 }) result.Add(new(candidate, ids));
+        }
+        return result.ToArray();
+    }
+
+    private static string? LegacyResourcePermission(string permission) => permission switch
+    {
+        NetRatelPermissions.ClientRead => NetRatelPermissions.ClientManagement,
+        NetRatelPermissions.MetricHistoryRead or NetRatelPermissions.AlertRead or NetRatelPermissions.AlertHistoryRead => NetRatelPermissions.MonitoringRead,
+        NetRatelPermissions.SensorHistoryRead => NetRatelPermissions.SensorRead,
+        _ => null
+    };
 
     public async Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default)
     {
@@ -217,10 +343,10 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         if (await db.Users.AsNoTracking().AnyAsync(user => user.PrincipalId == instance.PrincipalId && !user.IsEnabled, cancellationToken)
                 .ConfigureAwait(false)) return [];
 
-        var direct = DirectAssignments(instance.PrincipalId).Where(assignment => assignment.TenantId != null)
+        var direct = TenantWide(DirectAssignments(instance.PrincipalId)).Where(assignment => assignment.TenantId != null)
             .Where(assignment => assignment.Role!.Permissions.Any(rolePermission => rolePermission.Permission == permission))
             .Select(assignment => assignment.TenantId!.Value);
-        var groups = GroupAssignments(instance.PrincipalId)
+        var groups = TenantWide(GroupAssignments(instance.PrincipalId))
             .Where(assignment => assignment.Role!.Permissions.Any(rolePermission => rolePermission.Permission == permission))
             .Select(assignment => assignment.Group!.TenantId);
         return await direct.Concat(groups)
@@ -232,10 +358,10 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
     public async Task<EffectiveAccessInspection> InspectAsync(string principalId, int? tenantId, CancellationToken cancellationToken = default)
     {
         var principal = new ClaimsPrincipal(new ClaimsIdentity([new("netratel_principal_id", principalId)], "NetclawSavedAuthority"));
-        var snapshot = await GetSnapshotAsync(principal, tenantId, cancellationToken).ConfigureAwait(false);
-        if (snapshot.Permissions.Count == 0) return new(principalId, tenantId, false, []);
+        var snapshot = await ReadSnapshotAsync(principal, tenantId, includeResources: true, cancellationToken).ConfigureAwait(false);
+        if (snapshot.Permissions.Count == 0 && snapshot.ResourceGrants.Count == 0) return new(principalId, tenantId, false, []);
 
-        var assignments = await DirectAssignments(principalId)
+        var assignments = await TenantWide(DirectAssignments(principalId))
             .Where(assignment => assignment.TenantId == null || assignment.TenantId == tenantId)
             .Select(assignment => new
             {
@@ -249,7 +375,7 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             permission, "Direct assignment", assignment.RoleId, assignment.Name, null, null, assignment.TenantId))).ToList();
         if (tenantId is int tenant)
         {
-            var groups = await GroupAssignments(principalId).Where(assignment => assignment.Group!.TenantId == tenant)
+            var groups = await TenantWide(GroupAssignments(principalId)).Where(assignment => assignment.Group!.TenantId == tenant)
                 .Select(assignment => new
                 {
                     assignment.RoleId,
@@ -267,15 +393,57 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             grants.AddRange(snapshot.Permissions.Select(permission => new EffectiveAccessGrant(permission,
                 "Instance administrator authority", null, null, null, null, null)));
         }
-        return new(principalId, tenantId, snapshot.IsInstanceAdministrator,
-            grants.Where(grant => snapshot.Permissions.Contains(grant.Permission))
-                .OrderBy(grant => grant.Permission, StringComparer.Ordinal).ThenBy(grant => grant.Source, StringComparer.Ordinal).ToArray())
+        grants.RemoveAll(grant => !snapshot.Permissions.Contains(grant.Permission));
+        grants.AddRange(snapshot.ResourceGrants.SelectMany(grant => grant.Permissions.Select(permission => new EffectiveAccessGrant(
+            permission, grant.GroupId is null ? "Direct assignment" : "Group inheritance", grant.RoleId, grant.RoleName, grant.GroupId, grant.GroupName, grant.TenantId)
         {
-            Constraints = snapshot.Permissions.Select(DescribeConstraint)
+            ResourceScope = grant.Scope,
+            RoleRevision = grant.RoleRevision,
+            AssignmentId = grant.AssignmentId,
+            GroupRevision = grant.GroupRevision
+        })));
+        return new(principalId, tenantId, snapshot.IsInstanceAdministrator,
+            grants.OrderBy(grant => grant.Permission, StringComparer.Ordinal).ThenBy(grant => grant.Source, StringComparer.Ordinal).ToArray())
+        {
+            Constraints = grants.Select(grant => grant.Permission).Distinct(StringComparer.Ordinal).Select(DescribeConstraint)
                 .Where(item => item.AdditionalPermissions.Count > 0 || item.AdditionalPolicy is not null)
                 .OrderBy(item => item.Permission, StringComparer.Ordinal).ToArray()
         };
     }
+
+    private async Task<EffectiveResourceGrant[]> ReadResourceGrantsAsync(string principalId, int tenantId, CancellationToken ct)
+    {
+        const string wide = AccessResourceScopeStorage.TenantWide;
+        var direct = await DirectAssignments(principalId)
+            .Where(grant => grant.TenantId == tenantId && (grant.ResourceScopeJson != wide || grant.Role!.ResourceScopeJson != wide))
+            .Select(grant => new { grant.Id, grant.RoleId, grant.Role!.Name, grant.Role!.Revision,
+                RoleScope = grant.Role!.ResourceScopeJson, GrantScope = grant.ResourceScopeJson,
+                Permissions = grant.Role!.Permissions.Select(item => item.Permission).ToArray() })
+            .ToArrayAsync(ct).ConfigureAwait(false);
+        var groups = await GroupAssignments(principalId)
+            .Where(grant => grant.Group!.TenantId == tenantId && (grant.ResourceScopeJson != wide || grant.Role!.ResourceScopeJson != wide))
+            .Select(grant => new { grant.GroupId, GroupName = grant.Group!.Name, GroupRevision = grant.Group!.Revision,
+                grant.RoleId, grant.Role!.Name, grant.Role!.Revision, RoleScope = grant.Role!.ResourceScopeJson,
+                GrantScope = grant.ResourceScopeJson, Permissions = grant.Role!.Permissions.Select(item => item.Permission).ToArray() })
+            .ToArrayAsync(ct).ConfigureAwait(false);
+        return [..direct.Select(grant => new EffectiveResourceGrant(grant.Id, grant.RoleId, grant.Name, grant.Revision,
+                    null, null, null, tenantId, ReadScope(grant.RoleScope, grant.GrantScope), KnownPermissions(grant.Permissions))),
+                ..groups.Select(grant => new EffectiveResourceGrant($"{grant.GroupId}/{grant.RoleId}", grant.RoleId, grant.Name, grant.Revision,
+                    grant.GroupId, grant.GroupName, grant.GroupRevision, tenantId, ReadScope(grant.RoleScope, grant.GrantScope), KnownPermissions(grant.Permissions)))];
+    }
+
+    private static AccessResourceScope ReadScope(string role, string grant) =>
+        AccessResourceScopeStorage.Intersect(AccessResourceScopeStorage.Read(role), AccessResourceScopeStorage.Read(grant)) ?? new();
+
+    private static string[] KnownPermissions(string[] permissions) => permissions.Where(NetRatelPermissions.All.Contains).ToArray();
+
+    private static IQueryable<PrincipalRoleAssignment> TenantWide(IQueryable<PrincipalRoleAssignment> grants) =>
+        grants.Where(grant => grant.ResourceScopeJson == AccessResourceScopeStorage.TenantWide &&
+            grant.Role!.ResourceScopeJson == AccessResourceScopeStorage.TenantWide);
+
+    private static IQueryable<AccessGroupRoleAssignment> TenantWide(IQueryable<AccessGroupRoleAssignment> grants) =>
+        grants.Where(grant => grant.ResourceScopeJson == AccessResourceScopeStorage.TenantWide &&
+            grant.Role!.ResourceScopeJson == AccessResourceScopeStorage.TenantWide);
 
     private static EffectiveAccessConstraint DescribeConstraint(string permission) => new(permission,
         NetRatelPermissionCatalog.ById[permission].Dependencies ?? [], permission switch

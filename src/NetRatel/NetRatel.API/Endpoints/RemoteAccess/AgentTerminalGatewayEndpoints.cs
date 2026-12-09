@@ -231,6 +231,7 @@ public static partial class AgentTerminalGatewayEndpoints
 
         using var socketLease = socket;
         var buffer = new byte[16 * 1024];
+        var nextAuthorizationAt = DateTimeOffset.UtcNow;
         try
         {
             while (!cancellationToken.IsCancellationRequested && socket.State == WebSocketState.Open)
@@ -249,6 +250,15 @@ public static partial class AgentTerminalGatewayEndpoints
 
                 try
                 {
+                    if (session.AccountOwner is not null && DateTimeOffset.UtcNow >= nextAuthorizationAt)
+                    {
+                        if (!await CheckAccountContinuationAsync(session, httpContext, terminals, cancellationToken).ConfigureAwait(false))
+                        {
+                            await CloseSocketIfOpenAsync(socket, WebSocketCloseStatus.PolicyViolation, "terminal-account-revoked", logger, cancellationToken).ConfigureAwait(false);
+                            break;
+                        }
+                        nextAuthorizationAt = DateTimeOffset.UtcNow.AddSeconds(5);
+                    }
                     await terminals.SendInputAsync(sessionId, session.Generation, buffer.AsMemory(0, result.Count), cancellationToken).ConfigureAwait(false);
                 }
                 catch (TerminalGatewayActionException exception) when (IsRecoverableTransportLoss(exception))
@@ -307,6 +317,7 @@ public static partial class AgentTerminalGatewayEndpoints
         {
             var lastState = session.State;
             var nextKeepAliveAtUtc = DateTimeOffset.UtcNow.AddSeconds(10);
+            var nextAuthorizationAt = DateTimeOffset.UtcNow;
             try
             {
                 response.ContentType = "text/event-stream";
@@ -315,6 +326,11 @@ public static partial class AgentTerminalGatewayEndpoints
                 await WriteEventAsync(response, new TerminalStreamMessage("status", Reason: $"terminal-stream-connected:akka-gateway:{session.State}"), cancellationToken).ConfigureAwait(false);
                 while (!cancellationToken.IsCancellationRequested)
                 {
+                    if (session.AccountOwner is not null && DateTimeOffset.UtcNow >= nextAuthorizationAt)
+                    {
+                        if (!await CheckAccountContinuationAsync(session, response.HttpContext, terminals, cancellationToken).ConfigureAwait(false)) break;
+                        nextAuthorizationAt = DateTimeOffset.UtcNow.AddSeconds(5);
+                    }
                     // Cancel and observe the losing waiter on every poll. Leaving
                     // a new WaitToRead task behind for every SSE keepalive leaks
                     // waiters for a detached browser and can eventually make a
@@ -339,7 +355,8 @@ public static partial class AgentTerminalGatewayEndpoints
                     {
                         await ObserveCancelledWaiterAsync(poll).ConfigureAwait(false);
                         if (!await waitForOutput.ConfigureAwait(false)) break;
-                        while (subscription.Reader.TryRead(out var output))
+                        while ((session.AccountOwner is null || DateTimeOffset.UtcNow < nextAuthorizationAt) &&
+                            subscription.Reader.TryRead(out var output))
                         {
                             await WriteEventAsync(response, new TerminalStreamMessage("data", Encoding.UTF8.GetString(output.Span), "stdout"), cancellationToken).ConfigureAwait(false);
                         }
@@ -382,6 +399,21 @@ public static partial class AgentTerminalGatewayEndpoints
                 logger.LogDebug(exception, "api.terminal.stream.disconnected sessionId={SessionId}", sessionId);
             }
         }
+    }
+
+    private static async Task<bool> CheckAccountContinuationAsync(GatewayTerminalSession session, HttpContext http,
+        IAgentTerminalSessionRegistry terminals, CancellationToken ct)
+    {
+        if (session.AccountOwner != ExecutionAccountService.PrincipalKey(http.User)) return false;
+        var accounts = http.RequestServices.GetRequiredService<ExecutionAccountService>();
+        if (await accounts.MayContinueTerminalAsync(http.User, new(session.TenantId, session.AgentId), session.RequestedRunAs, ct)
+            .ConfigureAwait(false)) return true;
+        try { await terminals.CloseAsync(session.SessionId, session.Generation, "terminal_account_revoked", ct).ConfigureAwait(false); }
+        catch (TerminalGatewayActionException) when (terminals.Get(session.SessionId)?.State is null or "closed" or "failed")
+        {
+            return false;
+        }
+        return false;
     }
 
     private static async Task WriteEventAsync(HttpResponse response, TerminalStreamMessage message, CancellationToken cancellationToken)

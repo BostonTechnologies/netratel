@@ -1,0 +1,51 @@
+<MudDialog>
+    <DialogContent>
+        <MudTextField T="string" Label="@SearchLabel" @bind-Value="_search" Immediate="true" Clearable="true"
+                      Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
+        <MudTable T="Choice" Items="@Choices.Where(Matches)" Dense="true" Hover="true" RowsPerPage="8" Breakpoint="Breakpoint.Sm">
+            <RowTemplate>
+                <MudTd>
+                    <MudButton Variant="@(context == _selected ? Variant.Outlined : Variant.Text)" FullWidth="true"
+                               OnClick="@(() => _selected = context)" aria-pressed="@((context == _selected).ToString().ToLowerInvariant())">
+                        @context.Name
+                    </MudButton>
+                    @if (context.Scope is not null)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">@context.Scope</MudText>
+                    }
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent><MudText Class="pa-2">No eligible matches.</MudText></NoRecordsContent>
+            <PagerContent><MudTablePager PageSizeOptions="@(new[] { 8, 16, 32 })" /></PagerContent>
+        </MudTable>
+        @if (_selected is not null)
+        {
+            <MudStack Row="true" AlignItems="AlignItems.Center">
+                <MudText Typo="Typo.body2" role="status">@_selected.Name selected</MudText>
+                <MudButton Size="Size.Small" OnClick="@(() => _selected = null)">Clear selection</MudButton>
+            </MudStack>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => Dialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_selected is null)" OnClick="Apply">Apply</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<Choice> Choices { get; set; } = [];
+    [Parameter] public string SearchLabel { get; set; } = "Search";
+
+    private Choice? _selected;
+    private string? _search;
+
+    private bool Matches(Choice choice) => string.IsNullOrWhiteSpace(_search) || choice.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private void Apply()
+    {
+        if (_selected is not null) Dialog.Close(DialogResult.Ok(_selected));
+    }
+
+    public sealed record Choice(string Id, string Name, long? Revision = null, string? Scope = null);
+}

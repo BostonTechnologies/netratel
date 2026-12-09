@@ -13,67 +13,101 @@ else
         <MudItem xs="12" md="5">
             <MudStack Spacing="2">
                 <MudTextField T="string" Label="Find a group" @bind-Value="_search" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Clearable="true" />
-                <MudTable T="AccessGroupDto" Items="@_groups.Where(MatchesSearch)" Dense="true" Hover="true" RowsPerPage="8">
-                    <HeaderContent><MudTh>Group</MudTh><MudTh>People</MudTh><MudTh>Roles</MudTh></HeaderContent>
-                    <RowTemplate>
-                        <MudTd DataLabel="Group"><MudButton OnClick="@(() => SelectGroup(context))">@context.Name</MudButton></MudTd>
-                        <MudTd DataLabel="People">@context.PrincipalIds.Count</MudTd>
-                        <MudTd DataLabel="Roles">@context.RoleIds.Count</MudTd>
-                    </RowTemplate>
-                    <NoRecordsContent><MudText>No matching groups.</MudText></NoRecordsContent>
-                    <PagerContent><MudTablePager /></PagerContent>
-                </MudTable>
-                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Add" OnClick="@(() => SelectGroup(null))">New group</MudButton>
+                @if (_loadError is not null)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true">@_loadError</MudAlert>
+                    <MudButton OnClick="LoadAsync" Size="Size.Small">Retry</MudButton>
+                }
+                else
+                {
+                    <MudTable T="AccessGroupDto" Items="@_groups.Where(MatchesSearch)" Loading="_loading" Dense="true" Hover="true" RowsPerPage="8">
+                        <HeaderContent><MudTh>Group</MudTh><MudTh>Members</MudTh><MudTh>Roles</MudTh></HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="Group"><MudButton OnClick="@(() => SelectGroup(context))">@context.Name</MudButton></MudTd>
+                            <MudTd DataLabel="Members">@context.PrincipalIds.Count</MudTd>
+                            <MudTd DataLabel="Roles">@context.RoleIds.Count</MudTd>
+                        </RowTemplate>
+                        <NoRecordsContent><MudText>No matching groups.</MudText></NoRecordsContent>
+                        <PagerContent><MudTablePager PageSizeOptions="@(new[] { 8, 16, 32 })" /></PagerContent>
+                    </MudTable>
+                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Add" OnClick="CreateGroup" Disabled="@(_busy || _loading)">New group</MudButton>
+                }
             </MudStack>
         </MudItem>
         <MudItem xs="12" md="7">
-            @if (_editing)
+            @if (_creating || _group is not null)
             {
-                <MudPaper Outlined="true" Class="pa-3">
-                    <MudStack Spacing="2">
-                        <MudTextField T="string" Label="Group name" @bind-Value="_name" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="128" />
-                        <MudStack Row="true" Wrap="Wrap.Wrap">
-                            <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name))"
-                                       OnClick="@(() => SaveAsync(tenantId))">@(_group is null ? "Create group" : "Save name")</MudButton>
-                            @if (_group is { } deleting)
-                            {
-                                <MudButton Color="Color.Error" Disabled="_busy" OnClick="@(() => DeleteAsync(deleting))" StartIcon="@Icons.Material.Outlined.DeleteOutline">Delete group</MudButton>
-                            }
-                        </MudStack>
+                <MudPaper Outlined="true" Class="pa-4">
+                    <MudStack Spacing="3">
+                        @if (_creating || _renaming)
+                        {
+                            <MudTextField T="string" Label="Group name" @bind-Value="_name" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="128" />
+                            <MudStack Row="true" Wrap="Wrap.Wrap">
+                                <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name))"
+                                           OnClick="@(() => SaveAsync(tenantId))">@(_creating ? "Create group" : "Save name")</MudButton>
+                                <MudButton OnClick="CancelName" Disabled="_busy">Cancel</MudButton>
+                            </MudStack>
+                        }
                         @if (_group is { } group)
                         {
-                            <MudText Typo="Typo.subtitle1">Members</MudText>
-                            <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
-                                <MudAutocomplete T="string" Label="Find a tenant member" @bind-Value="_memberId" ToStringFunc="MemberLabel"
-                                                 SearchFunc="FindMembersAsync" Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" />
-                                <MudButton Variant="Variant.Outlined" Disabled="@(_busy || _memberId is null)"
-                                           OnClick="@(() => ChangeGrantAsync(group, _memberId, false, true))">Add member</MudButton>
+                            @if (!_renaming)
+                            {
+                                <MudStack Row="true" AlignItems="AlignItems.Start" Justify="Justify.SpaceBetween">
+                                    <MudStack Spacing="0">
+                                        <MudText Typo="Typo.h6">@group.Name</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                            @group.PrincipalIds.Count @(group.PrincipalIds.Count == 1 ? "member" : "members") · @group.RoleIds.Count @(group.RoleIds.Count == 1 ? "inherited role" : "inherited roles")
+                                        </MudText>
+                                    </MudStack>
+                                    <MudMenu Icon="@Icons.Material.Outlined.MoreVert" Size="Size.Small" aria-label="Group actions" Disabled="_busy">
+                                        <MudMenuItem Icon="@Icons.Material.Outlined.Edit" OnClick="@(() => _renaming = true)">Edit name</MudMenuItem>
+                                        <MudMenuItem Icon="@Icons.Material.Outlined.DeleteOutline" OnClick="@(() => DeleteAsync(group))">Delete group</MudMenuItem>
+                                    </MudMenu>
+                                </MudStack>
+                            }
+                            <MudDivider />
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                                <MudText Typo="Typo.subtitle1">Members (@group.PrincipalIds.Count)</MudText>
+                                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Add"
+                                           Disabled="_busy" OnClick="@(() => ChooseAsync(group, false))">Add member</MudButton>
                             </MudStack>
+                            @if (group.PrincipalIds.Count == 0)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">This group has no members.</MudText>
+                            }
                             @foreach (var member in group.PrincipalIds)
                             {
                                 <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" @key="member">
                                     <MudText Typo="Typo.body2" Style="overflow-wrap:anywhere">@MemberLabel(member)</MudText>
                                     <MudTooltip Text="Remove member">
                                         <MudIconButton Icon="@Icons.Material.Outlined.PersonRemove" Size="Size.Small" Disabled="_busy"
-                                                       aria-label="Remove member" OnClick="@(() => ChangeGrantAsync(group, member, false, false))" />
+                                                       aria-label="@($"Remove {MemberLabel(member)}")" OnClick="@(() => RemoveAsync(group, member, false))" />
                                     </MudTooltip>
                                 </MudStack>
                             }
                             <MudDivider />
-                            <MudText Typo="Typo.subtitle1">Inherited roles</MudText>
-                            <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
-                                <MudAutocomplete T="string" Label="Find a role" @bind-Value="_roleId" ToStringFunc="RoleLabel"
-                                                 SearchFunc="FindRolesAsync" Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" />
-                                <MudButton Variant="Variant.Outlined" Disabled="@(_busy || _roleId is null)"
-                                           OnClick="@(() => ChangeGrantAsync(group, _roleId, true, true))">Assign role</MudButton>
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                                <MudText Typo="Typo.subtitle1">Inherited roles (@group.RoleIds.Count)</MudText>
+                                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Add"
+                                           Disabled="_busy" OnClick="@(() => ChooseAsync(group, true))">Assign role</MudButton>
                             </MudStack>
+                            @if (group.RoleIds.Count == 0)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">This group has no inherited roles.</MudText>
+                            }
                             @foreach (var role in group.RoleIds)
                             {
                                 <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" @key="role">
-                                    <MudText Typo="Typo.body2" Style="overflow-wrap:anywhere">@RoleLabel(role)</MudText>
+                                    <MudStack Spacing="0">
+                                        <MudText Typo="Typo.body2" Style="overflow-wrap:anywhere">@RoleLabel(role)</MudText>
+                                        @if (group.RoleScopes.FirstOrDefault(item => item.RoleId == role)?.ResourceScope is { } scope)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Secondary">@AccessScopeLabels.Summary(scope)</MudText>
+                                        }
+                                    </MudStack>
                                     <MudTooltip Text="Remove role">
                                         <MudIconButton Icon="@Icons.Material.Outlined.RemoveCircleOutline" Size="Size.Small" Disabled="_busy"
-                                                       aria-label="Remove role" OnClick="@(() => ChangeGrantAsync(group, role, true, false))" />
+                                                       aria-label="@($"Remove {RoleLabel(role)}")" OnClick="@(() => RemoveAsync(group, role, true))" />
                                     </MudTooltip>
                                 </MudStack>
                             }
@@ -93,36 +127,29 @@ else
     private AccessGroupDto? _group;
     private string? _name;
     private string? _search;
-    private string? _memberId;
-    private string? _roleId;
-    private bool _editing;
-    private bool _busy;
+    private string? _loadError;
+    private bool _creating, _renaming, _busy, _loading;
 
-    protected override async Task OnInitializedAsync()
-    {
-        try { await ReloadAsync(); }
-        catch (HttpRequestException) { Snackbar.Add("Could not load groups in this tenant.", Severity.Error); }
-    }
+    protected override Task OnInitializedAsync() => LoadAsync();
 
     private bool MatchesSearch(AccessGroupDto group) => string.IsNullOrWhiteSpace(_search) || group.Name.Contains(_search, StringComparison.OrdinalIgnoreCase);
-    private string MemberLabel(string? id) => id is null ? "" : Members.GetValueOrDefault(id) ?? id;
-    private string RoleLabel(string? id) => id is null ? "" : Roles.FirstOrDefault(role => role.Id == id)?.Name ?? id;
-
-    private Task<IEnumerable<string>> FindMembersAsync(string value, CancellationToken ct) => Task.FromResult(Members
-        .Where(member => _group?.PrincipalIds.Contains(member.Key) != true && member.Value.Contains(value ?? "", StringComparison.OrdinalIgnoreCase))
-        .OrderBy(member => member.Value).Select(member => member.Key));
-
-    private Task<IEnumerable<string>> FindRolesAsync(string value, CancellationToken ct) => Task.FromResult(Roles
-        .Where(role => !role.IsInstanceAdministratorRole && role.ArchivedAtUtc is null && _group?.RoleIds.Contains(role.Id) != true &&
-            role.Name.Contains(value ?? "", StringComparison.OrdinalIgnoreCase)).Select(role => role.Id));
+    private string MemberLabel(string id) => Members.GetValueOrDefault(id) ?? "Unavailable member";
+    private string RoleLabel(string id) => Roles.FirstOrDefault(role => role.Id == id)?.Name ?? "Unavailable role";
 
     private void SelectGroup(AccessGroupDto? group)
     {
         _group = group;
         _name = group?.Name;
-        _roleId = _memberId = null;
-        _editing = true;
+        _creating = _renaming = false;
     }
+
+    private void CreateGroup()
+    {
+        SelectGroup(null);
+        _creating = true;
+    }
+
+    private void CancelName() => SelectGroup(_group);
 
     private Task SaveAsync(int tenantId) => _name is { Length: > 0 } name
         ? ChangeAsync(() => AccessApi.SaveGroupAsync(tenantId, _group, name), _group?.Id, name)
@@ -133,12 +160,30 @@ else
         if (await Dialogs.ShowMessageBoxAsync("Delete group?", $"Delete {group.Name} and remove inherited grants from its {group.PrincipalIds.Count} members?",
                 yesText: "Delete group", cancelText: "Cancel") != true) return;
         await ChangeAsync(() => AccessApi.DeleteGroupAsync(group), null, null);
-        _editing = false;
     }
 
-    private Task ChangeGrantAsync(AccessGroupDto group, string? targetId, bool role, bool add) => targetId is not null
-        ? ChangeAsync(() => AccessApi.ChangeGroupGrantAsync(group, targetId, role, add), group.Id, null)
-        : Task.CompletedTask;
+    private async Task ChooseAsync(AccessGroupDto group, bool chooseRole)
+    {
+        var choices = chooseRole
+            ? Roles.Where(role => !role.IsInstanceAdministratorRole && role.ArchivedAtUtc is null && !group.RoleIds.Contains(role.Id))
+                .Select(role => new AccessGroupGrantDialog.Choice(role.Id, role.Name, role.Revision,
+                    role.ResourceScope is { } scope ? AccessScopeLabels.Summary(NetRatel.Shared.Contracts.Access.AccessResourceScopeSummary.From(scope)) : null))
+            : Members.Where(member => !group.PrincipalIds.Contains(member.Key))
+                .Select(member => new AccessGroupGrantDialog.Choice(member.Key, member.Value));
+        var parameters = new DialogParameters<AccessGroupGrantDialog>
+        {
+            { dialog => dialog.Choices, choices.OrderBy(choice => choice.Name, StringComparer.OrdinalIgnoreCase).ToArray() },
+            { dialog => dialog.SearchLabel, chooseRole ? "Find an eligible role" : "Find a tenant member" }
+        };
+        var picker = await Dialogs.ShowAsync<AccessGroupGrantDialog>(chooseRole ? "Assign role" : "Add member", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
+        if (await picker.Result is not { Canceled: false, Data: AccessGroupGrantDialog.Choice selected }) return;
+        await ChangeAsync(() => chooseRole ? AccessApi.AssignGroupRoleAsync(group, selected.Id, selected.Revision) :
+            AccessApi.ChangeGroupGrantAsync(group, selected.Id, false, true), group.Id, null);
+    }
+
+    private Task RemoveAsync(AccessGroupDto group, string targetId, bool role) =>
+        ChangeAsync(() => AccessApi.ChangeGroupGrantAsync(group, targetId, role, false), group.Id, null);
 
     private async Task ChangeAsync(Func<Task> mutation, string? id, string? name)
     {
@@ -146,18 +191,31 @@ else
         try
         {
             await mutation();
-            await ReloadAsync();
+            await LoadAsync();
             SelectGroup(_groups.FirstOrDefault(group => group.Id == id || id is null && group.Name == name?.Trim()));
         }
         catch (HttpRequestException)
         {
-            Snackbar.Add("The group change failed. Check the current revision, membership and your delegation authority.", Severity.Error);
-            try { await ReloadAsync(); }
-            catch (HttpRequestException) { return; }
+            Snackbar.Add("The group change failed. Review the current group and your delegation authority.", Severity.Error);
+            await LoadAsync();
             if (_group is not null) SelectGroup(_groups.FirstOrDefault(group => group.Id == _group.Id));
         }
         finally { _busy = false; }
     }
 
-    private async Task ReloadAsync() => _groups = TenantId is int tenant ? await AccessApi.GetGroupsAsync(tenant) : [];
+    private async Task LoadAsync()
+    {
+        if (TenantId is not int tenant) return;
+        _loading = true;
+        _loadError = null;
+        try { _groups = await AccessApi.GetGroupsAsync(tenant); }
+        catch (HttpRequestException exception)
+        {
+            _groups = [];
+            SelectGroup(null);
+            _loadError = exception.StatusCode == System.Net.HttpStatusCode.Forbidden
+                ? "Group administration is unavailable for this tenant." : "Groups could not be loaded.";
+        }
+        finally { _loading = false; }
+    }
 }

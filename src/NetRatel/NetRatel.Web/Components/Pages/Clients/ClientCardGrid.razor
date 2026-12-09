@@ -94,6 +94,8 @@
                                 </div>
 
                                 <div class="client-action-row" data-testid="client-action-row">
+                                    @if (client.Actions is null || client.Actions.Telemetry || client.Actions.MetricsHistory)
+                                    {
                                     <MudTooltip Text="Telemetry summary">
                                         <MudIconButton Icon="@Icons.Material.Filled.Insights"
                                                        Size="Size.Small"
@@ -102,6 +104,9 @@
                                                        OnClick="@(() => OpenTelemetryDialogAsync(client, telemetry))"
                                                        aria-label="Open telemetry dashboard" />
                                     </MudTooltip>
+                                    }
+                                    @if (client.Actions?.Terminal != false)
+                                    {
                                     <MudTooltip Text="Open interactive terminal">
                                         <MudMenu Dense="true" Disabled="@(!client.CanUseTerminal)"
                                                  AnchorOrigin="Origin.BottomCenter" TransformOrigin="Origin.TopCenter">
@@ -124,6 +129,9 @@
                                             </ChildContent>
                                         </MudMenu>
                                     </MudTooltip>
+                                    }
+                                    @if (client.Actions?.Files != false)
+                                    {
                                     <MudTooltip Text="@client.FilesystemUnavailableReason">
                                     <MudMenu Dense="true" Disabled="@(!client.CanUseFilesystem)"
                                              Icon="@Icons.Material.Filled.FolderOpen" Color="Color.Secondary" Size="Size.Small" AriaLabel="Open file browser"
@@ -134,6 +142,9 @@
                                       </ChildContent>
                                     </MudMenu>
                                     </MudTooltip>
+                                    }
+                                    @if (client.Actions?.LogsAndInventory != false)
+                                    {
                                     <MudTooltip Text="@LogsTooltip(client)">
                                         <MudIconButton Icon="@Icons.Material.Filled.FormatListBulleted" Color="Color.Info"
                                                        Size="Size.Small"
@@ -141,6 +152,9 @@
                                                        OnClick="@(() => OpenLogExplorerAsync(client))"
                                                        aria-label="Open client logs" />
                                     </MudTooltip>
+                                    }
+                                    @if (client.Actions?.RemoteSupport != false)
+                                    {
                                     <MudTooltip Text="@(client.CanOpenRemoteSupport ? "Open remote support" : "Remote support requires an online Windows Client")">
                                         <MudIconButton Icon="@Icons.Material.Filled.SupportAgent" Color="Color.Secondary"
                                                        Size="Size.Small"
@@ -148,11 +162,15 @@
                                                        OnClick="@(() => OpenRemoteSupportAsync(client))"
                                                        aria-label="Open remote support" />
                                     </MudTooltip>
+                                    }
+                                    @if (client.Actions?.LogsAndInventory != false)
+                                    {
                                     <ClientServicesLauncher @key="(client.TenantId, client.AgentId)" TenantId="@client.TenantId" AgentId="@client.AgentId"
                                                             HostLabel="@(client.HostName ?? client.DisplayName)" TenantLabel="@client.TenantName" />
                                     <MudTooltip Text="Software Inventory">
                                         <MudIconButton Icon="@Icons.Material.Filled.Inventory2" Size="Size.Small" OnClick="@(() => OpenSoftwareInventoryAsync(client))" aria-label="Software Inventory" />
                                     </MudTooltip>
+                                    }
                                     @if (client.CanManage)
                                     {
                                         <MudTooltip Text="Edit name and tags">

@@ -13,7 +13,11 @@ public interface IMonitoringApiService
     Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken token = default);
     Task<MonitoringClientPageDto> GetClientsAsync(int tenantId, string? cursor = null, CancellationToken token = default);
     Task<MonitoringClientPageDto> SearchClientsAsync(int tenantId, string? search, string? cursor = null, CancellationToken token = default) => GetClientsAsync(tenantId, cursor, token);
+    Task<MonitoringClientPageDto> SearchMetricClientsAsync(int tenantId, string? search, string? cursor, CancellationToken token) =>
+        SearchClientsAsync(tenantId, search, cursor, token);
     Task<IReadOnlyList<MonitoringClientIdentityDto>> GetClientIdentitiesAsync(int tenantId, IReadOnlyCollection<Guid> agentIds, CancellationToken token = default) => Task.FromResult<IReadOnlyList<MonitoringClientIdentityDto>>([]);
+    Task<IReadOnlyList<MonitoringClientIdentityDto>> GetMetricClientIdentitiesAsync(int tenantId, IReadOnlyCollection<Guid> agentIds, CancellationToken token) =>
+        GetClientIdentitiesAsync(tenantId, agentIds, token);
     Task<MetricCatalogue> GetMetricCatalogueAsync(int tenantId, Guid agentId, string? cursor = null, CancellationToken token = default) =>
         Task.FromException<MetricCatalogue>(new HttpRequestException("Historical metrics are unavailable."));
     Task<MetricHistoryResponse> QueryMetricsAsync(int tenantId, Guid agentId, MetricHistoryRange range, CancellationToken token = default) =>
@@ -66,12 +70,22 @@ public sealed class MonitoringApiService(IHttpClientFactory clients) : IMonitori
     public Task<MonitoringClientPageDto> GetClientsAsync(int tenantId, string? cursor = null, CancellationToken token = default) =>
         GetAsync<MonitoringClientPageDto>(Root(tenantId) + "/clients" + PageQuery(cursor), token);
     public Task<MonitoringClientPageDto> SearchClientsAsync(int tenantId, string? search, string? cursor = null, CancellationToken token = default) =>
-        GetAsync<MonitoringClientPageDto>(Root(tenantId) + "/clients?maximumCount=25" +
+        SearchClientsCoreAsync(tenantId, search, cursor, false, token);
+    public Task<MonitoringClientPageDto> SearchMetricClientsAsync(int tenantId, string? search, string? cursor, CancellationToken token) =>
+        SearchClientsCoreAsync(tenantId, search, cursor, true, token);
+    private Task<MonitoringClientPageDto> SearchClientsCoreAsync(int tenantId, string? search, string? cursor, bool metrics, CancellationToken token) =>
+        GetAsync<MonitoringClientPageDto>(Root(tenantId) + "/clients?maximumCount=25" + (metrics ? "&metrics=true" : "") +
             (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor)) +
             (string.IsNullOrWhiteSpace(search) ? "" : "&search=" + Uri.EscapeDataString(search.Trim())), token);
-    public async Task<IReadOnlyList<MonitoringClientIdentityDto>> GetClientIdentitiesAsync(int tenantId, IReadOnlyCollection<Guid> agentIds, CancellationToken token = default)
+    public Task<IReadOnlyList<MonitoringClientIdentityDto>> GetClientIdentitiesAsync(int tenantId, IReadOnlyCollection<Guid> agentIds, CancellationToken token = default) =>
+        GetClientIdentitiesCoreAsync(tenantId, agentIds, false, token);
+    public Task<IReadOnlyList<MonitoringClientIdentityDto>> GetMetricClientIdentitiesAsync(int tenantId, IReadOnlyCollection<Guid> agentIds, CancellationToken token) =>
+        GetClientIdentitiesCoreAsync(tenantId, agentIds, true, token);
+    private async Task<IReadOnlyList<MonitoringClientIdentityDto>> GetClientIdentitiesCoreAsync(int tenantId, IReadOnlyCollection<Guid> agentIds,
+        bool metrics, CancellationToken token)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, Root(tenantId) + "/clients/identities") { Content = JsonContent.Create(agentIds) };
+        using var message = new HttpRequestMessage(HttpMethod.Post, Root(tenantId) + "/clients/identities" + (metrics ? "?metrics=true" : ""))
+            { Content = JsonContent.Create(agentIds) };
         return await SendReadAsync<MonitoringClientIdentityDto[]>(message, token);
     }
     public Task<MetricCatalogue> GetMetricCatalogueAsync(int tenantId, Guid agentId, string? cursor = null, CancellationToken token = default) =>

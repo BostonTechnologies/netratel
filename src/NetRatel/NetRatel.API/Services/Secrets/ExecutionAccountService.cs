@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.API.Security.Authorization;
+using NetRatel.Application.Presence;
 using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Clients;
 using NetRatel.Infrastructure.Identity.Authorization;
@@ -43,6 +44,47 @@ internal sealed class ExecutionAccountService(OrchestratorDbContext db, ITenantS
             throw new ExecutionAccountException("run_as_denied", "Permission to use execution credentials is required.", 403);
     }
 
+    public Task<bool> HasTenantTerminalPermissionAsync(ClaimsPrincipal principal, int tenantId, CancellationToken ct) =>
+        access.AuthorizeAsync(principal, NetRatelPermissions.TerminalAccess, tenantId, ct);
+
+    public async Task<bool> TerminalProfileAllowedAsync(ClaimsPrincipal principal, ClientKey client, Guid? profileId, CancellationToken ct)
+    {
+        if (PrincipalKey(principal) is null || principal.HasClaim(claim => claim.Type == "netratel_integration_credential_id")) return false;
+        if (await HasTenantTerminalPermissionAsync(principal, client.TenantId, ct) &&
+            await IsAllowedAsync(principal, client.TenantId, ct)) return true;
+        return profileId is { } id && (await access.GetTerminalCredentialProfileIdsAsync(principal, client.TenantId, client.AgentId, ct)).Contains(id);
+    }
+
+    public async Task RequireTerminalProfileAsync(ClaimsPrincipal principal, ClientKey client, Guid? profileId, CancellationToken ct)
+    {
+        if (!await TerminalProfileAllowedAsync(principal, client, profileId, ct))
+            throw new ExecutionAccountException("run_as_denied", "Choose an approved saved account for this client.", 403);
+    }
+
+    public async Task<bool> MayContinueTerminalAsync(ClaimsPrincipal principal, ClientKey key, ExecutionIdentitySetting? setting,
+        CancellationToken ct)
+    {
+        if (!await TerminalProfileAllowedAsync(principal, key, setting?.CredentialProfileId, ct)) return false;
+        if (setting is not { CredentialProfileId: { } profileId }) return true;
+        try
+        {
+            var client = await GetClientAsync(key.TenantId, key.AgentId, ct);
+            var profile = await GetEligibleAsync(client, profileId, true, ct);
+            return profile.Mode == setting.Mode && profile.MappingRevision == setting.BoundMappingRevision;
+        }
+        catch (ExecutionAccountException) { return false; }
+        catch (SecretProviderException) { return false; }
+    }
+
+    public async Task<ExecutionAccountOption[]> ListScopedTerminalProfilesAsync(ClaimsPrincipal principal, int tenantId,
+        Guid agentId, CancellationToken ct)
+    {
+        if (PrincipalKey(principal) is null || principal.HasClaim(claim => claim.Type == "netratel_integration_credential_id")) return [];
+        var ids = await access.GetTerminalCredentialProfileIdsAsync(principal, tenantId, agentId, ct);
+        if (ids.Length == 0) return [];
+        return (await ListAsync(tenantId, agentId, forTerminal: true, ct)).Where(option => ids.Contains(option.Id)).ToArray();
+    }
+
     public async Task RequireSavedAsync(string? principalId, string? integrationCredentialId, int tenantId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(principalId) || integrationCredentialId is not null)
@@ -52,14 +94,19 @@ internal sealed class ExecutionAccountService(OrchestratorDbContext db, ITenantS
             throw new ExecutionAccountException("run_as_denied", "Permission to use execution credentials is required.", 403);
     }
 
-    public async Task<ExecutionAccountOption[]> ListAsync(int tenantId, Guid? agentId, bool forTerminal, CancellationToken ct)
+    public async Task<ExecutionAccountOption[]> ListAsync(int tenantId, Guid? agentId, bool? forTerminal, CancellationToken ct)
     {
         var clients = agentId is { } id ? [await GetClientAsync(tenantId, id, ct)] :
             await db.Agents.AsNoTracking().Where(agent => agent.TenantId == tenantId && agent.IsEnabled &&
                 agent.DeletedAtUtc == null && agent.RevokedAtUtc == null && agent.SupersededByAgentId == null).ToArrayAsync(ct);
         var platforms = clients.ToDictionary(client => client.Id, Platform);
         return (await vault.ListProfilesAsync(tenantId, ct))
-            .Where(profile => !profile.NeedsUsernameVersion() && (forTerminal ? profile.Scope.Terminals : profile.Scope.Jobs))
+            .Where(profile => !profile.NeedsUsernameVersion() && (forTerminal switch
+            {
+                true => profile.Scope.Terminals,
+                false => profile.Scope.Jobs,
+                null => profile.Scope.Terminals || profile.Scope.Jobs
+            }))
             .Select(profile => new ExecutionAccountOption(profile.Id, profile.DisplayName, profile.Mode,
                 profile.Scope.AgentIds.Where(id => platforms.TryGetValue(id, out var platform) && profile.SupportsPlatform(platform)).ToArray()))
             .Where(option => option.AgentIds.Length != 0)

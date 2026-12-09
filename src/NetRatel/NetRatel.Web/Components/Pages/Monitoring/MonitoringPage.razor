@@ -96,16 +96,19 @@
         {
         @if (State.ClientFilter is { } filteredClient)
         {
-            <div class="monitoring-client-filter"><MudChip T="Guid" Variant="Variant.Outlined" OnClose="ClearClientFilter">Client: @ClientName(filteredClient)</MudChip><MudText Typo="Typo.caption">Alert rows show this client. Counts show the whole tenant.</MudText></div>
+            <div class="monitoring-client-filter"><MudChip T="Guid" Variant="Variant.Outlined" OnClose="ClearClientFilter">Client: @ClientName(filteredClient)</MudChip><MudText Typo="Typo.caption">Counts cover the alerts you can read.</MudText></div>
         }
         <div class="monitoring-counts" aria-label="Counts across this tenant">
             <MudButton ButtonType="ButtonType.Button" Variant="@(_stateFilter == "firing" ? Variant.Filled : Variant.Outlined)" Color="Color.Error" Size="Size.Small" data-testid="monitoring-state-firing" OnClick='() => FilterState("firing")' aria-pressed="@((_stateFilter == "firing").ToString().ToLowerInvariant())">Firing <strong>@snapshot.Summary.FiringOccurrences</strong></MudButton>
-            <MudButton ButtonType="ButtonType.Button" Variant="@(_stateFilter == "offline" ? Variant.Filled : Variant.Outlined)" Color="Color.Error" Size="Size.Small" OnClick='() => FilterState("offline")' aria-pressed="@((_stateFilter == "offline").ToString().ToLowerInvariant())" data-testid="monitoring-offline-count">Offline clients <strong>@snapshot.Summary.OfflineClients</strong></MudButton>
+            @if (snapshot.Permissions.CanRead)
+            {
+                <MudButton ButtonType="ButtonType.Button" Variant="@(_stateFilter == "offline" ? Variant.Filled : Variant.Outlined)" Color="Color.Error" Size="Size.Small" OnClick='() => FilterState("offline")' aria-pressed="@((_stateFilter == "offline").ToString().ToLowerInvariant())" data-testid="monitoring-offline-count">Offline clients <strong>@snapshot.Summary.OfflineClients</strong></MudButton>
+            }
             <MudButton ButtonType="ButtonType.Button" Variant="@(_stateFilter == "pending" ? Variant.Filled : Variant.Outlined)" Size="Size.Small" data-testid="monitoring-state-pending" OnClick='() => FilterState("pending")' aria-pressed="@((_stateFilter == "pending").ToString().ToLowerInvariant())">Pending <strong>@snapshot.Summary.PendingSeries</strong></MudButton>
             <MudButton ButtonType="ButtonType.Button" Variant="@(_stateFilter == "unknown" ? Variant.Filled : Variant.Outlined)" Size="Size.Small" data-testid="monitoring-state-unknown" OnClick='() => FilterState("unknown")' aria-pressed="@((_stateFilter == "unknown").ToString().ToLowerInvariant())">Unknown <strong>@snapshot.Summary.UnknownSeries</strong></MudButton>
             <MudButton ButtonType="ButtonType.Button" Variant="@(_stateFilter == "suppressed" ? Variant.Filled : Variant.Outlined)" Size="Size.Small" data-testid="monitoring-state-suppressed" OnClick='() => FilterState("suppressed")' aria-pressed="@((_stateFilter == "suppressed").ToString().ToLowerInvariant())">Suppressed <strong>@snapshot.Summary.SuppressedOccurrences</strong></MudButton>
             <MudButton ButtonType="ButtonType.Button" Variant="@(_stateFilter == "all" ? Variant.Filled : Variant.Outlined)" Size="Size.Small" OnClick='() => FilterState("all")' aria-pressed="@((_stateFilter == "all").ToString().ToLowerInvariant())" data-testid="monitoring-state-all">All states</MudButton>
-            <MudText Typo="Typo.caption">Tenant totals · @_timeZone.Id</MudText>
+            <MudText Typo="Typo.caption">Authorized totals · @_timeZone.Id</MudText>
         </div>
         }
         @if (_tab == "Active")
@@ -144,7 +147,7 @@
                                 }
                                 else
                                 {
-                                    <strong>@RuleName(row.Series.RuleId)</strong><div class="monitoring-secondary monitoring-resource-preview" title="@row.Series.ResourceKey">@row.Series.ResourceKey</div>
+                                    <strong>@(row.Occurrence?.PinnedRule.Name ?? RuleName(row.Series.RuleId))</strong><div class="monitoring-secondary monitoring-resource-preview" title="@row.Series.ResourceKey">@row.Series.ResourceKey</div>
                                 }
                             </td>
                             <td data-label="Severity / state"><MudChip T="string" Size="Size.Small" Color="@SeverityColor(SeverityFor(row))" Variant="Variant.Outlined">@Label(SeverityFor(row))</MudChip><div class="monitoring-health" data-state="@Health(row)">@(row.Suppressed ? "Suppressed" : Health(row) == "Unknown" ? "Unknown" : Label(row.Phase))</div></td>
@@ -378,7 +381,7 @@
 
 @code {
     private RenderFragment ViewTabs => @<nav class="monitoring-tabs" role="tablist" aria-label="Monitoring views" data-testid="monitoring-view-tabs">
-        @foreach (var tab in new[] { "Active", "Manage", "History", "Metrics" })
+        @foreach (var tab in new[] { "Active", "Manage", "History", "Metrics" }.Where(tab => TabAvailable(tab, State.Snapshot?.Permissions)))
         {
             <MudButton ButtonType="ButtonType.Button" role="tab" Variant="@(_tab == tab ? Variant.Filled : Variant.Text)" Color="Color.Primary"
                 aria-selected="@((_tab == tab).ToString().ToLowerInvariant())" OnClick="() => ChangeTab(tab)" data-testid="@($"monitoring-tab-{tab.ToLowerInvariant()}")">

@@ -8,6 +8,7 @@ using NetRatel.API.Services.Secrets;
 using NetRatel.Application.Events;
 using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Shared.Contracts.Secrets;
 
 namespace NetRatel.API.Endpoints;
@@ -16,7 +17,8 @@ internal static partial class SecretVaultEndpoints
 {
     public static void MapSecretVaultEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/v1/tenants/{tenantId:int}/secret-vault").WithTags("Secret vault")
+        const string prefix = "/api/v1/tenants/{tenantId:int}/secret-vault";
+        var group = app.MapGroup(prefix).WithTags("Secret vault")
             .RequireAuthorization().AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
         group.MapGet("/permissions", GetPermissionsAsync);
         group.MapGet("/connections", ListConnectionsAsync);
@@ -30,7 +32,8 @@ internal static partial class SecretVaultEndpoints
         group.MapPut("/connections/{connectionId:guid}/entry", WriteEntryAsync);
         group.MapPost("/reveal", RevealAsync);
         group.MapGet("/profiles", ListProfilesAsync);
-        group.MapGet("/execution-accounts", ListExecutionAccountsAsync);
+        app.MapGet(prefix + "/execution-accounts", ListExecutionAccountsAsync).WithTags("Secret vault")
+            .RequireAuthorization("InteractiveAccount");
         group.MapPost("/profiles", SaveNewProfileAsync);
         group.MapPut("/profiles/{profileId:guid}", SaveProfileAsync);
         group.MapGet("/profile-targets", SearchProfileTargetsAsync);
@@ -162,8 +165,16 @@ internal static partial class SecretVaultEndpoints
         HttpContext http, [FromServices] ExecutionAccountService accounts, CancellationToken ct)
     {
         if (forTerminal && agentId is null) return Results.BadRequest();
-        if (!Supported(http, tenantId) || !await accounts.IsAllowedAsync(http.User, tenantId, ct)) return Results.Forbid();
-        try { return await ExecuteAsync(async () => Results.Ok(await accounts.ListAsync(tenantId, agentId, forTerminal, ct))); }
+        if (!Supported(http, tenantId)) return Results.Forbid();
+        http.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            if (await accounts.IsAllowedAsync(http.User, tenantId, ct))
+                return await ExecuteAsync(async () => Results.Ok(await accounts.ListAsync(tenantId, agentId, forTerminal, ct)));
+            if (forTerminal && agentId is { } exactClient)
+                return await ExecuteAsync(async () => Results.Ok(await accounts.ListScopedTerminalProfilesAsync(http.User, tenantId, exactClient, ct)));
+            return Results.Forbid();
+        }
         catch (ExecutionAccountException error) { return Results.Problem(error.Message, statusCode: error.StatusCode); }
     }
 

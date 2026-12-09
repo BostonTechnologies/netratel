@@ -86,6 +86,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
             entity.Property(role => role.Name).HasMaxLength(128).IsRequired();
             entity.Property(role => role.Description).HasMaxLength(512);
             entity.Property(role => role.Revision).HasDefaultValue(1L).IsConcurrencyToken();
+            entity.Property(role => role.ResourceScopeJson).HasDefaultValue(AccessResourceScopeStorage.TenantWide);
             entity.HasIndex(role => role.Name).IsUnique().HasFilter("\"TenantId\" IS NULL");
             entity.HasIndex(role => new { role.TenantId, role.Name }).IsUnique();
             entity.HasIndex(role => new { role.IsBuiltIn, role.DelegationRank });
@@ -106,6 +107,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
         builder.Entity<PrincipalRoleAssignment>(entity =>
         {
             entity.ToTable("PrincipalRoleAssignments");
+            entity.Property(assignment => assignment.ResourceScopeJson).HasDefaultValue(AccessResourceScopeStorage.TenantWide);
             entity.HasKey(assignment => assignment.Id);
             entity.Property(assignment => assignment.Id).HasMaxLength(32);
             entity.Property(assignment => assignment.PrincipalId).HasMaxLength(32).IsRequired();
@@ -173,6 +175,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
         builder.Entity<AccessGroupRoleAssignment>(entity =>
         {
             entity.ToTable("AccessGroupRoleAssignments");
+            entity.Property(assignment => assignment.ResourceScopeJson).HasDefaultValue(AccessResourceScopeStorage.TenantWide);
             entity.HasKey(assignment => new { assignment.GroupId, assignment.RoleId });
             entity.Property(assignment => assignment.GroupId).HasMaxLength(32);
             entity.Property(assignment => assignment.RoleId).HasMaxLength(32);

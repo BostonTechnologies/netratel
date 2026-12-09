@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Services.Monitoring;
 
@@ -20,7 +21,7 @@ public sealed class MonitoringResourceAuthorizer(IEffectiveAccessService access)
     {
         NetRatelPermissions.MonitoringRead, NetRatelPermissions.MonitoringManage,
         NetRatelPermissions.MonitoringAcknowledge, NetRatelPermissions.MonitoringClear,
-        NetRatelPermissions.MonitoringBypass, NetRatelPermissions.MonitoringAllTargets
+        NetRatelPermissions.MonitoringBypass, NetRatelPermissions.MonitoringAllTargets, NetRatelPermissions.MetricHistoryRead
     };
 
     public async Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, MonitoringResource resource, CancellationToken cancellationToken)
@@ -28,6 +29,9 @@ public sealed class MonitoringResourceAuthorizer(IEffectiveAccessService access)
         var validRequest = resource.TenantId > 0 && Enum.IsDefined(resource.Kind) && Permissions.Contains(permission) &&
             resource.ResourceId != Guid.Empty && resource.AgentId != Guid.Empty &&
             (resource.Kind is not (MonitoringResourceKind.Agent or MonitoringResourceKind.Series) || resource.AgentId.HasValue);
+        if (validRequest && permission == NetRatelPermissions.MetricHistoryRead)
+            return resource.AgentId is { } agent && await access.AuthorizeResourceAsync(principal, permission, resource.TenantId,
+                new(AccessResourceKind.Client, agent), cancellationToken).ConfigureAwait(false);
         // An empty permission is denied by the effective-access service before it loads any grants.
         var granted = await access.AuthorizeAsync(principal, validRequest ? permission : string.Empty, resource.TenantId, cancellationToken)
             .ConfigureAwait(false);

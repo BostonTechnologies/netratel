@@ -22,13 +22,21 @@ public static partial class AccessAdministrationEndpoints
         app.MapGet("/api/v2/access/self", async (
             ClaimsPrincipal principal,
             IEffectiveAccessService access,
+            HttpContext http,
             CancellationToken ct) =>
         {
+            http.Response.Headers.CacheControl = "no-store";
             var snapshot = await access.GetSnapshotAsync(principal, tenantId: null, ct).ConfigureAwait(false);
+            var administrator = snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator;
+            var scoped = !administrator && await access.HasRestrictedGrantsAsync(principal, ct).ConfigureAwait(false);
+            var canReadFleet = !scoped || await access.GetAuthorizedTenantResourcesAsync(principal, NetRatelPermissions.ClientRead,
+                AccessResourceKind.Client, ct).ConfigureAwait(false) is not { Length: 0 };
+            var canReadSensors = !scoped || await access.GetAuthorizedTenantResourcesAsync(principal, NetRatelPermissions.SensorRead,
+                AccessResourceKind.Sensor, ct).ConfigureAwait(false) is not { Length: 0 };
             return Results.Ok(new EffectiveAccessSummary(
                 snapshot.PrincipalId,
-                snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator,
-                snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray()));
+                administrator,
+                snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray(), scoped, canReadFleet, canReadSensors));
         }).RequireAuthorization("InteractiveAccount");
 
         app.MapGet("/api/v2/access/self/tenants", async (
@@ -167,7 +175,12 @@ public static partial class AccessAdministrationEndpoints
                     assignment.RoleId,
                     assignment.Role!.Name,
                     assignment.TenantId,
-                    assignment.CreatedAtUtc))
+                    assignment.CreatedAtUtc)
+                {
+                    ResourceScope = AccessResourceScopeStorage.Intersect(AccessResourceScopeStorage.Read(assignment.Role!.ResourceScopeJson),
+                        AccessResourceScopeStorage.Read(assignment.ResourceScopeJson)),
+                    RoleRevision = assignment.Role.Revision
+                })
                 .ToListAsync(ct)
                 .ConfigureAwait(false);
             return Results.Ok(assignments);
@@ -295,7 +308,8 @@ public static partial class AccessAdministrationEndpoints
     private static AccessRoleResponse ToResponse(AccessRole role) => new(
         role.Id, role.Name, role.Description, role.IsBuiltIn, role.IsInstanceAdministratorRole,
         role.DelegationRank, role.Permissions.Select(permission => permission.Permission).OrderBy(permission => permission).ToArray())
-        { Revision = role.Revision, TenantId = role.TenantId, ArchivedAtUtc = role.ArchivedAtUtc };
+        { Revision = role.Revision, TenantId = role.TenantId, ArchivedAtUtc = role.ArchivedAtUtc,
+            ResourceScope = AccessResourceScopeStorage.Read(role.ResourceScopeJson) };
 
     private static async Task<bool> IsInstanceAdministratorAsync(
         ClaimsPrincipal actor,
@@ -337,25 +351,33 @@ public static partial class AccessAdministrationEndpoints
             return false;
 
         var directRoles = db.PrincipalRoleAssignments.AsNoTracking()
-            .Where(assignment => assignment.PrincipalId == actorId && assignment.TenantId == scopedTenantId)
+            .Where(assignment => assignment.PrincipalId == actorId && assignment.TenantId == scopedTenantId &&
+                assignment.ResourceScopeJson == AccessResourceScopeStorage.TenantWide)
             .Select(assignment => assignment.Role!);
         var inheritedRoles = db.AccessGroupRoleAssignments.AsNoTracking()
-            .Where(assignment => assignment.Group!.TenantId == scopedTenantId && db.AccessGroupMemberships.Any(member =>
+            .Where(assignment => assignment.ResourceScopeJson == AccessResourceScopeStorage.TenantWide &&
+                assignment.Group!.TenantId == scopedTenantId && db.AccessGroupMemberships.Any(member =>
                 member.GroupId == assignment.GroupId && member.PrincipalId == actorId) && db.TenantMemberships.Any(membership =>
                 membership.PrincipalId == actorId && membership.TenantId == scopedTenantId))
             .Select(assignment => assignment.Role!);
         var ceiling = await directRoles.Concat(inheritedRoles)
-            .Where(candidate => candidate.ArchivedAtUtc == null && (candidate.TenantId == null || candidate.TenantId == scopedTenantId) &&
+            .Where(candidate => candidate.ResourceScopeJson == AccessResourceScopeStorage.TenantWide &&
+                candidate.ArchivedAtUtc == null && (candidate.TenantId == null || candidate.TenantId == scopedTenantId) &&
                 candidate.Permissions.Any(permission => permission.Permission == NetRatelPermissions.UserRoleAdministration))
             .Select(candidate => (int?)candidate.DelegationRank).MaxAsync(ct).ConfigureAwait(false);
         return ceiling is not null && role.DelegationRank < ceiling.Value;
     }
 
-    public sealed record CreateAccessRoleRequest(string? Name, string? Description, int DelegationRank, int? TenantId, IReadOnlyList<string>? Permissions);
-    public sealed record EffectiveAccessSummary(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions);
+    public sealed record CreateAccessRoleRequest(string? Name, string? Description, int DelegationRank, int? TenantId, IReadOnlyList<string>? Permissions)
+    {
+        public AccessResourceScope? ResourceScope { get; init; }
+    }
+    public sealed record EffectiveAccessSummary(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions,
+        bool IsResourceScoped, bool CanReadFleet, bool CanReadSensors);
     public sealed record AssignRoleRequest(string RoleId, int? TenantId)
     {
         public long? ExpectedRoleRevision { get; init; }
+        public AccessResourceScope? ResourceScope { get; init; }
     }
     public sealed record AccessTenantResponse(int TenantId, string Name);
     public sealed record AccessRoleResponse(string Id, string Name, string? Description, bool IsBuiltIn, bool IsInstanceAdministratorRole, int DelegationRank, IReadOnlyList<string> Permissions)
@@ -363,8 +385,13 @@ public static partial class AccessAdministrationEndpoints
         public long Revision { get; init; }
         public int? TenantId { get; init; }
         public DateTimeOffset? ArchivedAtUtc { get; init; }
+        public AccessResourceScope? ResourceScope { get; init; }
     }
-    public sealed record RoleAssignmentResponse(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
+    public sealed record RoleAssignmentResponse(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc)
+    {
+        public AccessResourceScope? ResourceScope { get; init; }
+        public long RoleRevision { get; init; }
+    }
     public sealed record LocalUserAccessResponse(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator)
     {
         public bool ActivationPending { get; init; }

@@ -7,10 +7,14 @@ public static class ClientMetadataAuthorization
 {
     public const string ReadPolicy = "ClientMetadataRead";
     public const string WritePolicy = "ClientMetadataWrite";
+    public const string EnrollmentPolicy = "ClientEnrollmentWrite";
+    public const string DeletePolicy = "ClientOffboardingDelete";
 
     public static void AddPolicies(AuthorizationOptions options)
     {
-        MonitoringFlowPermissionAuthorization.AddSinglePolicy(options, ReadPolicy, NetRatelPermissions.TelemetryRead);
-        MonitoringFlowPermissionAuthorization.AddSinglePolicy(options, WritePolicy, NetRatelPermissions.ClientManagement);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, ReadPolicy);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, WritePolicy);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, DeletePolicy);
+        MonitoringFlowPermissionAuthorization.AddAnyPolicy(options, EnrollmentPolicy, NetRatelPermissions.ClientManagement, NetRatelPermissions.ClientCreate);
     }
 }

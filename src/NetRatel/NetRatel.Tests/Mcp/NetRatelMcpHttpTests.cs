@@ -1754,7 +1754,7 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         }
     }
 
-    private static async Task<TestApplication> CreateApplicationAsync(
+    internal static async Task<TestApplication> CreateApplicationAsync(
         bool includeProdApiBaseUrl = true,
         bool useDeploymentVariables = false,
         bool localCredentialMode = false,
@@ -1762,19 +1762,22 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         INetRatelMcpApiClient? businessApi = null,
         bool operatorSurfaceEnabled = false,
         string? publicResourceUri = null,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        bool production = false)
     {
-        var configurationPath = await WriteIsolatedConfigurationAsync("https://api.dev.example");
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
+        var configurationPath = await WriteIsolatedConfigurationAsync(production ? "https://api.prod.example" : "https://api.dev.example");
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = production ? Environments.Production : Environments.Development
+        });
         builder.WebHost.UseTestServer();
         var values = new Dictionary<string, string?>
         {
             ["NetRatel:Mcp:Http:PublicResourceUri"] = publicResourceUri ?? "https://mcp.dev.example/mcp",
             ["NetRatel:Mcp:Http:AllowedOrigins:0"] = "https://operator.example"
         };
-        if (localCredentialMode)
+        if (localCredentialMode || production)
         {
-            values["NetRatel:Mcp:Http:LocalCredentialMode"] = "true";
             values["NetRatel:Mcp:Delegation:Enabled"] = "true";
             values["NetRatel:Mcp:Delegation:Issuer"] = "netratel-mcp-dev";
             values["NetRatel:Mcp:Delegation:Audience"] = "netratel-api-dev";
@@ -1782,6 +1785,8 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
             values["NetRatel:Mcp:Delegation:KeyId"] = "test-2026-09";
             values["NetRatel:Mcp:Delegation:SharedKeyBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("delegation-test-key-must-be-at-least-32-bytes"));
         }
+        if (localCredentialMode)
+            values["NetRatel:Mcp:Http:LocalCredentialMode"] = "true";
         else
         {
             values["NetRatel:Mcp:Http:Authority"] = "https://auth.dev.example";
@@ -1799,14 +1804,15 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         }
         else
         {
-            values["NetRatel:Mcp:Http:Instance"] = "dev";
+            values["NetRatel:Mcp:Http:Instance"] = production ? "prod" : "dev";
             values["NetRatel:Mcp:Http:ConfigurationPath"] = configurationPath;
             values["NetRatel:Mcp:Http:DevApiBaseUrl"] = "https://api.dev.example";
             if (includeProdApiBaseUrl)
                 values["NetRatel:Mcp:Http:ProdApiBaseUrl"] = "https://api.prod.example";
         }
 
-        values["NetRatel:Mcp:Http:OperatorSurfaceEnabled"] = operatorSurfaceEnabled.ToString();
+        if (!production || operatorSurfaceEnabled)
+            values["NetRatel:Mcp:Http:OperatorSurfaceEnabled"] = operatorSurfaceEnabled.ToString();
         builder.Configuration.AddInMemoryCollection(values);
         try
         {
@@ -1998,7 +2004,7 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         return await client.SendAsync(request);
     }
 
-    private static HttpRequestMessage McpRequest(int id, string method, object parameters)
+    internal static HttpRequestMessage McpRequest(int id, string method, object parameters)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
         {
@@ -2009,7 +2015,7 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         return request;
     }
 
-    private static async Task<JsonDocument> ReadMcpPayloadAsync(HttpResponseMessage response)
+    internal static async Task<JsonDocument> ReadMcpPayloadAsync(HttpResponseMessage response)
     {
         var payload = await response.Content.ReadAsStringAsync();
         var data = payload.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -2017,7 +2023,7 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         return JsonDocument.Parse(data is null ? payload : data[6..]);
     }
 
-    private static string CreateTestToken()
+    internal static string CreateTestToken(params Claim[] extraClaims)
     {
         var token = new JwtSecurityToken(
             issuer: "https://auth.dev.example",
@@ -2025,7 +2031,8 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
             claims:
             [
                 new Claim("scope", "mcp:read"),
-                new Claim("groups", "netratel-operators")
+                new Claim("groups", "netratel-operators"),
+                .. extraClaims
             ],
             notBefore: DateTime.UtcNow.AddMinutes(-1),
             expires: DateTime.UtcNow.AddMinutes(5),
@@ -2043,7 +2050,7 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         SharedKeyBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("delegation-test-key-must-be-at-least-32-bytes"))
     };
 
-    private static McpOperatorDelegationOptions LocalCredentialDelegationOptions() => new()
+    internal static McpOperatorDelegationOptions LocalCredentialDelegationOptions() => new()
     {
         Enabled = true,
         Issuer = "netratel-mcp-dev",
@@ -2175,7 +2182,7 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         }
     }
 
-    private sealed class TestApplication(WebApplication application, string configurationPath) : IAsyncDisposable
+    internal sealed class TestApplication(WebApplication application, string configurationPath) : IAsyncDisposable
     {
         public WebApplication Application { get; } = application;
 

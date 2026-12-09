@@ -32,13 +32,15 @@ public sealed record ClientPresentationModel(
     string? FriendlyName = null,
     bool CanManage = false)
 {
+    public ClientActionPermissions? Actions { get; init; }
+
     public bool HasFriendlyName => !string.IsNullOrWhiteSpace(FriendlyName) &&
         !string.Equals(FriendlyName.Trim(), HostName.Trim(), StringComparison.OrdinalIgnoreCase);
 
     public IReadOnlyList<string> DisplayTags => Tags ?? [];
 
     public bool CanUseTerminal =>
-        Online && Capabilities.Contains("terminal-gateway", StringComparer.OrdinalIgnoreCase) &&
+        Actions?.Terminal != false && Online && Capabilities.Contains("terminal-gateway", StringComparer.OrdinalIgnoreCase) &&
         Terminal is { Supported: true, TransportReady: true, AvailableShells.Count: > 0 };
 
     public bool CanUseFilesystem => File is null
@@ -67,7 +69,7 @@ public sealed record ClientPresentationModel(
 
     public bool CanUseRemoteSupport => Online && Capabilities.Contains("remote-support-gateway", StringComparer.OrdinalIgnoreCase);
 
-    public bool CanOpenRemoteSupport => Online && Enabled &&
+    public bool CanOpenRemoteSupport => Actions?.RemoteSupport != false && Online && Enabled &&
         (OperatingSystem?.StartsWith("Win", StringComparison.OrdinalIgnoreCase) == true ||
          Capabilities.Contains(RemoteSupportV3Protocol.ViewCapability, StringComparer.Ordinal));
 

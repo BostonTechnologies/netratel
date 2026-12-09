@@ -13,6 +13,74 @@ using Xunit;
 public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factory)
 {
     [Fact]
+    public async Task Local_vendor_inherits_selected_clients_and_role_expansion_cannot_widen_an_existing_grant()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var suffix = Guid.NewGuid().ToString("N");
+        var email = $"fixture-vendor-{suffix}@example.test";
+        using var admin = await factory.CreateLocalAdministratorClientAsync();
+        using var vendor = await factory.CreateLocalUserClientAsync(email, "A1! synthetic vendor passphrase");
+        admin.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        await using var scope = factory.Services.CreateAsyncScope();
+        var app = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var tenant = new Tenant { Name = $"Example vendor access {suffix}" };
+        var otherTenant = new Tenant { Name = $"Example excluded {suffix}" };
+        app.Tenants.AddRange(tenant, otherTenant);
+        await app.SaveChangesAsync(ct);
+        var devices = new[] { "App Server 01", "App Server 02", "SQL Server", "Backup Server" }
+            .Select(name => new Agent { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = name }).ToArray();
+        var foreign = new Agent { Id = Guid.NewGuid(), TenantId = otherTenant.Id, Name = "Foreign device" };
+        app.Agents.AddRange(devices.Append(foreign));
+        await app.SaveChangesAsync(ct);
+        var principalId = await identity.Users.Where(user => user.Email == email).Select(user => user.PrincipalId).SingleAsync(ct);
+        identity.TenantMemberships.Add(new() { TenantId = tenant.Id, PrincipalId = principalId });
+        await identity.SaveChangesAsync(ct);
+
+        var roleDraft = new AccessAdministrationEndpoints.CreateAccessRoleRequest($"Vendor equipment {suffix}", null, 5, tenant.Id,
+            [NetRatelPermissions.ClientRead])
+        {
+            ResourceScope = new(new(AccessResourceMode.Selected, devices.Take(3).Select(device => device.Id).ToArray()))
+        };
+        using var wrongOwner = await admin.PostAsJsonAsync("/api/v2/access/roles",
+            roleDraft with { ResourceScope = new(new(AccessResourceMode.Selected, [foreign.Id])) }, ct);
+        Assert.Equal(HttpStatusCode.BadRequest, wrongOwner.StatusCode);
+        using var roleResponse = await admin.PostAsJsonAsync("/api/v2/access/roles", roleDraft, ct);
+        Assert.Equal(HttpStatusCode.Created, roleResponse.StatusCode);
+        var role = (await roleResponse.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse>(ct))!;
+        using var groupResponse = await admin.PostAsJsonAsync("/api/v2/access/groups", new { TenantId = tenant.Id, Name = $"Vendor team {suffix}" }, ct);
+        Assert.Equal(HttpStatusCode.Created, groupResponse.StatusCode);
+        var group = (await groupResponse.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessGroupResponse>(ct))!;
+        var groupPath = $"/api/v2/access/groups/{group.Id}";
+        using var assign = await admin.PutAsync($"{groupPath}/roles/{role.Id}?tenantId={tenant.Id}&expectedRevision={group.Revision}&expectedRoleRevision={role.Revision}", null, ct);
+        Assert.Equal(HttpStatusCode.OK, assign.StatusCode);
+        group = (await assign.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessGroupResponse>(ct))!;
+        using var add = await admin.PutAsync($"{groupPath}/members/{principalId}?tenantId={tenant.Id}&expectedRevision={group.Revision}", null, ct);
+        Assert.Equal(HttpStatusCode.OK, add.StatusCode);
+        group = (await add.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessGroupResponse>(ct))!;
+
+        var fleet = $"/api/v1/tenants/{tenant.Id}/agents";
+        var listed = await vendor.GetStringAsync(fleet, ct);
+        Assert.All(devices.Take(3), device => Assert.Contains(device.Id.ToString("D"), listed));
+        Assert.DoesNotContain(devices[3].Id.ToString("D"), listed);
+        Assert.Equal(HttpStatusCode.OK, (await vendor.GetAsync($"{fleet}/{devices[0].Id:D}", ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync($"{fleet}/{devices[3].Id:D}", ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync($"/api/v1/tenants/{otherTenant.Id}/agents/{foreign.Id:D}", ct)).StatusCode);
+
+        using var edit = await admin.PutAsJsonAsync($"/api/v2/access/roles/{role.Id}",
+            new AccessAdministrationEndpoints.UpdateAccessRoleRequest(tenant.Id, role.Revision, role.Name, null, 5, [NetRatelPermissions.ClientRead])
+            { ResourceScope = new(new(AccessResourceMode.All)) }, ct);
+        Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        Assert.DoesNotContain(devices[3].Id.ToString("D"), await vendor.GetStringAsync(fleet, ct));
+        using var remove = await admin.DeleteAsync($"{groupPath}/members/{principalId}?tenantId={tenant.Id}&expectedRevision={group.Revision}", ct);
+        Assert.Equal(HttpStatusCode.OK, remove.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync(fleet, ct)).StatusCode);
+        var self = await vendor.GetFromJsonAsync<AccessAdministrationEndpoints.EffectiveAccessSummary>("/api/v2/access/self", ct);
+        Assert.True(self!.IsResourceScoped);
+        Assert.False(self.CanReadFleet);
+    }
+
+    [Fact]
     public async Task Tenant_group_grants_follow_role_revisions_and_cannot_be_used_for_self_elevation()
     {
         var ct = TestContext.Current.CancellationToken;

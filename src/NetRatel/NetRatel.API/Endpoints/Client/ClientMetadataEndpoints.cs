@@ -9,6 +9,7 @@ using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Endpoints.Client;
 
@@ -29,18 +30,24 @@ public static class ClientMetadataEndpoints
     internal static async Task<IResult> ReadAsync(int tenantId, Guid agentId, HttpContext http,
         IEffectiveAccessService access, OrchestratorDbContext db, CancellationToken cancellationToken)
     {
-        if (!await access.AuthorizeAsync(http.User, NetRatelPermissions.TelemetryRead, tenantId, cancellationToken).ConfigureAwait(false))
+        var legacyRead = await access.AuthorizeAsync(http.User, NetRatelPermissions.TelemetryRead, tenantId, cancellationToken).ConfigureAwait(false);
+        if (!legacyRead && !await access.AuthorizeResourceAsync(http.User, NetRatelPermissions.ClientRead,
+                tenantId, new(AccessResourceKind.Client, agentId), cancellationToken).ConfigureAwait(false))
             return Results.Forbid();
-        var agent = await db.Agents.AsNoTracking()
+        var query = db.Agents.AsNoTracking();
+        if (!legacyRead) query = AgentDirectorySearch.Current(query);
+        var agent = await query
             .SingleOrDefaultAsync(item => item.TenantId == tenantId && item.Id == agentId, cancellationToken).ConfigureAwait(false);
-        return agent is null || agent.DeletedAtUtc is not null ? Results.NotFound() : Results.Ok(Map(agent));
+        return agent is null || agent.DeletedAtUtc is not null ? Results.NotFound() : Results.Ok(Map(agent, legacyRead));
     }
 
     internal static async Task<IResult> UpdateAsync(int tenantId, Guid agentId, UpdateClientMetadataRequest request,
         HttpContext http, IEffectiveAccessService access, OrchestratorDbContext db, TimeProvider clock,
         CancellationToken cancellationToken)
     {
-        if (!await access.AuthorizeAsync(http.User, NetRatelPermissions.ClientManagement, tenantId, cancellationToken).ConfigureAwait(false))
+        var manage = await access.AuthorizeAsync(http.User, NetRatelPermissions.ClientManagement, tenantId, cancellationToken).ConfigureAwait(false);
+        if (!manage && !await access.AuthorizeResourceAsync(http.User, NetRatelPermissions.ClientUpdate,
+                tenantId, new(AccessResourceKind.Client, agentId), cancellationToken).ConfigureAwait(false))
             return Results.Forbid();
         if (!ClientMetadataValidation.TryNormalize(request, out var normalized, out var error))
             return Results.Problem(error, statusCode: StatusCodes.Status400BadRequest, title: "Invalid client labels");
@@ -50,6 +57,8 @@ public static class ClientMetadataEndpoints
         var agent = await AgentLifecycleLock.LockAsync(db, tenantId, agentId, cancellationToken).ConfigureAwait(false);
         if (agent is null || agent.DeletedAtUtc is not null) return Results.NotFound();
         var tags = normalized.Tags!.ToArray();
+        if (!manage && (agent.RevokedAtUtc is not null || agent.SupersededAtUtc is not null ||
+            normalized.ExecutionDefaults is not null || !agent.Tags.SequenceEqual(tags, StringComparer.Ordinal))) return Results.Forbid();
         var changeDefaults = normalized.ExecutionDefaults is { } defaults &&
             (agent.DefaultJobCredentialProfileId != defaults.JobProfileId || agent.DefaultTerminalCredentialProfileId != defaults.TerminalProfileId);
         if (changeDefaults)
@@ -70,7 +79,7 @@ public static class ClientMetadataEndpoints
             catch (SecretProviderException failure) { return Results.Problem(failure.Message, statusCode: StatusCodes.Status409Conflict); }
         }
         if (!changeDefaults && agent.FriendlyName == normalized.FriendlyName && agent.Tags.SequenceEqual(tags, StringComparer.Ordinal))
-            return Results.Ok(Map(agent));
+            return Results.Ok(Map(agent, manage));
 
         agent.FriendlyName = normalized.FriendlyName;
         agent.Tags = tags;
@@ -94,13 +103,14 @@ public static class ClientMetadataEndpoints
         });
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return Results.Ok(Map(agent));
+        return Results.Ok(Map(agent, manage));
     }
 
-    private static ClientMetadataDto Map(Agent agent)
+    private static ClientMetadataDto Map(Agent agent, bool includeExecutionDefaults)
     {
         var directory = AgentDirectoryPresentation.Create(agent.TenantId, agent.Id, agent.Name,
             agent.IsEnabled, agent.DeviceInfoJson, string.Empty);
-        return new(agent.TenantId, agent.Id, directory.HostName, agent.FriendlyName, agent.Tags) { ExecutionDefaults = agent.GetExecutionDefaults() };
+        return new(agent.TenantId, agent.Id, directory.HostName, agent.FriendlyName, agent.Tags)
+            { ExecutionDefaults = includeExecutionDefaults ? agent.GetExecutionDefaults() : null };
     }
 }

@@ -513,6 +513,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
         public ClaimCommitCrash ClaimCrash { get; } = new();
         public ScheduleTestWakeup Wakeups { get; } = new();
         private ServiceProvider? originalServices;
+        public Microsoft.AspNetCore.Builder.WebApplication? Application { get; private set; }
         public IJobRuntimeRouter NativeRouter => _native;
         public void UseServices(ServiceProvider services) { originalServices ??= Services; Services = services; }
         private ActorSystem _actors = null!;
@@ -521,9 +522,10 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
 
         public static async Task<AggregateHarness> CreateAsync(string connection, int threads, CancellationToken ct,
             JobNodeFailurePolicy failurePolicy = JobNodeFailurePolicy.StopRemaining, bool reviewedMcp = false, bool keyedFlow = false,
-            bool providerInputs = false)
+            bool providerInputs = false, Microsoft.AspNetCore.Builder.WebApplicationBuilder? api = null)
         {
-            var h = new AggregateHarness(); var services = new ServiceCollection();
+            var h = new AggregateHarness();
+            var services = api?.Services ?? new ServiceCollection();
             services.AddLogging(); services.AddDbContext<OrchestratorDbContext>(builder => builder.UseNpgsql(connection).AddInterceptors(h.ClaimCrash));
             services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
             services.AddSingleton<TimeProvider>(h.Clock); services.AddSingleton(h.Access); services.AddSingleton<IEffectiveAccessService>(h.Access);
@@ -566,7 +568,9 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
                 services.AddScoped<IExecutionAdmissionStore, ExecutionAdmissionStore>();
                 services.AddSingleton<IKeyedExecutionAuthority>(new FixtureFlowAuthority(h));
             }
-            h.Services = services.BuildServiceProvider(); h.Gateway = new(h) { ProtectedParametersSupported = providerInputs };
+            h.Application = api?.Build();
+            h.Services = h.Application is null ? services.BuildServiceProvider() : (ServiceProvider)h.Application.Services;
+            h.Gateway = new(h) { ProtectedParametersSupported = providerInputs };
             h._actors = ActorSystem.Create("aggregate-pg-" + Guid.NewGuid().ToString("N"));
             h._native = new(h._actors.ActorOf(JobCoordinatorActor.Props(h.Services.GetRequiredService<IJobObservationStore>())));
             await using (var scope = h.Services.CreateAsyncScope())
@@ -640,7 +644,12 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
                     status == JobGatewayLifecycleStatus.Failed ? 1 : 0, AuthenticatedOwner: Gateway.Owners[client]), ct);
             if (JobAggregateOrchestrator.IsTerminal((await ReadAsync(child, ct)).Status)) Gateway.Active.TryRemove(child, out _);
         }
-        public async ValueTask DisposeAsync() { await _actors.Terminate(); await (originalServices ?? Services).DisposeAsync(); }
+        public async ValueTask DisposeAsync()
+        {
+            await _actors.Terminate();
+            if (Application is { } api) await api.DisposeAsync();
+            else await (originalServices ?? Services).DisposeAsync();
+        }
     }
 
     private sealed class SyntheticGateway(AggregateHarness harness) : IAgentJobGatewaySessionRegistry

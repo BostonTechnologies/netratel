@@ -429,6 +429,7 @@ public sealed class GatewayCapabilityEndpointTests
                     policyOptions.AddPolicy("FileDeleter", policy => policy.RequireAuthenticatedUser());
                     policyOptions.AddPolicy(AgentFileGatewayEndpoints.EntryMutationPolicy, AgentFileGatewayEndpoints.ConfigureEntryMutationPolicy);
                     policyOptions.AddPolicy("RemoteSupportOperator", policy => policy.RequireAuthenticatedUser());
+                    policyOptions.AddPolicy(AgentRemoteSupportV3Endpoints.AuthorizationPolicy, policy => policy.RequireAuthenticatedUser());
                 });
                 services.AddSingleton<FileRegistry>();
                 services.AddSingleton<IAgentFileGatewaySessionRegistry>(provider => provider.GetRequiredService<FileRegistry>());

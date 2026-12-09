@@ -6,6 +6,8 @@
 <MudDialog>
     <DialogContent>
         <MudStack Spacing="2">
+            <MudTabs Elevation="0" MinimumTabWidth="0" TabPanelsClass="pt-3">
+            <MudTabPanel Text="Identity">
             <MudGrid Spacing="2">
                 <MudItem xs="12" sm="8">
                     <MudTextField T="string" Label="Role name" @bind-Value="_name" Variant="Variant.Outlined" Margin="Margin.Dense"
@@ -18,14 +20,8 @@
             </MudGrid>
             <MudTextField T="string" Label="Description" @bind-Value="_description" Variant="Variant.Outlined" Margin="Margin.Dense"
                           ReadOnly="@(ReadOnly || Clone)" MaxLength="512" />
-            @if (_impact is not null)
-            {
-                <MudText Typo="Typo.body2">Changes affect @_impact.DirectAssignments direct and @_impact.GroupAssignments group assignments.</MudText>
-            }
-            @if (Clone)
-            {
-                <MudText Typo="Typo.body2">Review the source permissions before cloning. The new role will have no assignments.</MudText>
-            }
+            </MudTabPanel>
+            <MudTabPanel Text="Permissions">
             <MudTextField T="string" Label="Search permissions" @bind-Value="_search" Immediate="true" Clearable="true"
                           Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
             @if (_loading)
@@ -65,6 +61,26 @@
                     </MudExpansionPanel>
                 }
             </MudExpansionPanels>
+            </MudTabPanel>
+            @if (TenantId is int tenant)
+            {
+                <MudTabPanel Text="Resource scope">
+                    <AccessResourceScopeEditor TenantId="tenant" @bind-Value="_resourceScope" ReadOnly="@(ReadOnly || Clone)" />
+                </MudTabPanel>
+            }
+            <MudTabPanel Text="Review">
+            @if (_impact is not null)
+            {
+                <MudText Typo="Typo.body2">Changes affect @_impact.DirectAssignments direct and @_impact.GroupAssignments group assignments.</MudText>
+            }
+            @if (Clone)
+            {
+                <MudText Typo="Typo.body2">The cloned role starts without assignments.</MudText>
+            }
+            @if (_resourceScope is { } reviewedScope)
+            {
+                <MudText Typo="Typo.body2">@AccessScopeLabels.Summary(AccessResourceScopeSummary.From(reviewedScope))</MudText>
+            }
             @if (!ReadOnly && !Clone)
             {
                 <MudText Typo="Typo.body2">@_selected.Count selected · @_selected.Except(_original).Count() added · @_original.Except(_selected).Count() removed</MudText>
@@ -75,6 +91,8 @@
                     </MudText>
                 }
             }
+            </MudTabPanel>
+            </MudTabs>
             @if (_error is not null)
             {
                 <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
@@ -106,6 +124,7 @@
     private HashSet<string> _original = new(StringComparer.Ordinal);
     private HashSet<string> _selected = new(StringComparer.Ordinal);
     private AccessRoleImpactDto? _impact;
+    private AccessResourceScope? _resourceScope;
     private bool _loading = true;
     private bool _busy;
     private bool _unavailable;
@@ -121,6 +140,7 @@
         _name = Clone ? $"{Role?.Name} copy" : Role?.Name;
         _description = Role?.Description;
         _rank = Role?.DelegationRank ?? 0;
+        _resourceScope = Role?.ResourceScope;
         _original = (Role?.Permissions ?? []).ToHashSet(StringComparer.Ordinal);
         _selected = new(_original, StringComparer.Ordinal);
         try
@@ -162,7 +182,10 @@
         try
         {
             if (Clone && Role is not null) await AccessApi.CloneRoleAsync(Role, _name, TenantId);
-            else await AccessApi.SaveRoleAsync(Role, new(_name, _description, _rank, TenantId, Role?.Revision, _selected.Order().ToArray()));
+            else await AccessApi.SaveRoleAsync(Role, new(_name, _description, _rank, TenantId, Role?.Revision, _selected.Order().ToArray())
+            {
+                ResourceScope = ReferenceEquals(_resourceScope, Role?.ResourceScope) ? null : _resourceScope
+            });
             Dialog.Close(DialogResult.Ok(true));
         }
         catch (HttpRequestException)

@@ -13,6 +13,9 @@ public static class MonitoringAuthorization
     public const string ReadOrManagePolicy = "MonitoringReadOrManage";
     public const string PermissionsSummaryPolicy = "MonitoringPermissionsSummary";
     public const string DiscoveryPolicy = "MonitoringTenantDiscovery";
+    public const string MetricsResourceReadPolicy = "MetricsResourceRead";
+    public const string TelemetryResourceReadPolicy = "TelemetryResourceRead";
+    public const string ResourceAccountPolicy = "MonitoringResourceAccount";
 
     public static void AddPolicies(AuthorizationOptions options)
     {
@@ -28,5 +31,8 @@ public static class MonitoringAuthorization
             NetRatelPermissions.MonitoringAcknowledge, NetRatelPermissions.MonitoringClear,
             NetRatelPermissions.MonitoringBypass, NetRatelPermissions.MonitoringAllTargets);
         MonitoringFlowPermissionAuthorization.AddDiscoveryPolicy(options, DiscoveryPolicy, NetRatelPermissions.MonitoringRead);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, MetricsResourceReadPolicy);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, TelemetryResourceReadPolicy);
+        MonitoringFlowPermissionAuthorization.AddResourceAccountPolicy(options, ResourceAccountPolicy);
     }
 }

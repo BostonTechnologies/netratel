@@ -41,11 +41,11 @@ following policies are shared across REST, Web proxies and supported tooling.
 
 | Policy | Admission and scope | Regression evidence |
 | --- | --- | --- |
-| Default authenticated policy | `Program.cs` selects the Bearer authenticator. Accounts created with explicit access need instance administration or current legacy operator authority at this boundary. Integration credentials use permission-aware routes or the closed managed dispatcher. Handlers apply any permission, owner and target checks recorded in the route row. | `LocalOperationalAuthorizationIntegrationTests` and `ManagedOperationIngressTests` exercise the restricted default and permission-aware admission. |
+| Default authenticated policy | `Program.cs` selects the Bearer authenticator. Accounts created with explicit access or marked by a resource-scoped grant need instance administration or current legacy operator authority at this boundary. Integration credentials use permission-aware routes or the closed managed dispatcher. Handlers apply any permission, owner and target checks recorded in the route row. | `LocalOperationalAuthorizationIntegrationTests` and `ManagedOperationIngressTests` exercise the restricted default and permission-aware admission. |
 | Fallback policy and `Operator` | `Program.cs` uses the configured legacy administrator claim. The telemetry compatibility routes further constrain any requested Client identifier. | `GatewayTelemetryCompatibilityRegistryTests` covers the compatibility data source. Individual legacy handler coverage remains open. |
 | `InteractiveAccount` and `LocalUser` | `InteractiveAccount` requires authenticated OIDC or Local identity. `LocalUser` uses the local cookie handler. An interactive-only declaration must be read with the handler's own account or tenant decision. | `EffectiveAccessAuthorizationHandlerTests` and `LocalOperationalAuthorizationIntegrationTests` cover bound accounts and authorization. |
 | `InstanceAdministrator` | `EffectiveAccessHandler` requires current instance administrator or applicable legacy operator authority. A tenant role grant cannot satisfy the instance branch. Individual routes may also require an interactive session. | `EffectiveAccessAuthorizationHandlerTests` covers the scope and permission distinction. |
-| Monitoring and sensor discovery | `MonitoringFlowTenantDiscoveryHandler` records the tenant set admitted for the named permission. The handler intersects it with the requested query. An account with no qualifying scope receives the compatibility empty response. | `MonitoringFlowPermissionAuthorizationTests` covers account kinds and permission-bound discovery. |
+| Resource-aware account policies | Client, monitoring, sensor, metrics and telemetry handlers evaluate the action and exact resource IDs against current direct and group assignments. The alert query applies those IDs before paging and counting. Remote Support V3 also evaluates current device state, enrollment, step-up and consent. | `EffectiveAccessServiceTests`, `GlobalSearchAuthorizationEndpointTests`, `MonitoringStorePostgresTests` and `RemoteSupportV3GatewayTests` cover their respective boundaries. |
 | `M2MOnly` | `AllowedClientHandler` admits only the configured machine caller. V2 MCP operation handlers then enforce current caller attribution, operation catalog policy and tenant or target, or the specific reviewed setup or directory boundary. | `McpOperatorRouteAdmissionServiceTests` covers the current target and policy boundary. Each route row identifies the corresponding handler. |
 | `ManagedOperationAccess` | `ManagedOperationCallerHandler` admits supported accounts or a configured relay with verified attribution. `ManagedOperationAdmission` checks current account grants, selected tenant or Client, and applicable MCP policy. The closed dispatcher evaluates every operation's exact tuple and rechecks before accepting confirmation. | `ManagedOperationAdmissionTests`, `ManagedOperationIngressTests` and `ManagedOperationsMcpTests` cover permissions, current attribution, confirmations and adapters. |
 | `AgentGatewayAccess` | `AgentGatewayIdentityResolver` binds the native call to the authenticated Client's persisted identity. The gateway methods enforce current ownership and their operation-specific stream or receipt. | Native gateway tests are recorded alongside the route or protocol exception. |
@@ -59,7 +59,7 @@ The four v1 telemetry compatibility reads and streams use the instance fallback
 policy. Their per-Client routes filter the projection by a compatibility
 identifier after admission. The v2 tenant/Client telemetry routes enforce the
 tenant grant and current Client separately. Keep the v1 compatibility policy
-and verify resource-scoped snapshots and stream revocation in #996.
+and verify resource-scoped snapshots and stream revocation under #996.
 
 For the native gateway, `AgentGatewayAccess` requires an authenticated Agent
 identity resolvable to a tenant and Client. The registered unary and streaming
@@ -77,7 +77,9 @@ job or Flow before grouping and counting matches. The operations dashboard
 counts across an authorized tenant, and its recent jobs query also requires
 `job.manage` for that tenant. Test classes in the inventory document the
 covered authorization, query shape and compatibility behavior for these
-families. Typed resource filtering and exact target links remain in #994–#997.
+families. Fleet search filters by the current tenant and client grant before
+pagination. Tenant-wide dashboards and unconverted search sections retain
+their existing permission requirements.
 
 ## Web authentication and API forwarding
 

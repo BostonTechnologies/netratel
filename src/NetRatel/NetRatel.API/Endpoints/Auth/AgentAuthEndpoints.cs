@@ -3,9 +3,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using NetRatel.API.Security;
+using NetRatel.API.Security.Authorization;
+using NetRatel.API.Services.AgentDirectory;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Events;
+using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Enrollment;
 using System.IdentityModel.Tokens.Jwt;
 
@@ -187,7 +191,6 @@ public static class AuthEndpoints
 
         var adminGroup = app.MapGroup("/api/v1/tenants/{tenantId:int}/agents")
             .WithTags("Agent Admin")
-            .RequireAuthorization("ClientManager")
             .AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
 
         adminGroup.MapGet(string.Empty, async (
@@ -196,27 +199,48 @@ public static class AuthEndpoints
             [FromQuery] bool? enabled,
             [FromQuery] int? page,
             [FromQuery] int? pageSize,
+            HttpContext http,
+            IEffectiveAccessService access,
             IAgentManagementService agents,
             CancellationToken ct) =>
         {
+            var ids = await access.GetAuthorizedResourceIdsAsync(http.User, NetRatelPermissions.ClientRead, tenantId, AccessResourceKind.Client, ct);
+            if (ids is { Length: 0 }) return Results.Forbid();
+            var manage = await access.AuthorizeAsync(http.User, NetRatelPermissions.ClientManagement, tenantId, ct);
             var result = await agents.ListAsync(
                 tenantId,
-                new AgentListQuery(search, enabled, page ?? 1, pageSize ?? 50),
+                new AgentListQuery(search, enabled, page ?? 1, pageSize ?? 50) { AuthorizedAgentIds = ids, CurrentOnly = !manage },
                 ct);
-            return Results.Ok(result);
+            return Results.Ok(manage ? result : result with
+            {
+                Items = result.Items.Select(item => item with { LastTokenIssuedAtUtc = null }).ToArray()
+            });
         })
+        .RequireAuthorization(ClientMetadataAuthorization.ReadPolicy)
         .Produces<AgentListResponse>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest);
 
         adminGroup.MapGet("{agentId:guid}", async (
             int tenantId,
             Guid agentId,
+            HttpContext http,
+            IEffectiveAccessService access,
+            OrchestratorDbContext db,
             IAgentManagementService agents,
             CancellationToken ct) =>
         {
+            var manage = await access.AuthorizeAsync(http.User, NetRatelPermissions.ClientManagement, tenantId, ct);
+            if (!manage && !await access.AuthorizeResourceAsync(http.User, NetRatelPermissions.ClientRead,
+                    tenantId, new(AccessResourceKind.Client, agentId), ct)) return Results.Forbid();
+            if (!manage && !await AgentDirectorySearch.Current(db.Agents)
+                .AnyAsync(agent => agent.TenantId == tenantId && agent.Id == agentId, ct)) return Results.NotFound();
             var result = await agents.GetAsync(tenantId, agentId, ct);
-            return result is null ? Results.NotFound() : Results.Ok(result);
+            return result is null ? Results.NotFound() : Results.Ok(manage ? result : result with
+            {
+                CreatedBy = null, DisabledReason = null, LastTokenIssuedAtUtc = null
+            });
         })
+        .RequireAuthorization(ClientMetadataAuthorization.ReadPolicy)
         .Produces<AgentDetailDto>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -237,6 +261,7 @@ public static class AuthEndpoints
             await agents.DisableAsync(tenantId, agentId, request.Reason.Trim(), actor, ct);
             return Results.NoContent();
         })
+        .RequireAuthorization("ClientManager")
         .Produces(StatusCodes.Status204NoContent)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status404NotFound);
@@ -252,12 +277,12 @@ public static class AuthEndpoints
             await agents.EnableAsync(tenantId, agentId, actor, ct);
             return Results.NoContent();
         })
+        .RequireAuthorization("ClientManager")
         .Produces(StatusCodes.Status204NoContent)
         .ProducesProblem(StatusCodes.Status404NotFound);
 
         var enrollmentGroup = app.MapGroup("/api/v1/tenants/{tenantId:int}/enrollment-codes")
             .WithTags("Enrollment Codes")
-            .RequireAuthorization("ClientManager")
             .AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
 
         enrollmentGroup.MapPost(string.Empty, async (
@@ -292,6 +317,7 @@ public static class AuthEndpoints
                 return ProblemFrom(ex);
             }
         })
+        .RequireAuthorization(ClientMetadataAuthorization.EnrollmentPolicy)
         .Produces<IssuedEnrollmentCodeDto>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status403Forbidden);
@@ -315,6 +341,7 @@ public static class AuthEndpoints
                 return ProblemFrom(ex);
             }
         })
+        .RequireAuthorization("ClientManager")
         .Produces<EnrollmentCodeListResponse>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status403Forbidden);
@@ -338,6 +365,7 @@ public static class AuthEndpoints
                 return ProblemFrom(ex);
             }
         })
+        .RequireAuthorization("ClientManager")
         .Produces(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status403Forbidden)

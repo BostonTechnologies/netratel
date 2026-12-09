@@ -15,6 +15,7 @@ namespace NetRatel.API.Endpoints;
 
 internal static class AgentRemoteSupportV3Endpoints
 {
+    public const string AuthorizationPolicy = "RemoteSupportV3Account";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     // The first published Client containing the attended V3 canary.
     private static readonly NuGetVersion FirstV3Client = NuGetVersion.Parse("0.1.7-beta.14");
@@ -24,7 +25,7 @@ internal static class AgentRemoteSupportV3Endpoints
         var group = app.MapGroup("/api/v2/agents/{tenantId:int}/{agentId:guid}/remote-support/v3")
             .WithTags("Gateway Remote Support")
             .WithMetadata(new RemoteSupportV3ReplicaRoute())
-            .RequireAuthorization("RemoteSupportOperator");
+            .RequireAuthorization(AuthorizationPolicy);
         group.AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
         group.MapManagedDesktopEnrollment();
         group.MapGet("/capabilities", GetCapabilitiesAsync)
@@ -297,7 +298,7 @@ internal static class AgentRemoteSupportV3Endpoints
     {
         http.Response.Headers.CacheControl = "no-store";
         var client = new ClientKey(tenantId, agentId);
-        var login = await admission.ReadLoginAsync(http).ConfigureAwait(false);
+        var login = await ReadAuthorizedAsync(http, client, admission, ct).ConfigureAwait(false);
         if (!http.WebSockets.IsWebSocketRequest || !await admission.AllowsOriginAsync(http.Request.Headers.Origin.ToString(), ct).ConfigureAwait(false) ||
             login is null)
         {

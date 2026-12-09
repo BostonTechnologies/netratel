@@ -209,8 +209,19 @@ public partial class MonitoringPage
         try { State.Query = BuildQuery(tenant).Normalize(); _filterError = null; }
         catch (ArgumentException error) { State.ClearScope(tenant); _filterError = error.Message; return; }
         await State.SelectTenantAsync(tenant);
+        if (State.Snapshot is { } snapshot && !TabAvailable(_tab, snapshot.Permissions))
+            _tab = new[] { "Active", "History", "Metrics", "Manage" }.FirstOrDefault(tab => TabAvailable(tab, snapshot.Permissions)) ?? "Active";
         await LoadRequestedAlert();
     }
+
+    private static bool TabAvailable(string tab, MonitoringPermissionsDto? permissions) => permissions is null || tab switch
+    {
+        "Active" => permissions.CanReadAlerts ?? permissions.CanRead,
+        "History" => permissions.CanReadAlertHistory ?? permissions.CanRead,
+        "Metrics" => permissions.CanReadMetrics ?? permissions.CanRead,
+        "Manage" => permissions.CanRead,
+        _ => false
+    };
 
     protected override async Task OnInitializedAsync()
     {
@@ -268,7 +279,9 @@ public partial class MonitoringPage
     {
         FenceAlert();
         if (RequestedAlertId is not { } id) return;
-        if (id == Guid.Empty || RequestedTenantId != State.TenantId || State.Snapshot?.Permissions.CanRead != true)
+        var permissions = State.Snapshot?.Permissions;
+        if (id == Guid.Empty || RequestedTenantId != State.TenantId || permissions is null ||
+            !(TabAvailable("Active", permissions) || TabAvailable("History", permissions)))
         { _alertError = "The alert link needs its authorized tenant and occurrence."; return; }
         var tenant = State.TenantId; var generation = _alertGeneration;
         _alertRead = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, State.Token);
@@ -583,8 +596,18 @@ public partial class MonitoringPage
                 case "group":
                     if (string.IsNullOrWhiteSpace(_groupName) || _groupName.Length > 128 || _groupMembers.Count == 0) throw new HttpRequestException("Enter a group name and select at least one tenant client.");
                     saved = await Api.SaveGroupAsync(tenant, new(new(tenant, _originalGroup?.GroupId ?? Guid.NewGuid(), (_originalGroup?.Revision ?? 0) + 1, _groupName.Trim(), _groupMembers.Order().ToImmutableArray()), _editorConfigurationRevision, reason), token); break;
-                case "ack": await Api.AcknowledgeOccurrenceAsync(tenant, _operatorSeries!, _editorConfigurationRevision, reason, token); break;
-                case "clear": await Api.ClearOccurrenceAsync(tenant, _operatorSeries!, _editorConfigurationRevision, reason, token); break;
+                case "ack":
+                    if (State.Snapshot?.Permissions.CanRead == true)
+                        await Api.AcknowledgeOccurrenceAsync(tenant, _operatorSeries!, _editorConfigurationRevision, reason, token);
+                    else
+                        await Api.AcknowledgeAsync(tenant, _operatorSeries!, reason, token);
+                    break;
+                case "clear":
+                    if (State.Snapshot?.Permissions.CanRead == true)
+                        await Api.ClearOccurrenceAsync(tenant, _operatorSeries!, _editorConfigurationRevision, reason, token);
+                    else
+                        await Api.ClearAsync(tenant, _operatorSeries!, reason, token);
+                    break;
                 case "delete": saved = await Api.DeleteAsync(tenant, _deleteCollection, _deleteId, new(_editorConfigurationRevision, reason), token); break;
                 default:
                     if (_bypassMinutes is <= 0 or > 525600) throw new HttpRequestException("Bypass expiry must be 1–525600 minutes or blank.");

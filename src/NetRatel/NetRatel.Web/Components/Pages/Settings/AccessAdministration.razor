@@ -4,6 +4,7 @@
 @using MudBlazor
 @using NetRatel.Web.Services.Access
 @using NetRatel.Web.Components.Dialogs
+@using NetRatel.Shared.Contracts.Access
 
 @inject IAccessAdministrationApiService AccessApi
 @inject ISnackbar Snackbar
@@ -283,7 +284,13 @@
                             <MudTable Items="_assignments" Dense="true">
                                 <HeaderContent><MudTh>Role</MudTh><MudTh>Scope</MudTh><MudTh></MudTh></HeaderContent>
                                 <RowTemplate>
-                                    <MudTd DataLabel="Role">@context.RoleName</MudTd>
+                                    <MudTd DataLabel="Role">
+                                        @context.RoleName
+                                        @if (context.ResourceScope is { } scope)
+                                        {
+                                            <MudText Typo="Typo.caption">@AccessScopeLabels.Summary(NetRatel.Shared.Contracts.Access.AccessResourceScopeSummary.From(scope))</MudText>
+                                        }
+                                    </MudTd>
                                     <MudTd DataLabel="Scope" data-testid="@($"access-assignment-scope-assignment-{context.Id}")">@ScopeName(context.TenantId)</MudTd>
                                     <MudTd><MudButton Variant="Variant.Text" Color="Color.Error" OnClick="@(() => RemoveAsync(context.Id))">Remove</MudButton></MudTd>
                                 </RowTemplate>
@@ -502,9 +509,22 @@
         var principalId = _selectedPrincipalId;
         var roleId = _draftRoleId;
         var tenantId = _scopeTenantId;
-        if (principalId is null || string.IsNullOrWhiteSpace(roleId)) return;
-        var revision = _roles.FirstOrDefault(role => role.Id == roleId)?.Revision;
-        try { await AccessApi.AssignAsync(principalId, roleId, tenantId, revision); }
+        if (principalId is null || _roles.FirstOrDefault(role => role.Id == roleId) is not { } role) return;
+        var scope = role.ResourceScope;
+        if (tenantId is int tenant)
+        {
+            var parameters = new DialogParameters<AccessAssignmentScopeDialog>
+            {
+                { dialog => dialog.TenantId, tenant },
+                { dialog => dialog.Role, role }
+            };
+            var dialog = await Dialogs.ShowAsync<AccessAssignmentScopeDialog>("Assign role", parameters,
+                new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
+            if (await dialog.Result is not { Canceled: false } result || _scopeTenantId != tenantId || _selectedPrincipalId != principalId)
+                return;
+            scope = result.Data as AccessResourceScope;
+        }
+        try { await AccessApi.AssignAsync(principalId, role.Id, tenantId, role.Revision, scope); }
         catch (HttpRequestException)
         {
             Snackbar.Add("Check the role, tenant membership and delegation authority, then try again.", Severity.Error);

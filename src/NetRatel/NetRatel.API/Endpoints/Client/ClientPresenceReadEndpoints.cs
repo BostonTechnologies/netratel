@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Security.Claims;
 using Akka.Actor;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,6 +10,7 @@ using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Endpoints.Client;
 
@@ -25,7 +27,7 @@ public static class ClientPresenceReadEndpoints
     {
         var group = app.MapGroup("/api/v2/client-presence")
             .WithTags("Client Presence")
-            .RequireAuthorization("InstanceAdministrator");
+            .RequireAuthorization("InteractiveAccount");
 
         group.MapGet("/", async (
             [FromQuery] int? tenantId,
@@ -51,10 +53,14 @@ public static class ClientPresenceReadEndpoints
 
             try
             {
+                var resources = await access.GetAuthorizedTenantResourcesAsync(httpContext.User, NetRatelPermissions.ClientRead,
+                    AccessResourceKind.Client, ct).ConfigureAwait(false);
+                if (resources is { Length: 0 } || resources is not null && tenantId is int onlyTenant &&
+                    resources.All(scope => scope.TenantId != onlyTenant)) return Results.Forbid();
                 var projection = await readModel.GetSnapshotAsync(ct).ConfigureAwait(false);
                 var snapshots = projection.Items.ToDictionary(snapshot => snapshot.Client);
 
-                var agents = from agent in db.Agents.AsNoTracking()
+                var agents = from agent in AgentDirectorySearch.Restrict(db.Agents.AsNoTracking(), resources)
                              join tenant in db.Tenants.AsNoTracking()
                                  on agent.TenantId equals tenant.Id
                              select new
@@ -89,7 +95,8 @@ public static class ClientPresenceReadEndpoints
 
                 const int batchSize = 100;
                 var matches = new List<ClientPresenceDto>(boundedLimit);
-                var managementByTenant = new Dictionary<int, bool>();
+                var permissionsByTenant = new Dictionary<int, FleetPermissions>();
+                var revision = resources is null ? projection.Revision : 0;
                 var offset = 0;
                 while (matches.Count < boundedLimit)
                 {
@@ -122,17 +129,32 @@ public static class ClientPresenceReadEndpoints
                         // ownership supplies the current status and exact transport fence.
                         var current = await presence.GetSnapshotAsync(
                             new ClientKey(agent.TenantId, agent.AgentId), ct).ConfigureAwait(false);
-                        var item = Map(agent, current, snapshots, terminals, files, projection.Revision,
+                        var item = Map(agent, current, snapshots, terminals, files, revision,
                             timeProvider.GetUtcNow());
                         if ((!online.HasValue || item.Online == online.Value) && Matches(item, search))
                         {
-                            if (!managementByTenant.TryGetValue(item.TenantId, out var canManage))
+                            if (!permissionsByTenant.TryGetValue(item.TenantId, out var permissions))
                             {
-                                canManage = await access.AuthorizeAsync(httpContext.User, NetRatelPermissions.ClientManagement,
-                                    item.TenantId, ct).ConfigureAwait(false);
-                                managementByTenant.Add(item.TenantId, canManage);
+                                permissions = await ReadFleetPermissionsAsync(access, httpContext.User, item.TenantId, ct).ConfigureAwait(false);
+                                permissionsByTenant.Add(item.TenantId, permissions);
                             }
-                            matches.Add(item with { CanManage = canManage });
+                            var terminal = permissions.WideTerminal || Allows(permissions.Terminal, item.AgentId) &&
+                                (await access.GetTerminalCredentialProfileIdsAsync(httpContext.User, item.TenantId, item.AgentId, ct).ConfigureAwait(false)).Length > 0;
+                            var actions = new ClientActionPermissions(Allows(permissions.Telemetry, item.AgentId), Allows(permissions.Metrics, item.AgentId),
+                                terminal, terminal && !permissions.WideTerminal, permissions.Files, permissions.LogsAndInventory,
+                                Allows(permissions.RemoteSupport, item.AgentId));
+                            matches.Add(item with
+                            {
+                                CanManage = permissions.Manage,
+                                Actions = actions,
+                                Terminal = actions.Terminal ? item.Terminal : null,
+                                File = actions.Files ? item.File : null,
+                                Capabilities = permissions.Manage ? item.Capabilities : item.Capabilities.Where(capability =>
+                                    actions.Terminal && capability.StartsWith("terminal-", StringComparison.OrdinalIgnoreCase) ||
+                                    actions.Files && capability.StartsWith("file-", StringComparison.OrdinalIgnoreCase) ||
+                                    actions.RemoteSupport && capability.StartsWith("remote-support-", StringComparison.OrdinalIgnoreCase) ||
+                                    actions.LogsAndInventory && capability.StartsWith("log-", StringComparison.OrdinalIgnoreCase)).ToArray()
+                            });
                             if (matches.Count == boundedLimit)
                             {
                                 break;
@@ -146,9 +168,10 @@ public static class ClientPresenceReadEndpoints
                     }
                 }
 
+                httpContext.Response.Headers.CacheControl = "no-store";
                 return Results.Ok(new ClientPresenceListDto(
                     "akka",
-                    projection.Revision,
+                    revision,
                     matches));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -179,6 +202,23 @@ public static class ClientPresenceReadEndpoints
 
         return app;
     }
+
+    private static async Task<FleetPermissions> ReadFleetPermissionsAsync(IEffectiveAccessService access, ClaimsPrincipal user, int tenantId, CancellationToken ct)
+    {
+        var snapshot = await access.GetSnapshotAsync(user, tenantId, ct).ConfigureAwait(false);
+        var wide = snapshot.Permissions;
+        Task<Guid[]?> Ids(string permission) => wide.Contains(permission) ? Task.FromResult<Guid[]?>(null) :
+            access.GetAuthorizedResourceIdsAsync(user, permission, tenantId, AccessResourceKind.Client, ct);
+        return new(wide.Contains(NetRatelPermissions.ClientManagement), wide.Contains(NetRatelPermissions.TerminalAccess),
+            wide.Contains(NetRatelPermissions.FileRead), wide.Contains(NetRatelPermissions.TelemetryRead),
+            await Ids(NetRatelPermissions.TelemetryRead).ConfigureAwait(false), await Ids(NetRatelPermissions.MetricHistoryRead).ConfigureAwait(false),
+            await Ids(NetRatelPermissions.TerminalAccess).ConfigureAwait(false), await Ids(NetRatelPermissions.RemoteSupport).ConfigureAwait(false));
+    }
+
+    private static bool Allows(Guid[]? scoped, Guid id) => scoped is null || scoped.Contains(id);
+
+    private sealed record FleetPermissions(bool Manage, bool WideTerminal, bool Files, bool LogsAndInventory,
+        Guid[]? Telemetry, Guid[]? Metrics, Guid[]? Terminal, Guid[]? RemoteSupport);
 
     private static ClientPresenceDto Map(
         AgentDirectoryPresentation agent,

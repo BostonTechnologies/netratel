@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -8,8 +9,10 @@ using NetRatel.API.Security.M2M;
 using NetRatel.API.Services.AgentDirectory;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Operations;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Endpoints.Client;
 
@@ -54,9 +57,18 @@ public static class McpOperatorClientSearchEndpoints
         var tenantIds = caller.VisibleTenantIds.Where(id => id > 0).ToArray();
         if (tenantIds.Length == 0) return Failure("tenant_not_authorized", correlation);
 
-        var candidates = await CandidateQuery(db, q?.Trim(), tenantIds)
-            .Skip(start).Take(MaximumCandidates + 1).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var restricted = http.Items[McpOperatorDelegationMiddleware.RestrictedCallerKey] as ClaimsPrincipal;
+        AuthorizedTenantResources[]? resources = null;
+        if (restricted is not null)
+        {
+            resources = await http.RequestServices.GetRequiredService<IEffectiveAccessService>().GetAuthorizedTenantResourcesAsync(restricted,
+                NetRatelPermissions.ClientRead, AccessResourceKind.Client, cancellationToken).ConfigureAwait(false);
+            if (resources is { Length: 0 }) return Failure("tenant_not_authorized", correlation);
+        }
+        var candidates = await CandidateQuery(db, q?.Trim(), tenantIds, resources)
+            .Skip(restricted is null ? start : 0).Take(MaximumCandidates + 1).ToListAsync(cancellationToken).ConfigureAwait(false);
         var hasMoreCandidates = candidates.Count > MaximumCandidates;
+        if (restricted is not null && hasMoreCandidates) return Failure("search_query_too_broad", correlation);
         var window = candidates.Take(MaximumCandidates).ToArray();
         var requests = window.Select(candidate =>
         {
@@ -89,6 +101,13 @@ public static class McpOperatorClientSearchEndpoints
                     pair.Index
                 };
             }).ToArray();
+        if (restricted is not null)
+        {
+            var visible = items.Skip(start).Take(size).Select(item => item.Item).ToArray();
+            var next = items.Length > start + size ? (int?)(start + size) : null;
+            return Results.Ok(new { items = visible, page = 1, pageSize = size, nextOffset = next, hasMore = next.HasValue,
+                correlationId = correlation });
+        }
         if (start == 0 && !hasMoreCandidates && candidates.Count > 0 && items.Length == 0)
             return Failure("target_operation_not_authorized", correlation);
         var selected = items.Take(size).ToArray();
@@ -167,8 +186,9 @@ public static class McpOperatorClientSearchEndpoints
 
     private sealed record DiscoveryContext(McpOperatorDelegation Delegation, McpOperatorPrincipal Principal, McpOperatorEnvironment Environment);
 
-    internal static IQueryable<ClientSearchCandidate> CandidateQuery(OrchestratorDbContext db, string? term, int[] tenantIds) =>
-        from agent in AgentDirectorySearch.MatchingAgents(db, term)
+    internal static IQueryable<ClientSearchCandidate> CandidateQuery(OrchestratorDbContext db, string? term, int[] tenantIds,
+        AuthorizedTenantResources[]? resources = null) =>
+        from agent in AgentDirectorySearch.Restrict(AgentDirectorySearch.MatchingAgents(db, term), resources)
         where tenantIds.Contains(agent.TenantId)
         join tenant in db.Tenants.AsNoTracking() on agent.TenantId equals tenant.Id
         join profile in db.McpOperatorTargetProfiles.AsNoTracking()

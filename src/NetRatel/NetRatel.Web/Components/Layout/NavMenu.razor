@@ -1,5 +1,6 @@
 @implements IDisposable
 @using NetRatel.Web.Components.Shared.Navigation
+@using NetRatel.Web.Services.Access
 @inject NavigationManager NavigationManager
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject NetRatel.Web.Services.Access.IAccessAdministrationApiService AccessApi
@@ -10,6 +11,8 @@
 <MudNavMenu>
     <AuthorizeView Context="outerAuthState">
         <Authorized Context="outerAuthState">
+            @if (access is { IsResourceScoped: false })
+            {
             <div class="nav-section-heading"><span>Command</span></div>
             <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Dashboard" aria-label="Dashboard" title="Dashboard">Dashboard</MudNavLink>
 
@@ -21,11 +24,18 @@
             </MudNavGroup>
 
             <MudNavLink Href="/scriptlibrary" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Code" aria-label="Script Library" title="Script Library">Script Library</MudNavLink>
+            }
 
+            @if (access?.CanReadFleet == true)
+            {
             <MudNavLink Href="@FleetHref" Match="@FleetMatch" Icon="@Icons.Material.Filled.Devices" aria-label="Fleet" title="Fleet">Fleet</MudNavLink>
+            }
 
+            @if (access is { IsResourceScoped: false })
+            {
             <div class="nav-section-heading"><span>Signals</span></div>
             <MudNavLink Href="/notifications" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Notifications" aria-label="Notifications" title="Notifications">Notifications</MudNavLink>
+            }
             @if (canReadMonitoring || canReadFlows || canReadSensors)
             {
                 <MudNavLink Href="@MonitoringHref" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.MonitorHeart" aria-label="Monitoring" title="Monitoring">Monitoring</MudNavLink>
@@ -38,8 +48,13 @@
     <AuthorizeView Context="accountAuthState">
         <Authorized Context="accountAuthState">
             <MudNavLink Href="/account/security" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Person" aria-label="@userName" title="@userName">@userName</MudNavLink>
+            @if (access is { IsResourceScoped: false } || canAdministerAccess || canAdministerPolicies || canAdministerBranding)
+            {
             <MudNavGroup Title="Admin" UserAttributes="@(Disclosure("Admin"))" @bind-Expanded="adminExpanded" Icon="@Icons.Material.Filled.Settings">
+                @if (access is { IsResourceScoped: false })
+                {
                 <MudNavLink Href="/account/integration-credentials" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Key" aria-label="Integration" title="Integration">Integration</MudNavLink>
+                }
                 @if (canAdministerPolicies)
                 {
                     <MudNavLink Href="/admin/operator-policies" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Policy" aria-label="MCP Policies" title="MCP Policies">MCP Policies</MudNavLink>
@@ -59,6 +74,7 @@
                     </Authorized>
                 </AuthorizeView>
             </MudNavGroup>
+            }
             <MudNavLink Href="/logout" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Logout" aria-label="Logout" title="Logout">Logout</MudNavLink>
         </Authorized>
         <NotAuthorized>
@@ -70,6 +86,8 @@
 </nav>
 
 @code {
+    [Parameter] public EventCallback<EffectiveAccessSummaryDto> AccessLoaded { get; set; }
+    private EffectiveAccessSummaryDto? access;
     private string? currentUrl;
     private string? userName;
     private bool canAdministerAccess;
@@ -93,7 +111,7 @@
     private string AiOpsHref => IsRouteBranch(CurrentPath, "ai") ? "/" + CurrentPath : "/ai/chat";
     private string? ActiveWorkspaceTab => WorkspaceNavigation.TabFor(CurrentPath);
     private string TasksHref => ActiveWorkspaceTab == "/tasks/history" ? "/tasks/history" : "/tasks/new";
-    private string FleetHref => ActiveWorkspaceTab is "/tenants" or "/clients/mgmt" or "/software-inventory"
+    private string FleetHref => access is { IsResourceScoped: false } && ActiveWorkspaceTab is "/tenants" or "/clients/mgmt" or "/software-inventory"
         ? ActiveWorkspaceTab : "/clients";
     private NavLinkMatch FleetMatch => ActiveWorkspaceTab is "/clients" or "/tenants" or "/clients/mgmt" or "/software-inventory"
         ? NavLinkMatch.Prefix : NavLinkMatch.All;
@@ -122,7 +140,7 @@
             catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException) { canReadSensors = false; }
             try
             {
-                var access = await AccessApi.GetSelfAsync();
+                access = await AccessApi.GetSelfAsync();
                 canAdministerBranding = access.IsInstanceAdministrator;
                 canAdministerPolicies = access.IsInstanceAdministrator || access.Permissions.Contains("mcp.policy.admin");
                 canAdministerAccess = access.IsInstanceAdministrator || (await AccessApi.GetTenantsAsync()).Count > 0;
@@ -134,6 +152,8 @@
         }
         try { var monitoring = Services.GetService<NetRatel.Web.Services.Monitoring.IMonitoringApiService>(); canReadMonitoring = authState.User.Identity?.IsAuthenticated == true && monitoring is not null && (await monitoring.GetTenantsAsync()).Count > 0; }
         catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException) { canReadMonitoring = false; }
+        if (access is not null)
+            await AccessLoaded.InvokeAsync(access with { CanReadMonitoring = canReadMonitoring, CanReadSensors = canReadSensors });
     }
 
     private void OnLocationChanged(object? sender, LocationChangedEventArgs e)

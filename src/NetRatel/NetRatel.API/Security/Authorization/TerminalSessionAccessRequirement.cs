@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using NetRatel.API.Gateway;
 using NetRatel.API.Services.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.API.Security.Authorization;
 
@@ -37,16 +38,15 @@ public sealed class TerminalSessionAccessHandler(
         }
 
         var session = terminals.Get(sessionId);
-        var tenantId = session?.TenantId;
         if (session?.AccountOwner is { } owner &&
             (ExecutionAccountService.PrincipalKey(context.User) != owner ||
                 !await http.RequestServices.GetRequiredService<ExecutionAccountService>()
-                    .IsAllowedAsync(context.User, session.TenantId, http.RequestAborted))) return;
-        if (await access.AuthorizeAsync(
-                context.User,
-                NetRatelPermissions.TerminalAccess,
-                tenantId,
-                http.RequestAborted).ConfigureAwait(false))
+                    .MayContinueTerminalAsync(context.User, new(session.TenantId, session.AgentId), session.RequestedRunAs, http.RequestAborted))) return;
+        var permitted = session?.AccountOwner is not null
+            ? await access.AuthorizeResourceAsync(context.User, NetRatelPermissions.TerminalAccess, session.TenantId,
+                new(AccessResourceKind.Client, session.AgentId), http.RequestAborted).ConfigureAwait(false)
+            : await access.AuthorizeAsync(context.User, NetRatelPermissions.TerminalAccess, session?.TenantId, http.RequestAborted).ConfigureAwait(false);
+        if (permitted)
         {
             context.Succeed(requirement);
         }

@@ -3,9 +3,12 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.API.Services.AgentDirectory;
+using NetRatel.API.Services.Monitoring;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Netclaw;
 
@@ -183,15 +186,40 @@ public static partial class GlobalSearchEndpoints
     private static async Task<IResult> AlertDetailAsync(int tenantId, Guid occurrenceId, [FromServices] OrchestratorDbContext db,
         [FromServices] IEffectiveAccessService access, ClaimsPrincipal principal, CancellationToken ct)
     {
-        if (tenantId <= 0 || !await access.AuthorizeAsync(principal, NetRatelPermissions.MonitoringRead, tenantId, ct)) return Results.Forbid();
+        if (tenantId <= 0) return Results.Forbid();
+        var wide = await access.AuthorizeAsync(principal, NetRatelPermissions.MonitoringRead, tenantId, ct);
+        if (!wide)
+        {
+            var hasScope = false;
+            foreach (var permission in new[] { NetRatelPermissions.AlertRead, NetRatelPermissions.AlertHistoryRead })
+            {
+                var clients = await access.GetAuthorizedResourceIdsAsync(principal, permission, tenantId, AccessResourceKind.Client, ct);
+                var sensors = await access.GetAuthorizedResourceIdsAsync(principal, permission, tenantId, AccessResourceKind.Sensor, ct);
+                if (clients is not { Length: 0 } || sensors is not { Length: 0 }) { hasScope = true; break; }
+            }
+            if (!hasScope) return Results.Forbid();
+        }
         var row = await db.MonitoringOccurrences.AsNoTracking().SingleOrDefaultAsync(row => row.TenantId == tenantId && row.OccurrenceId == occurrenceId, ct);
         if (row is null) return Results.NotFound();
-        if (!await access.AuthorizeAsync(principal, NetRatelPermissions.MonitoringRead, tenantId, ct)) return Results.Forbid();
+        var sensor = row.ResourceKey.StartsWith(NetRatel.Application.Monitoring.SensorMonitoringRule.ResourcePrefix, StringComparison.Ordinal);
+        if (!wide)
+        {
+            var permission = row.EndedAtUtc.HasValue ? NetRatelPermissions.AlertHistoryRead : NetRatelPermissions.AlertRead;
+            var resource = sensor ? new AccessResource(AccessResourceKind.Sensor, row.RuleId) : new(AccessResourceKind.Client, row.AgentId);
+            if (!await access.AuthorizeResourceAsync(principal, permission, tenantId, resource, ct)) return Results.NotFound();
+            var current = sensor
+                ? await access.AuthorizeResourceAsync(principal, NetRatelPermissions.SensorRead, tenantId, resource, ct) &&
+                    await db.Sensors.AnyAsync(item => item.TenantId == tenantId && item.SensorId == resource.Id && item.RetiredAtUtc == null, ct)
+                : await AgentDirectorySearch.Current(db.Agents).AnyAsync(item => item.TenantId == tenantId && item.Id == resource.Id, ct);
+            if (!current) return Results.NotFound();
+        }
         var occurrence = JsonSerializer.Deserialize<MonitoringOccurrenceDto>(row.OccurrenceJson);
         if (occurrence is null || occurrence.OccurrenceId != occurrenceId || occurrence.PinnedRule.TenantId != tenantId || occurrence.PinnedRule.RuleId != row.RuleId) return Results.NotFound();
-        if (occurrence.PinnedRule.Sensor is not null &&
+        if (wide && occurrence.PinnedRule.Sensor is not null &&
             !await access.AuthorizeAsync(principal, NetRatelPermissions.SensorRead, tenantId, ct)) return Results.Forbid();
-        return Results.Ok(new MonitoringAlertDetailDto(tenantId, row.RuleId, row.AgentId, row.ResourceKey, occurrence));
+        if (!wide && sensor != (occurrence.PinnedRule.Sensor is not null)) return Results.NotFound();
+        return Results.Ok(new MonitoringAlertDetailDto(tenantId, row.RuleId, !wide && sensor ? Guid.Empty : row.AgentId, row.ResourceKey,
+            wide ? occurrence : ScopedAlertProjection.Occurrence(occurrence)));
     }
 
     private static bool InScope(int[]? ids, int tenantId) => ids is null || ids.Contains(tenantId);

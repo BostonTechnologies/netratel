@@ -22,6 +22,7 @@
         ("/clients", "Clients"), ("/tenants", "Tenants"), ("/clients/mgmt", "Install & Update"), ("/software-inventory", "Installed Software")];
 
     [CascadingParameter] public WorkspaceNavigation? Workspace { get; set; }
+    [CascadingParameter] public NetRatel.Web.Services.Access.EffectiveAccessSummaryDto? Access { get; set; }
     [Parameter] public WorkspaceArea Area { get; set; }
     [Parameter] public int TenantId { get; set; }
     [Parameter] public int? RequestedTenantId { get; set; }
@@ -45,7 +46,12 @@
     };
     private string Title => Definition.Title;
     private string TabStripId => Definition.TabStripId;
-    private (string Route, string Label)[] Tabs => Definition.Tabs;
+    private IEnumerable<(string Route, string Label)> Tabs => Access is { IsResourceScoped: true }
+        ? Definition.Tabs.Where(tab => tab.Route == ActiveTab ||
+            tab.Route == "/clients" && Access.CanReadFleet ||
+            tab.Route == "/monitoring" && Access.CanReadMonitoring ||
+            tab.Route == "/sensors" && Access.CanReadSensors)
+        : Definition.Tabs;
     private string? ActiveTab => WorkspaceNavigation.TabFor(new Uri(Navigation.Uri).AbsolutePath);
     private int ContextTenant => RequestedTenantId ?? TenantId;
 

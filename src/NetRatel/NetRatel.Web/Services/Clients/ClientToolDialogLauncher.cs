@@ -21,16 +21,16 @@ public static class ClientToolDialogLauncher
 
     public static Task<IDialogReference> TelemetryAsync(IDialogService dialogs, ClientPresentationModel client, GatewayTelemetrySummary? telemetry) =>
         TelemetryAsync(dialogs, client.TenantId, client.AgentId, client.HostName ?? client.DisplayName,
-            client.TenantName ?? $"Tenant {client.TenantId}", telemetry);
+            client.TenantName ?? $"Tenant {client.TenantId}", telemetry, client.Actions?.Telemetry != false, client.Actions?.MetricsHistory != false);
 
     public static Task<IDialogReference> TelemetryAsync(IDialogService dialogs, int tenant, Guid agent, string host, string tenantName,
-        GatewayTelemetrySummary? telemetry)
+        GatewayTelemetrySummary? telemetry, bool allowLive = true, bool allowHistory = true)
     {
         var parameters = new DialogParameters<GatewayTelemetryDialog>
         {
             { dialog => dialog.TenantId, tenant }, { dialog => dialog.AgentId, agent },
             { dialog => dialog.HostLabel, host }, { dialog => dialog.TenantLabel, tenantName },
-            { dialog => dialog.InitialSnapshot, telemetry }
+            { dialog => dialog.InitialSnapshot, telemetry }, { dialog => dialog.AllowLive, allowLive }, { dialog => dialog.AllowHistory, allowHistory }
         };
         return dialogs.ShowAsync<GatewayTelemetryDialog>("Telemetry", parameters,
             new DialogOptions { FullScreen = true, FullWidth = true, CloseOnEscapeKey = true, CloseButton = false });
@@ -65,7 +65,7 @@ public static class ClientToolDialogLauncher
         var parameters = new DialogParameters<ClientTerminalSessionDialog>
         {
             { dialog => dialog.TenantId, client.TenantId }, { dialog => dialog.AgentId, client.AgentId }, { dialog => dialog.HostLabel, client.DisplayName },
-            { dialog => dialog.Shell, shell }
+            { dialog => dialog.Shell, shell }, { dialog => dialog.SavedAccountRequired, client.Actions?.SavedTerminalAccountRequired == true }
         };
         return await dialogs.ShowAsync<ClientTerminalSessionDialog>($"{shell} terminal", parameters,
             new DialogOptions { CloseOnEscapeKey = true, FullWidth = true, MaxWidth = MaxWidth.ExtraExtraLarge, CloseButton = false });

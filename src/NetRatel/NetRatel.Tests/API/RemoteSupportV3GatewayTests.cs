@@ -967,6 +967,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         {
             options.AddPolicy("AgentGatewayAccess", policy => policy.RequireClaim("role", "agent"));
             options.AddPolicy("RemoteSupportOperator", policy => policy.RequireAuthenticatedUser());
+            options.AddPolicy(AgentRemoteSupportV3Endpoints.AuthorizationPolicy, policy => policy.RequireAuthenticatedUser());
             options.AddPolicy("InstanceAdministrator", policy => policy.RequireClaim("sid", OperatorSession));
             options.AddPolicy("InteractiveAccount", policy => policy.RequireAuthenticatedUser());
         });

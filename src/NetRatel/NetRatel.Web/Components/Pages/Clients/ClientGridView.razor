@@ -72,7 +72,12 @@
         </MudTd>
         <MudTd DataLabel="Actions" Class="text-right">
             <MudStack Row="true" Justify="Justify.FlexEnd" AlignItems="AlignItems.Center" Spacing="0" Class="client-grid-actions">
+                @if (context.Actions is null || context.Actions.Telemetry || context.Actions.MetricsHistory)
+                {
                 <MudTooltip Text="Telemetry"><MudIconButton Icon="@Icons.Material.Filled.Insights" Size="Size.Small" Disabled="@(context.TenantId <= 0 || context.AgentId == Guid.Empty)" OnClick="@(() => OpenTelemetryAsync(context))" aria-label="Open telemetry" /></MudTooltip>
+                }
+                @if (context.Actions?.Terminal != false)
+                {
                 <MudTooltip Text="Terminal">
                     <MudMenu Dense="true" Disabled="@(!context.CanUseTerminal)">
                         <ActivatorContent Context="menuActivator"><MudIconButton Icon="@Icons.Material.Filled.Terminal" Size="Size.Small" Disabled="@(!context.CanUseTerminal)" OnClick="@menuActivator.ToggleAsync" aria-label="Open terminal" /></ActivatorContent>
@@ -85,10 +90,20 @@
                         </ChildContent>
                     </MudMenu>
                 </MudTooltip>
+                }
+                @if (context.Actions?.Files != false)
+                {
                 <MudTooltip Text="@context.FilesystemUnavailableReason"><MudIconButton Icon="@Icons.Material.Filled.FolderOpen" Size="Size.Small" Disabled="@(!context.CanUseFilesystem)" OnClick="@(() => OpenFilesAsync(context))" aria-label="Open file browser" /></MudTooltip>
+                }
+                @if (context.Actions?.RemoteSupport != false)
+                {
                 <MudTooltip Text="@(context.CanOpenRemoteSupport ? "Open remote support" : "Remote support requires an online Windows Client")"><MudIconButton Icon="@Icons.Material.Filled.SupportAgent" Size="Size.Small" Disabled="@(!context.CanOpenRemoteSupport)" OnClick="@(() => OpenRemoteSupportAsync(context))" aria-label="Open remote support" /></MudTooltip>
+                }
+                @if (context.Actions?.LogsAndInventory != false)
+                {
                 <ClientServicesLauncher @key="(context.TenantId, context.AgentId)" TenantId="@context.TenantId" AgentId="@context.AgentId"
                                         HostLabel="@context.HostName" TenantLabel="@context.TenantName" />
+                }
                 @if (context.CanManage)
                 {
                     <MudTooltip Text="Edit name and tags">
@@ -150,7 +165,8 @@
         var parameters = new DialogParameters<ClientTerminalSessionDialog>
         {
             { dialog => dialog.TenantId, client.TenantId }, { dialog => dialog.AgentId, client.AgentId },
-            { dialog => dialog.HostLabel, client.HostName }, { dialog => dialog.Shell, shell }
+            { dialog => dialog.HostLabel, client.HostName }, { dialog => dialog.Shell, shell },
+            { dialog => dialog.SavedAccountRequired, client.Actions?.SavedTerminalAccountRequired == true }
         };
         await DialogService.ShowAsync<ClientTerminalSessionDialog>($"{ClientPresentationFormatting.ShellLabel(shell)} terminal", parameters, new DialogOptions { CloseOnEscapeKey = true, FullWidth = true, MaxWidth = MaxWidth.ExtraExtraLarge, CloseButton = false });
     }

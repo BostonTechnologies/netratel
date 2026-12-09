@@ -193,6 +193,9 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasMaxLength(450)
                         .HasColumnType("character varying(450)");
 
+                    b.Property<bool>("RequiresResourceAuthorization")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.HasIndex("LocalUserId")
@@ -262,6 +265,12 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("ResourceScopeJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("null");
+
                     b.HasKey("GroupId", "RoleId");
 
                     b.HasIndex("RoleId");
@@ -298,6 +307,12 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
+
+                    b.Property<string>("ResourceScopeJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("null");
 
                     b.Property<long>("Revision")
                         .IsConcurrencyToken()
@@ -400,6 +415,12 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ResourceScopeJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("null");
 
                     b.Property<string>("RoleId")
                         .IsRequired()

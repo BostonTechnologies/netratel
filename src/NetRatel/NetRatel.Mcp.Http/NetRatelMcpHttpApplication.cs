@@ -10,6 +10,7 @@ using NetRatel.AgentClient;
 using NetRatel.Mcp.Core;
 using NetRatel.Mcp.Core.Prompts;
 using NetRatel.Shared.Operations;
+using System.Diagnostics;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using System.Text.Json;
@@ -181,29 +182,21 @@ public static class NetRatelMcpHttpApplication
                         var inputFailure = services.GetRequiredService<NetRatelMcpInputValidator>()
                             .Validate(nextContext.Params.Name, nextContext.Params.Arguments);
                         if (inputFailure is not null)
-                        {
-                            var inputPayload = JsonSerializer.SerializeToElement(inputFailure, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                            return new CallToolResult
-                            {
-                                IsError = true,
-                                StructuredContent = inputPayload,
-                                Content = [new TextContentBlock { Text = inputPayload.GetRawText() }]
-                            };
-                        }
-                        operationAuthorization.EnsureAuthorized(nextContext.User, nextContext.Params.Name, nextContext.Params.Arguments);
+                            return ToolFailure(inputFailure);
+                        var tool = nextContext.Params.Name;
+                        var arguments = nextContext.Params.Arguments;
+                        operationAuthorization.EnsureAuthorized(nextContext.User, tool, arguments);
                         var propagation = services.GetRequiredService<McpOperatorDelegationPropagation>();
                         string? assertion;
                         try
                         {
                             assertion = await propagation
-                                .CreateAssertionAsync(nextContext.User, nextContext.Params.Name, nextContext.Params.Arguments, nextCancellationToken)
+                                .CreateAssertionAsync(nextContext.User, tool, arguments, nextCancellationToken)
                                 .ConfigureAwait(false);
                         }
                         catch (McpLocalCredentialExchangeException exception)
                         {
-                            var tool = nextContext.Params.Name;
-                            var operation = nextContext.Params.Arguments is { } arguments && arguments.TryGetValue("operation", out var value) && value.ValueKind == JsonValueKind.String
-                                ? value.GetString()! : "not_available";
+                            var operation = ReadOperation(arguments);
                             var failure = exception.Failure;
                             var safe = McpDelegationFailure.ForCode(failure.Code);
                             var response = new NetRatelToolResponse(false, "failed", "Local HTTP MCP delegation was not admitted.",
@@ -214,13 +207,18 @@ public static class NetRatelMcpHttpApplication
                                     retryAfterSeconds = failure.RetryAfterSeconds
                                 }), Error: new NetRatelToolError(failure.Code, safe?.Retryable ?? false, (int)failure.StatusCode))
                                 .WithFailureContext(tool, operation, correlationId: failure.CorrelationId);
-                            var payload = JsonSerializer.SerializeToElement(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                            return new CallToolResult
-                            {
-                                IsError = true,
-                                StructuredContent = payload,
-                                Content = [new TextContentBlock { Text = payload.GetRawText() }]
-                            };
+                            return ToolFailure(response);
+                        }
+                        catch (InvalidOperationException exception)
+                        {
+                            var operation = ReadOperation(arguments);
+                            var correlationId = Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
+                            services.GetRequiredService<ILogger<McpOperatorDelegationPropagation>>().LogWarning(
+                                "MCP delegation preparation failed for {Tool}/{Operation}. FailureType={FailureType} TraceId={TraceId}",
+                                tool, operation, exception.GetType().Name, correlationId);
+                            return ToolFailure(new NetRatelToolResponse(false, "failed", "The HTTP MCP host could not prepare a signed delegation. The operation was not dispatched.",
+                                Error: new NetRatelToolError("delegated_identity_invalid", false))
+                                .WithFailureContext(tool, operation, correlationId: correlationId));
                         }
                         using (propagation.Begin(assertion))
                             return await next(nextContext, nextCancellationToken).ConfigureAwait(false);
@@ -233,6 +231,21 @@ public static class NetRatelMcpHttpApplication
                 return next(context, cancellationToken);
             }))
             .AddAuthorizationFilters();
+    }
+
+    private static string ReadOperation(IDictionary<string, JsonElement>? arguments) =>
+        arguments is not null && arguments.TryGetValue("operation", out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : "not_available";
+
+    private static CallToolResult ToolFailure(NetRatelToolResponse response)
+    {
+        var payload = JsonSerializer.SerializeToElement(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return new CallToolResult
+        {
+            IsError = true,
+            StructuredContent = payload,
+            Content = [new TextContentBlock { Text = payload.GetRawText() }]
+        };
     }
 
     public static void ConfigurePipeline(WebApplication app)

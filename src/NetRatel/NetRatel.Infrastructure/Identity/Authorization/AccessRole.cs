@@ -15,6 +15,7 @@ public sealed class AccessRole
     public DateTimeOffset? ArchivedAtUtc { get; set; }
     public int DelegationRank { get; set; }
     public long Revision { get; set; } = 1;
+    public string ResourceScopeJson { get; set; } = AccessResourceScopeStorage.TenantWide;
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<AccessRolePermission> Permissions { get; } = new List<AccessRolePermission>();
 }

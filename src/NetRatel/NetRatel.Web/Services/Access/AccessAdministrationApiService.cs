@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using NetRatel.Shared.Contracts.Access;
 
 namespace NetRatel.Web.Services.Access;
 
@@ -19,6 +20,8 @@ public partial interface IAccessAdministrationApiService
     Task AssignAsync(string principalId, string roleId, int? tenantId, CancellationToken cancellationToken = default);
     Task AssignAsync(string principalId, string roleId, int? tenantId, long? expectedRoleRevision, CancellationToken cancellationToken = default) =>
         AssignAsync(principalId, roleId, tenantId, cancellationToken);
+    Task AssignAsync(string principalId, string roleId, int? tenantId, long? expectedRoleRevision, AccessResourceScope? resourceScope,
+        CancellationToken cancellationToken = default) => AssignAsync(principalId, roleId, tenantId, expectedRoleRevision, cancellationToken);
     Task RemoveAssignmentAsync(string principalId, string assignmentId, CancellationToken cancellationToken = default);
     Task SetTenantMembershipAsync(string principalId, int tenantId, bool add, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
@@ -90,10 +93,14 @@ public sealed partial class AccessAdministrationApiService(IHttpClientFactory cl
     public Task AssignAsync(string principalId, string roleId, int? tenantId, CancellationToken cancellationToken = default) =>
         AssignAsync(principalId, roleId, tenantId, null, cancellationToken);
 
-    public async Task AssignAsync(string principalId, string roleId, int? tenantId, long? expectedRoleRevision, CancellationToken cancellationToken = default)
+    public Task AssignAsync(string principalId, string roleId, int? tenantId, long? expectedRoleRevision, CancellationToken cancellationToken = default) =>
+        AssignAsync(principalId, roleId, tenantId, expectedRoleRevision, null, cancellationToken);
+
+    public async Task AssignAsync(string principalId, string roleId, int? tenantId, long? expectedRoleRevision, AccessResourceScope? resourceScope,
+        CancellationToken cancellationToken = default)
     {
         using var response = await Client.PutAsJsonAsync($"/api/v2/access/principals/{Uri.EscapeDataString(principalId)}/assignments",
-            new { roleId, tenantId, expectedRoleRevision }, cancellationToken).ConfigureAwait(false);
+            new { roleId, tenantId, expectedRoleRevision, resourceScope }, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
     }
 
@@ -140,9 +147,18 @@ public sealed record AccessRoleDto(string Id, string Name, string? Description, 
     public long? Revision { get; init; }
     public int? TenantId { get; init; }
     public DateTimeOffset? ArchivedAtUtc { get; init; }
+    public NetRatel.Shared.Contracts.Access.AccessResourceScope? ResourceScope { get; init; }
 }
-public sealed record EffectiveAccessSummaryDto(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions);
-public sealed record RoleAssignmentDto(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc);
+public sealed record EffectiveAccessSummaryDto(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions,
+    bool IsResourceScoped = false, bool CanReadFleet = true, bool CanReadSensors = true)
+{
+    public bool CanReadMonitoring { get; init; } = true;
+}
+public sealed record RoleAssignmentDto(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc)
+{
+    public NetRatel.Shared.Contracts.Access.AccessResourceScope? ResourceScope { get; init; }
+    public long RoleRevision { get; init; }
+}
 public sealed record LocalUserAccessDto(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator)
 {
     public bool ActivationPending { get; init; }
