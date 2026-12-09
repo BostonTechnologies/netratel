@@ -44,21 +44,7 @@ public static partial class AccessAdministrationEndpoints
         var limit = ids?.Length ?? ResourcePageSize;
         var skip = (page - 1) * ResourcePageSize;
         if (kind == AccessResourceKind.CredentialProfile)
-        {
-            if (!await accounts.IsAllowedAsync(actor, tenantId, ct).ConfigureAwait(false) &&
-                !await access.AuthorizeAsync(actor, NetRatelPermissions.CredentialProfileManagement, tenantId, ct).ConfigureAwait(false))
-                return Results.Forbid();
-            var clients = await access.GetAuthorizedResourceIdsAsync(actor, NetRatelPermissions.ClientRead, tenantId,
-                AccessResourceKind.Client, ct).ConfigureAwait(false);
-            var eligible = (await accounts.ListAsync(tenantId, null, forTerminal: null, ct).ConfigureAwait(false))
-                .Where(profile => (ids is null || ids.Contains(profile.Id)) &&
-                    (clients is null || profile.AgentIds.Any(clients.Contains)) &&
-                    (string.IsNullOrWhiteSpace(search) || profile.DisplayName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)))
-                .OrderBy(profile => profile.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(profile => profile.Id).ToArray();
-            return Results.Ok(new AccessResourceOptionPage(eligible.Skip(skip).Take(limit).Select(profile => new AccessResourceOption(
-                profile.Id, profile.DisplayName, $"{(profile.Mode == NetRatel.Shared.Contracts.Secrets.ExecutionIdentityMode.WindowsPassword ? "Windows account" : "Unix account")} · " +
-                $"{(clients is null ? profile.AgentIds.Length : profile.AgentIds.Count(clients.Contains))} eligible clients")).ToArray(), eligible.Length));
-        }
+            return await CredentialScopeOptionsAsync(tenantId, search, ids, skip, limit, actor, access, accounts, ct).ConfigureAwait(false);
 
         var permission = kind == AccessResourceKind.Client ? NetRatelPermissions.ClientRead : NetRatelPermissions.SensorRead;
         var allowed = await access.GetAuthorizedResourceIdsAsync(actor, permission, tenantId, kind, ct).ConfigureAwait(false);
@@ -87,6 +73,24 @@ public static partial class AccessAdministrationEndpoints
             .Select(sensor => new { sensor.SensorId, sensor.Name, sensor.Kind, sensor.SourceKind }).ToArrayAsync(ct).ConfigureAwait(false);
         return Results.Ok(new AccessResourceOptionPage(selected.Select(sensor => new AccessResourceOption(sensor.SensorId,
             sensor.Name, $"{sensor.Kind} · {sensor.SourceKind}")).ToArray(), total));
+    }
+
+    private static async Task<IResult> CredentialScopeOptionsAsync(int tenantId, string? search, Guid[]? ids, int skip, int limit,
+        ClaimsPrincipal actor, IEffectiveAccessService access, ExecutionAccountService accounts, CancellationToken ct)
+    {
+        var canManage = await access.AuthorizeAsync(actor, NetRatelPermissions.CredentialProfileManagement, tenantId, ct).ConfigureAwait(false);
+        if (!canManage && !await accounts.IsAllowedAsync(actor, tenantId, ct).ConfigureAwait(false)) return Results.Forbid();
+
+        var clients = await access.GetAuthorizedResourceIdsAsync(actor, NetRatelPermissions.ClientRead, tenantId,
+            AccessResourceKind.Client, ct).ConfigureAwait(false);
+        var eligible = (await accounts.ListAsync(tenantId, null, forTerminal: null, ct).ConfigureAwait(false))
+            .Where(profile => (ids is null || ids.Contains(profile.Id)) &&
+                (clients is null || profile.AgentIds.Any(clients.Contains)) &&
+                (string.IsNullOrWhiteSpace(search) || profile.DisplayName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(profile => profile.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(profile => profile.Id).ToArray();
+        return Results.Ok(new AccessResourceOptionPage(eligible.Skip(skip).Take(limit).Select(profile => new AccessResourceOption(
+            profile.Id, profile.DisplayName, $"{(profile.Mode == NetRatel.Shared.Contracts.Secrets.ExecutionIdentityMode.WindowsPassword ? "Windows account" : "Unix account")} · " +
+            $"{(clients is null ? profile.AgentIds.Length : profile.AgentIds.Count(clients.Contains))} eligible clients")).ToArray(), eligible.Length));
     }
 
     private static async Task<bool> ValidResourceScopeAsync(AccessResourceScope? scope, int? tenantId,

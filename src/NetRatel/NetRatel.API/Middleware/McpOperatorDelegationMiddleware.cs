@@ -54,7 +54,14 @@ public sealed class McpOperatorDelegationMiddleware(
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(delegation!.IngressCredentialId))
+        if (!await AdmitSignedDelegationAsync(context, delegation!).ConfigureAwait(false)) return;
+        context.Items[HttpContextItemKey] = delegation;
+        await next(context);
+    }
+
+    private static async Task<bool> AdmitSignedDelegationAsync(HttpContext context, McpOperatorDelegation delegation)
+    {
+        if (!string.IsNullOrWhiteSpace(delegation.IngressCredentialId))
         {
             var currentCredentials = context.RequestServices.GetService<IIntegrationCredentialCurrentVerifier>();
             var access = context.RequestServices.GetService<IEffectiveAccessService>();
@@ -77,7 +84,7 @@ public sealed class McpOperatorDelegationMiddleware(
                     code = failure.Code, layer = failure.Layer, failure,
                     correlationId = delegation.CorrelationId ?? context.TraceIdentifier
                 }, context.RequestAborted);
-                return;
+                return false;
             }
         }
         else if ((delegation.Tool is "netratel_files" or "netratel_connectivity" or "netratel_computer_use" ||
@@ -94,7 +101,7 @@ public sealed class McpOperatorDelegationMiddleware(
                 failure = McpDelegationFailure.ForCode("application_permission_denied"),
                 correlationId = delegation.CorrelationId ?? context.TraceIdentifier
             }, context.RequestAborted);
-            return;
+            return false;
         }
 
         if (delegation.IngressCredentialId is null && await ResolveRestrictedExternalCallerAsync(delegation, context.RequestServices,
@@ -111,13 +118,12 @@ public sealed class McpOperatorDelegationMiddleware(
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(new { success = false, code = failure.Code, layer = failure.Layer, failure,
                     correlationId = delegation.CorrelationId ?? context.TraceIdentifier }, context.RequestAborted).ConfigureAwait(false);
-                return;
+                return false;
             }
             context.Items[RestrictedCallerKey] = restricted;
         }
 
-        context.Items[HttpContextItemKey] = delegation;
-        await next(context);
+        return true;
     }
 
     private static async Task<ClaimsPrincipal?> ResolveRestrictedExternalCallerAsync(McpOperatorDelegation delegation,

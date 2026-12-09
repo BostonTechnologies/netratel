@@ -590,8 +590,8 @@ public sealed partial class MonitoringApiService(IMonitoringResourceAuthorizer a
         var target = offline ? new(tenantId, MonitoringResourceKind.Rule, ruleId) :
             new MonitoringResource(tenantId, MonitoringResourceKind.Series, ruleId, agentId, resourceKey);
         if (!await AllowedAsync(user, permission, target, cancellationToken).ConfigureAwait(false) &&
-            (offline || !await access.AuthorizeResourceAsync(user, permission, tenantId,
-                new(AccessResourceKind.Client, agentId), cancellationToken).ConfigureAwait(false)))
+            !await access.AuthorizeResourceAsync(user, permission, tenantId,
+                new(AccessResourceKind.Client, target.AgentId.GetValueOrDefault()), cancellationToken).ConfigureAwait(false))
             throw new MonitoringApiException(403, "monitoring_permission_required");
         if (!offline) await RequireAgentAsync(tenantId, agentId, cancellationToken).ConfigureAwait(false);
         var operatorId = RequireOperator(user, request.Reason);
