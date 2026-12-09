@@ -14,8 +14,11 @@ public sealed record MonitoringResourceFilter(Guid[]? Clients, Guid[]? Sensors);
 
 public sealed partial class MonitoringStore
 {
+    public Task<MonitoringSeriesPageDto> ReadTenantSeriesAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken) =>
+        ReadTenantSeriesAsync(requested, cursor, cancellationToken, resources: null);
+
     public async Task<MonitoringSeriesPageDto> ReadTenantSeriesAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken,
-        MonitoringResourceFilter? resources = null)
+        MonitoringResourceFilter? resources)
     {
         var query = requested.Normalize();
         var last = ReadPageCursor(cursor, query, false);
@@ -83,12 +86,14 @@ public sealed partial class MonitoringStore
                 AND ({query.ToExclusiveUtc == null} OR (s."StateJson" #>> ARRAY['Occurrence','RaisedAtUtc'])::timestamptz < {query.ToExclusiveUtc ?? DateTimeOffset.MaxValue})
                 AND ({text}='' OR strpos(lower(concat_ws(' ', r."DefinitionJson" ->> 'Name',
                     s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Name'],
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN a."FriendlyName" END,
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN a."Name" END,
+                    CASE WHEN {resources == null} THEN a."DeviceInfoJson" END,
                     s."StateJson" #>> ARRAY['Occurrence','PinnedRule','Sensor','Condition','Name'],
-                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN concat_ws(' ',
-                        a."FriendlyName", a."Name", s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','DisplayName'],
-                        s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','Hostname']) END,
-                    CASE WHEN {resources == null} THEN concat_ws(' ', a."DeviceInfoJson", s."ResourceKey",
-                        s."StateJson" #>> ARRAY['LatestEvidence','OfflineSummary','ClientNames']) END)), {text}) > 0)
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','DisplayName'] END,
+                    CASE WHEN {resources == null} OR s."ResourceKey" NOT LIKE 'sensor:%' THEN s."StateJson" #>> ARRAY['Occurrence','ClientIdentity','Hostname'] END,
+                    CASE WHEN {resources == null} THEN s."ResourceKey" END,
+                    CASE WHEN {resources == null} THEN s."StateJson" #>> ARRAY['LatestEvidence','OfflineSummary','ClientNames'] END)), {text}) > 0)
                 AND ({view}={(int)MonitoringView.All} OR (
                     NOT (s."AgentId"={Guid.Empty} AND s."ResourceKey"={MonitoringOfflinePresentation.ResourceKey}
                         AND s."Phase" IN ({(short)MonitoringPhase.Suspended},{(short)MonitoringPhase.NotApplicable}))
@@ -105,8 +110,11 @@ public sealed partial class MonitoringStore
             """);
     }
 
+    public Task<MonitoringEventPageDto> ReadTenantEventsAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken) =>
+        ReadTenantEventsAsync(requested, cursor, cancellationToken, resources: null);
+
     public async Task<MonitoringEventPageDto> ReadTenantEventsAsync(MonitoringQueryDto requested, string? cursor, CancellationToken cancellationToken,
-        MonitoringResourceFilter? resources = null)
+        MonitoringResourceFilter? resources)
     {
         var query = requested.Normalize(history: true);
         var last = ReadPageCursor(cursor, query, true);
@@ -160,10 +168,10 @@ public sealed partial class MonitoringStore
                         OR ({resources == null} AND COALESCE(e."EventJson" -> 'OfflineAgentIds','[]'::jsonb) @> jsonb_build_array({client.ToString("D")}::text)))
                     AND ({severity}=-1 OR (e."EventJson" #>> ARRAY['PinnedRule','Severity'])::integer={severity})
                     AND ({text}='' OR strpos(lower(concat_ws(' ', e."EventJson" #>> ARRAY['PinnedRule','Name'],
-                        CASE WHEN {resources == null} OR o."ResourceKey" NOT LIKE 'sensor:%' THEN concat_ws(' ',
-                            e."EventJson" #>> ARRAY['ClientIdentity','DisplayName'], e."EventJson" #>> ARRAY['ClientIdentity','Hostname']) END,
-                        CASE WHEN {resources == null} THEN concat_ws(' ', o."ResourceKey",
-                            e."EventJson" #>> ARRAY['Evidence','OfflineSummary','ClientNames']) END)), {text})>0)
+                        CASE WHEN {resources == null} THEN o."ResourceKey" END,
+                        CASE WHEN {resources == null} OR o."ResourceKey" NOT LIKE 'sensor:%' THEN e."EventJson" #>> ARRAY['ClientIdentity','DisplayName'] END,
+                        CASE WHEN {resources == null} OR o."ResourceKey" NOT LIKE 'sensor:%' THEN e."EventJson" #>> ARRAY['ClientIdentity','Hostname'] END,
+                        CASE WHEN {resources == null} THEN e."EventJson" #>> ARRAY['Evidence','OfflineSummary','ClientNames'] END)), {text})>0)
                 UNION ALL
                 SELECT a."AtUtc", a."AuditId" AS "ItemId", TRUE AS "IsAudit" FROM "MonitoringAudits" a
                 WHERE a."TenantId"={query.TenantId} AND a."EntityKind"<>'series' AND {query.Source != MonitoringSource.Sensors} AND {resources == null}
