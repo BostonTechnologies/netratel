@@ -157,7 +157,7 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
     {
         ConfigureLimitEditor();
         var policy = new ReviewedMcpBasePolicy(42, "Synthetic tenant policy", "Allow", "JobExecution",
-            DateTimeOffset.UtcNow.AddHours(1), ["netratel_job_runs/start"],
+            new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), ["netratel_job_runs/start"],
             new Dictionary<string, string> { ["maxConcurrentJobTargets"] = "10" });
         var review = Render<ReviewedBasePolicySummary>(parameters => parameters.Add(component => component.Policies, [policy]));
         review.Find("[role='status']").TextContent.Should().Contain("Maximum nodes per job").And.Contain("Maximum targets per fan-out operation");
