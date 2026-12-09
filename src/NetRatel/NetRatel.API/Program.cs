@@ -886,6 +886,13 @@ builder.Services.AddScoped(services => new GitHubClientAssetDownloader(
     services.GetRequiredService<IConfiguration>()));
 builder.Services.AddScoped<ClientReleaseImportService>();
 builder.Services.AddScoped<ClientReleaseDeletionService>();
+builder.Services.AddScoped<ClientReleaseRetentionService>();
+builder.Services.AddScoped<ClientReleaseManagementService>();
+builder.Services.AddOptions<ClientReleaseRetentionOptions>().BindConfiguration(ClientReleaseRetentionOptions.Section)
+    .Validate(options => options.KeepStablePerRuntime is >= 1 and <= 100 &&
+        options.KeepPrereleasePerRuntime is >= 1 and <= 100 && options.MaximumBatchSize is >= 1 and <= 20,
+        "Artifact retention requires 1–100 releases per channel and a batch size of 1–20.")
+    .ValidateOnStart();
 builder.Services.AddScoped<ClientReleaseWorkspaceService>();
 builder.Services.AddHostedService<ClientReleaseDeletionWorker>();
 builder.Services.AddScoped<ClientReleaseAutomationService>();

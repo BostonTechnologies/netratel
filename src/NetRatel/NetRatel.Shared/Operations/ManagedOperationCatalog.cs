@@ -34,7 +34,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         "job.manage" when Tool == "netratel_jobs" && Mutation => McpOperationAccessScope.Execute,
         "script.edit" when Mutation => McpOperationAccessScope.Write,
         "tenant.admin" when Tool == "netratel_jobs" && !Mutation => McpOperationAccessScope.Observe,
-        "tenant.admin" => McpOperationAccessScope.Admin,
+        "tenant.admin" or "artifact.publish" => McpOperationAccessScope.Admin,
         "integration.manage" when Mutation => McpOperationAccessScope.Write,
         "flow.delete" or "flow.edit" or "flow.publish" or "monitoring.manage" or "monitoring.ack" or
             "monitoring.clear" or "monitoring.bypass" => McpOperationAccessScope.Write,
@@ -90,6 +90,24 @@ public static class ManagedOperationCatalog
 
     public static IReadOnlyList<ManagedOperationDescriptor> Operations { get; } =
     [
+        new("netratel_client_releases", "list", "artifact.publish", false, false, typeof(ClientReleasePageQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "get", "artifact.publish", false, false, typeof(ClientReleaseVersionQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "upstream_releases", "artifact.publish", false, false, typeof(ClientReleaseUpstreamQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "inventory", "artifact.publish", false, false, typeof(ClientReleasePageQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "storage_summary", "artifact.publish", false, false) { ControlPlane = true },
+        new("netratel_client_releases", "import_status", "artifact.publish", false, false, typeof(ClientReleaseImportQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "verify", "artifact.publish", false, false, typeof(ClientReleaseImportQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "download", "artifact.publish", false, false, typeof(ClientReleaseArtifactQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "dependencies", "artifact.publish", false, false, typeof(ClientReleaseVersionQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "preview_delete", "artifact.publish", false, false, typeof(ClientReleaseVersionQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "deletion_status", "artifact.publish", false, false) { ControlPlane = true },
+        new("netratel_client_releases", "retention_preview", "artifact.publish", false, false, typeof(ClientReleasePageQuery)) { ControlPlane = true },
+        new("netratel_client_releases", "import", "artifact.publish", true, false, typeof(ClientReleaseImportIntent)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_client_releases", "approve", "artifact.publish", true, false, typeof(ClientReleaseApproveIntent)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_client_releases", "enable", "artifact.publish", true, false, typeof(ClientReleaseRuntimeIntent)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_client_releases", "disable", "artifact.publish", true, false, typeof(ClientReleaseRuntimeIntent)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_client_releases", "confirm_delete", "artifact.publish", true, false, typeof(ClientReleaseDeleteIntent)) { ControlPlane = true, DurableConfirmation = true },
+        new("netratel_client_releases", "retention_apply", "artifact.publish", true, false, typeof(ClientReleaseRetentionIntent)) { ControlPlane = true, DurableConfirmation = true },
         new("netratel_secrets", "connections", "secret.browse", false, false),
         new("netratel_secrets", "browse", "secret.browse", false, false, typeof(SecretBrowseQuery), "connectionId"),
         new("netratel_secrets", "entry", "secret.browse", false, false, typeof(SecretEntryMetadataQuery), "connectionId"),

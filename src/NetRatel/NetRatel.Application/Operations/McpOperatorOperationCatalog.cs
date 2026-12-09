@@ -32,7 +32,8 @@ public static class McpOperatorOperationCatalog
                 operation.Tool == "netratel_scripts" ? operation.Mutation ? McpOperatorOperationFamily.ScriptsWrite : McpOperatorOperationFamily.ScriptsRead :
                 operation.Tool is "netratel_clients" or "netratel_services" ? McpOperatorOperationFamily.ClientAdministration :
                 operation.Mutation ? McpOperatorOperationFamily.AutomationWrite : McpOperatorOperationFamily.AutomationRead,
-            operation.DurableConfirmation ? McpOperatorConfirmationClass.StandardMutation : ManagedConfirmationClass(operation),
+            operation.DurableConfirmation && operation.Tool != "netratel_client_releases"
+                ? McpOperatorConfirmationClass.StandardMutation : ManagedConfirmationClass(operation),
             operation.DurableConfirmation, operation.Scope, McpOperationMinimumRole.Operator)),
         .. Register(McpOperatorOperationFamily.Observability, McpOperatorConfirmationClass.None, "netratel_auth", "status"),
         .. Register(McpOperatorOperationFamily.Observability, McpOperatorConfirmationClass.None, "netratel_health", "get"),
@@ -130,6 +131,7 @@ public static class McpOperatorOperationCatalog
     private static McpOperatorConfirmationClass ManagedConfirmationClass(ManagedOperationDescriptor operation) =>
         (operation.Tool, operation.Operation) switch
         {
+            ("netratel_client_releases", "confirm_delete" or "retention_apply") => McpOperatorConfirmationClass.Destructive,
             ("netratel_jobs", "schedule_update" or "schedule_activate") => McpOperatorConfirmationClass.RemoteExecution,
             ("netratel_sensors", "run" or "test" or "resume") => McpOperatorConfirmationClass.RemoteExecution,
             ("netratel_sensors", "delete" or "delete_target_policy") => McpOperatorConfirmationClass.Destructive,

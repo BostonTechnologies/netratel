@@ -26,16 +26,21 @@ public sealed class ClientReleaseImportService(
     ClientUpdateAuthorityService updates,
     TimeProvider clock)
 {
-    public async Task<ClientReleaseImportStatus?> QueueAsync(long releaseId, string requestedBy, CancellationToken ct)
+    public async Task<ClientReleaseImportStatus?> QueueAsync(long releaseId, string requestedBy, CancellationToken ct, string? expectedVersion = null)
     {
         if (releaseId <= 0) return null;
         var release = await catalog.FindAsync(releaseId, ct);
         if (release is null) return null;
+        if (expectedVersion is not null && release.Version != expectedVersion)
+            throw new InvalidOperationException("The upstream version changed. Review the current trusted release.");
         var existing = await db.ClientReleaseImportOperations.Include(x => x.Assets)
             .SingleOrDefaultAsync(x => x.GitHubReleaseId == releaseId, ct);
         if (existing is not null) return ToStatus(existing);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await ClientReleaseDeletionService.LockAdmissionsAsync(db, ct);
+        existing = await db.ClientReleaseImportOperations.Include(x => x.Assets)
+            .SingleOrDefaultAsync(x => x.GitHubReleaseId == releaseId, ct);
+        if (existing is not null) return ToStatus(existing);
         var deletion = await db.ClientReleaseDeletionReceipts.SingleOrDefaultAsync(x => x.Version == release.Version && x.Suppressed, ct);
         if (deletion is not null)
         {
@@ -108,11 +113,26 @@ public sealed class ClientReleaseImportService(
     }
 
     public async Task<bool> PublishAsync(Guid id, string publishedBy, bool confirmPrerelease, CancellationToken ct,
-        bool automatic = false)
+        bool automatic = false, DateTimeOffset? expectedUpdatedAtUtc = null)
     {
-        var operation = await db.ClientReleaseImportOperations.AsNoTracking().Include(x => x.Assets)
-            .SingleOrDefaultAsync(x => x.Id == id, ct);
+        var operation = await FindOperationAsync(id, ct);
         if (operation is null) return false;
+        if (expectedUpdatedAtUtc is not null && operation.UpdatedAtUtc != expectedUpdatedAtUtc && !operation.PublishedAtUtc.HasValue)
+            throw new InvalidOperationException("The import changed. Review its current status before approval.");
+        var items = await VerifyAsync(operation, ct);
+        await updates.PublishImportedPackAsync(id, items, publishedBy, confirmPrerelease, ct, automatic, expectedUpdatedAtUtc);
+        return true;
+    }
+
+    public async Task<IReadOnlyList<ClientPackPublishItem>> VerifyAsync(Guid id, CancellationToken ct) =>
+        await VerifyAsync(await FindOperationAsync(id, ct) ??
+            throw new KeyNotFoundException("The selected client import was not found."), ct);
+
+    private Task<ClientReleaseImportOperation?> FindOperationAsync(Guid id, CancellationToken ct) =>
+        db.ClientReleaseImportOperations.AsNoTracking().Include(x => x.Assets).SingleOrDefaultAsync(x => x.Id == id, ct);
+
+    private async Task<IReadOnlyList<ClientPackPublishItem>> VerifyAsync(ClientReleaseImportOperation operation, CancellationToken ct)
+    {
         if (operation.State != ClientReleaseImportState.Imported || operation.BuildCommit is null ||
             operation.Assets.Count == 0 || operation.Assets.Any(x => x.State != ClientReleaseImportAssetState.Imported))
             throw new InvalidOperationException("The selected client pack has not completed import.");
@@ -138,8 +158,7 @@ public sealed class ClientReleaseImportService(
                 throw new InvalidDataException("The imported build manifest differs from the verified source commit.");
             items.Add(new ClientPackPublishItem(metadata, manifestJson));
         }
-        await updates.PublishImportedPackAsync(id, items, publishedBy, confirmPrerelease, ct, automatic);
-        return true;
+        return items;
     }
 
     private static ClientReleaseImportStatus ToStatus(ClientReleaseImportOperation operation) =>

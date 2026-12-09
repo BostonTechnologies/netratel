@@ -1,4 +1,22 @@
 Tool	Operation	Permission	AdditionalPermissions	Mutation	AgentTarget	ApprovalTarget	IdProperty	Scope
+netratel_client_releases	list	artifact.publish		False	False	False		Admin
+netratel_client_releases	get	artifact.publish		False	False	False		Admin
+netratel_client_releases	upstream_releases	artifact.publish		False	False	False		Admin
+netratel_client_releases	inventory	artifact.publish		False	False	False		Admin
+netratel_client_releases	storage_summary	artifact.publish		False	False	False		Admin
+netratel_client_releases	import_status	artifact.publish		False	False	False		Admin
+netratel_client_releases	verify	artifact.publish		False	False	False		Admin
+netratel_client_releases	download	artifact.publish		False	False	False		Admin
+netratel_client_releases	dependencies	artifact.publish		False	False	False		Admin
+netratel_client_releases	preview_delete	artifact.publish		False	False	False		Admin
+netratel_client_releases	deletion_status	artifact.publish		False	False	False		Admin
+netratel_client_releases	retention_preview	artifact.publish		False	False	False		Admin
+netratel_client_releases	import	artifact.publish		True	False	False		Admin
+netratel_client_releases	approve	artifact.publish		True	False	False		Admin
+netratel_client_releases	enable	artifact.publish		True	False	False		Admin
+netratel_client_releases	disable	artifact.publish		True	False	False		Admin
+netratel_client_releases	confirm_delete	artifact.publish		True	False	False		Admin
+netratel_client_releases	retention_apply	artifact.publish		True	False	False		Admin
 netratel_secrets	connections	secret.browse		False	False	False		Observe
 netratel_secrets	browse	secret.browse		False	False	False	connectionId	Observe
 netratel_secrets	entry	secret.browse		False	False	False	connectionId	Observe

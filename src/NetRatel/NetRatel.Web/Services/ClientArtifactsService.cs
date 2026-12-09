@@ -21,6 +21,8 @@ public interface IClientArtifactsService
     Task<ClientReleaseWorkspacePageModel> GetReleaseWorkspaceAsync(int page, int pageSize, string? search, string channel,
         string? runtime, string? localState, bool refresh, Guid? discoveryId, CancellationToken ct) =>
         GetReleaseWorkspaceAsync(page, pageSize, search, channel, runtime, localState, refresh, ct);
+    Task<ClientReleaseRetentionPreviewModel> PreviewRetentionAsync(int page, CancellationToken ct = default) => throw new NotSupportedException();
+    Task<ClientReleaseRetentionResultModel> ApplyRetentionAsync(Dictionary<string, string> tokens, CancellationToken ct = default) => throw new NotSupportedException();
     Task<List<ClientReleaseDeletionPlanModel>> PreviewReleaseBatchAsync(string[] versions, CancellationToken ct = default) => throw new NotSupportedException();
     Task<List<ClientReleaseBatchResultModel>> DeleteReleaseBatchAsync(ClientReleaseDeletionPlanModel[] plans, bool disableAllRuntimes, CancellationToken ct = default) => throw new NotSupportedException();
     Task RetireReleaseAttemptAsync(string version, Guid attemptId, string reason, CancellationToken ct = default) => throw new NotSupportedException();
@@ -39,6 +41,7 @@ public interface IClientArtifactsService
         throw new NotSupportedException();
     Task RetryReleaseImportAsync(Guid id, CancellationToken ct = default) =>
         throw new NotSupportedException();
+    Task VerifyReleaseImportAsync(Guid id, CancellationToken ct = default) => throw new NotSupportedException();
     Task PublishReleaseImportAsync(Guid id, bool confirmPrerelease, CancellationToken ct = default) =>
         throw new NotSupportedException();
     Task<ClientReleaseDeletionPlanModel> PreviewLocalReleaseDeletionAsync(string version, CancellationToken ct = default) => throw new NotSupportedException();
@@ -148,6 +151,20 @@ public class ClientArtifactsService : IClientArtifactsService
         return await _uploads.Http.GetFromJsonAsync<ClientReleaseWorkspacePageModel>(uri, ct)
             ?? throw new HttpRequestException("The release workspace response was empty.");
     }
+    public async Task<ClientReleaseRetentionPreviewModel> PreviewRetentionAsync(int page, CancellationToken ct = default) =>
+        await _uploads.Http.GetFromJsonAsync<ClientReleaseRetentionPreviewModel>(
+            $"/api/v1/client-updates/local-releases/retention?page={page}", ct)
+        ?? throw new HttpRequestException("The artifact retention preview was empty.");
+
+    public async Task<ClientReleaseRetentionResultModel> ApplyRetentionAsync(Dictionary<string, string> tokens, CancellationToken ct = default)
+    {
+        using var response = await _uploads.Http.PostAsJsonAsync("/api/v1/client-updates/local-releases/retention/apply",
+            new { inventoryTokens = tokens, confirmed = true }, ct);
+        await RequireCleanupResponseAsync(response, ct);
+        return await response.Content.ReadFromJsonAsync<ClientReleaseRetentionResultModel>(ct)
+            ?? throw new HttpRequestException("The artifact retention receipt was empty.");
+    }
+
     public async Task<List<ClientReleaseDeletionPlanModel>> PreviewReleaseBatchAsync(string[] versions, CancellationToken ct = default)
     {
         using var response = await _uploads.Http.PostAsJsonAsync("/api/v1/client-updates/local-releases/batch-preview", new { versions }, ct);
@@ -254,6 +271,12 @@ public class ClientArtifactsService : IClientArtifactsService
     {
         using var response = await _uploads.Http.PostAsync($"/api/v1/client-artifacts/imports/{id}/retry", null, ct);
         response.EnsureSuccessStatusCode();
+    }
+
+    public async Task VerifyReleaseImportAsync(Guid id, CancellationToken ct = default)
+    {
+        using var response = await _uploads.Http.GetAsync($"/api/v1/client-artifacts/imports/{id:D}/verify", ct);
+        await RequireCleanupResponseAsync(response, ct);
     }
 
     public async Task PublishReleaseImportAsync(Guid id, bool confirmPrerelease, CancellationToken ct = default)

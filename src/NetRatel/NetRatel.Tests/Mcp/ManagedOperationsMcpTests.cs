@@ -33,6 +33,38 @@ public sealed partial class ManagedOperationsMcpTests
         (await tools.netratel_flows("delete", request, true)).Success.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    public async Task Release_mutation_previews_and_confirms_the_same_version_in_both_transports(NetRatelMcpTransport transport)
+    {
+        var planToken = new string('P', 64);
+        var idempotencyKey = new string('I', 64);
+        var client = new RecordingClient
+        {
+            Reply = JsonSerializer.SerializeToNode(new { requiresConfirm = true, planToken, idempotencyKey })
+        };
+        var tools = Tools(client, transport);
+        var data = new { version = "1.2.3", inventoryToken = new string('F', 64) };
+        var preview = await tools.netratel_client_releases("confirm_delete", JsonSerializer.SerializeToElement(new { data }));
+        Assert.True(preview.RequiresConfirmation);
+        Assert.False(client.Calls[0].Body!["confirm"]!.GetValue<bool>());
+
+        client.Reply = JsonSerializer.SerializeToNode(new { state = "Deleted", version = data.version, reclaimedBytes = 42L });
+        var confirmation = JsonSerializer.SerializeToElement(new { data, planToken, idempotencyKey });
+        var deleted = await tools.netratel_client_releases("confirm_delete", confirmation, confirm: true);
+        Assert.True(deleted.Success);
+        Assert.Equal(42, deleted.Data!["reclaimedBytes"]!.GetValue<int>());
+        Assert.EndsWith("/netratel_client_releases/confirm_delete", client.Calls[1].Path);
+        Assert.True(client.Calls[1].Body!["confirm"]!.GetValue<bool>());
+        Assert.Equal(data.version, client.Calls[1].Body!["request"]!["data"]!["version"]!.GetValue<string>());
+        Assert.False(client.Calls[1].Body!["request"]!.AsObject().ContainsKey("tenantId"));
+
+        var arbitrarySource = JsonSerializer.SerializeToElement(new { data = new { releaseId = 42, version = "1.2.3", url = "https://example.test/file" } });
+        Assert.False((await tools.netratel_client_releases("import", arbitrarySource, true)).Success);
+        Assert.Equal(2, client.Calls.Count);
+    }
+
     [Fact]
     public void Both_transports_expose_the_same_complete_typed_managed_schemas()
     {

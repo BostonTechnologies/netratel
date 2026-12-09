@@ -776,6 +776,10 @@ allowing policy for the chosen operation. See
 [Flows](../operations/FLOWS.md#recover-a-failed-incident-delivery) for recovery
 eligibility.
 
+### Client release artifacts
+
+Use `netratel client-releases` for the instance release catalog and artifact retention. Run `netratel client-releases --help` for exact operation names and `netratel client-releases get --body '{"version":"1.2.3"}'` to inspect a version. The same instance permission, policy and confirmation checks apply to CLI, HTTP and stdio. See the [client release artifact guide](../mcp-http/client-release-artifacts.md).
+
 ### Job retention
 
 Use `netratel_jobs` with `job_retention_settings`, `job_retention_status`, `job_retention_preview` or `save_job_retention_settings` through HTTP or stdio. Supply `tenantId`, a current tenant `tenant.admin` grant and an allowing exact-tenant policy. Reads use `netratel.mcp.observe`, and saving uses `netratel.mcp.admin` with `confirm: true`. A preview takes `data: {}` for the current periods or `data.periods` for proposed periods. Saving takes `data.expectedRevision`, `data.enabled`, `data.periods` and `data.reason`.
