@@ -112,8 +112,12 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         db.PrincipalRoleAssignments.Add(new() { PrincipalId = delegateId, RoleId = seedRole.Id, TenantId = tenant.Id });
         await db.SaveChangesAsync(ct);
 
-        using var created = await tenantAdmin.PostAsJsonAsync("/api/v2/access/roles",
-            new AccessAdministrationEndpoints.CreateAccessRoleRequest($"Observer {suffix}", "Synthetic role", 10, tenant.Id, [NetRatelPermissions.TelemetryRead]), ct);
+        var observer = new AccessAdministrationEndpoints.CreateAccessRoleRequest(
+            $"Observer {suffix}", "Synthetic role", 10, tenant.Id, [NetRatelPermissions.TelemetryRead]);
+        using var outOfScope = await tenantAdmin.PostAsJsonAsync("/api/v2/access/roles",
+            observer with { ResourceScope = new(new(AccessResourceMode.All)) }, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, outOfScope.StatusCode);
+        using var created = await tenantAdmin.PostAsJsonAsync("/api/v2/access/roles", observer, ct);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var role = await ReadAsync<AccessAdministrationEndpoints.AccessRoleResponse>(created);
         var retrieved = await tenantAdmin.GetFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse>(created.Headers.Location, ct);

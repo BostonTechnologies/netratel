@@ -109,6 +109,10 @@ public static partial class AccessAdministrationEndpoints
                 return Results.Conflict(new { error = "role_changed" });
             if (tenantId.HasValue && !SupportsTenant(role))
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["roleId"] = ["This role contains authority unavailable at tenant scope."] });
+            if (request.ResourceScope is { } requested && (tenantId is not > 0 || !AccessResourceScopeStorage.IsValid(requested)))
+                return InvalidResourceScope();
+            if (!await CanDelegateResourcesAsync(actor, access, tenantId, request.ResourceScope, token).ConfigureAwait(false))
+                return Results.Forbid();
             if (!await ValidResourceScopeAsync(request.ResourceScope, tenantId, app, token).ConfigureAwait(false)) return InvalidResourceScope();
 
             if (await db.PrincipalRoleAssignments.AnyAsync(assignment => assignment.PrincipalId == principalId &&

@@ -109,6 +109,32 @@ public static partial class AccessAdministrationEndpoints
     private static Guid[] SelectedIds(AccessResourceSelection? selection) =>
         selection?.Mode == AccessResourceMode.Selected ? (selection.Ids ?? []).Distinct().ToArray() : [];
 
+    private static async Task<bool> CanDelegateResourcesAsync(ClaimsPrincipal actor, IEffectiveAccessService access,
+        int? tenantId, AccessResourceScope? scope, CancellationToken ct)
+    {
+        if (scope is null) return true;
+        if (tenantId is not int tenant || !AccessResourceScopeStorage.IsValid(scope)) return false;
+        if (await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false)) return true;
+        foreach (var kind in new[] { AccessResourceKind.Client, AccessResourceKind.Sensor, AccessResourceKind.CredentialProfile })
+        {
+            var selection = scope.For(kind);
+            var selected = SelectedIds(selection);
+            if (selection?.Mode != AccessResourceMode.All && selected.Length == 0) continue;
+            if (kind == AccessResourceKind.CredentialProfile)
+            {
+                if (!await access.AuthorizeAsync(actor, NetRatelPermissions.CredentialProfileManagement, tenant, ct).ConfigureAwait(false) &&
+                    (!await access.AuthorizeAsync(actor, NetRatelPermissions.RunAs, tenant, ct).ConfigureAwait(false) ||
+                     !await access.AuthorizeAsync(actor, NetRatelPermissions.SecretUse, tenant, ct).ConfigureAwait(false)))
+                    return false;
+                continue;
+            }
+            var permission = kind == AccessResourceKind.Client ? NetRatelPermissions.ClientRead : NetRatelPermissions.SensorRead;
+            var allowed = await access.GetAuthorizedResourceIdsAsync(actor, permission, tenant, kind, ct).ConfigureAwait(false);
+            if (allowed is not null && (selection!.Mode == AccessResourceMode.All || selected.Except(allowed).Any())) return false;
+        }
+        return true;
+    }
+
     private static IResult InvalidResourceScope() => Results.ValidationProblem(new Dictionary<string, string[]>
     {
         ["resourceScope"] = ["Choose valid resource selections owned by this tenant."]

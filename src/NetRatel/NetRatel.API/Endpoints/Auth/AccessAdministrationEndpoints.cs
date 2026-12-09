@@ -365,7 +365,9 @@ public static partial class AccessAdministrationEndpoints
                 candidate.ArchivedAtUtc == null && (candidate.TenantId == null || candidate.TenantId == scopedTenantId) &&
                 candidate.Permissions.Any(permission => permission.Permission == NetRatelPermissions.UserRoleAdministration))
             .Select(candidate => (int?)candidate.DelegationRank).MaxAsync(ct).ConfigureAwait(false);
-        return ceiling is not null && role.DelegationRank < ceiling.Value;
+        return ceiling is not null && role.DelegationRank < ceiling.Value &&
+            await CanDelegateResourcesAsync(actor, access, scopedTenantId, AccessResourceScopeStorage.Read(role.ResourceScopeJson), ct)
+                .ConfigureAwait(false);
     }
 
     public sealed record CreateAccessRoleRequest(string? Name, string? Description, int DelegationRank, int? TenantId, IReadOnlyList<string>? Permissions)

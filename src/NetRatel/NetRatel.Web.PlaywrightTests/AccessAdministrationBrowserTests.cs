@@ -3,6 +3,7 @@ using Microsoft.Playwright;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Contracts.Access;
 using NetRatel.Web.Services.Access;
+using NetRatel.Web.Services.OperatorPolicy;
 
 namespace NetRatel.Web.PlaywrightTests;
 
@@ -16,7 +17,11 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
     public async Task Access_workspace_stays_in_view_and_category_selection_excludes_sensitive_permissions(int width, int height)
     {
         var api = new SampleAccessApi();
-        await using var host = await ClientsManagementFixtureHost.StartAsync(services => services.AddSingleton<IAccessAdministrationApiService>(api));
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IAccessAdministrationApiService>(api);
+            services.AddScoped<IMcpOperatorPolicyApiService, McpOperatorPolicyApiService>();
+        });
         await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
         var page = await context.NewPageAsync();
         var browserErrors = new List<string>();
