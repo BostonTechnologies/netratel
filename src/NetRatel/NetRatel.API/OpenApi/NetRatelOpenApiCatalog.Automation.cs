@@ -70,6 +70,17 @@ public static partial class NetRatelOpenApiCatalog
                 new("POST", "/validate", "Validate a job's target selection",
                     "Validates a proposed target selection against the current tenant catalogue and configuration rules."),
         ]),
+        new(Tag.JobRuns, "/api/v2/tenants/{tenantId:int}/jobs/retention",
+        [
+            new("GET", "/settings", "Read tenant job retention settings",
+                "Returns retention periods and the current revision for the exact tenant. Requires tenant.admin."),
+            new("PUT", "/settings", "Save tenant job retention settings",
+                "Saves a policy under the reviewed revision with an audit reason. Requires tenant.admin and returns 409 for a concurrent edit."),
+            new("GET", "/status", "Read tenant job retention maintenance status",
+                "Returns the last successful batch timestamp, record counts and failure state. Requires tenant.admin."),
+            new("POST", "/preview", "Preview tenant job retention",
+                "Estimates eligible records for current or proposed retention periods without deleting data. Requires tenant.admin."),
+        ]),
         new(Tag.JobRuns, "/api/v1/jobruns",
         [
                 new("GET", "", "List job runs",

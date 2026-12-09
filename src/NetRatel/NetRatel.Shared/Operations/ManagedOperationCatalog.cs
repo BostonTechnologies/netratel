@@ -33,6 +33,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         "job.manage" when DurableConfirmation => McpOperationAccessScope.Write,
         "job.manage" when Tool == "netratel_jobs" && Mutation => McpOperationAccessScope.Execute,
         "script.edit" when Mutation => McpOperationAccessScope.Write,
+        "tenant.admin" when Tool == "netratel_jobs" && !Mutation => McpOperationAccessScope.Observe,
         "tenant.admin" or "artifact.publish" => McpOperationAccessScope.Admin,
         "integration.manage" when Mutation => McpOperationAccessScope.Write,
         "flow.delete" or "flow.edit" or "flow.publish" or "monitoring.manage" or "monitoring.ack" or
@@ -125,6 +126,10 @@ public static class ManagedOperationCatalog
         new("netratel_job_targets", "preview", "job.manage", false, false, typeof(JobNodePreviewRequest)),
         new("netratel_job_targets", "resolve_preview", "job.manage", false, false, typeof(JobTargetPreviewRequest)),
         new("netratel_job_targets", "validate", "job.manage", false, false, typeof(JobNodePreviewRequest)),
+        new("netratel_jobs", "job_retention_settings", "tenant.admin", false, false),
+        new("netratel_jobs", "job_retention_status", "tenant.admin", false, false),
+        new("netratel_jobs", "job_retention_preview", "tenant.admin", false, false, typeof(JobRetentionPreviewRequest)),
+        new("netratel_jobs", "save_job_retention_settings", "tenant.admin", true, false, typeof(SaveJobRetentionPolicy)),
         new("netratel_jobs", "schedule_preview", "job.manage", false, false, typeof(JobScheduleDto)),
         new("netratel_jobs", "schedule_get", "job.manage", false, false, typeof(JobScheduleHistoryRequest)),
         new("netratel_jobs", "schedule_occurrences", "job.manage", false, false, typeof(JobScheduleHistoryRequest)),

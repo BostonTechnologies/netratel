@@ -1,3 +1,4 @@
+using NetRatel.API.Endpoints.Jobs;
 using NetRatel.API.Endpoints.Client;
 using NetRatel.API.Endpoints.Auth;
 using NetRatel.API.Endpoints.Search;
@@ -99,6 +100,7 @@ public static class ApiEndpointRegistrationExtensions
         app.MapExecutionGroupEndpoints();
         app.MapJobEndpoints();
         app.MapJobRunEndpoints();
+        app.MapJobRetentionEndpoints();
         app.MapGlobalSearchEndpoints();
         app.MapNotificationEndpoints();
         app.MapAgentAuthEndpoints();

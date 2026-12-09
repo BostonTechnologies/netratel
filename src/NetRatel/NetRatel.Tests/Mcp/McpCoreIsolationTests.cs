@@ -576,6 +576,7 @@ public sealed class McpCoreIsolationTests
         var alternatives = AlternativesByOperation(schema);
 
         alternatives.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps",
+            "job_retention_settings", "job_retention_status", "job_retention_preview", "save_job_retention_settings",
             "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate", .. ScopedJobOperations]);
         alternatives["list"].GetProperty("properties").GetProperty("request").GetProperty("additionalProperties").GetBoolean().Should().BeFalse();
         alternatives["list"].GetProperty("properties").GetProperty("request").GetProperty("properties").GetProperty("folder").GetProperty("maxLength").GetInt32().Should().Be(512);
@@ -593,6 +594,7 @@ public sealed class McpCoreIsolationTests
 
         jobs.Keys.Should().BeEquivalentTo(["list", "get", "details", "params", "steps", "create", "update", "delete",
             "param_add", "param_update", "param_delete", "step_add", "step_update", "step_reorder", "step_delete",
+            "job_retention_settings", "job_retention_status", "job_retention_preview", "save_job_retention_settings",
             "schedule_preview", "schedule_get", "schedule_occurrences", "schedule_update", "schedule_activate", .. ScopedJobOperations]);
         AssertScheduleOperationRequests(jobs);
         runs.Keys.Should().BeEquivalentTo(["list", "query", "get", "steps", "logs", "nodes", "node_steps", "node_logs", "start", "cancel", "delete"]);

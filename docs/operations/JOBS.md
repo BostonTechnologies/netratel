@@ -643,3 +643,11 @@ if [ @node.id@ = 'FAILING_NODE_ID' ] ; then sleep 10 ; exit 7 ; fi ; printf 'sta
 Report native checks as pending until actually executed on the installed
 candidate. [Release engineering](../deployment/RELEASES.md) describes the
 separate authenticated build and distribution evidence.
+
+## Tenant job retention
+
+Open **Tenants → Edit → Job Retention** to review the policy revision, preview eligible records and see the latest maintenance result. Each tenant starts paused after migration. The proposed periods shown in a fresh policy are 30 days for job task output, 14 days for superseded step observations and 365 days for completed run detail projections. Clear a period to keep that category indefinitely. Saving a policy requires the current revision, tenant administration permission and an audit reason.
+
+Maintenance expires old stdout and stderr and their ordinary stored result copies only after the owning run and activity settle. It removes older step observations whose terminal replay evidence retains their identity. It expires ordinary input and option projections when a protected execution snapshot exists. Job summaries, active or unresolved runs, gateway lifecycle receipts, terminal replay evidence and protected execution or audit records remain available.
+
+A maintenance pass commits bounded batches per tenant. Preview and maintenance use PostgreSQL 16 or newer to check result envelopes and preserve malformed or ambiguous historical payloads. Preview counts describe logical eligibility. PostgreSQL can retain freed pages for reuse, so logical deletion may precede any change in filesystem usage.
