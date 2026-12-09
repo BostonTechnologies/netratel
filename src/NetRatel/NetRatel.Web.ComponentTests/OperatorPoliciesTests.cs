@@ -9,6 +9,7 @@ using MudBlazor.Services;
 using NetRatel.Application.Operations;
 using NetRatel.Shared.Connectivity;
 using NetRatel.Web.Components.Pages.Settings;
+using NetRatel.Web.Components.Shared.Integrations;
 using NetRatel.Web.Components.Shared.OperatorPolicy;
 using NetRatel.Web.Services.OperatorPolicy;
 using Xunit;
@@ -149,6 +150,19 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
         editor.Find("[role='status']").TextContent.Should().Contain("Maximum nodes per job").And.Contain("Maximum targets per fan-out operation");
         editor.Find("[data-testid='policy-limits-jobs'] .mud-expand-panel-header").Click();
         editor.Markup.Should().Contain("Required bound missing").And.Contain("No additional bound configured");
+    }
+
+    [Fact]
+    public void Reviewed_integration_policy_shows_quota_and_missing_job_bounds()
+    {
+        ConfigureLimitEditor();
+        var policy = new ReviewedMcpBasePolicy(42, "Synthetic tenant policy", "Allow", "JobExecution",
+            DateTimeOffset.UtcNow.AddHours(1), ["netratel_job_runs/start"],
+            new Dictionary<string, string> { ["maxConcurrentJobTargets"] = "10" });
+        var review = Render<ReviewedBasePolicySummary>(parameters => parameters.Add(component => component.Policies, [policy]));
+        review.Find("[role='status']").TextContent.Should().Contain("Maximum nodes per job").And.Contain("Maximum targets per fan-out operation");
+        review.FindAll(".mud-expand-panel-header").Single(element => element.TextContent.Contains("Inspect exact operations")).Click();
+        review.Find("table").TextContent.Should().Contain("Shared concurrent job target capacity").And.Contain("10");
     }
 
     private void ConfigureLimitEditor()

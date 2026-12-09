@@ -1,3 +1,4 @@
+@using NetRatel.Application.Operations
 @using NetRatel.Shared.Connectivity
 @using NetRatel.Web.Services
 @using NetRatel.Web.Services.OperatorPolicy
@@ -7,6 +8,13 @@
             <MudExpansionPanel Text="@policy.Name" Expanded="true">
                 <MudChip T="string" Color="Color.Primary">@policy.Effect</MudChip>
                 <MudText Typo="Typo.body2">@policy.Families · @policy.Operations.Count operations · expires @IntegrationCredentialExpiry.Format(policy.ExpiresAtUtc)</MudText>
+                @if (MissingRequiredBounds(policy) is { Length: > 0 } missing)
+                {
+                    <MudText Typo="Typo.body2" role="status">
+                        Review the operation selection or set the missing required bounds.
+                        @string.Join(", ", missing)
+                    </MudText>
+                }
                 @if (policy.SelectedClients is { } clients)
                 { <MudText Typo="Typo.body2">Selected clients (@clients.Count) · @string.Join(", ", clients)</MudText> }
                 @if (policy.SelectedTags is { } tags)
@@ -28,6 +36,22 @@
 }
 @code {
     [Parameter] public IReadOnlyList<ReviewedMcpBasePolicy>? Policies { get; set; }
+
+    private static string[] MissingRequiredBounds(ReviewedMcpBasePolicy policy)
+    {
+        if (Flag(policy, "unrestricted") ||
+            !Enum.TryParse<McpOperatorPolicyEffect>(policy.Effect, out var effect) ||
+            !Enum.TryParse<McpOperatorOperationFamily>(policy.Families, out var families)) return [];
+        var scope = new PolicyLimitSelection(policy.TenantId, effect, families, policy.Operations, IntegrationBase: true)
+        {
+            AllOperations = Flag(policy, "allOperations")
+        };
+        return OperatorPolicyLimitFields.All.Where(limit => !policy.Limits.ContainsKey(limit.Key) && limit.Required?.Invoke(scope) == true)
+            .Select(limit => limit.Label).ToArray();
+    }
+
+    private static bool Flag(ReviewedMcpBasePolicy policy, string key) =>
+        policy.Limits.TryGetValue(key, out var value) && bool.TryParse(value, out var flag) && flag;
 
     private static string LimitValue(string key, string value)
     {
