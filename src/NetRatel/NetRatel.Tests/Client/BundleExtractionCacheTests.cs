@@ -12,22 +12,25 @@ public sealed class BundleExtractionCacheTests : IDisposable
     private const string Obsolete = "C234567890ab";
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"netratel-cache-{Guid.NewGuid():N}");
 
-    [Fact]
-    public void ReadsExactBundleIdFromAppHostHeaderAndRejectsCorruptHeader()
+    [Theory]
+    [InlineData(16)]
+    [InlineData(12 * 1024 * 1024 + 64 * 1024 - 12)]
+    public void ReadsExactBundleIdFromAppHostHeaderAndRejectsCorruptHeader(int markerPosition)
     {
         Directory.CreateDirectory(_root);
         var executable = Path.Combine(_root, "NetRatel.Client");
-        var bytes = new byte[128];
-        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(8), 64);
-        Convert.FromHexString("8B1202B96A612038727B930214D7A03213F5B9E6EFAE3318EE3B2DCE24B36AAE").CopyTo(bytes, 16);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(64), 6);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(72), 1);
-        bytes[76] = 12;
-        Encoding.ASCII.GetBytes(Previous).CopyTo(bytes, 77);
+        var headerPosition = markerPosition + 48;
+        var bytes = new byte[headerPosition + 64];
+        BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(markerPosition - 8), headerPosition);
+        Convert.FromHexString("8B1202B96A612038727B930214D7A03213F5B9E6EFAE3318EE3B2DCE24B36AAE").CopyTo(bytes, markerPosition);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(headerPosition), 6);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(headerPosition + 8), 1);
+        bytes[headerPosition + 12] = 12;
+        Encoding.ASCII.GetBytes(Previous).CopyTo(bytes, headerPosition + 13);
         File.WriteAllBytes(executable, bytes);
         Assert.Equal(Previous, BundleExtractionCache.ReadBundleId(executable));
 
-        bytes[77] = (byte)'/';
+        bytes[headerPosition + 13] = (byte)'/';
         File.WriteAllBytes(executable, bytes);
         Assert.Null(BundleExtractionCache.ReadBundleId(executable));
     }

@@ -16,6 +16,9 @@ internal static class BundleExtractionCache
     private const string ProductAssembly = Product + ".dll";
     private const int MaximumDirectories = 64;
     private const int MaximumEntries = 4096;
+    private const int AppHostWindowSize = 64 * 1024;
+    private const long MaximumAppHostScanBytes = 64 * 1024 * 1024;
+    private static readonly byte[] BundleMarker = Convert.FromHexString("8B1202B96A612038727B930214D7A03213F5B9E6EFAE3318EE3B2DCE24B36AAE");
     private static StringComparison PathComparison => OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
@@ -145,15 +148,40 @@ internal static class BundleExtractionCache
     internal static string? ReadBundleId(string executable)
     {
         using var input = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var prefix = new byte[Math.Min(input.Length, 1024 * 1024)];
-        input.ReadExactly(prefix);
-        var signature = Convert.FromHexString("8B1202B96A612038727B930214D7A03213F5B9E6EFAE3318EE3B2DCE24B36AAE");
-        var index = prefix.AsSpan().IndexOf(signature);
-        if (index < sizeof(long)) return null;
-        var offset = BinaryPrimitives.ReadInt64LittleEndian(prefix.AsSpan(index - sizeof(long), sizeof(long)));
-        if (offset <= index || offset > input.Length - 25) return null;
-        input.Position = offset;
+        // Self-contained single-file hosts place the marker after several MiB of native code.
+        // Carry enough bytes to read the offset and marker even when either crosses a boundary.
+        var buffer = new byte[AppHostWindowSize];
+        var scanEnd = Math.Min(input.Length, MaximumAppHostScanBytes);
+        var carryLimit = sizeof(long) + BundleMarker.Length - 1;
+        var carried = 0;
+        while (input.Position < scanEnd)
+        {
+            var read = (int)Math.Min(scanEnd - input.Position, buffer.Length - carried);
+            input.ReadExactly(buffer.AsSpan(carried, read));
+            var endPosition = input.Position;
+            var window = buffer.AsSpan(0, carried + read);
+            for (var start = sizeof(long); start <= window.Length - BundleMarker.Length;)
+            {
+                var found = window[start..].IndexOf(BundleMarker);
+                if (found < 0) break;
+                var index = start + found;
+                var markerPosition = endPosition - window.Length + index;
+                var headerPosition = BinaryPrimitives.ReadInt64LittleEndian(window[(index - sizeof(long))..]);
+                if (TryReadBundleHeader(input, markerPosition, headerPosition) is { } id) return id;
+                start = index + 1;
+            }
+            input.Position = endPosition;
+            carried = Math.Min(window.Length, carryLimit);
+            window[^carried..].CopyTo(buffer);
+        }
+        return null;
+    }
+
+    private static string? TryReadBundleHeader(FileStream input, long markerPosition, long headerPosition)
+    {
         Span<byte> header = stackalloc byte[25];
+        if (headerPosition <= markerPosition || headerPosition > input.Length - header.Length) return null;
+        input.Position = headerPosition;
         input.ReadExactly(header);
         if (BinaryPrimitives.ReadInt32LittleEndian(header) != 6 ||
             BinaryPrimitives.ReadInt32LittleEndian(header[4..]) != 0 ||
