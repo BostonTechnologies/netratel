@@ -130,16 +130,39 @@ internal static class BundleExtractionCache
                 try
                 {
                     var image = process.MainModule?.FileName;
-                    if (image is null || ReadBundleId(image) is not { } runningId || runningId == bundleId)
-                        return true;
+                    if (image is not null && ReadBundleId(image) is { } runningId)
+                    {
+                        if (runningId == bundleId) return true;
+                        continue;
+                    }
                 }
                 catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException)
                 {
-                    if (!process.HasExited) return true;
+                    // The image can disappear while inspecting a process that has exited.
                 }
+                if (!HasExited(process)) return true;
             }
         }
         return false;
+    }
+
+    private static bool HasExited(Process process)
+    {
+        if (process.HasExited) return true;
+        if (!OperatingSystem.IsLinux()) return false;
+
+        // Process.HasExited can stay false for an exited process that another
+        // parent has yet to reap. A zombie has already released its file references.
+        try
+        {
+            var status = File.ReadAllText($"/proc/{process.Id}/stat");
+            var nameEnd = status.LastIndexOf(')');
+            return nameEnd >= 0 && status.Length > nameEnd + 2 && status[nameEnd + 2] is 'Z' or 'X';
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return process.HasExited;
+        }
     }
 
     // .NET apphost v6 bundle format (.NET 6–10). The little-endian header

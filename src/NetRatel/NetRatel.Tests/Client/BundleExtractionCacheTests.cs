@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using NetRatel.Client.Service.Updates;
 using Xunit;
@@ -82,6 +83,47 @@ public sealed class BundleExtractionCacheTests : IDisposable
         Assert.False(Directory.Exists(obsolete));
         Assert.True(Directory.Exists(linked));
         Assert.True(Directory.Exists(previous));
+    }
+
+    [Fact]
+    public async Task ExitedClientProcessDoesNotPinObsoleteCaches()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var start = new ProcessStartInfo("python3") { RedirectStandardOutput = true, RedirectStandardInput = true };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("""
+            import ctypes, os, sys
+            pid = os.fork()
+            if pid == 0:
+                result = ctypes.CDLL(None).prctl(15, b"NetRatel.Client", 0, 0, 0)
+                os._exit(result != 0)
+            try:
+                exited = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+                assert exited.si_status == 0
+                print(pid, flush=True)
+                sys.stdin.read()
+            finally:
+                os.waitpid(pid, 0)
+            """);
+        using var parent = Process.Start(start)!;
+        try
+        {
+            var child = await parent.StandardOutput.ReadLineAsync(budget.Token);
+            Assert.True(int.TryParse(child, out var childId));
+            using var exited = Process.GetProcessById(childId);
+            Assert.Equal("NetRatel.Client", exited.ProcessName);
+
+            var active = Cache(Active);
+            var obsolete = Cache(Obsolete);
+            Assert.True(BundleExtractionCache.Reconcile(active, Active, null, _ => { }, budget.Token));
+            Assert.False(Directory.Exists(obsolete));
+        }
+        finally
+        {
+            parent.StandardInput.Close();
+            await parent.WaitForExitAsync(budget.Token);
+        }
     }
 
     private string Cache(string id)
