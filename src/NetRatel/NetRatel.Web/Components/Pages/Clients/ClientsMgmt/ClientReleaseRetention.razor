@@ -1,0 +1,91 @@
+@using NetRatel.Web.Services
+@inject IClientArtifactsService Artifacts
+@inject IDialogService Dialogs
+
+<details class="my-2">
+    <summary>Artifact retention</summary>
+    <MudStack Class="pa-2" Spacing="1">
+        <MudButton Size="Size.Small" Disabled="_busy" OnClick="RefreshAsync">Preview retention</MudButton>
+        @if (_message is not null)
+        {
+            <MudText role="status" Typo="Typo.body2">@_message</MudText>
+        }
+        @if (_preview is { } preview)
+        {
+            <MudText Typo="Typo.body2">
+                Keep @preview.Policy.KeepStablePerRuntime stable and @preview.Policy.KeepPrereleasePerRuntime prerelease versions per runtime.
+                @preview.Storage.OwnedBytes.ToString("N0") owned bytes, @preview.Storage.ReclaimableBytes.ToString("N0") eligible.
+            </MudText>
+            @if (preview.Storage.CatalogMismatchCount > 0)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">@preview.Storage.CatalogMismatchCount catalog entries differ from local archives.</MudAlert>
+            }
+            <MudSimpleTable Dense="true" Hover="true">
+                <thead><tr><th>Version</th><th>Runtimes</th><th>Owned bytes</th><th>Retention decision</th></tr></thead>
+                <tbody>
+                    @foreach (var item in preview.Items)
+                    {
+                        <tr><td>@item.Version</td><td>@string.Join(", ", item.RuntimeIds)</td><td>@item.OwnedBytes.ToString("N0")</td>
+                            <td>@(item.Eligible ? "Eligible" : string.Join(" ", item.Reasons))</td></tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+            <MudStack Row="true" Class="flex-wrap" Spacing="1">
+                <MudButton Size="Size.Small" Disabled="@(_busy || preview.Page == 0)" OnClick="@(() => LoadAsync(preview.Page - 1))">Previous page</MudButton>
+                <MudButton Size="Size.Small" Disabled="@(_busy || !preview.HasMore)" OnClick="@(() => LoadAsync(preview.Page + 1))">Next page</MudButton>
+                @if (preview.Policy.ApplyEnabled)
+                {
+                    <MudButton Color="Color.Error" Size="Size.Small" Disabled="@(_busy || !preview.Items.Any(row => row.Eligible))"
+                               OnClick="ApplyAsync">Review eligible batch</MudButton>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption">Retention apply is disabled in instance configuration.</MudText>
+                }
+            </MudStack>
+        }
+    </MudStack>
+</details>
+
+@code {
+    [Parameter] public EventCallback Applied { get; set; }
+    private ClientReleaseRetentionPreviewModel? _preview;
+    private string? _message;
+    private bool _busy;
+
+    private Task RefreshAsync() => LoadAsync(0);
+
+    private Task LoadAsync(int page) => ExecuteAsync(async () =>
+        _preview = await Artifacts.PreviewRetentionAsync(page));
+
+    private async Task ApplyAsync()
+    {
+        if (_busy || _preview is not { Policy.ApplyEnabled: true } preview) return;
+        var batch = preview.Items.Where(row => row.Eligible && row.InventoryToken is not null)
+            .Take(preview.Policy.MaximumBatchSize).ToArray();
+        if (batch.Length == 0) return;
+        var confirmed = await Dialogs.ShowMessageBoxAsync("Delete reviewed release versions",
+            $"Delete {string.Join(", ", batch.Select(row => row.Version))}? The estimate is {batch.Sum(row => row.OwnedBytes):N0} bytes.",
+            yesText: "Delete exact versions", cancelText: "Cancel");
+        if (confirmed != true) return;
+
+        await ExecuteAsync(async () =>
+        {
+            var result = await Artifacts.ApplyRetentionAsync(batch.ToDictionary(row => row.Version, row => row.InventoryToken!));
+            _message = $"Reclaimed {result.ReclaimedBytes:N0} bytes. " +
+                string.Join(" ", result.Items.Select(row => $"{row.Version} {row.State}. {row.Error}".Trim()));
+            _preview = await Artifacts.PreviewRetentionAsync(preview.Page);
+            await Applied.InvokeAsync();
+        });
+    }
+
+    private async Task ExecuteAsync(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy = true;
+        _message = null;
+        try { await action(); }
+        catch (HttpRequestException error) { _message = error.Message; }
+        finally { _busy = false; }
+    }
+}

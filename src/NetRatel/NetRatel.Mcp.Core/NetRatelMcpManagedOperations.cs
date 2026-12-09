@@ -53,6 +53,11 @@ public sealed partial class NetRatelMcpOperationalTools
         bool confirm = false, CancellationToken cancellationToken = default) =>
         ManagedOperationAsync("netratel_flows", operation, request, confirm, cancellationToken);
 
+    [McpServerTool(UseStructuredContent = true), Description("Manage instance-wide client release artifacts. Requires an instance artifact.publish grant, netratel.mcp.admin, and a ControlPlane operator policy. Use import and approve with preview and durable confirmation. Approval publishes the verified pack. Inspect dependencies and exact inventory before confirming deletion or retention.")]
+    public Task<NetRatelToolResponse> netratel_client_releases(string operation, JsonElement? request = null,
+        bool confirm = false, CancellationToken cancellationToken = default) =>
+        ManagedOperationAsync("netratel_client_releases", operation, request, confirm, cancellationToken);
+
     private async Task<NetRatelToolResponse> ManagedOperationAsync(string tool, string operation,
         JsonElement? request, bool confirm, CancellationToken cancellationToken)
     {
@@ -105,7 +110,9 @@ public sealed partial class NetRatelMcpOperationalTools
                 Error: new NetRatelToolError("invalid_api_response", false));
         return Confirmation(operation,
             descriptor.DurableConfirmation
-                ? "Review the scope, source or job revision, and payload. Confirm the same request with both opaque confirmation values from this preview."
+                ? tool == "netratel_client_releases"
+                    ? "Review the release target, revision and dependencies. Confirm the same request with both opaque values from this preview."
+                    : "Review the scope, source or job revision, and payload. Confirm the same request with both opaque confirmation values from this preview."
                 : tool == "netratel_flows" && operation == "incident_deliveries_resolve"
                 ? "Review the per-item results. Copy the preview tokens for the eligible deliveries into the original request and confirm it with the same operation ID."
                 : $"Current permissions and MCP policy admit {tool}/{operation}. Review the arguments and repeat the unchanged request with confirm: true. No business state was changed.",

@@ -61,6 +61,10 @@
                 @if (_importsError is not null) { <MudAlert Severity="Severity.Warning">@_importsError</MudAlert> }
                 @if (_workspace?.Warning is not null) { <MudAlert Severity="Severity.Warning">@_workspace.Warning</MudAlert> }
                 @if (_localDeleteMessage is not null) { <MudAlert Dense="true" Severity="Severity.Info" data-testid="local-release-deletion-status">@_localDeleteMessage</MudAlert> }
+                @if (_workspace?.CanManageCleanup == true)
+                {
+                    <ClientReleaseRetention Applied="@(() => LoadGitHubAsync(false))" />
+                }
                 <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap" Spacing="1" data-testid="release-selection-toolbar">
                     <MudButton Size="Size.Small" Disabled="@(_githubLoading || _workspace?.CanManageCleanup != true)" OnClick="SelectWorkspacePage">Select local versions on this page</MudButton>
                     <MudButton Size="Size.Small" Disabled="@(_githubLoading || _workspace is null || !_workspace.CanManageCleanup || _workspace.SelectableVersions.Length > 100)" OnClick="SelectAllFilteredVersions">Select all filtered local versions</MudButton>
@@ -115,6 +119,10 @@
                             { <MudTooltip Text="@(context.Remote.PublicationState == "verification required" ? "Download and verify this release pack into this server instance" : "Import unavailable: " + context.Remote.PublicationState)"><MudIconButton Icon="@Icons.Material.Filled.CloudDownload" Color="Color.Primary" aria-label="Download release pack into this instance" Disabled="@(!_interactiveReady || _importActionBusy || context.Remote.PublicationState != "verification required" || context.Cleanup?.State is "Pending" or "Failed")" OnClick="@(() => QueueImportAsync(context.Remote.Id))" data-testid="github-import-pack" /></MudTooltip> }
                             @foreach (var import in context.Imports)
                             {
+                                @if (import.State == 5 && _workspace?.CanManageCleanup == true)
+                                {
+                                    <MudTooltip Text="Recheck local archive integrity"><MudIconButton Icon="@Icons.Material.Filled.Verified" aria-label="Verify imported package" Disabled="_importActionBusy" OnClick="@(() => VerifyImportAsync(import.Id))" /></MudTooltip>
+                                }
                                 @if (import.State is 6 or 7) { <MudTooltip Text="Retry this local import"><MudIconButton Icon="@Icons.Material.Filled.Replay" aria-label="Retry local import" Disabled="_importActionBusy" OnClick="@(() => RetryImportAsync(import.Id))" /></MudTooltip> }
                                 else if (import.State == 5 && !import.PublishedAtUtc.HasValue) { <MudTooltip Text="Approve this fully verified pack and publish under tenant rollout policies"><MudIconButton Icon="@Icons.Material.Filled.Check" Color="Color.Success" aria-label="Approve verified import" Disabled="@(_importActionBusy || _workspace?.CanManageCleanup != true)" OnClick="@(() => PublishImportAsync(import.Id, context.Channel == "prerelease"))" /></MudTooltip> }
                                 else if (import.State != 5) { <MudTooltip Text="Cancel local import and drain its lease"><MudIconButton Icon="@Icons.Material.Filled.Cancel" aria-label="Cancel local import" Disabled="_importActionBusy" OnClick="@(() => CancelImportAsync(import.Id))" /></MudTooltip> }
@@ -656,6 +664,18 @@
         _automationError = "Save or cancel the automation draft before changing tabs.";
         _automationDrawerOpen = true;
         await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task VerifyImportAsync(Guid id)
+    {
+        _importActionBusy = true;
+        try
+        {
+            await Artifacts.VerifyReleaseImportAsync(id);
+            _localDeleteMessage = "Imported archives and build manifests verified.";
+        }
+        catch (HttpRequestException e) { _localDeleteMessage = e.Message; }
+        finally { _importActionBusy = false; }
     }
 
     private async Task LoadGitHubAsync(bool refresh)

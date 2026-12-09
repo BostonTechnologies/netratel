@@ -4,6 +4,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using NetRatel.API.Services;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts;
 
 namespace NetRatel.API.Endpoints.Client;
 
@@ -23,6 +24,35 @@ public static class ClientReleaseDeletionEndpoints
             try { return Results.Ok(await workspace.ReadAsync(page ?? 0, pageSize ?? 20, search, channel ?? "all", runtime, localState, refresh ?? false, discoveryId, ct, canManage)); }
             catch (ArgumentException e) { return Results.BadRequest(new { message = e.Message }); }
         }).RequireAuthorization("ClientArtifactsWrite").WithTags("Client Updates");
+        group.MapGet("/retention", async (int? page, int? pageSize, string? search, string? channel, string? runtimeId,
+            [FromServices] ClientReleaseRetentionService retention, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await retention.PreviewAsync(new(page ?? 0, pageSize ?? 20, search, channel ?? "all", runtimeId), ct)); }
+            catch (ArgumentException error) { return Results.BadRequest(new { message = error.Message }); }
+        });
+        group.MapPost("/retention/apply", async (ClientReleaseRetentionApplyRequest request, HttpContext http,
+            [FromServices] ClientReleaseRetentionService retention, CancellationToken ct) =>
+        {
+            if (!request.Confirmed || request.InventoryTokens is null)
+                return Results.BadRequest(new { message = "Review and confirm the exact retention candidates." });
+            if (Actor(http) is not { Length: > 0 } actor) return Results.Forbid();
+            try { return Results.Ok(await retention.ApplyAsync(new(request.InventoryTokens), actor, ct)); }
+            catch (ArgumentException error) { return Results.BadRequest(new { message = error.Message }); }
+            catch (InvalidOperationException error) { return Results.Conflict(new { message = error.Message }); }
+        });
+        group.MapGet("/{version}/{rid}/archive", async (string version, string rid,
+            [FromServices] ClientReleaseManagementService management, [FromServices] IClientArtifactsService artifacts,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var package = await management.ArtifactAsync(new(version, rid), ct);
+                var download = await artifacts.DownloadRawAsync(package.Rid, package.Version, ct);
+                return Results.Stream(download.Content, download.ContentType, download.FileName);
+            }
+            catch (ArgumentException error) { return Results.BadRequest(new { message = error.Message }); }
+            catch (Exception error) when (error is FileNotFoundException or KeyNotFoundException) { return Results.NotFound(); }
+        });
         group.MapPost("/batch-preview", async (ClientReleaseBatchRequest request, [FromServices] ClientReleaseDeletionService deletion, CancellationToken ct) =>
         {
             try { return Results.Ok(await deletion.PreviewBatchAsync(request.Versions, ct)); }
@@ -107,3 +137,4 @@ public static class ClientReleaseDeletionEndpoints
 public sealed record ClientReleaseDeleteRequest(string ConfirmedVersion, bool DisableAllRuntimes = false);
 public sealed record ClientReleaseBatchRequest(string[] Versions, bool Confirmed = false, bool DisableAllRuntimes = false, Dictionary<string, string>? InventoryTokens = null);
 public sealed record ClientReleaseRetireRequest(string Reason, bool AcknowledgeUnknownOutcome);
+public sealed record ClientReleaseRetentionApplyRequest(Dictionary<string, string>? InventoryTokens, bool Confirmed = false);

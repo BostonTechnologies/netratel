@@ -145,6 +145,13 @@ internal static partial class NetRatelCli
             command.AddOption(idempotencyKey);
         }
 
+        Option<string?>? saveTo = null;
+        if (descriptor.Tool == "netratel_client_releases" && descriptor.Operation == "download")
+        {
+            saveTo = new Option<string?>("--save-to") { Description = "Save the exact verified archive to a new local file." };
+            command.AddOption(saveTo);
+        }
+
         command.SetHandler(async context =>
         {
             var request = new JsonObject();
@@ -192,9 +199,11 @@ internal static partial class NetRatelCli
             var payload = envelope.ToJsonString(ManagedOperationCatalog.JsonOptions);
             if (Encoding.UTF8.GetByteCount(payload) > ManagedOperationCatalog.MaximumEnvelopeBytes)
                 throw new CliValidationException("The complete operation request exceeds the request size limit.");
-            await SendAsync(runtime, globals, context, HttpMethod.Post,
-                $"/api/v2/mcp/operator/application/{descriptor.Tool}/{descriptor.Operation}",
-                payload).ConfigureAwait(false);
+            var route = $"/api/v2/mcp/operator/application/{descriptor.Tool}/{descriptor.Operation}";
+            if (saveTo is not null && context.ParseResult.GetValueForOption(saveTo) is { } destination)
+                await DownloadClientReleaseAsync(runtime, globals, context, route, payload, destination).ConfigureAwait(false);
+            else
+                await SendAsync(runtime, globals, context, HttpMethod.Post, route, payload).ConfigureAwait(false);
         });
         return command;
     }

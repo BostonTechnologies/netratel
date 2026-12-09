@@ -38,7 +38,10 @@ public static partial class NetRatelMcpToolDefinitions
                 ["maximum"] = int.MaxValue, ["description"] = "Exact authorized tenant ID from tenant discovery." };
         if (operation.DurableConfirmation)
         {
-            properties["planToken"] = RequiredPatternString("planToken", "Plan token returned by the preview of this exact definition mutation.", "^[A-Za-z0-9_-]{32,128}$", 128).Schema;
+            var planDescription = operation.Tool == "netratel_client_releases"
+                ? "Plan token returned by the preview of this exact release mutation."
+                : "Plan token returned by the preview of this exact definition mutation.";
+            properties["planToken"] = RequiredPatternString("planToken", planDescription, "^[A-Za-z0-9_-]{32,128}$", 128).Schema;
             properties["idempotencyKey"] = RequiredPatternString("idempotencyKey", "Idempotency key returned by the same preview.", "^[A-Za-z0-9_-]{32,128}$", 128).Schema;
         }
         foreach (var name in operation.RequiredProperties.Where(name => name == "agentId" || name == operation.IdProperty))
