@@ -8,10 +8,30 @@ namespace NetRatel.Client.Service.Updates;
 public sealed partial class AkkaClientAutoUpdateCoordinator
 {
     private Guid _completedCacheCleanup;
+    private bool _cacheCleanupActive;
 
     private void ReconcileAcceptedExtractionCache(CancellationToken ct)
     {
         if (!IsEnabled || !NativeServiceRecoveryPolicy.IsOwnedService) return;
+        lock (_offerGate)
+        {
+            if (_disposed || _handoverStarted || _attemptCancellation is not null) return;
+            _cacheCleanupActive = true;
+        }
+
+        try { ReconcileAcceptedExtractionCacheCore(ct); }
+        finally
+        {
+            lock (_offerGate)
+            {
+                _cacheCleanupActive = false;
+                if (_selectedAttempt is { Queued: true }) _offers.Writer.TryWrite(true);
+            }
+        }
+    }
+
+    private void ReconcileAcceptedExtractionCacheCore(CancellationToken ct)
+    {
         var markerPath = Path.Combine(_stateDirectory, "extraction-cleanup.json");
         var statePath = Path.Combine(_stateDirectory, "state.json");
         try

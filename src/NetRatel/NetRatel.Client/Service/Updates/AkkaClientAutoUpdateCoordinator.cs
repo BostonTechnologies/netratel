@@ -301,7 +301,7 @@ public sealed partial class AkkaClientAutoUpdateCoordinator : IAgentGatewayUpdat
             CancellationTokenSource operation;
             lock (_offerGate)
             {
-                if (_selectedAttempt is not { Queued: true } selected) continue;
+                if (_cacheCleanupActive || _selectedAttempt is not { Queued: true } selected) continue;
                 attempt = selected;
                 attempt.Queued = false;
                 attempt.Active = true;
