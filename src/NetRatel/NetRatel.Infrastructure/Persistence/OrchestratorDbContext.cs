@@ -245,6 +245,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         modelBuilder.ConfigureJobScheduleModel();
         modelBuilder.ConfigureMcpJobTargetReservations();
         modelBuilder.ConfigureJobGatewayLifecycleReceiptModel();
+        modelBuilder.ConfigureJobRetention();
         modelBuilder.ConfigureClientConnectionOwnershipModel();
         modelBuilder.Entity<ClientConnectionEpochRecord>(entity =>
         {

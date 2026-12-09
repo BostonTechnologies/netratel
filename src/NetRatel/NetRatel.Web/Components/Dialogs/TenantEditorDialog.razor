@@ -201,6 +201,12 @@
                                 <RemoteSupportSettingsEditor @key="TenantId" TenantId="TenantId" />
                             }
                         </MudTabPanel>
+                        <MudTabPanel Text="Job Retention">
+                            @if (TenantId > 0 && _jobRetentionOpened)
+                            {
+                                <JobRetentionEditor @key="TenantId" TenantId="TenantId" />
+                            }
+                        </MudTabPanel>
                     }
                 </MudTabs>
             </MudForm>
@@ -246,6 +252,8 @@
     private const int MetricsSection = 4;
     private const int VaultSection = 5;
     private const int RemoteSupportSection = 6;
+    private const int JobRetentionSection = 7;
+    private bool _jobRetentionOpened;
     private int _section;
     private int Section
     {
@@ -258,6 +266,7 @@
             _metricsOpened |= value == MetricsSection;
             _vaultOpened |= value == VaultSection;
             _remoteSupportOpened |= value == RemoteSupportSection;
+            _jobRetentionOpened |= value == JobRetentionSection;
         }
     }
     private bool _groupsOpened, _groupDirty, _inventoryOpened;

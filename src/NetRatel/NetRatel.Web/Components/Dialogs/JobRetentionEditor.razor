@@ -1,0 +1,119 @@
+@using System.Net
+@using System.Net.Http.Json
+@using NetRatel.Shared.Contracts.Jobs
+@inject IHttpClientFactory Clients
+@using MudBlazor
+
+<MudStack Class="pa-4" Spacing="2">
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
+    }
+    @if (_policy is null)
+    {
+        <MudButton Disabled="_busy" OnClick="LoadAsync">Load job retention</MudButton>
+    }
+    else
+    {
+        <MudText Typo="Typo.subtitle2">Policy revision @_policy.Revision</MudText>
+        <MudSwitch T="bool" @bind-Value="_enabled" Label="Enable scheduled purging" Disabled="_busy" />
+        <MudStack Row="true" Class="flex-wrap" Spacing="2">
+            <MudNumericField T="int?" @bind-Value="_outputDays" Label="Task output days" Min="1" Max="3650" Disabled="_busy" />
+            <MudNumericField T="int?" @bind-Value="_observationDays" Label="Detailed observation days" Min="1" Max="3650" Disabled="_busy" />
+            <MudNumericField T="int?" @bind-Value="_runDays" Label="Completed run detail days" Min="1" Max="3650" Disabled="_busy" />
+        </MudStack>
+        <MudText Typo="Typo.body2">An empty period retains that category indefinitely. Active jobs, gateway receipts, terminal replay evidence, audit records and run summaries are protected.</MudText>
+        <MudTextField @bind-Value="_reason" Label="Reason for policy change" MaxLength="512" Disabled="_busy" />
+        <MudStack Row="true" Class="flex-wrap" Spacing="1">
+            <MudButton Disabled="_busy" OnClick="PreviewAsync">Preview draft</MudButton>
+            <MudButton Disabled="@(_busy || string.IsNullOrWhiteSpace(_reason))" OnClick="SaveAsync" Color="Color.Primary" Variant="Variant.Filled">Save job retention</MudButton>
+            <MudButton Disabled="_busy" OnClick="LoadAsync">Refresh</MudButton>
+        </MudStack>
+        @if (_preview is { } preview)
+        {
+            <MudText role="status" Typo="Typo.body2">Eligible at @Utc(preview.AsOfUtc) — @preview.Eligible.OutputLogs output lines, @preview.Eligible.OutputPayloads result payloads, @preview.Eligible.Observations observations and @preview.Eligible.RunDetails run details.</MudText>
+        }
+        @if (_status is { } status)
+        {
+            <MudText Typo="Typo.body2">Maintenance @(status.Enabled ? "enabled" : "paused"). Last successful pass @Utc(status.LastSuccessfulPurgeUtc).</MudText>
+            <MudText Typo="Typo.body2">Last batch deleted @status.LastBatch.OutputLogs output lines and @status.LastBatch.Observations observations, and expired details from @status.LastBatch.OutputPayloads payloads and @status.LastBatch.RunDetails runs.</MudText>
+            @if (status.LastError is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">The last batch failed at @Utc(status.LastAttemptUtc). Maintenance retries automatically.</MudAlert>
+            }
+        }
+    }
+</MudStack>
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+
+    private JobRetentionPolicy? _policy;
+    private JobRetentionStatus? _status;
+    private JobRetentionPreview? _preview;
+    private int? _outputDays, _observationDays, _runDays;
+    private bool _enabled, _busy;
+    private string _reason = string.Empty;
+    private string? _error;
+    private string Root => $"/api/v2/tenants/{TenantId}/jobs/retention";
+    private JobRetentionPeriods Draft => new(_outputDays, _observationDays, _runDays);
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private Task LoadAsync() => PerformAsync(async (http, ct) =>
+    {
+        SetPolicy(await http.GetFromJsonAsync<JobRetentionPolicy>(Root + "/settings", ct));
+        _status = await http.GetFromJsonAsync<JobRetentionStatus>(Root + "/status", ct);
+        _preview = null;
+    });
+
+    private Task PreviewAsync() => PerformAsync(async (http, ct) =>
+    {
+        using var response = await http.PostAsJsonAsync(Root + "/preview", new JobRetentionPreviewRequest(Draft), ct);
+        response.EnsureSuccessStatusCode();
+        _preview = await response.Content.ReadFromJsonAsync<JobRetentionPreview>(ct);
+    });
+
+    private Task SaveAsync() => PerformAsync(async (http, ct) =>
+    {
+        if (_policy is null) return;
+        using var response = await http.PutAsJsonAsync(Root + "/settings",
+            new SaveJobRetentionPolicy(_policy.Revision, _enabled, Draft, _reason), ct);
+        response.EnsureSuccessStatusCode();
+        SetPolicy(await response.Content.ReadFromJsonAsync<JobRetentionPolicy>(ct));
+        _status = await http.GetFromJsonAsync<JobRetentionStatus>(Root + "/status", ct);
+        _preview = null;
+        _reason = string.Empty;
+    });
+
+    private async Task PerformAsync(Func<HttpClient, CancellationToken, Task> action)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var http = Clients.CreateClient("OrchestratorApi");
+        try { await action(http, timeout.Token); }
+        catch (HttpRequestException error)
+        {
+            _error = error.StatusCode switch
+            {
+                HttpStatusCode.Conflict => "The policy changed or maintenance is active. Refresh before saving again.",
+                HttpStatusCode.Forbidden => "Tenant administration permission is required.",
+                HttpStatusCode.BadRequest => "Enter a valid period and reason.",
+                _ => "Job retention could not be loaded or updated."
+            };
+        }
+        catch (OperationCanceledException) { _error = "The job retention request timed out."; }
+        finally { _busy = false; }
+    }
+
+    private void SetPolicy(JobRetentionPolicy? policy)
+    {
+        _policy = policy ?? throw new HttpRequestException("The job retention policy response was empty.");
+        _enabled = _policy.Enabled;
+        (_outputDays, _observationDays, _runDays) = (_policy.Periods.OutputDays, _policy.Periods.ObservationDays, _policy.Periods.RunDetailDays);
+    }
+
+    private static string Utc(DateTimeOffset? timestamp) => timestamp is { } value ? value.ToString("u") : "pending";
+}

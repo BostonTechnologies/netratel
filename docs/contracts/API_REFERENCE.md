@@ -303,3 +303,7 @@ request examples and upgrade behavior.
 ### Client artifact retention
 
 Under `/api/v1/client-updates/local-releases`, `GET /retention` previews current policy and eligible versions. `POST /retention/apply` takes `{ "confirmed": true, "inventoryTokens": { "<version>": "<preview token>" } }` and returns per-version receipts and reclaimed bytes. `GET /{version}/{rid}/archive` streams the exact archive under a transfer lease. `GET /api/v1/client-artifacts/imports/{id}/verify` checks imported checksums and manifests. These routes require the instance `artifact.publish` permission. See the [MCP and CLI lifecycle guide](../mcp-http/client-release-artifacts.md).
+
+### Tenant job retention
+
+The Job Runs group includes `GET` and `PUT /api/v2/tenants/{tenantId}/jobs/retention/settings`, `GET .../status` and `POST .../preview`. Require `tenant.admin` on the exact tenant. Preview accepts optional proposed periods and changes no execution records. A save requires the observed `expectedRevision` and an audit reason. Revision and maintenance conflicts return 409.
