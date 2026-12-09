@@ -50,6 +50,8 @@ def prepare():
         require(business['stages'].get('automationTraceability') == 'passed' and
                 business.get('automationTraceability', {}).get('replayStable') is True,
                 'The actual v2 source/report/relation/search/rendered acceptance is incomplete')
+        require(business['stages'].get('ticketPresentation') == 'passed',
+                'The monitoring preview and committed ticket presentation were not verified')
     require(business.get('incidentCount') == (3 if traceability else 2) and business.get('receiptCount') == (2 if traceability else 1),
             'The original receiver receipt and its incident plus one self-service failure incident must be retained')
     from native_pair import source_identity
@@ -128,6 +130,8 @@ def prepare():
     if traceability:
         data['stages']['automationTraceability'] = 'passed'
         data['result']['automationTraceability'] = business['automationTraceability']
+        data['stages']['ticketPresentation'] = 'passed'
+        data['result']['ticketPresentation'] = next(row for row in business['results'] if row['stage'] == 'ticketPresentation')
     write(root / 'pending-receipt.json', data)
 
 def finalize():

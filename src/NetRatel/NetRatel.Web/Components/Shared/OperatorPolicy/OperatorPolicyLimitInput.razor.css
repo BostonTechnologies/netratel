@@ -1,0 +1,19 @@
+.policy-limit-input {
+    display: grid;
+    gap: .15rem;
+    min-width: 0;
+}
+
+.policy-limit-value {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .5rem;
+}
+
+.policy-limit-value ::deep .mud-select {
+    min-width: 5.5rem;
+}
+
+.policy-limit-detail {
+    color: var(--mud-palette-text-secondary);
+}

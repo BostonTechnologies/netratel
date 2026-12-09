@@ -1,21 +1,64 @@
+@using NetRatel.Application.Operations
 @using NetRatel.Shared.Connectivity
 @using NetRatel.Web.Services
+@using NetRatel.Web.Services.OperatorPolicy
 @if(Policies is { Count: > 0 }) {
     <MudExpansionPanels Elevation="0" MultiExpansion="true" Class="my-3" data-testid="reviewed-base-policies">
         @foreach(var policy in Policies) {
             <MudExpansionPanel Text="@policy.Name" Expanded="true">
                 <MudChip T="string" Color="Color.Primary">@policy.Effect</MudChip>
                 <MudText Typo="Typo.body2">@policy.Families · @policy.Operations.Count operations · expires @IntegrationCredentialExpiry.Format(policy.ExpiresAtUtc)</MudText>
+                @if (MissingRequiredBounds(policy) is { Length: > 0 } missing)
+                {
+                    <MudText Typo="Typo.body2" role="status">
+                        Review the operation selection or set the missing required bounds.
+                        @string.Join(", ", missing)
+                    </MudText>
+                }
                 @if (policy.SelectedClients is { } clients)
                 { <MudText Typo="Typo.body2">Selected clients (@clients.Count) · @string.Join(", ", clients)</MudText> }
                 @if (policy.SelectedTags is { } tags)
                 { <MudText Typo="Typo.body2">@(policy.SelectedClients is null ? "Match" : "AND match") any tag · @string.Join(", ", tags)</MudText> }
                 <MudExpansionPanels Elevation="0"><MudExpansionPanel Text="Inspect exact operations and limits">
                     <MudText Typo="Typo.body2">@string.Join(", ", policy.Operations)</MudText>
-                    <MudSimpleTable Dense="true"><tbody>@foreach(var limit in policy.Limits) { <tr><th>@limit.Key</th><td>@limit.Value</td></tr> }</tbody></MudSimpleTable>
+                    <MudSimpleTable Dense="true">
+                        <tbody>
+                            @foreach (var limit in policy.Limits)
+                            {
+                                <tr><th scope="row">@OperatorPolicyLimitFields.Label(limit.Key)</th><td>@LimitValue(limit.Key, limit.Value)</td></tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
                 </MudExpansionPanel></MudExpansionPanels>
             </MudExpansionPanel>
         }
     </MudExpansionPanels>
 }
-@code { [Parameter] public IReadOnlyList<ReviewedMcpBasePolicy>? Policies { get; set; } }
+@code {
+    [Parameter] public IReadOnlyList<ReviewedMcpBasePolicy>? Policies { get; set; }
+
+    private static string[] MissingRequiredBounds(ReviewedMcpBasePolicy policy)
+    {
+        if (Flag(policy, "unrestricted") ||
+            !Enum.TryParse<McpOperatorPolicyEffect>(policy.Effect, out var effect) ||
+            !Enum.TryParse<McpOperatorOperationFamily>(policy.Families, out var families)) return [];
+        var scope = new PolicyLimitSelection(policy.TenantId, effect, families, policy.Operations, IntegrationBase: true)
+        {
+            AllOperations = Flag(policy, "allOperations")
+        };
+        return OperatorPolicyLimitFields.All.Where(limit => !policy.Limits.ContainsKey(limit.Key) && limit.Required?.Invoke(scope) == true)
+            .Select(limit => limit.Label).ToArray();
+    }
+
+    private static bool Flag(ReviewedMcpBasePolicy policy, string key) =>
+        policy.Limits.TryGetValue(key, out var value) && bool.TryParse(value, out var flag) && flag;
+
+    private static string LimitValue(string key, string value)
+    {
+        if (OperatorPolicyLimitFields.All.FirstOrDefault(field => field.Key == key) is { } field &&
+            int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var exact)) return field.Format(exact);
+        if (key is "destructiveOperationsAllowed" or "allowActiveTenantDeletion" && bool.TryParse(value, out var flag))
+            return OperatorPolicyLimitFields.Flag(flag, "Operation default");
+        return value;
+    }
+}

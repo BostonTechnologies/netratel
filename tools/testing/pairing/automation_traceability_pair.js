@@ -156,6 +156,9 @@ async function rendered(h, ids) {
         await login(incident, rd); await incident.goto(rd.web + `/incidents/${ids.incidentId}`);
         await expect(incident.getByTestId('app-main-content')).toHaveAttribute('data-interactive', 'true');
         const automationTab = incident.getByRole('tab', { name: 'Automation', exact: true });
+        const messages = incident.getByRole('tabpanel', { name: 'Messages', exact: true });
+        await expect(messages.getByRole('button', { name: 'Staff automation report and source links' })).toBeVisible();
+        await expect(messages.frameLocator('iframe').getByText('1 of 1 targets failed', { exact: false })).toBeVisible();
         await automationTab.click();
         await expect(automationTab).toHaveAttribute('aria-selected', 'true');
         const editor = await context.newPage(); editor.setDefaultTimeout(30000);
@@ -167,7 +170,11 @@ async function rendered(h, ids) {
         await expect(fields.getByLabel('Use RatelDesk incident template', { exact: true })).toBeChecked();
         const preview = fields.getByRole('button', { name: 'Preview report', exact: true });
         await preview.focus(); await expect(preview).toBeFocused(); await editor.keyboard.press('Enter');
-        await expect(fields.frameLocator('iframe').getByText('5 of 5 targets failed', { exact: false }).first()).toBeVisible();
+        const reportDialog = editor.getByTestId('incident-report-dialog');
+        await expect(reportDialog.getByText('Primary incident description · Messages', { exact: true })).toBeVisible();
+        const staffFrame = 'iframe[title="Read-only internal incident report preview"]';
+        const staffPreview = reportDialog.frameLocator(staffFrame);
+        await expect(staffPreview.getByText('5 of 5 targets failed', { exact: false }).first()).toBeVisible();
         const history = await context.newPage(); history.setDefaultTimeout(30000);
         await history.goto(nr.web + `/flows?tenantId=${ids.tenant}&run=${ids.flowRunId}`);
         await expect(history.getByTestId('flow-run-result')).toContainText('Succeeded');
@@ -192,14 +199,18 @@ async function rendered(h, ids) {
             if (surface.name === 'template') {
               await expect(preview).toBeEnabled();
               expect(await preview.evaluate(element => parseFloat(getComputedStyle(element).borderTopWidth))).toBeGreaterThan(0);
-              const surfaceColor = await fields.evaluate(element => getComputedStyle(element).backgroundColor);
-              await expect(fields.frameLocator('iframe').locator('body')).toHaveCSS('background-color', surfaceColor);
-              const dividerColor = await fields.evaluate(element => getComputedStyle(element).borderTopColor);
-              await expect(fields.frameLocator('iframe').locator('td').first()).toHaveCSS('border-top-color', dividerColor);
-              await fields.locator('iframe').scrollIntoViewIfNeeded();
-              const summary = fields.frameLocator('iframe').getByText('5 of 5 targets failed', { exact: false }).first();
+              await reportDialog.locator(staffFrame).scrollIntoViewIfNeeded();
+              const summary = staffPreview.getByText('5 of 5 targets failed', { exact: false }).first();
               await summary.scrollIntoViewIfNeeded();
               await expect(summary).toBeInViewport();
+              await expect.poll(async () => {
+                const surface = await reportDialog.evaluate(element => getComputedStyle(element).backgroundColor);
+                return await staffPreview.locator('body').evaluate(element => getComputedStyle(element).backgroundColor) === surface;
+              }).toBe(true);
+              await expect.poll(async () => {
+                const divider = await reportDialog.evaluate(element => getComputedStyle(element).borderTopColor);
+                return await staffPreview.locator('td').first().evaluate(element => getComputedStyle(element).borderTopColor) === divider;
+              }).toBe(true);
             } else {
               const native = surface.name !== 'rateldesk';
               const region = page.getByRole('region', { name: native ? 'Related automation resources' : 'Automation reports', exact: true });

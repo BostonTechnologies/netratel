@@ -1,31 +1,143 @@
 @using NetRatel.Application.Operations
+@using NetRatel.Web.Services.OperatorPolicy
+
 @if (Value.Unrestricted)
 {
-    <MudText Typo="Typo.caption">Limits are unrestricted. Entering a custom limit switches this policy to bounded access.</MudText>
+    <MudText Typo="Typo.body2">Unrestricted policy limits. Operation confirmations and server limits still apply.</MudText>
+    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="UseBoundedAsync" Disabled="Disabled">Use bounded limits</MudButton>
 }
-<MudGrid Class="mt-2">
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Command duration (seconds)" Value="Value.MaxCommandDurationSeconds" ValueChanged="@(value => ChangedAsync(Value with { MaxCommandDurationSeconds = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Terminal idle (seconds)" Value="Value.MaxTerminalIdleSeconds" ValueChanged="@(value => ChangedAsync(Value with { MaxTerminalIdleSeconds = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Terminal lifetime (seconds)" Value="Value.MaxTerminalLifetimeSeconds" ValueChanged="@(value => ChangedAsync(Value with { MaxTerminalLifetimeSeconds = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Concurrent terminal sessions" Value="Value.MaxConcurrentTerminalSessions" ValueChanged="@(value => ChangedAsync(Value with { MaxConcurrentTerminalSessions = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Concurrent commands" Value="Value.MaxConcurrentCommands" ValueChanged="@(value => ChangedAsync(Value with { MaxConcurrentCommands = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Output bytes" Value="Value.MaxOutputBytes" ValueChanged="@(value => ChangedAsync(Value with { MaxOutputBytes = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Artifact bytes" Value="Value.MaxArtifactBytes" ValueChanged="@(value => ChangedAsync(Value with { MaxArtifactBytes = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Script bytes" Value="Value.MaxScriptBytes" ValueChanged="@(value => ChangedAsync(Value with { MaxScriptBytes = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Job target count" Value="Value.MaxJobTargetCount" ValueChanged="@(value => ChangedAsync(Value with { MaxJobTargetCount = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Concurrent admitted job targets" Value="Value.MaxConcurrentJobTargets" ValueChanged="@(value => ChangedAsync(Value with { MaxConcurrentJobTargets = value }))" HelperText="Optional shared quota across unfinished reviewed plans. Each complete target set reserves capacity atomically." Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Task target count" Value="Value.MaxTaskTargetCount" ValueChanged="@(value => ChangedAsync(Value with { MaxTaskTargetCount = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Fan-out" Value="Value.MaxFanOut" ValueChanged="@(value => ChangedAsync(Value with { MaxFanOut = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Onboarding lifetime (seconds)" Value="Value.MaxOnboardingCodeLifetimeSeconds" ValueChanged="@(value => ChangedAsync(Value with { MaxOnboardingCodeLifetimeSeconds = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudNumericField T="int?" Label="Onboarding uses" Value="Value.MaxOnboardingCodeUses" ValueChanged="@(value => ChangedAsync(Value with { MaxOnboardingCodeUses = value }))" Min="1" Disabled="Disabled" /></MudItem>
-    <MudItem xs="12" md="4"><MudSelect T="McpOperatorConfirmationClass?" Label="Required confirmation" Value="Value.RequiredConfirmationClass" ValueChanged="@(value => ChangedAsync(Value with { RequiredConfirmationClass = value }))" Clearable="true" Disabled="Disabled">@foreach (var kind in Enum.GetValues<McpOperatorConfirmationClass>()) { <MudSelectItem T="McpOperatorConfirmationClass?" Value="@((McpOperatorConfirmationClass?)kind)">@kind</MudSelectItem> }</MudSelect></MudItem>
-    <MudItem xs="12" md="4"><MudSelect T="bool?" Label="Destructive operations" Value="Value.DestructiveOperationsAllowed" ValueChanged="@(value => ChangedAsync(Value with { DestructiveOperationsAllowed = value }))" Clearable="true" Disabled="Disabled"><MudSelectItem T="bool?" Value="@((bool?)false)">Denied</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Allowed</MudSelectItem></MudSelect></MudItem>
-    <MudItem xs="12" md="4"><MudSelect T="bool?" Label="Active tenant deletion" Value="Value.AllowActiveTenantDeletion" ValueChanged="@(value => ChangedAsync(Value with { AllowActiveTenantDeletion = value }))" Clearable="true" Disabled="Disabled"><MudSelectItem T="bool?" Value="@((bool?)false)">Denied</MudSelectItem><MudSelectItem T="bool?" Value="@((bool?)true)">Allowed</MudSelectItem></MudSelect></MudItem>
-    <MudItem xs="12"><MudSelect T="McpOperatorTargetClassification" Label="Allowed target classifications" MultiSelection="true" SelectedValues="@(Value.AllowedTargetClassifications ?? [])" SelectedValuesChanged="@(values => ChangedAsync(Value with { AllowedTargetClassifications = values.ToArray() }))" Disabled="Disabled">@foreach (var classification in Enum.GetValues<McpOperatorTargetClassification>().Where(value => value != McpOperatorTargetClassification.Unknown)) { <MudSelectItem Value="classification">@classification</MudSelectItem> }</MudSelect></MudItem>
-</MudGrid>
+else
+{
+    @if (Selection is { TenantId: 0 })
+    {
+        <MudText Typo="Typo.caption" Class="mb-2">Server and instance operations include shared script library administration. Reviewed job and client task limits apply to tenant and client execution.</MudText>
+    }
+    @if (Missing.Length > 0)
+    {
+        <MudText Typo="Typo.body2" Class="mb-2" role="status">
+            @(Selection?.HasParent == true ? "Check these required bounds in the parent policy:" : "Set the required bounds or revise the selected operations:")
+            @string.Join(", ", Missing.Select(field => field.Label)).
+        </MudText>
+    }
+
+    <MudExpansionPanels Dense="true" Elevation="0" MultiExpansion="true" Class="policy-limit-groups">
+        @foreach (var group in Groups)
+        {
+            <MudExpansionPanel @key="group.Id" Class="policy-limit-group" data-testid="@($"policy-limits-{group.Id.ToString().ToLowerInvariant()}")">
+                <TitleContent>
+                    <div class="policy-limit-heading">
+                        <MudIcon Icon="@group.Icon" Size="Size.Small" aria-hidden="true" />
+                        <div><MudText Typo="Typo.subtitle2">@group.Title</MudText><MudText Typo="Typo.caption">@Summary(group.Id)</MudText></div>
+                    </div>
+                </TitleContent>
+                <ChildContent>
+                    @switch (group.Id)
+                    {
+                        case PolicyLimitGroup.Confirmation:
+                            <MudGrid Spacing="2">
+                                <MudItem xs="12" md="6">
+                                    <MudSelect T="McpOperatorConfirmationClass?" Label="@OperatorPolicyLimitFields.Label("requiredConfirmationClass")"
+                                               Value="Value.RequiredConfirmationClass" ValueChanged="@(v => ChangeAsync(Value with { RequiredConfirmationClass = v }))"
+                                               HelperText="Adds a confirmation class. The operation may require its own confirmation." Clearable="true" Disabled="Disabled">
+                                        @foreach (var kind in Enum.GetValues<McpOperatorConfirmationClass>())
+                                        {
+                                            <MudSelectItem T="McpOperatorConfirmationClass?" Value="@((McpOperatorConfirmationClass?)kind)">@OperatorPolicyLimitFields.Confirmation(kind)</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                    <MudText Typo="Typo.caption">@OperatorPolicyLimitFields.Confirmation(Value.RequiredConfirmationClass)</MudText>
+                                </MudItem>
+                                <MudItem xs="12" md="6">
+                                    <MudSelect T="bool?" Label="@OperatorPolicyLimitFields.Label("destructiveOperationsAllowed")" Value="Value.DestructiveOperationsAllowed"
+                                               ValueChanged="@(v => ChangeAsync(Value with { DestructiveOperationsAllowed = v }))"
+                                               HelperText="Controls destructive operations within existing grants and confirmation rules." Clearable="true" Disabled="Disabled">
+                                        <MudSelectItem T="bool?" Value="@((bool?)false)">Explicit deny</MudSelectItem>
+                                        <MudSelectItem T="bool?" Value="@((bool?)true)">Explicit allow</MudSelectItem>
+                                    </MudSelect>
+                                    <MudText Typo="Typo.caption">@OperatorPolicyLimitFields.Flag(Value.DestructiveOperationsAllowed, "Operation default")</MudText>
+                                </MudItem>
+                                <MudItem xs="12" md="6">
+                                    <MudSelect T="bool?" Label="@OperatorPolicyLimitFields.Label("allowActiveTenantDeletion")" Value="Value.AllowActiveTenantDeletion"
+                                               ValueChanged="@(v => ChangeAsync(Value with { AllowActiveTenantDeletion = v }))"
+                                               HelperText="Requires explicit permission to delete the tenant currently in use. Deletion still requires confirmation." Clearable="true" Disabled="Disabled">
+                                        <MudSelectItem T="bool?" Value="@((bool?)false)">Explicit deny</MudSelectItem>
+                                        <MudSelectItem T="bool?" Value="@((bool?)true)">Explicit allow</MudSelectItem>
+                                    </MudSelect>
+                                    <MudText Typo="Typo.caption">@OperatorPolicyLimitFields.Flag(Value.AllowActiveTenantDeletion, "Explicit allowance required")</MudText>
+                                </MudItem>
+                            </MudGrid>
+                            break;
+                        case PolicyLimitGroup.Targets:
+                            <MudSelect T="McpOperatorTargetClassification" Label="@OperatorPolicyLimitFields.Label("allowedTargetClassifications")"
+                                       MultiSelection="true" SelectedValues="@(Value.AllowedTargetClassifications ?? [])"
+                                       SelectedValuesChanged="@(values => ChangeAsync(Value with { AllowedTargetClassifications = values.ToArray() }))"
+                                       HelperText="Matches the approved classification in each client’s target profile." Disabled="Disabled">
+                                @foreach (var classification in Enum.GetValues<McpOperatorTargetClassification>().Where(value => value != McpOperatorTargetClassification.Unknown))
+                                {
+                                    <MudSelectItem Value="classification">@OperatorPolicyLimitFields.Classification(classification)</MudSelectItem>
+                                }
+                            </MudSelect>
+                            <MudText Typo="Typo.caption">Dedicated QA and development-safe profiles designate test targets. Managed standard, restricted and critical infrastructure profiles designate managed clients with their approved classification.</MudText>
+                            break;
+                        default:
+                            <MudGrid Spacing="2">
+                                @foreach (var field in OperatorPolicyLimitFields.All.Where(field => field.Group == group.Id))
+                                {
+                                    <MudItem xs="12" sm="6" @key="field.Key">
+                                        <OperatorPolicyLimitInput Field="field" Value="field.Read(Value)" ValueChanged="v => ChangeAsync(field.Write(Value, v))"
+                                                                  Disabled="Disabled" UnsetText="@OperatorPolicyLimitFields.Unset(field, Selection)" />
+                                    </MudItem>
+                                }
+                            </MudGrid>
+                            @if (group.Id == PolicyLimitGroup.Jobs)
+                            {
+                                <MudText Typo="Typo.caption" Class="mt-2">
+                                    With 5 nodes per job, a fan-out limit of 5 and 10 shared target slots, two full five-target jobs can reserve capacity at once when other admission checks allow.
+                                </MudText>
+                            }
+                            break;
+                    }
+                </ChildContent>
+            </MudExpansionPanel>
+        }
+    </MudExpansionPanels>
+}
+
 @code {
     [Parameter, EditorRequired] public McpOperatorConstraints Value { get; set; } = new();
     [Parameter] public EventCallback<McpOperatorConstraints> ValueChanged { get; set; }
+    [Parameter] public PolicyLimitSelection? Selection { get; set; }
     [Parameter] public bool Disabled { get; set; }
-    private Task ChangedAsync(McpOperatorConstraints value) => ValueChanged.InvokeAsync(value with { Unrestricted = false, AllOperations = false, FullPermissionCatalog = false, PermissionCatalogSnapshot = null });
+
+    private static readonly (PolicyLimitGroup Id, string Title, string Icon)[] Groups =
+    [
+        (PolicyLimitGroup.Jobs, "Jobs and task execution", Icons.Material.Outlined.AccountTree),
+        (PolicyLimitGroup.Commands, "Commands and terminals", Icons.Material.Outlined.Terminal),
+        (PolicyLimitGroup.Content, "Content and file transfers", Icons.Material.Outlined.Description),
+        (PolicyLimitGroup.Onboarding, "Client onboarding", Icons.Material.Outlined.PersonAdd),
+        (PolicyLimitGroup.Confirmation, "Confirmation and destructive actions", Icons.Material.Outlined.Security),
+        (PolicyLimitGroup.Targets, "Target eligibility", Icons.Material.Outlined.Dns)
+    ];
+
+    private PolicyLimitField[] Missing => Selection is { } selection
+        ? OperatorPolicyLimitFields.All.Where(limit => limit.Read(Value) is null && limit.Required?.Invoke(selection) == true).ToArray()
+        : [];
+
+    private string Summary(PolicyLimitGroup group)
+    {
+        if (group == PolicyLimitGroup.Targets)
+            return Value.AllowedTargetClassifications is { Count: > 0 } classes
+                ? string.Join(", ", classes.Select(OperatorPolicyLimitFields.Classification)) : "No additional classification filter";
+        if (group == PolicyLimitGroup.Confirmation)
+            return $"{OperatorPolicyLimitFields.Confirmation(Value.RequiredConfirmationClass)} · {OperatorPolicyLimitFields.Flag(Value.DestructiveOperationsAllowed, "Default destructive-operation rules")}";
+        var fields = OperatorPolicyLimitFields.All.Where(field => field.Group == group && field.Read(Value).HasValue).ToArray();
+        return fields.Length switch
+        {
+            0 => "No bounds configured",
+            1 => $"{fields[0].Label} · {fields[0].Format(fields[0].Read(Value)!.Value)}",
+            _ => $"{fields.Length} configured limits"
+        };
+    }
+
+    private Task UseBoundedAsync() => ChangeAsync(Value with { Unrestricted = false });
+    private Task ChangeAsync(McpOperatorConstraints value) => Disabled ? Task.CompletedTask : ValueChanged.InvokeAsync(value);
 }

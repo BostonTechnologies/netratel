@@ -7,16 +7,61 @@
 
 <FlowConfigurationDialog Title="RatelDesk report preview" Description="Synthetic preview · published template revision" Closed="Closed"
                          TestId="incident-report-dialog">
+    @if (Presentation.SchemaVersion == AutomationTraceContract.AlertContextVersion)
+    {
+        <label>
+            Sample
+            <select value="@_scenario" @onchange="SelectScenarioAsync" disabled="@_loading">
+                @foreach (var sample in Samples)
+                {
+                    <option value="@sample.Key">@sample.Value</option>
+                }
+            </select>
+        </label>
+    }
     @if (_loading)
     {
         <MudProgressLinear Indeterminate="true" aria-label="Loading synthetic report" />
     }
     else if (_report is { } report)
     {
+        <h3>Incident title</h3>
         <p class="report-subject">@report.Subject</p>
+        <h3>Primary incident description · Messages</h3>
+        @if (report.PrimaryHtml is { } primary)
+        {
+            <details class="report-text" open>
+                <summary>Plain-text preview</summary>
+                <pre tabindex="0">@report.Summary</pre>
+            </details>
+            <details class="report-text">
+                <summary>HTML preview</summary>
+                <iframe class="report-frame" title="Primary incident message HTML" sandbox="" srcdoc="@primary"></iframe>
+            </details>
+        }
+        else
+        {
+            <p>This RatelDesk version returns a description summary.</p>
+            <pre tabindex="0">@report.Summary</pre>
+        }
+        <h3>Source navigation links · Staff only</h3>
+        @if (report.StaffLinks is { Count: > 0 } links)
+        {
+            <ul>
+                @foreach (var link in links)
+                {
+                    <li><a href="@link.Url" target="_blank" rel="noopener noreferrer">@link.Label</a></li>
+                }
+            </ul>
+        }
+        else
+        {
+            <p>Delivered incidents can link to the authorized source occurrence or execution. This sample has no live source.</p>
+        }
+        <h3>Additional staff-only report</h3>
         <iframe @ref="_frame" class="report-frame" title="Read-only internal incident report preview" sandbox="" tabindex="-1" srcdoc="@report.Html"></iframe>
         <details class="report-text">
-            <summary>View text version</summary>
+            <summary>Staff report plain text</summary>
             <pre tabindex="0">@report.PlainText</pre>
         </details>
     }
@@ -37,17 +82,33 @@
     private IncidentTemplatePreview? _report, _bound;
     private ElementReference _frame;
     private IJSObjectReference? _module, _binding;
+    private string? _scenario;
+    private KeyValuePair<string, string>[] Samples => SourceKind == "sensor"
+        ? [new("HTTP", "HTTP"), new("TCP", "TCP"), new("DNS", "DNS"), new("ICMP", "ICMP"), new("TLS", "TLS")]
+        : [new("disk", "Disk"), new("cpu", "CPU"), new("service", "Service"), new("availability", "Client availability")];
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    protected override Task OnInitializedAsync()
+    {
+        _scenario = Samples[0].Key;
+        return LoadAsync();
+    }
+
+    private Task SelectScenarioAsync(ChangeEventArgs args)
+    {
+        _scenario = args.Value?.ToString();
+        return LoadAsync();
+    }
 
     private async Task LoadAsync()
     {
         _loading = true;
+        _report = null;
         var ct = _lifetime.Token;
         try
         {
             using var client = ClientFactory.CreateClient("FlowsApi");
-            using var response = await client.PostAsJsonAsync(Path, new RatelDeskIncidentPreviewRequest(Presentation, SourceKind), ct);
+            using var response = await client.PostAsJsonAsync(Path, new RatelDeskIncidentPreviewRequest(Presentation, SourceKind)
+                { Scenario = _scenario }, ct);
             if (response.IsSuccessStatusCode)
             {
                 var result = await response.Content.ReadFromJsonAsync<IncidentTemplatePreview>(ct);
@@ -70,6 +131,8 @@
         {
             _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/automationPreview.js");
             if (_disposed || _module is null) return;
+            await DisposeBindingAsync(_binding);
+            _binding = null;
             var binding = await _module.InvokeAsync<IJSObjectReference>("bindReport", _frame, report.Html);
             if (_disposed) await DisposeBindingAsync(binding);
             else _binding = binding;

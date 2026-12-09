@@ -50,7 +50,10 @@ public sealed record RatelDeskIncidentPresentationCapability(string ContractVers
     string CatalogueEndpoint, string PreviewEndpoint, string TemplateScope, string WebOrigin);
 public sealed record RatelDeskIncidentPresentationCatalogue(RatelDeskIncidentPresentationCapability Capability,
     IReadOnlyList<AutomationTrace.Contracts.IncidentTemplateCatalogueItem> Templates, string CatalogueState = "available");
-public sealed record RatelDeskIncidentPreviewRequest(AutomationTrace.Contracts.IncidentPresentationReference Presentation, string SourceKind);
+public sealed record RatelDeskIncidentPreviewRequest(AutomationTrace.Contracts.IncidentPresentationReference Presentation, string SourceKind)
+{
+    public string? Scenario { get; init; }
+}
 public sealed record RatelDeskDeliveryResult(RatelDeskDeliveryStatus Status, string Code,
     RatelDeskIncidentReceipt? Receipt = null, int? RetryAfterSeconds = null);
 

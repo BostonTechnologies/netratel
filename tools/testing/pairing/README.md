@@ -27,6 +27,8 @@ Set `PAIRING_AUTOMATION_TRACEABILITY=1` (the optional workflow’s `pairing_trac
 
 The display matrix reuses loaded authenticated views within its normal and native-zoom browser contexts. It starts one issuer rate-limit window after the HTTP journey, then loads the catalogue and keyboard-activates the synthetic preview once per context. Production issuer and login limits remain enforced; appearance changes do not repeatedly mint credentials or repeat native work.
 
+With traceability enabled, the real disk incident uses revision 2 of the infrastructure monitoring template. The fixture compares the typed context in the prepared action, receiver request and retained staff report. It verifies that the preview matches the committed title, description and first message, and that the authorized staff report contains all three source links.
+
 The hosted lane stages the companion in the runner's temporary directory and requires unchanged clean source trees. The companion checkout is therefore recorded independently rather than appearing as an untracked directory inside the NetRatel source tree.
 
 The opt-in `PairingLifecycleTests` wrapper runs the same entry point when `NETRATEL_PAIRING_ACCEPTANCE=1` and verifies the safe receipt. It requires both source roots explicitly; there is no released-image fallback or mandatory companion fetch in regular unit tests.

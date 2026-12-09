@@ -9,6 +9,8 @@ using MudBlazor.Services;
 using NetRatel.Application.Operations;
 using NetRatel.Shared.Connectivity;
 using NetRatel.Web.Components.Pages.Settings;
+using NetRatel.Web.Components.Shared.Integrations;
+using NetRatel.Web.Components.Shared.OperatorPolicy;
 using NetRatel.Web.Services.OperatorPolicy;
 using Xunit;
 
@@ -89,6 +91,8 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
         PrepareDirectoryChange(page, api);
         (page.Markup + _dialogs.Markup).Should().Contain("/tmp/example").And.NotContain(PolicyApi.PlanSecret).And.NotContain(PolicyApi.IdempotencySecret);
         api.Previewed.Should().ContainSingle().Which.Draft!.Constraints.MaxCommandDurationSeconds.Should().Be(60);
+        api.Previewed[0].Draft!.Constraints.MaxConcurrentJobTargets.Should().Be(10);
+        _dialogs.Find("[data-testid='policy-preview-review']").TextContent.Should().Contain("Shared concurrent job target capacity");
         api.Previewed[0].Draft!.Constraints.WorkingDirectories.Should().Equal("/tmp", "/tmp/example");
         Confirm(page);
         page.WaitForAssertion(() => _dialogs.Find("[data-testid='policy-success']").TextContent.Should().Contain("version 2"));
@@ -98,6 +102,74 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
         (page.Markup + _dialogs.Markup).Should().Contain("replace").And.NotContain(PolicyApi.PlanSecret).And.NotContain(PolicyApi.IdempotencySecret);
         api.DetailCalls.Should().Be(2);
         api.AuditCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Grouped_editor_preserves_exact_units_and_unrelated_grants()
+    {
+        ConfigureLimitEditor();
+        var original = new McpOperatorConstraints(MaxCommandDurationSeconds: 3611, MaxOutputBytes: 131072,
+            MaxJobTargetCount: 5, MaxFanOut: 5) { MaxConcurrentJobTargets = 10, AllOperations = true };
+        McpOperatorConstraints? changed = null;
+        var editor = Render<OperatorPolicyLimitsEditor>(parameters => parameters
+            .Add(component => component.Value, original)
+            .Add(component => component.ValueChanged, (McpOperatorConstraints value) => changed = value)
+            .Add(component => component.Selection, new PolicyLimitSelection(42, McpOperatorPolicyEffect.Allow,
+                McpOperatorOperationFamily.JobExecution, ["netratel_job_runs/start"])));
+
+        editor.FindAll("[data-testid^='policy-limits-']").Should().HaveCount(6);
+        editor.Find("[data-testid='policy-limits-content'] .mud-expand-panel-header").Click();
+        var output = editor.FindComponents<OperatorPolicyLimitInput>().Single(input => input.Instance.Field.Key == "maxOutputBytes");
+        output.Find("input").GetAttribute("value").Should().Be("128");
+        output.Markup.Should().Contain("131072 bytes");
+        await output.InvokeAsync(() => output.FindComponent<MudNumericField<int?>>().Instance.ValueChanged.InvokeAsync(129));
+        changed.Should().BeEquivalentTo(original with { MaxOutputBytes = 132096 });
+
+        editor.Find("[data-testid='policy-limits-commands'] .mud-expand-panel-header").Click();
+        var duration = editor.FindComponents<OperatorPolicyLimitInput>().Single(input => input.Instance.Field.Key == "maxCommandDurationSeconds");
+        duration.Find("input").GetAttribute("value").Should().Be("3611");
+        duration.Markup.Should().Contain("3611 s");
+    }
+
+    [Fact]
+    public void Unrestricted_policy_requires_an_explicit_transition_without_filling_saved_bounds()
+    {
+        ConfigureLimitEditor();
+        var original = new McpOperatorConstraints { Unrestricted = true, AllOperations = true };
+        McpOperatorConstraints? changed = null;
+        var editor = Render<OperatorPolicyLimitsEditor>(parameters => parameters
+            .Add(component => component.Value, original)
+            .Add(component => component.ValueChanged, (McpOperatorConstraints value) => changed = value)
+            .Add(component => component.Selection, new PolicyLimitSelection(42, McpOperatorPolicyEffect.Allow,
+                McpOperatorOperationFamily.JobExecution, ["netratel_job_runs/start"])));
+        editor.FindAll("[data-testid^='policy-limits-']").Should().BeEmpty();
+        changed.Should().BeNull();
+        editor.Find("button").Click();
+        changed.Should().BeEquivalentTo(original with { Unrestricted = false });
+        editor.Render(parameters => parameters.Add(component => component.Value, changed!));
+        editor.Find("[role='status']").TextContent.Should().Contain("Maximum nodes per job").And.Contain("Maximum targets per fan-out operation");
+        editor.Find("[data-testid='policy-limits-jobs'] .mud-expand-panel-header").Click();
+        editor.Markup.Should().Contain("Required bound missing").And.Contain("No additional bound configured");
+    }
+
+    [Fact]
+    public void Reviewed_integration_policy_shows_quota_and_missing_job_bounds()
+    {
+        ConfigureLimitEditor();
+        var policy = new ReviewedMcpBasePolicy(42, "Synthetic tenant policy", "Allow", "JobExecution",
+            new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), ["netratel_job_runs/start"],
+            new Dictionary<string, string> { ["maxConcurrentJobTargets"] = "10" });
+        var review = Render<ReviewedBasePolicySummary>(parameters => parameters.Add(component => component.Policies, [policy]));
+        review.Find("[role='status']").TextContent.Should().Contain("Maximum nodes per job").And.Contain("Maximum targets per fan-out operation");
+        review.FindAll(".mud-expand-panel-header").Single(element => element.TextContent.Contains("Inspect exact operations")).Click();
+        review.Find("table").TextContent.Should().Contain("Shared concurrent job target capacity").And.Contain("10");
+    }
+
+    private void ConfigureLimitEditor()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        SetRendererInfo(new RendererInfo("Server", true));
     }
 
     [Fact]
@@ -341,7 +413,8 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
         public McpOperatorPolicy Policy { get; private set; } = new(Guid.NewGuid(), "Campaign directory grant", McpOperatorEnvironment.Production,
             McpOperatorPolicyEffect.Allow, 10, new(McpOperatorPrincipalSelectorKind.OAuthSubject, "separate-campaign-credential"),
             new(McpOperatorTargetSelectorKind.ExactAgent, 42, Guid.NewGuid()), McpOperatorTargetClassification.DedicatedQa,
-            McpOperatorOperationFamily.JobExecution, null, new(WorkingDirectories: ["/tmp"], MaxCommandDurationSeconds: 60),
+            McpOperatorOperationFamily.JobExecution, null, new(WorkingDirectories: ["/tmp"], MaxCommandDurationSeconds: 60)
+            { MaxConcurrentJobTargets = 10 },
             DateTimeOffset.UtcNow, "independent-admin", DateTimeOffset.UtcNow.AddHours(1), null, null, null, 1, "synthetic-change");
 
         public Task<PolicyAccountAuthority> GetAuthorityAsync(CancellationToken cancellationToken = default) => Authorized
