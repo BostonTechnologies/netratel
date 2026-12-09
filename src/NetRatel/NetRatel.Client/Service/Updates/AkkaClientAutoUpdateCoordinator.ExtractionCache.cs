@@ -76,8 +76,7 @@ public sealed partial class AkkaClientAutoUpdateCoordinator
                 File.Delete(markerPath);
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
-            or System.Security.SecurityException or EntryPointNotFoundException or NotSupportedException)
+        catch (Exception error) when (error is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _writeLog($"[UpdateManagement] Extraction cache cleanup deferred ({error.GetType().Name}).");
         }
