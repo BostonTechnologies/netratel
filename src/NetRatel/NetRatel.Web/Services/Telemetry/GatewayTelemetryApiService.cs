@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using NetRatel.Shared.Contracts.Monitoring;
 
 namespace NetRatel.Web.Services.Telemetry;
 
@@ -7,6 +8,15 @@ namespace NetRatel.Web.Services.Telemetry;
 public sealed class GatewayTelemetryApiService(IHttpClientFactory factory)
 {
     private readonly HttpClient _http = factory.CreateClient("OrchestratorApi");
+
+    public async Task<IReadOnlyList<GatewayTelemetrySummary>> GetFleetAsync(IReadOnlyList<FleetTelemetryClient> clients,
+        CancellationToken cancellationToken)
+    {
+        using var response = await _http.PostAsJsonAsync("/api/v2/agent-telemetry/fleet", clients, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<GatewayTelemetrySummary[]>(cancellationToken: cancellationToken).ConfigureAwait(false)
+            ?? throw new System.Text.Json.JsonException("Missing fleet telemetry response.");
+    }
 
     public async Task<IReadOnlyList<GatewayTelemetrySummary>> GetOverviewAsync(CancellationToken cancellationToken = default)
     {

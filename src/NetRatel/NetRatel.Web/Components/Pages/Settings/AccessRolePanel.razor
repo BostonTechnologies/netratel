@@ -90,7 +90,7 @@
         };
         var title = clone ? "Clone role" : role is null ? "New role" : CanEdit(role) ? "Edit role" : "Role permissions";
         var dialog = await Dialogs.ShowAsync<AccessRoleEditorDialog>(title, parameters,
-            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true });
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Large, CloseOnEscapeKey = true });
         if (await dialog.Result is not { Canceled: false }) return;
         await RolesChanged.InvokeAsync();
         Snackbar.Add("Role saved.", Severity.Success);

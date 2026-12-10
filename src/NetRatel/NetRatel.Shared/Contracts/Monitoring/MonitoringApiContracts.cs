@@ -72,7 +72,13 @@ public sealed record MonitoringClientPageDto(ImmutableArray<MonitoringClientDto>
 
 public sealed record MonitoringSeriesPageDto(ImmutableArray<MonitoringSeriesState> Items, string? NextCursor,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<MonitoringClientIdentityDto> ClientIdentities = default, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? MatchingCount = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ClientIdentitiesTruncated = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ClientIdentitiesTruncated = false)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<MonitoringOccurrenceCapabilities> OccurrenceCapabilities { get; init; }
+}
+
+public sealed record MonitoringOccurrenceCapabilities(Guid OccurrenceId, bool CanAcknowledge, bool CanClear, bool CanReadMetrics);
 public sealed record MonitoringEventPageDto(ImmutableArray<MonitoringEventIntent> Items, string? NextCursor,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<MonitoringClientIdentityDto> ClientIdentities = default, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<MonitoringHistoryAuditDto> Audits = default, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? MatchingCount = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ClientIdentitiesTruncated = false);

@@ -414,6 +414,8 @@ builder.Services
         options.MapInboundClaims = false;
         options.IncludeErrorDetails = builder.Environment.IsDevelopment();
         options.Events.OnMessageReceived = FileBrowserOidcAuthentication.ReadTokenAsync;
+        options.Events.OnTokenValidated = context => context.HttpContext.RequestServices
+            .GetRequiredService<NetRatel.API.Security.Local.OidcUserProfile>().EnrichAsync(context);
     })
     .AddJwtBearer("System", options =>
     {
@@ -923,6 +925,9 @@ builder.Services.AddScoped<INetRatelExternalServiceCallbackClient, NetRatelExter
 builder.Services.Configure<M2MOptions>(builder.Configuration.GetSection("M2M"));
 builder.Services.AddSingleton<IClientCredentialsTokenService, ClientCredentialsTokenService>();
 builder.Services.AddHttpClient("oidc"); // discovery & token requests
+builder.Services.AddHttpClient("oidc-profile").ConfigurePrimaryHttpMessageHandler(() =>
+    new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddSingleton<NetRatel.API.Security.Local.OidcUserProfile>();
 
 // Dedicated M2M JWT bearer scheme (audience-scoped)
 builder.Services.AddAuthentication()

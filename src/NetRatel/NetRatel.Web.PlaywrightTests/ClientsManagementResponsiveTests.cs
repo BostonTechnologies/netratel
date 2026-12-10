@@ -1966,10 +1966,13 @@ internal sealed class FixtureBrandingApiService : IDeploymentBrandingApiService
     public Task<BrandingAssetUploadResult> UploadAsync(string slot, IBrowserFile file, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 }
 
-internal sealed class FixtureAccessAdministrationApiService : IAccessAdministrationApiService
+internal sealed class FixtureAccessAdministrationApiService(bool restricted = false) : IAccessAdministrationApiService
 {
     public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
-        Task.FromResult(new EffectiveAccessSummaryDto("fixture-operator", true, ["*" ]));
+        Task.FromResult(restricted
+            ? new EffectiveAccessSummaryDto("fixture-vendor", false, [], IsResourceScoped: true, CanReadSensors: false)
+            { Workspace = new(["clients"], true, false, false) }
+            : new EffectiveAccessSummaryDto("fixture-operator", true, ["*"]));
     public Task<IReadOnlyList<AccessTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AccessTenantDto>>([]);
     public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AccessRoleDto>>([]);
     public Task<IReadOnlyList<LocalUserAccessDto>> GetUsersAsync(int? tenantId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<LocalUserAccessDto>>([]);
@@ -2311,6 +2314,7 @@ internal sealed class ClientDirectoryFixtureData
 
     public bool EnableTerminalSession { get; set; }
     public bool EnableManagedDesktop { get; set; }
+    public bool RestrictedFleet { get; set; }
     public int TerminalCloses => Volatile.Read(ref _terminalCloses);
 
     public int RequestCount
@@ -2381,10 +2385,15 @@ internal sealed class ClientDirectoryFixtureData
                         null, null, [], "gateway", "unobserved", false, 12, null, "NetRatel")
                 };
 
+            if (RestrictedFleet && entries.Length > 0)
+            {
+                entries[0] = entries[0] with { Actions = new(true, false, false, false, false, false, false) };
+                entries[1] = entries[1] with { Actions = new(false, true, false, false, false, false, false) };
+            }
             return Json(HttpStatusCode.OK, new ClientPresenceListDto("Akka", 12, entries));
         }
 
-        if (request.RequestUri?.AbsolutePath == "/api/v2/agent-telemetry")
+        if (request.RequestUri?.AbsolutePath == (RestrictedFleet ? "/api/v2/agent-telemetry/fleet" : "/api/v2/agent-telemetry"))
         {
             return Json(HttpStatusCode.OK, new[]
             {
@@ -2395,6 +2404,13 @@ internal sealed class ClientDirectoryFixtureData
                     new GatewayTelemetryTransportHealth(3600, "0.4.101", "Linux", DateTimeOffset.UtcNow), "gateway", true)
             });
         }
+
+        if (RestrictedFleet && request.RequestUri?.AbsolutePath == "/api/v1/global-search/capabilities")
+            return Json(HttpStatusCode.OK, new NetRatel.Shared.Contracts.Access.WorkspaceReadCapabilities(["clients"], true, false, false));
+
+        if (RestrictedFleet && request.RequestUri?.AbsolutePath == "/api/v1/global-search/clients")
+            return Json(HttpStatusCode.OK, new PagedResult<GlobalSearchAgentDto>(
+                [new(3, OnlineAgentId, "gateway-agent-01", "gateway-agent-01", "NetRatel", "Linux", "0.4.101", true)], 1, 6, 1));
 
         if (request.RequestUri?.AbsolutePath.EndsWith("/telemetry", StringComparison.Ordinal) == true)
             return new HttpResponseMessage(HttpStatusCode.NotFound);

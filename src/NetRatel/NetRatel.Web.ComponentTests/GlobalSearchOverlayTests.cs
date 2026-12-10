@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor.Services;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Web.Components.Layout;
 using NetRatel.Web.Components.Pages;
 using NetRatel.Web.Services.Search;
@@ -89,6 +90,8 @@ public sealed class GlobalSearchOverlayTests : AsyncBunitContext
         public Func<string?, CancellationToken, Task<GlobalSearchGroup>> Read { get; set; } = (_, _) => Task.FromResult(Result("Alert", "/monitoring?tenantId=7&alert=selected"));
         public Task<IReadOnlyList<GlobalSearchGroup>> SearchAsync(string? query, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<GlobalSearchGroup>>([new("alerts", "Monitoring alerts", "", "/monitoring", [])]);
+        public Task<WorkspaceReadCapabilities?> GetCapabilitiesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<WorkspaceReadCapabilities?>(new(["alerts", "investigations"], true, true, true));
         public async IAsyncEnumerable<GlobalSearchGroup> SearchIncrementalAsync(string? query, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         { yield return await Read(query, cancellationToken); }
     }

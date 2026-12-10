@@ -119,9 +119,8 @@
         }
         if (Open && !_wasOpen)
         {
-            _query = string.Empty;
-            _groups = await SearchService.SearchAsync(null);
             _wasOpen = true;
+            await OnQueryChangedAsync(string.Empty);
             _ = FocusInputAsync();
         }
         else if (!Open)
@@ -148,29 +147,26 @@
         _searchCts?.Dispose();
         _searchCts = new CancellationTokenSource();
         var token = _searchCts.Token;
-
-        if (string.IsNullOrWhiteSpace(_query))
-        {
-            _isLoading = false;
-            var empty = await SearchService.SearchAsync(null, token);
-            if (!token.IsCancellationRequested && generation == _generation) _groups = empty;
-            return;
-        }
-
-        _groups = _groups.Select(group => group with
-        { Results = [], ContinueHref = null, TotalCount = null, IsLoading = true, TimedOut = false }).ToArray();
+        _groups = [];
         _isLoading = true;
         StateHasChanged();
 
         try
         {
-            await Task.Delay(250, token);
-            var groups = _groups.ToDictionary(group => group.Key, StringComparer.Ordinal);
-            await foreach (var group in SearchService.SearchIncrementalAsync(_query, token))
+            if (!string.IsNullOrWhiteSpace(value)) await Task.Delay(250, token);
+            var groups = new Dictionary<string, GlobalSearchGroup>(StringComparer.Ordinal);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                var empty = await SearchService.SearchAsync(null, token);
+                if (!token.IsCancellationRequested && generation == _generation && Open) _groups = empty;
+                return;
+            }
+            await foreach (var group in SearchService.SearchIncrementalAsync(value, token))
             {
                 if (token.IsCancellationRequested || generation != _generation || !Open) return;
-                groups[group.Key] = group;
-                _groups = _groups.Select(existing => groups.TryGetValue(existing.Key, out var updated) ? updated : existing).ToList();
+                if (group.Suppressed) groups.Remove(group.Key);
+                else groups[group.Key] = group;
+                _groups = groups.Values.ToArray();
                 StateHasChanged();
             }
         }

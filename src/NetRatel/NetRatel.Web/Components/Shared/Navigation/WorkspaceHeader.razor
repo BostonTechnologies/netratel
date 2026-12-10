@@ -46,12 +46,19 @@
     };
     private string Title => Definition.Title;
     private string TabStripId => Definition.TabStripId;
-    private IEnumerable<(string Route, string Label)> Tabs => Access is { IsResourceScoped: true }
-        ? Definition.Tabs.Where(tab => tab.Route == ActiveTab ||
-            tab.Route == "/clients" && Access.CanReadFleet ||
-            tab.Route == "/monitoring" && Access.CanReadMonitoring ||
-            tab.Route == "/sensors" && Access.CanReadSensors)
-        : Definition.Tabs;
+    private IEnumerable<(string Route, string Label)> Tabs => Access is null || Access.IsInstanceAdministrator
+        ? Definition.Tabs
+        : Definition.Tabs.Where(tab => tab.Route switch
+        {
+            "/clients" => Access.Workspace?.SearchSections.Contains("clients") == true,
+            "/tenants" => Access.Workspace?.TenantMetricsAdministration == true,
+            "/software-inventory" or "/ai/chat" or "/ai/ops" or "/ai/prompts" => Access.Workspace?.SearchSections.Contains("investigations") == true,
+            "/tasks/new" or "/tasks/history" => Access.Workspace?.SearchSections.Contains("tasks") == true,
+            "/monitoring" => Access.Workspace?.Monitoring == true,
+            "/sensors" => Access.Workspace?.Sensors == true,
+            "/flows" => Access.Workspace?.SearchSections.Contains("flows") == true,
+            _ => false
+        });
     private string? ActiveTab => WorkspaceNavigation.TabFor(new Uri(Navigation.Uri).AbsolutePath);
     private int ContextTenant => RequestedTenantId ?? TenantId;
 

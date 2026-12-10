@@ -69,6 +69,16 @@ public static class ClientPresentationFormatting
         ? "waiting"
         : Age(nowUtc - value.Value);
 
+    public static string TelemetryStatus(ClientPresentationModel client, DateTimeOffset nowUtc)
+    {
+        if (client.Actions?.Telemetry == false) return "Restricted";
+        if (client.TelemetryUnavailable) return "Unavailable";
+        if (client.Telemetry is not { } sample) return client.Online ? "Waiting for a sample" : "Unavailable while offline";
+        var age = TelemetryAge(sample.ReceivedAtUtc, nowUtc);
+        return !client.Online || nowUtc - sample.ReceivedAtUtc > TimeSpan.FromSeconds(45)
+            ? $"Stale · {age}" : $"Live · {age}";
+    }
+
     public static string Percent(double? value) => value is null ? "n/a" : $"{value.Value:0.0}%";
 
     public static string Memory(GatewayTelemetryMemory? memory) => memory is null
@@ -82,6 +92,8 @@ public static class ClientPresentationFormatting
     public static string Disk(GatewayTelemetryDisk? disk) => disk is null
         ? "n/a"
         : $"{disk.Scope} {Percent(disk.UsagePercent)}";
+
+    public static string DiskCapacity(GatewayTelemetryDisk disk) => $"{disk.UsedGb:0.#} of {disk.TotalGb:0.#} GB used";
 
     public static string ShellLabel(string shell) => shell.ToLowerInvariant() switch
     {

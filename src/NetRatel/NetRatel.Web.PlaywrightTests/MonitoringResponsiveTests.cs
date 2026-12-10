@@ -601,6 +601,7 @@ internal sealed class FixtureMonitoringApi : IMonitoringApiService
     public int Writes { get; private set; }
     public bool PagingDataset { get; set; }
     public bool AllowMonitoring { get; set; } = true;
+    public Func<int, CancellationToken, Task<MonitoringPermissionsDto>>? ReadPermissions { get; set; }
     public bool ManagementDataset { get; set; }
     public Guid PagingAgent => _estate[260].AgentId;
     public List<MonitoringQueryDto> QueryReads { get; } = [];
@@ -648,7 +649,8 @@ internal sealed class FixtureMonitoringApi : IMonitoringApiService
     }
     public Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken token = default) =>
         Task.FromResult<IReadOnlyList<MonitoringTenantDto>>(AllowMonitoring ? [new(1, "SQL tenant"), new(2, "Other tenant")] : []);
-    public Task<MonitoringPermissionsDto> GetPermissionsAsync(int tenantId, CancellationToken token = default) => Task.FromResult(new MonitoringPermissionsDto(tenantId, true, true, true, true, true, true));
+    public Task<MonitoringPermissionsDto> GetPermissionsAsync(int tenantId, CancellationToken token = default) =>
+        ReadPermissions?.Invoke(tenantId, token) ?? Task.FromResult(new MonitoringPermissionsDto(tenantId, true, true, true, true, true, true));
     private static readonly MetricCollectionStatus MetricStatus =
         new(false, null, null, null, null, null, 2, 1000, 10000, 0, 0, null, 0, 0, 0, null, null);
     public Task<MetricHistorySettings> GetMetricsSettingsAsync(int tenantId, Guid? agentId = null, CancellationToken token = default) =>

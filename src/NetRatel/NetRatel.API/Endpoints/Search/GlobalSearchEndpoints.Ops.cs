@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Services.AgentDirectory;
 using NetRatel.API.Services.Monitoring;
+using NetRatel.API.Services.Search;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts;
@@ -20,13 +21,12 @@ public static partial class GlobalSearchEndpoints
         ClaimsPrincipal principal, [FromServices] DatabaseCommandMetricsInterceptor metrics, [FromServices] ILoggerFactory log,
         [FromQuery] string? q, [FromQuery] int pageSize = 6, [FromQuery] int page = 1, CancellationToken ct = default)
     {
-        var ids = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.MonitoringRead, ct);
+        var allowed = await SearchAlertAccess.ReadAsync(principal, access, ct);
         var term = NormalizeOpsTerm(q); var take = NormalizePageSize(pageSize);
+        if (!allowed.CanSearch) return Results.Ok(new PagedResult<GlobalSearchAlertDto>([], Math.Clamp(page, 1, 4000), take, 0));
         metrics.Reset(); var started = Stopwatch.GetTimestamp();
-        var rows = await BuildAlertQuery(db, term, ids).Skip(OpsOffset(page, take)).Take(take).ToListAsync(ct);
+        var rows = await BuildAlertQuery(db, term, allowed.Wide, allowed).Skip(OpsOffset(page, take)).Take(take).ToListAsync(ct);
         var elapsed = Stopwatch.GetElapsedTime(started);
-        var current = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.MonitoringRead, ct);
-        rows = rows.Where(row => InScope(current, row.TenantId)).Select(row => row with { TenantName = Bound(row.TenantName, 160) ?? "", Resource = Bound(row.Resource, 160) ?? "" }).ToList();
         LogSearch(log, metrics, "alerts", term, rows.Count, rows.Count, started, elapsed, TimeSpan.Zero);
         return Results.Ok(new PagedResult<GlobalSearchAlertDto>(rows, Math.Clamp(page, 1, 4000), take, rows.Count));
     }
@@ -52,14 +52,20 @@ public static partial class GlobalSearchEndpoints
     {
         var ids = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.TelemetryRead, ct);
         var alertIds = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.MonitoringRead, ct);
+        var flowIds = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.FlowRead, ct);
         var term = NormalizeOpsTerm(q); var take = NormalizePageSize(pageSize);
         metrics.Reset(); var started = Stopwatch.GetTimestamp();
-        var rows = await BuildInvestigationQuery(db, term, ids, alertIds).Skip(OpsOffset(page, take)).Take(take).ToListAsync(ct);
+        var rows = await BuildInvestigationQuery(db, term, ids, alertIds, flowIds).Skip(OpsOffset(page, take)).Take(take).ToListAsync(ct);
         var elapsed = Stopwatch.GetElapsedTime(started);
         var current = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.TelemetryRead, ct);
         var currentAlerts = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.MonitoringRead, ct);
+        var currentFlows = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.FlowRead, ct);
         rows = rows.Where(row => InScope(current, row.TenantId) && (row.OccurrenceId is null || InScope(currentAlerts, row.TenantId)))
-            .Select(row => row with { TenantName = Bound(row.TenantName, 160) ?? "", ClientContext = Bound(row.ClientContext, 160) }).ToList();
+            .Select(row => row with
+            {
+                TenantName = Bound(row.TenantName, 160) ?? "", ClientContext = Bound(row.ClientContext, 160),
+                FlowRunId = InScope(currentFlows, row.TenantId) ? row.FlowRunId : null
+            }).ToList();
         LogSearch(log, metrics, "investigations", term, rows.Count, rows.Count, started, elapsed, TimeSpan.Zero);
         return Results.Ok(new PagedResult<GlobalSearchInvestigationDto>(rows, Math.Clamp(page, 1, 4000), take, rows.Count));
     }
@@ -91,7 +97,7 @@ public static partial class GlobalSearchEndpoints
     }
 
     internal static IQueryable<GlobalSearchInvestigationDto> BuildInvestigationQuery(OrchestratorDbContext db, string? term,
-        int[]? ids = null, int[]? alertIds = null)
+        int[]? ids = null, int[]? alertIds = null, int[]? flowTenants = null)
     {
         var investigations = db.AiInvestigations.AsNoTracking();
         if (ids is not null) investigations = investigations.Where(row => ids.Contains(row.TenantId));
@@ -105,12 +111,16 @@ public static partial class GlobalSearchEndpoints
             var matchingAgents = db.Database.IsNpgsql() ? MatchingOpsAgents(db, like, ids) : null;
             query = db.Database.IsNpgsql()
                 ? query.Where(row => EF.Functions.ILike(row.Investigation.Title, like) || EF.Functions.ILike(row.TenantName, like) ||
-                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id || row.Investigation.FlowRunId == id)) || (hasState && row.Investigation.State == state) ||
+                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id ||
+                        row.Investigation.FlowRunId == id && (flowTenants == null || flowTenants.Contains(row.Investigation.TenantId)))) ||
+                    (hasState && row.Investigation.State == state) ||
                     db.Agents.Any(agent => agent.TenantId == row.Investigation.TenantId && row.Investigation.AgentIds.Contains(agent.Id) &&
                         ((agent.FriendlyName != null && EF.Functions.ILike(agent.FriendlyName, like)) || (agent.Name != null && EF.Functions.ILike(agent.Name, like)) ||
                          agent.Tags.Any(tag => EF.Functions.ILike(tag, like)) || matchingAgents!.Contains(agent.Id))))
                 : query.Where(row => row.Investigation.Title.ToUpper().Contains(term.ToUpper()) || row.TenantName.ToUpper().Contains(term.ToUpper()) ||
-                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id || row.Investigation.FlowRunId == id)) || (hasState && row.Investigation.State == state) ||
+                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id ||
+                        row.Investigation.FlowRunId == id && (flowTenants == null || flowTenants.Contains(row.Investigation.TenantId)))) ||
+                    (hasState && row.Investigation.State == state) ||
                     db.Agents.Any(agent => agent.TenantId == row.Investigation.TenantId && row.Investigation.AgentIds.Contains(agent.Id) &&
                         ((agent.FriendlyName != null && agent.FriendlyName.ToUpper().Contains(term.ToUpper())) || (agent.Name != null && agent.Name.ToUpper().Contains(term.ToUpper())) ||
                          agent.Tags.Any(tag => tag.ToUpper().Contains(term.ToUpper())) || DeviceMetadataMatches(agent.DeviceInfoJson, term))));
@@ -120,11 +130,13 @@ public static partial class GlobalSearchEndpoints
                 row.TenantName.Length > 160 ? row.TenantName.Substring(0, 160) : row.TenantName,
                 row.Investigation.State.ToString(), db.Agents.Where(agent => agent.TenantId == row.Investigation.TenantId && row.Investigation.AgentIds.Contains(agent.Id))
                     .OrderBy(agent => agent.Id).Select(agent => (agent.FriendlyName ?? agent.Name ?? "").Substring(0,
-                        Math.Min(160, (agent.FriendlyName ?? agent.Name ?? "").Length))).FirstOrDefault(), row.Investigation.OccurrenceId, row.Investigation.FlowRunId,
+                        Math.Min(160, (agent.FriendlyName ?? agent.Name ?? "").Length))).FirstOrDefault(), row.Investigation.OccurrenceId,
+                flowTenants == null || flowTenants.Contains(row.Investigation.TenantId) ? row.Investigation.FlowRunId : null,
                 row.Investigation.AgentIds.Length == 0));
     }
 
-    internal static IQueryable<GlobalSearchAlertDto> BuildAlertQuery(OrchestratorDbContext db, string? term, int[]? ids = null)
+    internal static IQueryable<GlobalSearchAlertDto> BuildAlertQuery(OrchestratorDbContext db, string? term, int[]? ids = null,
+        SearchAlertAccess? grants = null)
     {
         if (!db.Database.IsNpgsql())
         {
@@ -150,27 +162,56 @@ public static partial class GlobalSearchEndpoints
         // Read only named presentation fields from the immutable snapshot. Execution
         // principal/credential IDs and arbitrary JSON values are never searchable.
         var unrestricted = ids is null; var scope = ids ?? []; var noTerm = term is null; var like = OpsLike(term ?? "");
+        var scoped = grants is null ? "[]" : JsonSerializer.Serialize(
+            Rows(grants.ActiveClients, sensor: false, history: false).Concat(Rows(grants.HistoryClients, sensor: false, history: true))
+                .Concat(Rows(grants.ActiveSensors, sensor: true, history: false)).Concat(Rows(grants.HistorySensors, sensor: true, history: true)));
         return db.Database.SqlQuery<GlobalSearchAlertDto>($"""
             SELECT o."OccurrenceId", o."TenantId", left(coalesce(o."OccurrenceJson" -> 'PinnedRule' ->> 'Name', 'Monitoring alert'), 200) AS "Title",
-                left(t."Name", 160) AS "TenantName", left(coalesce(a."FriendlyName", o."OccurrenceJson" -> 'ClientIdentity' ->> 'DisplayName', a."Name", 'Monitored clients'), 160) AS "ClientName",
+                left(t."Name", 160) AS "TenantName",
+                left(CASE WHEN p."SensorId" IS NOT NULL THEN p."Name" ELSE
+                    coalesce(a."FriendlyName", o."OccurrenceJson" -> 'ClientIdentity' ->> 'DisplayName', a."Name", 'Monitored clients') END, 160) AS "ClientName",
                 left(o."ResourceKey", 160) AS "Resource", CASE o."OccurrenceJson" -> 'PinnedRule' ->> 'Severity' WHEN '0' THEN 'Information' WHEN '1' THEN 'Warning' WHEN '2' THEN 'Critical' ELSE 'Unknown' END AS "Severity",
                 CASE WHEN o."EndedAtUtc" IS NOT NULL THEN 'Closed' WHEN s."Phase" = 3 THEN 'Recovering' ELSE 'Firing' END AS "State"
             FROM "MonitoringOccurrences" o JOIN "Tenants" t ON t."Id" = o."TenantId"
-            LEFT JOIN "Agents" a ON a."TenantId" = o."TenantId" AND a."Id" = o."AgentId"
+            LEFT JOIN "Agents" a ON a."TenantId" = o."TenantId" AND a."Id" = o."AgentId" AND o."ResourceKey" NOT LIKE 'sensor:%'
+            LEFT JOIN "Sensors" p ON p."TenantId" = o."TenantId" AND p."SensorId" = o."RuleId" AND p."RetiredAtUtc" IS NULL
+                AND o."ResourceKey" LIKE 'sensor:%'
             LEFT JOIN "MonitoringSeries" s ON s."TenantId" = o."TenantId" AND s."RuleId" = o."RuleId" AND s."AgentId" = o."AgentId" AND s."ResourceKey" = o."ResourceKey" AND s."ActiveOccurrenceId" = o."OccurrenceId"
-            WHERE o."ResourceKey" NOT LIKE 'sensor:%' AND ({unrestricted} OR o."TenantId" = ANY({scope})) AND ({noTerm} OR
+            WHERE t."DeletedAtUtc" IS NULL AND (
+                (o."ResourceKey" NOT LIKE 'sensor:%' AND ({unrestricted} OR o."TenantId" = ANY({scope})))
+                OR EXISTS (
+                    SELECT 1 FROM jsonb_to_recordset({scoped}::jsonb) AS grant_scope("TenantId" int, "ResourceId" uuid, "Sensor" bool, "History" bool)
+                    WHERE (grant_scope."TenantId" IS NULL OR grant_scope."TenantId"=o."TenantId")
+                        AND grant_scope."History" = (o."EndedAtUtc" IS NOT NULL)
+                        AND (
+                            (grant_scope."Sensor" AND p."SensorId" IS NOT NULL
+                                AND (grant_scope."ResourceId" IS NULL OR grant_scope."ResourceId"=p."SensorId"))
+                            OR (NOT grant_scope."Sensor" AND a."Id" IS NOT NULL AND a."DeletedAtUtc" IS NULL
+                                AND a."RevokedAtUtc" IS NULL AND a."SupersededAtUtc" IS NULL
+                                AND (grant_scope."ResourceId" IS NULL OR grant_scope."ResourceId"=a."Id"))
+                        )
+                )
+            ) AND ({noTerm} OR
                 o."OccurrenceJson" -> 'PinnedRule' ->> 'Name' ILIKE {like} OR t."Name" ILIKE {like} OR o."ResourceKey" ILIKE {like} OR o."OccurrenceId"::text ILIKE {like} OR
-                a."FriendlyName" ILIKE {like} OR a."Name" ILIKE {like} OR
+                a."FriendlyName" ILIKE {like} OR a."Name" ILIKE {like} OR p."Name" ILIKE {like} OR
                 (CASE WHEN jsonb_typeof((CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) -> 'hostName') = 'string' THEN (CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) ->> 'hostName' END) ILIKE {like} OR
                 (CASE WHEN jsonb_typeof((CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) -> 'reportedAddress') = 'string' THEN (CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) ->> 'reportedAddress' END) ILIKE {like} OR
                 (CASE WHEN jsonb_typeof((CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) -> 'ipAddress') = 'string' THEN (CASE WHEN a."DeviceInfoJson" IS JSON OBJECT THEN a."DeviceInfoJson"::jsonb ELSE 'null'::jsonb END) ->> 'ipAddress' END) ILIKE {like} OR
-                o."OccurrenceJson" -> 'ClientIdentity' ->> 'DisplayName' ILIKE {like} OR o."OccurrenceJson" -> 'ClientIdentity' ->> 'Hostname' ILIKE {like} OR o."OccurrenceJson" -> 'ClientIdentity' ->> 'ReportedAddress' ILIKE {like} OR
+                (p."SensorId" IS NULL AND (o."OccurrenceJson" -> 'ClientIdentity' ->> 'DisplayName' ILIKE {like}
+                    OR o."OccurrenceJson" -> 'ClientIdentity' ->> 'Hostname' ILIKE {like} OR o."OccurrenceJson" -> 'ClientIdentity' ->> 'ReportedAddress' ILIKE {like})) OR
                 EXISTS (SELECT 1 FROM unnest(a."Tags") tag WHERE tag ILIKE {like}) OR
                 CASE o."OccurrenceJson" -> 'PinnedRule' ->> 'Severity' WHEN '0' THEN 'Information' WHEN '1' THEN 'Warning' WHEN '2' THEN 'Critical' ELSE 'Unknown' END ILIKE {like} OR
                 CASE WHEN o."EndedAtUtc" IS NOT NULL THEN 'Closed' WHEN s."Phase" = 3 THEN 'Recovering' ELSE 'Firing' END ILIKE {like})
             ORDER BY o."RaisedAtUtc" DESC, o."OccurrenceId"
             """);
     }
+
+    private static IEnumerable<SearchAlertGrant> Rows(AuthorizedTenantResources[]? grants, bool sensor, bool history) =>
+        grants is null ? [new(null, null, sensor, history)] : grants.SelectMany(grant => grant.ResourceIds is null
+            ? [new SearchAlertGrant(grant.TenantId, null, sensor, history)]
+            : grant.ResourceIds.Select(id => new SearchAlertGrant(grant.TenantId, id, sensor, history)));
+
+    private sealed record SearchAlertGrant(int? TenantId, Guid? ResourceId, bool Sensor, bool History);
 
     private static IQueryable<Guid> MatchingOpsAgents(OrchestratorDbContext db, string like, int[]? ids)
     {

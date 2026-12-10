@@ -4,39 +4,50 @@
 @inject NavigationManager NavigationManager
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject NetRatel.Web.Services.Access.IAccessAdministrationApiService AccessApi
-@inject NetRatel.Web.Services.Flows.IFlowApiService FlowApi
-@inject IServiceProvider Services
+@inject ILogger<NavMenu> Logger
 
 <nav class="netratel-nav" aria-label="Primary navigation">
 <MudNavMenu>
     <AuthorizeView Context="outerAuthState">
         <Authorized Context="outerAuthState">
-            @if (access is { IsResourceScoped: false })
+            @if (CanReadDashboard || HasOrchestration || Has("scripts"))
             {
             <div class="nav-section-heading"><span>Command</span></div>
+            }
+            @if (CanReadDashboard)
+            {
             <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Dashboard" aria-label="Dashboard" title="Dashboard">Dashboard</MudNavLink>
+            }
 
+            @if (HasOrchestration)
+            {
             <MudNavGroup Title="Orchestration" UserAttributes="@(Disclosure("Orchestration"))" @bind-Expanded="orchestrationExpanded" Icon="@Icons.Material.Filled.Workspaces">
-                <MudNavLink Href="/jobs" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Work" aria-label="Jobs" title="Jobs">Jobs</MudNavLink>
-                <MudNavLink Href="/requests" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Stream" aria-label="Requests" title="Requests">Requests</MudNavLink>
-                <MudNavLink Href="@TasksHref" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.TaskAlt" aria-label="Tasks" title="Tasks">Tasks</MudNavLink>
-                <MudNavLink Href="@AiOpsHref" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ChatBubbleOutline" aria-label="AI Ops" title="AI Ops">AI Ops</MudNavLink>
+                @if (Has("jobs")) { <MudNavLink Href="/jobs" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Work" aria-label="Jobs" title="Jobs">Jobs</MudNavLink> }
+                @if (Has("requests")) { <MudNavLink Href="/requests" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Stream" aria-label="Requests" title="Requests">Requests</MudNavLink> }
+                @if (Has("tasks")) { <MudNavLink Href="@TasksHref" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.TaskAlt" aria-label="Tasks" title="Tasks">Tasks</MudNavLink> }
+                @if (Has("investigations")) { <MudNavLink Href="@AiOpsHref" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ChatBubbleOutline" aria-label="AI Ops" title="AI Ops">AI Ops</MudNavLink> }
             </MudNavGroup>
+            }
 
+            @if (Has("scripts"))
+            {
             <MudNavLink Href="/scriptlibrary" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Code" aria-label="Script Library" title="Script Library">Script Library</MudNavLink>
             }
 
-            @if (access?.CanReadFleet == true)
+            @if (Has("clients"))
             {
             <MudNavLink Href="@FleetHref" Match="@FleetMatch" Icon="@Icons.Material.Filled.Devices" aria-label="Fleet" title="Fleet">Fleet</MudNavLink>
             }
 
-            @if (access is { IsResourceScoped: false })
+            @if (CanReadNotifications || CanReadMonitoring || Has("flows") || CanReadSensors)
             {
             <div class="nav-section-heading"><span>Signals</span></div>
+            }
+            @if (CanReadNotifications)
+            {
             <MudNavLink Href="/notifications" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Notifications" aria-label="Notifications" title="Notifications">Notifications</MudNavLink>
             }
-            @if (canReadMonitoring || canReadFlows || canReadSensors)
+            @if (CanReadMonitoring || Has("flows") || CanReadSensors)
             {
                 <MudNavLink Href="@MonitoringHref" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.MonitorHeart" aria-label="Monitoring" title="Monitoring">Monitoring</MudNavLink>
             }
@@ -86,26 +97,31 @@
 </nav>
 
 @code {
-    [Parameter] public EventCallback<EffectiveAccessSummaryDto> AccessLoaded { get; set; }
+    [Parameter] public EventCallback<EffectiveAccessSummaryDto?> AccessLoaded { get; set; }
     private EffectiveAccessSummaryDto? access;
     private string? currentUrl;
     private string? userName;
     private bool canAdministerAccess;
     private bool canAdministerBranding;
     private bool canAdministerPolicies;
-    private bool canReadFlows;
-    private bool canReadMonitoring;
-    private bool canReadSensors;
+    private long _generation;
     private bool orchestrationExpanded = true;
     private bool adminExpanded;
+    private bool CanReadDashboard => access?.Workspace?.Dashboard ?? access?.IsInstanceAdministrator == true;
+    private bool CanReadMonitoring => access?.Workspace?.Monitoring ?? access?.IsInstanceAdministrator == true;
+    private bool CanReadSensors => access?.Workspace?.Sensors ?? access?.IsInstanceAdministrator == true;
+    private bool CanReadNotifications => access?.Workspace?.Notifications ?? access?.IsInstanceAdministrator == true;
+    private bool HasOrchestration => Has("jobs") || Has("requests") || Has("tasks") || Has("investigations");
+    private bool Has(string section) => access?.Workspace?.SearchSections.Contains(section, StringComparer.Ordinal) ??
+        access?.IsInstanceAdministrator == true;
 
     private string CurrentPath => (currentUrl ?? string.Empty).Split('?', '#')[0].TrimEnd('/');
     private string MonitoringHref => ActiveWorkspaceTab switch
     {
-        "/sensors" when canReadSensors => "/sensors",
-        "/flows" when canReadFlows => "/flows",
-        _ when canReadMonitoring => "/monitoring",
-        _ when canReadFlows => "/flows",
+        "/sensors" when CanReadSensors => "/sensors",
+        "/flows" when Has("flows") => "/flows",
+        _ when CanReadMonitoring => "/monitoring",
+        _ when Has("flows") => "/flows",
         _ => "/sensors"
     };
     private string AiOpsHref => IsRouteBranch(CurrentPath, "ai") ? "/" + CurrentPath : "/ai/chat";
@@ -125,36 +141,41 @@
         currentUrl = NavigationManager.ToBaseRelativePath(NavigationManager.Uri);
         ExpandActiveGroup();
         NavigationManager.LocationChanged += OnLocationChanged;
-
-        var authState = await AuthenticationStateProvider.GetAuthenticationStateAsync();
-        userName = authState.User.Identity?.Name;
-        if (authState.User.Identity?.IsAuthenticated == true)
-        {
-            try { canReadFlows = (await FlowApi.GetTenantsAsync()).Count > 0; }
-            catch (HttpRequestException) { canReadFlows = false; }
-            try
-            {
-                var sensors = Services.GetService<NetRatel.Web.Services.Monitoring.SensorApiClient>();
-                canReadSensors = sensors is not null && (await sensors.TenantsAsync()).Length > 0;
-            }
-            catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException) { canReadSensors = false; }
-            try
-            {
-                access = await AccessApi.GetSelfAsync();
-                canAdministerBranding = access.IsInstanceAdministrator;
-                canAdministerPolicies = access.IsInstanceAdministrator || access.Permissions.Contains("mcp.policy.admin");
-                canAdministerAccess = access.IsInstanceAdministrator || (await AccessApi.GetTenantsAsync()).Count > 0;
-            }
-            catch (HttpRequestException)
-            {
-                canAdministerAccess = canAdministerBranding;
-            }
-        }
-        try { var monitoring = Services.GetService<NetRatel.Web.Services.Monitoring.IMonitoringApiService>(); canReadMonitoring = authState.User.Identity?.IsAuthenticated == true && monitoring is not null && (await monitoring.GetTenantsAsync()).Count > 0; }
-        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException) { canReadMonitoring = false; }
-        if (access is not null)
-            await AccessLoaded.InvokeAsync(access with { CanReadMonitoring = canReadMonitoring, CanReadSensors = canReadSensors });
+        AuthenticationStateProvider.AuthenticationStateChanged += AuthenticationChanged;
+        await LoadAccessAsync(AuthenticationStateProvider.GetAuthenticationStateAsync());
     }
+
+    private async Task LoadAccessAsync(Task<AuthenticationState> pending)
+    {
+        var generation = ++_generation;
+        access = null;
+        canAdministerAccess = canAdministerBranding = canAdministerPolicies = false;
+        await AccessLoaded.InvokeAsync(null);
+        var authState = await pending;
+        if (generation != _generation) return;
+        userName = authState.User.Identity?.Name;
+        if (authState.User.Identity?.IsAuthenticated != true) return;
+        try
+        {
+            var current = await AccessApi.GetSelfAsync();
+            if (generation != _generation) return;
+            access = current;
+            canAdministerBranding = current.IsInstanceAdministrator;
+            canAdministerPolicies = current.IsInstanceAdministrator || current.Permissions.Contains("mcp.policy.admin");
+            canAdministerAccess = current.Workspace?.AccessAdministration ?? current.IsInstanceAdministrator;
+            await AccessLoaded.InvokeAsync(current with { CanReadMonitoring = CanReadMonitoring, CanReadSensors = CanReadSensors });
+        }
+        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException or NetRatel.Web.Services.Authentication.ReauthRequiredException)
+        {
+            Logger.LogDebug("Navigation capabilities are unavailable ({FailureType}).", error.GetType().Name);
+        }
+    }
+
+    private void AuthenticationChanged(Task<AuthenticationState> pending) => _ = InvokeAsync(async () =>
+    {
+        await LoadAccessAsync(pending);
+        StateHasChanged();
+    });
 
     private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
     {
@@ -182,5 +203,7 @@
     public void Dispose()
     {
         NavigationManager.LocationChanged -= OnLocationChanged;
+        AuthenticationStateProvider.AuthenticationStateChanged -= AuthenticationChanged;
+        ++_generation;
     }
 }

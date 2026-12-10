@@ -49,27 +49,6 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
-      - name: Validate release scripts and workflow contracts
-        run: python3 tools/ci/test-release-validation.py
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-      - name: Verify and audit the shipped viewers
-        run: |
-          npm --prefix tools/viewer-assets ci --ignore-scripts --omit=optional --no-audit
-          npm --prefix tools/viewer-assets audit --omit=optional
-          npm --prefix tools/viewer-assets run verify-assets
-          node --test tools/ci/tests/file-browser-transfer-lifecycle.js
-
-  dotnet:
-    name: .NET build and tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
-        with:
-          global-json-file: global.json
       - name: Enforce full-tree Slopwatch source policy
         run: python3 tools/ci/run-slopwatch.py --report-dir "$RUNNER_TEMP/slopwatch"
       - name: Retain Slopwatch results
@@ -97,6 +76,27 @@ jobs:
         run: tools/ci/validate-layout.sh
       - name: Validate PostgreSQL-only configuration
         run: bash tools/ci/check-postgresql-only.sh
+      - name: Validate release scripts and workflow contracts
+        run: python3 tools/ci/test-release-validation.py
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Verify and audit the shipped viewers
+        run: |
+          npm --prefix tools/viewer-assets ci --ignore-scripts --omit=optional --no-audit
+          npm --prefix tools/viewer-assets audit --omit=optional
+          npm --prefix tools/viewer-assets run verify-assets
+          node --test tools/ci/tests/file-browser-transfer-lifecycle.js
+
+  dotnet:
+    name: .NET build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
       - name: Restore solution
         run: dotnet restore NetRatel.sln -p:NuGetAudit=true -p:NuGetAuditMode=all '-p:WarningsAsErrors=NU1900%3BNU1901%3BNU1902%3BNU1903%3BNU1904%3BNU1905'
       - name: Build Release solution

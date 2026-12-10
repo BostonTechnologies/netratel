@@ -6,7 +6,11 @@ namespace NetRatel.Web.Services.Access;
 public partial interface IAccessAdministrationApiService
 {
     Task<IReadOnlyList<NetRatelPermissionDefinition>> GetPermissionCatalogAsync(int? tenantId) => Task.FromResult<IReadOnlyList<NetRatelPermissionDefinition>>([]);
+    async Task<AccessRoleDto?> GetRoleAsync(AccessRoleDto role, int? tenantId) =>
+        (await GetRolesAsync(tenantId)).SingleOrDefault(item => item.Id == role.Id);
     Task<AccessRoleImpactDto?> GetRoleImpactAsync(AccessRoleDto role) => throw new NotSupportedException();
+    Task<AccessRoleChangeImpact?> PreviewRoleChangeAsync(AccessRoleDto role, AccessRoleDraftDto draft, CancellationToken ct) =>
+        Task.FromResult<AccessRoleChangeImpact?>(null);
     Task SaveRoleAsync(AccessRoleDto? role, AccessRoleDraftDto draft) => throw new NotSupportedException();
     Task CloneRoleAsync(AccessRoleDto role, string name, int? tenantId) => throw new NotSupportedException();
     Task RetireRoleAsync(AccessRoleDto role, bool archive) => throw new NotSupportedException();
@@ -31,6 +35,16 @@ public sealed partial class AccessAdministrationApiService
 
     public Task<AccessRoleImpactDto?> GetRoleImpactAsync(AccessRoleDto role) =>
         Client.GetFromJsonAsync<AccessRoleImpactDto>($"{RolePath(role)}/impact{Query(role.TenantId)}");
+
+    public Task<AccessRoleDto?> GetRoleAsync(AccessRoleDto role, int? tenantId) =>
+        Client.GetFromJsonAsync<AccessRoleDto>($"{RolePath(role)}{Query(tenantId)}");
+
+    public async Task<AccessRoleChangeImpact?> PreviewRoleChangeAsync(AccessRoleDto role, AccessRoleDraftDto draft, CancellationToken ct)
+    {
+        using var response = await Client.PostAsJsonAsync($"{RolePath(role)}/impact", draft, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<AccessRoleChangeImpact>(cancellationToken: ct).ConfigureAwait(false);
+    }
 
     public Task SaveRoleAsync(AccessRoleDto? role, AccessRoleDraftDto draft) => role is null
         ? SendAsync(HttpMethod.Post, "/api/v2/access/roles", draft)

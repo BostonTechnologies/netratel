@@ -54,6 +54,7 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         Services.AddSingleton<IAccessAdministrationApiService>(access);
 
         var cut = Render<AccessAdministration>();
+        cut.FindAll("[role='tab']").Single(tab => tab.TextContent.Trim() == "Create user").Click();
         cut.WaitForAssertion(() => cut.Find("[data-testid='create-local-user']").Should().NotBeNull());
         cut.Find("[data-testid='local-user-display-name']").Change("Scoped operator");
         cut.Find("[data-testid='local-user-email']").Change("scoped@example.test");
@@ -94,7 +95,8 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         Services.AddSingleton<IAccessAdministrationApiService>(access);
 
         var cut = Render<AccessAdministration>();
-        cut.FindComponent<MudTextField<string>>().Find("input").Change("recipient@example.test");
+        cut.FindAll("[role='tab']").Single(tab => tab.TextContent.Trim() == "Create user").Click();
+        cut.Find("[data-testid='tenant-invitation-email']").Change("recipient@example.test");
         cut.FindAll("button").Single(button => button.TextContent.Trim() == "Create invitation").Click();
 
         cut.WaitForAssertion(() =>

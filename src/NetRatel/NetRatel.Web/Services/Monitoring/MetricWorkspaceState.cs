@@ -54,7 +54,7 @@ public sealed class MetricWorkspaceState(IMonitoringApiService api) : IDisposabl
         {
             var permissions = await api.GetPermissionsAsync(tenant, token);
             if (!Current()) return;
-            if (permissions.TenantId != tenant || !permissions.CanRead)
+            if (permissions.TenantId != tenant || !(permissions.CanReadMetrics ?? permissions.CanRead))
             {
                 LoseRead();
                 return;

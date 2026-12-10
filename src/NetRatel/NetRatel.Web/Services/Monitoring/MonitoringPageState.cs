@@ -79,10 +79,13 @@ public sealed class MonitoringPageState(IMonitoringApiService api) : IDisposable
     }
     private async Task ReadAsync(int tenantId, long generation, CancellationToken token)
     {
+        var rechecked = false;
         try
         {
             var permissions = await api.GetPermissionsAsync(tenantId, token);
             if (!IsCurrent(tenantId, generation)) return;
+            if (Snapshot?.Permissions != permissions) { Snapshot = null; _identities.Clear(); }
+            rechecked = true;
             var canReadAlerts = permissions.CanReadAlerts ?? permissions.CanRead;
             var canReadHistory = permissions.CanReadAlertHistory ?? permissions.CanRead;
             if (permissions.TenantId != tenantId || !(canReadAlerts || canReadHistory || (permissions.CanReadMetrics ?? permissions.CanRead)))
@@ -114,11 +117,12 @@ public sealed class MonitoringPageState(IMonitoringApiService api) : IDisposable
                 if (identity.AgentId == selectedClient) _identities[identity.AgentId] = identity;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException)
+        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException or NetRatel.Web.Services.Authentication.ReauthRequiredException)
         {
             if (IsCurrent(tenantId, generation))
             {
-                if (error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized }) Snapshot = null;
+                if (!rechecked || error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized })
+                { Snapshot = null; _identities.Clear(); }
                 Error = error is HttpRequestException ? error.Message : "Could not read monitoring. Refresh to try again.";
             }
         }

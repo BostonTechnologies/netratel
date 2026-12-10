@@ -214,6 +214,8 @@ public static partial class NetRatelOpenApiCatalog
         ]),
         new(Tag.GlobalSearch, "/api/v1/global-search",
         [
+                new("GET", "/capabilities", "List authorized search categories",
+                    "Returns the categories and workspace visibility derived from current interactive permissions and resource grants."),
                 new("GET", "/tenants", "Search visible tenants",
                     "Searches tenant identities available to the caller using q and pageSize."),
                 new("GET", "/clients", "Search visible Clients",

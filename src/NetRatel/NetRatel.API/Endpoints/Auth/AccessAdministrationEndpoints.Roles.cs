@@ -18,6 +18,7 @@ public static partial class AccessAdministrationEndpoints
         roles.MapPut("/{roleId}", UpdateRoleAsync).Produces<AccessRoleResponse>();
         roles.MapPost("/{roleId}/clone", CloneRoleAsync).Produces<AccessRoleResponse>(StatusCodes.Status201Created);
         roles.MapGet("/{roleId}/impact", ReadRoleImpactAsync).Produces<RoleImpactResponse>();
+        roles.MapPost("/{roleId}/impact", PreviewRoleChangeAsync).Produces<AccessRoleChangeImpact>();
         roles.MapPost("/{roleId}/archive", ArchiveRoleAsync).Produces<AccessRoleResponse>();
         roles.MapDelete("/{roleId}", DeleteRoleAsync);
         group.MapGet("/principals/{principalId}/effective", InspectEffectiveAccessAsync)
@@ -62,8 +63,7 @@ public static partial class AccessAdministrationEndpoints
             if (role is null) return Results.NotFound();
             if (role.IsBuiltIn || role.ArchivedAtUtc.HasValue || role.Revision != request.ExpectedRevision)
                 return Results.Conflict(new { error = "role_not_editable" });
-            if (PreparedRole(new(request.Name, request.Description, request.DelegationRank, role.TenantId, request.Permissions)
-                { ResourceScope = request.ResourceScope }) is not { } proposed)
+            if (ProposedRole(role, request) is not { } proposed)
                 return InvalidRole();
             if (!await CanManageAssignmentsAsync(actor, proposed, role.TenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
             if (!await ValidResourceScopeAsync(request.ResourceScope, role.TenantId, app, token).ConfigureAwait(false)) return InvalidResourceScope();
@@ -140,6 +140,65 @@ public static partial class AccessAdministrationEndpoints
         var role = await ReadManageableRoleAsync(roleId, tenantId, actor, db, access, ct).ConfigureAwait(false);
         return role is null ? Results.NotFound() : Results.Ok(await RoleImpactAsync(role, db, ct).ConfigureAwait(false));
     }
+
+    private static async Task<IResult> PreviewRoleChangeAsync(string roleId, UpdateAccessRoleRequest request, ClaimsPrincipal actor,
+        NetRatelIdentityDbContext db, IEffectiveAccessService access, HttpContext http, CancellationToken ct)
+    {
+        var role = await ReadManageableRoleAsync(roleId, request.TenantId, actor, db, access, ct).ConfigureAwait(false);
+        if (role is null) return Results.NotFound();
+        if (role.IsBuiltIn || role.ArchivedAtUtc.HasValue || role.Revision != request.ExpectedRevision)
+            return Results.Conflict(new { error = "role_not_editable" });
+        if (ProposedRole(role, request) is not { } proposed || request.ResourceScope is { } scope && !AccessResourceScopeStorage.IsValid(scope))
+            return InvalidRole();
+        if (!await CanManageAssignmentsAsync(actor, proposed, role.TenantId, db, access, ct).ConfigureAwait(false))
+            return Results.Forbid();
+
+        var direct = await db.PrincipalRoleAssignments.Where(grant => grant.RoleId == roleId)
+            .GroupBy(grant => grant.ResourceScopeJson)
+            .Select(grants => new AssignmentCeiling(grants.Key, grants.Count())).ToArrayAsync(ct).ConfigureAwait(false);
+        var groups = await db.AccessGroupRoleAssignments.Where(grant => grant.RoleId == roleId)
+            .GroupBy(grant => grant.ResourceScopeJson)
+            .Select(grants => new AssignmentCeiling(grants.Key, grants.Count())).ToArrayAsync(ct).ConfigureAwait(false);
+
+        http.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new AccessRoleChangeImpact(role.Revision, CompareGrants(role, proposed, direct), CompareGrants(role, proposed, groups)));
+    }
+
+    private sealed record AssignmentCeiling(string ScopeJson, int Count);
+
+    private static AccessRoleGrantImpact CompareGrants(AccessRole role, AccessRole proposed, AssignmentCeiling[] grants)
+    {
+        var previous = AccessResourceScopeStorage.Read(role.ResourceScopeJson);
+        var next = AccessResourceScopeStorage.Read(proposed.ResourceScopeJson);
+        var before = role.Permissions.Select(permission => permission.Permission).ToHashSet(StringComparer.Ordinal);
+        var after = proposed.Permissions.Select(permission => permission.Permission).ToHashSet(StringComparer.Ordinal);
+        var added = !after.IsSubsetOf(before);
+        var removed = !before.IsSubsetOf(after);
+        var gains = 0;
+        var losses = 0;
+        foreach (var grant in grants)
+        {
+            var ceiling = AccessResourceScopeStorage.Read(grant.ScopeJson);
+            var oldScope = AccessResourceScopeStorage.Intersect(previous, ceiling);
+            var newScope = AccessResourceScopeStorage.Intersect(next, ceiling);
+            if (HasResources(newScope) && (added || !ScopeContains(oldScope, newScope))) gains += grant.Count;
+            if (HasResources(oldScope) && (removed || !ScopeContains(newScope, oldScope))) losses += grant.Count;
+        }
+        return new(grants.Sum(grant => grant.Count), gains, losses);
+    }
+
+    private static bool HasResources(AccessResourceScope? scope) => scope is null || Enum.GetValues<AccessResourceKind>()
+        .Any(kind => scope.For(kind) is { Mode: AccessResourceMode.All } or
+            { Mode: AccessResourceMode.Selected, Ids.Length: > 0 });
+
+    private static bool ScopeContains(AccessResourceScope? outer, AccessResourceScope? inner) =>
+        outer is null || inner is not null && Enum.GetValues<AccessResourceKind>().All(kind =>
+        {
+            var outerSelection = outer.For(kind);
+            var innerSelection = inner.For(kind);
+            return outerSelection?.Mode == AccessResourceMode.All ||
+                innerSelection?.Mode != AccessResourceMode.All && !SelectedIds(innerSelection).Except(SelectedIds(outerSelection)).Any();
+        });
 
     private static async Task<IResult> ReadRoleAsync(string roleId, int? tenantId, ClaimsPrincipal actor,
         NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct)
@@ -255,6 +314,15 @@ public static partial class AccessAdministrationEndpoints
             ResourceScopeJson = request.ResourceScope is { } scope ? AccessResourceScopeStorage.Write(scope) : AccessResourceScopeStorage.TenantWide };
         foreach (var permission in permissions) role.Permissions.Add(new() { Permission = permission });
         return role.TenantId.HasValue && !SupportsTenant(role) ? null : role;
+    }
+
+    private static AccessRole? ProposedRole(AccessRole role, UpdateAccessRoleRequest request)
+    {
+        var proposed = PreparedRole(new(request.Name, request.Description, request.DelegationRank, role.TenantId, request.Permissions)
+        { ResourceScope = request.ResourceScope });
+        if (proposed is not null && request.ResourceScope is null)
+            proposed.ResourceScopeJson = role.ResourceScopeJson;
+        return proposed;
     }
 
     private static bool SupportsTenant(AccessRole role) => !role.IsInstanceAdministratorRole && role.Permissions.All(permission =>

@@ -22,7 +22,7 @@ public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) :
             .Select(user => new IntegrationCredentialOwner(id, user.DisplayName, user.Email, null, null))
             .SingleOrDefaultAsync(ct).ConfigureAwait(false);
         return local ?? await db.ApplicationPrincipals.AsNoTracking().Where(principal => principal.Id == id)
-            .Select(principal => new IntegrationCredentialOwner(principal.Id, principal.ExternalDisplayName,
+            .Select(principal => new IntegrationCredentialOwner(principal.Id, principal.ExternalDisplayName ?? principal.ExternalPreferredUsername,
                 principal.ExternalEmail, principal.ExternalIssuer, principal.ExternalSubject))
             .SingleOrDefaultAsync(ct).ConfigureAwait(false);
     }
@@ -75,11 +75,9 @@ public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) :
     {
         // Never persist forwarded/M2M claims or infer authority from email or a saved role name.
         var oidc = principal.Identities.FirstOrDefault(x => x.IsAuthenticated && x.AuthenticationType == "Oidc");
-        if (oidc is null || !long.TryParse(oidc.FindFirst("iat")?.Value, out var issued) ||
-            !long.TryParse(oidc.FindFirst("exp")?.Value, out var expires) || issued < 0 ||
-            expires <= issued || expires > DateTimeOffset.MaxValue.ToUnixTimeSeconds()) return;
-        var issuedAt = DateTimeOffset.FromUnixTimeSeconds(issued);
-        var expiresAt = DateTimeOffset.FromUnixTimeSeconds(expires);
+        if (oidc is null) return;
+        var issuedAt = UnixTimeClaim(oidc, "iat");
+        var expiresAt = UnixTimeClaim(oidc, "exp");
         var facts = oidc.Claims.Where(x => x.Type is "roles" or ClaimTypes.Role or "groups")
             .Select(x => new ExternalAuthorityClaim(x.Type, x.Value)).Distinct().Take(129).ToArray();
         // Oversized facts fail closed rather than retaining a partially selected role set.
@@ -95,13 +93,10 @@ public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) :
         await db.Entry(row).ReloadAsync(ct).ConfigureAwait(false);
         if (row.ExternalIssuer != oidc.FindFirst("iss")?.Value?.Trim() ||
             row.ExternalSubject != oidc.FindFirst("sub")?.Value?.Trim()) return;
-        if (row.ExternalAuthorityIssuedAtUtc is null || issuedAt >= row.ExternalAuthorityIssuedAtUtc)
+        if (issuedAt.HasValue && expiresAt > issuedAt &&
+            (row.ExternalAuthorityIssuedAtUtc is null || issuedAt >= row.ExternalAuthorityIssuedAtUtc))
         {
-            if (issuedAt != row.ExternalAuthorityIssuedAtUtc || row.ExternalDisplayName is null && row.ExternalEmail is null)
-            {
-                row.ExternalDisplayName = ProfileClaim(oidc, 256, "name", ClaimTypes.Name, "preferred_username");
-                row.ExternalEmail = ProfileClaim(oidc, 320, "email", ClaimTypes.Email);
-            }
+            RefreshProfile(row, oidc, replace: issuedAt != row.ExternalAuthorityIssuedAtUtc);
             if (issuedAt == row.ExternalAuthorityIssuedAtUtc && row.ExternalAuthorityClaimsJson is { } prior)
             {
                 var previous = JsonSerializer.Deserialize<ExternalAuthorityClaim[]>(prior) ?? [];
@@ -113,8 +108,34 @@ public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) :
             row.ExternalAuthorityExpiresAtUtc = expiresAt;
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
+        else if (!issuedAt.HasValue)
+        {
+            RefreshProfile(row, oidc, replace: false);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
         if (transaction is not null) await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
+
+    private static void RefreshProfile(ApplicationPrincipal row, ClaimsIdentity oidc, bool replace)
+    {
+        var displayName = ProfileClaim(oidc, 256, "name", ClaimTypes.Name);
+        if (displayName is null)
+        {
+            var parts = string.Join(' ', new[] { ProfileClaim(oidc, 128, "given_name"), ProfileClaim(oidc, 128, "family_name") }.Where(part => part is not null));
+            displayName = parts is { Length: > 0 and <= 256 } ? parts : null;
+        }
+        if (replace || row.ExternalDisplayName is null) row.ExternalDisplayName = displayName;
+        if (replace || row.ExternalPreferredUsername is null)
+            row.ExternalPreferredUsername = ProfileClaim(oidc, 256, "preferred_username", "upn");
+        if (replace || row.ExternalEmail is null) row.ExternalEmail = ProfileClaim(oidc, 320, "email", ClaimTypes.Email);
+        var signedIn = UnixTimeClaim(oidc, "auth_time");
+        if (signedIn <= UnixTimeClaim(oidc, "iat") && (row.ExternalLastSignInAtUtc is null || signedIn > row.ExternalLastSignInAtUtc))
+            row.ExternalLastSignInAtUtc = signedIn;
+    }
+
+    private static DateTimeOffset? UnixTimeClaim(ClaimsIdentity oidc, string type) =>
+        long.TryParse(oidc.FindFirst(type)?.Value, out var timestamp) && timestamp >= 0 && timestamp <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTimeOffset.FromUnixTimeSeconds(timestamp) : null;
 
     private static string? ProfileClaim(ClaimsIdentity oidc, int limit, params string[] types) => types
         .Select(type => oidc.FindFirst(type)?.Value.Trim())

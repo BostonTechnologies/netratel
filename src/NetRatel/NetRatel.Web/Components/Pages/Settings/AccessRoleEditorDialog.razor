@@ -2,11 +2,13 @@
 @using NetRatel.Shared.Contracts.Access
 @using NetRatel.Web.Services.Access
 @inject IAccessAdministrationApiService AccessApi
+@implements IDisposable
 
-<MudDialog>
+<MudDialog Class="access-role-editor-dialog" ContentClass="pa-0">
     <DialogContent>
-        <MudStack Spacing="2">
-            <MudTabs Elevation="0" MinimumTabWidth="0" TabPanelsClass="pt-3">
+        <div class="role-editor-body">
+            <MudTabs Elevation="0" MinimumTabWidth="0" TabPanelsClass="role-editor-panels"
+                     ActivePanelIndex="_activeTab" ActivePanelIndexChanged="ChangeTabAsync">
             <MudTabPanel Text="Identity">
             <MudGrid Spacing="2">
                 <MudItem xs="12" sm="8">
@@ -65,30 +67,87 @@
             @if (TenantId is int tenant)
             {
                 <MudTabPanel Text="Resource scope">
-                    <AccessResourceScopeEditor TenantId="tenant" @bind-Value="_resourceScope" ReadOnly="@(ReadOnly || Clone)" />
+                    <AccessResourceScopeEditor TenantId="tenant" @bind-Value="_resourceScope" ReadOnly="@(ReadOnly || Clone)"
+                                               Loading="_loading" Unavailable="@(!_scopeLoaded)" />
                 </MudTabPanel>
             }
             <MudTabPanel Text="Review">
-            @if (_impact is not null)
+            @if (_scopeLoaded)
             {
-                <MudText Typo="Typo.body2">Changes affect @_impact.DirectAssignments direct and @_impact.GroupAssignments group assignments.</MudText>
-            }
-            @if (Clone)
-            {
-                <MudText Typo="Typo.body2">The cloned role starts without assignments.</MudText>
-            }
-            @if (_resourceScope is { } reviewedScope)
-            {
-                <MudText Typo="Typo.body2">@AccessScopeLabels.Summary(AccessResourceScopeSummary.From(reviewedScope))</MudText>
-            }
-            @if (!ReadOnly && !Clone)
-            {
-                <MudText Typo="Typo.body2">@_selected.Count selected · @_selected.Except(_original).Count() added · @_original.Except(_selected).Count() removed</MudText>
-                @if (!_original.SetEquals(_selected))
+                <MudTextField T="string" Label="Search permission changes" @bind-Value="_reviewSearch" Immediate="true" Clearable="true"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
+                <MudSimpleTable Dense="true" Elevation="0" aria-label="Permission changes">
+                    <thead><tr><th scope="col">Permission</th><th scope="col">Current</th><th scope="col">Proposed</th><th scope="col">Change</th></tr></thead>
+                    <tbody>
+                        @{ var permissions = ReviewPermissions.ToArray(); }
+                        @foreach (var (id, definition) in permissions)
+                        {
+                            var current = _original.Contains(id);
+                            var proposed = _selected.Contains(id);
+                            <tr>
+                                <th scope="row" style="overflow-wrap:anywhere">
+                                    @if (definition is not null)
+                                    {
+                                        <MudText Typo="Typo.body2">@definition.Label</MudText>
+                                        <MudText Typo="Typo.caption">@id · @Label(definition.Category)</MudText>
+                                    }
+                                    else
+                                    {
+                                        <MudText Typo="Typo.body2">@id</MudText>
+                                    }
+                                </th>
+                                <td>@(current ? "Granted" : "None")</td>
+                                <td>@(proposed ? "Granted" : "None")</td>
+                                <td>@(current == proposed ? "Unchanged" : proposed ? "Added" : "Removed")</td>
+                            </tr>
+                        }
+                        @if (permissions.Length == 0)
+                        {
+                            <tr><td colspan="4">No matching permissions</td></tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+                @if (TenantId is int reviewTenant)
                 {
-                    <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere">
-                        Added: @Changes(_selected, _original). Removed: @Changes(_original, _selected).
-                    </MudText>
+                    <MudSimpleTable Dense="true" Elevation="0" Class="mt-4">
+                        <thead><tr><th scope="col">Resource</th><th scope="col">Current</th><th scope="col">Proposed</th></tr></thead>
+                        <tbody>
+                            @foreach (var resource in ResourceKinds)
+                            {
+                                <tr>
+                                    <th scope="row">@resource.Label</th>
+                                    <td>
+                                        @if (_loadedRole is null)
+                                        {
+                                            <MudText Typo="Typo.body2">New role</MudText>
+                                        }
+                                        else
+                                        {
+                                            <AccessResourceSelectionText TenantId="reviewTenant" Kind="resource.Kind"
+                                                Selection="@AccessScopeLabels.Selection(_loadedRole.ResourceScope, resource.Kind)" />
+                                        }
+                                    </td>
+                                    <td><AccessResourceSelectionText TenantId="reviewTenant" Kind="resource.Kind"
+                                        Selection="@AccessScopeLabels.Selection(ProposedScope, resource.Kind)" /></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                    <MudText Typo="Typo.caption">Proposed scope · @(ProposedScope is null ? "Tenant-wide" : "Resource-limited")</MudText>
+                }
+                @if (_impact is { } impact)
+                {
+                    <MudText Typo="Typo.subtitle2" Class="mt-4">Access granted by this role after applying assignment limits</MudText>
+                    @AssignmentImpact("Direct assignments", impact.Direct)
+                    @AssignmentImpact("Group assignments", impact.Groups)
+                }
+                @if (_checkingImpact)
+                {
+                    <MudProgressLinear Indeterminate="true" aria-label="Checking assignment impact" />
+                }
+                @if (_impactError is not null)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true">@_impactError</MudAlert>
                 }
             }
             </MudTabPanel>
@@ -97,14 +156,14 @@
             {
                 <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
             }
-        </MudStack>
+        </div>
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="@(() => Dialog.Cancel())" Disabled="_busy">@(ReadOnly ? "Close" : "Cancel")</MudButton>
         @if (!ReadOnly)
         {
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ApplyAsync"
-                       Disabled="@(_busy || _loading || _unavailable || string.IsNullOrWhiteSpace(_name) || _selected.Count == 0)">@(Clone ? "Clone role" : "Apply changes")</MudButton>
+                       Disabled="@(_busy || _loading || _unavailable || !_scopeLoaded || string.IsNullOrWhiteSpace(_name) || _selected.Count == 0)">@(Clone ? "Clone role" : "Apply changes")</MudButton>
         }
     </DialogActions>
 </MudDialog>
@@ -120,47 +179,110 @@
     private string? _description;
     private int _rank;
     private string? _search;
+    private string? _reviewSearch;
     private IReadOnlyList<NetRatelPermissionDefinition> _definitions = [];
     private HashSet<string> _original = new(StringComparer.Ordinal);
     private HashSet<string> _selected = new(StringComparer.Ordinal);
-    private AccessRoleImpactDto? _impact;
+    private static readonly (AccessResourceKind Kind, string Label)[] ResourceKinds =
+        [(AccessResourceKind.Client, "Clients"), (AccessResourceKind.Sensor, "Sensors"), (AccessResourceKind.CredentialProfile, "Credentials")];
+    private readonly CancellationTokenSource _lifetime = new();
+    private AccessRoleDto? _loadedRole;
+    private AccessRoleChangeImpact? _impact;
+    private string? _impactError;
+    private bool _checkingImpact;
+    private int _activeTab;
+    private int _reviewGeneration;
     private AccessResourceScope? _resourceScope;
+    private bool _scopeLoaded;
     private bool _loading = true;
     private bool _busy;
     private bool _unavailable;
     private string? _error;
 
+    private AccessResourceScope? ProposedScope => AccessScopeLabels.SameSelections(_loadedRole?.ResourceScope, _resourceScope)
+        ? _loadedRole?.ResourceScope : _resourceScope;
+
     private IEnumerable<NetRatelPermissionDefinition> VisibleDefinitions => _definitions.Where(item =>
-        (!(ReadOnly || Clone) || _selected.Contains(item.Id)) && (string.IsNullOrWhiteSpace(_search) ||
-            item.Id.Contains(_search, StringComparison.OrdinalIgnoreCase) || item.Label.Contains(_search, StringComparison.OrdinalIgnoreCase) ||
-            Label(item.Category).Contains(_search, StringComparison.OrdinalIgnoreCase) || Label(item.Actions).Contains(_search, StringComparison.OrdinalIgnoreCase)));
+        (!(ReadOnly || Clone) || _selected.Contains(item.Id)) && PermissionMatches(item.Id, item, _search));
+
+    private IEnumerable<(string Id, NetRatelPermissionDefinition? Definition)> ReviewPermissions => _original.Union(_selected)
+        .Order().Select(id => (Id: id, Definition: _definitions.FirstOrDefault(item => item.Id == id)))
+        .Where(item => PermissionMatches(item.Id, item.Definition, _reviewSearch));
 
     protected override async Task OnInitializedAsync()
     {
-        _name = Clone ? $"{Role?.Name} copy" : Role?.Name;
-        _description = Role?.Description;
-        _rank = Role?.DelegationRank ?? 0;
-        _resourceScope = Role?.ResourceScope;
-        _original = (Role?.Permissions ?? []).ToHashSet(StringComparer.Ordinal);
-        _selected = new(_original, StringComparer.Ordinal);
         try
         {
+            if (Role is not null)
+            {
+                _loadedRole = await AccessApi.GetRoleAsync(Role, TenantId);
+                if (_loadedRole?.Id != Role.Id || _loadedRole.Revision is null || _loadedRole.TenantId != Role.TenantId)
+                {
+                    _error = "Could not verify the saved role and its revision.";
+                    return;
+                }
+            }
+            _name = Clone ? $"{_loadedRole?.Name} copy" : _loadedRole?.Name;
+            _description = _loadedRole?.Description;
+            _rank = _loadedRole?.DelegationRank ?? 0;
+            _resourceScope = _loadedRole?.ResourceScope;
+            _scopeLoaded = true;
+            _original = (_loadedRole?.Permissions ?? []).ToHashSet(StringComparer.Ordinal);
+            _selected = new(_original, StringComparer.Ordinal);
             _definitions = await AccessApi.GetPermissionCatalogAsync(TenantId);
-            if (Role is not null && !ReadOnly && !Clone) _impact = await AccessApi.GetRoleImpactAsync(Role);
             _unavailable = _definitions.Count == 0 || !ReadOnly && Role is not null && _selected.Except(_definitions.Select(item => item.Id)).Any();
             if (_unavailable) _error = "This role contains permissions unavailable in the selected scope.";
         }
         catch (HttpRequestException)
         {
             _unavailable = true;
-            _error = "Could not load the permission matrix or assignment impact.";
+            _error = "Could not load the saved role or its permission matrix.";
         }
         finally { _loading = false; }
     }
 
     private static string Label<T>(T value) where T : Enum => Regex.Replace(value.ToString(), "(?<=[a-z])(?=[A-Z])", " ");
     private static bool IsStandard(NetRatelPermissionDefinition permission) => permission.Sensitivity == PermissionSensitivity.Standard;
-    private static string Changes(HashSet<string> from, HashSet<string> other) => string.Join(", ", from.Except(other).DefaultIfEmpty("None").Order());
+    private static bool PermissionMatches(string id, NetRatelPermissionDefinition? definition, string? search) =>
+        string.IsNullOrWhiteSpace(search) || id.Contains(search, StringComparison.OrdinalIgnoreCase) || definition is not null &&
+        (definition.Label.Contains(search, StringComparison.OrdinalIgnoreCase) || definition.Description.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+         Label(definition.Category).Contains(search, StringComparison.OrdinalIgnoreCase) || Label(definition.Actions).Contains(search, StringComparison.OrdinalIgnoreCase));
+
+    private static RenderFragment AssignmentImpact(string heading, AccessRoleGrantImpact impact) => @<MudText Typo="Typo.body2">
+        @heading · @impact.Total total · @impact.GainsAccess gain access · @impact.LosesAccess lose access
+    </MudText>;
+
+    private AccessRoleDraftDto Draft() => new(_name ?? "", _description, _rank, TenantId, _loadedRole?.Revision, _selected.Order().ToArray())
+    {
+        ResourceScope = ReferenceEquals(ProposedScope, _loadedRole?.ResourceScope) ? null : ProposedScope
+    };
+
+    private async Task ChangeTabAsync(int tab)
+    {
+        _activeTab = tab;
+        var generation = ++_reviewGeneration;
+        _impact = null;
+        _impactError = null;
+        _checkingImpact = false;
+        if (tab != (TenantId is null ? 2 : 3) || _loadedRole is not { } role || ReadOnly || Clone || _unavailable) return;
+        _checkingImpact = true;
+        var token = _lifetime.Token;
+        try
+        {
+            var preview = await AccessApi.PreviewRoleChangeAsync(role, Draft(), token);
+            if (generation == _reviewGeneration && !token.IsCancellationRequested)
+                _impact = preview?.Revision == role.Revision ? preview : null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        catch (HttpRequestException error)
+        {
+            if (generation == _reviewGeneration && !token.IsCancellationRequested)
+                _impactError = error.StatusCode == System.Net.HttpStatusCode.Conflict
+                    ? "This role changed. Reopen it to review the current revision."
+                    : "Could not review the proposed assignment changes.";
+        }
+        finally { if (generation == _reviewGeneration) _checkingImpact = false; }
+    }
 
     private void ToggleCategory(IEnumerable<NetRatelPermissionDefinition> category)
     {
@@ -177,15 +299,12 @@
 
     private async Task ApplyAsync()
     {
-        if (string.IsNullOrWhiteSpace(_name) || _unavailable) return;
+        if (_busy || _loading || !_scopeLoaded || ReadOnly || string.IsNullOrWhiteSpace(_name) || _unavailable) return;
         _busy = true;
         try
         {
-            if (Clone && Role is not null) await AccessApi.CloneRoleAsync(Role, _name, TenantId);
-            else await AccessApi.SaveRoleAsync(Role, new(_name, _description, _rank, TenantId, Role?.Revision, _selected.Order().ToArray())
-            {
-                ResourceScope = ReferenceEquals(_resourceScope, Role?.ResourceScope) ? null : _resourceScope
-            });
+            if (Clone && _loadedRole is { } role) await AccessApi.CloneRoleAsync(role, _name, TenantId);
+            else await AccessApi.SaveRoleAsync(_loadedRole, Draft());
             Dialog.Close(DialogResult.Ok(true));
         }
         catch (HttpRequestException)
@@ -193,5 +312,11 @@
             _error = "The role could not be saved. Check its name, permitted scope and current revision.";
         }
         finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
     }
 }

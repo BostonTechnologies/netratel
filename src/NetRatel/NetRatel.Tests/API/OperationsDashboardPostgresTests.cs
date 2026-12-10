@@ -11,6 +11,8 @@ using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.Access;
+using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Tests.Infrastructure;
 using Xunit;
 
@@ -34,6 +36,7 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             await db.Database.MigrateAsync();
+            db.Tenants.AddRange(new Tenant { Id = 1, Name = "Example dashboard" }, new Tenant { Id = 2, Name = "Excluded tenant" });
             db.Agents.AddRange(ids.Select((id, index) => new Agent { Id = id, TenantId = 1, Name = $"Client {index}", CreatedAtUtc = now,
                 DeviceInfoJson = JsonSerializer.Serialize(new { hostName = $"host-{index}", ipAddress = $"192.0.2.{index + 1}" }) }));
             db.Agents.Add(new() { Id = Guid.NewGuid(), TenantId = 1, Name = "Deleted client", CreatedAtUtc = now, DeletedAtUtc = now });
@@ -67,7 +70,8 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
             (await ownership.CommitAsync(reservation, new(reservation.Owner, 1, admissionAt), default)).Disposition.Should().Be(OwnershipDisposition.Accepted);
         }
         clock.Advance(TimeSpan.FromMinutes(2));
-        var service = new OperationsDashboardService(new TenantAuthorizer(), provider.GetRequiredService<IServiceScopeFactory>(), clock);
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        var service = new OperationsDashboardService(new JobsAccess(), scopes, clock);
         var first = await service.ReadAsync(1, 0, 25, new(), default);
         var second = await service.ReadAsync(1, 1, 25, new(), default);
         first.OnlineClients.Should().Be(2); first.OfflineClients.Should().Be(28);
@@ -95,6 +99,47 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         grouped.Clients.Should().NotContain(client => client.AgentId == Guid.Empty);
         grouped.Clients.Single(client => client.AgentId == ids[0]).ActiveOccurrences.Should().Be(3);
         grouped.Clients.Single(client => client.AgentId == ids[29]).ActiveOccurrences.Should().Be(1);
+        var scoped = await new OperationsDashboardService(new ScopedAccess(ids[..3]), scopes, clock).ReadAsync(1, 0, 2, new(), default);
+        scoped.OnlineClients.Should().Be(2);
+        scoped.OfflineClients.Should().Be(1);
+        scoped.ActiveOccurrences.Should().Be(5);
+        scoped.FiringClients.Should().Be(3);
+        scoped.AlertingClients.Should().Be(3);
+        scoped.Clients.Should().HaveCount(2).And.OnlyContain(row => ids.Take(3).Contains(row.AgentId));
+        scoped.Clients.Single(row => row.AgentId == ids[0]).ActiveOccurrences.Should().Be(3);
+        scoped.CanReadJobs.Should().BeFalse();
+        var sensorId = Guid.NewGuid();
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var excluded = Guid.NewGuid();
+            db.Sensors.AddRange(
+                new SensorDefinitionRecord
+                {
+                    TenantId = 1, SensorId = sensorId, Name = "Example sensor", SettingsJson = "{}",
+                    Revision = 1, SchemaVersion = 1, Kind = SensorKind.Http, SourceKind = SensorSourceKind.Server,
+                    CreatedAtUtc = now, UpdatedAtUtc = now
+                },
+                new SensorDefinitionRecord
+                {
+                    TenantId = 1, SensorId = excluded, Name = "Excluded sensor", SettingsJson = "{}",
+                    Revision = 1, SchemaVersion = 1, Kind = SensorKind.Http, SourceKind = SensorSourceKind.Server,
+                    CreatedAtUtc = now, UpdatedAtUtc = now
+                });
+            db.MonitoringSeries.AddRange(Series(1, ids[29], now, MonitoringSeverity.Warning, sensorId: sensorId),
+                Series(1, ids[29], now, MonitoringSeverity.Critical, sensorId: excluded));
+            await db.SaveChangesAsync();
+        }
+        var withSensor = await new OperationsDashboardService(new ScopedAccess(ids[..3], sensorId: sensorId), scopes, clock)
+            .ReadAsync(1, 0, 25, new(), default);
+        withSensor.ActiveOccurrences.Should().Be(6);
+        withSensor.SensorAlerts.Should().ContainSingle().Which.Name.Should().Be("Example sensor");
+        withSensor.Clients.Should().NotContain(row => row.AgentId == ids[29]);
+        var clientOnly = await new OperationsDashboardService(new ScopedAccess(ids[..3], alerts: false), scopes, clock)
+            .ReadAsync(1, 0, 25, new(), default);
+        clientOnly.CanReadClients.Should().BeTrue();
+        clientOnly.CanReadAlerts.Should().BeFalse();
+        clientOnly.Clients.Should().BeEmpty();
         var jobs = await new OperationsRecentJobsService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>()).ReadAsync(1, new(), default);
         jobs.Should().HaveCount(6); jobs.Select(job => job.RunId).Should().Equal(8, 7, 6, 5, 4, 3);
         jobs.Should().OnlyContain(job => job.JobName == "Inventory" && job.ClientIdentity!.DisplayName == "Client 0");
@@ -111,31 +156,38 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             await db.Database.MigrateAsync();
+            db.Tenants.AddRange(new Tenant { Id = 1, Name = "Owned tenant" }, new Tenant { Id = 2, Name = "Other tenant" });
             db.Jobs.AddRange(
                 new JobDefinition { Id = 1, TenantId = 1, Name = "Retained inventory", CreatedAtUtc = now, UpdatedAtUtc = now },
-                new JobDefinition { Id = 2, TenantId = 2, Name = "Private other tenant job", CreatedAtUtc = now, UpdatedAtUtc = now });
+                new JobDefinition { Id = 2, TenantId = 2, Name = "Private other tenant job", CreatedAtUtc = now, UpdatedAtUtc = now },
+                new JobDefinition { Id = 3, TenantId = 1, Name = "Current inventory", CreatedAtUtc = now, UpdatedAtUtc = now });
             db.JobRuns.AddRange(
                 new JobRunRecord { Id = 1, JobId = 1, TenantId = 1, CreatedAtUtc = now, Status = 2 },
                 new JobRunRecord { Id = 2, JobId = 2, TenantId = 1, CreatedAtUtc = now.AddSeconds(1), Status = 2 },
                 new JobRunRecord { Id = 3, JobId = 1, TenantId = 2, CreatedAtUtc = now.AddSeconds(2), Status = 2 },
                 new JobRunRecord { Id = 4, JobId = 1, TenantId = 1, ParentRunId = 1,
-                    AgentId = Guid.NewGuid(), CreatedAtUtc = now.AddSeconds(3), Status = 2 });
+                    AgentId = Guid.NewGuid(), CreatedAtUtc = now.AddSeconds(3), Status = 2 },
+                new JobRunRecord { Id = 5, JobId = 3, TenantId = 1, CreatedAtUtc = now.AddSeconds(4), Status = 2 });
             await db.SaveChangesAsync();
             (await new JobDefinitionService(db).DeleteAsync(1)).Should().NotBeNull();
         }
 
         var rows = await new OperationsRecentJobsService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>())
             .ReadAsync(1, new(), default);
-        rows.Select(row => row.RunId).Should().Equal(2, 1);
+        rows.Select(row => row.RunId).Should().Equal(5, 2, 1);
         rows.Single(row => row.RunId == 1).JobName.Should().Be("Retained inventory");
         rows.Single(row => row.RunId == 2).JobName.Should().Be("Job unavailable");
+
+        var reader = await new OperationsRecentJobsService(new JobsAccess(canManage: false), provider.GetRequiredService<IServiceScopeFactory>())
+            .ReadAsync(1, new(), default);
+        reader.Should().ContainSingle().Which.JobName.Should().Be("Current inventory");
     }
 
     [Fact]
     public async Task Unauthorized_tenant_and_unbounded_page_are_rejected_before_database_access()
     {
         using var provider = new ServiceCollection().BuildServiceProvider();
-        var service = new OperationsDashboardService(new TenantAuthorizer(), provider.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System);
+        var service = new OperationsDashboardService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System);
         var denied = await Assert.ThrowsAsync<MonitoringApiException>(() => service.ReadAsync(2, 0, 25, new(), default));
         denied.StatusCode.Should().Be(403);
         var invalid = await Assert.ThrowsAsync<MonitoringApiException>(() => service.ReadAsync(1, 0, 51, new(), default));
@@ -143,14 +195,15 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         var jobs = new OperationsRecentJobsService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>());
         var jobsDenied = await Assert.ThrowsAsync<MonitoringApiException>(() => jobs.ReadAsync(2, new(), default));
         jobsDenied.StatusCode.Should().Be(403);
+        (await Assert.ThrowsAsync<MonitoringApiException>(() => jobs.ReadAsync(0, new(), default))).StatusCode.Should().Be(400);
     }
 
     private static MonitoringSeriesRecord Series(int tenantId, Guid agentId, DateTimeOffset now,
         MonitoringSeverity severity, MonitoringPhase phase = MonitoringPhase.Firing, bool acknowledged = false,
-        bool suppressed = false, bool unknown = false, bool active = true, IReadOnlyList<Guid>? offlineClients = null)
+        bool suppressed = false, bool unknown = false, bool active = true, IReadOnlyList<Guid>? offlineClients = null, Guid? sensorId = null)
     {
-        var ruleId = Guid.NewGuid(); var occurrenceId = Guid.NewGuid();
-        var resource = offlineClients is null ? "cpu" : MonitoringOfflinePresentation.ResourceKey;
+        var ruleId = sensorId ?? Guid.NewGuid(); var occurrenceId = Guid.NewGuid();
+        var resource = sensorId.HasValue ? "sensor:fixture" : offlineClients is null ? "cpu" : MonitoringOfflinePresentation.ResourceKey;
         var key = new MonitoringSeriesKey(tenantId, ruleId, agentId, resource);
         var rule = new MonitoringRuleDto(tenantId, ruleId, 1, 1, "Controlled CPU", true, severity,
             new(MonitoringTargetMode.Selected, offlineClients?.ToImmutableArray() ?? [agentId], []), new(MonitoringMetricKind.CpuUsagePercent, MonitoringNumericUnit.Percent, 80, 70, null, null, []),
@@ -174,16 +227,31 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         public void Advance(TimeSpan elapsed) => _now += elapsed;
     }
 
-    private sealed class TenantAuthorizer : IMonitoringResourceAuthorizer
+    private sealed class ScopedAccess(Guid[] clients, bool alerts = true, Guid? sensorId = null) : IEffectiveAccessService
     {
-        public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, MonitoringResource resource, CancellationToken cancellationToken) =>
-            Task.FromResult(resource.TenantId == 1 && permission == NetRatelPermissions.MonitoringRead);
+        public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken ct = default) =>
+            Task.FromResult(false);
+        public Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,
+            AccessResourceKind kind, CancellationToken ct = default) =>
+            Task.FromResult<Guid[]?>(tenantId != 1 ? [] : kind switch
+            {
+                AccessResourceKind.Client when permission == NetRatelPermissions.ClientRead ||
+                    alerts && permission == NetRatelPermissions.AlertRead => clients,
+                AccessResourceKind.Sensor when sensorId is { } sensor &&
+                    permission is NetRatelPermissions.SensorRead or NetRatelPermissions.AlertRead => [sensor],
+                _ => []
+            });
+        public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ReconcileBuiltInRolesAsync(CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class JobsAccess : IEffectiveAccessService
+    private sealed class JobsAccess(bool canManage = true) : IEffectiveAccessService
     {
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(tenantId == 1 && permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement);
+            Task.FromResult(tenantId == 1 && (canManage
+                ? permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement or NetRatelPermissions.ClientRead
+                : permission == NetRatelPermissions.JobRead));
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;

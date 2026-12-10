@@ -10,9 +10,15 @@ public sealed record OperationsDashboardDto(int TenantId, long OnlineClients, lo
     long SuppressedOccurrences, long AlertingClients, ImmutableArray<OperationsAlertClientDto> Clients,
     int Page, int PageSize, DateTimeOffset GeneratedAtUtc)
 {
+    public bool CanReadClients { get; init; } = true;
+    public bool CanReadAlerts { get; init; } = true;
+    public bool CanReadJobs { get; init; }
+    public IReadOnlyList<OperationsSensorAlertDto> SensorAlerts { get; init; } = [];
     public IncidentDeliveryCountsDto? FailedIncidentDeliveries { get; init; }
     public MonitoringIncidentRouteHealthDto? IncidentRouteHealth { get; init; }
 }
+
+public sealed record OperationsSensorAlertDto(Guid OccurrenceId, string Name, MonitoringSeverity Severity);
 
 public sealed record OperationsAlertClientDto(Guid AgentId, MonitoringClientIdentityDto Identity,
     MonitoringSeverity HighestSeverity, long ActiveOccurrences, long AcknowledgedOccurrences,

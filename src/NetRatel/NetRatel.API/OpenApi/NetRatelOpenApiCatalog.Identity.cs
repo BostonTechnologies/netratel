@@ -114,6 +114,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Creates a custom role in the requested scope from the source revision."),
                 new("GET", "/roles/{roleId}/impact", "Preview a role's assignment impact",
                     "Counts direct and group assignments that would be affected by a role change."),
+                new("POST", "/roles/{roleId}/impact", "Review proposed role changes",
+                    "Compares effective direct and group grants at the expected role revision within the caller's delegation ceiling."),
                 new("POST", "/roles/{roleId}/archive", "Archive a custom role",
                     "Revokes the role's grants while preserving its assignment history."),
                 new("DELETE", "/roles/{roleId}", "Delete an unassigned custom role",

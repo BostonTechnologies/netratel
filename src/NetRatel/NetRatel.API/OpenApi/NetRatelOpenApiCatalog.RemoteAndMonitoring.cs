@@ -189,6 +189,8 @@ public static partial class NetRatelOpenApiCatalog
         ]),
         new(Tag.ClientTelemetry, "/api/v2",
         [
+                new("POST", "/agent-telemetry/fleet", "Read latest telemetry for visible fleet clients",
+                    "Accepts up to 100 tenant and client pairs and returns the latest snapshots for current clients covered by both client.read and telemetry.read."),
                 new("GET", "/agent-telemetry", "List latest agent telemetry",
                     "Returns latest gateway snapshots for Clients in the caller's authorized scope."),
                 new("GET", "/agents/{tenantId:int}/{agentId:guid}/telemetry", "Read latest Client telemetry",
@@ -206,9 +208,14 @@ public static partial class NetRatelOpenApiCatalog
         new(Tag.OperationsDashboard, "/api/v2/tenants/{tenantId:int}/monitoring/dashboard",
         [
                 new("GET", "", "Read the tenant operations dashboard",
-                    "Returns the dashboard snapshot for this tenant and the requested page of dashboard items."),
+                    "Returns independently authorized client presence, alert aggregates and bounded items for the tenant. Capability flags distinguish unavailable panels from authorized zero counts."),
                 new("GET", "/jobs", "Read dashboard job activity",
-                    "Returns the tenant job activity projection used by the operations dashboard."),
+                    "Returns recent job runs under the current tenant's job.read or job.manage authority."),
+        ]),
+        new(Tag.OperationsDashboard, "/api/v2/monitoring/dashboard",
+        [
+                new("GET", "/tenants", "List tenants with dashboard access",
+                    "Returns the tenants with at least one panel authorized by the caller's current effective permissions."),
         ]),
     ];
 }

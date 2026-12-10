@@ -71,15 +71,19 @@ use their protocol-specific proofs. The Development system-token exchange
 also checks its environment and explicit enablement independently of route
 registration.
 
-Global search resolves permissions for each result type. Script discovery
-requires instance `script.edit`. Automation references scope a native request,
-job or Flow before grouping and counting matches. The operations dashboard
-counts across an authorized tenant, and its recent jobs query also requires
-`job.manage` for that tenant. Test classes in the inventory document the
-covered authorization, query shape and compatibility behavior for these
-families. Fleet search filters by the current tenant and client grant before
-pagination. Tenant-wide dashboards and unconverted search sections retain
-their existing permission requirements.
+Global search reads eligible categories from current application capabilities.
+Each source checks its own grants, including script library access, scoped
+Clients, active and historical alerts, and tenant-level operations. Automation
+references scope a native request, job or Flow before grouping and counting
+matches. Job readers see authorized canonical definitions and runs. Job
+managers retain existing history access.
+
+Dashboard filters Client presence and alert members before calculating
+totals and paging. Sensor alerts require both sensor and alert visibility.
+Recent job runs and incident deliveries are independently authorized. The
+Fleet telemetry batch checks Client visibility and telemetry permission
+before projecting snapshots. The instance-wide telemetry route retains its
+administrator policy.
 
 ## Web authentication and API forwarding
 

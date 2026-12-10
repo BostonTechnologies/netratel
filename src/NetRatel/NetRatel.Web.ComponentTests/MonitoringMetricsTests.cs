@@ -14,6 +14,17 @@ public sealed class MonitoringMetricsTests : AsyncBunitContext
     private static readonly Guid Agent = Guid.Parse("11111111-1111-4111-8111-111111111111");
 
     [Fact]
+    public async Task Historical_only_grant_loads_retained_samples_without_general_monitoring_access()
+    {
+        var api = new MetricsApi { CanRead = false, CanReadMetrics = true };
+        using var state = new MetricWorkspaceState(api);
+        await state.RefreshAsync(new(1, Agent, "eth1", null, null, null, From, From.AddHours(1)));
+        Assert.True(state.HasReadAccess);
+        var plotted = Assert.Single(Assert.Single(state.History!.Series).Points);
+        Assert.Equal(256000, plotted.Statistics.WeightedAverage);
+    }
+
+    [Fact]
     public async Task Delayed_old_interface_and_permission_loss_cannot_replace_or_retain_scoped_data()
     {
         var api = new MetricsApi();
@@ -91,12 +102,16 @@ public sealed class MonitoringMetricsTests : AsyncBunitContext
         new(true, From, From, null, null, null, 2, 1000, 10000, 0, 0, null, 0, 0, 0, null, null);
     private static MetricHistoryResponse Response(MetricSeriesDescription series) =>
         new(From, From.AddHours(1), 60, From.AddDays(-14), From.AddDays(-14), "available",
-            Status(), [new(series, Totals("128000", 256000), [], [], false)]);
+            Status(), [new(series, Totals("128000", 256000), [new(From, From.AddMinutes(1), Totals("128000", 256000))], [], false)]);
 
     private sealed class MetricsApi : MonitoringTestApi, IMonitoringApiService
     {
+        public bool? CanReadMetrics { get; init; }
         public TaskCompletionSource<CancellationToken> FirstQuery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<MetricHistoryResponse> SlowReply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public new Task<MonitoringPermissionsDto> GetPermissionsAsync(int tenantId, CancellationToken token = default) =>
+            Task.FromResult(new MonitoringPermissionsDto(tenantId, CanRead, false, false, false, false, false)
+            { CanReadMetrics = CanReadMetrics });
 
         public Task<MetricCatalogue> GetMetricCatalogueAsync(int tenantId, Guid agentId, string? cursor = null, CancellationToken token = default) =>
             Task.FromResult(new MetricCatalogue([Description(1, "eth0"), Description(2, "eth1") with { RecentlyObserved = false }], null, Status()));

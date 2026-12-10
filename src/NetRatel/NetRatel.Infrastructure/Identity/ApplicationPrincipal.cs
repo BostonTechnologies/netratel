@@ -17,7 +17,9 @@ public sealed class ApplicationPrincipal
     public string? ExternalSubject { get; set; }
 
     public string? ExternalDisplayName { get; set; }
+    public string? ExternalPreferredUsername { get; set; }
     public string? ExternalEmail { get; set; }
+    public DateTimeOffset? ExternalLastSignInAtUtc { get; set; }
 
     public bool RequiresResourceAuthorization { get; set; }
 

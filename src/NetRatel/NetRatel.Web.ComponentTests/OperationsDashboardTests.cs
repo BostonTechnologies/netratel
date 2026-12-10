@@ -59,22 +59,42 @@ public sealed class OperationsDashboardTests : AsyncBunitContext
         });
     }
 
-    private sealed class DashboardApi(bool blocked = false) : IOperationsDashboardApiService
+    [Fact]
+    public void Client_only_dashboard_never_loads_jobs_or_renders_alert_actions()
+    {
+        var api = new DashboardApi(onlyClients: true);
+        Services.AddSingleton<IOperationsDashboardApiService>(api);
+        var cut = Render<Home>();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid=dashboard-online-clients]")));
+        Assert.DoesNotContain("Recent job runs", cut.Markup);
+        Assert.DoesNotContain("View monitoring", cut.Markup);
+        Assert.Equal(0, api.JobsCalls);
+    }
+
+    private sealed class DashboardApi(bool blocked = false, bool onlyClients = false) : IOperationsDashboardApiService
     {
         public static readonly Guid AgentId = Guid.Parse("11111111-1111-1111-1111-111111111111");
         public static readonly Guid FlowId = Guid.Parse("22222222-2222-4222-8222-222222222222");
+        public int JobsCalls { get; private set; }
+        public Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<MonitoringTenantDto>>([new(1, "Tenant one"), new(2, "Tenant two")]);
 
         public Task<OperationsDashboardDto> GetAsync(int tenantId, int page = 0, CancellationToken cancellationToken = default) =>
             Task.FromResult(new OperationsDashboardDto(tenantId, 1, 1, 1, 1, 0, 0, 0, 1,
                 [new(AgentId, new(AgentId, "Sample workstation", "SAMPLE-WS01", "192.0.2.12"), MonitoringSeverity.Warning, 1, 0, 1, 0, 0)],
                 page, 25, DateTimeOffset.UtcNow)
             {
+                CanReadAlerts = !onlyClients,
+                CanReadJobs = !onlyClients,
                 FailedIncidentDeliveries = blocked ? new(0, 0, 0) : null,
                 IncidentRouteHealth = blocked ? new(1, [new(AgentId, "Sustained CPU", FlowId, AgentId, 2, AgentId,
                     "connector-revision-unavailable") { ActiveVersionNumber = 3 }]) : null
             });
 
-        public Task<IReadOnlyList<OperationsRecentJobDto>> GetJobsAsync(int tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<OperationsRecentJobDto>>([]);
+        public Task<IReadOnlyList<OperationsRecentJobDto>> GetJobsAsync(int tenantId, CancellationToken cancellationToken = default)
+        {
+            JobsCalls++;
+            return Task.FromResult<IReadOnlyList<OperationsRecentJobDto>>([]);
+        }
     }
 }

@@ -185,6 +185,13 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
+                    b.Property<DateTimeOffset?>("ExternalLastSignInAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ExternalPreferredUsername")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
                     b.Property<string>("ExternalSubject")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");

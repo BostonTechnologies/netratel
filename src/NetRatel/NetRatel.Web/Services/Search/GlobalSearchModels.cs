@@ -1,3 +1,5 @@
+using NetRatel.Shared.Contracts.Access;
+
 namespace NetRatel.Web.Services.Search;
 
 public sealed record GlobalSearchGroup(
@@ -9,7 +11,10 @@ public sealed record GlobalSearchGroup(
     string? ContinueHref = null,
     int? TotalCount = null,
     bool IsLoading = false,
-    bool TimedOut = false);
+    bool TimedOut = false)
+{
+    public bool Suppressed { get; init; }
+}
 
 public sealed record GlobalSearchResult(
     string Section,
@@ -21,6 +26,8 @@ public sealed record GlobalSearchResult(
 
 public interface IGlobalSearchService
 {
+    Task<WorkspaceReadCapabilities?> GetCapabilitiesAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<WorkspaceReadCapabilities?>(null);
     Task<IReadOnlyList<GlobalSearchGroup>> SearchAsync(string? query, CancellationToken cancellationToken = default);
     IAsyncEnumerable<GlobalSearchGroup> SearchIncrementalAsync(string? query, CancellationToken cancellationToken = default);
 }

@@ -4,6 +4,7 @@ using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetRatel.Shared;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.Tasks;
 using NetRatel.Web.Services.Search;
@@ -14,14 +15,31 @@ namespace NetRatel.Tests.Web;
 public sealed class GlobalSearchServiceTests
 {
     [Fact]
-    public async Task Empty_query_returns_high_level_sections_without_api_calls()
+    public async Task Empty_query_only_reads_authorized_search_categories()
     {
-        var service = new GlobalSearchService(new FakeHttpClientFactory(new Dictionary<string, object?>()), NullLogger<GlobalSearchService>.Instance);
+        var factory = new FakeHttpClientFactory(new Dictionary<string, object?>());
+        var service = new GlobalSearchService(factory, NullLogger<GlobalSearchService>.Instance);
 
         var groups = await service.SearchAsync("");
 
         groups.Select(g => g.Key).Should().Equal("tenants", "clients", "scripts", "jobs", "requests", "automation", "tasks", "alerts", "flows", "investigations");
         groups.Should().OnlyContain(g => g.Results.Count == 0);
+        factory.RequestedPaths.Should().Equal("/api/v1/global-search/capabilities");
+    }
+
+    [Fact]
+    public async Task Restricted_search_omits_forbidden_categories_and_never_dispatches_them()
+    {
+        var factory = new FakeHttpClientFactory(new Dictionary<string, object?>
+        {
+            ["/api/v1/global-search/capabilities"] = new WorkspaceReadCapabilities(["clients", "alerts"], true, true, true)
+        });
+        var service = new GlobalSearchService(factory, NullLogger<GlobalSearchService>.Instance);
+        var groups = new List<GlobalSearchGroup>();
+        await foreach (var group in service.SearchIncrementalAsync("example")) groups.Add(group);
+        groups.Select(group => group.Key).Distinct().Should().Equal("clients", "alerts");
+        factory.RequestedPaths.Should().Equal("/api/v1/global-search/capabilities",
+            "/api/v1/global-search/clients?q=example&pageSize=6", "/api/v1/global-search/alerts?q=example&pageSize=6");
     }
 
     [Fact]
@@ -270,7 +288,10 @@ public sealed class GlobalSearchServiceTests
 
             var response = _responses.TryGetValue(key, out var payload)
                 ? payload
-                : new PagedResult<object>(Array.Empty<object>(), 1, 6, 0);
+                : key == "/api/v1/global-search/capabilities"
+                    ? (object)new WorkspaceReadCapabilities(["tenants", "clients", "scripts", "jobs", "requests", "automation", "tasks",
+                        "alerts", "flows", "investigations"], true, true, true)
+                    : new PagedResult<object>(Array.Empty<object>(), 1, 6, 0);
 
             var json = JsonSerializer.Serialize(response);
             return new HttpResponseMessage(HttpStatusCode.OK)

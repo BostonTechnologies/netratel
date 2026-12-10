@@ -2,12 +2,14 @@
 @rendermode InteractiveServer
 
 @using MudBlazor
+@using Microsoft.JSInterop
 @using NetRatel.Web.Services.Access
 @using NetRatel.Web.Components.Dialogs
 @using NetRatel.Shared.Contracts.Access
 
 @inject IAccessAdministrationApiService AccessApi
 @inject ISnackbar Snackbar
+@inject Microsoft.JSInterop.IJSRuntime JS
 @inject IDialogService Dialogs
 
 <PageTitle>Identity &amp; access</PageTitle>
@@ -46,12 +48,14 @@
     {
         <MudTabs Class="access-workspace-tabs" KeepPanelsAlive="true" TabPanelsClass="pa-3" HideSlider="true" @bind-ActivePanelIndex="_activeTab">
             <MudTabPanel Text="Users" Icon="@Icons.Material.Outlined.Person">
+                <MudTabs Elevation="0" MinimumTabWidth="0" @bind-ActivePanelIndex="_usersTab" data-testid="access-users-tabs">
+                    <MudTabPanel Text="Create user">
                 @if (_scopeTenantId is not null)
                 {
                     <MudPaper Class="pa-3 mb-3" Outlined="true">
                         <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
                             <MudTextField T="string" Label="Invite an existing local account" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          InputType="InputType.Email" @bind-Value="_invitationEmail" />
+                                          InputType="InputType.Email" @bind-Value="_invitationEmail" data-testid="tenant-invitation-email" />
                             <MudButton Variant="Variant.Outlined" Disabled="@(_issuingInvitation || string.IsNullOrWhiteSpace(_invitationEmail))"
                                        OnClick="IssueTenantInvitationAsync">Create invitation</MudButton>
                         </MudStack>
@@ -90,6 +94,8 @@
                 }
             </MudPaper>
                 }
+                    </MudTabPanel>
+                    <MudTabPanel Text="Local accounts">
                 <MudStack Spacing="2" Class="mt-3">
                     <MudTextField T="string" Label="Find a local user" Variant="Variant.Outlined" Margin="Margin.Dense"
                                   Immediate="true" Clearable="true" @bind-Value="_localSearch"
@@ -165,25 +171,42 @@
                         <NoRecordsContent>No local accounts match this scope and search.</NoRecordsContent>
                         <PagerContent><MudTablePager /></PagerContent>
                     </MudTable>
-                    @if (_externalPrincipals.Count > 0)
-                    {
+                </MudStack>
+                    </MudTabPanel>
+                    <MudTabPanel Text="OIDC accounts">
+                        <MudStack Spacing="2" Class="mt-3">
                         <MudTextField T="string" Label="Search OIDC accounts" Variant="Variant.Outlined" Margin="Margin.Dense"
                                       Immediate="true" Clearable="true" @bind-Value="_oidcDirectorySearch"
                                       Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
                         <MudTable T="ExternalPrincipalAccessDto" Items="@_externalPrincipals.Where(principal => MatchesOidcSearch(principal, _oidcDirectorySearch))"
                                   Dense="true" Hover="true" RowsPerPage="10" data-testid="access-oidc-users">
                             <HeaderContent>
-                                <MudTh>OIDC account</MudTh><MudTh>Status</MudTh><MudTh>Memberships</MudTh><MudTh>Actions</MudTh>
+                                <MudTh>OIDC account</MudTh><MudTh>Provider</MudTh><MudTh>Status</MudTh><MudTh>Memberships</MudTh><MudTh>Last sign-in</MudTh><MudTh>Actions</MudTh>
                             </HeaderContent>
                             <RowTemplate>
                                 <MudTd DataLabel="OIDC account">
                                     <MudStack Spacing="0" Class="access-account-identity">
                                         <MudText Typo="Typo.body2">@context.Label</MudText>
-                                        <MudText Typo="Typo.caption">@context.Email</MudText>
+                                        @if (context.PreferredUsername is { } username && username != context.Label)
+                                        {
+                                            <MudText Typo="Typo.caption">@username</MudText>
+                                        }
+                                        @if (context.Email is { } email && email != context.Label)
+                                        {
+                                            <MudText Typo="Typo.caption">@email</MudText>
+                                        }
+                                        <details>
+                                            <summary>Identity details</summary>
+                                            @IdentityDetail("Issuer", context.Issuer)
+                                            @IdentityDetail("Subject", context.Subject)
+                                            @IdentityDetail("Principal ID", context.PrincipalId)
+                                        </details>
                                     </MudStack>
                                 </MudTd>
+                                <MudTd DataLabel="Provider">@((context.ProviderName ?? context.Issuer))</MudTd>
                                 <MudTd DataLabel="Status">Provider managed</MudTd>
                                 <MudTd DataLabel="Memberships">@(context.TenantMemberships.Count == 0 ? "—" : string.Join(", ", context.TenantMemberships.Select(id => ScopeName(id))))</MudTd>
+                                <MudTd DataLabel="Last sign-in">@(context.LastSignInAtUtc?.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'") ?? "—")</MudTd>
                                 <MudTd DataLabel="Actions">
                                     <MudTooltip Text="Manage assignments">
                                         <MudIconButton Icon="@Icons.Material.Outlined.Badge" aria-label="Manage assignments" OnClick="@(() => SelectUserAsync(context.PrincipalId))" />
@@ -213,8 +236,9 @@
                             <NoRecordsContent>No OIDC accounts match this search.</NoRecordsContent>
                             <PagerContent><MudTablePager /></PagerContent>
                         </MudTable>
-                    }
-                </MudStack>
+                        </MudStack>
+                    </MudTabPanel>
+                </MudTabs>
             </MudTabPanel>
             <MudTabPanel Text="Assignments" Icon="@Icons.Material.Outlined.Badge">
             <MudGrid Spacing="3">
@@ -349,6 +373,7 @@
     private string? _oidcSearch;
     private string? _localSearch;
     private int _activeTab;
+    private int _usersTab = 1;
     private const int GroupTab = 3;
     private const int InspectorTab = 4;
     private const int AuditTab = 5;
@@ -426,11 +451,30 @@
     }
 
     private static bool MatchesOidcSearch(ExternalPrincipalAccessDto principal, string? search) => string.IsNullOrWhiteSpace(search) ||
-        principal.Label.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+        principal.DisplayName?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
+        principal.PreferredUsername?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
         principal.Email?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
+        principal.ProviderName?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
         principal.Issuer.Contains(search, StringComparison.OrdinalIgnoreCase) ||
         principal.Subject.Contains(search, StringComparison.OrdinalIgnoreCase) ||
         principal.PrincipalId.Equals(search, StringComparison.Ordinal);
+
+    private RenderFragment IdentityDetail(string label, string value) => @<div class="access-identity-detail">
+        <MudText Typo="Typo.caption">@label</MudText>
+        <code>@value</code>
+        <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" Size="Size.Small" aria-label="@($"Copy {label}")"
+                       OnClick="() => CopyIdentityAsync(value)" />
+    </div>;
+
+    private async Task CopyIdentityAsync(string value)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", value);
+            Snackbar.Add("Copied to clipboard.", Severity.Success);
+        }
+        catch (Microsoft.JSInterop.JSException) { Snackbar.Add("Select the identifier to copy it manually.", Severity.Info); }
+    }
 
     private bool MatchesLocalSearch(LocalUserAccessDto user) => string.IsNullOrWhiteSpace(_localSearch) ||
         user.DisplayName.Contains(_localSearch, StringComparison.OrdinalIgnoreCase) || user.Email.Contains(_localSearch, StringComparison.OrdinalIgnoreCase);
@@ -454,6 +498,7 @@
             new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
         if (await dialog.Result is not { Canceled: false } result) return;
         _activation = result.Data as LocalAccountActivationDto;
+        if (_activation is not null) _usersTab = 0;
         _activationIsRecovery = action == LocalAccountAction.PasswordRecovery;
         try { _users = await AccessApi.GetUsersAsync(_scopeTenantId); }
         catch (HttpRequestException) { Snackbar.Add("Refresh the user list to see the saved changes.", Severity.Warning); }

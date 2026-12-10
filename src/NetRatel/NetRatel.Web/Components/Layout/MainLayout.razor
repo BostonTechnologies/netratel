@@ -43,7 +43,7 @@
                 API
             </MudChip>
             <AppBarVersionChip Version="_appBarVersion" />
-            <NotificationBell />
+            @if (CanReadNotifications) { <NotificationBell /> }
             <MudTooltip Text="@themePreference.Label">
                 <MudMenu Icon="@themePreference.Icon"
                          Color="Color.Inherit"
@@ -87,7 +87,10 @@
                      data-testid="mobile-overflow">
                 <MudMenuItem Icon="@Icons.Material.Filled.Api" Href="/api/docs/">API Docs</MudMenuItem>
                 <MudMenuItem Icon="@Icons.Material.Filled.NewReleases"><span data-testid="mobile-product-version">@_appBarVersion.DisplayVersion</span></MudMenuItem>
-                <MudMenuItem Icon="@Icons.Material.Filled.Notifications" Href="/notifications">Notifications</MudMenuItem>
+                @if (CanReadNotifications)
+                {
+                    <MudMenuItem Icon="@Icons.Material.Filled.Notifications" Href="/notifications">Notifications</MudMenuItem>
+                }
                 <MudDivider />
                 <MudMenuItem Icon="@themePreference.Icon" Disabled="true">Theme: @themePreference.Label</MudMenuItem>
                 <MudMenuItem Icon="@Icons.Material.Rounded.AutoMode"
@@ -123,7 +126,7 @@
     </MudDrawer>
     <MudMainContent Class="netratel-main-content" data-testid="app-main-content">
         <CascadingValue Value="_workspaceNavigation" IsFixed="true">
-            <CascadingValue Value="_workspaceAccess">
+            <CascadingValue Value="@(_workspaceAccess ?? UnverifiedAccess)">
                 @Body
             </CascadingValue>
         </CascadingValue>
@@ -140,7 +143,10 @@
 
 @code {
     private readonly NetRatel.Web.Components.Shared.Navigation.WorkspaceNavigation _workspaceNavigation = new();
+    private static readonly NetRatel.Web.Services.Access.EffectiveAccessSummaryDto UnverifiedAccess = new(null, false, [], true, false, false)
+    { CanReadMonitoring = false };
     private NetRatel.Web.Services.Access.EffectiveAccessSummaryDto? _workspaceAccess;
+    private bool CanReadNotifications => _workspaceAccess?.Workspace?.Notifications ?? _workspaceAccess?.IsInstanceAdministrator == true;
     private bool _drawerOpen = true;
     private bool _searchOpen;
     private AppBarVersionDetails _appBarVersion = new("NetRatel.Web", "vdev", "dev", "Fallback", "unknown");
