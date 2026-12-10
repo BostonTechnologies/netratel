@@ -99,6 +99,17 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         await app.SaveChangesAsync(ct);
         var principal = await identity.Users.Where(user => user.Email == email).Select(user => user.PrincipalId).SingleAsync(ct);
         identity.TenantMemberships.Add(new() { PrincipalId = principal, TenantId = tenant.Id });
+        var managerEmail = $"delegator-{Guid.NewGuid():N}@example.test";
+        using var manager = await host.CreateLocalUserClientAsync(managerEmail, "A1! synthetic manager passphrase");
+        manager.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        var managerId = await identity.Users.Where(user => user.Email == managerEmail).Select(user => user.PrincipalId).SingleAsync(ct);
+        identity.TenantMemberships.Add(new() { PrincipalId = managerId, TenantId = tenant.Id });
+        var management = new AccessRole { Name = "Scoped assignment reviewer", TenantId = tenant.Id, DelegationRank = 50 };
+        management.Permissions.Add(new() { Permission = NetRatelPermissions.UserRoleAdministration });
+        management.Permissions.Add(new() { Permission = NetRatelPermissions.ClientRead });
+        identity.AccessRoles.Add(management);
+        var managementGrant = new PrincipalRoleAssignment { PrincipalId = managerId, RoleId = management.Id, TenantId = tenant.Id };
+        identity.PrincipalRoleAssignments.Add(managementGrant);
         await identity.SaveChangesAsync(ct);
         AccessResourceScope Selected(int count) => new(new(AccessResourceMode.Selected, devices.Take(count).Select(client => client.Id).ToArray()));
         using var created = await admin.PostAsJsonAsync("/api/v2/access/roles",
@@ -129,20 +140,33 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         await VerifyFleetAsync(13);
         await ResizeRoleAsync(3);
         await VerifyFleetAsync(3);
-        await SaveAsync(new(true, null));
+        await SaveAsync(new(true, null), actor: manager);
         await ResizeRoleAsync(13);
         await VerifyFleetAsync(13);
         await ResizeRoleAsync(2);
         await VerifyFleetAsync(2);
 
-        async Task SaveAsync(AssignmentScopeChange change, long? stale = null)
+        identity.PrincipalRoleAssignments.Remove(managementGrant);
+        await identity.SaveChangesAsync(ct);
+        using var blocked = await admin.PutAsJsonAsync($"/api/v2/access/roles/{role.Id}",
+            new AccessAdministrationEndpoints.UpdateAccessRoleRequest(tenant.Id, role.Revision, role.Name, null, 5, role.Permissions)
+            { ResourceScope = Selected(3) }, ct);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        Assert.Contains("follow_role_approval_required", await blocked.Content.ReadAsStringAsync(ct));
+        await VerifyFleetAsync(2);
+        await SaveAsync(new(true, null));
+        await ResizeRoleAsync(3);
+        await VerifyFleetAsync(3);
+
+        async Task SaveAsync(AssignmentScopeChange change, long? stale = null, HttpClient? actor = null)
         {
-            using var response = group is null ? await admin.PutAsJsonAsync(directPath,
+            var reviewer = actor ?? admin;
+            using var response = group is null ? await reviewer.PutAsJsonAsync(directPath,
                 new AccessAdministrationEndpoints.AssignRoleRequest(role.Id, tenant.Id)
                 {
                     ExpectedRoleRevision = role.Revision, AssignmentId = direct?.Id, ExpectedAssignmentRevision = stale ?? direct?.Revision,
                     ResourceScope = change.ResourceScope, FollowRoleScope = change.FollowRoleScope
-                }, ct) : await admin.PutAsJsonAsync($"/api/v2/access/groups/{group.Id}/roles/{role.Id}?tenantId={tenant.Id}&expectedRevision={stale ?? group.Revision}&expectedRoleRevision={role.Revision}", change, ct);
+                }, ct) : await reviewer.PutAsJsonAsync($"/api/v2/access/groups/{group.Id}/roles/{role.Id}?tenantId={tenant.Id}&expectedRevision={stale ?? group.Revision}&expectedRoleRevision={role.Revision}", change, ct);
             if (stale.HasValue) { Assert.Equal(HttpStatusCode.Conflict, response.StatusCode); return; }
             response.EnsureSuccessStatusCode();
             if (group is null)
