@@ -1966,10 +1966,12 @@ internal sealed class FixtureBrandingApiService : IDeploymentBrandingApiService
     public Task<BrandingAssetUploadResult> UploadAsync(string slot, IBrowserFile file, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 }
 
-internal sealed class FixtureAccessAdministrationApiService : IAccessAdministrationApiService
+internal sealed class FixtureAccessAdministrationApiService(bool restricted = false) : IAccessAdministrationApiService
 {
     public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
-        Task.FromResult(new EffectiveAccessSummaryDto("fixture-operator", true, ["*" ]));
+        Task.FromResult(restricted
+            ? new EffectiveAccessSummaryDto("fixture-vendor", false, ["client.read", "telemetry.read", "monitoring.alert.read"])
+            : new EffectiveAccessSummaryDto("fixture-operator", true, ["*"]));
     public Task<IReadOnlyList<AccessTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AccessTenantDto>>([]);
     public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AccessRoleDto>>([]);
     public Task<IReadOnlyList<LocalUserAccessDto>> GetUsersAsync(int? tenantId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<LocalUserAccessDto>>([]);
