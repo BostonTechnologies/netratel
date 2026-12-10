@@ -124,6 +124,8 @@ public class MainLayoutTests : AsyncBunitContext
     [Fact]
     public void MainLayout_RendersMobileOverflowActionsForCompactAppBar()
     {
+        AddAuthorization().SetAuthorized("Authenticated administrator");
+        Services.AddSingleton<IAccessAdministrationApiService>(new StubAccessAdministrationApiService(true));
         AddConfiguration(new Dictionary<string, string?>
         {
             ["AppBar:BuildVersion"] = "0.0.126+abcdef"
@@ -205,6 +207,7 @@ public class MainLayoutTests : AsyncBunitContext
         var authorization = AddAuthorization();
         authorization.SetAuthorized("An operator with a long account name");
         authorization.SetRoles("Operator");
+        Services.AddSingleton<IAccessAdministrationApiService>(new StubAccessAdministrationApiService(true));
         AddConfiguration(new Dictionary<string, string?>());
         var navigation = Services.GetRequiredService<NavigationManager>();
         navigation.NavigateTo(route);

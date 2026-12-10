@@ -31,15 +31,13 @@ public static partial class AccessAdministrationEndpoints
             var snapshot = await access.GetSnapshotAsync(principal, tenantId: null, ct).ConfigureAwait(false);
             var administrator = snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator;
             var scoped = !administrator && await access.HasRestrictedGrantsAsync(principal, ct).ConfigureAwait(false);
-            var canReadFleet = !scoped || await access.GetAuthorizedTenantResourcesAsync(principal, NetRatelPermissions.ClientRead,
-                AccessResourceKind.Client, ct).ConfigureAwait(false) is not { Length: 0 };
-            var canReadSensors = !scoped || await access.GetAuthorizedTenantResourcesAsync(principal, NetRatelPermissions.SensorRead,
-                AccessResourceKind.Sensor, ct).ConfigureAwait(false) is not { Length: 0 };
+            var workspace = await WorkspaceReadCapabilityService.ReadAsync(principal, access, ct).ConfigureAwait(false);
             return Results.Ok(new EffectiveAccessSummary(
                 snapshot.PrincipalId,
                 administrator,
-                snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray(), scoped, canReadFleet, canReadSensors)
-            { Workspace = await WorkspaceReadCapabilityService.ReadAsync(principal, access, ct).ConfigureAwait(false) });
+                snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray(), scoped,
+                workspace.SearchSections.Contains("clients", StringComparer.Ordinal), workspace.Sensors)
+            { Workspace = workspace });
         }).RequireAuthorization("InteractiveAccount");
 
         app.MapGet("/api/v2/access/self/tenants", async (

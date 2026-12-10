@@ -4,9 +4,11 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.API.Endpoints.Auth;
 using NetRatel.API.Endpoints.Client;
+using NetRatel.Application.Monitoring;
 using NetRatel.Application.Telemetry;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Metrics;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.Monitoring;
@@ -101,6 +103,9 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         Assert.Equal(devices.Take(3).Select(device => device.Id).Order(), cards.Select(card => card.AgentId).Order());
         Assert.All(cards, card => Assert.Equal(17.25, card.Cpu!.UsagePercent));
         Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync("/api/v2/agent-telemetry", ct)).StatusCode);
+        var monitoringPath = $"/api/v2/tenants/{tenant.Id}/monitoring";
+        var metricsPath = $"{monitoringPath}/metrics/agents/{devices[0].Id:D}";
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync(metricsPath + "/catalogue", ct)).StatusCode);
 
         var path = $"/api/v2/access/roles/{role.Id}";
         var draft = new AccessAdministrationEndpoints.UpdateAccessRoleRequest(tenant.Id, role.Revision, role.Name, null, 5, role.Permissions)
@@ -119,6 +124,22 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         using var staleEdit = await admin.PutAsJsonAsync(path, draft, ct);
         Assert.Equal(HttpStatusCode.Conflict, staleEdit.StatusCode);
         Assert.DoesNotContain(devices[3].Id.ToString("D"), await vendor.GetStringAsync(fleet, ct));
+
+        using var historyOnly = await admin.PutAsJsonAsync(path, draft with
+        {
+            ExpectedRevision = reopened.Revision,
+            Permissions = [NetRatelPermissions.ClientRead, NetRatelPermissions.MetricHistoryRead],
+            ResourceScope = null
+        }, ct);
+        historyOnly.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync($"/api/v2/agents/{tenant.Id}/{devices[0].Id:D}/telemetry", ct)).StatusCode);
+        var permissions = (await vendor.GetFromJsonAsync<MonitoringPermissionsDto>(monitoringPath + "/permissions", ct))!;
+        Assert.False(permissions.CanRead);
+        Assert.True(permissions.CanReadMetrics);
+        var picker = (await vendor.GetFromJsonAsync<MonitoringClientPageDto>(monitoringPath + "/clients?metrics=true", ct))!;
+        Assert.Equal(devices.Take(3).Select(device => device.Id).Order(), picker.Items.Select(item => item.AgentId).Order());
+        await VerifyRetainedSampleAsync();
+
         using var remove = await admin.DeleteAsync($"{groupPath}/members/{principalId}?tenantId={tenant.Id}&expectedRevision={group.Revision}", ct);
         Assert.Equal(HttpStatusCode.OK, remove.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync(fleet, ct)).StatusCode);
@@ -128,11 +149,43 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         Assert.Empty(self.Workspace!.SearchSections);
         using var revokedCards = await vendor.PostAsJsonAsync("/api/v2/agent-telemetry/fleet", targets, ct);
         Assert.Empty((await revokedCards.Content.ReadFromJsonAsync<AgentTelemetrySnapshotResponse[]>(ct))!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync(metricsPath + "/catalogue", ct)).StatusCode);
 
         async Task<AccessAdministrationEndpoints.AccessRoleResponse> ReadListedRoleAsync()
         {
             var roles = await admin.GetFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse[]>($"/api/v2/access/roles?tenantId={tenant.Id}", ct);
             return Assert.Single(roles!, listed => listed.Id == role.Id);
+        }
+
+        async Task VerifyRetainedSampleAsync()
+        {
+            var worker = scope.ServiceProvider.GetRequiredService<MetricHistoryWorker>();
+            var sampleAt = DateTimeOffset.UtcNow;
+            var fence = new MonitoringEvidenceFence(new(tenant.Id, devices[0].Id), Guid.NewGuid(), 1, Guid.NewGuid(), 1);
+            var window = new MetricMeasurementWindow(sampleAt.AddSeconds(-5), sampleAt, 5_000_000, sampleAt);
+            var sample = new TelemetrySnapshot(fence.Client, fence.ConnectionEpoch, 2, sampleAt, sampleAt,
+                new(43, null, null) { Window = window }, null, [], [], null, IsAuthoritative: true)
+            { CpuQuality = MetricMeasurementQuality.Valid };
+            worker.Offer(fence, sample, 512);
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(8));
+            using var poll = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+            MetricSeriesDescription? cpu = null;
+            do
+            {
+                var catalogue = await vendor.GetFromJsonAsync<MetricCatalogue>(metricsPath + "/catalogue", deadline.Token);
+                cpu = catalogue?.Series.SingleOrDefault(series => series.Kind == MetricHistoryKind.CpuPercent);
+            }
+            while (cpu is null && await poll.WaitForNextTickAsync(deadline.Token));
+
+            using var query = await vendor.PostAsJsonAsync(metricsPath + "/query",
+                new MetricHistoryRange([cpu!.Id], sampleAt.AddMinutes(-1), DateTimeOffset.UtcNow), ct);
+            query.EnsureSuccessStatusCode();
+            var history = (await query.Content.ReadFromJsonAsync<MetricHistoryResponse>(ct))!;
+            Assert.Contains(Assert.Single(history.Series).Points, point => point.Statistics.Last == 43);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await vendor.GetAsync($"{monitoringPath}/metrics/agents/{devices[3].Id:D}/catalogue", ct)).StatusCode);
         }
     }
 

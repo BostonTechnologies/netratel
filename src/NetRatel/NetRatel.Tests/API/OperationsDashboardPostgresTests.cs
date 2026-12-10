@@ -35,6 +35,7 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             await db.Database.MigrateAsync();
+            db.Tenants.AddRange(new Tenant { Id = 1, Name = "Example dashboard" }, new Tenant { Id = 2, Name = "Excluded tenant" });
             db.Agents.AddRange(ids.Select((id, index) => new Agent { Id = id, TenantId = 1, Name = $"Client {index}", CreatedAtUtc = now,
                 DeviceInfoJson = JsonSerializer.Serialize(new { hostName = $"host-{index}", ipAddress = $"192.0.2.{index + 1}" }) }));
             db.Agents.Add(new() { Id = Guid.NewGuid(), TenantId = 1, Name = "Deleted client", CreatedAtUtc = now, DeletedAtUtc = now });
@@ -106,6 +107,23 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         scoped.Clients.Should().HaveCount(2).And.OnlyContain(row => ids.Take(3).Contains(row.AgentId));
         scoped.Clients.Single(row => row.AgentId == ids[0]).ActiveOccurrences.Should().Be(3);
         scoped.CanReadJobs.Should().BeFalse();
+        var sensorId = Guid.NewGuid();
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var excluded = Guid.NewGuid();
+            db.Sensors.AddRange(
+                new SensorDefinitionRecord { TenantId = 1, SensorId = sensorId, Name = "Example sensor", SettingsJson = "{}" },
+                new SensorDefinitionRecord { TenantId = 1, SensorId = excluded, Name = "Excluded sensor", SettingsJson = "{}" });
+            db.MonitoringSeries.AddRange(Series(1, ids[29], now, MonitoringSeverity.Warning, sensorId: sensorId),
+                Series(1, ids[29], now, MonitoringSeverity.Critical, sensorId: excluded));
+            await db.SaveChangesAsync();
+        }
+        var withSensor = await new OperationsDashboardService(new ScopedAccess(ids[..3], sensorId: sensorId), scopes, clock)
+            .ReadAsync(1, 0, 25, new(), default);
+        withSensor.ActiveOccurrences.Should().Be(6);
+        withSensor.SensorAlerts.Should().ContainSingle().Which.Name.Should().Be("Example sensor");
+        withSensor.Clients.Should().NotContain(row => row.AgentId == ids[29]);
         var clientOnly = await new OperationsDashboardService(new ScopedAccess(ids[..3], alerts: false), scopes, clock)
             .ReadAsync(1, 0, 25, new(), default);
         clientOnly.CanReadClients.Should().BeTrue();
@@ -163,10 +181,10 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
 
     private static MonitoringSeriesRecord Series(int tenantId, Guid agentId, DateTimeOffset now,
         MonitoringSeverity severity, MonitoringPhase phase = MonitoringPhase.Firing, bool acknowledged = false,
-        bool suppressed = false, bool unknown = false, bool active = true, IReadOnlyList<Guid>? offlineClients = null)
+        bool suppressed = false, bool unknown = false, bool active = true, IReadOnlyList<Guid>? offlineClients = null, Guid? sensorId = null)
     {
-        var ruleId = Guid.NewGuid(); var occurrenceId = Guid.NewGuid();
-        var resource = offlineClients is null ? "cpu" : MonitoringOfflinePresentation.ResourceKey;
+        var ruleId = sensorId ?? Guid.NewGuid(); var occurrenceId = Guid.NewGuid();
+        var resource = sensorId.HasValue ? "sensor:fixture" : offlineClients is null ? "cpu" : MonitoringOfflinePresentation.ResourceKey;
         var key = new MonitoringSeriesKey(tenantId, ruleId, agentId, resource);
         var rule = new MonitoringRuleDto(tenantId, ruleId, 1, 1, "Controlled CPU", true, severity,
             new(MonitoringTargetMode.Selected, offlineClients?.ToImmutableArray() ?? [agentId], []), new(MonitoringMetricKind.CpuUsagePercent, MonitoringNumericUnit.Percent, 80, 70, null, null, []),
@@ -190,14 +208,20 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         public void Advance(TimeSpan elapsed) => _now += elapsed;
     }
 
-    private sealed class ScopedAccess(Guid[] clients, bool alerts = true) : IEffectiveAccessService
+    private sealed class ScopedAccess(Guid[] clients, bool alerts = true, Guid? sensorId = null) : IEffectiveAccessService
     {
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken ct = default) =>
             Task.FromResult(false);
         public Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,
             AccessResourceKind kind, CancellationToken ct = default) =>
-            Task.FromResult<Guid[]?>(tenantId == 1 && kind == AccessResourceKind.Client &&
-                (permission == NetRatelPermissions.ClientRead || alerts && permission == NetRatelPermissions.AlertRead) ? clients : []);
+            Task.FromResult<Guid[]?>(tenantId != 1 ? [] : kind switch
+            {
+                AccessResourceKind.Client when permission == NetRatelPermissions.ClientRead ||
+                    alerts && permission == NetRatelPermissions.AlertRead => clients,
+                AccessResourceKind.Sensor when sensorId is { } sensor &&
+                    permission is NetRatelPermissions.SensorRead or NetRatelPermissions.AlertRead => [sensor],
+                _ => []
+            });
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken ct = default) => throw new NotSupportedException();
         public Task ReconcileBuiltInRolesAsync(CancellationToken ct = default) => Task.CompletedTask;

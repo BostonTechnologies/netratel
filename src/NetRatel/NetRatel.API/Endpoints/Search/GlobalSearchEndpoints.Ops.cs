@@ -52,14 +52,20 @@ public static partial class GlobalSearchEndpoints
     {
         var ids = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.TelemetryRead, ct);
         var alertIds = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.MonitoringRead, ct);
+        var flowIds = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.FlowRead, ct);
         var term = NormalizeOpsTerm(q); var take = NormalizePageSize(pageSize);
         metrics.Reset(); var started = Stopwatch.GetTimestamp();
-        var rows = await BuildInvestigationQuery(db, term, ids, alertIds).Skip(OpsOffset(page, take)).Take(take).ToListAsync(ct);
+        var rows = await BuildInvestigationQuery(db, term, ids, alertIds, flowIds).Skip(OpsOffset(page, take)).Take(take).ToListAsync(ct);
         var elapsed = Stopwatch.GetElapsedTime(started);
         var current = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.TelemetryRead, ct);
         var currentAlerts = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.MonitoringRead, ct);
+        var currentFlows = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.FlowRead, ct);
         rows = rows.Where(row => InScope(current, row.TenantId) && (row.OccurrenceId is null || InScope(currentAlerts, row.TenantId)))
-            .Select(row => row with { TenantName = Bound(row.TenantName, 160) ?? "", ClientContext = Bound(row.ClientContext, 160) }).ToList();
+            .Select(row => row with
+            {
+                TenantName = Bound(row.TenantName, 160) ?? "", ClientContext = Bound(row.ClientContext, 160),
+                FlowRunId = InScope(currentFlows, row.TenantId) ? row.FlowRunId : null
+            }).ToList();
         LogSearch(log, metrics, "investigations", term, rows.Count, rows.Count, started, elapsed, TimeSpan.Zero);
         return Results.Ok(new PagedResult<GlobalSearchInvestigationDto>(rows, Math.Clamp(page, 1, 4000), take, rows.Count));
     }
@@ -91,7 +97,7 @@ public static partial class GlobalSearchEndpoints
     }
 
     internal static IQueryable<GlobalSearchInvestigationDto> BuildInvestigationQuery(OrchestratorDbContext db, string? term,
-        int[]? ids = null, int[]? alertIds = null)
+        int[]? ids = null, int[]? alertIds = null, int[]? flowTenants = null)
     {
         var investigations = db.AiInvestigations.AsNoTracking();
         if (ids is not null) investigations = investigations.Where(row => ids.Contains(row.TenantId));
@@ -105,12 +111,16 @@ public static partial class GlobalSearchEndpoints
             var matchingAgents = db.Database.IsNpgsql() ? MatchingOpsAgents(db, like, ids) : null;
             query = db.Database.IsNpgsql()
                 ? query.Where(row => EF.Functions.ILike(row.Investigation.Title, like) || EF.Functions.ILike(row.TenantName, like) ||
-                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id || row.Investigation.FlowRunId == id)) || (hasState && row.Investigation.State == state) ||
+                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id ||
+                        row.Investigation.FlowRunId == id && (flowTenants == null || flowTenants.Contains(row.Investigation.TenantId)))) ||
+                    (hasState && row.Investigation.State == state) ||
                     db.Agents.Any(agent => agent.TenantId == row.Investigation.TenantId && row.Investigation.AgentIds.Contains(agent.Id) &&
                         ((agent.FriendlyName != null && EF.Functions.ILike(agent.FriendlyName, like)) || (agent.Name != null && EF.Functions.ILike(agent.Name, like)) ||
                          agent.Tags.Any(tag => EF.Functions.ILike(tag, like)) || matchingAgents!.Contains(agent.Id))))
                 : query.Where(row => row.Investigation.Title.ToUpper().Contains(term.ToUpper()) || row.TenantName.ToUpper().Contains(term.ToUpper()) ||
-                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id || row.Investigation.FlowRunId == id)) || (hasState && row.Investigation.State == state) ||
+                    (hasId && (row.Investigation.Id == id || row.Investigation.OccurrenceId == id ||
+                        row.Investigation.FlowRunId == id && (flowTenants == null || flowTenants.Contains(row.Investigation.TenantId)))) ||
+                    (hasState && row.Investigation.State == state) ||
                     db.Agents.Any(agent => agent.TenantId == row.Investigation.TenantId && row.Investigation.AgentIds.Contains(agent.Id) &&
                         ((agent.FriendlyName != null && agent.FriendlyName.ToUpper().Contains(term.ToUpper())) || (agent.Name != null && agent.Name.ToUpper().Contains(term.ToUpper())) ||
                          agent.Tags.Any(tag => tag.ToUpper().Contains(term.ToUpper())) || DeviceMetadataMatches(agent.DeviceInfoJson, term))));
@@ -120,7 +130,8 @@ public static partial class GlobalSearchEndpoints
                 row.TenantName.Length > 160 ? row.TenantName.Substring(0, 160) : row.TenantName,
                 row.Investigation.State.ToString(), db.Agents.Where(agent => agent.TenantId == row.Investigation.TenantId && row.Investigation.AgentIds.Contains(agent.Id))
                     .OrderBy(agent => agent.Id).Select(agent => (agent.FriendlyName ?? agent.Name ?? "").Substring(0,
-                        Math.Min(160, (agent.FriendlyName ?? agent.Name ?? "").Length))).FirstOrDefault(), row.Investigation.OccurrenceId, row.Investigation.FlowRunId,
+                        Math.Min(160, (agent.FriendlyName ?? agent.Name ?? "").Length))).FirstOrDefault(), row.Investigation.OccurrenceId,
+                flowTenants == null || flowTenants.Contains(row.Investigation.TenantId) ? row.Investigation.FlowRunId : null,
                 row.Investigation.AgentIds.Length == 0));
     }
 

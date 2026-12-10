@@ -19,7 +19,7 @@
         </TenantContext>
     </WorkspaceHeader>
     @ViewTabs
-    @if ((_tab is "Active" or "History") && TabAvailable(_tab, VisiblePermissions))
+    @if ((_tab is "Active" or "History") && (TabAvailable(_tab, VisiblePermissions) || _filterError is not null))
     {
         <div class="monitoring-toolbar">
             <label>Search alerts<input type="search" value="@_search" @oninput="SearchChanged" maxlength="256" placeholder="Computer, rule or resource" data-testid="monitoring-search" /></label>
@@ -30,7 +30,10 @@
                     <label>Source<select value="@_sourceFilter" @onchange="SourceChanged"><option value="">All sources</option>
                         <option value="Infrastructure">Infrastructure</option><option value="Sensors">Sensors</option>
                     </select></label>
-                    <MonitoringClientFilter TenantId="@State.TenantId" Value="@State.ClientFilter" ValueChanged="ClientChanged" />
+                    @if (TabAvailable(_tab, VisiblePermissions))
+                    {
+                        <MonitoringClientFilter TenantId="@State.TenantId" Value="@State.ClientFilter" ValueChanged="ClientChanged" />
+                    }
                     <label>@(_tab == "History" ? "Event / audit date from" : "Raised date from")<input type="date" value="@_fromDate" @onchange="FromChanged" data-testid="monitoring-from" /></label>
                     <label>@(_tab == "History" ? "Event / audit date to (inclusive)" : "Raised date to (inclusive)")<input type="date" value="@_toDate" @onchange="ToChanged" data-testid="monitoring-to" /></label>
                     <small>Dates use @_timeZone.Id. Rows without a raised date are excluded by Active date filters. History uses event / audit time.</small>

@@ -55,7 +55,7 @@
                     <MudPaper Class="pa-3 mb-3" Outlined="true">
                         <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
                             <MudTextField T="string" Label="Invite an existing local account" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          InputType="InputType.Email" @bind-Value="_invitationEmail" />
+                                          InputType="InputType.Email" @bind-Value="_invitationEmail" data-testid="tenant-invitation-email" />
                             <MudButton Variant="Variant.Outlined" Disabled="@(_issuingInvitation || string.IsNullOrWhiteSpace(_invitationEmail))"
                                        OnClick="IssueTenantInvitationAsync">Create invitation</MudButton>
                         </MudStack>
