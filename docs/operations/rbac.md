@@ -150,11 +150,9 @@ identity database before upgrading.
    before onboarding a live account. Confirm that removing the group membership
    or narrowing the role revokes the relevant access. Review the audit entry.
 
-Each assignment stores its resource scope. Current role scope is an additional
-ceiling, so expanding a role's defaults does not expand an existing restricted
-assignment. Any independent grant that legitimately covers the same action
-remains effective. Permissions from separate grants cannot be combined to
-authorize a client and credential pair.
+**Restrict assignment scope** captures a ceiling when a direct or group grant is created. The saved ceiling is limited to the role defaults at review time. Its effective scope is the intersection of that ceiling and the current role. A role expanded from three to thirteen clients still grants only the original three through a bounded assignment. Select the tenant, open the assignment under **Assignments** or **Groups**, choose **Edit scope**, review the effective selection and apply it. A stale role, assignment or group revision requires a fresh review.
+
+**Follow role scope** is an explicit choice for a tenant-owned role with a resource scope. The grant follows reviewed role changes. A role expansion rechecks the authority of the administrator who approved each following grant. If that authority has changed, an authorized administrator must review the affected assignment again. Role narrowing applies to both modes. Upgrades preserve existing stored ceilings and default all existing assignments to restricted mode.
 
 Dashboard presents the panels supported by current grants. Client counts use
 `client.read`, alert counts use active alert permissions, and recent job runs
@@ -245,3 +243,12 @@ editor is `/admin/access`. They provide the role catalog, local-account
 listing, and assignment operations. The API is protected by an
 instance-administrator check and deliberately has no provider callout:
 local-user administration does not depend on Authentik or another IdP.
+
+
+### Integration and terminal visibility
+
+Admin shows System connections for effective integration managers. Tenant mapping and notification connector operations check the target tenant. Netclaw configuration uses tenant administration. Host setup approval requires instance administration. Under **Account security**, **My API and MCP credentials** opens the signed-in principal's credentials. The seeded Operator role does not include integration management.
+
+A scoped Fleet terminal requires a compatible grant with terminal.access, execution.run-as and secret.use, an explicitly selected saved profile mapped for terminal use on the target platform, and an online client with a ready shell. Review the role, assignment ceiling and effective grant before changing a mapping. Choosing All credentials does not select an exact profile.
+
+Monitoring **Unknown** describes a series whose state is undetermined. The active occurrence count tracks opened occurrences that have not ended. Acknowledging an active occurrence records the acknowledgement and leaves it active. Use the same tenant, resource selection and observation time when comparing dashboard totals and alert history.

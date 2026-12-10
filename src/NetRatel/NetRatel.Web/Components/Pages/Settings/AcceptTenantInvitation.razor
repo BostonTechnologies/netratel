@@ -21,7 +21,7 @@
                            OnClick="AcceptAsync">Accept invitation</MudButton>
                 @if (_error)
                 {
-                    <MudAlert Severity="Severity.Error">This invitation is unavailable for your signed-in account. Check the account or request a fresh code.</MudAlert>
+                    <MudAlert Severity="Severity.Error">This invitation is unavailable for your signed-in account. Sign out and sign in with the local account that received the code, or ask the tenant administrator for a new invitation.</MudAlert>
                 }
             }
         </MudStack>

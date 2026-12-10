@@ -4,6 +4,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.API.Endpoints.Auth;
 using NetRatel.Infrastructure.Identity;
+using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.SystemPairing;
 using Xunit;
 
 [Collection(ApiIntegrationCollection.Name)]
@@ -12,10 +15,12 @@ public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
     [Fact]
     public async Task Reissuing_and_redeeming_activation_keeps_handoffs_single_use_and_sessions_revocable()
     {
+        // Keep login attempts in this scenario on their own production rate-limiter partition.
+        using var host = factory.CreateRuntimeSibling(new Dictionary<string, string?>());
         var ct = TestContext.Current.CancellationToken;
         var email = $"activation-{Guid.NewGuid():N}@example.test";
         const string passphrase = "A1! synthetic activation passphrase";
-        using var administrator = await factory.CreateLocalAdministratorClientAsync();
+        using var administrator = await host.CreateLocalAdministratorClientAsync();
         administrator.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
         using var created = await administrator.PostAsJsonAsync("/api/v2/local-auth/users",
             new LocalAuthenticationEndpoints.CreateLocalAccountRequest("Synthetic account", email) { RequireExplicitPermissions = true }, ct);
@@ -26,12 +31,12 @@ public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
             new LocalAuthenticationEndpoints.CreateLocalAccountRequest("Duplicate synthetic account", email.ToUpperInvariant()), ct);
         Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
 
-        await using var scope = factory.Services.CreateAsyncScope();
+        await using var scope = host.Services.CreateAsyncScope();
         var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
         var pending = await identity.Users.AsNoTracking().SingleAsync(user => user.Id == original.UserId, ct);
         Assert.True(pending.ActivationPending);
         Assert.False(pending.IsEnabled);
-        using var intended = factory.CreateClient();
+        using var intended = host.CreateClient();
         using var reissue = await administrator.PostAsJsonAsync($"/api/v2/local-auth/users/{original.UserId}/activation",
             new { ExpectedRevision = pending.AuthorizationRevision }, ct);
         Assert.Equal(HttpStatusCode.OK, reissue.StatusCode);
@@ -50,6 +55,37 @@ public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
             await intended.GetFromJsonAsync<AccessAdministrationEndpoints.EffectiveAccessSummary>("/api/v2/access/self", ct));
         Assert.False(ownAccess.IsInstanceAdministrator);
         Assert.Empty(ownAccess.Permissions);
+        Assert.False(ownAccess.Workspace!.IntegrationAdministration);
+        Assert.False(ownAccess.Workspace.PlatformSettings);
+
+        var app = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var tenant = new Tenant { Name = "Synthetic connection administration" };
+        app.Tenants.Add(tenant);
+        await app.SaveChangesAsync(ct);
+        identity.TenantMemberships.Add(new() { TenantId = tenant.Id, PrincipalId = pending.PrincipalId });
+        var operatorId = await identity.AccessRoles.Where(role => role.IsBuiltIn && role.Name == "Operator").Select(role => role.Id).SingleAsync(ct);
+        identity.PrincipalRoleAssignments.Add(new() { TenantId = tenant.Id, PrincipalId = pending.PrincipalId, RoleId = operatorId });
+        await identity.SaveChangesAsync(ct);
+        await VerifyConnectionsAsync(false);
+        var role = new AccessRole { Name = "Synthetic connections", TenantId = tenant.Id };
+        role.Permissions.Add(new() { Permission = NetRatelPermissions.IntegrationManagement });
+        identity.AccessRoles.Add(role);
+        var delegated = new PrincipalRoleAssignment { RoleId = role.Id, TenantId = tenant.Id, PrincipalId = pending.PrincipalId };
+        identity.PrincipalRoleAssignments.Add(delegated);
+        await identity.SaveChangesAsync(ct);
+        await VerifyConnectionsAsync(true);
+        identity.PrincipalRoleAssignments.Remove(delegated);
+        await identity.SaveChangesAsync(ct);
+        await VerifyConnectionsAsync(false);
+
+        async Task VerifyConnectionsAsync(bool allowed)
+        {
+            var refreshed = await intended.GetFromJsonAsync<AccessAdministrationEndpoints.EffectiveAccessSummary>("/api/v2/access/self", ct);
+            Assert.Equal(allowed, refreshed!.Workspace!.IntegrationAdministration);
+            Assert.False(refreshed.Workspace.HostSetupApproval);
+            using var connections = await intended.GetAsync(PairingProtocol.AdminRoute, ct);
+            Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.Forbidden, connections.StatusCode);
+        }
 
         var enabled = await identity.Users.AsNoTracking().SingleAsync(user => user.Id == original.UserId, ct);
         using var revoked = await administrator.PostAsJsonAsync($"/api/v2/local-auth/users/{original.UserId}/revoke-sessions",

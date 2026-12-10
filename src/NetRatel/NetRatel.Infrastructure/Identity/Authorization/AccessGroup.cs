@@ -19,7 +19,8 @@ public sealed class AccessGroupRoleAssignment
 {
     public required string GroupId { get; init; }
     public required string RoleId { get; init; }
-    public string ResourceScopeJson { get; init; } = AccessResourceScopeStorage.TenantWide;
+    public string? FollowRoleApprovedBy { get; set; }
+    public string ResourceScopeJson { get; set; } = AccessResourceScopeStorage.TenantWide;
     public AccessGroup? Group { get; init; }
     public AccessRole? Role { get; init; }
 }

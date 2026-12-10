@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Validation" Version="10.0.16" />
     <PackageReference Include="AngleSharp" Version="1.10.5" />
     <PackageReference Include="bunit" Version="2.15.2" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3" />

@@ -59,12 +59,12 @@
     <AuthorizeView Context="accountAuthState">
         <Authorized Context="accountAuthState">
             <MudNavLink Href="/account/security" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Person" aria-label="@userName" title="@userName">@userName</MudNavLink>
-            @if (access is { IsResourceScoped: false } || canAdministerAccess || canAdministerPolicies || canAdministerBranding)
+            @if (CanManageConnections || CanConfigureNetclaw || canAdministerAccess || canAdministerPolicies || canAdministerBranding || access?.Workspace?.PlatformSettings == true)
             {
             <MudNavGroup Title="Admin" UserAttributes="@(Disclosure("Admin"))" @bind-Expanded="adminExpanded" Icon="@Icons.Material.Filled.Settings">
-                @if (access is { IsResourceScoped: false })
+                @if (CanManageConnections || CanConfigureNetclaw)
                 {
-                <MudNavLink Href="/account/integration-credentials" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Key" aria-label="Integration" title="Integration">Integration</MudNavLink>
+                <MudNavLink Href="@(CanManageConnections ? "/account/integration-credentials" : "/account/integration-credentials?tab=netclaw")" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Key" aria-label="Integration" title="Integration">Integration</MudNavLink>
                 }
                 @if (canAdministerPolicies)
                 {
@@ -78,12 +78,11 @@
                 {
                     <MudNavLink Href="/admin/branding" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.BrandingWatermark" aria-label="Branding" title="Branding">Branding</MudNavLink>
                 }
-                <AuthorizeView Roles="Operator" Context="adminAuthState">
-                    <Authorized Context="adminAuthState">
+                @if (access?.Workspace?.PlatformSettings == true)
+                {
                         <MudNavLink Href="/admin/app-settings" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Tune" aria-label="App Settings" title="App Settings">App Settings</MudNavLink>
                         <MudNavLink Href="/clients/settings" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Terminal" aria-label="Client Runtime Settings" title="Client Runtime Settings">Client Runtime Settings</MudNavLink>
-                    </Authorized>
-                </AuthorizeView>
+                }
             </MudNavGroup>
             }
             <MudNavLink Href="/logout" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Logout" aria-label="Logout" title="Logout">Logout</MudNavLink>
@@ -107,6 +106,8 @@
     private long _generation;
     private bool orchestrationExpanded = true;
     private bool adminExpanded;
+    private bool CanManageConnections => access?.Workspace?.IntegrationAdministration == true || access?.IsInstanceAdministrator == true;
+    private bool CanConfigureNetclaw => access?.Workspace?.NetclawConfiguration == true;
     private bool CanReadDashboard => access?.Workspace?.Dashboard ?? access?.IsInstanceAdministrator == true;
     private bool CanReadMonitoring => access?.Workspace?.Monitoring ?? access?.IsInstanceAdministrator == true;
     private bool CanReadSensors => access?.Workspace?.Sensors ?? access?.IsInstanceAdministrator == true;
@@ -184,6 +185,8 @@
         if (!CurrentPath.Equals(previousPath, StringComparison.OrdinalIgnoreCase))
         {
             ExpandActiveGroup();
+            if (IsRouteBranch(CurrentPath, "account/integration-credentials"))
+                AuthenticationChanged(AuthenticationStateProvider.GetAuthenticationStateAsync());
         }
         StateHasChanged();
     }

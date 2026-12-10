@@ -4,15 +4,33 @@
 <MudDialog>
     <DialogContent>
         <MudText Typo="Typo.h6">@Role.Name</MudText>
-        @if (Role.ResourceScope is { } ceiling)
+        <MudText Typo="Typo.body2">Role defaults · @AccessScopeLabels.DescribeScope(Role.ResourceScope)</MudText>
+        @if (Role.TenantId == TenantId && Role.ResourceScope is not null)
         {
-            <MudText Typo="Typo.body2">Role scope · @AccessScopeLabels.Summary(AccessResourceScopeSummary.From(ceiling))</MudText>
+            <MudRadioGroup T="bool" @bind-Value="_follow">
+                <MudRadio T="bool" Value="false">Restrict assignment scope</MudRadio>
+                <MudRadio T="bool" Value="true">Follow role scope</MudRadio>
+            </MudRadioGroup>
         }
-        <AccessResourceScopeEditor TenantId="TenantId" @bind-Value="_scope" />
+        @if (_follow)
+        {
+            <MudText Typo="Typo.body2">Reviewed expansions and reductions of this role will apply to this assignment.</MudText>
+        }
+        else
+        {
+            <MudText Typo="Typo.body2">Choose resources within the current role defaults. The effective selection below becomes the saved ceiling. A later role expansion keeps that ceiling in place.</MudText>
+        }
+        <AccessResourceScopeEditor TenantId="TenantId" Value="@(_follow ? Role.ResourceScope : _scope)" ValueChanged="@(scope => _scope = scope)" ReadOnly="_follow" />
+        @if (Editing)
+        {
+            <MudText Typo="Typo.body2">Current access · @AccessScopeLabels.DescribeScope(CurrentEffective)</MudText>
+        }
+        <MudText Typo="Typo.body2">Effective after saving · @AccessScopeLabels.DescribeScope(ProposedEffective)</MudText>
+        <ScopedTerminalRequirements Permissions="Role.Permissions" Scope="ProposedEffective" />
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="@(() => Dialog.Cancel())">Cancel</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@(() => Dialog.Close(DialogResult.Ok(_scope)))">Assign role</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@(() => Dialog.Close(DialogResult.Ok(new AssignmentScopeChange(_follow, _follow ? null : _scope))))">@(Editing ? "Apply scope" : "Assign role")</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -20,7 +38,18 @@
     [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
     [Parameter] public int TenantId { get; set; }
     [Parameter, EditorRequired] public AccessRoleDto Role { get; set; } = default!;
+    [Parameter] public bool Editing { get; set; }
+    [Parameter] public bool Follow { get; set; }
+    [Parameter] public AccessResourceScope? Ceiling { get; set; }
+    [Parameter] public AccessResourceScope? CurrentEffective { get; set; }
     private AccessResourceScope? _scope;
+    private bool _follow;
+    private AccessResourceScope? ProposedEffective => NetRatel.Shared.Contracts.Access.AccessResourceScope.Intersect(
+        Role.ResourceScope, _follow ? null : _scope);
 
-    protected override void OnInitialized() => _scope = Role.ResourceScope;
+    protected override void OnInitialized()
+    {
+        _follow = Editing && Follow;
+        _scope = Editing && !Follow ? Ceiling : Role.ResourceScope;
+    }
 }

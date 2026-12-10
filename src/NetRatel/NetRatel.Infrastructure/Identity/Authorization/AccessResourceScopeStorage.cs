@@ -39,18 +39,7 @@ public static class AccessResourceScopeStorage
     };
 
     public static AccessResourceScope? Intersect(AccessResourceScope? role, AccessResourceScope? grant) =>
-        role is null || grant is null ? role ?? grant : new(
-            Intersect(role.Clients, grant.Clients), Intersect(role.Sensors, grant.Sensors),
-            Intersect(role.CredentialProfiles, grant.CredentialProfiles));
-
-    private static AccessResourceSelection? Intersect(AccessResourceSelection? left, AccessResourceSelection? right)
-    {
-        if (left?.Mode == AccessResourceMode.All) return right;
-        if (right?.Mode == AccessResourceMode.All) return left;
-        return left?.Mode == AccessResourceMode.Selected && right?.Mode == AccessResourceMode.Selected
-            ? new(AccessResourceMode.Selected, (left.Ids ?? []).Intersect(right.Ids ?? []).ToArray())
-            : null;
-    }
+        AccessResourceScope.Intersect(role, grant);
 
     public static bool Allows(AccessResourceScope scope, AccessResource resource) => resource.Id != Guid.Empty &&
         scope.For(resource.Kind) is { } selection && (selection.Mode == AccessResourceMode.All ||

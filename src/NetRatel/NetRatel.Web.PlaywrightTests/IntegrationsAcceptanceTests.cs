@@ -6,6 +6,7 @@ using NetRatel.Application.Operations;
 using NetRatel.Shared.Connectivity;
 using NetRatel.Shared.SystemPairing;
 using NetRatel.Web.Services.Pairing;
+using NetRatel.Web.Services.Access;
 using NetRatel.Infrastructure.Identity.Authorization;
 
 namespace NetRatel.Web.PlaywrightTests;
@@ -14,6 +15,37 @@ namespace NetRatel.Web.PlaywrightTests;
 [Trait("Category", "BrowserAcceptance")]
 public sealed class IntegrationsAcceptanceTests(ClientsManagementBrowserFixture browser) : IClassFixture<ClientsManagementBrowserFixture>
 {
+    [Fact]
+    public async Task Integration_tabs_and_pairing_controls_follow_current_authority_after_refresh()
+    {
+        var zero = new EffectiveAccessSummaryDto("fixture-human", false, [])
+            { Workspace = new([], false, false, false) };
+        var access = new FixtureAccessAdministrationApiService { Current = zero };
+        using var api = new IntegrationBrowserApi();
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IAccessAdministrationApiService>(access);
+            services.AddSingleton<IHttpClientFactory>(api);
+            services.AddSingleton<IPairingApiClient>(new SystemConnections());
+        });
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await page.GotoAsync(host.BaseAddress + "/account/integration-credentials");
+        await Assertions.Expect(page.GetByText("Access denied.", new() { Exact = false })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByTestId("integration-credentials-page")).ToHaveCountAsync(0);
+        access.Current = zero with { Workspace = zero.Workspace! with { IntegrationAdministration = true } };
+        await page.ReloadAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Tab, new() { Name = "System connections" })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Tab, new() { Name = "Netclaw" })).ToHaveCountAsync(0);
+        await Assertions.Expect(page.GetByTestId("host-setup-panel")).ToHaveCountAsync(0);
+        access.Current = zero;
+        await page.ReloadAsync();
+        await Assertions.Expect(page.GetByText("Access denied.", new() { Exact = false })).ToBeVisibleAsync();
+        await page.GotoAsync(host.BaseAddress + "/account/integration-credentials?tab=credentials");
+        await Assertions.Expect(page.GetByText("My API and MCP credentials", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Tab, new() { Name = "System connections" })).ToHaveCountAsync(0);
+    }
+
     [Theory]
     [InlineData(1366, 768, "light", 1d)]
     [InlineData(1366, 768, "dark", 1d)]
@@ -255,7 +287,7 @@ public sealed class IntegrationsAcceptanceTests(ClientsManagementBrowserFixture 
                 [new(new(7, "netratel_flows", "list"), "netratel.mcp.observe", ["Operator"], true, true, true, null, [PolicyId])
                     { OwnerPermissionGranted = true, AuthorizationAdmitted = true }], [], "Review the intended operation before dispatch.")
                 { MatchingPolicies = [new(PolicyId, "Production", 7, null, "netratel_flows/list", "Allow", CredentialExpiry, CredentialExpiry, 1)] };
-            else if (path == "/api/v2/access/self") response = new { isInstanceAdministrator = true };
+            else if (path == "/api/v2/access/self") response = new { principalId = "synthetic-admin", isInstanceAdministrator = true, permissions = Array.Empty<string>(), workspace = new { searchSections = Array.Empty<string>(), integrationAdministration = true, netclawConfiguration = true, hostSetupApproval = true } };
             else if (path.EndsWith("/base-policies")) response = Array.Empty<McpIntegrationPolicy>();
             else if (path.EndsWith("/authority")) response = new
             {

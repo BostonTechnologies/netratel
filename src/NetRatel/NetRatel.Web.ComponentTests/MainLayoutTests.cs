@@ -207,7 +207,7 @@ public class MainLayoutTests : AsyncBunitContext
         var authorization = AddAuthorization();
         authorization.SetAuthorized("An operator with a long account name");
         authorization.SetRoles("Operator");
-        Services.AddSingleton<IAccessAdministrationApiService>(new StubAccessAdministrationApiService(true));
+        Services.AddSingleton<IAccessAdministrationApiService>(new StubAccessAdministrationApiService(true, platformSettings: true));
         AddConfiguration(new Dictionary<string, string?>());
         var navigation = Services.GetRequiredService<NavigationManager>();
         navigation.NavigateTo(route);
@@ -248,20 +248,27 @@ public class MainLayoutTests : AsyncBunitContext
         authorization.SetAuthorized("An operator with a long account name");
         if (isOperator) authorization.SetRoles("Operator");
         Services.AddSingleton<IAccessAdministrationApiService>(new StubAccessAdministrationApiService(
-            isInstanceAdministrator, hasPolicyPermission ? ["mcp.policy.admin"] : []));
+            isInstanceAdministrator, hasPolicyPermission ? ["mcp.policy.admin"] : [], isOperator));
         AddConfiguration(new Dictionary<string, string?>());
         var cut = RenderMainLayout();
 
         cut.WaitForAssertion(() =>
         {
-            var admin = Assert.Single(cut.FindAll(".netratel-nav .mud-nav-group[aria-label='Admin']"));
+            var groups = cut.FindAll(".netratel-nav .mud-nav-group[aria-label='Admin']");
+            if (!isInstanceAdministrator && !hasPolicyPermission && !isOperator)
+            {
+                groups.Should().BeEmpty();
+                cut.FindAll(".netratel-nav a[href='/account/integration-credentials']").Should().BeEmpty();
+                return;
+            }
+            var admin = Assert.Single(groups);
             var destinations = admin.QuerySelectorAll("a").Select(link => link.GetAttribute("href")).ToArray();
-            var expected = new List<string> { "/account/integration-credentials" };
+            var expected = new List<string>();
+            if (isInstanceAdministrator) expected.Add("/account/integration-credentials");
             if (isInstanceAdministrator || hasPolicyPermission) expected.Add("/admin/operator-policies");
             if (isInstanceAdministrator) expected.AddRange(["/admin/access", "/admin/branding"]);
             if (isOperator) expected.AddRange(["/admin/app-settings", "/clients/settings"]);
             destinations.Should().Equal(expected);
-            cut.FindAll(".netratel-nav a[href='/account/integration-credentials']").Should().HaveCount(1);
             admin.QuerySelector("a[href='/account/security']").Should().BeNull();
             admin.QuerySelector("a[href='/logout']").Should().BeNull();
             cut.Find(".netratel-nav a[href='/account/security']").GetAttribute("aria-label")
@@ -282,7 +289,7 @@ public class MainLayoutTests : AsyncBunitContext
         var authorization = AddAuthorization();
         authorization.SetAuthorized("operator");
         authorization.SetRoles("Operator");
-        Services.AddSingleton<IAccessAdministrationApiService>(new StubAccessAdministrationApiService(true));
+        Services.AddSingleton<IAccessAdministrationApiService>(new StubAccessAdministrationApiService(true, platformSettings: true));
         AddConfiguration(new Dictionary<string, string?>());
         var navigation = Services.GetRequiredService<NavigationManager>();
         navigation.NavigateTo(route);
@@ -473,7 +480,7 @@ public class MainLayoutTests : AsyncBunitContext
     }
 
     private sealed class StubAccessAdministrationApiService(
-        bool isInstanceAdministrator = false, IReadOnlyList<string>? permissions = null) : IAccessAdministrationApiService
+        bool isInstanceAdministrator = false, IReadOnlyList<string>? permissions = null, bool platformSettings = false) : IAccessAdministrationApiService
     {
         public Task<IReadOnlyList<AccessTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AccessTenantDto>>([]);
@@ -482,7 +489,9 @@ public class MainLayoutTests : AsyncBunitContext
             Task.FromResult<IReadOnlyList<AccessRoleDto>>([]);
 
         public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new EffectiveAccessSummaryDto(null, isInstanceAdministrator, permissions ?? []));
+            Task.FromResult(new EffectiveAccessSummaryDto("synthetic-account", isInstanceAdministrator, permissions ?? [])
+            { Workspace = new(isInstanceAdministrator ? ["jobs", "scripts", "requests", "tasks", "clients", "flows", "investigations"] : [], isInstanceAdministrator, isInstanceAdministrator, isInstanceAdministrator)
+                { AccessAdministration = isInstanceAdministrator, Notifications = isInstanceAdministrator, IntegrationAdministration = isInstanceAdministrator, PlatformSettings = platformSettings } });
 
         public Task<IReadOnlyList<LocalUserAccessDto>> GetUsersAsync(int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<LocalUserAccessDto>>([]);

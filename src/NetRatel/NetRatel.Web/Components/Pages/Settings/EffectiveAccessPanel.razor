@@ -69,6 +69,10 @@
                 </MudTd>
                 <MudTd DataLabel="Scope">@(context.TenantId.HasValue ? ScopeName : "Instance-wide")</MudTd>
                 <MudTd DataLabel="Additional checks">
+                    @if (context.Permission == "terminal.access" && context.ResourceScope is not null)
+                    {
+                        <ScopedTerminalRequirements Permissions="@inspection.Grants.Where(grant => grant.RoleId == context.RoleId && grant.GroupId == context.GroupId && grant.TenantId == context.TenantId).Select(grant => grant.Permission)" Scope="context.ResourceScope" />
+                    }
                     @if (inspection.Constraints.FirstOrDefault(item => item.Permission == context.Permission) is { } constraint)
                     {
                         <MudText Typo="Typo.body2">@constraint.AdditionalPolicy</MudText>

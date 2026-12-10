@@ -73,7 +73,10 @@
                      aria-label="Settings"
                      AnchorOrigin="Origin.TopRight"
                      TransformOrigin="Origin.TopRight">
-                <MudMenuItem Href="/account/integration-credentials">System connections</MudMenuItem>
+                @if (_workspaceAccess?.Workspace?.IntegrationAdministration == true || _workspaceAccess?.IsInstanceAdministrator == true)
+                {
+                    <MudMenuItem Href="/account/integration-credentials">System connections</MudMenuItem>
+                }
             </MudMenu>
         </div>
         <div class="netratel-appbar-mobile-actions">
@@ -106,7 +109,10 @@
                              aria-current="@(themePreference.Mode is ThemePreferenceMode.Dark ? "true" : "false")"
                              OnClick="@(() => themePreference.SetModeAsync(ThemePreferenceMode.Dark))">Dark</MudMenuItem>
                 <MudDivider />
-                <MudMenuItem Icon="@Icons.Material.Filled.Settings" Href="/account/integration-credentials">System connections</MudMenuItem>
+                @if (_workspaceAccess?.Workspace?.IntegrationAdministration == true || _workspaceAccess?.IsInstanceAdministrator == true)
+                {
+                    <MudMenuItem Icon="@Icons.Material.Filled.Settings" Href="/account/integration-credentials">System connections</MudMenuItem>
+                }
             </MudMenu>
         </div>
         </div>

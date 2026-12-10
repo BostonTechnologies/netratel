@@ -1,0 +1,21 @@
+@using NetRatel.Shared.Contracts.Access
+
+@if (Scope is not null && Permissions.Contains("terminal.access"))
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Class="my-2">
+        <strong>Scoped terminal access</strong>
+        @if (!Permissions.Contains("execution.run-as") || !Permissions.Contains("secret.use"))
+        {
+            <span>Grant execution.run-as and secret.use on the same role as terminal.access.</span>
+        }
+        @if (Scope.CredentialProfiles is not { Mode: AccessResourceMode.Selected, Ids.Length: > 0 })
+        {
+            <span>Under Credentials, choose Selected profiles and select a saved execution account.</span>
+        }
+        <span>Launch requires an explicitly selected profile mapped for terminal use on the target platform, an online client and a ready shell.</span>
+    </MudAlert>
+}
+@code {
+    [Parameter] public IEnumerable<string> Permissions { get; set; } = [];
+    [Parameter] public AccessResourceScope? Scope { get; set; }
+}

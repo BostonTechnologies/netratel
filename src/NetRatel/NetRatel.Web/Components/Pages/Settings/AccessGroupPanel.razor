@@ -105,6 +105,10 @@ else
                                             <MudText Typo="Typo.caption" Color="Color.Secondary">@AccessScopeLabels.Summary(scope)</MudText>
                                         }
                                     </MudStack>
+                                    @if (Roles.FirstOrDefault(item => item.Id == role && item.ArchivedAtUtc is null) is { } definition)
+                                    {
+                                        <MudButton Size="Size.Small" OnClick="@(() => ReviewScopeAsync(group, definition, true))">Edit scope</MudButton>
+                                    }
                                     <MudTooltip Text="Remove role">
                                         <MudIconButton Icon="@Icons.Material.Outlined.RemoveCircleOutline" Size="Size.Small" Disabled="_busy"
                                                        aria-label="@($"Remove {RoleLabel(role)}")" OnClick="@(() => RemoveAsync(group, role, true))" />
@@ -162,6 +166,22 @@ else
         await ChangeAsync(() => AccessApi.DeleteGroupAsync(group), null, null);
     }
 
+    private async Task ReviewScopeAsync(AccessGroupDto group, AccessRoleDto role, bool editing)
+    {
+        var current = group.RoleScopes.FirstOrDefault(item => item.RoleId == role.Id);
+        var parameters = new DialogParameters<AccessAssignmentScopeDialog>
+        {
+            { dialog => dialog.TenantId, group.TenantId }, { dialog => dialog.Role, role },
+            { dialog => dialog.Editing, editing }, { dialog => dialog.Follow, current?.FollowRoleScope == true },
+            { dialog => dialog.Ceiling, current?.AssignmentCeiling },
+            { dialog => dialog.CurrentEffective, NetRatel.Shared.Contracts.Access.AccessResourceScope.Intersect(role.ResourceScope, current?.AssignmentCeiling) }
+        };
+        var dialog = await Dialogs.ShowAsync<AccessAssignmentScopeDialog>($"Review {group.Name} assignment", parameters,
+            new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
+        if (await dialog.Result is { Canceled: false, Data: NetRatel.Shared.Contracts.Access.AssignmentScopeChange change } && TenantId == group.TenantId && _group?.Id == group.Id)
+            await ChangeAsync(() => AccessApi.SaveGroupRoleScopeAsync(group, role, change), group.Id, null);
+    }
+
     private async Task ChooseAsync(AccessGroupDto group, bool chooseRole)
     {
         var choices = chooseRole
@@ -178,8 +198,12 @@ else
         var picker = await Dialogs.ShowAsync<AccessGroupGrantDialog>(chooseRole ? "Assign role" : "Add member", parameters,
             new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
         if (await picker.Result is not { Canceled: false, Data: AccessGroupGrantDialog.Choice selected }) return;
-        await ChangeAsync(() => chooseRole ? AccessApi.AssignGroupRoleAsync(group, selected.Id, selected.Revision) :
-            AccessApi.ChangeGroupGrantAsync(group, selected.Id, false, true), group.Id, null);
+        if (chooseRole)
+        {
+            if (Roles.FirstOrDefault(role => role.Id == selected.Id) is { } definition)
+                await ReviewScopeAsync(group, definition, false);
+        }
+        else await ChangeAsync(() => AccessApi.ChangeGroupGrantAsync(group, selected.Id, false, true), group.Id, null);
     }
 
     private Task RemoveAsync(AccessGroupDto group, string targetId, bool role) =>

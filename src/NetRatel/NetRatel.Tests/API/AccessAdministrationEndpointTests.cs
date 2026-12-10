@@ -230,6 +230,29 @@ public sealed class AccessAdministrationEndpointTests
 
         using var recipient = app.GetTestClient();
         recipient.DefaultRequestHeaders.Add("X-NetRatel-Principal", "member");
+        using var unknown = await administrator.PostAsJsonAsync("/api/v2/access/tenants/1/invitations",
+            new AccessAdministrationEndpoints.IssueMembershipInvitationRequest("unregistered@example.test"));
+        unknown.StatusCode.Should().Be(issued.StatusCode);
+        var unknownInvitation = await unknown.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.MembershipInvitationResponse>();
+        using var wrongRecipient = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations",
+            new AccessAdministrationEndpoints.RedeemMembershipInvitationRequest(unknownInvitation!.Token));
+        wrongRecipient.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var user = await identity.Users.SingleAsync(account => account.PrincipalId == "member");
+        user.IsEnabled = false;
+        await identity.SaveChangesAsync();
+        using var disabledRecipient = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
+        disabledRecipient.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        user.IsEnabled = true;
+        await identity.SaveChangesAsync();
+        using var expiring = await administrator.PostAsJsonAsync("/api/v2/access/tenants/1/invitations", request);
+        var expiringInvitation = await expiring.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.MembershipInvitationResponse>();
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(expiringInvitation!.Token)));
+        var expiringRow = await identity.TenantMembershipInvitations.SingleAsync(invite => invite.TokenDigest == digest);
+        identity.Entry(expiringRow).Property(invite => invite.ExpiresAtUtc).CurrentValue = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await identity.SaveChangesAsync();
+        using var expired = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations",
+            new AccessAdministrationEndpoints.RedeemMembershipInvitationRequest(expiringInvitation.Token));
+        expired.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         using var accepted = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);
         accepted.StatusCode.Should().Be(HttpStatusCode.OK);
         using var replay = await recipient.PostAsJsonAsync("/api/v2/access/self/tenant-invitations", redeem);

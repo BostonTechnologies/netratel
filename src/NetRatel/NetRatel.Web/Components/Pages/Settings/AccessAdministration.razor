@@ -48,33 +48,13 @@
     {
         <MudTabs Class="access-workspace-tabs" KeepPanelsAlive="true" TabPanelsClass="pa-3" HideSlider="true" @bind-ActivePanelIndex="_activeTab">
             <MudTabPanel Text="Users" Icon="@Icons.Material.Outlined.Person">
-                <MudTabs Elevation="0" MinimumTabWidth="0" @bind-ActivePanelIndex="_usersTab" data-testid="access-users-tabs">
+                <MudTabs Class="access-users-directory" HideSlider="true" Elevation="0" MinimumTabWidth="0" @bind-ActivePanelIndex="_usersTab" data-testid="access-users-tabs">
                     <MudTabPanel Text="Create user">
-                @if (_scopeTenantId is not null)
-                {
-                    <MudPaper Class="pa-3 mb-3" Outlined="true">
-                        <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
-                            <MudTextField T="string" Label="Invite an existing local account" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          InputType="InputType.Email" @bind-Value="_invitationEmail" data-testid="tenant-invitation-email" />
-                            <MudButton Variant="Variant.Outlined" Disabled="@(_issuingInvitation || string.IsNullOrWhiteSpace(_invitationEmail))"
-                                       OnClick="IssueTenantInvitationAsync">Create invitation</MudButton>
-                        </MudStack>
-                        @if (_invitation is not null)
-                        {
-                            <MudText Typo="Typo.body2" Class="mt-2">Share the code privately with the recipient. They can use it once at
-                                <MudLink Href="/account/tenant-invitation">Accept tenant invitation</MudLink> before @_invitation.ExpiresAtUtc.ToString("u").
-                            </MudText>
-                            <MudTextField T="string" Label="Invitation code" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          ReadOnly="true" Value="@_invitation.Token" data-testid="tenant-invitation-code" />
-                            <MudButton OnClick="@(() => _invitation = null)">Clear code</MudButton>
-                        }
-                    </MudPaper>
-                }
                 @if (_isInstanceAdministrator)
                 {
             <MudPaper Class="pa-3">
-                <MudText Typo="Typo.h6">Create local user</MudText>
-                <MudText Typo="Typo.body2" Color="Color.Secondary">Create a disabled account and give its one-time activation handoff to the intended operator through an approved channel.</MudText>
+                <MudText Typo="Typo.h6">Create new local account</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">Create a pending account in @ScopeName(_scopeTenantId). The recipient sets their first password at /activate. Assign a role separately for operational access.</MudText>
                 <MudGrid Spacing="2" Class="mt-1">
                     <MudItem xs="12" md="4"><MudTextField Label="Display name" @bind-Value="_newDisplayName" data-testid="local-user-display-name" /></MudItem>
                     <MudItem xs="12" md="4"><MudTextField Label="Email" InputType="InputType.Email" @bind-Value="_newEmail" data-testid="local-user-email" /></MudItem>
@@ -93,6 +73,28 @@
                     </MudAlert>
                 }
             </MudPaper>
+                }
+                @if (_scopeTenantId is not null)
+                {
+                    <MudPaper Class="pa-3 mt-3" Outlined="true">
+                        <MudText Typo="Typo.h6">Invite existing local account</MudText>
+                        <MudText Typo="Typo.body2">The recipient must already have a local account. Redeeming this code adds membership in @ScopeName(_scopeTenantId) only.</MudText>
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                            <MudTextField T="string" Label="Existing account email" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                          InputType="InputType.Email" @bind-Value="_invitationEmail" data-testid="tenant-invitation-email" />
+                            <MudButton Variant="Variant.Outlined" Disabled="@(_issuingInvitation || string.IsNullOrWhiteSpace(_invitationEmail))"
+                                       OnClick="IssueTenantInvitationAsync">Create membership invitation</MudButton>
+                        </MudStack>
+                        @if (_invitation is not null)
+                        {
+                            <MudText Typo="Typo.body2" Class="mt-2">Share the code privately with @_invitedEmail. Ask them to sign in to their existing account and use it once at
+                                <MudLink Href="/account/tenant-invitation">Accept tenant invitation</MudLink> before @_invitation.ExpiresAtUtc.ToString("u").
+                            </MudText>
+                            <MudTextField T="string" Label="Invitation code" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                          ReadOnly="true" Value="@_invitation.Token" data-testid="tenant-invitation-code" />
+                            <MudButton OnClick="@(() => _invitation = null)">Clear code</MudButton>
+                        }
+                    </MudPaper>
                 }
                     </MudTabPanel>
                     <MudTabPanel Text="Local accounts">
@@ -195,15 +197,10 @@
                                         {
                                             <MudText Typo="Typo.caption">@email</MudText>
                                         }
-                                        <details>
-                                            <summary>Identity details</summary>
-                                            @IdentityDetail("Issuer", context.Issuer)
-                                            @IdentityDetail("Subject", context.Subject)
-                                            @IdentityDetail("Principal ID", context.PrincipalId)
-                                        </details>
+                                        @OidcDetails(context)
                                     </MudStack>
                                 </MudTd>
-                                <MudTd DataLabel="Provider">@((context.ProviderName ?? context.Issuer))</MudTd>
+                                <MudTd DataLabel="Provider">@ProviderLabel(context)</MudTd>
                                 <MudTd DataLabel="Status">Provider managed</MudTd>
                                 <MudTd DataLabel="Memberships">@(context.TenantMemberships.Count == 0 ? "—" : string.Join(", ", context.TenantMemberships.Select(id => ScopeName(id))))</MudTd>
                                 <MudTd DataLabel="Last sign-in">@(context.LastSignInAtUtc?.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'") ?? "—")</MudTd>
@@ -241,38 +238,36 @@
                 </MudTabs>
             </MudTabPanel>
             <MudTabPanel Text="Assignments" Icon="@Icons.Material.Outlined.Badge">
-            <MudGrid Spacing="3">
-                <MudItem xs="12" md="5">
-                    <MudPaper Class="pa-3">
-                        <MudText Typo="Typo.h6">Local users</MudText>
-                        <MudList T="LocalUserAccessDto" Dense="true">
-                            @foreach (var user in _users)
-                            {
-                                <MudListItem Value="user" OnClick="@(() => SelectUserAsync(user.PrincipalId))" data-testid="@($"access-user-{user.PrincipalId}")">
-                                    <MudText>@user.DisplayName</MudText>
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary">@user.Email · @(user.IsEnabled ? "enabled" : "disabled")</MudText>
-                                </MudListItem>
-                            }
-                        </MudList>
-                        @if (_externalPrincipals.Count > 0)
-                        {
-                            <MudText Typo="Typo.h6">OIDC users</MudText>
-                            <MudTextField T="string" Label="Find an OIDC user" @bind-Value="_oidcSearch" Immediate="true" Clearable="true" />
-                            <MudList T="ExternalPrincipalAccessDto" Dense="true">
-                                @foreach (var principal in _externalPrincipals.Where(principal => MatchesOidcSearch(principal, _oidcSearch)))
-                                {
-                                    <MudListItem Value="principal" OnClick="@(() => SelectUserAsync(principal.PrincipalId))" data-testid="@($"access-user-{principal.PrincipalId}")">
-                                        <MudText Style="overflow-wrap:anywhere">@principal.Label</MudText>
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap:anywhere">@principal.Email @principal.Issuer · @principal.Subject</MudText>
-                                    </MudListItem>
-                                }
-                            </MudList>
-                        }
-                    </MudPaper>
-                </MudItem>
-                <MudItem xs="12" md="7">
-                    <MudPaper Class="pa-3">
-                        <MudText Typo="Typo.h6">Assignments</MudText>
+            <div class="assignment-layout">
+                <section class="assignment-panel" aria-label="Account directory">
+                    <MudTabs Class="access-assignment-directory" HideSlider="true" Elevation="0" MinimumTabWidth="0" ActivePanelIndex="_assignmentTab" ActivePanelIndexChanged="ChangeDirectory" data-testid="assignment-directory">
+                        <MudTabPanel Text="Local accounts">
+                            <MudTextField T="string" Label="Find a local account" Immediate="true" Clearable="true" @bind-Value="_assignmentSearch" Margin="Margin.Dense" />
+                            <MudTable T="LocalUserAccessDto" Items="@_users.Where(user => LocalMatches(user, _assignmentSearch))" Dense="true" RowsPerPage="8">
+                                <RowTemplate><MudTd>
+                                    <button class="principal-choice" aria-pressed="@Selected(context.PrincipalId)" data-testid="@($"access-user-{context.PrincipalId}")" @onclick="() => SelectUserAsync(context.PrincipalId)">
+                                        <strong>@context.DisplayName</strong><span>@context.Email · @AccountStatus(context)</span>
+                                    </button>
+                                </MudTd></RowTemplate>
+                                <NoRecordsContent>No matching local accounts.</NoRecordsContent>
+                                <PagerContent><MudTablePager PageSizeOptions="@(new[] { 8, 16, 32 })" /></PagerContent>
+                            </MudTable>
+                        </MudTabPanel>
+                        <MudTabPanel Text="OIDC accounts">
+                            <MudTextField T="string" Label="Find an OIDC user" @bind-Value="_oidcSearch" Immediate="true" Clearable="true" Margin="Margin.Dense" />
+                            <MudTable T="ExternalPrincipalAccessDto" Items="@_externalPrincipals.Where(user => MatchesOidcSearch(user, _oidcSearch))" Dense="true" RowsPerPage="8">
+                                <RowTemplate><MudTd>
+                                    <button class="principal-choice" aria-pressed="@Selected(context.PrincipalId)" data-testid="@($"access-user-{context.PrincipalId}")" @onclick="() => SelectUserAsync(context.PrincipalId)">
+                                        <strong>@context.Label</strong><span>@context.Email</span><span>@ProviderLabel(context) · Provider managed</span>
+                                    </button>
+                                </MudTd></RowTemplate>
+                                <NoRecordsContent>No matching OIDC accounts.</NoRecordsContent>
+                                <PagerContent><MudTablePager PageSizeOptions="@(new[] { 8, 16, 32 })" /></PagerContent>
+                            </MudTable>
+                        </MudTabPanel>
+                    </MudTabs>
+                </section>
+                <section class="assignment-panel" aria-label="Account assignments" aria-busy="@_assignmentsLoading">
                         @if (_selectedPrincipalId is null)
                         {
                             <MudText Color="Color.Secondary">Select a user to manage role assignments.</MudText>
@@ -282,21 +277,19 @@
                             @if (_externalPrincipals.FirstOrDefault(principal => principal.PrincipalId == _selectedPrincipalId) is { } oidc)
                             {
                                 <MudText Typo="Typo.subtitle2" Style="overflow-wrap:anywhere">@oidc.Label</MudText>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap:anywhere">@oidc.Email @oidc.Issuer · @oidc.Subject</MudText>
+                                <MudText Typo="Typo.caption">@oidc.Email · @ProviderLabel(oidc) · Provider managed</MudText>
+                                <MudText Typo="Typo.caption">Memberships · @Memberships(oidc.TenantMemberships)</MudText>
+                                @OidcDetails(oidc)
                             }
                             else if (_users.FirstOrDefault(user => user.PrincipalId == _selectedPrincipalId) is { } local)
                             {
                                 <MudText Typo="Typo.subtitle2">@local.DisplayName</MudText>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary">@local.Email</MudText>
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">@local.Email · @AccountStatus(local)</MudText>
+                                <MudText Typo="Typo.caption" HtmlTag="p">Memberships · @Memberships(local.TenantMemberships)</MudText>
                             }
                             <MudGrid Spacing="2" Class="mb-3">
                                 <MudItem xs="12" md="6">
-                                    <MudSelect T="string" Label="Role" @bind-Value="_draftRoleId" data-testid="access-assignment-role">
-                                        @foreach (var role in _roles.Where(role => role.ArchivedAtUtc is null && (_scopeTenantId is null || !role.IsInstanceAdministratorRole)))
-                                        {
-                                            <MudSelectItem Value="@role.Id">@role.Name</MudSelectItem>
-                                        }
-                                    </MudSelect>
+                                    <MudAutocomplete T="string" Label="Find a role" SearchFunc="SearchRoles" ToStringFunc="RoleName" @bind-Value="_draftRoleId" Margin="Margin.Dense" Clearable="true" data-testid="access-assignment-role" />
                                 </MudItem>
                                 <MudItem xs="12" md="4">
                                     <MudText Typo="Typo.body2" Class="pt-4" data-testid="access-assignment-scope">@ScopeName(_scopeTenantId)</MudText>
@@ -305,24 +298,49 @@
                                     <MudButton Variant="Variant.Filled" Disabled="@string.IsNullOrWhiteSpace(_draftRoleId)" OnClick="AssignAsync" data-testid="access-add-assignment">Add</MudButton>
                                 </MudItem>
                             </MudGrid>
-                            <MudTable Items="_assignments" Dense="true">
+                            <MudButton Size="Size.Small" OnClick="@(() => InspectUser(_selectedPrincipalId))">Inspect effective access</MudButton>
+                            @if (_assignmentsError) { <MudAlert Severity="Severity.Warning">Assignments could not be loaded. <MudButton OnClick="@(() => SelectUserAsync(_selectedPrincipalId))">Retry</MudButton></MudAlert> }
+                            <MudText Typo="Typo.subtitle2" Class="mt-3">Direct assignments</MudText>
+                            <MudTable Loading="_assignmentsLoading" Items="_assignments" Dense="true">
                                 <HeaderContent><MudTh>Role</MudTh><MudTh>Scope</MudTh><MudTh></MudTh></HeaderContent>
                                 <RowTemplate>
                                     <MudTd DataLabel="Role">
                                         @context.RoleName
+                                        <MudText Typo="Typo.caption">@(context.FollowRoleScope ? "Follows role scope" : "Restricted assignment") · revision @context.Revision</MudText>
+                                        @if (_roles.FirstOrDefault(role => role.Id == context.RoleId) is { } definition)
+                                        {
+                                            <MudText Typo="Typo.caption">Role defaults · @Summary(definition.ResourceScope)</MudText>
+                                        }
+                                        @if (!context.FollowRoleScope) { <MudText Typo="Typo.caption">Assignment ceiling · @Summary(context.AssignmentCeiling)</MudText> }
                                         @if (context.ResourceScope is { } scope)
                                         {
-                                            <MudText Typo="Typo.caption">@AccessScopeLabels.Summary(NetRatel.Shared.Contracts.Access.AccessResourceScopeSummary.From(scope))</MudText>
+                                            <MudText Typo="Typo.caption">Effective · @AccessScopeLabels.Summary(NetRatel.Shared.Contracts.Access.AccessResourceScopeSummary.From(scope))</MudText>
                                         }
                                     </MudTd>
                                     <MudTd DataLabel="Scope" data-testid="@($"access-assignment-scope-assignment-{context.Id}")">@ScopeName(context.TenantId)</MudTd>
-                                    <MudTd><MudButton Variant="Variant.Text" Color="Color.Error" OnClick="@(() => RemoveAsync(context.Id))">Remove</MudButton></MudTd>
+                                    <MudTd>
+                                        @if (context.TenantId == _scopeTenantId && _scopeTenantId.HasValue && _roles.Any(role => role.Id == context.RoleId))
+                                        {
+                                            <MudButton Size="Size.Small" OnClick="@(() => ReviewAssignmentAsync(context))">Edit scope</MudButton>
+                                        }
+                                        <MudButton Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveAsync(context.Id))">Remove</MudButton>
+                                    </MudTd>
                                 </RowTemplate>
+                                <NoRecordsContent>No direct assignments in this scope.</NoRecordsContent>
                             </MudTable>
+                            @if (!_assignmentsLoading && !_assignmentsError && _scopeTenantId.HasValue)
+                            {
+                                <MudText Typo="Typo.subtitle2" Class="mt-3">Inherited through groups</MudText>
+                                @foreach (var group in _principalGroups)
+                                {
+                                    <MudText Typo="Typo.body2">@group.Name · @string.Join(", ", group.RoleIds.Select(RoleName))</MudText>
+                                }
+                                @if (_principalGroups.Count == 0) { <MudText Typo="Typo.body2">No inherited group assignments.</MudText> }
+                                else { <MudButton Size="Size.Small" OnClick="@(() => _activeTab = GroupTab)">Manage groups</MudButton> }
+                            }
                         }
-                    </MudPaper>
-                </MudItem>
-            </MudGrid>
+                </section>
+            </div>
             </MudTabPanel>
             <MudTabPanel Text="Roles &amp; permissions" Icon="@Icons.Material.Outlined.Security">
                 @if (CanManageScope)
@@ -424,21 +442,52 @@
         }
     }
 
+    private int _assignmentTab;
+    private string? _assignmentSearch;
+    private bool _assignmentsLoading, _assignmentsError;
+    private long _scopeVersion;
+    private string? _invitedEmail;
+    private IReadOnlyList<AccessGroupDto> _principalGroups = [];
+    private string Memberships(IReadOnlyList<int> ids) => ids.Count == 0 ? "None" : string.Join(", ", ids.Select(id => ScopeName(id)));
+    private static string ProviderLabel(ExternalPrincipalAccessDto principal) => principal.ProviderName ??
+        (Uri.TryCreate(principal.Issuer, UriKind.Absolute, out var issuer) ? issuer.Host : "OIDC provider");
+    private string Selected(string id) => _selectedPrincipalId == id ? "true" : "false";
+    private string RoleName(string? id) => string.IsNullOrEmpty(id) ? string.Empty : _roles.FirstOrDefault(role => role.Id == id)?.Name ?? "Unavailable role";
+    private static string Summary(AccessResourceScope? scope) => scope is null ? "Tenant-wide" : AccessScopeLabels.Summary(AccessResourceScopeSummary.From(scope));
+    private Task<IEnumerable<string>> SearchRoles(string? search, CancellationToken ct) => Task.FromResult(_roles
+        .Where(role => role.ArchivedAtUtc is null && (_scopeTenantId is null || !role.IsInstanceAdministratorRole) &&
+            (string.IsNullOrWhiteSpace(search) || role.Name.Contains(search, StringComparison.OrdinalIgnoreCase))).Select(role => role.Id));
+
+    private RenderFragment OidcDetails(ExternalPrincipalAccessDto principal) => @<details>
+        <summary>Identity details</summary>
+        @IdentityDetail("Issuer", principal.Issuer)
+        @IdentityDetail("Subject", principal.Subject)
+        @IdentityDetail("Principal ID", principal.PrincipalId)
+    </details>;
+
+    private void ChangeDirectory(int tab)
+    {
+        if (_assignmentTab == tab) return;
+        _assignmentTab = tab;
+        ClearSelection();
+    }
+
+    private void ClearSelection()
+    {
+        ++_selectionVersion;
+        _selectedPrincipalId = _draftRoleId = null;
+        _assignments = [];
+        _principalGroups = [];
+        _assignmentsLoading = _assignmentsError = false;
+    }
+
     private async Task SelectUserAsync(string principalId)
     {
+        ClearSelection();
         _activeTab = 1;
+        _assignmentTab = _externalPrincipals.Any(principal => principal.PrincipalId == principalId) ? 1 : 0;
         _selectedPrincipalId = principalId;
-        _draftRoleId = null;
-        _assignments = [];
-        var version = ++_selectionVersion;
-        var scopeTenantId = _scopeTenantId;
-        var assignments = await AccessApi.GetAssignmentsAsync(principalId, scopeTenantId);
-        if (version != _selectionVersion || _selectedPrincipalId != principalId)
-        {
-            return;
-        }
-
-        _assignments = assignments;
+        await RefreshAssignmentsAsync(principalId);
     }
 
     protected override async Task OnParametersSetAsync()
@@ -476,8 +525,9 @@
         catch (Microsoft.JSInterop.JSException) { Snackbar.Add("Select the identifier to copy it manually.", Severity.Info); }
     }
 
-    private bool MatchesLocalSearch(LocalUserAccessDto user) => string.IsNullOrWhiteSpace(_localSearch) ||
-        user.DisplayName.Contains(_localSearch, StringComparison.OrdinalIgnoreCase) || user.Email.Contains(_localSearch, StringComparison.OrdinalIgnoreCase);
+    private bool MatchesLocalSearch(LocalUserAccessDto user) => LocalMatches(user, _localSearch);
+    private static bool LocalMatches(LocalUserAccessDto user, string? search) => string.IsNullOrWhiteSpace(search) ||
+        user.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase) || user.Email.Contains(search, StringComparison.OrdinalIgnoreCase);
 
     private static string AccountStatus(LocalUserAccessDto user) => user switch
     {
@@ -489,6 +539,7 @@
 
     private async Task ManageLocalAccountAsync(LocalUserAccessDto user, LocalAccountAction action)
     {
+        var version = _scopeVersion;
         var parameters = new DialogParameters<ManageLocalAccountDialog>
         {
             { dialog => dialog.User, user },
@@ -496,11 +547,16 @@
         };
         var dialog = await Dialogs.ShowAsync<ManageLocalAccountDialog>(ManageLocalAccountDialog.ActionLabel(action), parameters,
             new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
-        if (await dialog.Result is not { Canceled: false } result) return;
+        if (await dialog.Result is not { Canceled: false } result || version != _scopeVersion) return;
         _activation = result.Data as LocalAccountActivationDto;
         if (_activation is not null) _usersTab = 0;
         _activationIsRecovery = action == LocalAccountAction.PasswordRecovery;
-        try { _users = await AccessApi.GetUsersAsync(_scopeTenantId); }
+        try
+        {
+            var users = await AccessApi.GetUsersAsync(_scopeTenantId);
+            if (version != _scopeVersion) return;
+            _users = users;
+        }
         catch (HttpRequestException) { Snackbar.Add("Refresh the user list to see the saved changes.", Severity.Warning); }
         Snackbar.Add("Local account updated.", Severity.Success);
     }
@@ -529,47 +585,63 @@
         var email = _newEmail;
         if (string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(email)) return;
 
+        var version = _scopeVersion;
+        var tenant = _scopeTenantId;
+        _activation = null;
         _creatingUser = true;
         try
         {
-            _activation = await AccessApi.CreateLocalUserAsync(displayName, email, _scopeTenantId);
+            var activation = await AccessApi.CreateLocalUserAsync(displayName, email, tenant);
+            if (version != _scopeVersion) return;
+            _activation = activation;
             _activationIsRecovery = false;
-            _users = await AccessApi.GetUsersAsync(_scopeTenantId);
             _newDisplayName = null;
             _newEmail = null;
+            var users = await AccessApi.GetUsersAsync(tenant);
+            if (version != _scopeVersion) return;
+            _users = users;
             Snackbar.Add("Local user created. Deliver the activation handoff through an approved channel.", Severity.Success);
         }
         catch (HttpRequestException)
         {
-            Snackbar.Add("The local user could not be created. Your entered name and email were kept for retry.", Severity.Error);
+            if (version == _scopeVersion) Snackbar.Add(_activation is null ? "Check the account details and refresh before retrying." : "Account created. Refresh the account directory to see it.", Severity.Warning);
         }
         finally
         {
-            _creatingUser = false;
+            if (version == _scopeVersion) _creatingUser = false;
         }
     }
 
-    private async Task AssignAsync()
+    private Task AssignAsync() => ReviewAssignmentAsync(null);
+
+    private async Task ReviewAssignmentAsync(RoleAssignmentDto? existing)
     {
         var principalId = _selectedPrincipalId;
-        var roleId = _draftRoleId;
+        var roleId = existing?.RoleId ?? _draftRoleId;
+        var version = _selectionVersion;
         var tenantId = _scopeTenantId;
         if (principalId is null || _roles.FirstOrDefault(role => role.Id == roleId) is not { } role) return;
-        var scope = role.ResourceScope;
+        var change = new AssignmentScopeChange(false, role.ResourceScope);
         if (tenantId is int tenant)
         {
             var parameters = new DialogParameters<AccessAssignmentScopeDialog>
             {
                 { dialog => dialog.TenantId, tenant },
-                { dialog => dialog.Role, role }
+                { dialog => dialog.Role, role },
+                { dialog => dialog.Editing, existing is not null }, { dialog => dialog.Follow, existing?.FollowRoleScope == true },
+                { dialog => dialog.Ceiling, existing?.AssignmentCeiling }, { dialog => dialog.CurrentEffective, existing?.ResourceScope }
             };
-            var dialog = await Dialogs.ShowAsync<AccessAssignmentScopeDialog>("Assign role", parameters,
+            var dialog = await Dialogs.ShowAsync<AccessAssignmentScopeDialog>(existing is null ? "Assign role" : "Review assignment scope", parameters,
                 new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
-            if (await dialog.Result is not { Canceled: false } result || _scopeTenantId != tenantId || _selectedPrincipalId != principalId)
+            if (await dialog.Result is not { Canceled: false, Data: AssignmentScopeChange reviewed } || version != _selectionVersion)
                 return;
-            scope = result.Data as AccessResourceScope;
+            change = reviewed;
         }
-        try { await AccessApi.AssignAsync(principalId, role.Id, tenantId, role.Revision, scope); }
+        try
+        {
+            if (tenantId is int selected) await AccessApi.SaveAssignmentScopeAsync(principalId, role, selected, change, existing);
+            else await AccessApi.AssignAsync(principalId, role.Id, null, role.Revision, change.ResourceScope);
+        }
         catch (HttpRequestException)
         {
             Snackbar.Add("Check the role, tenant membership and delegation authority, then try again.", Severity.Error);
@@ -585,7 +657,12 @@
     {
         var principalId = _selectedPrincipalId;
         if (principalId is null) return;
-        await AccessApi.RemoveAssignmentAsync(principalId, assignmentId);
+        try { await AccessApi.RemoveAssignmentAsync(principalId, assignmentId); }
+        catch (HttpRequestException)
+        {
+            Snackbar.Add("The assignment could not be removed. Refresh the account and check your current authority.", Severity.Error);
+            return;
+        }
         if (_selectedPrincipalId == principalId)
         {
             await RefreshAssignmentsAsync(principalId);
@@ -596,24 +673,31 @@
     {
         var version = ++_selectionVersion;
         var scopeTenantId = _scopeTenantId;
-        var assignments = await AccessApi.GetAssignmentsAsync(principalId, scopeTenantId);
-        if (version == _selectionVersion && _selectedPrincipalId == principalId)
+        _assignmentsLoading = true;
+        _assignmentsError = false;
+        try
         {
+            var assignments = await AccessApi.GetAssignmentsAsync(principalId, scopeTenantId);
+            var groups = scopeTenantId is int tenant ? await AccessApi.GetGroupsAsync(tenant) : [];
+            if (version != _selectionVersion) return;
             _assignments = assignments;
+            _principalGroups = groups.Where(group => group.PrincipalIds.Contains(principalId) && group.RoleIds.Count > 0).ToArray();
             _draftRoleId = null;
         }
+        catch (HttpRequestException) { if (version == _selectionVersion) _assignmentsError = true; }
+        finally { if (version == _selectionVersion) _assignmentsLoading = false; }
     }
 
     private async Task OnScopeChangedAsync(int? tenantId)
     {
+        ++_scopeVersion;
         _scopeTenantId = tenantId;
-        _invitationEmail = null;
+        _newDisplayName = _newEmail = _invitationEmail = _invitedEmail = null;
+        _activation = null;
         _invitation = null;
-        _selectedPrincipalId = null;
         _inspectPrincipalId = null;
-        _assignments = [];
-        _draftRoleId = null;
-        ++_selectionVersion;
+        _creatingUser = _issuingInvitation = false;
+        ClearSelection();
         await LoadScopeAsync();
     }
 
@@ -638,21 +722,26 @@
     {
         if (_scopeTenantId is not int tenantId || string.IsNullOrWhiteSpace(_invitationEmail)) return;
         _invitation = null;
+        var version = _scopeVersion;
+        var recipient = _invitationEmail;
         _issuingInvitation = true;
         try
         {
-            var invitation = await AccessApi.InviteTenantMemberAsync(tenantId, _invitationEmail);
-            if (_scopeTenantId == tenantId) _invitation = invitation;
+            var invitation = await AccessApi.InviteTenantMemberAsync(tenantId, recipient);
+            if (version != _scopeVersion) return;
+            _invitation = invitation;
+            _invitedEmail = recipient;
         }
         catch (HttpRequestException)
         {
             Snackbar.Add("Could not issue the invitation. Check the email and your tenant access.", Severity.Error);
         }
-        finally { _issuingInvitation = false; }
+        finally { if (version == _scopeVersion) _issuingInvitation = false; }
     }
 
     private async Task LoadScopeAsync()
     {
+        var version = _scopeVersion;
         var tenantId = _scopeTenantId;
         _users = [];
         _externalPrincipals = [];
@@ -663,7 +752,7 @@
         var externalPrincipals = AccessApi.GetExternalPrincipalsAsync(tenantId);
         var roles = AccessApi.GetRolesAsync(tenantId);
         await Task.WhenAll(users, externalPrincipals, roles);
-        if (_scopeTenantId == tenantId)
+        if (version == _scopeVersion)
         {
             _users = await users;
             _externalPrincipals = await externalPrincipals;

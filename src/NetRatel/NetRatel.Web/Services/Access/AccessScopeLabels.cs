@@ -18,6 +18,8 @@ internal static class AccessScopeLabels
             return before.Mode == after.Mode && (before.Ids ?? []).ToHashSet().SetEquals(after.Ids ?? []);
         });
 
+    public static string DescribeScope(AccessResourceScope? scope) => scope is null ? "Tenant-wide" : Summary(AccessResourceScopeSummary.From(scope));
+
     public static string Summary(AccessResourceScopeSummary scope) => string.Join(" · ",
         Describe("clients", scope.Clients), Describe("sensors", scope.Sensors), Describe("profiles", scope.CredentialProfiles));
 

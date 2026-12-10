@@ -24,29 +24,29 @@
     min-height: 0;
 }
 
-.access-workspace ::deep .mud-tabs-tabbar-wrapper {
+.access-workspace ::deep .access-workspace-tabs > .mud-tabs-tabbar .mud-tabs-tabbar-wrapper {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     width: 100%;
     transform: none !important;
 }
 
-.access-workspace ::deep .mud-tabs-scroll-button {
+.access-workspace ::deep .access-workspace-tabs > .mud-tabs-tabbar .mud-tabs-scroll-button {
     display: none;
 }
 
-.access-workspace ::deep .mud-tab {
+.access-workspace ::deep .access-workspace-tabs > .mud-tabs-tabbar .mud-tab {
     min-width: 0 !important;
     letter-spacing: normal;
     line-height: 1.25;
     text-transform: none;
 }
 
-.access-workspace ::deep .mud-tab.mud-tab-active {
+.access-workspace ::deep .access-workspace-tabs > .mud-tabs-tabbar .mud-tab.mud-tab-active {
     box-shadow: inset 0 -2px var(--mud-palette-primary);
 }
 
-.access-workspace ::deep .mud-tabs-panels {
+.access-workspace ::deep .access-workspace-tabs > .mud-tabs-panels {
     overflow-y: auto;
     min-height: 0;
 }
@@ -57,16 +57,16 @@
 }
 
 @media (max-width: 719px) {
-    .access-workspace ::deep .mud-tabs-tabbar-wrapper {
+    .access-workspace ::deep .access-workspace-tabs > .mud-tabs-tabbar .mud-tabs-tabbar-wrapper {
         grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 
-    .access-workspace ::deep .mud-tab {
+    .access-workspace ::deep .access-workspace-tabs > .mud-tabs-tabbar .mud-tab {
         padding: .375rem;
         font-size: .875rem;
     }
 
-    .access-workspace ::deep .mud-tab-icon-text {
+    .access-workspace ::deep .access-workspace-tabs > .mud-tabs-tabbar .mud-tab-icon-text {
         margin-inline-end: .25rem;
         font-size: 1.125rem;
     }
@@ -87,4 +87,61 @@
 
 .access-identity-detail code {
     overflow-wrap: anywhere;
+}
+
+.assignment-layout {
+    display: grid;
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr);
+    gap: 1rem;
+}
+
+.assignment-panel {
+    overflow: auto;
+    height: clamp(22rem, 60dvh, 48rem);
+    padding: 1rem;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--mud-default-borderradius);
+    background: var(--mud-palette-surface);
+}
+
+.principal-choice {
+    display: grid;
+    width: 100%;
+    padding: .4rem .6rem;
+    text-align: start;
+    color: inherit;
+    overflow-wrap: anywhere;
+}
+.principal-choice span { color: var(--mud-palette-text-secondary); }
+.principal-choice[aria-pressed="true"] { box-shadow: inset 3px 0 var(--mud-palette-primary); }
+.principal-choice:focus-visible { outline: 2px solid var(--mud-palette-primary); }
+
+@media (max-width: 719px) {
+    .assignment-layout { grid-template-columns: minmax(0, 1fr); }
+    .assignment-panel { height: auto; max-height: 65dvh; }
+}
+
+.access-workspace ::deep :is(.access-users-directory, .access-assignment-directory) > .mud-tabs-tabbar .mud-tabs-tabbar-wrapper {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    transform: none !important;
+}
+
+.access-workspace ::deep .access-assignment-directory > .mud-tabs-tabbar .mud-tabs-tabbar-wrapper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.access-workspace ::deep :is(.access-users-directory, .access-assignment-directory) > .mud-tabs-tabbar .mud-tabs-scroll-button {
+    display: none;
+}
+
+.access-workspace ::deep :is(.access-users-directory, .access-assignment-directory) > .mud-tabs-tabbar .mud-tab {
+    min-width: 0 !important;
+    text-transform: none;
+    letter-spacing: normal;
+}
+
+.access-workspace ::deep :is(.access-users-directory, .access-assignment-directory) > .mud-tabs-tabbar .mud-tab-active {
+    box-shadow: inset 0 -2px var(--mud-palette-primary);
 }

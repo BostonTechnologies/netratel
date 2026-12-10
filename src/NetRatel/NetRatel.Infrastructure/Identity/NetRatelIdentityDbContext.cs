@@ -108,6 +108,7 @@ public sealed class NetRatelIdentityDbContext(DbContextOptions<NetRatelIdentityD
         builder.Entity<PrincipalRoleAssignment>(entity =>
         {
             entity.ToTable("PrincipalRoleAssignments");
+            entity.Property(assignment => assignment.Revision).HasDefaultValue(1L).IsConcurrencyToken();
             entity.Property(assignment => assignment.ResourceScopeJson).HasDefaultValue(AccessResourceScopeStorage.TenantWide);
             entity.HasKey(assignment => assignment.Id);
             entity.Property(assignment => assignment.Id).HasMaxLength(32);

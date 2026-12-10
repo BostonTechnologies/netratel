@@ -272,6 +272,9 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("FollowRoleApprovedBy")
+                        .HasColumnType("text");
+
                     b.Property<string>("ResourceScopeJson")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -418,6 +421,9 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("FollowRoleApprovedBy")
+                        .HasColumnType("text");
+
                     b.Property<string>("PrincipalId")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -428,6 +434,12 @@ namespace NetRatel.Infrastructure.Identity.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("text")
                         .HasDefaultValue("null");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
 
                     b.Property<string>("RoleId")
                         .IsRequired()

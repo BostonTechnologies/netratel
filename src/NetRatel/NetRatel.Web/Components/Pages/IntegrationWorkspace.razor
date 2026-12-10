@@ -1,0 +1,32 @@
+@page "/account/integration-credentials"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using NetRatel.Web.Services.Access
+
+@if (Access?.Workspace is null && Access?.PrincipalId is null && Access?.IsInstanceAdministrator != true)
+{
+    <MudText role="status">Checking access…</MudText>
+}
+else if (PageAllowed)
+{
+    <IntegrationCredentials @key="(Access?.PrincipalId, ManageConnections, ConfigureNetclaw, ApproveHost)"
+                            ManageConnections="ManageConnections" ConfigureNetclaw="ConfigureNetclaw" ApproveHost="ApproveHost" />
+}
+else
+{
+    <MudAlert Severity="Severity.Warning">Access denied. You need permission to manage this integration.</MudAlert>
+}
+
+@code {
+    [CascadingParameter] public EffectiveAccessSummaryDto? Access { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+    private bool ManageConnections => Access?.Workspace?.IntegrationAdministration == true;
+    private bool ConfigureNetclaw => Access?.Workspace?.NetclawConfiguration == true;
+    private bool ApproveHost => Access?.Workspace?.HostSetupApproval == true;
+    private bool PageAllowed => Tab switch
+    {
+        "credentials" => Access?.PrincipalId is not null,
+        "netclaw" => ConfigureNetclaw,
+        _ => ManageConnections
+    };
+}
