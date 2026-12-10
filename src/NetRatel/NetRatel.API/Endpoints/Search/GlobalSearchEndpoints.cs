@@ -32,7 +32,7 @@ public static partial class GlobalSearchEndpoints
         // building their database query; an Operator claim is deliberately
         // not used as a substitute for tenant-scoped visibility.
         var group = app.MapGroup("/api/v1/global-search").WithTags("Global Search").RequireAuthorization("InteractiveAccount");
-        group.MapGet("/capabilities", async (HttpContext http, IEffectiveAccessService access, CancellationToken ct) =>
+        group.MapGet("/capabilities", async (HttpContext http, [FromServices] IEffectiveAccessService access, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
             return Results.Ok(await WorkspaceReadCapabilityService.ReadAsync(http.User, access, ct).ConfigureAwait(false));
