@@ -84,10 +84,10 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         Assert.Equal(new[] { NetRatelPermissions.FlowEdit, NetRatelPermissions.FlowRead }, api.Saved?.Permissions);
 
         await page.GetByRole(AriaRole.Button, new() { Name = "Edit permissions", Exact = true }).ClickAsync();
-        var identityHeight = (await dialog.BoundingBoxAsync())!.Height;
+        var identityHeight = await dialog.EvaluateAsync<int>("element => element.offsetHeight");
         await dialog.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true }).ClickAsync();
         await Assertions.Expect(dialog.GetByText("3 selected", new() { Exact = true })).ToBeVisibleAsync();
-        Assert.Equal(identityHeight, (await dialog.BoundingBoxAsync())!.Height, precision: 1);
+        Assert.Equal(identityHeight, await dialog.EvaluateAsync<int>("element => element.offsetHeight"));
         await CaptureAsync(page, $"access-role-scope-{width}");
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Choose clients", Exact = true }).ClickAsync();
         var picker = page.GetByRole(AriaRole.Dialog).Last;
