@@ -19,12 +19,14 @@ public sealed class OperationsRecentJobsService(IEffectiveAccessService access, 
         if (!canRead) throw new MonitoringApiException(403, "job_permission_required");
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-        var canonical = NetRatel.API.Endpoints.JobEndpoints.CanonicalJobs(db);
+        var definitions = manages
+            ? db.Jobs.IgnoreQueryFilters().AsNoTracking()
+            : NetRatel.API.Endpoints.JobEndpoints.CanonicalJobs(db);
         var rows = await (from run in db.JobRuns.AsNoTracking()
-                          join job in db.Jobs.IgnoreQueryFilters().AsNoTracking() on run.JobId equals job.Id into definitions
-                          from job in definitions.DefaultIfEmpty()
+                          join job in definitions on run.JobId equals job.Id into matchingDefinitions
+                          from job in matchingDefinitions.DefaultIfEmpty()
                           where run.TenantId == tenantId && run.ParentRunId == null
-                              && (manages || canonical.Any(candidate => candidate.Id == run.JobId && candidate.TenantId == tenantId))
+                              && (manages || job != null && job.TenantId == tenantId)
                           orderby run.CreatedAtUtc descending, run.Id descending
                           select new { run.Id, run.JobId, run.AgentId, run.Status,
                               StartedAtUtc = run.StartedAtUtc ?? run.CreatedAtUtc,
