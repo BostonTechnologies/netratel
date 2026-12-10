@@ -17,6 +17,103 @@ using Xunit;
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factory)
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reviewed_assignment_changes_preserve_ceilings_and_revoke_narrowed_clients(bool throughGroup)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var admin = await factory.CreateLocalAdministratorClientAsync();
+        admin.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        var email = $"assignment-{Guid.NewGuid():N}@example.test";
+        using var vendor = await factory.CreateLocalUserClientAsync(email, "A1! synthetic vendor passphrase");
+        await using var scope = factory.Services.CreateAsyncScope();
+        var app = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var tenant = new Tenant { Name = $"Example lifecycle {Guid.NewGuid():N}" };
+        app.Tenants.Add(tenant);
+        await app.SaveChangesAsync(ct);
+        var devices = Enumerable.Range(1, 13).Select(index =>
+            new Agent { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = $"Example client {index}" }).ToArray();
+        app.Agents.AddRange(devices);
+        await app.SaveChangesAsync(ct);
+        var principal = await identity.Users.Where(user => user.Email == email).Select(user => user.PrincipalId).SingleAsync(ct);
+        identity.TenantMemberships.Add(new() { PrincipalId = principal, TenantId = tenant.Id });
+        await identity.SaveChangesAsync(ct);
+        AccessResourceScope Selected(int count) => new(new(AccessResourceMode.Selected, devices.Take(count).Select(client => client.Id).ToArray()));
+        using var created = await admin.PostAsJsonAsync("/api/v2/access/roles",
+            new AccessAdministrationEndpoints.CreateAccessRoleRequest("Scoped fleet", null, 5, tenant.Id, [NetRatelPermissions.ClientRead])
+            { ResourceScope = Selected(3) }, ct);
+        created.EnsureSuccessStatusCode();
+        var role = (await created.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse>(ct))!;
+        var directPath = $"/api/v2/access/principals/{principal}/assignments";
+        AccessAdministrationEndpoints.AccessGroupResponse? group = null;
+        AccessAdministrationEndpoints.RoleAssignmentResponse? direct = null;
+        if (throughGroup)
+        {
+            using var response = await admin.PostAsJsonAsync("/api/v2/access/groups", new { tenantId = tenant.Id, name = "Support" }, ct);
+            response.EnsureSuccessStatusCode();
+            group = (await response.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessGroupResponse>(ct))!;
+            using var membership = await admin.PutAsync($"/api/v2/access/groups/{group.Id}/members/{principal}?tenantId={tenant.Id}&expectedRevision={group.Revision}", null, ct);
+            membership.EnsureSuccessStatusCode();
+            group = (await membership.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessGroupResponse>(ct))!;
+        }
+        await SaveAsync(new(false, Selected(3)));
+        await VerifyFleetAsync(3);
+        await ResizeRoleAsync(13);
+        await VerifyFleetAsync(3);
+        var staleRevision = group?.Revision ?? direct!.Revision;
+        await SaveAsync(new(false, Selected(13)));
+        await VerifyFleetAsync(13);
+        await SaveAsync(new(false, Selected(3)), staleRevision);
+        await VerifyFleetAsync(13);
+        await ResizeRoleAsync(3);
+        await VerifyFleetAsync(3);
+        await SaveAsync(new(true, null));
+        await ResizeRoleAsync(13);
+        await VerifyFleetAsync(13);
+        await ResizeRoleAsync(2);
+        await VerifyFleetAsync(2);
+
+        async Task SaveAsync(AssignmentScopeChange change, long? stale = null)
+        {
+            using var response = group is null ? await admin.PutAsJsonAsync(directPath,
+                new AccessAdministrationEndpoints.AssignRoleRequest(role.Id, tenant.Id)
+                {
+                    ExpectedRoleRevision = role.Revision, AssignmentId = direct?.Id, ExpectedAssignmentRevision = stale ?? direct?.Revision,
+                    ResourceScope = change.ResourceScope, FollowRoleScope = change.FollowRoleScope
+                }, ct) : await admin.PutAsJsonAsync($"/api/v2/access/groups/{group.Id}/roles/{role.Id}?tenantId={tenant.Id}&expectedRevision={stale ?? group.Revision}&expectedRoleRevision={role.Revision}", change, ct);
+            if (stale.HasValue) { Assert.Equal(HttpStatusCode.Conflict, response.StatusCode); return; }
+            response.EnsureSuccessStatusCode();
+            if (group is null)
+            {
+                direct = (await response.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.RoleAssignmentResponse>(ct))!;
+                Assert.Equal(change.FollowRoleScope, direct.FollowRoleScope);
+            }
+            else
+            {
+                group = (await response.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessGroupResponse>(ct))!;
+                Assert.Equal(change.FollowRoleScope, Assert.Single(group.RoleScopes).FollowRoleScope);
+            }
+        }
+
+        async Task ResizeRoleAsync(int count)
+        {
+            using var response = await admin.PutAsJsonAsync($"/api/v2/access/roles/{role.Id}",
+                new AccessAdministrationEndpoints.UpdateAccessRoleRequest(tenant.Id, role.Revision, role.Name, null, 5, role.Permissions)
+                { ResourceScope = Selected(count) }, ct);
+            response.EnsureSuccessStatusCode();
+            role = (await response.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse>(ct))!;
+        }
+
+        async Task VerifyFleetAsync(int count)
+        {
+            var fleet = await vendor.GetStringAsync($"/api/v1/tenants/{tenant.Id}/agents", ct);
+            Assert.All(devices.Take(count), client => Assert.Contains(client.Id.ToString("D"), fleet));
+            Assert.All(devices.Skip(count), client => Assert.DoesNotContain(client.Id.ToString("D"), fleet));
+        }
+    }
+
     [Fact]
     public async Task Local_vendor_inherits_selected_clients_and_role_expansion_cannot_widen_an_existing_grant()
     {

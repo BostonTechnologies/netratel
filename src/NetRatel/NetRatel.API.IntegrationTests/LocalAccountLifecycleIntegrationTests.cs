@@ -50,6 +50,8 @@ public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
             await intended.GetFromJsonAsync<AccessAdministrationEndpoints.EffectiveAccessSummary>("/api/v2/access/self", ct));
         Assert.False(ownAccess.IsInstanceAdministrator);
         Assert.Empty(ownAccess.Permissions);
+        Assert.False(ownAccess.Workspace!.IntegrationAdministration);
+        Assert.False(ownAccess.Workspace.PlatformSettings);
 
         var enabled = await identity.Users.AsNoTracking().SingleAsync(user => user.Id == original.UserId, ct);
         using var revoked = await administrator.PostAsJsonAsync($"/api/v2/local-auth/users/{original.UserId}/revoke-sessions",

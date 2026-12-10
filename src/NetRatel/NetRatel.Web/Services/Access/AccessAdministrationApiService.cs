@@ -158,6 +158,9 @@ public sealed record EffectiveAccessSummaryDto(string? PrincipalId, bool IsInsta
 public sealed record RoleAssignmentDto(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc)
 {
     public NetRatel.Shared.Contracts.Access.AccessResourceScope? ResourceScope { get; init; }
+    public long Revision { get; init; }
+    public bool FollowRoleScope { get; init; }
+    public NetRatel.Shared.Contracts.Access.AccessResourceScope? AssignmentCeiling { get; init; }
     public long RoleRevision { get; init; }
 }
 public sealed record LocalUserAccessDto(string UserId, string PrincipalId, string Email, string DisplayName, bool IsEnabled, bool IsInstanceAdministrator)

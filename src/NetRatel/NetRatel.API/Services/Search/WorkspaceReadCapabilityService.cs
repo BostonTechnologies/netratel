@@ -14,7 +14,8 @@ internal static class WorkspaceReadCapabilityService
         if (snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator)
             return new(["tenants", "clients", "scripts", "jobs", "requests", "automation", "tasks", "alerts", "flows", "investigations"],
                 Dashboard: true, Monitoring: true, Sensors: true)
-            { AccessAdministration = true, Notifications = true, TenantMetricsAdministration = true };
+            { AccessAdministration = true, IntegrationAdministration = true, NetclawConfiguration = true,
+                HostSetupApproval = snapshot.IsInstanceAdministrator, Notifications = true, TenantMetricsAdministration = true };
 
         var fleet = await HasResourcesAsync(NetRatelPermissions.ClientRead).ConfigureAwait(false);
         var managesJobs = await HasTenantAsync(NetRatelPermissions.JobManagement).ConfigureAwait(false);
@@ -46,11 +47,13 @@ internal static class WorkspaceReadCapabilityService
             dashboard = flowTenants is null ? scriptTenants is not { Length: 0 } :
                 scriptTenants is null ? flowTenants.Length > 0 : flowTenants.Intersect(scriptTenants).Any();
         }
+        var integrations = await HasTenantAsync(NetRatelPermissions.IntegrationManagement).ConfigureAwait(false);
         return new(sections.ToArray(), dashboard, monitor || alertAccess.CanSearch || metrics, sensors)
         {
             AccessAdministration = await HasTenantAsync(NetRatelPermissions.UserRoleAdministration).ConfigureAwait(false),
-            Notifications = snapshot.Permissions.Contains(NetRatelPermissions.AuditRead) ||
-                await HasTenantAsync(NetRatelPermissions.IntegrationManagement).ConfigureAwait(false),
+            IntegrationAdministration = integrations,
+            NetclawConfiguration = await HasTenantAsync(NetRatelPermissions.TenantAdministration).ConfigureAwait(false),
+            Notifications = snapshot.Permissions.Contains(NetRatelPermissions.AuditRead) || integrations,
             TenantMetricsAdministration = monitor && await HasTenantAsync(NetRatelPermissions.MonitoringManage).ConfigureAwait(false)
         };
 

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NetRatel.API.Gateway;
+using NetRatel.API.Services.Secrets;
 using NetRatel.API.Services.AgentDirectory;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Identity.Authorization;
@@ -41,6 +42,7 @@ public static class ClientPresenceReadEndpoints
             [FromServices] IAgentFileGatewaySessionRegistry files,
             [FromServices] OrchestratorDbContext db,
             [FromServices] IEffectiveAccessService access,
+            [FromServices] ExecutionAccountService accounts,
             [FromServices] ILoggerFactory loggerFactory,
             HttpContext httpContext,
             CancellationToken ct) =>
@@ -138,11 +140,16 @@ public static class ClientPresenceReadEndpoints
                                 permissions = await ReadFleetPermissionsAsync(access, httpContext.User, item.TenantId, ct).ConfigureAwait(false);
                                 permissionsByTenant.Add(item.TenantId, permissions);
                             }
-                            var terminal = permissions.WideTerminal || Allows(permissions.Terminal, item.AgentId) &&
-                                (await access.GetTerminalCredentialProfileIdsAsync(httpContext.User, item.TenantId, item.AgentId, ct).ConfigureAwait(false)).Length > 0;
+                            var terminalGranted = Allows(permissions.Terminal, item.AgentId);
+                            var terminal = permissions.WideTerminal;
+                            if (!terminal && terminalGranted)
+                            {
+                                var eligible = await accounts.ListScopedTerminalProfilesAsync(httpContext.User, item.TenantId, item.AgentId, ct).ConfigureAwait(false);
+                                terminal = eligible.Length > 0;
+                            }
                             var actions = new ClientActionPermissions(Allows(permissions.Telemetry, item.AgentId), Allows(permissions.Metrics, item.AgentId),
                                 terminal, terminal && !permissions.WideTerminal, permissions.Files, permissions.LogsAndInventory,
-                                Allows(permissions.RemoteSupport, item.AgentId));
+                                Allows(permissions.RemoteSupport, item.AgentId)) { ScopedTerminalPrerequisiteMissing = terminalGranted && !terminal };
                             matches.Add(item with
                             {
                                 CanManage = permissions.Manage,

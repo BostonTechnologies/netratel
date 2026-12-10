@@ -44,6 +44,10 @@ public sealed record ClientPresentationModel(
         Actions?.Terminal != false && Online && Capabilities.Contains("terminal-gateway", StringComparer.OrdinalIgnoreCase) &&
         Terminal is { Supported: true, TransportReady: true, AvailableShells.Count: > 0 };
 
+    public string TerminalAvailability => Actions?.ScopedTerminalPrerequisiteMissing == true
+        ? "Select a saved terminal account mapped to this client on a grant that includes terminal.access, execution.run-as and secret.use."
+        : !Online ? "Client is offline" : CanUseTerminal ? "Open interactive terminal" : "No ready terminal transport and shell are available.";
+
     public bool CanUseFilesystem => File is null
         ? Online && Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase)
         : Online && File is { Configured: true, Advertised: true, SessionActive: true, FenceMatchesPresence: true };

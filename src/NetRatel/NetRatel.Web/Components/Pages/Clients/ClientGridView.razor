@@ -76,9 +76,9 @@
                 {
                 <MudTooltip Text="Telemetry"><MudIconButton Icon="@Icons.Material.Filled.Insights" Size="Size.Small" Disabled="@(context.TenantId <= 0 || context.AgentId == Guid.Empty)" OnClick="@(() => OpenTelemetryAsync(context))" aria-label="Open telemetry" /></MudTooltip>
                 }
-                @if (context.Actions?.Terminal != false)
+                @if (context.Actions?.Terminal != false || context.Actions.ScopedTerminalPrerequisiteMissing)
                 {
-                <MudTooltip Text="Terminal">
+                <MudTooltip Text="@context.TerminalAvailability">
                     <MudMenu Dense="true" Disabled="@(!context.CanUseTerminal)">
                         <ActivatorContent Context="menuActivator"><MudIconButton Icon="@Icons.Material.Filled.Terminal" Size="Size.Small" Disabled="@(!context.CanUseTerminal)" OnClick="@menuActivator.ToggleAsync" aria-label="Open terminal" /></ActivatorContent>
                         <ChildContent>

@@ -55,6 +55,9 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddTenantMembershipAndRoleRevision", StringComparison.Ordinal));
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddLocalAccountLifecycleAndAccessAudit", StringComparison.Ordinal));
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddOidcDirectoryProfile", StringComparison.Ordinal));
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddAssignmentScopeModes", StringComparison.Ordinal));
+        var upgraded = await db.PrincipalRoleAssignments.AsNoTracking().ToArrayAsync();
+        upgraded.Should().OnlyContain(grant => grant.FollowRoleApprovedBy == null && grant.Revision == 1);
         var external = await db.ApplicationPrincipals.AsNoTracking().SingleAsync(principal => principal.Id == "synthetic-external");
         external.ExternalPreferredUsername.Should().BeNull();
         external.ExternalLastSignInAtUtc.Should().BeNull();

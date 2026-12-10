@@ -13,6 +13,7 @@
 
 <PageTitle>Account security</PageTitle>
 <NavigationLock OnBeforeInternalNavigation="GuardNavigationAsync" ConfirmExternalNavigation="@(_busy || _recoveryCodes is { Count: > 0 })" />
+<MudButton Href="/account/integration-credentials?tab=credentials" Variant="Variant.Text">My API and MCP credentials</MudButton>
 <MudContainer MaxWidth="MaxWidth.Large" Class="security-page" data-testid="account-security-page">
     @if (_interactiveReady) { <span hidden data-testid="account-security-client-ready"></span> }
     <MudText Typo="Typo.h4">Account security</MudText>

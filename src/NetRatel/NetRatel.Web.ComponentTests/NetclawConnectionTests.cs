@@ -136,7 +136,7 @@ public sealed class NetclawConnectionTests : AsyncBunitContext
         Services.AddSingleton<IHttpClientFactory>(new DeniedCredentials());
         var navigation = Services.GetRequiredService<NavigationManager>();
         navigation.NavigateTo("/account/integration-credentials?tab=netclaw&tenantId=18");
-        var cut = Render<IntegrationCredentials>();
+        var cut = Render<IntegrationCredentials>(parameters => parameters.Add(component => component.ConfigureNetclaw, true));
         await cut.WaitForAssertionAsync(() => Assert.Contains("Saved Netclaw connection", cut.Markup));
         Assert.Equal(18, Assert.Single(api.ConnectionReads));
         Assert.DoesNotContain("Could not load integrations", cut.Markup);

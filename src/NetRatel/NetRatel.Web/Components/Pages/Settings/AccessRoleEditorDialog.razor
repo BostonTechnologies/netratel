@@ -67,6 +67,7 @@
             @if (TenantId is int tenant)
             {
                 <MudTabPanel Text="Resource scope">
+                    <ScopedTerminalRequirements Permissions="_selected" Scope="_resourceScope" />
                     <AccessResourceScopeEditor TenantId="tenant" @bind-Value="_resourceScope" ReadOnly="@(ReadOnly || Clone)"
                                                Loading="_loading" Unavailable="@(!_scopeLoaded)" />
                 </MudTabPanel>

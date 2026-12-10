@@ -10,6 +10,8 @@ public sealed class PrincipalRoleAssignment
     public required string PrincipalId { get; set; }
     public required string RoleId { get; set; }
     public int? TenantId { get; set; }
+    public string? FollowRoleApprovedBy { get; set; }
+    public long Revision { get; set; } = 1;
     public string ResourceScopeJson { get; set; } = AccessResourceScopeStorage.TenantWide;
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public string? CreatedByPrincipalId { get; set; }

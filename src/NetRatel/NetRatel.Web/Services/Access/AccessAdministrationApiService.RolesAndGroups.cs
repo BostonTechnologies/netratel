@@ -14,6 +14,10 @@ public partial interface IAccessAdministrationApiService
     Task SaveRoleAsync(AccessRoleDto? role, AccessRoleDraftDto draft) => throw new NotSupportedException();
     Task CloneRoleAsync(AccessRoleDto role, string name, int? tenantId) => throw new NotSupportedException();
     Task RetireRoleAsync(AccessRoleDto role, bool archive) => throw new NotSupportedException();
+    Task SaveAssignmentScopeAsync(string principalId, AccessRoleDto role, int tenantId, AssignmentScopeChange change, RoleAssignmentDto? assignment) =>
+        !change.FollowRoleScope && assignment is null ? AssignAsync(principalId, role.Id, tenantId, role.Revision, change.ResourceScope)
+            : throw new NotSupportedException();
+    Task SaveGroupRoleScopeAsync(AccessGroupDto group, AccessRoleDto role, AssignmentScopeChange change) => throw new NotSupportedException();
     Task<IReadOnlyList<AccessGroupDto>> GetGroupsAsync(int tenantId) => Task.FromResult<IReadOnlyList<AccessGroupDto>>([]);
     Task SaveGroupAsync(int tenantId, AccessGroupDto? group, string name) => throw new NotSupportedException();
     Task DeleteGroupAsync(AccessGroupDto group) => throw new NotSupportedException();
@@ -55,6 +59,14 @@ public sealed partial class AccessAdministrationApiService
 
     public Task RetireRoleAsync(AccessRoleDto role, bool archive) => SendAsync(archive ? HttpMethod.Post : HttpMethod.Delete,
         $"{RolePath(role)}{(archive ? "/archive" : "")}{RevisionQuery(role.TenantId, role.Revision ?? 0)}");
+
+    public Task SaveAssignmentScopeAsync(string principalId, AccessRoleDto role, int tenantId, AssignmentScopeChange change, RoleAssignmentDto? assignment) =>
+        SendAsync(HttpMethod.Put, $"/api/v2/access/principals/{Uri.EscapeDataString(principalId)}/assignments",
+            new { roleId = role.Id, tenantId, expectedRoleRevision = role.Revision, assignmentId = assignment?.Id,
+                expectedAssignmentRevision = assignment?.Revision, change.FollowRoleScope, change.ResourceScope });
+
+    public Task SaveGroupRoleScopeAsync(AccessGroupDto group, AccessRoleDto role, AssignmentScopeChange change) =>
+        SendAsync(HttpMethod.Put, $"{GroupPath(group)}/roles/{Uri.EscapeDataString(role.Id)}{RevisionQuery(group.TenantId, group.Revision)}&expectedRoleRevision={role.Revision}", change);
 
     public async Task<IReadOnlyList<AccessGroupDto>> GetGroupsAsync(int tenantId) =>
         await Client.GetFromJsonAsync<AccessGroupDto[]>($"/api/v2/access/groups{Query(tenantId)}").ConfigureAwait(false) ?? [];

@@ -20,8 +20,8 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         var access = new DelayedAccessAdministrationApiService();
         Services.AddSingleton<IAccessAdministrationApiService>(access);
         var cut = Render<AccessAdministration>();
-        cut.WaitForAssertion(() => cut.FindAll(".mud-list-item").Should().HaveCount(2));
-        cut.FindAll(".mud-list-item")[0].Click();
+        cut.WaitForAssertion(() => cut.FindAll(".principal-choice").Should().HaveCount(2));
+        cut.FindAll(".principal-choice")[0].Click();
         access.Complete("principal-a", "Previous assignment");
         cut.WaitForAssertion(() => cut.Markup.Should().Contain("Previous assignment"));
 
@@ -97,7 +97,7 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         var cut = Render<AccessAdministration>();
         cut.FindAll("[role='tab']").Single(tab => tab.TextContent.Trim() == "Create user").Click();
         cut.Find("[data-testid='tenant-invitation-email']").Change("recipient@example.test");
-        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Create invitation").Click();
+        cut.FindAll("button").Single(button => button.TextContent.Trim() == "Create membership invitation").Click();
 
         cut.WaitForAssertion(() =>
         {
@@ -115,8 +115,10 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         Services.AddSingleton<IAccessAdministrationApiService>(access);
 
         var cut = Render<AccessAdministration>();
+        cut.FindAll("[role=tab]").Single(tab => tab.TextContent.Trim() == "Assignments").Click();
+        cut.Find("[data-testid='assignment-directory']").QuerySelectorAll("[role=tab]").Single(tab => tab.TextContent.Trim() == "OIDC accounts").Click();
         const string selector = "[data-testid='access-user-external-principal']";
-        cut.WaitForAssertion(() => cut.Find(selector).TextContent.Should().Contain("operator-a"));
+        cut.WaitForAssertion(() => cut.Find(selector).TextContent.Should().Contain("Duplicate Operator"));
         cut.Find(selector).Click();
         access.Complete("external-principal", "OIDC role assignment");
 
@@ -143,11 +145,12 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         var search = cut.FindComponents<MudTextField<string>>().Single(field => field.Instance.Label == "Find an OIDC user");
         search.Find("input").Input("duplicate@example.test");
         cut.WaitForAssertion(() => cut.FindAll("[data-testid^='access-user-external-']").Should().HaveCount(2));
-        cut.Find("[data-testid='access-user-external-other']").TextContent.Should().Contain("https://second.example.test");
+        cut.Find("[data-testid='access-user-external-other']").GetAttribute("aria-pressed").Should().Be("true");
+        cut.Find(".assignment-panel details").TextContent.Should().Contain("https://second.example.test");
         search.Find("input").Input("Duplicate Operator");
         cut.WaitForAssertion(() => cut.FindAll("[data-testid^='access-user-external-']").Should().HaveCount(2));
 
-        var role = cut.FindComponent<MudSelect<string>>();
+        var role = cut.FindComponent<MudAutocomplete<string>>();
         await cut.InvokeAsync(() => role.Instance.ValueChanged.InvokeAsync("role"));
         cut.Find("[data-testid='access-add-assignment']").Click();
         dialogs.WaitForElement(".mud-dialog");
@@ -170,11 +173,10 @@ public sealed class AccessAdministrationSelectionTests : AsyncBunitContext
         Services.AddSingleton<IAccessAdministrationApiService>(access);
 
         var cut = Render<AccessAdministration>();
-        cut.WaitForAssertion(() => cut.FindAll(".mud-list-item").Should().HaveCount(2));
+        cut.WaitForAssertion(() => cut.FindAll(".principal-choice").Should().HaveCount(2));
 
-        var users = cut.FindAll(".mud-list-item");
-        users[0].Click();
-        users[1].Click();
+        cut.Find("[data-testid='access-user-principal-a']").Click();
+        cut.Find("[data-testid='access-user-principal-b']").Click();
 
         access.Complete("principal-b", "B assignment");
         cut.WaitForAssertion(() => cut.Markup.Should().Contain("B assignment"));

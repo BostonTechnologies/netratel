@@ -1972,7 +1972,9 @@ internal sealed class FixtureAccessAdministrationApiService(bool restricted = fa
         Task.FromResult(restricted
             ? new EffectiveAccessSummaryDto("fixture-vendor", false, [], IsResourceScoped: true, CanReadSensors: false)
             { Workspace = new(["clients"], true, false, false) }
-            : new EffectiveAccessSummaryDto("fixture-operator", true, ["*"]));
+            : new EffectiveAccessSummaryDto("fixture-operator", true, ["*"])
+            { Workspace = new(["tenants", "clients", "scripts", "jobs", "requests", "automation", "tasks", "alerts", "flows", "investigations"], true, true, true)
+                { AccessAdministration = true, Notifications = true, PlatformSettings = true, IntegrationAdministration = true, NetclawConfiguration = true, HostSetupApproval = true, TenantMetricsAdministration = true } });
     public Task<IReadOnlyList<AccessTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AccessTenantDto>>([]);
     public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<AccessRoleDto>>([]);
     public Task<IReadOnlyList<LocalUserAccessDto>> GetUsersAsync(int? tenantId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<LocalUserAccessDto>>([]);

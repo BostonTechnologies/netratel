@@ -135,6 +135,14 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         withSensor.ActiveOccurrences.Should().Be(6);
         withSensor.SensorAlerts.Should().ContainSingle().Which.Name.Should().Be("Example sensor");
         withSensor.Clients.Should().NotContain(row => row.AgentId == ids[29]);
+        var administrator = await service.ReadAsync(1, 0, 50, new(), default);
+        administrator.ActiveOccurrences.Should().Be(grouped.ActiveOccurrences + 2);
+        administrator.SensorAlerts.Select(alert => alert.Name).Should().Contain(["Example sensor", "Excluded sensor"]);
+        withSensor.Clients.Sum(row => row.AcknowledgedOccurrences).Should().Be(2);
+        var restrictedPage = await new OperationsDashboardService(new ScopedAccess(ids[..3], sensorId: sensorId), scopes, clock)
+            .ReadAsync(1, 1, 2, new(), default);
+        restrictedPage.ActiveOccurrences.Should().Be(withSensor.ActiveOccurrences);
+        ids[..3].Should().Contain(Assert.Single(restrictedPage.Clients).AgentId);
         var clientOnly = await new OperationsDashboardService(new ScopedAccess(ids[..3], alerts: false), scopes, clock)
             .ReadAsync(1, 0, 25, new(), default);
         clientOnly.CanReadClients.Should().BeTrue();

@@ -255,7 +255,7 @@ public sealed class IntegrationsAcceptanceTests(ClientsManagementBrowserFixture 
                 [new(new(7, "netratel_flows", "list"), "netratel.mcp.observe", ["Operator"], true, true, true, null, [PolicyId])
                     { OwnerPermissionGranted = true, AuthorizationAdmitted = true }], [], "Review the intended operation before dispatch.")
                 { MatchingPolicies = [new(PolicyId, "Production", 7, null, "netratel_flows/list", "Allow", CredentialExpiry, CredentialExpiry, 1)] };
-            else if (path == "/api/v2/access/self") response = new { isInstanceAdministrator = true };
+            else if (path == "/api/v2/access/self") response = new { principalId = "synthetic-admin", isInstanceAdministrator = true, permissions = Array.Empty<string>(), workspace = new { searchSections = Array.Empty<string>(), integrationAdministration = true, netclawConfiguration = true, hostSetupApproval = true } };
             else if (path.EndsWith("/base-policies")) response = Array.Empty<McpIntegrationPolicy>();
             else if (path.EndsWith("/authority")) response = new
             {

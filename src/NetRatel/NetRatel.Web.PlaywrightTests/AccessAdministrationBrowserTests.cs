@@ -62,8 +62,10 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
 
         await page.GetByRole(AriaRole.Tab, new() { Name = "Assignments", Exact = true }).ClickAsync();
         var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
+        await assignments.GetByRole(AriaRole.Tab, new() { Name = "OIDC accounts", Exact = true }).ClickAsync();
         await Assertions.Expect(assignments.GetByLabel("Find an OIDC user", new() { Exact = true })).ToHaveValueAsync("");
         await Assertions.Expect(assignments.GetByTestId("access-user-example-oidc")).ToBeVisibleAsync();
+        await assignments.GetByRole(AriaRole.Tab, new() { Name = "Local accounts", Exact = true }).ClickAsync();
         await assignments.GetByTestId("access-user-example-principal").ClickAsync();
         await Assertions.Expect(assignments.GetByTestId("access-assignment-scope")).ToHaveTextAsync("Example tenant");
         await CaptureAsync(page, $"access-assignments-{width}");

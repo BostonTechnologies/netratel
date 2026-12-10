@@ -81,6 +81,23 @@ public static partial class AccessAdministrationEndpoints
                     .ConfigureAwait(false) || await db.AccessGroupRoleAssignments.AnyAsync(assignment => assignment.RoleId == roleId, token).ConfigureAwait(false)))
                 return Results.Conflict(new { error = "role_has_tenant_assignments" });
 
+            var previousScope = AccessResourceScopeStorage.Read(role.ResourceScopeJson);
+            var proposedScope = AccessResourceScopeStorage.Read(proposed.ResourceScopeJson);
+            if (!ScopeContains(previousScope, proposedScope) ||
+                proposed.Permissions.Select(p => p.Permission).Except(role.Permissions.Select(p => p.Permission)).Any())
+            {
+                var approvers = await db.PrincipalRoleAssignments.Where(grant => grant.RoleId == roleId && grant.FollowRoleApprovedBy != null)
+                    .Select(grant => grant.FollowRoleApprovedBy).Union(db.AccessGroupRoleAssignments
+                        .Where(grant => grant.RoleId == roleId && grant.FollowRoleApprovedBy != null)
+                        .Select(grant => grant.FollowRoleApprovedBy)).ToArrayAsync(token).ConfigureAwait(false);
+                foreach (var approver in approvers)
+                {
+                    var retained = new ClaimsPrincipal(new ClaimsIdentity([new Claim("netratel_principal_id", approver!)], "ReviewedAssignment"));
+                    if (!await CanManageAssignmentsAsync(retained, proposed, role.TenantId, db, access, token).ConfigureAwait(false))
+                        return Results.Conflict(new { error = "follow_role_approval_required" });
+                }
+            }
+
             var before = ToResponse(role);
             role.Name = proposed.Name;
             role.Description = proposed.Description;
@@ -91,11 +108,11 @@ public static partial class AccessAdministrationEndpoints
                 {
                     // The first restricted revision binds existing broad grants to the reviewed selection.
                     await db.PrincipalRoleAssignments.Where(grant => grant.RoleId == roleId &&
-                            grant.ResourceScopeJson == AccessResourceScopeStorage.TenantWide)
+                            grant.ResourceScopeJson == AccessResourceScopeStorage.TenantWide && grant.FollowRoleApprovedBy == null)
                         .ExecuteUpdateAsync(setters => setters.SetProperty(grant => grant.ResourceScopeJson, proposed.ResourceScopeJson), token)
                         .ConfigureAwait(false);
                     await db.AccessGroupRoleAssignments.Where(grant => grant.RoleId == roleId &&
-                            grant.ResourceScopeJson == AccessResourceScopeStorage.TenantWide)
+                            grant.ResourceScopeJson == AccessResourceScopeStorage.TenantWide && grant.FollowRoleApprovedBy == null)
                         .ExecuteUpdateAsync(setters => setters.SetProperty(grant => grant.ResourceScopeJson, proposed.ResourceScopeJson), token)
                         .ConfigureAwait(false);
                 }

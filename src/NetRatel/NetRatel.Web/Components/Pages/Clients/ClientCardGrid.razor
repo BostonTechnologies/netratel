@@ -105,9 +105,9 @@
                                                        aria-label="Open telemetry dashboard" />
                                     </MudTooltip>
                                     }
-                                    @if (client.Actions?.Terminal != false)
+                                    @if (client.Actions?.Terminal != false || client.Actions.ScopedTerminalPrerequisiteMissing)
                                     {
-                                    <MudTooltip Text="Open interactive terminal">
+                                    <MudTooltip Text="@client.TerminalAvailability">
                                         <MudMenu Dense="true" Disabled="@(!client.CanUseTerminal)"
                                                  AnchorOrigin="Origin.BottomCenter" TransformOrigin="Origin.TopCenter">
                                             <ActivatorContent Context="menuActivator">

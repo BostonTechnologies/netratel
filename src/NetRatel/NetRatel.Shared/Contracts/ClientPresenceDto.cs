@@ -37,7 +37,10 @@ public sealed record ClientPresenceDto(
 }
 
 public sealed record ClientActionPermissions(bool Telemetry, bool MetricsHistory, bool Terminal, bool SavedTerminalAccountRequired,
-    bool Files, bool LogsAndInventory, bool RemoteSupport);
+    bool Files, bool LogsAndInventory, bool RemoteSupport)
+{
+    public bool ScopedTerminalPrerequisiteMissing { get; init; }
+}
 
 public sealed record GatewayTerminalCapabilityDto(
     bool Supported,

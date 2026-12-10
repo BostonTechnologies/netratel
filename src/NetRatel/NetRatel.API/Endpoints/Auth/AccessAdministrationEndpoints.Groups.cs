@@ -33,13 +33,14 @@ public static partial class AccessAdministrationEndpoints
                 Members = db.AccessGroupMemberships.Where(member => member.GroupId == group.Id).Select(member => member.PrincipalId).ToArray(),
                 Roles = db.AccessGroupRoleAssignments.Where(assignment => assignment.GroupId == group.Id)
                     .Select(assignment => new { assignment.RoleId, assignment.Role!.Revision,
-                        RoleScope = assignment.Role.ResourceScopeJson, GrantScope = assignment.ResourceScopeJson }).ToArray()
+                        assignment.FollowRoleApprovedBy, RoleScope = assignment.Role.ResourceScopeJson, GrantScope = assignment.ResourceScopeJson }).ToArray()
             }).ToArrayAsync(ct).ConfigureAwait(false);
         return Results.Ok(groups.Select(group => new AccessGroupResponse(group.Id, group.TenantId, group.Name, group.Revision, group.Members,
             group.Roles.Select(role => role.RoleId).ToArray())
         {
             RoleScopes = group.Roles.Select(role => new AccessGroupRoleScope(role.RoleId, role.Revision,
-                ScopeSummary(role.RoleScope, role.GrantScope))).ToArray()
+                ScopeSummary(role.RoleScope, role.GrantScope)) { FollowRoleScope = role.FollowRoleApprovedBy != null,
+                    AssignmentCeiling = AccessResourceScopeStorage.Read(role.GrantScope) }).ToArray()
         }).ToArray());
     }
 
@@ -113,9 +114,9 @@ public static partial class AccessAdministrationEndpoints
                 return null;
             }, ct);
 
-    private static Task<IResult> AssignGroupRoleAsync(string groupId, string roleId, int tenantId, long expectedRevision, long? expectedRoleRevision, ClaimsPrincipal actor,
+    private static Task<IResult> AssignGroupRoleAsync(string groupId, string roleId, int tenantId, long expectedRevision, long? expectedRoleRevision, AssignmentScopeChange? change, OrchestratorDbContext app, ClaimsPrincipal actor,
         NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
-        TimeProvider clock, CancellationToken ct) => ChangeGroupRoleAsync(groupId, roleId, tenantId, expectedRevision, true, actor, db, access, invariant, http, clock, ct, expectedRoleRevision);
+        TimeProvider clock, CancellationToken ct) => ChangeGroupRoleAsync(groupId, roleId, tenantId, expectedRevision, true, actor, db, access, invariant, http, clock, ct, expectedRoleRevision, change, app);
 
     private static Task<IResult> RemoveGroupRoleAsync(string groupId, string roleId, int tenantId, long expectedRevision, ClaimsPrincipal actor,
         NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant, HttpContext http,
@@ -123,7 +124,8 @@ public static partial class AccessAdministrationEndpoints
 
     private static Task<IResult> ChangeGroupRoleAsync(string groupId, string roleId, int tenantId, long expectedRevision, bool add,
         ClaimsPrincipal actor, NetRatelIdentityDbContext db, IEffectiveAccessService access, InstanceAdministratorInvariant invariant,
-        HttpContext http, TimeProvider clock, CancellationToken ct, long? expectedRoleRevision = null) => ChangeGroupAsync(groupId, tenantId, expectedRevision,
+        HttpContext http, TimeProvider clock, CancellationToken ct, long? expectedRoleRevision = null, AssignmentScopeChange? change = null,
+        OrchestratorDbContext? app = null) => ChangeGroupAsync(groupId, tenantId, expectedRevision,
             add ? "group.role-assigned" : "group.role-removed", actor, db, access, invariant, http, clock, async (_, token) =>
             {
                 var assignment = await db.AccessGroupRoleAssignments.FindAsync([groupId, roleId], token).ConfigureAwait(false);
@@ -135,18 +137,32 @@ public static partial class AccessAdministrationEndpoints
                 var role = await ReadVisibleRoleAsync(roleId, tenantId, actor, db, access, token).ConfigureAwait(false);
                 if (role is null) return Results.NotFound();
                 if (role.ArchivedAtUtc.HasValue || !SupportsTenant(role)) return InvalidRole();
-                if ((expectedRoleRevision.HasValue || role.ResourceScopeJson != AccessResourceScopeStorage.TenantWide) &&
+                if ((change is not null || expectedRoleRevision.HasValue || role.ResourceScopeJson != AccessResourceScopeStorage.TenantWide) &&
                     role.Revision != expectedRoleRevision)
                     return Results.Conflict(new { error = "role_changed" });
                 var actorId = actor.FindFirst("netratel_principal_id")?.Value;
                 if (!await IsInstanceAdministratorAsync(actor, access, token).ConfigureAwait(false) &&
                     await db.AccessGroupMemberships.AnyAsync(member => member.GroupId == groupId && member.PrincipalId == actorId, token).ConfigureAwait(false))
                     return Results.Forbid();
-                if (assignment is null) db.AccessGroupRoleAssignments.Add(new()
+                if (assignment is not null && change is null) return null;
+                var roleScope = AccessResourceScopeStorage.Read(role.ResourceScopeJson);
+                var follow = change?.FollowRoleScope == true;
+                if (follow && (role.TenantId is null || roleScope is null || change!.ResourceScope is not null ||
+                    string.IsNullOrEmpty(actorId))) return InvalidResourceScope();
+                if (change?.ResourceScope is { } requested)
                 {
-                    GroupId = groupId, RoleId = roleId, ResourceScopeJson = role.ResourceScopeJson
-                });
-                if (role.ResourceScopeJson != AccessResourceScopeStorage.TenantWide)
+                    if (!await ValidResourceScopeAsync(requested, tenantId, app!, token).ConfigureAwait(false)) return InvalidResourceScope();
+                    if (!await CanDelegateResourcesAsync(actor, access, tenantId, requested, token).ConfigureAwait(false)) return Results.Forbid();
+                }
+                if (assignment is null)
+                {
+                    assignment = new() { GroupId = groupId, RoleId = roleId };
+                    db.AccessGroupRoleAssignments.Add(assignment);
+                }
+                var effective = AccessResourceScopeStorage.Intersect(roleScope, change?.ResourceScope);
+                assignment.FollowRoleApprovedBy = follow ? actorId : null;
+                assignment.ResourceScopeJson = follow || effective is null ? AccessResourceScopeStorage.TenantWide : AccessResourceScopeStorage.Write(effective);
+                if (effective is not null)
                     await MarkResourceRestrictedAsync(db, db.AccessGroupMemberships.Where(member => member.GroupId == groupId)
                         .Select(member => member.PrincipalId), token).ConfigureAwait(false);
                 return null;
@@ -185,7 +201,8 @@ public static partial class AccessAdministrationEndpoints
             .OrderBy(id => id).ToArrayAsync(ct).ConfigureAwait(false);
         var roles = await db.AccessGroupRoleAssignments.Where(assignment => assignment.GroupId == group.Id).OrderBy(assignment => assignment.RoleId)
             .Select(assignment => new AccessGroupRoleScope(assignment.RoleId, assignment.Role!.Revision,
-                ScopeSummary(assignment.Role.ResourceScopeJson, assignment.ResourceScopeJson)))
+                ScopeSummary(assignment.Role.ResourceScopeJson, assignment.ResourceScopeJson)) { FollowRoleScope = assignment.FollowRoleApprovedBy != null,
+                    AssignmentCeiling = AccessResourceScopeStorage.Read(assignment.ResourceScopeJson) })
             .ToArrayAsync(ct).ConfigureAwait(false);
         return new(group.Id, group.TenantId, group.Name, group.Revision, members, roles.Select(role => role.RoleId).ToArray()) { RoleScopes = roles };
     }
