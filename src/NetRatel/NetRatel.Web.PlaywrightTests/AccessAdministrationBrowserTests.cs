@@ -46,7 +46,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
 
         var workspaceHeader = page.Locator(".access-workspace-header");
         var headerBefore = await workspaceHeader.BoundingBoxAsync();
-        await page.Locator(".access-workspace .mud-tabs-panels").EvaluateAsync("panel => panel.scrollTop = panel.scrollHeight");
+        await page.Locator(".access-workspace-tabs > .mud-tabs-panels").EvaluateAsync("panel => panel.scrollTop = panel.scrollHeight");
         var headerAfter = await workspaceHeader.BoundingBoxAsync();
         Assert.Equal(headerBefore!.Y, headerAfter!.Y, precision: 1);
         await page.GetByRole(AriaRole.Tab, new() { Name = "OIDC accounts", Exact = true }).ClickAsync();

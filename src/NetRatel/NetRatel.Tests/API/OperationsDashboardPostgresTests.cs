@@ -12,6 +12,7 @@ using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Access;
+using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Tests.Infrastructure;
 using Xunit;
 
@@ -113,8 +114,18 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             var excluded = Guid.NewGuid();
             db.Sensors.AddRange(
-                new SensorDefinitionRecord { TenantId = 1, SensorId = sensorId, Name = "Example sensor", SettingsJson = "{}" },
-                new SensorDefinitionRecord { TenantId = 1, SensorId = excluded, Name = "Excluded sensor", SettingsJson = "{}" });
+                new SensorDefinitionRecord
+                {
+                    TenantId = 1, SensorId = sensorId, Name = "Example sensor", SettingsJson = "{}",
+                    Revision = 1, SchemaVersion = 1, Kind = SensorKind.Http, SourceKind = SensorSourceKind.Server,
+                    CreatedAtUtc = now, UpdatedAtUtc = now
+                },
+                new SensorDefinitionRecord
+                {
+                    TenantId = 1, SensorId = excluded, Name = "Excluded sensor", SettingsJson = "{}",
+                    Revision = 1, SchemaVersion = 1, Kind = SensorKind.Http, SourceKind = SensorSourceKind.Server,
+                    CreatedAtUtc = now, UpdatedAtUtc = now
+                });
             db.MonitoringSeries.AddRange(Series(1, ids[29], now, MonitoringSeverity.Warning, sensorId: sensorId),
                 Series(1, ids[29], now, MonitoringSeverity.Critical, sensorId: excluded));
             await db.SaveChangesAsync();
