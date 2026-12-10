@@ -93,6 +93,8 @@ public static class ClientPresentationFormatting
         ? "n/a"
         : $"{disk.Scope} {Percent(disk.UsagePercent)}";
 
+    public static string DiskCapacity(GatewayTelemetryDisk disk) => $"{disk.UsedGb:0.#} of {disk.TotalGb:0.#} GB used";
+
     public static string ShellLabel(string shell) => shell.ToLowerInvariant() switch
     {
         "pwsh" => "PowerShell 7",

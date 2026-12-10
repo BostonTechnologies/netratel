@@ -24,6 +24,7 @@ public sealed class RestrictedFleetBrowserTests(ClientsManagementBrowserFixture 
         var live = page.GetByTestId("client-card").Filter(new() { HasText = "gateway-agent-01" });
         await Assertions.Expect(live.GetByTestId("client-telemetry-status")).ToContainTextAsync("Live");
         await Assertions.Expect(live).ToContainTextAsync("37.5%");
+        await Assertions.Expect(live).ToContainTextAsync("20 of 80 GB used");
         var historicalOnly = page.GetByTestId("client-card").Filter(new() { HasText = "registered-offline-agent" });
         await Assertions.Expect(historicalOnly.GetByTestId("client-telemetry-status")).ToHaveTextAsync("Restricted");
         await Assertions.Expect(historicalOnly.GetByTestId("client-telemetry-grid")).ToHaveCountAsync(0);

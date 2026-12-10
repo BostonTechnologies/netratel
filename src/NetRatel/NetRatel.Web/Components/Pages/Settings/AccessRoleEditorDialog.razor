@@ -74,12 +74,39 @@
             <MudTabPanel Text="Review">
             @if (_scopeLoaded)
             {
-                <MudGrid Spacing="3">
-                    @PermissionList("Current permissions", _original)
-                    @PermissionList("Added", _selected.Except(_original))
-                    @PermissionList("Removed", _original.Except(_selected))
-                    @PermissionList("Unchanged", _selected.Intersect(_original))
-                </MudGrid>
+                <MudTextField T="string" Label="Search permission changes" @bind-Value="_reviewSearch" Immediate="true" Clearable="true"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
+                <MudSimpleTable Dense="true" Elevation="0" aria-label="Permission changes">
+                    <thead><tr><th scope="col">Permission</th><th scope="col">Current</th><th scope="col">Proposed</th><th scope="col">Change</th></tr></thead>
+                    <tbody>
+                        @{ var permissions = ReviewPermissions.ToArray(); }
+                        @foreach (var (id, definition) in permissions)
+                        {
+                            var current = _original.Contains(id);
+                            var proposed = _selected.Contains(id);
+                            <tr>
+                                <th scope="row" style="overflow-wrap:anywhere">
+                                    @if (definition is not null)
+                                    {
+                                        <MudText Typo="Typo.body2">@definition.Label</MudText>
+                                        <MudText Typo="Typo.caption">@id · @Label(definition.Category)</MudText>
+                                    }
+                                    else
+                                    {
+                                        <MudText Typo="Typo.body2">@id</MudText>
+                                    }
+                                </th>
+                                <td>@(current ? "Granted" : "None")</td>
+                                <td>@(proposed ? "Granted" : "None")</td>
+                                <td>@(current == proposed ? "Unchanged" : proposed ? "Added" : "Removed")</td>
+                            </tr>
+                        }
+                        @if (permissions.Length == 0)
+                        {
+                            <tr><td colspan="4">No matching permissions</td></tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
                 @if (TenantId is int reviewTenant)
                 {
                     <MudSimpleTable Dense="true" Elevation="0" Class="mt-4">
@@ -152,6 +179,7 @@
     private string? _description;
     private int _rank;
     private string? _search;
+    private string? _reviewSearch;
     private IReadOnlyList<NetRatelPermissionDefinition> _definitions = [];
     private HashSet<string> _original = new(StringComparer.Ordinal);
     private HashSet<string> _selected = new(StringComparer.Ordinal);
@@ -175,10 +203,11 @@
         ? _loadedRole?.ResourceScope : _resourceScope;
 
     private IEnumerable<NetRatelPermissionDefinition> VisibleDefinitions => _definitions.Where(item =>
-        (!(ReadOnly || Clone) || _selected.Contains(item.Id)) && (string.IsNullOrWhiteSpace(_search) ||
-            item.Id.Contains(_search, StringComparison.OrdinalIgnoreCase) || item.Label.Contains(_search, StringComparison.OrdinalIgnoreCase) ||
-            item.Description.Contains(_search, StringComparison.OrdinalIgnoreCase) ||
-            Label(item.Category).Contains(_search, StringComparison.OrdinalIgnoreCase) || Label(item.Actions).Contains(_search, StringComparison.OrdinalIgnoreCase)));
+        (!(ReadOnly || Clone) || _selected.Contains(item.Id)) && PermissionMatches(item.Id, item, _search));
+
+    private IEnumerable<(string Id, NetRatelPermissionDefinition? Definition)> ReviewPermissions => _original.Union(_selected)
+        .Order().Select(id => (Id: id, Definition: _definitions.FirstOrDefault(item => item.Id == id)))
+        .Where(item => PermissionMatches(item.Id, item.Definition, _reviewSearch));
 
     protected override async Task OnInitializedAsync()
     {
@@ -214,12 +243,10 @@
 
     private static string Label<T>(T value) where T : Enum => Regex.Replace(value.ToString(), "(?<=[a-z])(?=[A-Z])", " ");
     private static bool IsStandard(NetRatelPermissionDefinition permission) => permission.Sensitivity == PermissionSensitivity.Standard;
-    private string PermissionName(string id) => _definitions.FirstOrDefault(definition => definition.Id == id)?.Label ?? id;
-
-    private RenderFragment PermissionList(string heading, IEnumerable<string> ids) => @<MudItem xs="12" sm="6">
-        <MudText Typo="Typo.subtitle2">@heading</MudText>
-        <MudText Typo="Typo.body2" Style="overflow-wrap:anywhere">@string.Join(", ", ids.Select(PermissionName).Order().DefaultIfEmpty("None"))</MudText>
-    </MudItem>;
+    private static bool PermissionMatches(string id, NetRatelPermissionDefinition? definition, string? search) =>
+        string.IsNullOrWhiteSpace(search) || id.Contains(search, StringComparison.OrdinalIgnoreCase) || definition is not null &&
+        (definition.Label.Contains(search, StringComparison.OrdinalIgnoreCase) || definition.Description.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+         Label(definition.Category).Contains(search, StringComparison.OrdinalIgnoreCase) || Label(definition.Actions).Contains(search, StringComparison.OrdinalIgnoreCase));
 
     private static RenderFragment AssignmentImpact(string heading, AccessRoleGrantImpact impact) => @<MudText Typo="Typo.body2">
         @heading · @impact.Total total · @impact.GainsAccess gain access · @impact.LosesAccess lose access

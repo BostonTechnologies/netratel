@@ -247,6 +247,10 @@
                                 <MudText Typo="Typo.caption">@ClientPresentationFormatting.Disk(primaryDisk)</MudText>
                             </div>
                             <MudProgressLinear Value="@(primaryDisk?.UsagePercent ?? 0)" Color="@GetUtilizationColor(primaryDisk?.UsagePercent)" />
+                            @if (primaryDisk is not null)
+                            {
+                                <MudText Typo="Typo.caption">@ClientPresentationFormatting.DiskCapacity(primaryDisk)</MudText>
+                            }
                         </button>
                         }
                     </MudCardContent>

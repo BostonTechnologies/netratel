@@ -99,9 +99,10 @@ grant, it also requires explicit authorization after that grant is removed.
 **Roles & permissions** lists protected roles, reusable instance templates and
 roles owned by the selected tenant. Change a custom role in its owning scope.
 The editor reloads the saved scope and revision and stages changes until
-**Apply changes**. **Review** shows the permission changes, the before and
-after resource selections and how many direct or group assignments gain or
-lose access after applying their saved limits.
+**Apply changes**. In **Review**, search permission changes by ID, label or
+description. The review shows before and after resource selections and how
+many direct or group assignments gain or lose access after applying their
+saved limits.
 Category selection includes standard permissions. Select privileged, destructive,
 execution and secret permissions individually. Archiving revokes grants and
 retains their assignment records. Remove all assignments before deleting a role.
@@ -189,7 +190,8 @@ telemetry dialog's **Live** tab requires `telemetry.read` on the client.
 Open retained samples from **Monitoring → Metrics** or **Fleet → Telemetry →
 History**. The Metrics picker lists only Clients authorized for retained
 history. Fleet card telemetry uses the intersection of `client.read` and
-`telemetry.read` on the same Client.
+`telemetry.read` on the same Client. Cards show disk utilization and used
+capacity when those measurements are available.
 [Historical metrics](MONITORING.md#historical-metrics)
 
 ### Execution and delegated operations
