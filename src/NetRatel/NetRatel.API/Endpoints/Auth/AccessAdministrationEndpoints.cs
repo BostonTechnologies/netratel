@@ -176,26 +176,23 @@ public static partial class AccessAdministrationEndpoints
                 !await db.TenantMemberships.AnyAsync(member => member.PrincipalId == principalId && member.TenantId == tenantId, ct).ConfigureAwait(false))
                 return Results.Ok(Array.Empty<RoleAssignmentResponse>());
 
-            var assignments = await db.PrincipalRoleAssignments.AsNoTracking()
-                .Where(assignment => assignment.PrincipalId == principalId &&
-                    (!tenantId.HasValue || assignment.TenantId == tenantId))
-                .OrderBy(assignment => assignment.TenantId)
-                .Select(assignment => new RoleAssignmentResponse(
-                    assignment.Id,
-                    assignment.PrincipalId,
-                    assignment.RoleId,
-                    assignment.Role!.Name,
-                    assignment.TenantId,
-                    assignment.CreatedAtUtc)
+            var rows = await db.PrincipalRoleAssignments.AsNoTracking().Include(row => row.Role)!.ThenInclude(role => role!.Permissions)
+                .Where(row => row.PrincipalId == principalId && (!tenantId.HasValue || row.TenantId == tenantId))
+                .OrderBy(row => row.TenantId).ToListAsync(ct).ConfigureAwait(false);
+            var assignments = new List<RoleAssignmentResponse>();
+            foreach (var row in rows)
+            {
+                var role = row.Role!;
+                var ceiling = AccessResourceScopeStorage.Read(row.ResourceScopeJson);
+                if (!await CanManageAssignmentsAsync(actor, role, row.TenantId, db, access, ct).ConfigureAwait(false) ||
+                    !await CanDelegateResourcesAsync(actor, access, row.TenantId, ceiling, ct).ConfigureAwait(false)) continue;
+                assignments.Add(new(row.Id, row.PrincipalId, role.Id, role.Name, row.TenantId, row.CreatedAtUtc)
                 {
-                    ResourceScope = AccessResourceScopeStorage.Intersect(AccessResourceScopeStorage.Read(assignment.Role!.ResourceScopeJson),
-                        AccessResourceScopeStorage.Read(assignment.ResourceScopeJson)),
-                    Revision = assignment.Revision, FollowRoleScope = assignment.FollowRoleApprovedBy != null,
-                    AssignmentCeiling = AccessResourceScopeStorage.Read(assignment.ResourceScopeJson),
-                    RoleRevision = assignment.Role.Revision
-                })
-                .ToListAsync(ct)
-                .ConfigureAwait(false);
+                    ResourceScope = AccessResourceScopeStorage.Intersect(AccessResourceScopeStorage.Read(role.ResourceScopeJson), ceiling),
+                    Revision = row.Revision, FollowRoleScope = row.FollowRoleApprovedBy != null,
+                    AssignmentCeiling = ceiling, RoleRevision = role.Revision
+                });
+            }
             return Results.Ok(assignments);
         });
 

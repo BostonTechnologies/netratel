@@ -30,18 +30,23 @@ public static partial class AccessAdministrationEndpoints
             .Select(group => new
             {
                 group.Id, group.TenantId, group.Name, group.Revision,
-                Members = db.AccessGroupMemberships.Where(member => member.GroupId == group.Id).Select(member => member.PrincipalId).ToArray(),
-                Roles = db.AccessGroupRoleAssignments.Where(assignment => assignment.GroupId == group.Id)
-                    .Select(assignment => new { assignment.RoleId, assignment.Role!.Revision,
-                        assignment.FollowRoleApprovedBy, RoleScope = assignment.Role.ResourceScopeJson, GrantScope = assignment.ResourceScopeJson }).ToArray()
+                Members = db.AccessGroupMemberships.Where(member => member.GroupId == group.Id).Select(member => member.PrincipalId).ToArray()
             }).ToArrayAsync(ct).ConfigureAwait(false);
-        return Results.Ok(groups.Select(group => new AccessGroupResponse(group.Id, group.TenantId, group.Name, group.Revision, group.Members,
-            group.Roles.Select(role => role.RoleId).ToArray())
+        var grants = await db.AccessGroupRoleAssignments.AsNoTracking().Include(grant => grant.Role)!.ThenInclude(role => role!.Permissions)
+            .Where(grant => grant.Group!.TenantId == tenantId).OrderBy(grant => grant.RoleId).ToArrayAsync(ct).ConfigureAwait(false);
+        var visible = new List<(string GroupId, AccessGroupRoleScope Scope)>();
+        foreach (var grant in grants)
         {
-            RoleScopes = group.Roles.Select(role => new AccessGroupRoleScope(role.RoleId, role.Revision,
-                ScopeSummary(role.RoleScope, role.GrantScope)) { FollowRoleScope = role.FollowRoleApprovedBy != null,
-                    AssignmentCeiling = AccessResourceScopeStorage.Read(role.GrantScope) }).ToArray()
-        }).ToArray());
+            var role = grant.Role!;
+            var ceiling = AccessResourceScopeStorage.Read(grant.ResourceScopeJson);
+            if (!await CanManageAssignmentsAsync(actor, role, tenantId, db, access, ct).ConfigureAwait(false) ||
+                !await CanDelegateResourcesAsync(actor, access, tenantId, ceiling, ct).ConfigureAwait(false)) continue;
+            visible.Add((grant.GroupId, new(role.Id, role.Revision, ScopeSummary(role.ResourceScopeJson, grant.ResourceScopeJson))
+                { AssignmentCeiling = ceiling, FollowRoleScope = grant.FollowRoleApprovedBy != null }));
+        }
+        var byGroup = visible.ToLookup(item => item.GroupId, item => item.Scope);
+        return Results.Ok(groups.Select(group => new AccessGroupResponse(group.Id, tenantId, group.Name, group.Revision, group.Members,
+            byGroup[group.Id].Select(item => item.RoleId).ToArray()) { RoleScopes = byGroup[group.Id].ToArray() }).ToArray());
     }
 
     private static Task<IResult> CreateGroupAsync(CreateGroupRequest request, ClaimsPrincipal actor, NetRatelIdentityDbContext db,
@@ -178,11 +183,13 @@ public static partial class AccessAdministrationEndpoints
             var group = await db.AccessGroups.SingleOrDefaultAsync(group => group.Id == groupId && group.TenantId == tenantId, token).ConfigureAwait(false);
             if (group is null) return Results.NotFound();
             if (group.Revision != expectedRevision) return Results.Conflict(new { error = "group_changed" });
-            var roles = await db.AccessRoles.Include(role => role.Permissions).Where(role => db.AccessGroupRoleAssignments.Any(assignment =>
-                assignment.GroupId == groupId && assignment.RoleId == role.Id)).ToListAsync(token).ConfigureAwait(false);
-            foreach (var role in roles)
+            var grants = await db.AccessGroupRoleAssignments.Include(grant => grant.Role)!.ThenInclude(role => role!.Permissions)
+                .Where(grant => grant.GroupId == groupId).ToListAsync(token).ConfigureAwait(false);
+            foreach (var grant in grants)
             {
-                if (!await CanManageAssignmentsAsync(actor, role, tenantId, db, access, token).ConfigureAwait(false)) return Results.Forbid();
+                if (!await CanManageAssignmentsAsync(actor, grant.Role, tenantId, db, access, token).ConfigureAwait(false) ||
+                    !await CanDelegateResourcesAsync(actor, access, tenantId, AccessResourceScopeStorage.Read(grant.ResourceScopeJson), token)
+                        .ConfigureAwait(false)) return Results.Forbid();
             }
             var before = await GroupResponseAsync(group, db, token).ConfigureAwait(false);
             if (await change(group, token).ConfigureAwait(false) is { } rejected) return rejected;

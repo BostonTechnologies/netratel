@@ -258,7 +258,8 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
     {
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult(tenantId == 1 && (canManage
-                ? permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement or NetRatelPermissions.ClientRead
+                ? permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement or NetRatelPermissions.ClientRead or
+                    NetRatelPermissions.AlertRead or NetRatelPermissions.SensorRead
                 : permission == NetRatelPermissions.JobRead));
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default) => throw new NotSupportedException();
