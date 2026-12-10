@@ -906,7 +906,7 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
         await using var rig = await CreateRigAsync(flow: true);
         await FireAsync(rig);
         var old = (await rig.Store.ClaimOutboxAsync(new(rig.Client.TenantId, Guid.NewGuid(), 1, TimeSpan.FromSeconds(1)), default)).Single();
-        rig.Time.Advance(TimeSpan.FromSeconds(2));
+        rig.Time.Advance(old.LeaseExpiresAtUtc.AddSeconds(1) - rig.Time.GetUtcNow());
         var current = (await rig.Store.ClaimOutboxAsync(new(rig.Client.TenantId, Guid.NewGuid(), 1, TimeSpan.FromMinutes(1)), default)).Single();
         (await rig.Store.MarkOutboxHandedOffAsync(old, Guid.NewGuid(), default)).Should().BeFalse();
         var runId = Guid.NewGuid();

@@ -285,7 +285,7 @@
                             {
                                 <MudText Typo="Typo.subtitle2">@local.DisplayName</MudText>
                                 <MudText Typo="Typo.caption" Color="Color.Secondary">@local.Email · @AccountStatus(local)</MudText>
-                                <MudText Typo="Typo.caption">Memberships · @Memberships(local.TenantMemberships)</MudText>
+                                <MudText Typo="Typo.caption" HtmlTag="p">Memberships · @Memberships(local.TenantMemberships)</MudText>
                             }
                             <MudGrid Spacing="2" Class="mb-3">
                                 <MudItem xs="12" md="6">
@@ -452,7 +452,7 @@
     private static string ProviderLabel(ExternalPrincipalAccessDto principal) => principal.ProviderName ??
         (Uri.TryCreate(principal.Issuer, UriKind.Absolute, out var issuer) ? issuer.Host : "OIDC provider");
     private string Selected(string id) => _selectedPrincipalId == id ? "true" : "false";
-    private string RoleName(string? id) => _roles.FirstOrDefault(role => role.Id == id)?.Name ?? "Unavailable role";
+    private string RoleName(string? id) => string.IsNullOrEmpty(id) ? string.Empty : _roles.FirstOrDefault(role => role.Id == id)?.Name ?? "Unavailable role";
     private static string Summary(AccessResourceScope? scope) => scope is null ? "Tenant-wide" : AccessScopeLabels.Summary(AccessResourceScopeSummary.From(scope));
     private Task<IEnumerable<string>> SearchRoles(string? search, CancellationToken ct) => Task.FromResult(_roles
         .Where(role => role.ArchivedAtUtc is null && (_scopeTenantId is null || !role.IsInstanceAdministratorRole) &&
@@ -657,7 +657,12 @@
     {
         var principalId = _selectedPrincipalId;
         if (principalId is null) return;
-        await AccessApi.RemoveAssignmentAsync(principalId, assignmentId);
+        try { await AccessApi.RemoveAssignmentAsync(principalId, assignmentId); }
+        catch (HttpRequestException)
+        {
+            Snackbar.Add("The assignment could not be removed. Refresh the account and check your current authority.", Severity.Error);
+            return;
+        }
         if (_selectedPrincipalId == principalId)
         {
             await RefreshAssignmentsAsync(principalId);

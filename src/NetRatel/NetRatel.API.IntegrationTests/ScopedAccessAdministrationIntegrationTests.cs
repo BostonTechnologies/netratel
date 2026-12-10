@@ -22,12 +22,14 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
     [InlineData(true)]
     public async Task Reviewed_assignment_changes_preserve_ceilings_and_revoke_narrowed_clients(bool throughGroup)
     {
+        // Keep login attempts in this scenario on their own production rate-limiter partition.
+        using var host = factory.CreateRuntimeSibling(new Dictionary<string, string?>());
         var ct = TestContext.Current.CancellationToken;
-        using var admin = await factory.CreateLocalAdministratorClientAsync();
+        using var admin = await host.CreateLocalAdministratorClientAsync();
         admin.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
         var email = $"assignment-{Guid.NewGuid():N}@example.test";
-        using var vendor = await factory.CreateLocalUserClientAsync(email, "A1! synthetic vendor passphrase");
-        await using var scope = factory.Services.CreateAsyncScope();
+        using var vendor = await host.CreateLocalUserClientAsync(email, "A1! synthetic vendor passphrase");
+        await using var scope = host.Services.CreateAsyncScope();
         var app = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
         var tenant = new Tenant { Name = $"Example lifecycle {Guid.NewGuid():N}" };
