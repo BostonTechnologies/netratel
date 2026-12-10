@@ -25,6 +25,9 @@ public sealed class AgentTerminalSessionRegistryTests
         var registry = new AgentTerminalSessionRegistry(TimeProvider.System, new ThrowingRealtimeFanoutSink());
         using var connection = registry.Register(client, Guid.NewGuid(), 1, ["sh"],
             [AgentTerminalSessionRegistry.IdempotentCloseCapability, ExecutionAccountCapabilities.UnixPrivilegedLocal]);
+        var availability = Assert.IsType<GatewayTerminalAvailability>(registry.GetAvailability(client));
+        Assert.True(availability.Supports(ExecutionIdentityMode.UnixPrivilegedLocal));
+        Assert.False(availability.Supports(ExecutionIdentityMode.WindowsPassword));
         var original = await registry.OpenAsync(client, "sh", null, 80, 24, ct);
         await connection.Reader.ReadAsync(ct);
         Assert.True(registry.TryReceiveOpened(client, connection.RegistrationId, new()

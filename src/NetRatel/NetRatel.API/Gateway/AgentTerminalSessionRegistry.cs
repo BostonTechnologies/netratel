@@ -129,7 +129,18 @@ public sealed record GatewayTerminalAvailability(
     IReadOnlyList<string> AvailableShells,
     DateTimeOffset RegisteredAtUtc,
     bool SupportsIdempotentClose,
-    Guid? RegistrationId = null);
+    Guid? RegistrationId = null)
+{
+    public bool WindowsSavedAccounts { get; init; }
+    public bool UnixSavedAccounts { get; init; }
+
+    public bool Supports(ExecutionIdentityMode mode) => mode switch
+    {
+        ExecutionIdentityMode.WindowsPassword => WindowsSavedAccounts,
+        ExecutionIdentityMode.UnixPrivilegedLocal => UnixSavedAccounts,
+        _ => false
+    };
+}
 
 public sealed record GatewayTerminalSession(
     string SessionId,
@@ -305,6 +316,10 @@ public sealed partial class AgentTerminalSessionRegistry(
         {
             return _agents.TryGetValue(client, out var transport) && transport.IsAdmitted && !transport.CompletionToken.IsCancellationRequested
                 ? new GatewayTerminalAvailability(transport.ConnectionId, transport.ConnectionEpoch, transport.AvailableShells, transport.RegisteredAtUtc, transport.SupportsIdempotentClose, transport.RegistrationId)
+                {
+                    WindowsSavedAccounts = transport.SupportsExecutionAccount(ExecutionAccountCapabilities.WindowsPassword),
+                    UnixSavedAccounts = transport.SupportsExecutionAccount(ExecutionAccountCapabilities.UnixPrivilegedLocal)
+                }
                 : null;
         }
     }

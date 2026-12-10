@@ -6,6 +6,9 @@ using NetRatel.API.Endpoints.Auth;
 using NetRatel.API.Endpoints.Client;
 using NetRatel.Application.Monitoring;
 using NetRatel.Application.Telemetry;
+using NetRatel.Application.Secrets;
+using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Secrets;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Metrics;
@@ -17,6 +20,61 @@ using Xunit;
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factory)
 {
+    [Fact]
+    public async Task Fleet_projects_scoped_terminal_only_for_an_explicit_profile_mapped_to_the_target()
+    {
+        using var host = factory.CreateRuntimeSibling(new Dictionary<string, string?>());
+        var ct = TestContext.Current.CancellationToken;
+        var email = $"terminal-{Guid.NewGuid():N}@example.test";
+        using var vendor = await host.CreateLocalUserClientAsync(email, "A1! synthetic vendor passphrase");
+        await using var scope = host.Services.CreateAsyncScope();
+        var app = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var tenant = new Tenant { Name = "Synthetic saved-account targets" };
+        app.Tenants.Add(tenant);
+        await app.SaveChangesAsync(ct);
+        var clients = new[] { "Linux", "Linux", "Windows" }.Select((os, i) => new Agent
+        {
+            Id = Guid.NewGuid(), TenantId = tenant.Id, Name = $"Terminal fixture {i}",
+            DeviceInfoJson = System.Text.Json.JsonSerializer.Serialize(new { os })
+        }).ToArray();
+        app.Agents.AddRange(clients);
+        await app.SaveChangesAsync(ct);
+        var vault = scope.ServiceProvider.GetRequiredService<ITenantSecretService>();
+        var profile = await vault.SaveProfileAsync(tenant.Id, null, new("Fixture terminal account", ExecutionIdentityMode.UnixPrivilegedLocal,
+            "rbacfixture", null, null, null, new([clients[0].Id], "10077", false, true), null), ct);
+        var principal = await identity.Users.Where(user => user.Email == email).Select(user => user.PrincipalId).SingleAsync(ct);
+        identity.TenantMemberships.Add(new() { PrincipalId = principal, TenantId = tenant.Id });
+        var all = new AccessResourceScope(new(AccessResourceMode.Selected, clients.Select(client => client.Id).ToArray()),
+            new(AccessResourceMode.None), new(AccessResourceMode.All));
+        var role = new AccessRole { Name = "Scoped terminal", TenantId = tenant.Id, ResourceScopeJson = AccessResourceScopeStorage.Write(all) };
+        foreach (var permission in new[] { NetRatelPermissions.ClientRead, NetRatelPermissions.TerminalAccess, NetRatelPermissions.RunAs, NetRatelPermissions.SecretUse })
+            role.Permissions.Add(new() { Permission = permission });
+        identity.AccessRoles.Add(role);
+        identity.PrincipalRoleAssignments.Add(new() { TenantId = tenant.Id, PrincipalId = principal, RoleId = role.Id });
+        await identity.SaveChangesAsync(ct);
+        await VerifyAsync(null);
+        role.ResourceScopeJson = AccessResourceScopeStorage.Write(all with { CredentialProfiles = new(AccessResourceMode.Selected, [profile.Id]) });
+        await identity.SaveChangesAsync(ct);
+        await VerifyAsync(clients[0].Id);
+        role.ResourceScopeJson = AccessResourceScopeStorage.Write(all);
+        await identity.SaveChangesAsync(ct);
+        await VerifyAsync(null);
+
+        async Task VerifyAsync(Guid? eligible)
+        {
+            var fleet = await vendor.GetFromJsonAsync<ClientPresenceListDto>($"/api/v2/client-presence/?tenantId={tenant.Id}", ct);
+            Assert.Equal(clients.Select(client => client.Id).Order(), fleet!.Items.Select(row => row.AgentId).Order());
+            foreach (var row in fleet.Items)
+            {
+                Assert.Equal(row.AgentId == eligible, row.Actions!.Terminal);
+                Assert.Equal(row.AgentId == eligible, row.Actions.SavedTerminalAccountRequired);
+                Assert.Equal(row.AgentId != eligible, row.Actions.ScopedTerminalPrerequisiteMissing);
+                Assert.False(row.Actions.Files);
+            }
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

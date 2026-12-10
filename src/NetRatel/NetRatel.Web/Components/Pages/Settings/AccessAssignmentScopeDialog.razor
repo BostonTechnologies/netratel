@@ -18,7 +18,7 @@
         }
         else
         {
-            <MudText Typo="Typo.body2">Choose the maximum resources this assignment can use. Expanding the role keeps this ceiling in place.</MudText>
+            <MudText Typo="Typo.body2">Choose resources within the current role defaults. The effective selection below becomes the saved ceiling. A later role expansion keeps that ceiling in place.</MudText>
         }
         <AccessResourceScopeEditor TenantId="TenantId" Value="@(_follow ? Role.ResourceScope : _scope)" ValueChanged="@(scope => _scope = scope)" ReadOnly="_follow" />
         @if (Editing)

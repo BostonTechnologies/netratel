@@ -142,10 +142,17 @@ public static class ClientPresenceReadEndpoints
                             }
                             var terminalGranted = Allows(permissions.Terminal, item.AgentId);
                             var terminal = permissions.WideTerminal;
+                            var transport = item.Terminal;
                             if (!terminal && terminalGranted)
                             {
                                 var eligible = await accounts.ListScopedTerminalProfilesAsync(httpContext.User, item.TenantId, item.AgentId, ct).ConfigureAwait(false);
                                 terminal = eligible.Length > 0;
+                                if (terminal && transport is { TransportReady: true })
+                                {
+                                    var registration = terminals.GetAvailability(new(item.TenantId, item.AgentId));
+                                    if (!eligible.Any(option => registration?.Supports(option.Mode) == true))
+                                        transport = transport with { TransportReady = false, ReadinessReason = "terminal_saved_account_runtime_unavailable" };
+                                }
                             }
                             var actions = new ClientActionPermissions(Allows(permissions.Telemetry, item.AgentId), Allows(permissions.Metrics, item.AgentId),
                                 terminal, terminal && !permissions.WideTerminal, permissions.Files, permissions.LogsAndInventory,
@@ -154,7 +161,7 @@ public static class ClientPresenceReadEndpoints
                             {
                                 CanManage = permissions.Manage,
                                 Actions = actions,
-                                Terminal = actions.Terminal ? item.Terminal : null,
+                                Terminal = actions.Terminal ? transport : null,
                                 File = actions.Files ? item.File : null,
                                 Capabilities = permissions.Manage ? item.Capabilities : item.Capabilities.Where(capability =>
                                     actions.Terminal && capability.StartsWith("terminal-", StringComparison.OrdinalIgnoreCase) ||
