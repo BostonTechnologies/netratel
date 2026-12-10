@@ -6,20 +6,24 @@
 @using NetRatel.Web.Services.Search
 @using Microsoft.AspNetCore.Components.Authorization
 @inject IHttpClientFactory Clients
+@inject IGlobalSearchService SearchService
 @inject NavigationManager Navigation
 
 <PageTitle>Search results</PageTitle>
 <MudText Typo="Typo.h5">@Title</MudText>
-<MudText>Results for “@Search”</MudText>
+@if (_allowed) { <MudText>Results for “@Search”</MudText> }
 @if (_loading) { <MudProgressLinear Indeterminate="true" /> }
 @if (_error is not null) { <MudAlert Severity="Severity.Error">@_error</MudAlert> }
 @foreach (var result in _results)
 {
     <MudPaper Class="pa-3 my-2"><a href="@result.Href">@result.Title</a><MudText>@result.Subtitle</MudText><MudText Typo="Typo.caption">@result.Meta</MudText></MudPaper>
 }
-@if (!_loading && _error is null && _results.Count == 0) { <MudText>No matches on this page.</MudText> }
-<MudButton Disabled="@(_loading || Page <= 1)" OnClick="() => Go(Page - 1)">Previous page</MudButton>
-<MudButton Disabled="@(_loading || !_hasMore || Page >= 4000)" OnClick="() => Go(Page + 1)">Next page</MudButton>
+@if (_allowed)
+{
+    @if (!_loading && _error is null && _results.Count == 0) { <MudText>No matches on this page.</MudText> }
+    <MudButton Disabled="@(_loading || Page <= 1)" OnClick="() => Go(Page - 1)">Previous page</MudButton>
+    <MudButton Disabled="@(_loading || !_hasMore || Page >= 4000)" OnClick="() => Go(Page + 1)">Next page</MudButton>
+}
 
 @code {
     [SupplyParameterFromQuery(Name = "section")] public string? Section { get; set; }
@@ -27,22 +31,32 @@
     [SupplyParameterFromQuery(Name = "page")] public int? RequestedPage { get; set; }
     [CascadingParameter] private Task<AuthenticationState>? Authentication { get; set; }
     private int Page => Math.Clamp(RequestedPage ?? 1, 1, 4000);
-    private string Title => Section switch { "alerts" => "Monitoring alerts", "flows" => "Flows", "investigations" => "AI Ops", _ => "Search results" };
+    private string Title => !_allowed ? "Search results" :
+        Section switch { "alerts" => "Monitoring alerts", "flows" => "Flows", "investigations" => "AI Ops", "automation" => "Related automation", _ => "Search results" };
     private IReadOnlyList<GlobalSearchResult> _results = [];
     private CancellationTokenSource? _read;
     private long _generation;
-    private bool _loading, _hasMore;
+    private bool _loading, _hasMore, _allowed;
     private string? _error;
     protected override async Task OnParametersSetAsync()
     {
-        _read?.Cancel(); _read?.Dispose(); _read = new(); _read.CancelAfter(TimeSpan.FromMilliseconds(1200));
+        _read?.Cancel(); _read?.Dispose(); _read = new();
         var token = _read.Token; var generation = ++_generation;
-        _results = []; _error = null; _hasMore = false;
+        _results = []; _error = null; _hasMore = false; _allowed = false; _loading = false;
         if (Section is not ("alerts" or "flows" or "investigations" or "automation")) { _error = "Choose an available search group."; return; }
         var section = Section; var path = $"/api/v1/global-search/{section}?q={Uri.EscapeDataString(Search ?? "")}&pageSize=25&page={Page}";
         _loading = true;
         try
         {
+            var capabilities = await SearchService.GetCapabilitiesAsync(token);
+            if (token.IsCancellationRequested || generation != _generation) return;
+            if (capabilities?.SearchSections?.Contains(section, StringComparer.Ordinal) != true)
+            {
+                _error = "This search group is unavailable.";
+                return;
+            }
+            _allowed = true;
+            _read.CancelAfter(TimeSpan.FromMilliseconds(1200));
             var client = Clients.CreateClient("OrchestratorApi");
             var results = section switch
             {
@@ -61,6 +75,8 @@
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         { if (generation == _generation) _error = "Search timed out. Refresh to retry."; }
+        catch (HttpRequestException error) when (error.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized)
+        { if (generation == _generation) { _allowed = false; _error = "This search group is unavailable."; } }
         catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException)
         { if (generation == _generation) _error = "Search results could not be loaded. Refresh to retry."; }
         finally { if (generation == _generation) _loading = false; }

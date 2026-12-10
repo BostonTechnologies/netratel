@@ -19,7 +19,7 @@
         </TenantContext>
     </WorkspaceHeader>
     @ViewTabs
-    @if (_tab is "Active" or "History")
+    @if ((_tab is "Active" or "History") && TabAvailable(_tab, VisiblePermissions))
     {
         <div class="monitoring-toolbar">
             <label>Search alerts<input type="search" value="@_search" @oninput="SearchChanged" maxlength="256" placeholder="Computer, rule or resource" data-testid="monitoring-search" /></label>
@@ -39,7 +39,7 @@
             <MudTooltip Text="Refresh monitoring"><MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="Refresh" Disabled="@(State.Loading || _busy)" aria-label="Refresh monitoring" data-testid="monitoring-refresh" /></MudTooltip>
         </div>
     }
-    @if (_tab == "Metrics" && State.TenantId > 0 && _startupError is null)
+    @if (_tab == "Metrics" && TabAvailable("Metrics", VisiblePermissions) && _startupError is null)
     {
         <MonitoringMetricsWorkspace @key="State.TenantId" TenantId="State.TenantId" AgentId="RequestedMetricsClient" Range="@RequestedMetricsRange"
             From="@RequestedMetricsFrom" To="@RequestedMetricsTo" InterfaceKey="@RequestedMetricsInterface" DiskId="RequestedMetricsDisk"
@@ -81,14 +81,14 @@
                 @if (selectedReceipt.IncidentUrl is { } selectedTicket) { <a class="monitoring-detail-button" href="@selectedTicket" target="_blank" rel="noopener noreferrer">Open RatelDesk ticket</a> }
             }
             @if (selected.Occurrence.FlowOutcome?.FlowRunId is { } runId) { <a class="monitoring-detail-button" href="@($"/flows?tenantId={selected.TenantId}&run={runId:D}")">Open flow run</a> }
-            @if (selected.AgentId != Guid.Empty)
+            @if (selected.AgentId != Guid.Empty && CanOpenMetrics(selected.Occurrence.OccurrenceId))
             {
                 <a class="monitoring-detail-button" href="@MetricsLink(selected.TenantId, selected.AgentId, selected.Resource, selected.Occurrence.RaisedAtUtc)">Open metrics</a>
             }
             <MudButton OnClick="CloseSelectedAlert">Close alert details</MudButton>
         </MudPaper>
     }
-    @if (State.Snapshot is { } snapshot)
+    @if (State.Snapshot is { } snapshot && TabAvailable(_tab, VisiblePermissions))
     {
         @if (_pendingWatchAtSaveTenant == State.TenantId && _pendingWatchAtSaveRevision is { } savedRevision) { <MudAlert Severity="Severity.Warning" data-testid="monitoring-watch-pending-at-save">Configuration revision @savedRevision was saved. The server reported selected service watch updates pending at save time. This notice does not confirm their current activation; fresh service evidence is still required.</MudAlert> }
         @if (snapshot.Configuration.WatchPolicyUpdatePending) { <MudAlert Severity="Severity.Warning" data-testid="monitoring-watch-pending">Configuration is saved. Selected service watch activation is pending; current service evidence remains unknown until the policy is accepted.</MudAlert> }
@@ -156,16 +156,22 @@
                             <td data-label="Actions"><div class="monitoring-row-actions">
                                 @if (row.Occurrence is { EndedAtUtc: null })
                                 {
-                                    <MudTooltip Text="Record awareness; alert remains active"><MudIconButton Icon="@Icons.Material.Filled.Done" Size="Size.Small" Disabled="@(!snapshot.Permissions.CanAcknowledge || row.Occurrence.AcknowledgedAtUtc is not null)" OnClick='() => OpenOperator(row, "ack")' aria-label="Acknowledge alert" data-testid="monitoring-ack" /></MudTooltip>
-                                    <MudTooltip Text="Clear this occurrence"><MudIconButton Icon="@Icons.Material.Filled.Clear" Size="Size.Small" Disabled="@(!snapshot.Permissions.CanClear)" OnClick='() => OpenOperator(row, "clear")' aria-label="Clear alert" data-testid="monitoring-clear" /></MudTooltip>
-                                    @if (row.Series.Sensor is null)
+                                    @if (CanOperate(row, "ack"))
                                     {
-                                        <MudTooltip Text="Bypass new actions"><MudIconButton Icon="@Icons.Material.Filled.Pause" Size="Size.Small" Disabled="@(!snapshot.Permissions.CanBypass)" OnClick='() => OpenOperator(row, "bypass")' aria-label="Bypass alert actions" data-testid="monitoring-bypass" /></MudTooltip>
+                                        <MudTooltip Text="Record awareness; alert remains active"><MudIconButton Icon="@Icons.Material.Filled.Done" Size="Size.Small" Disabled="@(row.Occurrence.AcknowledgedAtUtc is not null)" OnClick='() => OpenOperator(row, "ack")' aria-label="Acknowledge alert" data-testid="monitoring-ack" /></MudTooltip>
+                                    }
+                                    @if (CanOperate(row, "clear"))
+                                    {
+                                        <MudTooltip Text="Clear this occurrence"><MudIconButton Icon="@Icons.Material.Filled.Clear" Size="Size.Small" OnClick='() => OpenOperator(row, "clear")' aria-label="Clear alert" data-testid="monitoring-clear" /></MudTooltip>
+                                    }
+                                    @if (CanOperate(row, "bypass"))
+                                    {
+                                        <MudTooltip Text="Bypass new actions"><MudIconButton Icon="@Icons.Material.Filled.Pause" Size="Size.Small" OnClick='() => OpenOperator(row, "bypass")' aria-label="Bypass alert actions" data-testid="monitoring-bypass" /></MudTooltip>
                                     }
                                 }
                                 @if (row.Series.Sensor is null && !MonitoringOfflinePresentation.IsSeries(row.Series))
                                 {
-                                    var metricsHref = row.Occurrence is { } occurrence && snapshot.Permissions.CanRead
+                                    var metricsHref = row.Occurrence is { } occurrence && CanOpenMetrics(occurrence.OccurrenceId)
                                         ? MetricsLink(row.Series.TenantId, row.Series.AgentId, row.Series.ResourceKey, occurrence.RaisedAtUtc)
                                         : null;
                                     <ClientToolsLauncher @key="(row.Series, 0)" TenantId="row.Series.TenantId" AgentId="row.Series.AgentId"
@@ -287,7 +293,7 @@
 
     }
 
-    @if (_editor is not null && State.Snapshot is { } editSnapshot)
+    @if (_editor is not null && VisiblePermissions is not null && State.Snapshot is { } editSnapshot)
     {
         <aside @ref="_editorRoot" class="monitoring-editor" role="dialog" aria-labelledby="monitoring-editor-title" aria-modal="true" data-testid="monitoring-editor">
         <MudFocusTrap DefaultFocus="DefaultFocus.FirstChild"><div class="monitoring-editor-shell"><header><h2 id="monitoring-editor-title">@EditorTitle</h2><span class="monitoring-secondary" data-testid="monitoring-dirty">@(_draft?.Dirty == true || _formDirty ? "Unsaved changes" : "No unsaved changes")</span></header><div class="monitoring-editor-body"><form class="monitoring-form" @onsubmit="IgnoreFormSubmit" @onsubmit:preventDefault>
@@ -381,7 +387,7 @@
 
 @code {
     private RenderFragment ViewTabs => @<nav class="monitoring-tabs" role="tablist" aria-label="Monitoring views" data-testid="monitoring-view-tabs">
-        @foreach (var tab in new[] { "Active", "Manage", "History", "Metrics" }.Where(tab => TabAvailable(tab, State.Snapshot?.Permissions)))
+        @foreach (var tab in new[] { "Active", "Manage", "History", "Metrics" }.Where(tab => TabAvailable(tab, VisiblePermissions)))
         {
             <MudButton ButtonType="ButtonType.Button" role="tab" Variant="@(_tab == tab ? Variant.Filled : Variant.Text)" Color="Color.Primary"
                 aria-selected="@((_tab == tab).ToString().ToLowerInvariant())" OnClick="() => ChangeTab(tab)" data-testid="@($"monitoring-tab-{tab.ToLowerInvariant()}")">

@@ -59,6 +59,8 @@ public sealed class OperationsDashboardAcceptanceTests(ClientsManagementBrowserF
     private sealed class DashboardFixture : IOperationsDashboardApiService
     {
         public bool Fail { get; set; }
+        public Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<MonitoringTenantDto>>([new(1, "Operations")]);
         public Task<IReadOnlyList<OperationsRecentJobDto>> GetJobsAsync(int tenantId, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<OperationsRecentJobDto>>([]);
         public Task<OperationsDashboardDto> GetAsync(int tenantId, int page = 0, CancellationToken cancellationToken = default)
         {

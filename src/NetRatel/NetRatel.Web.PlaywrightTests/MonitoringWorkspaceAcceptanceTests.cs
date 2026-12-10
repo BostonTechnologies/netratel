@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using NetRatel.Shared.Contracts.Netclaw;
+using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Web.Services;
 using NetRatel.Web.Services.Monitoring;
 using NetRatel.Web.Services.Flows;
@@ -12,6 +13,53 @@ namespace NetRatel.Web.PlaywrightTests;
 [Collection(PlaywrightCollection.Name)]
 public sealed class MonitoringWorkspaceAcceptanceTests(ClientsManagementBrowserFixture browserFixture) : IClassFixture<ClientsManagementBrowserFixture>
 {
+    [Fact]
+    [Trait("Category", "BrowserAcceptance")]
+    public async Task Delayed_permissions_and_rapid_monitoring_navigation_never_render_rules_for_a_vendor()
+    {
+        var monitoring = new FixtureMonitoringApi();
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IMonitoringApiService>(monitoring);
+            services.AddSingleton<IFlowApiService>(new FixtureFlowApiService(tenantId: 1));
+        });
+        await using var context = await browserFixture.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        monitoring.ReadPermissions = async (tenant, ct) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return new(tenant, false, false, false, false, false, false)
+            { CanReadAlerts = true, CanReadAlertHistory = true, CanReadMetrics = false };
+        };
+        await page.GotoAsync(host.BaseAddress + "/flows?tenantId=1");
+        await page.GetByTestId("flows-refresh").ClickAsync();
+        await page.EvaluateAsync("""
+            () => {
+                window.rulesRendered = false;
+                const matches = e => e.nodeType === 1 && (e.matches('[data-testid=monitoring-tab-manage]') ||
+                    e.querySelector('[data-testid=monitoring-tab-manage]'));
+                new MutationObserver(records => {
+                    if (records.some(record => [...record.addedNodes].some(matches))) window.rulesRendered = true;
+                }).observe(document.body, {subtree:true, childList:true});
+                Blazor.navigateTo('/monitoring?tenantId=1&view=active');
+            }
+            """);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await page.EvaluateAsync("() => Blazor.navigateTo('/monitoring?tenantId=1&view=history')");
+        await Assertions.Expect(page.GetByTestId("monitoring-tab-manage")).ToHaveCountAsync(0);
+        release.SetResult();
+        await page.GetByTestId("monitoring-tab-history").ClickAsync();
+        await page.GetByTestId("monitoring-tab-active").ClickAsync();
+        Assert.False(await page.EvaluateAsync<bool>("() => window.rulesRendered"));
+        await Assertions.Expect(page.GetByTestId("monitoring-tab-manage")).ToHaveCountAsync(0);
+        var artifacts = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? Path.GetFullPath("TestResults/playwright");
+        Directory.CreateDirectory(artifacts);
+        await page.ScreenshotAsync(new() { Path = Path.Combine(artifacts, "restricted-monitoring-after.png"), FullPage = true });
+    }
+
     [Theory]
     [InlineData(1280, 900, false)]
     [InlineData(390, 844, true)]

@@ -184,12 +184,11 @@ public partial class MonitoringPage
     private Task ClearFilters() { _search = ""; _severity = _sourceFilter = _fromDate = _toDate = null; State.ClientFilter = null; _stateFilter = "firing"; return ApplyFilters(); }
     private async Task ChangeTab(string tab)
     {
-        if (_tab == tab) return;
-        var wasMetrics = _tab == "Metrics";
+        if (_tab == tab || !TabAvailable(tab, VisiblePermissions)) return;
         _tab = tab;
         if (tab == "Metrics") FenceAlert();
         PersistFilters(includeAlert: true);
-        if (wasMetrics && State.Snapshot is null && State.TenantId > 0) await LoadAlertWorkspaceAsync(State.TenantId);
+        if (tab != "Metrics") await LoadRequestedAlert();
     }
 
     private string MetricsLink(int tenant, Guid agent, string resource, DateTimeOffset at)
@@ -214,7 +213,9 @@ public partial class MonitoringPage
         await LoadRequestedAlert();
     }
 
-    private static bool TabAvailable(string tab, MonitoringPermissionsDto? permissions) => permissions is null || tab switch
+    private MonitoringPermissionsDto? VisiblePermissions => State.Loading ? null : State.Snapshot?.Permissions;
+
+    private static bool TabAvailable(string tab, MonitoringPermissionsDto? permissions) => permissions is not null && tab switch
     {
         "Active" => permissions.CanReadAlerts ?? permissions.CanRead,
         "History" => permissions.CanReadAlertHistory ?? permissions.CanRead,
@@ -233,8 +234,7 @@ public partial class MonitoringPage
                 State.ClientFilter = RequestedClientId; ReadQueryFields();
                 var tenant = RequestedTenantId is { } requested ? _tenants.Any(item => item.TenantId == requested) ? requested : 0 : _tenants[0].TenantId;
                 if (tenant == 0) { _startupError = "The linked tenant does not grant Monitoring access."; RememberQuery(); return; }
-                if (_tab == "Metrics") State.ClearScope(tenant);
-                else await LoadAlertWorkspaceAsync(tenant);
+                await LoadAlertWorkspaceAsync(tenant);
                 RememberQuery();
             }
         }
@@ -266,8 +266,7 @@ public partial class MonitoringPage
         if (stateChanged || State.TenantId != tenant) _stateFilter = NormalizeStateFilter(RequestedState);
         State.ClientFilter = RequestedClientId;
         if (State.TenantId != tenant) { _pendingWatchAtSaveRevision = null; State.ClearScope(tenant); }
-        if (_tab == "Metrics") _filterError = null;
-        else await LoadAlertWorkspaceAsync(tenant);
+        await LoadAlertWorkspaceAsync(tenant);
         return true;
     }
     private void FenceAlert()
@@ -366,9 +365,8 @@ public partial class MonitoringPage
         {
             RequestedMetricsClient = null; RequestedMetricsInterface = null; RequestedMetricsDisk = RequestedMetricsService = null;
             RequestedMetricsResource = RequestedMetricsFrom = RequestedMetricsTo = RequestedMetricsRange = null;
-            State.ClearScope(tenant);
         }
-        else await State.SelectTenantAsync(tenant);
+        await LoadAlertWorkspaceAsync(tenant);
         PersistFilters();
     }
     private async Task Refresh()
@@ -482,9 +480,28 @@ public partial class MonitoringPage
     private void OpenGroup(MonitoringGroupDto? group) { if (_busy || group is not null && group.TenantId != State.TenantId) return; BeginEditor("group"); _originalGroup = group; _groupName = group?.Name ?? ""; _groupMembers = group?.AgentIds.ToHashSet() ?? []; }
     private void OpenOperator(MonitoringSeriesState series, string operation)
     {
-        if (_busy || series.Series.TenantId != State.TenantId) return;
+        if (_busy || series.Series.TenantId != State.TenantId || !CanOperate(series, operation)) return;
         BeginEditor(operation); _operatorSeries = series;
         if (operation == "bypass") { _bypassId = Guid.NewGuid(); _bypassRule = series.Series.RuleId; _bypassAgent = MonitoringOfflinePresentation.IsSeries(series.Series) ? null : series.Series.AgentId; _bypassGroup = null; _bypassResource = series.Series.ResourceKey; _bypassMinutes = 60; }
+    }
+    private MonitoringOccurrenceCapabilities? ActionsFor(Guid occurrenceId) =>
+        State.Snapshot?.Series.OccurrenceCapabilities is { IsDefault: false } actions
+            ? actions.FirstOrDefault(action => action.OccurrenceId == occurrenceId) : null;
+
+    private bool CanOpenMetrics(Guid occurrenceId) => VisiblePermissions is { } permissions &&
+        (ActionsFor(occurrenceId)?.CanReadMetrics ?? permissions.CanRead);
+
+    private bool CanOperate(MonitoringSeriesState row, string operation)
+    {
+        if (VisiblePermissions is not { } permissions || row.Occurrence is not { EndedAtUtc: null } occurrence) return false;
+        var actions = ActionsFor(occurrence.OccurrenceId);
+        return operation switch
+        {
+            "ack" => actions?.CanAcknowledge ?? permissions.CanAcknowledge,
+            "clear" => actions?.CanClear ?? permissions.CanClear,
+            "bypass" => row.Series.Sensor is null && permissions.CanBypass,
+            _ => false
+        };
     }
     private void OpenBypass() { BeginEditor("bypass"); _bypassId = Guid.NewGuid(); _bypassRule = _bypassAgent = _bypassGroup = null; _bypassResource = ""; _bypassMinutes = 60; }
     private void OpenDelete(string collection, Guid id, string name) { BeginEditor("delete"); _deleteCollection = collection; _deleteId = id; _deleteName = name; }

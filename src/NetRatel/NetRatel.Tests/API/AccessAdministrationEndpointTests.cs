@@ -19,6 +19,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Endpoints.Auth;
 using NetRatel.API.Security.Authorization;
+using NetRatel.API.Security.Local;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
@@ -29,6 +30,45 @@ namespace NetRatel.Tests.API;
 
 public sealed class AccessAdministrationEndpointTests
 {
+    [Fact]
+    public async Task Validated_directory_claims_refresh_without_linking_equal_identities_from_other_issuers()
+    {
+        using var app = await BuildAppAsync();
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var resolver = new ApplicationPrincipalResolver(db);
+        var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var first = await resolver.ResolveExternalAsync(Principal("https://first.example.test", "Example analyst", issuedAt));
+        var second = await resolver.ResolveExternalAsync(Principal("https://second.example.test", "Another analyst", issuedAt));
+        Assert.NotEqual(first, second);
+        Assert.Equal(first, await resolver.ResolveExternalAsync(Principal("https://first.example.test", "Updated analyst", issuedAt + 1)));
+        Assert.Equal(first, await resolver.ResolveExternalAsync(Principal("https://first.example.test", "Older name", issuedAt)));
+        var saved = await db.ApplicationPrincipals.SingleAsync(row => row.Id == first);
+        Assert.Equal("Updated analyst", saved.ExternalDisplayName);
+        Assert.Equal("analyst", saved.ExternalPreferredUsername);
+        Assert.Equal("analyst@example.test", saved.ExternalEmail);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(issuedAt - 10), saved.ExternalLastSignInAtUtc);
+        Assert.DoesNotContain("analyst@example.test", saved.ExternalAuthorityClaimsJson!, StringComparison.Ordinal);
+
+        ClaimsPrincipal Principal(string issuer, string name, long issued) => new(new ClaimsIdentity(
+        [
+            new("iss", issuer), new("sub", "shared-subject"), new("iat", issued.ToString()), new("exp", (issued + 3600).ToString()),
+            new("auth_time", (issuedAt - 10).ToString()), new("name", name), new("preferred_username", "analyst"),
+            new("email", "analyst@example.test")
+        ], "Oidc"));
+    }
+
+    [Fact]
+    public void Provider_userinfo_is_bound_to_the_subject_and_contributes_only_display_claims()
+    {
+        using var profile = JsonDocument.Parse("""
+            {"sub":"example-subject","name":"Example analyst","preferred_username":"analyst","email":"analyst@example.test","roles":["Operator"]}
+            """);
+        Assert.Empty(OidcUserProfile.ReadClaims(profile.RootElement, "different-subject", "https://login.example.test"));
+        var claims = OidcUserProfile.ReadClaims(profile.RootElement, "example-subject", "https://login.example.test");
+        Assert.Equal(new[] { "name", "preferred_username", "email" }, claims.Select(claim => claim.Type));
+    }
+
     [Fact]
     public async Task Access_self_returns_all_registered_permissions_for_an_unassigned_local_administrator()
     {

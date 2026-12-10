@@ -64,7 +64,7 @@
         <MudTd DataLabel="OS"><span class="client-table-value" title="@ClientPresentationFormatting.OperatingSystem(context)">@ClientPresentationFormatting.OperatingSystem(context)</span></MudTd>
         <MudTd DataLabel="Latency"><span data-testid="client-latency" title="Automatic gateway heartbeat round trip">@ClientPresentationFormatting.Latency(context, DateTimeOffset.UtcNow)</span></MudTd>
         <MudTd DataLabel="Heartbeat">@ClientPresentationFormatting.Heartbeat(context.LastHeartbeatUtc)</MudTd>
-        <MudTd DataLabel="Telemetry">@ClientPresentationFormatting.TelemetryAge(context.Telemetry?.ReceivedAtUtc, DateTimeOffset.UtcNow)</MudTd>
+        <MudTd DataLabel="Telemetry">@ClientPresentationFormatting.TelemetryStatus(context, DateTimeOffset.UtcNow)</MudTd>
         <MudTd DataLabel="Version">
             <span class="client-table-value"
                   data-testid="client-table-version"

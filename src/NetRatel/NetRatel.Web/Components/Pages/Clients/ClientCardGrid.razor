@@ -85,7 +85,7 @@
                                     <span class="client-meta-value">@ClientPresentationFormatting.Heartbeat(client.LastHeartbeatUtc)</span>
 
                                     <span class="client-meta-label">Telemetry</span>
-                                    <span class="client-meta-value">@ClientPresentationFormatting.TelemetryAge(telemetry?.ReceivedAtUtc, DateTimeOffset.UtcNow)</span>
+                                    <span class="client-meta-value" data-testid="client-telemetry-status">@ClientPresentationFormatting.TelemetryStatus(client, DateTimeOffset.UtcNow)</span>
 
                                     <span class="client-meta-label">Version</span>
                                     <span class="client-meta-value"
@@ -200,6 +200,8 @@
                                 </MudStack>
                                 <span class="client-connectivity-value" data-testid="client-ip-address" title="@client.ReportedAddress">@(client.ReportedAddress ?? "Not reported")</span>
                             </div>
+                            @if (client.Actions?.Telemetry != false)
+                            {
                             <div class="client-connectivity-item client-connectivity-item-split">
                                 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
                                     <MudIcon Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" Color="Color.Info" />
@@ -207,8 +209,11 @@
                                 </MudStack>
                                 <span class="client-connectivity-value" title="@ClientPresentationFormatting.Network(telemetry)">@ClientPresentationFormatting.Network(telemetry)</span>
                             </div>
+                            }
                         </div>
 
+                        @if (client.Actions?.Telemetry != false)
+                        {
                         <MudDivider Class="my-2" />
                         <MudText Typo="Typo.subtitle2" Class="mb-1">Live Telemetry</MudText>
                         <div class="telemetry-split-grid" data-testid="client-telemetry-grid">
@@ -232,7 +237,7 @@
                         </div>
                         <button type="button" class="telemetry-row telemetry-row-button mt-2"
                                 title="@client.FilesystemUnavailableReason"
-                                disabled="@(!client.CanUseFilesystem)"
+                                disabled="@(!client.CanUseFilesystem || client.Actions?.Files == false)"
                                 @onclick="@(() => OpenFileBrowserAsync(client, primaryDisk?.Scope ?? "/"))">
                             <div class="telemetry-head">
                                 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
@@ -243,6 +248,7 @@
                             </div>
                             <MudProgressLinear Value="@(primaryDisk?.UsagePercent ?? 0)" Color="@GetUtilizationColor(primaryDisk?.UsagePercent)" />
                         </button>
+                        }
                     </MudCardContent>
                 </MudCard>
             </MudItem>

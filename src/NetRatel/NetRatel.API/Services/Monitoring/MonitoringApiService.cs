@@ -74,7 +74,7 @@ public sealed partial class MonitoringApiService(IMonitoringResourceAuthorizer a
         var result = query.Source is null ? await runtime.ReadTenantAsync(tenantId, maximumCount, cursor, cancellationToken).ConfigureAwait(false) :
             await runtime.ReadTenantAsync(query, cursor, cancellationToken).ConfigureAwait(false);
         if (result.Items.Any(item => item.Series.TenantId != tenantId)) throw new InvalidOperationException("Monitoring series returned a different tenant.");
-        return await ProjectSeriesPageAsync(tenantId, result, null, cancellationToken).ConfigureAwait(false);
+        return await ProjectSeriesPageAsync(tenantId, result, null, user, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<MonitoringEventPageDto> GetEventsAsync(int tenantId, int maximumCount, string? cursor, ClaimsPrincipal user, CancellationToken cancellationToken)
@@ -103,7 +103,7 @@ public sealed partial class MonitoringApiService(IMonitoringResourceAuthorizer a
             await RequireAsync(user, NetRatelPermissions.MonitoringRead, new(query.TenantId, MonitoringResourceKind.Agent, client, client), cancellationToken).ConfigureAwait(false);
         var result = await runtime.ReadTenantAsync(query, cursor, cancellationToken).ConfigureAwait(false);
         if (result.Items.Any(item => item.Series.TenantId != query.TenantId)) throw new InvalidOperationException("Monitoring series returned a different tenant.");
-        return await ProjectSeriesPageAsync(query.TenantId, result, query.ClientId, cancellationToken).ConfigureAwait(false);
+        return await ProjectSeriesPageAsync(query.TenantId, result, query.ClientId, user, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<MonitoringEventPageDto> GetEventsAsync(MonitoringQueryDto requested, string? cursor, ClaimsPrincipal user, CancellationToken cancellationToken)
@@ -255,12 +255,16 @@ public sealed partial class MonitoringApiService(IMonitoringResourceAuthorizer a
     }
 
     private async Task<MonitoringSeriesPageDto> ProjectSeriesPageAsync(int tenantId, MonitoringSeriesPageDto result, Guid? selectedClient,
-        CancellationToken cancellationToken)
+        ClaimsPrincipal user, CancellationToken cancellationToken)
     {
         var normal = result.Items.Select(item => item.Series.AgentId).Where(id => id != Guid.Empty);
         var members = result.Items.SelectMany(item => item.OfflineAgentIds.IsDefault ? [] : item.OfflineAgentIds);
         var identities = await ReadPageIdentitiesAsync(tenantId, normal.Concat(selectedClient is { } selectedClientId ? new[] { selectedClientId } : []).Concat(members), cancellationToken).ConfigureAwait(false);
-        return Bounded(result with { ClientIdentities = identities.Items, ClientIdentitiesTruncated = identities.Truncated });
+        var actions = await OccurrenceCapabilitiesAsync(tenantId, result.Items, user, cancellationToken).ConfigureAwait(false);
+        return Bounded(result with
+        {
+            ClientIdentities = identities.Items, ClientIdentitiesTruncated = identities.Truncated, OccurrenceCapabilities = actions
+        });
     }
 
     private async Task<(ImmutableArray<MonitoringClientIdentityDto> Items, bool Truncated)> ReadPageIdentitiesAsync(int tenantId,

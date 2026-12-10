@@ -1760,3 +1760,15 @@ html.netratel-flow-editor-open .mud-popover.mud-tooltip { pointer-events: none; 
 .flow-configuration-dialog textarea {
     max-width: 100%;
 }
+@media (max-width: 600px) {
+    .mud-dialog.access-role-editor-dialog {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        max-width: none;
+        height: 100dvh;
+        max-height: none;
+        margin: 0;
+        border-radius: 0;
+    }
+}

@@ -6,6 +6,8 @@ using NetRatel.Application.Telemetry;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Access;
+using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Application.Presence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
@@ -29,6 +31,13 @@ public static class AgentTelemetryReadEndpoints
             .Produces<IReadOnlyList<AgentTelemetrySnapshotResponse>>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status404NotFound);
 
+        app.MapPost("/api/v2/agent-telemetry/fleet", FleetAsync)
+            .WithName("AgentTelemetry_Fleet")
+            .WithTags("Agent Telemetry")
+            .RequireAuthorization("InteractiveAccount")
+            .Produces<IReadOnlyList<AgentTelemetrySnapshotResponse>>()
+            .Produces(StatusCodes.Status400BadRequest);
+
         app.MapGet("/api/v2/agents/{tenantId:int}/{agentId:guid}/telemetry", GetAsync)
             .WithName("AgentTelemetry_Get")
             .WithTags("Agent Telemetry")
@@ -51,6 +60,38 @@ public static class AgentTelemetryReadEndpoints
     {
         var readModel = await telemetry.GetReadModelAsync(cancellationToken).ConfigureAwait(false);
         return Results.Ok(readModel.Snapshots.Select(Map).ToArray());
+    }
+
+    private static async Task<IResult> FleetAsync([FromBody] FleetTelemetryClient[] clients, HttpContext http,
+        IEffectiveAccessService access, OrchestratorDbContext db, IClientTelemetryRouter telemetry, CancellationToken ct)
+    {
+        if (clients.Length > FleetTelemetryClient.MaximumBatchSize ||
+            clients.Any(client => client is null || client.TenantId <= 0 || client.AgentId == Guid.Empty))
+            return Results.BadRequest(new { code = "invalid_fleet_telemetry_batch" });
+
+        http.Response.Headers.CacheControl = "no-store";
+        var permitted = new HashSet<ClientKey>();
+        foreach (var tenant in clients.GroupBy(client => client.TenantId))
+        {
+            var tenantId = tenant.Key;
+            var ids = tenant.Select(client => client.AgentId).ToArray();
+            var visible = await access.GetAuthorizedResourceIdsAsync(http.User, NetRatelPermissions.ClientRead, tenantId,
+                AccessResourceKind.Client, ct).ConfigureAwait(false);
+            if (visible is not null) ids = ids.Intersect(visible).ToArray();
+            if (ids.Length == 0) continue;
+            var readable = await access.GetAuthorizedResourceIdsAsync(http.User, NetRatelPermissions.TelemetryRead, tenantId,
+                AccessResourceKind.Client, ct).ConfigureAwait(false);
+            if (readable is not null) ids = ids.Intersect(readable).ToArray();
+            if (ids.Length == 0) continue;
+            var current = await AgentDirectorySearch.Current(db.Agents.AsNoTracking())
+                .Where(agent => agent.TenantId == tenantId && ids.Contains(agent.Id))
+                .Select(agent => agent.Id).ToArrayAsync(ct).ConfigureAwait(false);
+            permitted.UnionWith(current.Select(id => new ClientKey(tenantId, id)));
+        }
+
+        if (permitted.Count == 0) return Results.Ok(Array.Empty<AgentTelemetrySnapshotResponse>());
+        var readModel = await telemetry.GetReadModelAsync(ct).ConfigureAwait(false);
+        return Results.Ok(readModel.Snapshots.Where(snapshot => permitted.Contains(snapshot.Client)).Select(Map).ToArray());
     }
 
     private static async Task<IResult> GetAsync(

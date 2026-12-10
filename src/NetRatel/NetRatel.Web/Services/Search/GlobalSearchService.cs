@@ -5,6 +5,9 @@ using System.Security.Cryptography;
 using System.Diagnostics;
 using MudBlazor;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Access;
+using NetRatel.Web.Services.Authentication;
+using System.Net;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.Scripts;
 using NetRatel.Shared.Contracts.Tasks;
@@ -42,16 +45,31 @@ public sealed class GlobalSearchService : IGlobalSearchService
 
     public async Task<IReadOnlyList<GlobalSearchGroup>> SearchAsync(string? query, CancellationToken cancellationToken = default)
     {
-        var groups = Sections
-            .Select(s => new GlobalSearchGroup(s.Key, s.Title, s.Icon, s.Href, []))
-            .ToDictionary(x => x.Key, StringComparer.Ordinal);
-
+        var groups = new Dictionary<string, GlobalSearchGroup>(StringComparer.Ordinal);
         await foreach (var group in SearchIncrementalAsync(query, cancellationToken))
         {
             groups[group.Key] = group;
         }
 
-        return Sections.Select(s => groups[s.Key]).ToList();
+        return Sections.Where(s => groups.TryGetValue(s.Key, out var group) && !group.Suppressed)
+            .Select(s => groups[s.Key]).ToList();
+    }
+
+    public async Task<WorkspaceReadCapabilities?> GetCapabilitiesAsync(CancellationToken cancellationToken = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            return await _clientFactory.CreateClient("OrchestratorApi")
+                .GetFromJsonAsync<WorkspaceReadCapabilities>("/api/v1/global-search/capabilities", timeout.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }
+        catch (Exception error) when (error is HttpRequestException or ReauthRequiredException or System.Text.Json.JsonException)
+        {
+            _logger.LogDebug("Search capabilities could not be verified ({FailureType}).", error.GetType().Name);
+            return null;
+        }
     }
 
     public async IAsyncEnumerable<GlobalSearchGroup> SearchIncrementalAsync(
@@ -59,9 +77,12 @@ public sealed class GlobalSearchService : IGlobalSearchService
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var term = query?.Trim();
+        var capabilities = await GetCapabilitiesAsync(cancellationToken);
+        var admitted = Sections.Where(section => capabilities?.SearchSections?.Contains(section.Key, StringComparer.Ordinal) == true).ToArray();
+        if (admitted.Length == 0) yield break;
         if (string.IsNullOrWhiteSpace(term))
         {
-            foreach (var section in Sections)
+            foreach (var section in admitted)
             {
                 yield return EmptyGroup(section);
             }
@@ -79,12 +100,12 @@ public sealed class GlobalSearchService : IGlobalSearchService
         var http = _clientFactory.CreateClient("OrchestratorApi");
         using var searchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        foreach (var section in Sections)
+        foreach (var section in admitted)
         {
             yield return LoadingGroup(section, term);
         }
 
-        var tasks = Sections
+        var tasks = admitted
             .Select(section => SearchSectionWithTimeoutAsync(http, section, term, queryHash, searchCts.Token))
             .ToList();
 
@@ -149,6 +170,10 @@ public sealed class GlobalSearchService : IGlobalSearchService
                 source.ElapsedMilliseconds);
             return TimeoutGroup(section, term);
         }
+        catch (Exception error) when (error is ReauthRequiredException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+        {
+            return EmptyGroup(section) with { Suppressed = true };
+        }
         catch (Exception ex)
         {
             source.Stop();
@@ -195,7 +220,7 @@ public sealed class GlobalSearchService : IGlobalSearchService
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not (HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } or ReauthRequiredException))
         {
             _logger.LogWarning(ex, "Global search source {Url} failed.", url);
             return new PagedResult<T>([], 1, FetchLimit, 0);

@@ -1,0 +1,62 @@
+@using NetRatel.Shared.Contracts.Access
+@using NetRatel.Web.Services.Access
+@implements IDisposable
+@inject IAccessAdministrationApiService AccessApi
+
+<div>
+    <MudText Typo="Typo.body2">@Summary</MudText>
+    @if (_names.Count > 0)
+    {
+        <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere">@string.Join(", ", _names)</MudText>
+    }
+    @if (_missing > 0)
+    {
+        <MudText Typo="Typo.caption" Color="Color.Secondary">@_missing unavailable</MudText>
+    }
+</div>
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter] public AccessResourceKind Kind { get; set; }
+    [Parameter, EditorRequired] public AccessResourceSelection Selection { get; set; } = default!;
+    private CancellationTokenSource? _request;
+    private (int Tenant, AccessResourceKind Kind, AccessResourceSelection Selection)? _previous;
+    private IReadOnlyList<string> _names = [];
+    private int _missing;
+    private int Count => Selection.Ids?.Length ?? 0;
+    private string Summary => Selection.Mode switch
+    {
+        AccessResourceMode.All => "All",
+        AccessResourceMode.Selected => $"{Count} selected",
+        _ => "None"
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var identity = (TenantId, Kind, Selection);
+        if (_previous == identity) return;
+        _previous = identity;
+        Dispose();
+        _names = [];
+        _missing = 0;
+        if (Selection is not { Mode: AccessResourceMode.Selected, Ids: { Length: > 0 } ids }) return;
+        _request = new();
+        var token = _request.Token;
+        try
+        {
+            var resources = await AccessApi.ResolveResourceOptionsAsync(TenantId, Kind, ids, token);
+            if (token.IsCancellationRequested) return;
+            _names = resources.Items.Select(item => item.Name).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            _missing = ids.Distinct().Count() - resources.Items.Count;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        catch (HttpRequestException) { if (!token.IsCancellationRequested) _missing = ids.Distinct().Count(); }
+    }
+
+    public void Dispose()
+    {
+        _request?.Cancel();
+        _request?.Dispose();
+        _request = null;
+    }
+}

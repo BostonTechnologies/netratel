@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Security;
+using NetRatel.API.Bootstrap;
+using NetRatel.API.Services.Search;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
@@ -36,7 +38,8 @@ public static partial class AccessAdministrationEndpoints
             return Results.Ok(new EffectiveAccessSummary(
                 snapshot.PrincipalId,
                 administrator,
-                snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray(), scoped, canReadFleet, canReadSensors));
+                snapshot.Permissions.OrderBy(permission => permission, StringComparer.Ordinal).ToArray(), scoped, canReadFleet, canReadSensors)
+            { Workspace = await WorkspaceReadCapabilityService.ReadAsync(principal, access, ct).ConfigureAwait(false) });
         }).RequireAuthorization("InteractiveAccount");
 
         app.MapGet("/api/v2/access/self/tenants", async (
@@ -116,7 +119,10 @@ public static partial class AccessAdministrationEndpoints
                     role.IsInstanceAdministratorRole,
                     role.DelegationRank,
                     role.Permissions.OrderBy(permission => permission.Permission).Select(permission => permission.Permission).ToArray())
-                { Revision = role.Revision, TenantId = role.TenantId, ArchivedAtUtc = role.ArchivedAtUtc })
+                {
+                    Revision = role.Revision, TenantId = role.TenantId, ArchivedAtUtc = role.ArchivedAtUtc,
+                    ResourceScope = AccessResourceScopeStorage.Read(role.ResourceScopeJson)
+                })
                 .ToListAsync(ct)
                 .ConfigureAwait(false);
             if (await IsInstanceAdministratorAsync(actor, access, ct).ConfigureAwait(false))
@@ -130,7 +136,10 @@ public static partial class AccessAdministrationEndpoints
                     Id = role.Id,
                     Name = role.Name,
                     DelegationRank = role.DelegationRank,
-                    IsInstanceAdministratorRole = role.IsInstanceAdministratorRole
+                    IsInstanceAdministratorRole = role.IsInstanceAdministratorRole,
+                    TenantId = role.TenantId,
+                    ResourceScopeJson = role.ResourceScope is { } scope
+                        ? AccessResourceScopeStorage.Write(scope) : AccessResourceScopeStorage.TenantWide
                 };
                 foreach (var permission in role.Permissions)
                     candidate.Permissions.Add(new AccessRolePermission { Permission = permission });
@@ -263,7 +272,8 @@ public static partial class AccessAdministrationEndpoints
             return Results.Ok(result);
         });
 
-        group.MapGet("/external-principals", async (int? tenantId, ClaimsPrincipal actor, NetRatelIdentityDbContext db, IEffectiveAccessService access, CancellationToken ct) =>
+        group.MapGet("/external-principals", async (int? tenantId, ClaimsPrincipal actor, NetRatelIdentityDbContext db,
+            IEffectiveAccessService access, IConfiguration configuration, HttpContext http, CancellationToken ct) =>
         {
             if (!await CanManageAssignmentsAsync(actor, role: null, tenantId, db, access, ct).ConfigureAwait(false))
                 return Results.Forbid();
@@ -275,15 +285,29 @@ public static partial class AccessAdministrationEndpoints
                 principals = principals.Where(principal => db.TenantMemberships.Any(membership =>
                     membership.PrincipalId == principal.Id && membership.TenantId == tenantId));
 
-            return Results.Ok(await principals.OrderBy(principal => principal.ExternalIssuer).ThenBy(principal => principal.ExternalSubject)
+            var displayName = configuration["Authentication:Oidc:DisplayName"];
+            var oidc = OidcApiConfiguration.Resolve(configuration);
+            var authority = oidc.Authority?.TrimEnd('/');
+            var knownIssuers = oidc.ValidIssuers.Select(issuer => issuer.TrimEnd('/')).ToArray();
+            http.Response.Headers.CacheControl = "no-store";
+            var items = await principals.OrderBy(principal => principal.ExternalDisplayName ?? principal.ExternalPreferredUsername ?? principal.ExternalEmail)
+                .ThenBy(principal => principal.ExternalIssuer).ThenBy(principal => principal.ExternalSubject)
                 .Select(principal => new ExternalPrincipalAccessResponse(principal.Id, principal.ExternalIssuer!, principal.ExternalSubject!,
                     principal.ExternalDisplayName, principal.ExternalEmail)
                 {
+                    PreferredUsername = principal.ExternalPreferredUsername,
+                    LastSignInAtUtc = principal.ExternalLastSignInAtUtc,
                     TenantMemberships = db.TenantMemberships.Where(member => member.PrincipalId == principal.Id &&
                             (instanceAdministrator || member.TenantId == tenantId)).OrderBy(member => member.TenantId)
                         .Select(member => member.TenantId).ToArray()
                 })
-                .ToListAsync(ct).ConfigureAwait(false));
+                .ToListAsync(ct).ConfigureAwait(false);
+            return Results.Ok(items.Select(item =>
+            {
+                var issuer = item.Issuer.TrimEnd('/');
+                return (!string.IsNullOrWhiteSpace(displayName) && (issuer == authority || knownIssuers.Contains(issuer, StringComparer.Ordinal)))
+                    ? item with { ProviderName = displayName } : item;
+            }));
         });
 
         group.MapGet("/audit", ReadIdentityAuditAsync).RequireAuthorization("InteractiveAccount").Produces<IdentityAccessAuditEvent[]>();
@@ -375,7 +399,10 @@ public static partial class AccessAdministrationEndpoints
         public AccessResourceScope? ResourceScope { get; init; }
     }
     public sealed record EffectiveAccessSummary(string? PrincipalId, bool IsInstanceAdministrator, IReadOnlyList<string> Permissions,
-        bool IsResourceScoped, bool CanReadFleet, bool CanReadSensors);
+        bool IsResourceScoped, bool CanReadFleet, bool CanReadSensors)
+    {
+        public WorkspaceReadCapabilities? Workspace { get; init; }
+    }
     public sealed record AssignRoleRequest(string RoleId, int? TenantId)
     {
         public long? ExpectedRoleRevision { get; init; }
@@ -406,6 +433,9 @@ public static partial class AccessAdministrationEndpoints
     public sealed record ExternalPrincipalAccessResponse(string PrincipalId, string Issuer, string Subject,
         string? DisplayName = null, string? Email = null)
     {
+        public string? PreferredUsername { get; init; }
+        public string? ProviderName { get; init; }
+        public DateTimeOffset? LastSignInAtUtc { get; init; }
         public IReadOnlyList<int> TenantMemberships { get; init; } = [];
     }
 }

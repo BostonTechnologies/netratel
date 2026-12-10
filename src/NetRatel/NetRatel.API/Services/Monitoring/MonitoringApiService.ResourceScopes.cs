@@ -18,25 +18,23 @@ public sealed partial class MonitoringApiService
         var result = new HashSet<int>();
         foreach (var (permission, kind) in new[]
         {
-            (NetRatelPermissions.AlertRead, AccessResourceKind.Client), (NetRatelPermissions.AlertRead, AccessResourceKind.Sensor),
-            (NetRatelPermissions.AlertHistoryRead, AccessResourceKind.Client), (NetRatelPermissions.AlertHistoryRead, AccessResourceKind.Sensor),
+            (NetRatelPermissions.AlertRead, AccessResourceKind.Client), (NetRatelPermissions.AlertHistoryRead, AccessResourceKind.Client),
             (NetRatelPermissions.MetricHistoryRead, AccessResourceKind.Client)
         })
         {
             var authorized = await access.GetAuthorizedTenantResourcesAsync(user, permission, kind, ct).ConfigureAwait(false);
             if (authorized is not null) result.UnionWith(authorized.Select(tenant => tenant.TenantId));
         }
+        foreach (var permission in new[] { NetRatelPermissions.AlertRead, NetRatelPermissions.AlertHistoryRead })
+        {
+            var authorized = await MonitoringAlertAccess.SensorTenantsAsync(access, user, permission, ct).ConfigureAwait(false);
+            if (authorized is not null) result.UnionWith(authorized.Select(tenant => tenant.TenantId));
+        }
         return result.Order().ToArray();
     }
 
-    private async Task<MonitoringResourceFilter> AlertScopeAsync(ClaimsPrincipal user, int tenant, string permission, CancellationToken ct)
-    {
-        var clients = await access.GetAuthorizedResourceIdsAsync(user, permission, tenant, AccessResourceKind.Client, ct).ConfigureAwait(false);
-        var sensors = await access.GetAuthorizedResourceIdsAsync(user, permission, tenant, AccessResourceKind.Sensor, ct).ConfigureAwait(false);
-        var readableSensors = await access.GetAuthorizedResourceIdsAsync(user, NetRatelPermissions.SensorRead, tenant,
-            AccessResourceKind.Sensor, ct).ConfigureAwait(false);
-        return new(clients, sensors is null || readableSensors is null ? sensors ?? readableSensors : sensors.Intersect(readableSensors).ToArray());
-    }
+    private Task<MonitoringResourceFilter> AlertScopeAsync(ClaimsPrincipal user, int tenant, string permission, CancellationToken ct) =>
+        MonitoringAlertAccess.ForTenantAsync(access, user, tenant, permission, ct);
 
     private static bool NoAlertResources(MonitoringResourceFilter filter) => filter.Clients is { Length: 0 } && filter.Sensors is { Length: 0 };
 
@@ -64,7 +62,39 @@ public sealed partial class MonitoringApiService
         var store = scope.ServiceProvider.GetRequiredService<MonitoringStore>();
         var result = await store.ReadTenantSeriesAsync(query, cursor, ct, resources).ConfigureAwait(false);
         var safe = result.Items.Select(ScopedAlertProjection.Series).ToImmutableArray();
-        return await ProjectSeriesPageAsync(query.TenantId, result with { Items = safe }, query.ClientId, ct).ConfigureAwait(false);
+        return await ProjectSeriesPageAsync(query.TenantId, result with { Items = safe }, query.ClientId, user, ct).ConfigureAwait(false);
+    }
+
+    private async Task<ImmutableArray<MonitoringOccurrenceCapabilities>> OccurrenceCapabilitiesAsync(int tenantId,
+        ImmutableArray<MonitoringSeriesState> rows, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var active = rows.Where(row => row.Occurrence is { EndedAtUtc: null }).ToArray();
+        if (active.Length == 0) return [];
+        var ack = await ReadActionScopeAsync(NetRatelPermissions.MonitoringAcknowledge).ConfigureAwait(false);
+        var clear = await ReadActionScopeAsync(NetRatelPermissions.MonitoringClear).ConfigureAwait(false);
+        var metrics = await access.GetAuthorizedResourceIdsAsync(user, NetRatelPermissions.MetricHistoryRead, tenantId,
+            AccessResourceKind.Client, ct).ConfigureAwait(false);
+        return active.Select(row => new MonitoringOccurrenceCapabilities(row.Occurrence!.OccurrenceId, ack.Allows(row.Series),
+            clear.Allows(row.Series), row.Series.Sensor is null && row.Series.AgentId != Guid.Empty &&
+            (metrics is null || metrics.Contains(row.Series.AgentId)))).ToImmutableArray();
+
+        async Task<MonitoringActionScope> ReadActionScopeAsync(string permission)
+        {
+            if (await AllowedAsync(user, permission, new(tenantId, MonitoringResourceKind.Tenant), ct).ConfigureAwait(false))
+                return new(true, null, null);
+            var clients = active.Any(row => row.Series.AgentId != Guid.Empty && row.Series.Sensor is null)
+                ? await access.GetAuthorizedResourceIdsAsync(user, permission, tenantId, AccessResourceKind.Client, ct).ConfigureAwait(false) : [];
+            var sensors = active.Any(row => row.Series.Sensor is not null)
+                ? await access.GetAuthorizedResourceIdsAsync(user, permission, tenantId, AccessResourceKind.Sensor, ct).ConfigureAwait(false) : [];
+            return new(false, clients, sensors);
+        }
+    }
+
+    private sealed record MonitoringActionScope(bool Wide, Guid[]? Clients, Guid[]? Sensors)
+    {
+        public bool Allows(MonitoringSeriesKey key) => key.Sensor is { } sensor
+            ? Sensors is null || Sensors.Contains(sensor.SensorId)
+            : Wide || key.AgentId != Guid.Empty && (Clients is null || Clients.Contains(key.AgentId));
     }
 
     private async Task<MonitoringEventPageDto> ReadScopedEventsAsync(MonitoringQueryDto query, string? cursor, ClaimsPrincipal user, CancellationToken ct)

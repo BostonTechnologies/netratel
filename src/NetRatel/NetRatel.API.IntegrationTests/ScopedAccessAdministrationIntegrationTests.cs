@@ -3,10 +3,13 @@ using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.API.Endpoints.Auth;
+using NetRatel.API.Endpoints.Client;
+using NetRatel.Application.Telemetry;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Access;
+using NetRatel.Shared.Contracts.Monitoring;
 using Xunit;
 
 [Collection(ApiIntegrationCollection.Name)]
@@ -32,15 +35,19 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
             .Select(name => new Agent { Id = Guid.NewGuid(), TenantId = tenant.Id, Name = name }).ToArray();
         var foreign = new Agent { Id = Guid.NewGuid(), TenantId = otherTenant.Id, Name = "Foreign device" };
         app.Agents.AddRange(devices.Append(foreign));
+        var profile = new CredentialProfileRecord { TenantId = tenant.Id, Id = Guid.NewGuid(),
+            DisplayName = "Example execution account", MappingJson = "{}", MappingRevision = 1, Revision = 1 };
+        app.CredentialProfiles.Add(profile);
         await app.SaveChangesAsync(ct);
         var principalId = await identity.Users.Where(user => user.Email == email).Select(user => user.PrincipalId).SingleAsync(ct);
         identity.TenantMemberships.Add(new() { TenantId = tenant.Id, PrincipalId = principalId });
         await identity.SaveChangesAsync(ct);
 
         var roleDraft = new AccessAdministrationEndpoints.CreateAccessRoleRequest($"Vendor equipment {suffix}", null, 5, tenant.Id,
-            [NetRatelPermissions.ClientRead])
+            [NetRatelPermissions.ClientRead, NetRatelPermissions.TelemetryRead])
         {
-            ResourceScope = new(new(AccessResourceMode.Selected, devices.Take(3).Select(device => device.Id).ToArray()))
+            ResourceScope = new(new(AccessResourceMode.Selected, devices.Take(3).Select(device => device.Id).ToArray()),
+                new(AccessResourceMode.None), new(AccessResourceMode.Selected, [profile.Id]))
         };
         using var wrongOwner = await admin.PostAsJsonAsync("/api/v2/access/roles",
             roleDraft with { ResourceScope = new(new(AccessResourceMode.Selected, [foreign.Id])) }, ct);
@@ -48,6 +55,11 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         using var roleResponse = await admin.PostAsJsonAsync("/api/v2/access/roles", roleDraft, ct);
         Assert.Equal(HttpStatusCode.Created, roleResponse.StatusCode);
         var role = (await roleResponse.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse>(ct))!;
+        var listedRole = await ReadListedRoleAsync();
+        Assert.Equal(role.Revision, listedRole.Revision);
+        Assert.Equal(devices.Take(3).Select(device => device.Id), listedRole.ResourceScope!.Clients!.Ids);
+        Assert.Equal(AccessResourceMode.None, listedRole.ResourceScope.Sensors!.Mode);
+        Assert.Equal(new[] { profile.Id }, listedRole.ResourceScope.CredentialProfiles!.Ids);
         using var groupResponse = await admin.PostAsJsonAsync("/api/v2/access/groups", new { TenantId = tenant.Id, Name = $"Vendor team {suffix}" }, ct);
         Assert.Equal(HttpStatusCode.Created, groupResponse.StatusCode);
         var group = (await groupResponse.Content.ReadFromJsonAsync<AccessAdministrationEndpoints.AccessGroupResponse>(ct))!;
@@ -67,10 +79,45 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync($"{fleet}/{devices[3].Id:D}", ct)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync($"/api/v1/tenants/{otherTenant.Id}/agents/{foreign.Id:D}", ct)).StatusCode);
 
-        using var edit = await admin.PutAsJsonAsync($"/api/v2/access/roles/{role.Id}",
-            new AccessAdministrationEndpoints.UpdateAccessRoleRequest(tenant.Id, role.Revision, role.Name, null, 5, [NetRatelPermissions.ClientRead])
-            { ResourceScope = new(new(AccessResourceMode.All)) }, ct);
+        Assert.Equal(new[] { "clients" }, (await vendor.GetFromJsonAsync<WorkspaceReadCapabilities>("/api/v1/global-search/capabilities", ct))!.SearchSections);
+        var dashboard = (await vendor.GetFromJsonAsync<OperationsDashboardDto>($"/api/v2/tenants/{tenant.Id}/monitoring/dashboard", ct))!;
+        Assert.Equal(3, dashboard.OfflineClients + dashboard.OnlineClients);
+        Assert.False(dashboard.CanReadAlerts);
+        Assert.False(dashboard.CanReadJobs);
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync($"/api/v2/tenants/{otherTenant.Id}/monitoring/dashboard", ct)).StatusCode);
+
+        var router = scope.ServiceProvider.GetRequiredService<IClientTelemetryRouter>();
+        var now = DateTimeOffset.UtcNow;
+        var targets = devices.Append(foreign).Select(device => new FleetTelemetryClient(device.TenantId, device.Id)).ToArray();
+        foreach (var target in targets)
+        {
+            var snapshot = new TelemetrySnapshot(new(target.TenantId, target.AgentId), 1, 1, now, now,
+                new(17.25, null, null), new(8192, 2048, 6144, 25), [new("/", 50, 10, 40, 20)], [new("eth0", 2048, 1024)], null);
+            Assert.Equal(TelemetryMessageDisposition.Accepted, (await router.RecordAsync(new(snapshot), ct)).Disposition);
+        }
+        using var cardResponse = await vendor.PostAsJsonAsync("/api/v2/agent-telemetry/fleet", targets, ct);
+        cardResponse.EnsureSuccessStatusCode();
+        var cards = (await cardResponse.Content.ReadFromJsonAsync<AgentTelemetrySnapshotResponse[]>(ct))!;
+        Assert.Equal(devices.Take(3).Select(device => device.Id).Order(), cards.Select(card => card.AgentId).Order());
+        Assert.All(cards, card => Assert.Equal(17.25, card.Cpu!.UsagePercent));
+        Assert.Equal(HttpStatusCode.Forbidden, (await vendor.GetAsync("/api/v2/agent-telemetry", ct)).StatusCode);
+
+        var path = $"/api/v2/access/roles/{role.Id}";
+        var draft = new AccessAdministrationEndpoints.UpdateAccessRoleRequest(tenant.Id, role.Revision, role.Name, null, 5, role.Permissions)
+        { ResourceScope = listedRole.ResourceScope with { Clients = new(AccessResourceMode.All) } };
+        using var impactResponse = await admin.PostAsJsonAsync(path + "/impact", draft, ct);
+        impactResponse.EnsureSuccessStatusCode();
+        var impact = (await impactResponse.Content.ReadFromJsonAsync<AccessRoleChangeImpact>(ct))!;
+        Assert.Equal(new AccessRoleGrantImpact(1, 0, 0), impact.Groups);
+        using var edit = await admin.PutAsJsonAsync(path, draft, ct);
         Assert.Equal(HttpStatusCode.OK, edit.StatusCode);
+        var reopened = await ReadListedRoleAsync();
+        Assert.Equal(role.Revision + 1, reopened.Revision);
+        Assert.Equal(AccessResourceMode.All, reopened.ResourceScope!.Clients!.Mode);
+        Assert.Equal(AccessResourceMode.None, reopened.ResourceScope.Sensors!.Mode);
+        Assert.Equal(new[] { profile.Id }, reopened.ResourceScope.CredentialProfiles!.Ids);
+        using var staleEdit = await admin.PutAsJsonAsync(path, draft, ct);
+        Assert.Equal(HttpStatusCode.Conflict, staleEdit.StatusCode);
         Assert.DoesNotContain(devices[3].Id.ToString("D"), await vendor.GetStringAsync(fleet, ct));
         using var remove = await admin.DeleteAsync($"{groupPath}/members/{principalId}?tenantId={tenant.Id}&expectedRevision={group.Revision}", ct);
         Assert.Equal(HttpStatusCode.OK, remove.StatusCode);
@@ -78,6 +125,15 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         var self = await vendor.GetFromJsonAsync<AccessAdministrationEndpoints.EffectiveAccessSummary>("/api/v2/access/self", ct);
         Assert.True(self!.IsResourceScoped);
         Assert.False(self.CanReadFleet);
+        Assert.Empty(self.Workspace!.SearchSections);
+        using var revokedCards = await vendor.PostAsJsonAsync("/api/v2/agent-telemetry/fleet", targets, ct);
+        Assert.Empty((await revokedCards.Content.ReadFromJsonAsync<AgentTelemetrySnapshotResponse[]>(ct))!);
+
+        async Task<AccessAdministrationEndpoints.AccessRoleResponse> ReadListedRoleAsync()
+        {
+            var roles = await admin.GetFromJsonAsync<AccessAdministrationEndpoints.AccessRoleResponse[]>($"/api/v2/access/roles?tenantId={tenant.Id}", ct);
+            return Assert.Single(roles!, listed => listed.Id == role.Id);
+        }
     }
 
     [Fact]

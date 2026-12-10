@@ -54,6 +54,10 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddDeploymentBranding", StringComparison.Ordinal));
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddTenantMembershipAndRoleRevision", StringComparison.Ordinal));
         appliedMigrations.Should().Contain(migration => migration.EndsWith("AddLocalAccountLifecycleAndAccessAudit", StringComparison.Ordinal));
+        appliedMigrations.Should().Contain(migration => migration.EndsWith("AddOidcDirectoryProfile", StringComparison.Ordinal));
+        var external = await db.ApplicationPrincipals.AsNoTracking().SingleAsync(principal => principal.Id == "synthetic-external");
+        external.ExternalPreferredUsername.Should().BeNull();
+        external.ExternalLastSignInAtUtc.Should().BeNull();
 
         var membership = await db.TenantMemberships.AsNoTracking().SingleAsync();
         membership.PrincipalId.Should().Be(principalId);
@@ -68,6 +72,9 @@ public sealed class LocalIdentityPostgresMigrationTests : IAsyncLifetime
         (await db.PrincipalRoleAssignments.AsNoTracking().CountAsync()).Should().Be(4);
         await migrator.MigrateAsync();
         (await db.TenantMemberships.AsNoTracking().CountAsync()).Should().Be(1);
+        var restored = await db.ApplicationPrincipals.AsNoTracking().SingleAsync(principal => principal.Id == "synthetic-external");
+        restored.ExternalIssuer.Should().Be("https://identity.example.test");
+        restored.ExternalSubject.Should().Be("subject-a");
 
         var migratedUser = await db.Users.SingleAsync();
         migratedUser.PrincipalId.Should().Be(principalId);

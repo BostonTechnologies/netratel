@@ -33,6 +33,7 @@ public sealed record ClientPresentationModel(
     bool CanManage = false)
 {
     public ClientActionPermissions? Actions { get; init; }
+    public bool TelemetryUnavailable { get; init; }
 
     public bool HasFriendlyName => !string.IsNullOrWhiteSpace(FriendlyName) &&
         !string.Equals(FriendlyName.Trim(), HostName.Trim(), StringComparison.OrdinalIgnoreCase);

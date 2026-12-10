@@ -12,11 +12,19 @@ an authorization or linking key. Existing OIDC `Operator` group/role mappings
 remain an explicit instance-administrator compatibility path during migration.
 They are not copied into local accounts and do not create new assignments.
 
-In **Admin → Access → OIDC users**, find the principal by name or email and
-verify its issuer and subject before assigning a role. The assignment panel
-shows the selected identity and scope. Credential admission can link an
-authorized administrator directly to that principal. When profile claims are
-absent, Access shows the subject and issuer as the identity.
+In **Admin → Access → Users → OIDC accounts**, search by name, username, email,
+provider, issuer, subject or exact principal ID. Open **Identity details** to
+verify or copy the issuer, subject and principal ID before assigning a role.
+The directory shows the last sign-in when the provider supplies a validated
+authentication time. Set `Authentication__Oidc__DisplayName` to label the
+configured issuer. Credential admission can link an authorized administrator
+directly to that principal.
+
+For a validated access token with missing display claims, NetRatel can read
+the configured issuer's HTTPS UserInfo endpoint and checks that the returned
+subject matches the token. The provider must accept the access token for
+UserInfo. The directory displays **OIDC profile unavailable** when it has no
+validated name, username or email. The identity details remain available.
 
 ## Role catalog
 
@@ -53,7 +61,9 @@ provides tenant discovery. Resource operations still require authorized grants.
 
 ## Local account lifecycle
 
-In **Admin → Access → Users**, select the tenant scope for membership or the
+In **Admin → Access → Users**, use **Local accounts** for account status,
+search, membership and lifecycle actions. Open **Create user** for activation
+and invitation handoffs. Select the tenant scope for membership or the
 instance scope to manage accounts across the installation. An instance administrator
 can create an account pending activation and deliver the handoff privately.
 Issue another handoff if the original expires. Reissuing an activation or
@@ -88,7 +98,10 @@ grant, it also requires explicit authorization after that grant is removed.
 
 **Roles & permissions** lists protected roles, reusable instance templates and
 roles owned by the selected tenant. Change a custom role in its owning scope.
-The editor previews affected assignments and stages changes until **Apply changes**.
+The editor reloads the saved scope and revision and stages changes until
+**Apply changes**. **Review** shows the permission changes, the before and
+after resource selections and how many direct or group assignments gain or
+lose access after applying their saved limits.
 Category selection includes standard permissions. Select privileged, destructive,
 execution and secret permissions individually. Archiving revokes grants and
 retains their assignment records. Remove all assignments before deleting a role.
@@ -108,11 +121,16 @@ the database contains restricted grants, restore a pre-upgrade backup to roll
 back. The upgrade writes an explicit tenant-wide marker to existing roles and
 assignments and retains their resource IDs and permissions. The prior schema
 cannot enforce restrictions created after the upgrade.
+The OIDC profile migration adds two nullable columns for preferred username
+and last sign-in. Existing principals, assignments and issuer bindings remain
+valid. Rolling back that migration drops the two profile fields. Back up the
+identity database before upgrading.
 
 ### Set up a restricted vendor
 
-1. In **Admin → Access → Users**, activate a local account and give it
-   membership in the intended tenant. Review its existing assignments first.
+1. In **Admin → Access → Users → Create user**, create and activate a local
+   account. Give it membership in the intended tenant. Review its existing
+   assignments first.
 2. Under **Roles & permissions**, create a role owned by that tenant. Choose the
    individual actions. Typical read permissions are `client.read`,
    `sensor.read`, `sensor.history.read`, `monitoring.alert.read`,
@@ -120,9 +138,10 @@ cannot enforce restrictions created after the upgrade.
    `telemetry.read`. Add `monitoring.ack` only for staff who acknowledge
    alerts.
 3. Open **Resource scope**. Choose **Selected** and pick the equipment, sensors
-   and credential profiles approved for the vendor. Use **None** for kinds
-   they do not need. An empty selection grants access to zero resources. Review
-   the exact selections before applying the role changes.
+   and credential profiles approved for the vendor. Choose **None** for unused
+   families or **All** for deliberate access to all resources of that family.
+   An empty selection grants access to zero resources. Review the exact names,
+   counts and assignment changes before applying the role changes.
 4. In **Groups**, select a group in the same tenant. Use **Add member** and
    **Assign role**, then review the group in **Effective access**. A direct
    assignment can also carry the restriction.
@@ -136,11 +155,17 @@ assignment. Any independent grant that legitimately covers the same action
 remains effective. Permissions from separate grants cannot be combined to
 authorize a client and credential pair.
 
-Scoped alerts and alert history include authorized client and sensor occurrences.
-Tenant aggregate offline series, configuration, rules, groups and dashboard
-totals still require their tenant-wide permissions. Sensor history access is
-independent of sensor definition access. Scoped monitoring views omit identity,
-flow and credential metadata outside the authorized object.
+Dashboard presents the panels supported by current grants. Client counts use
+`client.read`, alert counts use active alert permissions, and recent job runs
+use the current tenant's job read authority. Grouped offline alerts count
+visible members only. Sensor alerts require both alert and sensor access.
+Tenant-wide rule, group and bypass administration retain their own
+permissions. Search offers only authorized categories and applies the
+current permissions again when each data source is queried.
+
+Scoped alert history, sensor definition access and sensor history have
+independent permissions. Scoped monitoring views omit identity, flow and
+credential metadata outside the authorized object.
 
 ## Enforcement and change semantics
 
@@ -161,7 +186,10 @@ Operators who lack the full directory can use the existing **Tenants** navigatio
 Reading retained history requires `metrics.history.read` on the selected
 client or the existing tenant-wide `monitoring.read` permission. The client
 telemetry dialog's **Live** tab requires `telemetry.read` on the client.
-An operator with historical access alone opens the dialog on **History**.
+Open retained samples from **Monitoring → Metrics** or **Fleet → Telemetry →
+History**. The Metrics picker lists only Clients authorized for retained
+history. Fleet card telemetry uses the intersection of `client.read` and
+`telemetry.read` on the same Client.
 [Historical metrics](MONITORING.md#historical-metrics)
 
 ### Execution and delegated operations

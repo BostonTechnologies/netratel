@@ -7,12 +7,16 @@ namespace NetRatel.Web.Services.Monitoring;
 
 public interface IOperationsDashboardApiService
 {
+    Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default);
     Task<OperationsDashboardDto> GetAsync(int tenantId, int page = 0, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<OperationsRecentJobDto>> GetJobsAsync(int tenantId, CancellationToken cancellationToken = default);
 }
 
 public sealed class OperationsDashboardApiService(IHttpClientFactory clients) : IOperationsDashboardApiService
 {
+    public async Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
+        await ReadAsync<MonitoringTenantDto[]>("/api/v2/monitoring/dashboard/tenants", cancellationToken).ConfigureAwait(false);
+
     public async Task<IReadOnlyList<OperationsRecentJobDto>> GetJobsAsync(int tenantId, CancellationToken cancellationToken = default)
     {
         var jobs = await ReadAsync<OperationsRecentJobDto[]>($"/api/v2/tenants/{tenantId}/monitoring/dashboard/jobs", cancellationToken);

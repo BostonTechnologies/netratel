@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using NetRatel.Shared.Contracts;
+using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Web.Models.Clients;
 using NetRatel.Web.Services.Authentication;
 using NetRatel.Web.Services.Telemetry;
@@ -53,9 +54,11 @@ public sealed class ClientPresentationService(
             }
         }
 
-        var telemetrySnapshots = presence.Items.Any(client => client.Actions?.LogsAndInventory != false)
-            ? await GetTelemetryOrEmptyAsync(cancellationToken).ConfigureAwait(false) : [];
-        var telemetryByAgent = telemetrySnapshots
+        var eligible = presence.Items.Where(client => client.Actions?.Telemetry == true)
+            .Select(client => new FleetTelemetryClient(client.TenantId, client.AgentId)).ToArray();
+        var telemetrySnapshots = eligible.Length > 0 || presence.Items.Any(client => client.Actions is null)
+            ? await GetTelemetryAsync(eligible, cancellationToken).ConfigureAwait(false) : [];
+        var telemetryByAgent = (telemetrySnapshots ?? [])
             .GroupBy(snapshot => (snapshot.TenantId, snapshot.AgentId))
             .ToDictionary(group => group.Key, group => group.OrderByDescending(snapshot => snapshot.ReceivedAtUtc).First());
 
@@ -75,7 +78,7 @@ public sealed class ClientPresentationService(
                 client.AgentVersion,
                 client.Capabilities,
                 client.Terminal,
-                telemetryByAgent.GetValueOrDefault((client.TenantId, client.AgentId)),
+                client.Actions?.Telemetry == false ? null : telemetryByAgent.GetValueOrDefault((client.TenantId, client.AgentId)),
                 client.File,
                 client.LatencyMilliseconds,
                 client.LatencyMeasuredAtUtc,
@@ -83,7 +86,7 @@ public sealed class ClientPresentationService(
                 client.ReportedAddress,
                 client.Tags,
                 client.FriendlyName,
-                client.CanManage) { Actions = client.Actions })
+                client.CanManage) { Actions = client.Actions, TelemetryUnavailable = telemetrySnapshots is null })
             .OrderBy(client => client.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(client => client.TenantId)
             .ThenBy(client => client.AgentId)
@@ -92,13 +95,15 @@ public sealed class ClientPresentationService(
         return new ClientPresentationLoadResult(true, clients);
     }
 
-    private async Task<IReadOnlyList<GatewayTelemetrySummary>> GetTelemetryOrEmptyAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<GatewayTelemetrySummary>?> GetTelemetryAsync(FleetTelemetryClient[] clients, CancellationToken cancellationToken)
     {
         using var telemetryRequest = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         telemetryRequest.CancelAfter(TelemetryTimeout);
         try
         {
-            var telemetry = await telemetryApi.GetOverviewAsync(telemetryRequest.Token).ConfigureAwait(false);
+            var telemetry = clients.Length == 0
+                ? await telemetryApi.GetOverviewAsync(telemetryRequest.Token).ConfigureAwait(false)
+                : await telemetryApi.GetFleetAsync(clients, telemetryRequest.Token).ConfigureAwait(false);
             if (telemetry.Any(summary => summary is null
                 || summary.TenantId <= 0
                 || summary.AgentId == Guid.Empty
@@ -115,27 +120,27 @@ public sealed class ClientPresentationService(
         catch (ReauthRequiredException)
         {
             logger.LogWarning("Gateway telemetry enrichment needs a fresh operator session; rendering the authoritative directory without telemetry.");
-            return [];
+            return null;
         }
         catch (HttpRequestException exception)
         {
             logger.LogWarning(exception, "Gateway telemetry enrichment is unavailable; rendering the authoritative client directory without telemetry.");
-            return [];
+            return null;
         }
         catch (JsonException exception)
         {
             logger.LogWarning(exception, "Gateway telemetry enrichment returned an invalid payload; rendering the authoritative client directory without telemetry.");
-            return [];
+            return null;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning("Gateway telemetry enrichment timed out; rendering the authoritative client directory without telemetry.");
-            return [];
+            return null;
         }
         catch (TimeoutException exception)
         {
             logger.LogWarning(exception, "Gateway telemetry enrichment timed out; rendering the authoritative client directory without telemetry.");
-            return [];
+            return null;
         }
     }
 

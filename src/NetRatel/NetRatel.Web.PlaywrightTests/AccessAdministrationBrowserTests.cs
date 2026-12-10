@@ -37,8 +37,9 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
             throw new InvalidOperationException(string.Join(Environment.NewLine, browserErrors.Concat(host.StartupServerDiagnostics)), error);
         }
         await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Identity & access" })).ToBeVisibleAsync();
-        Assert.Equal(6, await page.Locator(".access-workspace .mud-tab").CountAsync());
-        foreach (var tab in await page.Locator(".access-workspace .mud-tab").AllAsync())
+        var topTabs = page.Locator(".access-workspace-tabs").GetByRole(AriaRole.Tablist).First.GetByRole(AriaRole.Tab);
+        Assert.Equal(6, await topTabs.CountAsync());
+        foreach (var tab in await topTabs.AllAsync())
             await Assertions.Expect(tab).ToBeInViewportAsync();
         Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= window.innerWidth + 1"));
         await CaptureAsync(page, $"access-users-{width}");
@@ -48,6 +49,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.Locator(".access-workspace .mud-tabs-panels").EvaluateAsync("panel => panel.scrollTop = panel.scrollHeight");
         var headerAfter = await workspaceHeader.BoundingBoxAsync();
         Assert.Equal(headerBefore!.Y, headerAfter!.Y, precision: 1);
+        await page.GetByRole(AriaRole.Tab, new() { Name = "OIDC accounts", Exact = true }).ClickAsync();
         var providerUsers = page.GetByTestId("access-oidc-users");
         await Assertions.Expect(providerUsers.GetByText("Example OIDC operator", new() { Exact = true })).ToBeVisibleAsync();
         await Assertions.Expect(providerUsers.GetByText("Provider managed", new() { Exact = true })).ToBeVisibleAsync();
@@ -82,8 +84,10 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         Assert.Equal(new[] { NetRatelPermissions.FlowEdit, NetRatelPermissions.FlowRead }, api.Saved?.Permissions);
 
         await page.GetByRole(AriaRole.Button, new() { Name = "Edit permissions", Exact = true }).ClickAsync();
+        var identityHeight = (await dialog.BoundingBoxAsync())!.Height;
         await dialog.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true }).ClickAsync();
         await Assertions.Expect(dialog.GetByText("3 selected", new() { Exact = true })).ToBeVisibleAsync();
+        Assert.Equal(identityHeight, (await dialog.BoundingBoxAsync())!.Height, precision: 1);
         await CaptureAsync(page, $"access-role-scope-{width}");
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Choose clients", Exact = true }).ClickAsync();
         var picker = page.GetByRole(AriaRole.Dialog).Last;
@@ -92,6 +96,9 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await picker.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
         await dialog.GetByRole(AriaRole.Tab, new() { Name = "Credentials", Exact = true }).ClickAsync();
         await Assertions.Expect(dialog.GetByText("1 selected", new() { Exact = true })).ToBeVisibleAsync();
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Review", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByText("Group assignments · 1 total", new() { Exact = false })).ToBeVisibleAsync();
+        await CaptureAsync(page, $"access-role-review-{width}");
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
 
         await page.GetByRole(AriaRole.Tab, new() { Name = "Groups", Exact = true }).ClickAsync();
@@ -105,6 +112,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
 
         await page.Locator(".access-workspace .mud-tab").GetByText("Users", new() { Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Local accounts", Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Inspect effective access", Exact = true }).First.ClickAsync();
         var inspector = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Effective access", Exact = true });
         await Assertions.Expect(inspector.GetByText("Group inheritance", new() { Exact = true })).ToBeVisibleAsync();
@@ -165,6 +173,8 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
                 [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2, ResourceScope = _scope }]);
 
         public Task<AccessRoleImpactDto?> GetRoleImpactAsync(AccessRoleDto role) => Task.FromResult<AccessRoleImpactDto?>(null);
+        public Task<AccessRoleChangeImpact?> PreviewRoleChangeAsync(AccessRoleDto role, AccessRoleDraftDto draft, CancellationToken ct) =>
+            Task.FromResult<AccessRoleChangeImpact?>(new(role.Revision!.Value, new(0, 0, 0), new(1, 0, 0)));
 
         public Task<AccessResourceOptionPage> SearchResourceOptionsAsync(int tenantId, AccessResourceKind kind, string search, int page, CancellationToken ct)
         {

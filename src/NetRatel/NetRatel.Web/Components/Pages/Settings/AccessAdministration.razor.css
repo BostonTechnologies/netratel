@@ -75,3 +75,16 @@
         text-align: end;
     }
 }
+.access-identity-detail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+}
+
+.access-identity-detail ::deep .mud-typography {
+    grid-column: 1 / -1;
+}
+
+.access-identity-detail code {
+    overflow-wrap: anywhere;
+}

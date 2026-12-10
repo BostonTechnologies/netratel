@@ -153,6 +153,7 @@ public sealed record EffectiveAccessSummaryDto(string? PrincipalId, bool IsInsta
     bool IsResourceScoped = false, bool CanReadFleet = true, bool CanReadSensors = true)
 {
     public bool CanReadMonitoring { get; init; } = true;
+    public NetRatel.Shared.Contracts.Access.WorkspaceReadCapabilities? Workspace { get; init; }
 }
 public sealed record RoleAssignmentDto(string Id, string PrincipalId, string RoleId, string RoleName, int? TenantId, DateTimeOffset CreatedAtUtc)
 {
@@ -171,7 +172,10 @@ public sealed record LocalUserAccessDto(string UserId, string PrincipalId, strin
 public sealed record ExternalPrincipalAccessDto(string PrincipalId, string Issuer, string Subject,
     string? DisplayName = null, string? Email = null)
 {
-    public string Label => DisplayName ?? Email ?? Subject;
+    public string Label => DisplayName ?? PreferredUsername ?? Email ?? "OIDC profile unavailable";
+    public string? PreferredUsername { get; init; }
+    public string? ProviderName { get; init; }
+    public DateTimeOffset? LastSignInAtUtc { get; init; }
     public IReadOnlyList<int> TenantMemberships { get; init; } = [];
 }
 public sealed record LocalAccountActivationDto(string UserId, string Email, string ActivationToken)

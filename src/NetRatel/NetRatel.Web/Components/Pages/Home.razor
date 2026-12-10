@@ -3,7 +3,6 @@
 @implements IAsyncDisposable
 @using NetRatel.Shared.Contracts.Monitoring
 @using NetRatel.Web.Services.Monitoring
-@inject IMonitoringApiService MonitoringApi
 @inject IOperationsDashboardApiService DashboardApi
 @inject IJSRuntime JS
 
@@ -17,13 +16,16 @@
             @foreach (var tenant in _tenants) { <MudSelectItem T="int" Value="@tenant.TenantId">@tenant.Name</MudSelectItem> }
         </MudSelect>
         <div class="dashboard-toolbar-actions">
-            <MudButton Size="Size.Small" Href="@MonitoringLink()" StartIcon="@Icons.Material.Filled.MonitorHeart" Disabled="@(_tenantId == 0)">Monitoring</MudButton>
+            @if (_snapshot?.CanReadAlerts == true)
+            {
+                <MudButton Size="Size.Small" Href="@MonitoringLink()" StartIcon="@Icons.Material.Filled.MonitorHeart">Monitoring</MudButton>
+            }
             <MudTooltip Text="Refresh dashboard"><MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="RefreshAsync" Disabled="@_loading" aria-label="Refresh dashboard" /></MudTooltip>
         </div>
     </header>
     @if (_loading) { <MudProgressLinear Indeterminate="true" Class="dashboard-loading" aria-label="Loading dashboard" /> }
     @if (_tenantError is not null) { <MudAlert Severity="Severity.Error" Dense="true">@_tenantError <MudButton Size="Size.Small" OnClick="LoadTenantsAsync">Retry</MudButton></MudAlert> }
-    @if (!_loading && _tenantError is null && _tenants.Count == 0) { <MudAlert Severity="Severity.Info" Dense="true">No tenant with monitoring access is available.</MudAlert> }
+    @if (!_loading && _tenantError is null && _tenants.Count == 0) { <MudAlert Severity="Severity.Info" Dense="true">No tenant with dashboard access is available.</MudAlert> }
     @if (_tenantId > 0)
     {
         @if (_dashboardError is not null)
@@ -33,15 +35,24 @@
                 <MudButton Size="Size.Small" OnClick="RefreshAsync" Disabled="@_loading">Retry</MudButton>
             </MudAlert>
         }
-        <div class="dashboard-metrics" aria-label="Tenant operations counts">
+        <div class="dashboard-metrics" aria-label="Operations counts">
+            @if (_snapshot?.CanReadClients == true)
+            {
             <a class="dashboard-metric-link" href="@ClientsLink("online")" aria-label="View online clients" data-testid="dashboard-online-clients">
                 <MudPaper Outlined="true" Class="dashboard-metric"><div><MudText Typo="Typo.caption">Online clients</MudText><MudText Typo="Typo.h5" Color="Color.Success">@Count(_snapshot?.OnlineClients)</MudText></div><MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" /></MudPaper>
             </a>
             <a class="dashboard-metric-link" href="@ClientsLink("offline")" aria-label="View offline clients" data-testid="dashboard-offline-clients">
                 <MudPaper Outlined="true" Class="dashboard-metric"><div><MudText Typo="Typo.caption">Offline clients</MudText><MudText Typo="Typo.h5">@Count(_snapshot?.OfflineClients)</MudText></div><MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" /></MudPaper>
             </a>
-            <MudPaper Outlined="true" Class="dashboard-metric"><MudText Typo="Typo.caption">Clients with firing alerts</MudText><MudText Typo="Typo.h5" Color="Color.Warning">@Count(_snapshot?.FiringClients)</MudText></MudPaper>
-            <MudPaper Outlined="true" Class="dashboard-metric"><MudText Typo="Typo.caption">Active alert occurrences</MudText><MudText Typo="Typo.h5" Color="Color.Error">@Count(_snapshot?.ActiveOccurrences)</MudText></MudPaper>
+            }
+            @if (_snapshot is { CanReadAlerts: true } alertCounts)
+            {
+                @if (alertCounts.CanReadClients)
+                {
+                    <MudPaper Outlined="true" Class="dashboard-metric"><MudText Typo="Typo.caption">Clients with firing alerts</MudText><MudText Typo="Typo.h5" Color="Color.Warning">@Count(alertCounts.FiringClients)</MudText></MudPaper>
+                }
+                <MudPaper Outlined="true" Class="dashboard-metric"><MudText Typo="Typo.caption">Active alert occurrences</MudText><MudText Typo="Typo.h5" Color="Color.Error">@Count(alertCounts.ActiveOccurrences)</MudText></MudPaper>
+            }
             @if (_snapshot?.FailedIncidentDeliveries is { } deliveries)
             {
                 <a class="dashboard-metric-link" href="@($"/flows/incident-deliveries?tenantId={_tenantId}")" data-testid="dashboard-failed-incident-deliveries">
@@ -57,19 +68,21 @@
             }
         </div>
         <div class="dashboard-sections">
+        @if (_snapshot is { CanReadAlerts: true } snapshot)
+        {
         <MudPaper Outlined="true" Class="dashboard-panel">
             <div class="dashboard-section-heading">
-                <MudText Typo="Typo.h6">Clients with active alerts</MudText>
+                <MudText Typo="Typo.h6">@(snapshot.CanReadClients ? "Clients with active alerts" : "Active alerts")</MudText>
                 <MudButton Size="Size.Small" Href="@MonitoringLink()" EndIcon="@Icons.Material.Filled.ArrowForward">View monitoring</MudButton>
             </div>
-            @if (_snapshot is { } snapshot)
-            {
                 <div class="dashboard-state-counts">
                     <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">Pending @snapshot.PendingSeries</MudChip>
                     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Unknown @snapshot.UnknownSeries</MudChip>
                     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Suppressed @snapshot.SuppressedOccurrences</MudChip>
-                    <MudText Typo="Typo.caption">Tenant totals · acknowledged alerts remain active</MudText>
+                    <MudText Typo="Typo.caption">Authorized alerts · acknowledged alerts remain active</MudText>
                 </div>
+                @if (snapshot.CanReadClients)
+                {
                 <MudTable T="OperationsAlertClientDto" Items="@snapshot.Clients" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Elevation="0" Class="dashboard-table" data-testid="dashboard-alert-table">
                     <HeaderContent><MudTh>Client / host / reported IP</MudTh><MudTh>Highest severity</MudTh><MudTh>Active</MudTh><MudTh>Acknowledgement</MudTh><MudTh>State</MudTh><MudTh>Actions</MudTh></HeaderContent>
                     <RowTemplate>
@@ -87,15 +100,29 @@
                         </MudTd>
                         <MudTd DataLabel="Actions"><div class="dashboard-row-actions"><MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.NotificationsActive" Href="@MonitoringLink(context.AgentId)">Alerts</MudButton><MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Computer" Href="@ClientLink(context.AgentId)">Client</MudButton></div></MudTd>
                     </RowTemplate>
-                    <NoRecordsContent><MudText Typo="Typo.body2" Class="pa-4" data-testid="dashboard-no-alerts">No active alert occurrences in this tenant.</MudText></NoRecordsContent>
+                    <NoRecordsContent><MudText Typo="Typo.body2" Class="pa-4" data-testid="dashboard-no-alerts">No visible clients with active alerts.</MudText></NoRecordsContent>
                 </MudTable>
                 <footer class="dashboard-table-footer">
                     <MudText Typo="Typo.caption">@PageRange(snapshot) · updated @FormatTime(snapshot.GeneratedAtUtc)</MudText>
                     <div><MudTooltip Text="Previous clients"><MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Disabled="@(_loading || snapshot.Page == 0)" OnClick="PreviousPageAsync" aria-label="Previous alerting clients" /></MudTooltip><MudTooltip Text="Next clients"><MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Disabled="@(_loading || (long)(snapshot.Page + 1) * snapshot.PageSize >= snapshot.AlertingClients)" OnClick="NextPageAsync" aria-label="Next alerting clients" /></MudTooltip></div>
                 </footer>
-            }
-            else if (!_loading) { <MudText Typo="Typo.body2" Class="pa-3">Alert counts and clients are unavailable.</MudText> }
+                }
+                @if (snapshot.SensorAlerts.Count > 0)
+                {
+                    <div class="pa-4">
+                        <MudText Typo="Typo.subtitle2">Active sensor alerts</MudText>
+                        <ul>
+                            @foreach (var sensor in snapshot.SensorAlerts)
+                            {
+                                <li><MudLink Href="@($"/monitoring?tenantId={_tenantId}&alert={sensor.OccurrenceId:D}")">@sensor.Name</MudLink> · @sensor.Severity</li>
+                            }
+                        </ul>
+                    </div>
+                }
         </MudPaper>
+        }
+        @if (_snapshot?.CanReadJobs == true && !_jobsDenied)
+        {
         <MudPaper Outlined="true" Class="dashboard-panel dashboard-jobs">
             <div class="dashboard-section-heading"><MudText Typo="Typo.h6">Recent job runs</MudText><MudButton Size="Size.Small" Href="/jobs" EndIcon="@Icons.Material.Filled.ArrowForward">View jobs</MudButton></div>
             @if (_jobsError is not null) { <MudAlert Severity="Severity.Warning" Dense="true" data-testid="dashboard-jobs-error">@_jobsError @if (_jobsUpdatedAtUtc is { } jobsUpdated) { <span>Showing the update from @FormatTime(jobsUpdated).</span> }</MudAlert> }
@@ -108,6 +135,7 @@
                 </MudTable>
             }
         </MudPaper>
+        }
         </div>
     }
 </MudContainer>
@@ -125,6 +153,7 @@
     private string? _tenantError;
     private string? _dashboardError;
     private string? _jobsError;
+    private bool _jobsDenied;
     private CancellationTokenSource? _request;
     private IJSObjectReference? _timeModule;
     private TimeZoneInfo _timeZone = TimeZoneInfo.Utc;
@@ -156,7 +185,7 @@
         _tenantError = null;
         try
         {
-            _tenants = await MonitoringApi.GetTenantsAsync();
+            _tenants = await DashboardApi.GetTenantsAsync();
             var selected = _tenants.FirstOrDefault(tenant => tenant.TenantId == (_tenantId > 0 ? _tenantId : InitialTenantId)) ?? _tenants.FirstOrDefault();
             if (selected is not null) await ChangeTenantAsync(selected.TenantId);
         }
@@ -171,7 +200,7 @@
         {
             _request?.Cancel();
             _tenantId = tenantId; _page = 0; _snapshot = null; _recentRuns = null; _jobsUpdatedAtUtc = null;
-            _dashboardError = null; _jobsError = null;
+            _dashboardError = null; _jobsError = null; _jobsDenied = false;
         }
         await RefreshAsync();
     }
@@ -185,20 +214,42 @@
         var tenantId = _tenantId;
         var page = _page;
         _loading = true;
-        await Task.WhenAll(LoadSummaryAsync(tenantId, page, request.Token), LoadJobsAsync(tenantId, request.Token));
+        var loaded = await LoadSummaryAsync(tenantId, page, request.Token);
+        if (loaded && !request.IsCancellationRequested && _snapshot?.CanReadJobs == true)
+            await LoadJobsAsync(tenantId, request.Token);
+        else if (loaded && !request.IsCancellationRequested)
+        {
+            _recentRuns = null; _jobsError = null; _jobsUpdatedAtUtc = null;
+        }
         if (ReferenceEquals(request, _request)) _loading = false;
     }
 
-    private async Task LoadSummaryAsync(int tenantId, int page, CancellationToken token)
+    private async Task<bool> LoadSummaryAsync(int tenantId, int page, CancellationToken token)
     {
         try
         {
             var snapshot = await DashboardApi.GetAsync(tenantId, page, token);
-            if (!token.IsCancellationRequested && _tenantId == tenantId) { _snapshot = snapshot; _dashboardError = null; }
+            if (token.IsCancellationRequested || _tenantId != tenantId) return false;
+            _snapshot = snapshot;
+            _dashboardError = null;
+            _jobsDenied = false;
+            return true;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
         catch (HttpRequestException exception)
-        { if (!token.IsCancellationRequested && _tenantId == tenantId) _dashboardError = exception.Message; }
+        {
+            if (!token.IsCancellationRequested && _tenantId == tenantId)
+            {
+                _dashboardError = exception.Message;
+                if (exception.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+                {
+                    _snapshot = null;
+                    _recentRuns = null;
+                    _jobsUpdatedAtUtc = null;
+                }
+            }
+            return false;
+        }
     }
 
     private async Task LoadJobsAsync(int tenantId, CancellationToken token)
@@ -211,10 +262,10 @@
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (HttpRequestException exception)
         {
-            if (!token.IsCancellationRequested && _tenantId == tenantId)
-                _jobsError = exception.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
-                    ? "You do not have permission to view recent jobs in this tenant."
-                    : "Recent jobs are unavailable. Refresh to try again.";
+            if (token.IsCancellationRequested || _tenantId != tenantId) return;
+            _jobsDenied = exception.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden;
+            if (_jobsDenied) { _recentRuns = null; _jobsUpdatedAtUtc = null; }
+            else _jobsError = "Recent jobs are unavailable. Refresh to try again.";
         }
     }
 

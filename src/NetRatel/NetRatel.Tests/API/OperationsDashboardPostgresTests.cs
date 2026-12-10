@@ -11,6 +11,7 @@ using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Tests.Infrastructure;
 using Xunit;
 
@@ -67,7 +68,8 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
             (await ownership.CommitAsync(reservation, new(reservation.Owner, 1, admissionAt), default)).Disposition.Should().Be(OwnershipDisposition.Accepted);
         }
         clock.Advance(TimeSpan.FromMinutes(2));
-        var service = new OperationsDashboardService(new TenantAuthorizer(), provider.GetRequiredService<IServiceScopeFactory>(), clock);
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        var service = new OperationsDashboardService(new JobsAccess(), scopes, clock);
         var first = await service.ReadAsync(1, 0, 25, new(), default);
         var second = await service.ReadAsync(1, 1, 25, new(), default);
         first.OnlineClients.Should().Be(2); first.OfflineClients.Should().Be(28);
@@ -95,6 +97,20 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         grouped.Clients.Should().NotContain(client => client.AgentId == Guid.Empty);
         grouped.Clients.Single(client => client.AgentId == ids[0]).ActiveOccurrences.Should().Be(3);
         grouped.Clients.Single(client => client.AgentId == ids[29]).ActiveOccurrences.Should().Be(1);
+        var scoped = await new OperationsDashboardService(new ScopedAccess(ids[..3]), scopes, clock).ReadAsync(1, 0, 2, new(), default);
+        scoped.OnlineClients.Should().Be(2);
+        scoped.OfflineClients.Should().Be(1);
+        scoped.ActiveOccurrences.Should().Be(5);
+        scoped.FiringClients.Should().Be(3);
+        scoped.AlertingClients.Should().Be(3);
+        scoped.Clients.Should().HaveCount(2).And.OnlyContain(row => ids.Take(3).Contains(row.AgentId));
+        scoped.Clients.Single(row => row.AgentId == ids[0]).ActiveOccurrences.Should().Be(3);
+        scoped.CanReadJobs.Should().BeFalse();
+        var clientOnly = await new OperationsDashboardService(new ScopedAccess(ids[..3], alerts: false), scopes, clock)
+            .ReadAsync(1, 0, 25, new(), default);
+        clientOnly.CanReadClients.Should().BeTrue();
+        clientOnly.CanReadAlerts.Should().BeFalse();
+        clientOnly.Clients.Should().BeEmpty();
         var jobs = await new OperationsRecentJobsService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>()).ReadAsync(1, new(), default);
         jobs.Should().HaveCount(6); jobs.Select(job => job.RunId).Should().Equal(8, 7, 6, 5, 4, 3);
         jobs.Should().OnlyContain(job => job.JobName == "Inventory" && job.ClientIdentity!.DisplayName == "Client 0");
@@ -135,7 +151,7 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
     public async Task Unauthorized_tenant_and_unbounded_page_are_rejected_before_database_access()
     {
         using var provider = new ServiceCollection().BuildServiceProvider();
-        var service = new OperationsDashboardService(new TenantAuthorizer(), provider.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System);
+        var service = new OperationsDashboardService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System);
         var denied = await Assert.ThrowsAsync<MonitoringApiException>(() => service.ReadAsync(2, 0, 25, new(), default));
         denied.StatusCode.Should().Be(403);
         var invalid = await Assert.ThrowsAsync<MonitoringApiException>(() => service.ReadAsync(1, 0, 51, new(), default));
@@ -174,16 +190,23 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         public void Advance(TimeSpan elapsed) => _now += elapsed;
     }
 
-    private sealed class TenantAuthorizer : IMonitoringResourceAuthorizer
+    private sealed class ScopedAccess(Guid[] clients, bool alerts = true) : IEffectiveAccessService
     {
-        public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, MonitoringResource resource, CancellationToken cancellationToken) =>
-            Task.FromResult(resource.TenantId == 1 && permission == NetRatelPermissions.MonitoringRead);
+        public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken ct = default) =>
+            Task.FromResult(false);
+        public Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,
+            AccessResourceKind kind, CancellationToken ct = default) =>
+            Task.FromResult<Guid[]?>(tenantId == 1 && kind == AccessResourceKind.Client &&
+                (permission == NetRatelPermissions.ClientRead || alerts && permission == NetRatelPermissions.AlertRead) ? clients : []);
+        public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ReconcileBuiltInRolesAsync(CancellationToken ct = default) => Task.CompletedTask;
     }
 
     private sealed class JobsAccess : IEffectiveAccessService
     {
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(tenantId == 1 && permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement);
+            Task.FromResult(tenantId == 1 && permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement or NetRatelPermissions.ClientRead);
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;

@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Services.AgentDirectory;
 using NetRatel.API.Security.Authorization;
+using NetRatel.API.Services.Search;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared;
@@ -30,6 +32,11 @@ public static partial class GlobalSearchEndpoints
         // building their database query; an Operator claim is deliberately
         // not used as a substitute for tenant-scoped visibility.
         var group = app.MapGroup("/api/v1/global-search").WithTags("Global Search").RequireAuthorization("InteractiveAccount");
+        group.MapGet("/capabilities", async (HttpContext http, IEffectiveAccessService access, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await WorkspaceReadCapabilityService.ReadAsync(http.User, access, ct).ConfigureAwait(false));
+        }).Produces<WorkspaceReadCapabilities>();
         group.MapGet("/tenants", SearchTenantsAsync);
         group.MapGet("/scripts", SearchScriptsAsync);
         group.MapGet("/jobs", SearchJobsAsync);
@@ -194,10 +201,11 @@ public static partial class GlobalSearchEndpoints
         var take = NormalizePageSize(pageSize);
         var tenantIds = await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.JobManagement, ct)
             .ConfigureAwait(false);
+        var readers = tenantIds is null ? [] : await access.GetAuthorizedTenantIdsAsync(principal, NetRatelPermissions.JobRead, ct).ConfigureAwait(false);
         commandMetrics.Reset();
         var started = Stopwatch.GetTimestamp();
         var queryStarted = Stopwatch.GetTimestamp();
-        var rows = await BuildJobQuery(db, term, tenantIds)
+        var rows = await BuildJobQuery(db, term, tenantIds, readers)
             .Take(take)
             .ToListAsync(ct)
             .ConfigureAwait(false);
@@ -270,14 +278,19 @@ public static partial class GlobalSearchEndpoints
     internal static IQueryable<AgentDirectoryRow> BuildAgentQuery(OrchestratorDbContext db, string? term, int[]? tenantIds = null) =>
         AgentDirectorySearch.Query(db, term, tenantIds);
 
-    internal static IQueryable<JobSearchRow> BuildJobQuery(OrchestratorDbContext db, string? term, int[]? tenantIds = null)
+    internal static IQueryable<JobSearchRow> BuildJobQuery(OrchestratorDbContext db, string? term, int[]? tenantIds = null) =>
+        BuildJobQuery(db, term, tenantIds, []);
+
+    private static IQueryable<JobSearchRow> BuildJobQuery(OrchestratorDbContext db, string? term, int[]? tenantIds, int[]? readers)
     {
         var matchingAgents = AgentDirectorySearch.MatchingAgents(db, term);
         var matchingTenantIds = MatchingTenantIds(db, term);
         var jobs = db.Jobs.AsNoTracking();
         if (tenantIds is not null)
         {
-            jobs = jobs.Where(job => job.TenantId.HasValue && tenantIds.Contains(job.TenantId.Value));
+            var canonical = NetRatel.API.Endpoints.JobEndpoints.CanonicalJobs(db);
+            jobs = jobs.Where(job => job.TenantId.HasValue && (tenantIds.Contains(job.TenantId.Value) ||
+                (readers == null || readers.Contains(job.TenantId.Value)) && canonical.Any(candidate => candidate.Id == job.Id)));
         }
         if (term is not null)
         {
