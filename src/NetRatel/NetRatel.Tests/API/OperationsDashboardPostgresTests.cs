@@ -156,24 +156,31 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             await db.Database.MigrateAsync();
+            db.Tenants.AddRange(new Tenant { Id = 1, Name = "Owned tenant" }, new Tenant { Id = 2, Name = "Other tenant" });
             db.Jobs.AddRange(
                 new JobDefinition { Id = 1, TenantId = 1, Name = "Retained inventory", CreatedAtUtc = now, UpdatedAtUtc = now },
-                new JobDefinition { Id = 2, TenantId = 2, Name = "Private other tenant job", CreatedAtUtc = now, UpdatedAtUtc = now });
+                new JobDefinition { Id = 2, TenantId = 2, Name = "Private other tenant job", CreatedAtUtc = now, UpdatedAtUtc = now },
+                new JobDefinition { Id = 3, TenantId = 1, Name = "Current inventory", CreatedAtUtc = now, UpdatedAtUtc = now });
             db.JobRuns.AddRange(
                 new JobRunRecord { Id = 1, JobId = 1, TenantId = 1, CreatedAtUtc = now, Status = 2 },
                 new JobRunRecord { Id = 2, JobId = 2, TenantId = 1, CreatedAtUtc = now.AddSeconds(1), Status = 2 },
                 new JobRunRecord { Id = 3, JobId = 1, TenantId = 2, CreatedAtUtc = now.AddSeconds(2), Status = 2 },
                 new JobRunRecord { Id = 4, JobId = 1, TenantId = 1, ParentRunId = 1,
-                    AgentId = Guid.NewGuid(), CreatedAtUtc = now.AddSeconds(3), Status = 2 });
+                    AgentId = Guid.NewGuid(), CreatedAtUtc = now.AddSeconds(3), Status = 2 },
+                new JobRunRecord { Id = 5, JobId = 3, TenantId = 1, CreatedAtUtc = now.AddSeconds(4), Status = 2 });
             await db.SaveChangesAsync();
             (await new JobDefinitionService(db).DeleteAsync(1)).Should().NotBeNull();
         }
 
         var rows = await new OperationsRecentJobsService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>())
             .ReadAsync(1, new(), default);
-        rows.Select(row => row.RunId).Should().Equal(2, 1);
+        rows.Select(row => row.RunId).Should().Equal(5, 2, 1);
         rows.Single(row => row.RunId == 1).JobName.Should().Be("Retained inventory");
         rows.Single(row => row.RunId == 2).JobName.Should().Be("Job unavailable");
+
+        var reader = await new OperationsRecentJobsService(new JobsAccess(canManage: false), provider.GetRequiredService<IServiceScopeFactory>())
+            .ReadAsync(1, new(), default);
+        reader.Should().ContainSingle().Which.JobName.Should().Be("Current inventory");
     }
 
     [Fact]
@@ -188,6 +195,7 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         var jobs = new OperationsRecentJobsService(new JobsAccess(), provider.GetRequiredService<IServiceScopeFactory>());
         var jobsDenied = await Assert.ThrowsAsync<MonitoringApiException>(() => jobs.ReadAsync(2, new(), default));
         jobsDenied.StatusCode.Should().Be(403);
+        (await Assert.ThrowsAsync<MonitoringApiException>(() => jobs.ReadAsync(0, new(), default))).StatusCode.Should().Be(400);
     }
 
     private static MonitoringSeriesRecord Series(int tenantId, Guid agentId, DateTimeOffset now,
@@ -238,10 +246,12 @@ public sealed class OperationsDashboardPostgresTests(PostgreSqlPersistenceFixtur
         public Task ReconcileBuiltInRolesAsync(CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class JobsAccess : IEffectiveAccessService
+    private sealed class JobsAccess(bool canManage = true) : IEffectiveAccessService
     {
         public Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(tenantId == 1 && permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement or NetRatelPermissions.ClientRead);
+            Task.FromResult(tenantId == 1 && (canManage
+                ? permission is NetRatelPermissions.MonitoringRead or NetRatelPermissions.JobManagement or NetRatelPermissions.ClientRead
+                : permission == NetRatelPermissions.JobRead));
         public Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<int[]?> GetAuthorizedTenantIdsAsync(ClaimsPrincipal principal, string permission, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task ReconcileBuiltInRolesAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;

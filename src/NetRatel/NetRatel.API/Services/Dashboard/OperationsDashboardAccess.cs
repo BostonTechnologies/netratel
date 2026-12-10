@@ -20,11 +20,18 @@ internal sealed record OperationsDashboardAccess(Guid[]? Fleet, MonitoringResour
             AccessResourceKind.Client, ct).ConfigureAwait(false);
         var monitoring = await access.AuthorizeAsync(user, NetRatelPermissions.MonitoringRead, tenantId, ct).ConfigureAwait(false);
         var alerts = await MonitoringAlertAccess.ForTenantAsync(access, user, tenantId, NetRatelPermissions.AlertRead, ct).ConfigureAwait(false);
-        var managesJobs = await access.AuthorizeAsync(user, NetRatelPermissions.JobManagement, tenantId, ct).ConfigureAwait(false);
-        var jobs = managesJobs || await access.AuthorizeAsync(user, NetRatelPermissions.JobRead, tenantId, ct).ConfigureAwait(false);
+        var (jobs, managesJobs) = await ReadJobPermissionsAsync(access, user, tenantId, ct).ConfigureAwait(false);
         var deliveries = await access.AuthorizeAsync(user, NetRatelPermissions.FlowRead, tenantId, ct).ConfigureAwait(false) &&
             (monitoring || managesJobs || await access.AuthorizeAsync(user, NetRatelPermissions.ScriptExecute, tenantId, ct).ConfigureAwait(false));
         return new(fleet, alerts, monitoring, jobs, deliveries);
+    }
+
+    public static async Task<(bool CanRead, bool CanManage)> ReadJobPermissionsAsync(IEffectiveAccessService access,
+        ClaimsPrincipal user, int tenantId, CancellationToken ct)
+    {
+        var canManage = await access.AuthorizeAsync(user, NetRatelPermissions.JobManagement, tenantId, ct).ConfigureAwait(false);
+        var canRead = canManage || await access.AuthorizeAsync(user, NetRatelPermissions.JobRead, tenantId, ct).ConfigureAwait(false);
+        return (canRead, canManage);
     }
 
     public static async Task<int[]?> TenantIdsAsync(IEffectiveAccessService access, ClaimsPrincipal user, CancellationToken ct)

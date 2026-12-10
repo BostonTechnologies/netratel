@@ -14,10 +14,9 @@ public sealed class OperationsRecentJobsService(IEffectiveAccessService access, 
 {
     public async Task<ImmutableArray<OperationsRecentJobDto>> ReadAsync(int tenantId, ClaimsPrincipal user, CancellationToken cancellationToken)
     {
-        if (tenantId <= 0) throw new MonitoringApiException(400, "invalid_dashboard_tenant");
-        var manages = await access.AuthorizeAsync(user, NetRatelPermissions.JobManagement, tenantId, cancellationToken).ConfigureAwait(false);
-        if (!manages && !await access.AuthorizeAsync(user, NetRatelPermissions.JobRead, tenantId, cancellationToken).ConfigureAwait(false))
-            throw new MonitoringApiException(403, "job_permission_required");
+        ValidateTenant(tenantId);
+        var (canRead, manages) = await OperationsDashboardAccess.ReadJobPermissionsAsync(access, user, tenantId, cancellationToken).ConfigureAwait(false);
+        if (!canRead) throw new MonitoringApiException(403, "job_permission_required");
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         var canonical = NetRatel.API.Endpoints.JobEndpoints.CanonicalJobs(db);
@@ -39,5 +38,10 @@ public sealed class OperationsRecentJobsService(IEffectiveAccessService access, 
         return rows.Select(row => new OperationsRecentJobDto(row.Id, row.JobId, row.JobName,
             row.AgentId is { } agentId ? identities.GetValueOrDefault(agentId) : null,
             (JobRunStatusDto)row.Status, row.StartedAtUtc)).ToImmutableArray();
+    }
+
+    private static void ValidateTenant(int tenantId)
+    {
+        if (tenantId <= 0) throw new MonitoringApiException(400, "invalid_dashboard_tenant");
     }
 }
