@@ -548,25 +548,54 @@ or domain account by name or SID.
 The setting is saved with the protected Windows service configuration. The
 Client updates its Remote Support connection and publishes eligibility for
 matching logons. Managed access requires both the saved designation and the
-enrollment below. To remove the Windows designation, run
+enrollment below. Verify the saved SID from the same elevated PowerShell window
+and compare it with the designated account's `whoami /user` output.
+
+```powershell
+Get-ItemPropertyValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\NetRatel.Client' -Name ManagedDesktopAccountSid
+```
+
+To remove the Windows designation, run
 `.\NetRatel.Client.exe --managed-desktop-account --clear` from the same elevated
 PowerShell window.
 
-In Fleet, open Remote Support for that workstation and open its support settings.
-Sign in as an instance administrator through OIDC with recent MFA. Select the
-approved active Windows logon, enter the customer approval record reference and
-set the expiry and permitted operations. Sign-out or a change of Client service
-instance requires a new enrollment for the next logon. Revoking enrollment ends
-the associated managed view.
+Sign in to the designated Windows account on the normal desktop. In Fleet, open
+**Remote Support → Open Remote Support settings → Managed desktop enrollment**
+for that Client. Sign in to NetRatel as an instance administrator through OIDC
+with recent MFA. Select the approved active Windows logon, enter the customer
+approval record reference, and select an expiry up to seven days. Enable keyboard
+and mouse and additional displays only when the customer approves those scopes.
+Save the enrollment and verify its expiration and approval reference in the same
+panel. Keep credentials out of the approval reference and support reason.
 
-An operator needs `remote-support.managed-desktop` for viewing and
+The approval is bound to the tenant, enrolled Client ID and designated Windows
+account SID. While it is current, a normal sign-in by the same account after a
+reboot permits a new request with a fresh grant. A different account, disabled
+Client, signed-out Client, or ambiguous matching logons blocks admission. The
+administrator must approve any replacement account. Older logon-bound approvals
+require a fresh enrollment with an account-aware Client, Web and API for reboot
+continuity.
+
+Review or renew a current approval from the same panel. Renewal records a fresh
+revision and ends sessions on the previous revision. Choose **Revoke enrollment**
+to end associated managed access and prevent new grants. In an emergency, an
+elevated administrator on the device can also clear the Windows account
+designation. Use both steps when retiring a dedicated device. After rollback to
+a Client without account enrollment support, approve the current logon again
+before attempting managed access with the older Client and API.
+
+An operator needs exact-Client `remote-support.access`, plus
+`remote-support.managed-desktop` for viewing and
 `remote-support.managed-desktop-control` for keyboard and mouse, and the
 enrollment must allow control. The trusted OIDC identity must have the
 `mfa` authentication method and an `auth_time` within the last five minutes.
 Choose **Managed desktop** in Fleet and enter the support reason. The helper
 shows the managed sharing indicator with local Stop before capturing. Opening
 or renewing the view checks the current enrolled logon and active operator.
-Windows secure desktop remains outside this mode.
+Windows secure desktop remains outside this mode. Managed grants last up to
+five minutes and end sooner on enrollment expiry, loss of current MFA or
+authorization, or a changed logon. Use **End remote support** to release the
+reservation or the local **Stop** control to end sharing on the workstation.
 
 This mode uses an existing interactive logon on an enrolled dedicated
 workstation. Managed sign-in after reboot requires a separately authorized

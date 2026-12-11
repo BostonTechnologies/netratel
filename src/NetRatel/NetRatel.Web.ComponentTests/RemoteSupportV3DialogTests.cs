@@ -197,6 +197,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.Equal(RemoteSupportV3AccessMode.ManagedDesktop, request.AccessMode);
         Assert.Equal(8, request.WindowsSessionId);
         Assert.Equal(12, request.InventoryGeneration);
+        Assert.Equal(new string('A', 64), request.ExpectedLogonFingerprint);
     }
 
     [Fact]
@@ -287,6 +288,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                     CanManagePolicy = state.IsAdministrator,
                     ManagedDesktop = state.ManagedDesktop ? new(8, "Enrolled fixture logon") : null,
                     ManagedDesktopInventoryGeneration = state.ManagedDesktop ? 12 : 0,
+                    ManagedDesktopLogonFingerprint = state.ManagedDesktop ? new string('A', 64) : null,
                     UnavailableModes = state.IsAdministrator
                         ? [
                             new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable),

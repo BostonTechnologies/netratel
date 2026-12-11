@@ -48,6 +48,8 @@ message RemoteSupportV3WindowsTarget {
   string logon_fingerprint = 2;
   string label = 3;
   bool managed_desktop_eligible = 4;
+  // Set only for the configured account after checking the actual Windows token.
+  string managed_desktop_account_fingerprint = 5;
 }
 
 enum RemoteSupportV3AgentStage {
@@ -105,6 +107,7 @@ message RemoteSupportV3ConsentRequest {
   uint32 lifetime_seconds = 8;
   bool input_available = 9;
   string managed_desktop_enrollment_id = 10;
+  bool managed_desktop_all_displays = 11;
 }
 
 message RemoteSupportV3MediaGrant {

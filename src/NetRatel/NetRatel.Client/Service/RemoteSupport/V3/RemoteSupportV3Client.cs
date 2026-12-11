@@ -330,7 +330,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
 
         await WindowsSupportViewPipe.WriteRequestAsync(pipe, new(target.SessionId, target.Label, request.OperatorName,
             request.Organization, request.Reason, consentSeconds, lifetimeSeconds, request.InputAvailable,
-            view.ManagedDesktopEnrollmentId), consent.Token).ConfigureAwait(false);
+            view.ManagedDesktopEnrollmentId, request.ManagedDesktopAllDisplays), consent.Token).ConfigureAwait(false);
         var reply = new byte[1];
         await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
         switch ((LocalViewReply)reply[0])

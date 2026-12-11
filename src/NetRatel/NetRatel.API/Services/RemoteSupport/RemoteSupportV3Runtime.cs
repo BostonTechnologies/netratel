@@ -79,7 +79,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             {
                 if (!edge.ManagedDesktop || !target.ManagedDesktopEligible) return new(RemoteSupportV3Disposition.Rejected);
                 enrolled = await admission.GetManagedDesktopEnrollmentAsync(login, edge.Client, control: false, ct).ConfigureAwait(false);
-                if (enrolled is null || !enrolled.Matches(enrolled.Id, selected, clock.GetUtcNow()))
+                if (enrolled is null || inventory.FindManagedTarget(enrolled) != target ||
+                    (enrolled.AccountFingerprint is not null && request.ExpectedLogonFingerprint != target.LogonFingerprint))
                     return new(RemoteSupportV3Disposition.Rejected);
             }
             else if (request.AccessMode != RemoteSupportV3AccessMode.Attended ||
@@ -95,7 +96,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                     var session = current.Session;
                     return current.Edge == edge && current.ViewerInstance == request.ViewerInstance &&
                         session.OpenRequestId == request.RequestId && session.Operator == login.Operator &&
-                        session.Target.WindowsSessionId == request.WindowsSessionId && session.Reason == request.Reason &&
+                        session.Target == selected && session.Reason == request.Reason &&
                         session.ManagedDesktopEnrollmentId == enrolled?.Id
                         ? new(RemoteSupportV3Disposition.Duplicate, await authority.GetAsync(session.Key, login.Operator, ct).ConfigureAwait(false))
                         : new(RemoteSupportV3Disposition.TargetBusy);
@@ -108,7 +109,11 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                 return new(RemoteSupportV3Disposition.CapacityReached);
             }
             var result = await authority.OpenAsync(new(edge.Client.TenantId, edge.Client.AgentId, request.RequestId, login.Operator,
-                edge.Agent, selected, request.Reason) { ManagedDesktopEnrollmentId = enrolled?.Id }, ct).ConfigureAwait(false);
+                edge.Agent, selected, request.Reason)
+            {
+                ManagedDesktopEnrollmentId = enrolled?.Id,
+                ManagedDesktopAccountFingerprint = enrolled is null ? null : target.ManagedDesktopAccountFingerprint
+            }, ct).ConfigureAwait(false);
             if (result.Disposition == RemoteSupportV3Disposition.CapacityReached) RecordViewCapacity();
             if (result is not { Disposition: RemoteSupportV3Disposition.Applied, Session: { } opened })
                 return result;
@@ -122,7 +127,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                 Organization = organization,
                 Reason = request.Reason,
                 InputAvailable = edge.AttendedInput && (enrolled is null || enrolled.AllowControl),
-                ManagedDesktopEnrollmentId = enrolled?.Id.ToString("D") ?? string.Empty
+                ManagedDesktopEnrollmentId = enrolled?.Id.ToString("D") ?? string.Empty,
+                ManagedDesktopAllDisplays = enrolled?.AllowAllDisplays == true
             };
             var view = new RemoteSupportV3LocalView(opened, edge, consent, request.ViewerInstance, clock);
             bool added;
@@ -389,6 +395,8 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
         if (received.Generation <= 0 || received.Targets.Count > RemoteSupportV3Protocol.MaximumTargets ||
             received.Targets.Any(target => target.SessionId <= 0 ||
                 !RemoteSupportV3Protocol.ValidFingerprint(target.LogonFingerprint) ||
+                (target.ManagedDesktopAccountFingerprint.Length != 0 && (!ManagedDesktop || !target.ManagedDesktopEligible ||
+                    !RemoteSupportV3Protocol.ValidFingerprint(target.ManagedDesktopAccountFingerprint))) ||
                 !RemoteSupportV3Protocol.ValidText(target.Label, RemoteSupportV3Protocol.MaximumLabelLength)) ||
             received.Targets.Select(target => target.SessionId).Distinct().Count() != received.Targets.Count)
             return false;
@@ -406,6 +414,19 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
 internal sealed record RemoteSupportV3Inventory(long Generation, RemoteSupportV3WindowsTarget[] Targets, long Updated)
 {
     public bool IsFresh(long now, TimeProvider clock) => clock.GetElapsedTime(Updated, now) <= TimeSpan.FromSeconds(15);
+
+    public RemoteSupportV3WindowsTarget? FindEnrollmentTarget() =>
+        FindUniqueManagedTarget(target => RemoteSupportV3Protocol.ValidFingerprint(target.ManagedDesktopAccountFingerprint));
+
+    public RemoteSupportV3WindowsTarget? FindManagedTarget(RemoteSupportV3ManagedDesktopEnrollment enrollment) =>
+        FindUniqueManagedTarget(target => enrollment.MatchesLogon(target.SessionId, target.LogonFingerprint) &&
+            enrollment.MatchesAccount(target.ManagedDesktopAccountFingerprint));
+
+    private RemoteSupportV3WindowsTarget? FindUniqueManagedTarget(Func<RemoteSupportV3WindowsTarget, bool> matches)
+    {
+        var targets = Targets.Where(target => target.ManagedDesktopEligible && matches(target)).Take(2).ToArray();
+        return targets.Length == 1 ? targets[0] : null;
+    }
 }
 
 internal sealed partial class RemoteSupportV3LocalView : IDisposable
@@ -448,7 +469,8 @@ internal sealed partial class RemoteSupportV3LocalView : IDisposable
     public bool HasCurrentManagedTarget() => !Session.ManagedDesktopEnrollmentId.HasValue ||
         (Edge.Inventory is { } inventory && inventory.IsFresh(_clock.GetTimestamp(), _clock) &&
          inventory.Targets.Any(target => target.ManagedDesktopEligible && target.SessionId == Session.Target.WindowsSessionId &&
-             target.LogonFingerprint == Session.Target.LogonFingerprint));
+             target.LogonFingerprint == Session.Target.LogonFingerprint &&
+             target.ManagedDesktopAccountFingerprint == Consent.Target.ManagedDesktopAccountFingerprint));
 
     public void Cancel()
     {
@@ -501,7 +523,7 @@ internal sealed partial class RemoteSupportV3LocalView : IDisposable
     {
         lock (_gate)
         {
-            if (Token.IsCancellationRequested) return false;
+            if (Token.IsCancellationRequested || !HasCurrentManagedTarget()) return false;
             if (_consentSent) return true;
             var elapsed = _clock.GetElapsedTime(_started);
             var consent = Session.ConsentDeadlineUtc - Session.CreatedAtUtc - elapsed;
@@ -532,7 +554,7 @@ internal sealed partial class RemoteSupportV3LocalView : IDisposable
     {
         lock (_gate)
         {
-            if (Token.IsCancellationRequested || login != Session.Operator || _attachment is not null ||
+            if (Token.IsCancellationRequested || login != Session.Operator || _attachment is not null || !HasCurrentManagedTarget() ||
                 _viewerGrant?.Matches(grant, _clock, RouteEpoch + 1) != true)
                 return null;
 

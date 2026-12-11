@@ -577,7 +577,9 @@
             var session = await Api.OpenAsync(TenantId, AgentId,
                 new(Guid.NewGuid(), sessionId, generation, _reason.Trim(), _viewerInstance)
                 {
-                    AccessMode = _accessMode
+                    AccessMode = _accessMode,
+                    ExpectedLogonFingerprint = _accessMode == RemoteSupportV3AccessMode.ManagedDesktop
+                        ? _inventory?.ManagedDesktopLogonFingerprint : null
                 }, deadline.Token);
             StartSession(session);
         }

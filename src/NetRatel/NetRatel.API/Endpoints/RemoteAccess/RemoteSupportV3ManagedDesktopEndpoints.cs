@@ -22,7 +22,7 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
             .Produces<RemoteSupportV3DesktopEnrollmentState>();
         group.MapPut("", EnrollAsync)
             .WithSummary("Authorize a dedicated Windows desktop")
-            .WithDescription("Records customer approval for the exact active logon on an opted-in dedicated workstation. Requires an instance administrator with recent MFA and a current inventory revision.")
+            .WithDescription("Records or renews customer approval for the configured Windows account on the exact opted-in Client. Requires an instance administrator with recent MFA, a current inventory revision and the current logon fingerprint.")
             .Produces<RemoteSupportV3DesktopEnrollmentView>();
         group.MapDelete("", RevokeAsync)
             .WithSummary("Revoke dedicated desktop enrollment")
@@ -40,11 +40,11 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
         var agent = await db.Agents.AsNoTracking().SingleOrDefaultAsync(row => row.Id == agentId && row.TenantId == tenantId, ct);
         if (agent is null) return Results.NotFound();
         var inventory = await ReadInventoryAsync(client, admission, runtime, clock, ct);
-        var enrolled = RemoteSupportV3ManagedDesktopEnrollment.Read(agent.ManagedDesktopEnrollmentJson);
+        var enrolled = RemoteSupportV3ManagedDesktopEnrollment.ReadForClient(agent.ManagedDesktopEnrollmentJson, tenantId, agentId);
         return Results.Ok(new RemoteSupportV3DesktopEnrollmentState(enrolled is null ? null : ToView(enrolled),
-            inventory?.Generation ?? 0, inventory?.Targets.Where(target => target.ManagedDesktopEligible)
-                .Select(target => new RemoteSupportV3TargetChoice(
-                target.SessionId, target.Label)).ToArray() ?? []));
+            inventory?.Generation ?? 0, inventory?.FindEnrollmentTarget() is { } target
+                ? [new(target.SessionId, target.Label) { EnrollmentLogonFingerprint = target.LogonFingerprint }]
+                : []));
     }
 
     private static async Task<IResult> EnrollAsync(int tenantId, Guid agentId, RemoteSupportV3EnrollDesktopRequest request,
@@ -59,27 +59,42 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
             request.ExpiresAtUtc <= now || request.ExpiresAtUtc > now.AddDays(7))
             return Results.BadRequest(new { code = "invalid_managed_desktop_enrollment" });
         var inventory = await ReadInventoryAsync(client, admission, runtime, clock, ct);
-        var target = inventory?.Targets.SingleOrDefault(target =>
-            target.ManagedDesktopEligible && target.SessionId == request.WindowsSessionId);
-        if (target is null || inventory?.Generation != request.InventoryGeneration)
+        var target = inventory?.FindEnrollmentTarget();
+        if (target is null || target.SessionId != request.WindowsSessionId ||
+            inventory?.Generation != request.InventoryGeneration || target.LogonFingerprint != request.ExpectedLogonFingerprint)
             return Results.Conflict(new { code = "target_changed" });
 
         var tenant = await db.Tenants.SingleOrDefaultAsync(row => row.Id == tenantId && row.DeletedAtUtc == null, ct);
         var agent = await db.Agents.SingleOrDefaultAsync(row => row.Id == agentId && row.TenantId == tenantId &&
-            row.IsEnabled && row.Status == AgentStatus.Active && row.RevokedAtUtc == null && row.SupersededByAgentId == null, ct);
+            row.IsEnabled && row.Status == AgentStatus.Active && row.RevokedAtUtc == null && row.DeletedAtUtc == null &&
+            row.SupersededByAgentId == null, ct);
         if (tenant is null || agent is null) return Results.NotFound();
-        var previous = RemoteSupportV3ManagedDesktopEnrollment.Read(agent.ManagedDesktopEnrollmentJson);
+        var previous = RemoteSupportV3ManagedDesktopEnrollment.ReadForClient(agent.ManagedDesktopEnrollmentJson, tenantId, agentId);
         if (previous?.Id != request.ExpectedEnrollmentId) return EnrollmentChanged();
 
         var enrollment = new RemoteSupportV3ManagedDesktopEnrollment(Guid.NewGuid(), target.SessionId,
-            target.LogonFingerprint, request.AllowControl, request.ExpiresAtUtc);
-        agent.ManagedDesktopEnrollmentJson = JsonSerializer.Serialize(enrollment);
+            target.LogonFingerprint, request.AllowControl, request.ExpiresAtUtc)
+        {
+            TenantId = tenantId,
+            AgentId = agentId,
+            AccountFingerprint = target.ManagedDesktopAccountFingerprint,
+            ApprovedBy = login.Operator.Subject,
+            ApprovedAtUtc = now,
+            CustomerApprovalReference = request.CustomerApprovalReference,
+            AllowAllDisplays = request.AllowAllDisplays
+        };
+        var json = JsonSerializer.Serialize(enrollment);
+        if (json.Length > RemoteSupportV3ManagedDesktopEnrollment.MaximumJsonLength)
+            return Results.BadRequest(new { code = "invalid_managed_desktop_enrollment" });
+        agent.ManagedDesktopEnrollmentJson = json;
         tenant.Version++;
         tenant.UpdatedAtUtc = now;
         try
         {
+            var action = previous is null ? "enrolled" : previous.AccountFingerprint == enrollment.AccountFingerprint
+                ? "renewed" : "replaced";
             await RecordAsync(events, correlation, client, login.Operator, enrollment.Id, previous?.Id,
-                "enrolled", request.CustomerApprovalReference, ct);
+                action, enrollment, ct);
         }
         catch (DbUpdateConcurrencyException) { return EnrollmentChanged(); }
 
@@ -96,7 +111,7 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
         var tenant = await db.Tenants.SingleOrDefaultAsync(row => row.Id == tenantId && row.DeletedAtUtc == null, ct);
         var agent = await db.Agents.SingleOrDefaultAsync(row => row.Id == agentId && row.TenantId == tenantId, ct);
         if (tenant is null || agent is null) return Results.NotFound();
-        var prior = RemoteSupportV3ManagedDesktopEnrollment.Read(agent.ManagedDesktopEnrollmentJson);
+        var prior = RemoteSupportV3ManagedDesktopEnrollment.ReadForClient(agent.ManagedDesktopEnrollmentJson, tenantId, agentId);
         if (prior?.Id != expectedEnrollmentId) return EnrollmentChanged();
         agent.ManagedDesktopEnrollmentJson = null;
         tenant.Version++;
@@ -112,7 +127,14 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
     }
 
     private static RemoteSupportV3DesktopEnrollmentView ToView(RemoteSupportV3ManagedDesktopEnrollment enrollment) =>
-        new(enrollment.Id, enrollment.WindowsSessionId, enrollment.AllowControl, enrollment.ExpiresAtUtc);
+        new(enrollment.Id, enrollment.WindowsSessionId, enrollment.AllowControl, enrollment.ExpiresAtUtc)
+        {
+            AccountBound = enrollment.AccountFingerprint is not null,
+            ApprovedBy = enrollment.ApprovedBy,
+            ApprovedAtUtc = enrollment.ApprovedAtUtc,
+            CustomerApprovalReference = enrollment.CustomerApprovalReference,
+            AllowAllDisplays = enrollment.AllowAllDisplays
+        };
 
     private static async Task<RemoteSupportV3Login?> ReadAdministratorAsync(HttpContext http,
         RemoteSupportV3Admission admission, ClientKey client, CancellationToken ct)
@@ -133,7 +155,8 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
     }
 
     private static Task RecordAsync(IEventRecorder events, ICorrelationContext correlation, ClientKey client,
-        RemoteSupportV3Operator actor, Guid enrollment, Guid? previous, string action, string? approval, CancellationToken ct) =>
+        RemoteSupportV3Operator actor, Guid enrollment, Guid? previous, string action,
+        RemoteSupportV3ManagedDesktopEnrollment? approval, CancellationToken ct) =>
         events.RecordAsync(new DomainEvent
         {
             EventType = $"remote-support.managed-desktop.{action}",
@@ -143,7 +166,12 @@ internal static class RemoteSupportV3ManagedDesktopEndpoints
             EntityId = client.AgentId.ToString("D"),
             Severity = "Info",
             Message = $"Managed desktop enrollment {action}.",
-            Payload = new { client.AgentId, EnrollmentId = enrollment, PreviousEnrollmentId = previous, actor.Subject, CustomerApprovalReference = approval }
+            Payload = new
+            {
+                client.AgentId, EnrollmentId = enrollment, PreviousEnrollmentId = previous, actor.Subject,
+                CustomerApprovalReference = approval?.CustomerApprovalReference, ExpiresAtUtc = approval?.ExpiresAtUtc,
+                AllowControl = approval?.AllowControl, AllowAllDisplays = approval?.AllowAllDisplays
+            }
         }, ct);
 
     private static IResult EnrollmentChanged() => Results.Conflict(new { code = "managed_desktop_enrollment_changed" });

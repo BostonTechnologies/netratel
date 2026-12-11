@@ -115,9 +115,17 @@ service identities and MCP access are outside both managed modes. Record mode,
 grant, authorization outcome and termination in the durable audit with bounded
 retention.
 
-For managed desktop access, resolve the approved Windows account to the exact
-current eligible logon before issuing a grant. Bind that grant to the current
-logon fingerprint, service instance and selected display. Authorize capture
+For managed desktop access, persist the customer approval against the tenant,
+enrolled Client ID and a fingerprint of the designated Windows account SID.
+The Client compares the SID against the active WTS logon token and provides a
+second, service-instance-specific logon fingerprint. The administrator approves
+the observed logon and the account in the same enrollment revision. Resolve a
+single matching active logon before each new grant. A fresh grant can use the
+same enrollment after a reboot and normal sign-in by that account. Older
+logon-bound enrollments need a new approval to become account-bound.
+
+Bind each grant to the current Client connection, logon and approved display
+scope. Recheck the exact logon and current policy on attach and renewal. Authorize capture
 through a managed policy transition in the V3 authority. A changed or
 unexpected logon, locked desktop, lost indicator, target drift or authority
 loss ends admission. Preserve the existing protected package, local IPC,

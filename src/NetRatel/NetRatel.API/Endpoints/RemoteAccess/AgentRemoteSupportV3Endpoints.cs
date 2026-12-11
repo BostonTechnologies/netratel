@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.API.Security;
 using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Application.Presence;
@@ -98,21 +99,19 @@ internal static class AgentRemoteSupportV3Endpoints
                 inventory.Targets.Select(target => new RemoteSupportV3TargetChoice(target.SessionId, target.Label)).ToArray())
             : new RemoteSupportV3InventoryResponse(false, blocker, 0, []);
         var canManagePolicy = (await authorization.AuthorizeAsync(login.Principal, "InstanceAdministrator").ConfigureAwait(false)).Succeeded;
-        RemoteSupportV3TargetChoice? managedDesktop = null;
+        RemoteSupportV3WindowsTarget? managedDesktop = null;
         if (edge is { ManagedDesktop: true } && inventory?.IsFresh(clock.GetTimestamp(), clock) == true &&
             await admission.GetManagedDesktopEnrollmentAsync(login, client, control: false, ct).ConfigureAwait(false) is { } enrolled)
         {
-            var target = inventory.Targets.SingleOrDefault(candidate =>
-                candidate.ManagedDesktopEligible && candidate.SessionId == enrolled.WindowsSessionId &&
-                candidate.LogonFingerprint == enrolled.LogonFingerprint);
-            if (target is not null) managedDesktop = new(target.SessionId, target.Label);
+            managedDesktop = inventory.FindManagedTarget(enrolled);
         }
         return Results.Ok(response with
         {
             ClientVersion = clientVersion,
             CanManagePolicy = canManagePolicy,
-            ManagedDesktop = managedDesktop,
+            ManagedDesktop = managedDesktop is null ? null : new(managedDesktop.SessionId, managedDesktop.Label),
             ManagedDesktopInventoryGeneration = managedDesktop is null ? 0 : inventory!.Generation,
+            ManagedDesktopLogonFingerprint = managedDesktop?.LogonFingerprint,
             CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login),
             UnavailableModes = canManagePolicy
                 ? [
