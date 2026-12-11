@@ -172,10 +172,10 @@ public sealed class JobAggregateOrchestrator(
                 "legacy-schedule", null, null, ct);
         }
         var authority = CaptureAuthority(principal);
-        await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
         var mcp = scheduled is null ? null : JobScheduleAuthority.ReadMcpBinding(job.OptionsJson);
         var review = mcp is null ? null : await RequireScheduleMcpPolicy()
             .RequireReviewedAsync(mcp, principal!, snapshot, plan, ct);
+        await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
         if (review is not null)
         {
             snapshot = snapshot with { ReviewedLimits = review.NodeLimits };
@@ -192,10 +192,10 @@ public sealed class JobAggregateOrchestrator(
         var request = JobInvocationInputs.Resolve(snapshot.Definition, new(JobScheduleAdmission.Source, null, null));
         var plan = await ResolvePlanAsync(snapshot, request, ct, useDefinitionDefaults: false);
         var authority = CaptureAuthority(principal);
-        await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
         var policy = RequireScheduleMcpPolicy();
         var review = bindCurrent ? await policy.ReviewAsync(binding, principal, snapshot, plan, ct) :
             await policy.RequireReviewedAsync(binding, principal, snapshot, plan, ct);
+        await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
         await VerifyReviewedInvocationsAsync(snapshot with { ReviewedLimits = review.NodeLimits }, plan, request, ct);
         return review;
     }
@@ -761,7 +761,6 @@ public sealed class JobAggregateOrchestrator(
         }
         else
         {
-            await RequirePrincipalAsync(control.PrincipalId, control.IntegrationCredentialId, plan, ct, [agentId]);
             if (control.SourceKind == "mcp-schedule")
             {
                 var original = await runs.GetPinnedExecutionSnapshotAsync(parentId, ct);
@@ -775,6 +774,7 @@ public sealed class JobAggregateOrchestrator(
                 try { await scheduleMcp.RequireReviewedAsync(binding, configuring, original, plan, ct); }
                 catch (JobScheduleMcpDenial error) { throw new ExecutionAdmissionDeniedException(error.Code); }
             }
+            await RequirePrincipalAsync(control.PrincipalId, control.IntegrationCredentialId, plan, ct, [agentId]);
         }
     }
 
@@ -988,8 +988,7 @@ public sealed class JobAggregateOrchestrator(
     {
         if (string.IsNullOrWhiteSpace(principalId))
             throw new ExecutionAdmissionDeniedException("A current configuring principal is required; save the schedule again before activation.");
-        // Rehydrate only the existing persisted, expiring validated OIDC authority.
-        // Credential attenuation still applies and no role assertion is copied into admission.
+        // Recheck current application grants for the saved identity and credential reference.
         var principal = JobScheduleAuthority.CreateSavedPrincipal(principalId, credentialId);
         if (!await access.AuthorizeAsync(principal, NetRatelPermissions.JobManagement, plan.TenantId, ct))
             throw new ExecutionAdmissionDeniedException("Current job execution permission was revoked.");

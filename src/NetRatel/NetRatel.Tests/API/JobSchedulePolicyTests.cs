@@ -1,8 +1,13 @@
+using System.Text.Json;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Jobs;
+using NetRatel.Application.Operations;
 using NetRatel.Application.Scripts;
+using NetRatel.Infrastructure.Services;
+using NetRatel.Shared.Contracts.Execution;
 using NetRatel.Shared.Contracts.Jobs;
+using NetRatel.Shared.Contracts.Tasks;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -36,6 +41,42 @@ public sealed class JobSchedulePolicyTests
         JobScheduleSourcePin.RequireMatches(new(reauthorized, [changed]));
 
         static string Hash(string content) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+    }
+
+    [Theory]
+    [InlineData(ShellExecutor.Pwsh, "/tmp", "printf ok", "schedule_shell_denied", "allowedShells")]
+    [InlineData(ShellExecutor.Bash, "/tmp-sibling", "printf ok", "schedule_working_directory_denied", "workingDirectories")]
+    [InlineData(ShellExecutor.Bash, "/tmp", "ééééééééé", "schedule_script_too_large", "maxScriptBytes")]
+    public void Scheduled_script_denials_identify_the_bound_that_rejected_dispatch(ShellExecutor executor, string directory,
+        string source, string code, string field)
+    {
+        var payload = new ExecLibraryScriptPayload
+        {
+            ScriptType = ScriptType.Bash, ScriptContent = source, Preferred = executor, WorkingDirectory = directory,
+            OutputPolicy = TaskOutputPolicy.Create([])
+        };
+        var policy = new McpOperatorConstraints(AllowedShells: ["bash"], WorkingDirectories: ["/tmp"], MaxScriptBytes: 16);
+        var invocation = new JobGatewayTaskInvocation(true, TaskKinds.ExecLibraryScript, JsonSerializer.Serialize(payload), null);
+        var denial = Assert.Throws<JobScheduleMcpDenial>(() => McpScheduledJobLimits.Apply(invocation, new(Guid.NewGuid(), false, [policy])));
+        Assert.Equal(code, denial.Code);
+        Assert.Equal(field, denial.Field);
+        Assert.Equal(422, denial.Status);
+    }
+
+    [Fact]
+    public void Scheduled_native_deadlines_and_final_output_use_the_tightest_policy()
+    {
+        var limits = new ReviewedJobNodeLimits(Guid.NewGuid(), false,
+            [new(MaxCommandDurationSeconds: 5, MaxOutputBytes: 128), new(MaxCommandDurationSeconds: 3, MaxOutputBytes: 10)]);
+        Assert.Equal(new JobExecutionRuntimePolicy(3, 0, 3), McpScheduledJobLimits.ApplyTimeout(new(10, 5, 20), limits));
+        Assert.Equal(10, McpScheduledJobLimits.MaximumOutputBytes(limits));
+        Assert.Null(BoundJobTaskOutput.Project("""{"outputSequence":1,"stdout":["ignored"]}""", 10));
+        using var output = JsonDocument.Parse(Assert.IsType<string>(BoundJobTaskOutput.Project(
+            """{"exitCode":7,"stdout":["abc","oversize"],"stderr":["z"]}""", 10)));
+        Assert.Equal(7, output.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Equal("abc", Assert.Single(output.RootElement.GetProperty("stdout").EnumerateArray()).GetString());
+        Assert.Equal("z", Assert.Single(output.RootElement.GetProperty("stderr").EnumerateArray()).GetString());
+        Assert.True(output.RootElement.GetProperty("outputTruncated").GetBoolean());
     }
 
     [Theory]

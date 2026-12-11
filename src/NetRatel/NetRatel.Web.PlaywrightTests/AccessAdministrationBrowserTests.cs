@@ -166,6 +166,44 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await CaptureAsync(page, $"access-audit-{width}-{theme}");
     }
 
+    [Fact]
+    public async Task Instance_role_review_keeps_protected_view_and_clone_distinct()
+    {
+        var api = new SampleAccessApi(instanceWide: true);
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IAccessAdministrationApiService>(api);
+            services.AddScoped<IMcpOperatorPolicyApiService, McpOperatorPolicyApiService>();
+        });
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await page.GotoAsync(host.BaseAddress + "/admin/access", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
+        await page.GetByTestId("access-administration-client-ready").WaitForAsync(new() { State = WaitForSelectorState.Attached, Timeout = 90_000 });
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Roles & permissions", Exact = true }).ClickAsync();
+
+        var template = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "Example instance observer" });
+        await template.GetByRole(AriaRole.Button, new() { Name = "View permissions", Exact = true }).ClickAsync();
+        var dialog = page.GetByRole(AriaRole.Dialog);
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Review", Exact = true }).ClickAsync();
+        var review = dialog.GetByTestId("role-review-tabs");
+        await Assertions.Expect(review.GetByRole(AriaRole.Row).Filter(new() { HasText = NetRatelPermissions.FlowRead })).ToContainTextAsync("Unchanged");
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true }).ClickAsync();
+        await Assertions.Expect(review.GetByText("Instance-wide scope", new() { Exact = true })).ToBeVisibleAsync();
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Assignment impact", Exact = true }).ClickAsync();
+        await Assertions.Expect(review.GetByText("Open an editable role to preview assignment changes.")).ToBeVisibleAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Apply changes", Exact = true })).ToHaveCountAsync(0);
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+
+        await template.GetByRole(AriaRole.Button, new() { Name = "Clone role", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByLabel("Role name", new() { Exact = true })).ToHaveValueAsync("Example instance observer copy");
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Review", Exact = true }).ClickAsync();
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Assignment impact", Exact = true }).ClickAsync();
+        await Assertions.Expect(review.GetByText("The new role has no assignments.")).ToBeVisibleAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Clone role", Exact = true })).ToBeEnabledAsync();
+        await CaptureAsync(page, "access-role-review-instance-clone");
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+    }
+
     private static async Task AssertAccountRowsAlignedAsync(ILocator rows)
     {
         await Assertions.Expect(rows.First).ToBeVisibleAsync();
@@ -228,7 +266,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.ScreenshotAsync(new() { Path = Path.Combine(directory, name + ".png"), Animations = ScreenshotAnimations.Disabled });
     }
 
-    private sealed class SampleAccessApi : IAccessAdministrationApiService
+    private sealed class SampleAccessApi(bool instanceWide = false) : IAccessAdministrationApiService
     {
         private static readonly AccessResourceOption[] Clients =
         [
@@ -246,7 +284,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         public AccessRoleDraftDto? Saved { get; private set; }
 
         public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new EffectiveAccessSummaryDto("example-admin", false, []));
+            Task.FromResult(new EffectiveAccessSummaryDto("example-admin", instanceWide, []));
 
         public Task<IReadOnlyList<AccessTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AccessTenantDto>>([new(42, "Example tenant")]);
@@ -267,8 +305,11 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
             ]);
 
         public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<AccessRoleDto>>([new("example-role", "Example observer", "Read tenant flows", false, false, 10,
-                [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2, ResourceScope = _scope }]);
+            Task.FromResult<IReadOnlyList<AccessRoleDto>>(instanceWide
+                ? [new("example-instance-role", "Example instance observer", "Read flows", true, false, 10,
+                    [NetRatelPermissions.FlowRead]) { Revision = 2 }]
+                : [new("example-role", "Example observer", "Read tenant flows", false, false, 10,
+                    [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2, ResourceScope = _scope }]);
 
         public Task<AccessRoleImpactDto?> GetRoleImpactAsync(AccessRoleDto role) => Task.FromResult<AccessRoleImpactDto?>(null);
         public Task<AccessRoleChangeImpact?> PreviewRoleChangeAsync(AccessRoleDto role, AccessRoleDraftDto draft, CancellationToken ct) =>

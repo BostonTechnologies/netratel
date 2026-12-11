@@ -392,6 +392,16 @@ native dispatch. Disabled, expired or narrowed authority blocks admission.
 Read `schedule_occurrences` for rejected reasons or an admitted aggregate run ID.
 Inspect the run with `netratel_job_runs` and use its node and step IDs for output.
 
+From the repository root on Linux with the .NET SDK, Docker and Bash available,
+run the disposable HTTP/OAuth acceptance fixture. It uses PostgreSQL and the
+native client shell runner to verify automatic admissions, output and disable.
+
+```sh
+dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj \
+  --filter-method NetRatel.Tests.API.JobAggregatePostgresTests.Production_HTTP_OIDC_bounded_schedule_dispatches_two_native_shell_executions_and_disables \
+  --minimum-expected-tests 1 --output Detailed
+```
+
 Public Requests remain singular. Their resolved set must be exactly their
 protected TargetAgentId. RuntimeInput may bind that ID; a wider or different
 group/filter set is rejected.

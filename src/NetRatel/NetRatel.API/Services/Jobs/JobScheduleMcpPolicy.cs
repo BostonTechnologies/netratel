@@ -127,11 +127,6 @@ public sealed class JobScheduleMcpPolicy(IMcpOperatorAuthorization policies, IIn
     private async Task<McpOperatorPrincipal> RequireOperatorAsync(JobScheduleMcpBinding binding, ClaimsPrincipal saved, CancellationToken ct)
     {
         var principalId = saved.FindFirstValue("netratel_principal_id");
-        if (!await access.AuthorizeAsync(saved, NetRatelPermissions.JobManagement, binding.TenantId, ct) ||
-            !await access.AuthorizeAsync(saved, NetRatelPermissions.ScriptEdit, binding.TenantId, ct))
-            throw new JobScheduleMcpDenial("schedule_application_permission_denied", "authority",
-                "Restore the configuring account's tenant job and script permissions or reauthorize with an approved account.");
-
         if (binding.CredentialId is { } credentialId)
         {
             var verification = await credentials.CheckCurrentAsync(credentialId, IntegrationCredentialPurpose.HttpMcp, ct);
@@ -141,6 +136,7 @@ public sealed class JobScheduleMcpPolicy(IMcpOperatorAuthorization policies, IIn
                 throw new JobScheduleMcpDenial("schedule_credential_revoked", "authority",
                     "Reauthorize using a current HTTP MCP integration credential.");
 
+            await RequireApplicationAccessAsync(saved, binding.TenantId, ct);
             const McpOperationAccessScope scope = McpOperationAccessScope.Execute;
             return new(binding.Subject, binding.ClientId, binding.AuthorizedParty, new HashSet<string>(StringComparer.Ordinal),
                 McpLocalDelegationPermissionMapper.RolesFor(scope).ToHashSet(StringComparer.Ordinal),
@@ -153,10 +149,21 @@ public sealed class JobScheduleMcpPolicy(IMcpOperatorAuthorization policies, IIn
             if (current is not null && current == principalId && await externalAuthority.ReadAsync(binding, ct) is { } operatorPrincipal &&
                 McpOperationRoleRequirements.IsSatisfied("netratel_job_runs", "start", operatorPrincipal.Roles) &&
                 McpOperationRoleRequirements.IsSatisfied("netratel_jobs", binding.Operation.Split('/')[1], operatorPrincipal.Roles))
+            {
+                await RequireApplicationAccessAsync(saved, binding.TenantId, ct);
                 return operatorPrincipal;
+            }
         }
         throw new JobScheduleMcpDenial("schedule_oauth_authority_unavailable", "authority",
             "Reconnect the configuring OAuth client and verify its current roles, groups and scopes.");
+    }
+
+    private async Task RequireApplicationAccessAsync(ClaimsPrincipal principal, int tenantId, CancellationToken ct)
+    {
+        if (!await access.AuthorizeAsync(principal, NetRatelPermissions.JobManagement, tenantId, ct) ||
+            !await access.AuthorizeAsync(principal, NetRatelPermissions.ScriptEdit, tenantId, ct))
+            throw new JobScheduleMcpDenial("schedule_application_permission_denied", "authority",
+                "Restore the configuring account's tenant job and script permissions or reauthorize with an approved account.");
     }
 
     private static void RequireTargetBounds(McpOperatorConstraints limits, int count)
