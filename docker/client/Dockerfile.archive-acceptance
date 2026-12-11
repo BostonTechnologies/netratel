@@ -2,7 +2,8 @@
 # This image is not a client distribution or a container-size optimization.
 FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble
 RUN set -eux; \
-    apt-get update; \
+    apt-get update --error-on=any; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs; \
     apt-get install -y --no-install-recommends bash ca-certificates python3; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --system --gid 10001 netratel; \

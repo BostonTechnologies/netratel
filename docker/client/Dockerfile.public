@@ -16,7 +16,8 @@ RUN set -eux; \
       amd64) ;; \
       *) echo "The public client container currently supports linux/amd64 only." >&2; exit 1 ;; \
     esac; \
-    apt-get update; \
+    apt-get update --error-on=any; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs; \
     apt-get install -y --no-install-recommends build-essential; \
     rm -rf /var/lib/apt/lists/*
 
@@ -56,7 +57,8 @@ ARG APP_UID=10001
 ARG APP_GID=10001
 
 RUN set -eux; \
-    apt-get update; \
+    apt-get update --error-on=any; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs; \
     apt-get install -y --no-install-recommends bash ca-certificates python3; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --system --gid "${APP_GID}" "${APP_USER}"; \

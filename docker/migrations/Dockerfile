@@ -1,6 +1,9 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble AS build
 ARG PublicSourceRevision
 WORKDIR /src
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
+ && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN dotnet publish src/NetRatel/NetRatel.Migrations/NetRatel.Migrations.csproj \
     --configuration Release --output /out /p:UseAppHost=false
@@ -16,7 +19,8 @@ ARG APP_GID=2000
 # Npgsql probes the platform GSSAPI provider while the migration service
 # initializes its shared infrastructure. Keep the release migration image
 # aligned with the API image's negotiated-authentication runtime dependency.
-RUN apt-get update \
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
  && apt-get install -y --no-install-recommends libgssapi-krb5-2 \
  && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
