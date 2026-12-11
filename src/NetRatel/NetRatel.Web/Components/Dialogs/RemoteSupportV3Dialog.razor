@@ -7,6 +7,7 @@
 @inject RemoteSupportV3ApiService Api
 @inject IAccessAdministrationApiService AccessApi
 @inject IJSRuntime Browser
+@inject NavigationManager Navigation
 @inject ILogger<RemoteSupportV3Dialog> Logger
 
 <MudDialog Gutters="false">
@@ -42,11 +43,11 @@
                 <div class="support-request">
                     <fieldset class="support-mode-picker" disabled="@(_loading || _busy)" data-test="support-access-mode">
                         <legend>Connection mode</legend>
-                        @foreach (var mode in ConnectionModes)
+                        @foreach (var mode in ConnectionModes.Where(CanDiscoverMode))
                         {
                             var enabled = CanSelectMode(mode);
                             var optionId = $"support-mode-{_viewerInstance:N}-{mode}";
-                            var unavailable = _inventory?.UnavailableModes.FirstOrDefault(option => option.Mode == mode)?.Reason;
+                            var unavailable = ModeBlocker(mode);
                             <label class="support-mode-option" @key="mode">
                                 <input type="radio" name="@($"support-mode-{_viewerInstance:N}")" value="@mode"
                                        checked="@(mode == _accessMode)" disabled="@(!enabled)" aria-labelledby="@optionId"
@@ -58,12 +59,21 @@
                                         @if (!enabled && !_loading)
                                         {
                                             <span class="support-mode-unavailable" data-readiness="@unavailable">@ModeUnavailableLabel(unavailable)</span>
+                                            @if (unavailable is not null)
+                                            {
+                                                <span class="support-mode-detail">@Explain(unavailable)</span>
+                                            }
                                         }
                                     </span>
                                 </span>
                             </label>
                         }
                     </fieldset>
+                    @if (_inventory?.CanRequestManagedStepUp == true &&
+                        ModeBlocker(RemoteSupportV3AccessMode.ManagedDesktop) == RemoteSupportV3Readiness.ManagedStepUpRequired)
+                    {
+                        <MudButton Variant="Variant.Text" Href="@StepUpHref">Reauthenticate with MFA</MudButton>
+                    }
                     @if (_loading)
                     {
                         <MudProgressLinear Indeterminate="true" aria-label="Checking remote support availability" />
@@ -91,6 +101,10 @@
                             <span>@(_accessMode == RemoteSupportV3AccessMode.ManagedDesktop
                                 ? "Pre-authorised desktop · Local sharing indicator with Stop"
                                 : "Windows approval required")</span>
+                            @if (_accessMode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory?.ManagedDesktopControlAuthorized is { } canControl)
+                            {
+                                <span>@(canControl ? "Viewing and input authorized" : "Viewing authorized")</span>
+                            }
                         </div>
                     }
                     else if (_inventory?.UnavailableReason is { } unavailable)
@@ -110,6 +124,11 @@
                             @if (_inventory?.CanManageDesktopEnrollment == true)
                             {
                                 <ManagedDesktopEnrollmentEditor TenantId="TenantId" AgentId="AgentId" SettingsChanged="RefreshAsync" />
+                            }
+                            else if (_inventory?.CanRequestManagedStepUp == true &&
+                                ModeBlocker(RemoteSupportV3AccessMode.ManagedDesktop) != RemoteSupportV3Readiness.ManagedStepUpRequired)
+                            {
+                                <MudButton Variant="Variant.Text" Href="@StepUpHref">Reauthenticate to manage enrollment</MudButton>
                             }
                         }
                     }
@@ -533,6 +552,13 @@
         _selectedSession = AvailableTargets is [{ } target] ? target.WindowsSessionId : null;
     }
 
+    private bool CanDiscoverMode(RemoteSupportV3AccessMode mode) => CanSelectMode(mode) || ModeBlocker(mode) is not null;
+
+    private string StepUpHref => $"auth/oidc?stepUp=true&returnUrl={Uri.EscapeDataString("/" + Navigation.ToBaseRelativePath(Navigation.Uri))}";
+
+    private string? ModeBlocker(RemoteSupportV3AccessMode mode) =>
+        _inventory?.UnavailableModes.FirstOrDefault(option => option.Mode == mode)?.Reason;
+
     private bool CanSelectMode(RemoteSupportV3AccessMode mode) => mode == RemoteSupportV3AccessMode.Attended ||
         mode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory?.ManagedDesktop is not null;
 
@@ -811,7 +837,10 @@
 
     private static string ModeUnavailableLabel(string? reason) => reason switch
     {
-        RemoteSupportV3Readiness.ManagedDesktopUnavailable => "Enrollment required",
+        RemoteSupportV3Readiness.ManagedDesktopUnavailable or RemoteSupportV3Readiness.ManagedDesktopNotEnrolled => "Enrollment required",
+        RemoteSupportV3Readiness.ManagedDesktopEnrollmentExpired => "Approval expired",
+        RemoteSupportV3Readiness.ManagedDesktopLogonUnavailable => "Dedicated desktop unavailable",
+        RemoteSupportV3Readiness.ManagedStepUpRequired => "MFA required",
         RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Provider unavailable",
         _ => "Unavailable"
     };
@@ -820,7 +849,7 @@
     {
         "server_disabled" => "Remote Support is disabled.",
         RemoteSupportV3Readiness.ViewPolicyDisabled => "Remote Support is disabled for this tenant or device. An instance administrator can enable attended access in Remote Support settings.",
-        "unsupported_topology" => "Remote Support requires one API replica.",
+        "unsupported_topology" => "Configure the private Remote Support replica relay for this API topology.",
         "invalid_viewer_origin" => "Set the public HTTPS site URL in Admin → Branding.",
         "viewer_origin_mismatch" => "Open NetRatel at the public HTTPS site URL configured in Admin → Branding.",
         "client_offline" => "The Client is offline.",
@@ -830,7 +859,13 @@
         RemoteSupportV3Readiness.UnsupportedOs => "Remote Support requires a supported Windows x64 desktop or Windows Server with Desktop Experience.",
         RemoteSupportV3Readiness.UnsupportedWindowsInstallation => "This Windows installation has no supported interactive desktop. Use Windows with Desktop Experience for attended support.",
         RemoteSupportV3Readiness.ManagedDesktopUnavailable => "Managed desktop requires a designated Windows account, current enrollment, and recent MFA.",
-        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Managed sign-in requires an enrolled Windows target and a gateway that can enforce grant expiry and revocation. That provider is unavailable.",
+        RemoteSupportV3Readiness.ManagedDesktopNotEnrolled => "An instance administrator can enroll this Client in Remote Support settings.",
+        RemoteSupportV3Readiness.ManagedDesktopEnrollmentExpired => "Renew the customer approval in Remote Support settings.",
+        RemoteSupportV3Readiness.ManagedDesktopAccountNotReported => "Check the dedicated account designation and the Client's managed desktop capability.",
+        RemoteSupportV3Readiness.ManagedDesktopLogonUnavailable => "Sign in to the approved account on its normal desktop. Refresh when there is one eligible logon.",
+        RemoteSupportV3Readiness.ManagedDesktopPermissionRequired => "Managed desktop viewing requires a separate grant on this Client.",
+        RemoteSupportV3Readiness.ManagedStepUpRequired => "Managed desktop access requires a recent OIDC sign-in with MFA.",
+        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Requires an enrolled Windows target and a gateway with per-connection expiry and revocation.",
         RemoteSupportV3Readiness.MissingHelper => "The installed Client executable is missing. Reinstall it using the supported Windows installer.",
         RemoteSupportV3Readiness.UnsafeInstall => "The Client executable is outside the protected installation layout or its permissions allow modification. Repair the Client with the Windows installer.",
         RemoteSupportV3Readiness.IntegrityFailed => "The Client executable could not be verified against its release manifest. Reinstall from the verified Windows release and restart the service.",

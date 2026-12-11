@@ -126,6 +126,11 @@
     font-size: 0.75rem;
 }
 
+.support-mode-detail {
+    flex-basis: 100%;
+    font-size: 0.875rem;
+}
+
 .support-request-field {
     display: grid;
     gap: 0.2rem;

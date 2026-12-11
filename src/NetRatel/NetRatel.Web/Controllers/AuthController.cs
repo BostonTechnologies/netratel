@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -21,7 +22,7 @@ public class AuthController(
 {
     [HttpGet("oidc")]
     [HttpGet("azure")]
-    public IActionResult OidcLogin(string? returnUrl = null)
+    public IActionResult OidcLogin(string? returnUrl = null, bool stepUp = false)
     {
         if (string.Equals(configuration["Authentication:Mode"], "Local", StringComparison.OrdinalIgnoreCase) ||
             (string.IsNullOrWhiteSpace(configuration["Authentication:Oidc:Authority"]) &&
@@ -32,13 +33,18 @@ public class AuthController(
         }
 
         returnUrl = NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/");
-        var props = new AuthenticationProperties
+        var props = new OpenIdConnectChallengeProperties
         {
             RedirectUri = returnUrl,
             IsPersistent = true,
             ExpiresUtc = DateTimeOffset.UtcNow.Add(
                 configuration.GetValue<TimeSpan?>("Authentication:Cookie:ExpireTimeSpan") ?? TimeSpan.FromHours(8))
         };
+        if (stepUp)
+        {
+            props.Prompt = "login";
+            props.MaxAge = TimeSpan.Zero;
+        }
         return Challenge(props, "Oidc");
     }
 

@@ -64,13 +64,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         if (now >= candidate.ConsentDeadlineUtc) return new(RemoteSupportV3Disposition.Rejected);
 
         // An expired route can be reacquired while the same session is recoverable.
-        var active = await db.RemoteSupportSessions.AsNoTracking()
-            .Where(row => row.ContractVersion == RemoteSupportV3Session.ContractVersion &&
-                row.TerminalAtUtc == null && row.ExpiresAtUtc > now &&
-                (row.V3ReconnectDeadlineUtc == null || row.V3ReconnectDeadlineUtc > now) &&
-                (row.State != nameof(RemoteSupportV3State.AwaitingConsent) || row.V3ConsentDeadlineUtc > now) &&
-                (row.State != nameof(RemoteSupportV3State.Preparing) ||
-                    row.V3ConsentDeadlineUtc > now - RemoteSupportV3Session.PreparationAllowance))
+        var active = await ActiveV3Reservations(db, now)
             .Select(row => row.TenantId)
             .Take(RemoteSupportV3Session.MaximumActiveSessions)
             .ToArrayAsync(cancellationToken).ConfigureAwait(false);
@@ -128,6 +122,14 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
                 : new(RemoteSupportV3Disposition.Conflict));
         }
     }
+
+    public static IQueryable<RemoteSupportSessionRecord> ActiveV3Reservations(OrchestratorDbContext db, DateTimeOffset now) =>
+        db.RemoteSupportSessions.AsNoTracking().Where(row => row.ContractVersion == RemoteSupportV3Session.ContractVersion &&
+            row.TerminalAtUtc == null && row.ExpiresAtUtc > now &&
+            (row.V3ReconnectDeadlineUtc == null || row.V3ReconnectDeadlineUtc > now) &&
+            (row.State != nameof(RemoteSupportV3State.AwaitingConsent) || row.V3ConsentDeadlineUtc > now) &&
+            (row.State != nameof(RemoteSupportV3State.Preparing) ||
+                row.V3ConsentDeadlineUtc > now - RemoteSupportV3Session.PreparationAllowance));
 
     private static async Task<RemoteSupportV3Result?> FindV3DuplicateAsync(OrchestratorDbContext db,
         RemoteSupportV3Session candidate, CancellationToken cancellationToken)

@@ -9,14 +9,16 @@ namespace NetRatel.Web.PlaywrightTests;
 public sealed class RemoteSupportV3ModeChooserTests(ClientsManagementBrowserFixture browser)
     : IClassFixture<ClientsManagementBrowserFixture>
 {
-    [Fact]
-    public async Task Fleet_support_shows_managed_desktop_and_the_unavailable_Windows_sign_in_mode()
+    [Theory]
+    [InlineData(1280, 800)]
+    [InlineData(390, 844)]
+    public async Task Fleet_support_shows_managed_desktop_and_the_unavailable_Windows_sign_in_mode(int width, int height)
     {
         await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
             services.AddScoped<RemoteSupportV3ApiService>());
         host.ClientDirectory.EnableManagedDesktop = true;
         await using var context = await browser.Browser.NewContextAsync(new()
-            { ViewportSize = new() { Width = 1280, Height = 800 }, ColorScheme = ColorScheme.Dark });
+            { ViewportSize = new() { Width = width, Height = height }, ColorScheme = ColorScheme.Dark });
         var page = await context.NewPageAsync();
         await page.GotoAsync(host.BaseAddress + "/clients", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
         await page.GetByRole(AriaRole.Button, new() { Name = "Open remote support", Exact = true }).First.ClickAsync();
@@ -26,6 +28,7 @@ public sealed class RemoteSupportV3ModeChooserTests(ClientsManagementBrowserFixt
         await Assertions.Expect(desktop).ToBeEnabledAsync();
         var signIn = dialog.GetByRole(AriaRole.Radio, new() { Name = "Managed Windows sign-in", Exact = true });
         await Assertions.Expect(signIn).ToBeDisabledAsync();
+        await Assertions.Expect(dialog.GetByText("Provider unavailable", new() { Exact = true })).ToBeVisibleAsync();
         var target = dialog.GetByRole(AriaRole.Combobox, new() { Name = "Windows session", Exact = true });
         await Assertions.Expect(target).ToMatchAriaSnapshotAsync("""- combobox "Windows session": Windows desktop · Session 2""");
         var request = dialog.GetByRole(AriaRole.Button, new() { Name = "Request view", Exact = true });
@@ -34,12 +37,14 @@ public sealed class RemoteSupportV3ModeChooserTests(ClientsManagementBrowserFixt
         await reason.FillAsync("CCTV display maintenance");
         await reason.PressAsync("Tab");
         await Assertions.Expect(request).ToBeEnabledAsync();
-        await SaveScreenshotAsync(page, "netratel-remote-support-access-modes.png");
+        Assert.True(await dialog.EvaluateAsync<bool>("element => element.scrollWidth <= element.clientWidth + 1"));
+        await SaveScreenshotAsync(page, $"netratel-remote-support-access-modes-{width}.png");
 
         await desktop.CheckAsync();
         await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Open managed desktop", Exact = true })).ToBeEnabledAsync();
         await Assertions.Expect(target).ToMatchAriaSnapshotAsync("""- combobox "Windows session": DISPLAY-PC\CctvDisplay · Session 8""");
-        await SaveScreenshotAsync(page, "netratel-remote-support-managed-desktop.png");
+        await Assertions.Expect(dialog.GetByText("Viewing authorized", new() { Exact = true })).ToBeVisibleAsync();
+        await SaveScreenshotAsync(page, $"netratel-remote-support-managed-desktop-{width}.png");
     }
 
     [Fact]

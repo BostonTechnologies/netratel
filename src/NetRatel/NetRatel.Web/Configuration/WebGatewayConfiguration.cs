@@ -215,6 +215,8 @@ public static class WebGatewayConfiguration
         data[$"ReverseProxy:Routes:{RemoteSupportViewerProxy.ControlBrowserRouteId}:Transforms:0:PathPattern"] =
             RemoteSupportViewerProxy.ControlApiDestination;
         Route(RemoteSupportViewerProxy.ControlApiRouteId, RemoteSupportViewerProxy.ControlApiRoutePattern, true);
+        Route("remote-support-session-inventory", "/api/v2/tenants/{tenantId:int}/remote-support/v3/sessions", true, "GET");
+        Route("remote-support-session-termination", "/api/v2/tenants/{tenantId:int}/remote-support/v3/sessions/{sessionId:guid}/terminate", true, "POST");
         Route("primaryClientBindingRoute", "/api/v2/tenants/{tenantId:int}/primary-client-bindings/agents/{agentId:guid}", true);
         data["ReverseProxy:Clusters:apiCluster:Destinations:api1:Address"] = options.ApiBaseUri.AbsoluteUri;
         if (options.Mcp.Enabled)

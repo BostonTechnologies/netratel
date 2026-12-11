@@ -2433,6 +2433,8 @@ internal sealed class ClientDirectoryFixtureData
                 CanManageDesktopEnrollment = true,
                 ManagedDesktop = new(8, @"DISPLAY-PC\CctvDisplay"),
                 ManagedDesktopInventoryGeneration = 1,
+                ManagedDesktopLogonFingerprint = new string('A', 64),
+                ManagedDesktopControlAuthorized = false,
                 UnavailableModes = [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
                     RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)]
             });
