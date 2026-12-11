@@ -70,6 +70,7 @@ namespace NetRatel.Client.Service.Shells
             Func<string, string>? RedactOutput = null)
         {
             internal RunAsCredential? Credential { get; init; }
+            internal int? MaximumOutputBytes { get; init; }
         }
 
         private readonly TimeSpan _defaultTimeout;
@@ -948,7 +949,7 @@ namespace NetRatel.Client.Service.Shells
             // queue share a fixed budget so a noisy child cannot grow memory forever.
             var output = Channel.CreateUnbounded<(string Stream, string Text)>();
             var captureLock = new object();
-            var remainingBytes = 48 * 1024;
+            var remainingBytes = Math.Clamp(observer?.MaximumOutputBytes ?? 48 * 1024, 1, 48 * 1024);
             var remainingLines = 1024;
             var captureStopped = false;
             void Capture(string stream, string? text, TaskCompletionSource end)

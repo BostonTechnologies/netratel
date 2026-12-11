@@ -114,16 +114,18 @@ public sealed class JobTaskBridge
     }
 
     /// <summary>Uses the existing task translation with only the admitted immutable source set.</summary>
-    public Task<JobGatewayTaskInvocation> BuildPinnedGatewayInvocationAsync(JobRunInfo run, JobStepInfo step,
+    public async Task<JobGatewayTaskInvocation> BuildPinnedGatewayInvocationAsync(JobRunInfo run, JobStepInfo step,
         IReadOnlyDictionary<string, object?> inputs, JobExecutionRuntimePolicy runtimePolicy,
         PinnedJobExecutionSnapshot snapshot, CancellationToken cancellationToken, TaskOutputPolicy? outputPolicy = null)
     {
         snapshot.Validate(run.TenantId ?? 0);
         if (snapshot.Definition.Job.Id != run.JobId || snapshot.Definition.Job.AgentId != run.AgentId ||
             !snapshot.Definition.Steps.Contains(step))
-            return Task.FromResult(new JobGatewayTaskInvocation(false, null, null, "The pinned job step does not match this run."));
-        return new JobTaskBridge(new PinnedScripts(snapshot.Scripts), _logger)
-            .BuildGatewayInvocationAsync(run, step, inputs, runtimePolicy, cancellationToken, outputPolicy);
+            return new JobGatewayTaskInvocation(false, null, null, "The pinned job step does not match this run.");
+        var limits = McpScheduledJobLimits.ForNode(snapshot, run.AgentId);
+        var invocation = await new JobTaskBridge(new PinnedScripts(snapshot.Scripts), _logger)
+            .BuildGatewayInvocationAsync(run, step, inputs, McpScheduledJobLimits.ApplyTimeout(runtimePolicy, limits), cancellationToken, outputPolicy);
+        return limits is null ? invocation : McpScheduledJobLimits.Apply(invocation, limits);
     }
 
     private sealed class PinnedScripts(IReadOnlyList<PinnedJobScriptSnapshot> snapshots) : IScriptService

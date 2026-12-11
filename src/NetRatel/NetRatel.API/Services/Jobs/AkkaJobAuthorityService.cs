@@ -841,11 +841,21 @@ public sealed class AkkaJobAuthorityService(
         if (outputPolicy is not null && providerBindings.Length != 0)
             outputPolicy = outputPolicy with { SecretParameters = outputPolicy.SecretParameters.Where(name =>
                 !providerBindings.Any(binding => binding.ParameterName.Equals(name, StringComparison.OrdinalIgnoreCase))).ToArray() };
-        var invocation = pinnedSnapshot is null
-            ? await taskBridge.BuildGatewayInvocationAsync(run, step, resolvedInputs, runtimePolicy,
-                cancellationToken, outputPolicy, mcpSnapshot).ConfigureAwait(false)
-            : await taskBridge.BuildPinnedGatewayInvocationAsync(run, step, resolvedInputs, runtimePolicy,
-                pinnedSnapshot, cancellationToken, outputPolicy).ConfigureAwait(false);
+        JobGatewayTaskInvocation invocation;
+        try
+        {
+            runtimePolicy = McpScheduledJobLimits.ApplyTimeout(runtimePolicy, McpScheduledJobLimits.ForNode(pinnedSnapshot, run.AgentId));
+            invocation = pinnedSnapshot is null
+                ? await taskBridge.BuildGatewayInvocationAsync(run, step, resolvedInputs, runtimePolicy,
+                    cancellationToken, outputPolicy, mcpSnapshot).ConfigureAwait(false)
+                : await taskBridge.BuildPinnedGatewayInvocationAsync(run, step, resolvedInputs, runtimePolicy,
+                    pinnedSnapshot, cancellationToken, outputPolicy).ConfigureAwait(false);
+        }
+        catch (JobScheduleMcpDenial error)
+        {
+            await FailBeforeDispatchAsync(run, cancellationToken, error.Code);
+            return (await jobRuns.GetAsync(run.Id, cancellationToken))!;
+        }
         if (!invocation.Success || string.IsNullOrWhiteSpace(invocation.TaskType) || invocation.PayloadJson is null)
         {
             await FailBeforeDispatchAsync(run, cancellationToken, invocation.Error ?? "The job step could not be translated for gateway execution.");
@@ -922,7 +932,7 @@ public sealed class AkkaJobAuthorityService(
             control.DispatchOwnerEpoch = dispatchOwner.Value.Epoch;
             // Conservative, immutable dispatch-time reconciliation boundary.
             // Native payload timeout still starts at physical process execution.
-            control.NativeDeadlineUtc = now.Add(JobExecutionRuntimePolicy.FromOptions(await jobRuns.GetExecutionOptionsAsync(run.Id, cancellationToken)).HardTimeout);
+            control.NativeDeadlineUtc = now.Add(runtimePolicy.HardTimeout);
             control.Revision++;
             await db.SaveChangesAsync(cancellationToken);
         }

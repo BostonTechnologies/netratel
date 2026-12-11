@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Playwright;
 using NetRatel.Infrastructure.Identity.Authorization;
@@ -57,7 +58,8 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.GetByRole(AriaRole.Tab, new() { Name = "OIDC accounts", Exact = true }).ClickAsync();
         var providerUsers = page.GetByTestId("access-oidc-users");
         await Assertions.Expect(providerUsers.GetByText("Example OIDC operator", new() { Exact = true })).ToBeVisibleAsync();
-        await Assertions.Expect(providerUsers.GetByText("Provider managed", new() { Exact = true })).ToBeVisibleAsync();
+        var providerRow = providerUsers.GetByRole(AriaRole.Row).Filter(new() { HasText = "Example OIDC operator" });
+        await Assertions.Expect(providerRow.GetByText("Provider managed", new() { Exact = true })).ToBeVisibleAsync();
         await CaptureAsync(page, $"access-oidc-users-{width}-{theme}");
         await page.GetByLabel("Search OIDC accounts", new() { Exact = true }).FillAsync("unmatched-synthetic-operator");
         await Assertions.Expect(providerUsers.GetByText("Example OIDC operator", new() { Exact = true })).ToHaveCountAsync(0);
@@ -66,9 +68,18 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
         await CheckIndicatorsAsync(assignments.GetByTestId("assignment-directory"), "Local accounts", "OIDC accounts");
         await Assertions.Expect(assignments.GetByLabel("Find an OIDC user", new() { Exact = true })).ToHaveValueAsync("");
-        await Assertions.Expect(assignments.GetByTestId("access-user-example-oidc")).ToBeVisibleAsync();
+        var oidcAssignments = assignments.GetByRole(AriaRole.Tabpanel, new() { Name = "OIDC accounts", Exact = true });
+        await AssertAccountRowsAlignedAsync(oidcAssignments.Locator("button.principal-choice"));
         await assignments.GetByRole(AriaRole.Tab, new() { Name = "Local accounts", Exact = true }).ClickAsync();
-        await assignments.GetByTestId("access-user-example-principal").ClickAsync();
+        var localAssignments = assignments.GetByRole(AriaRole.Tabpanel, new() { Name = "Local accounts", Exact = true });
+        var localRows = localAssignments.Locator("button.principal-choice");
+        await AssertAccountRowsAlignedAsync(localRows);
+        await page.GetByLabel("Find a local account").FillAsync("analyst");
+        await Assertions.Expect(localRows).ToHaveCountAsync(1);
+        var analyst = assignments.GetByTestId("access-user-example-principal");
+        await analyst.FocusAsync();
+        await analyst.PressAsync("Enter");
+        await Assertions.Expect(analyst).ToHaveAttributeAsync("aria-pressed", "true");
         await Assertions.Expect(assignments.GetByTestId("access-assignment-scope")).ToHaveTextAsync("Example tenant");
         await CaptureAsync(page, $"access-assignments-{width}-{theme}");
 
@@ -112,7 +123,21 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(dialog.GetByText("No matching permissions", new() { Exact = true })).ToBeVisibleAsync();
         await reviewSearch.FillAsync(NetRatelPermissions.FlowRead);
         await Assertions.Expect(dialog.GetByRole(AriaRole.Row).Filter(new() { HasText = NetRatelPermissions.FlowRead })).ToContainTextAsync("Unchanged");
+        var review = dialog.GetByTestId("role-review-tabs");
+        await CheckIndicatorsAsync(review, "Permissions", "Resource scope", "Assignment impact", "Permissions");
+        var scopeTab = review.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true });
+        await scopeTab.FocusAsync();
+        await scopeTab.PressAsync("Enter");
+        var scopeReview = review.GetByRole(AriaRole.Tabpanel, new() { Name = "Resource scope", Exact = true });
+        await Assertions.Expect(scopeReview.GetByRole(AriaRole.Table)).ToContainTextAsync("Example saved account");
+        await Assertions.Expect(reviewSearch).ToBeHiddenAsync();
+        await CaptureAsync(page, $"access-role-review-scope-{width}-{theme}");
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Assignment impact", Exact = true }).ClickAsync();
         await Assertions.Expect(dialog.GetByText("Group assignments · 1 total", new() { Exact = false })).ToBeVisibleAsync();
+        Assert.Equal(identityHeight, await dialog.EvaluateAsync<int>("element => element.offsetHeight"));
+        await CaptureAsync(page, $"access-role-review-impact-{width}-{theme}");
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Permissions", Exact = true }).ClickAsync();
+        await Assertions.Expect(reviewSearch).ToHaveValueAsync(NetRatelPermissions.FlowRead);
         await CaptureAsync(page, $"access-role-review-{width}-{theme}");
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
 
@@ -141,6 +166,82 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await CaptureAsync(page, $"access-audit-{width}-{theme}");
     }
 
+    [Fact]
+    public async Task Instance_role_review_keeps_protected_view_and_clone_distinct()
+    {
+        var api = new SampleAccessApi(instanceWide: true);
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IAccessAdministrationApiService>(api);
+            services.AddScoped<IMcpOperatorPolicyApiService, McpOperatorPolicyApiService>();
+        });
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        await page.GotoAsync(host.BaseAddress + "/admin/access", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
+        await page.GetByTestId("access-administration-client-ready").WaitForAsync(new() { State = WaitForSelectorState.Attached, Timeout = 90_000 });
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Roles & permissions", Exact = true }).ClickAsync();
+
+        var template = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "Example instance observer" });
+        await template.GetByRole(AriaRole.Button, new() { Name = "View permissions", Exact = true }).ClickAsync();
+        var dialog = page.GetByRole(AriaRole.Dialog);
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Review", Exact = true }).ClickAsync();
+        var review = dialog.GetByTestId("role-review-tabs");
+        await Assertions.Expect(review.GetByRole(AriaRole.Row).Filter(new() { HasText = NetRatelPermissions.FlowRead })).ToContainTextAsync("Unchanged");
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true }).ClickAsync();
+        await Assertions.Expect(review.GetByText("Instance-wide scope", new() { Exact = true })).ToBeVisibleAsync();
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Assignment impact", Exact = true }).ClickAsync();
+        await Assertions.Expect(review.GetByText("Open an editable role to preview assignment changes.")).ToBeVisibleAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Apply changes", Exact = true })).ToHaveCountAsync(0);
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+
+        await template.GetByRole(AriaRole.Button, new() { Name = "Clone role", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByLabel("Role name", new() { Exact = true })).ToHaveValueAsync("Example instance observer copy");
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Review", Exact = true }).ClickAsync();
+        await review.GetByRole(AriaRole.Tab, new() { Name = "Assignment impact", Exact = true }).ClickAsync();
+        await Assertions.Expect(review.GetByText("The new role has no assignments.")).ToBeVisibleAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Clone role", Exact = true })).ToBeEnabledAsync();
+        await CaptureAsync(page, "access-role-review-instance-clone");
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
+    }
+
+    private static async Task AssertAccountRowsAlignedAsync(ILocator rows)
+    {
+        await Assertions.Expect(rows.First).ToBeVisibleAsync();
+        var json = await rows.EvaluateAllAsync<string>("""
+            rows => {
+                const first = rows[0].getBoundingClientRect().left;
+                return JSON.stringify(rows.map(row => {
+                    const rect = row.getBoundingClientRect(), cell = row.parentElement;
+                    const css = getComputedStyle(row), cellCss = getComputedStyle(cell);
+                    const inset = parseFloat(css.paddingLeft), border = parseFloat(css.borderLeftWidth);
+                    const cellWidth = cell.clientWidth - parseFloat(cellCss.paddingLeft) - parseFloat(cellCss.paddingRight);
+                    const offsets = Array.from(row.children).flatMap(field => {
+                        const range = document.createRange();
+                        range.selectNodeContents(field);
+                        const starts = new Map();
+                        for (const piece of range.getClientRects()) {
+                            const current = starts.get(piece.top) ?? Infinity;
+                            starts.set(piece.top, Math.min(current, piece.left));
+                        }
+                        return Array.from(starts.values()).map(left => left - rect.left - inset - border);
+                    });
+                    return { RowOffset: rect.left - first, WidthError: rect.width - cellWidth,
+                        Overflow: row.scrollWidth - row.clientWidth, Offsets: offsets };
+                }));
+            }
+            """);
+        var geometry = JsonSerializer.Deserialize<AccountRowGeometry[]>(json)!;
+        Assert.All(geometry, row =>
+        {
+            Assert.InRange(row.RowOffset, -1, 1);
+            Assert.InRange(row.WidthError, -2, 2);
+            Assert.True(row.Overflow <= 1, $"Account row overflows by {row.Overflow} px.");
+            Assert.All(row.Offsets, offset => Assert.InRange(offset, -2, 2));
+        });
+    }
+
+    private sealed record AccountRowGeometry(double RowOffset, double WidthError, int Overflow, double[] Offsets);
+
     private static async Task CheckIndicatorsAsync(ILocator directory, params string[] names)
     {
         var bar = directory.Locator(":scope > .mud-tabs-tabbar");
@@ -165,7 +266,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.ScreenshotAsync(new() { Path = Path.Combine(directory, name + ".png"), Animations = ScreenshotAnimations.Disabled });
     }
 
-    private sealed class SampleAccessApi : IAccessAdministrationApiService
+    private sealed class SampleAccessApi(bool instanceWide = false) : IAccessAdministrationApiService
     {
         private static readonly AccessResourceOption[] Clients =
         [
@@ -183,7 +284,7 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         public AccessRoleDraftDto? Saved { get; private set; }
 
         public Task<EffectiveAccessSummaryDto> GetSelfAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new EffectiveAccessSummaryDto("example-admin", false, []));
+            Task.FromResult(new EffectiveAccessSummaryDto("example-admin", instanceWide, []));
 
         public Task<IReadOnlyList<AccessTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AccessTenantDto>>([new(42, "Example tenant")]);
@@ -198,12 +299,17 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         public Task<IReadOnlyList<ExternalPrincipalAccessDto>> GetExternalPrincipalsAsync(int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ExternalPrincipalAccessDto>>([
                 new("example-oidc", "https://login.example.test", "example-subject", "Example OIDC operator", "operator@example.test")
-                    { TenantMemberships = [42] }
+                    { TenantMemberships = [42] },
+                new("example-oidc-long", "https://login.example.test", "long-subject", "Synthetic support account with a long identity name",
+                    "long.synthetic.identity.for.rendered.mobile.wrapping@example.test") { TenantMemberships = [42] }
             ]);
 
         public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<AccessRoleDto>>([new("example-role", "Example observer", "Read tenant flows", false, false, 10,
-                [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2, ResourceScope = _scope }]);
+            Task.FromResult<IReadOnlyList<AccessRoleDto>>(instanceWide
+                ? [new("example-instance-role", "Example instance observer", "Read flows", true, false, 10,
+                    [NetRatelPermissions.FlowRead]) { Revision = 2 }]
+                : [new("example-role", "Example observer", "Read tenant flows", false, false, 10,
+                    [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2, ResourceScope = _scope }]);
 
         public Task<AccessRoleImpactDto?> GetRoleImpactAsync(AccessRoleDto role) => Task.FromResult<AccessRoleImpactDto?>(null);
         public Task<AccessRoleChangeImpact?> PreviewRoleChangeAsync(AccessRoleDto role, AccessRoleDraftDto draft, CancellationToken ct) =>

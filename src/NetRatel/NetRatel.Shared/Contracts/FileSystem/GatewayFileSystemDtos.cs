@@ -45,6 +45,7 @@ public sealed record GatewayFileSystemCapabilities
     public bool DeleteRecursive { get; init; }
     public bool ReadRange { get; init; }
     public bool ConditionalUpload { get; init; }
+    public bool ReplaceFile { get; init; }
 }
 
 public sealed record GatewayFileSystemStatResponse(int TenantId, Guid AgentId, string Path, bool IsDirectory,

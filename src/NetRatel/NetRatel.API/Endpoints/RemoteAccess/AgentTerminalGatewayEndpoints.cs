@@ -8,6 +8,7 @@ using NetRatel.API.Gateway;
 using NetRatel.API.Services;
 using NetRatel.API.Services.Secrets;
 using NetRatel.API.Security;
+using NetRatel.API.Security.Authorization;
 using NetRatel.Application.Secrets;
 using NetRatel.Application.Presence;
 using NetRatel.Shared.Contracts.Terminals;
@@ -30,7 +31,7 @@ public static partial class AgentTerminalGatewayEndpoints
         var sessions = app.MapGroup("/api/v2/gateway-terminal/{sessionId}")
             .WithTags("Gateway Terminal")
             .RequireAuthorization("TerminalSessionAccess");
-        sessions.MapGet("", GetAsync);
+        sessions.MapGet("", GetAsync).WithMetadata(TerminalSessionAccessHandler.RestoreLookupMetadata);
         sessions.MapPost("/close", CloseAsync);
         sessions.MapPost("/attachment/renew", RenewAttachmentAsync);
         sessions.MapPost("/account/switch", SwitchAccountAsync).AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
@@ -70,10 +71,11 @@ public static partial class AgentTerminalGatewayEndpoints
     private static IResult GetAsync(
         string sessionId,
         [FromServices] IAgentTerminalSessionRegistry terminals,
+        HttpContext http,
         IServiceProvider services)
     {
-
-        if (terminals.Get(sessionId) is not { } session)
+        if (http.Items.ContainsKey(TerminalSessionAccessHandler.UnavailableRestoreHandle) ||
+            terminals.Get(sessionId) is not { } session)
         {
             return Results.NotFound();
         }

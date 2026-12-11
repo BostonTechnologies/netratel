@@ -10,7 +10,7 @@ namespace NetRatel.API.Services.Jobs;
 
 public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleClock clock,
     IEffectiveAccessService access, OrchestratorDbContext db, IJobDefinitionService definitions,
-    JobScheduleMcpPolicy? mcpPolicy = null, IJobExecutionSnapshotCapture? snapshots = null)
+    JobAggregateOrchestrator? aggregates = null, IJobExecutionSnapshotCapture? snapshots = null)
 {
     internal async Task<JobScheduleDto?> UpdateScheduleAsync(ulong jobId, int tenantId, ClaimsPrincipal actor,
         JobScheduleDto? request, bool activate, bool reauthorize, long? expectedRevision, CancellationToken ct, JobScheduleMcpBinding? mcp = null)
@@ -84,14 +84,19 @@ public sealed class JobScheduleConfiguration(JobScheduleCron cron, JobScheduleCl
             : (optionsJson, actor);
         if (!await access.AuthorizeAsync(authority, NetRatelPermissions.JobManagement, tenantId, ct))
             throw new JobScheduleValidationException("authority", "The schedule needs current job management authority.");
-        var binding = candidate.Enabled ? JobScheduleAuthority.ReadMcpBinding(configuredOptions) : null;
-        if (binding is not null)
-            await (mcpPolicy ?? throw new ExecutionAdmissionDeniedException("The scheduling policy service is unavailable."))
-                .RequireAllowedAsync(binding, authority, tenantId!.Value, null, ct);
-
         var activation = !candidate.Enabled ? JobScheduleActivation.Disabled :
             previous == JobScheduleActivation.PendingActivation && !activate
                 ? JobScheduleActivation.PendingActivation : JobScheduleActivation.Active;
+        if (candidate.Enabled && JobScheduleAuthority.ReadMcpBinding(configuredOptions) is { } binding)
+        {
+            if (current is null || snapshots is null || aggregates is null)
+                throw new JobScheduleMcpDenial("schedule_review_unavailable", "jobId", "Save the tenant job before authorizing its schedule.");
+            var snapshot = await snapshots.CaptureAsync(current.Id, tenantId!.Value, ct);
+            var bindCurrent = mcp is not null && (reauthorize || unconfigured && JobScheduleAuthority.Read(current.OptionsJson) is null);
+            var review = await aggregates.ReviewMcpScheduleAsync(binding, authority, snapshot, bindCurrent, ct);
+            if (bindCurrent)
+                configuredOptions = JobScheduleAuthority.Capture(configuredOptions, authority, binding with { ExecutionDigest = review.Digest });
+        }
         if (activation == JobScheduleActivation.Active && (previous != JobScheduleActivation.Active || reauthorize) && snapshots is not null)
         {
             var sources = current is null ? [] : (await snapshots.CaptureAsync(current.Id, tenantId!.Value, ct)).Scripts;

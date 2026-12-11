@@ -31,9 +31,15 @@ public record NetRatelToolFailure(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Field { get; init; }
+
     internal static NetRatelToolFailure From(string status, NetRatelToolError? error, string? tool = null, string? operation = null)
     {
         var code = error?.Code ?? status;
+        if (tool == "netratel_jobs" && ScheduleFailure(code) is { } schedule)
+            return new(code, schedule.Layer, false, [], "not_available", null,
+                "The schedule request was rejected.", schedule.Remediation) { Field = schedule.Field };
         var delegation = McpDelegationFailure.ForOperation(code, tool, operation);
         var review = IntegrationPairingFailure.IsKnownCode(code) ? IntegrationPairingFailure.ForCode(code, "review") : null;
         return new NetRatelToolFailure(
@@ -46,6 +52,31 @@ public record NetRatelToolFailure(
             review is not null ? "The reviewed access request did not complete. Inspect the safe review reason and retained receipt." : SafeDetailsFor(code),
             review?.Remediation ?? delegation?.Remediation ?? RemediationFor(code));
     }
+
+    private static (string Layer, string Field, string Remediation)? ScheduleFailure(string code) => code switch
+    {
+        "schedule_revision_changed" => ("revision", "expectedRevision", "Read the schedule with schedule_get and use its revision."),
+        "schedule_execution_review_required" => ("review", "reauthorize", "Review the current job, source and targets, then explicitly reauthorize the schedule."),
+        "schedule_oauth_authority_unavailable" => ("oauth_scope", "authority", "Reconnect the configuring OAuth client and verify its current roles, groups and scopes."),
+        "schedule_credential_revoked" => ("credential", "authority", "Reauthorize with a current HTTP MCP integration credential."),
+        "schedule_application_permission_denied" => ("application_permission", "authority", "Verify the configuring account's current tenant job and script permissions."),
+        "schedule_policy_required" or "schedule_policy_changed" or "schedule_policy_unavailable" =>
+            ("policy", "authority", "Review the tenant's recurring execution policy and reauthorize."),
+        "schedule_review_unavailable" => ("review", "jobId", "Save the tenant job before authorizing its schedule."),
+        "schedule_policy_scope_changed" => ("tenant", "tenantId", "Reauthorize in the job's current tenant."),
+        "schedule_target_denied" => ("target", "targets", "Review the exact targets and their current execution grants."),
+        "schedule_target_limits_required" => ("constraint", "maxJobTargetCount", "Approve a maximum job target count and fan-out limit."),
+        "job_target_limit_exceeded" => ("constraint", "targets", "Use a target set within the policy's job and fan-out limits."),
+        "schedule_step_unsupported" => ("input", "steps", "Use reviewed library-script steps with supported input and executor settings."),
+        "schedule_shell_denied" => ("constraint", "allowedShells", "Choose an executor permitted by each selected policy."),
+        "schedule_working_directory_denied" => ("constraint", "workingDirectories", "Choose an allowed absolute working directory."),
+        "schedule_script_too_large" => ("constraint", "maxScriptBytes", "Review a script that fits the policy's UTF-8 byte limit."),
+        "schedule_cadence_invalid" => ("input", "schedule.cronExpression", "Use a cadence at or above the minimum reported by schedule_preview."),
+        "schedule_cron_invalid" => ("input", "schedule.cronExpression", "Supply a valid recurring cron expression and preview the result."),
+        "schedule_zone_invalid" => ("input", "schedule.timeZoneId", "Choose a supported named time zone and preview the result."),
+        "schedule_authority_invalid" => ("review", "reauthorize", "Review the current execution authority and explicitly reauthorize the schedule."),
+        _ => null
+    };
 
     private static string LayerFor(string code) => code switch
     {

@@ -104,12 +104,18 @@
     background: var(--mud-palette-surface);
 }
 
+.assignment-panel ::deep .assignment-account-cell::before { display: none; }
+
 .principal-choice {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: stretch;
     width: 100%;
     padding: .4rem .6rem;
-    text-align: start;
     color: inherit;
+}
+.principal-choice > :is(strong, span) {
+    text-align: start;
     overflow-wrap: anywhere;
 }
 .principal-choice span { color: var(--mud-palette-text-secondary); }

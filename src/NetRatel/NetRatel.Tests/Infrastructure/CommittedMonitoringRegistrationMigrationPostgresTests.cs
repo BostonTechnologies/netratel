@@ -141,7 +141,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
                  AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration, ScopeCanonicalScriptLibraryMigration,
-                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration],
+                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
+                 AddMcpRecurringJobAdmissionMigration],
                 "the lower-ID Monitoring, Flow and Connector migrations plus registration and receiver are genuinely unapplied on the authentic preceding schema");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -389,7 +390,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
                  AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration, ScopeCanonicalScriptLibraryMigration,
-                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration],
+                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
+                 AddMcpRecurringJobAdmissionMigration],
                 "retained lower-ID Flow and Connector plus genuine receiver are unapplied on authentic current149");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -697,7 +699,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
                  AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration, ScopeCanonicalScriptLibraryMigration,
-                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration]);
+                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
+                 AddMcpRecurringJobAdmissionMigration]);
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
         await AssertMonitoringPresenceAsync(connection, present: true, ct);
@@ -759,7 +762,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                 .Append(AddRemoteSupportV3ManagedDesktopEnrollmentMigration)
                 .Append(AddRemoteSupportSessionLimitsMigration).Append(AddRemoteSupportV3RelayEdgesMigration)
                 .Append(ScopeCanonicalScriptLibraryMigration).Append(RatelDeskReadinessReconciliationMigration)
-                .Append(AddJobDetailedDescriptionMigration).Append(AddTenantJobRetentionMigration));
+                .Append(AddJobDetailedDescriptionMigration).Append(AddTenantJobRetentionMigration)
+                .Append(AddMcpRecurringJobAdmissionMigration));
         // This checks source/snapshot agreement; this staged schema deliberately has pending IDs.
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }
@@ -833,7 +837,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
                  AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration, ScopeCanonicalScriptLibraryMigration,
-                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration]);
+                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
+                 AddMcpRecurringJobAdmissionMigration]);
         await AssertScopedReceiverSchemaAsync(connection, present: false, ct);
         await AssertPreceding151PreservedAsync(connection, prior, ct);
         await AssertScopedRetainedRowsAsync(connection, connectorBase, connectorRows, ct);

@@ -18,7 +18,7 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
@@ -4971,6 +4971,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("PolicyId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("CommandCount")
+                        .HasColumnType("integer");
+
                     b.Property<int>("TargetCount")
                         .HasColumnType("integer");
 
@@ -6618,6 +6621,30 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.ToTable("McpOperatorTerminalSessions", (string)null);
                 });
 
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.McpRecurringOAuthAuthorityRecord", b =>
+                {
+                    b.Property<string>("IdentityKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ClaimsJson")
+                        .IsRequired()
+                        .HasMaxLength(65536)
+                        .HasColumnType("character varying(65536)");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("IssuedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("IdentityKey");
+
+                    b.HasIndex("ExpiresAtUtc");
+
+                    b.ToTable("McpRecurringOAuthAuthorities", (string)null);
+                });
+
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.McpReviewedJobAdmissionRecord", b =>
                 {
                     b.Property<Guid>("IdempotencyId")
@@ -6646,6 +6673,27 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantId", "JobId");
 
                     b.ToTable("McpReviewedJobAdmissions", (string)null);
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.McpScheduledJobReservationRecord", b =>
+                {
+                    b.Property<long>("ParentRunId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("PolicyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("CommandCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TargetCount")
+                        .HasColumnType("integer");
+
+                    b.HasKey("ParentRunId", "PolicyId");
+
+                    b.HasIndex("PolicyId");
+
+                    b.ToTable("McpScheduledJobReservations", (string)null);
                 });
 
             modelBuilder.Entity("NetRatel.Infrastructure.Persistence.MonitoringAuditRecord", b =>
@@ -10125,6 +10173,21 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.HasOne("NetRatel.Infrastructure.Persistence.McpOperatorIdempotencyRecord", null)
                         .WithMany()
                         .HasForeignKey("IdempotencyId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NetRatel.Infrastructure.Persistence.McpScheduledJobReservationRecord", b =>
+                {
+                    b.HasOne("NetRatel.Infrastructure.Persistence.JobRunRecord", null)
+                        .WithMany()
+                        .HasForeignKey("ParentRunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("NetRatel.Infrastructure.Persistence.McpOperatorPolicyRecord", null)
+                        .WithMany()
+                        .HasForeignKey("PolicyId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

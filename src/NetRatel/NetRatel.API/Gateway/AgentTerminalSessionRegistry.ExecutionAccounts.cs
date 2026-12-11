@@ -22,6 +22,7 @@ public sealed partial class AgentTerminalSessionRegistry
         Func<ClientKey, CancellationToken, Task<(RunAsCredential? Credential, long? MappingRevision)>> resolveCredential,
         CancellationToken ct)
     {
+        var started = timeProvider.GetTimestamp();
         TerminalSession original;
         AccountSwitch handover;
         lock (_transportSync)
@@ -42,7 +43,7 @@ public sealed partial class AgentTerminalSessionRegistry
                 !original.SupportsIdempotentClose)
                 throw new TerminalGatewayActionException("terminal_account_switch_unavailable", "An active terminal on an updated client is required to switch accounts.");
 
-            handover = new(switchId, original, Guid.NewGuid().ToString("N"), requested, owner);
+            handover = new(switchId, original, Guid.NewGuid().ToString("N"), requested, owner, started);
             original.OutgoingSwitch = handover;
         }
 
@@ -53,12 +54,15 @@ public sealed partial class AgentTerminalSessionRegistry
             resolution.CancelAfter(TimeSpan.FromSeconds(20));
             var resolved = await resolveCredential(original.Client, resolution.Token);
             credential = resolved.Credential;
+            RecordAccountSwitchStage(handover.Replacement, "api.terminal.account.resolve", started);
             if (!original.Opened)
                 throw new TerminalGatewayActionException("terminal_account_switch_unavailable", "The original terminal closed during the account switch.");
             var grid = original.Snapshot();
+            var launchStarted = timeProvider.GetTimestamp();
             var replacement = await OpenCoreAsync(original.Client, handover.Replacement, checked(generation + 1),
                 original.ShellType, original.WorkingDirectory, grid.Columns, grid.Rows, ct,
                 requested with { BoundMappingRevision = resolved.MappingRevision }, credential, owner, handover);
+            RecordAccountSwitchStage(replacement.SessionId, "api.terminal.account.open_request", launchStarted);
             lock (_transportSync)
             {
                 if (handover.State == AccountSwitchState.Starting) handover.State = AccountSwitchState.Opened;
@@ -93,9 +97,16 @@ public sealed partial class AgentTerminalSessionRegistry
             replacement.IncomingSwitch = null;
         }
 
+        RecordAccountSwitchStage(replacementId, "api.terminal.account.attached", handover.Started);
+        var retirement = timeProvider.GetTimestamp();
         await CloseAccountSwitchSessionAsync(handover.Original.Id, handover.Original.Generation, "terminal_account_switched");
+        RecordAccountSwitchStage(replacementId, "api.terminal.account.retire_request", retirement);
         return handover.Original.Snapshot();
     }
+
+    private void RecordAccountSwitchStage(string sessionId, string stage, long start) =>
+        timing?.RecordStage(sessionId, NetRatel.Shared.Contracts.Terminals.TerminalTransportKind.AkkaGateway,
+            stage, timeProvider.GetElapsedTime(start).TotalMilliseconds);
 
     private async Task ExpireAccountSwitchAsync(AccountSwitch handover, TimeProvider clock)
     {
@@ -127,8 +138,9 @@ public sealed partial class AgentTerminalSessionRegistry
 
     private enum AccountSwitchState { Starting, Opened, Committed, Aborted }
 
-    private sealed class AccountSwitch(Guid id, TerminalSession original, string replacement, ExecutionIdentitySetting requested, string owner)
+    private sealed class AccountSwitch(Guid id, TerminalSession original, string replacement, ExecutionIdentitySetting requested, string owner, long started)
     {
+        public long Started { get; } = started;
         public Guid Id { get; } = id;
         public TerminalSession Original { get; } = original;
         public string Replacement { get; } = replacement;

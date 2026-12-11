@@ -16,6 +16,9 @@ public sealed record TaskOutputPolicy(
     string? ScriptContentHash = null,
     bool WithholdOutput = false)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaximumOutputBytes { get; init; }
+
     [JsonIgnore]
     public bool HasSecrets => WithholdOutput || SecretParameters.Length > 0 ||
         SecretReferenceParameters.Length > 0 || EnvironmentReferences.Length > 0;

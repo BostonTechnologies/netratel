@@ -50,12 +50,13 @@ public sealed record ClientPresentationModel(
         : Terminal?.ReadinessReason == "terminal_saved_account_runtime_unavailable" ? "The connected client cannot launch a terminal with this saved account."
         : CanUseTerminal ? "Open interactive terminal" : "No ready terminal transport and shell are available.";
 
-    public bool CanUseFilesystem => File is null
-        ? Online && Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase)
-        : Online && File is { Configured: true, Advertised: true, SessionActive: true, FenceMatchesPresence: true };
+    public bool CanUseFilesystem => Actions?.Files != false && Online && (File is null
+        ? Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase)
+        : File is { Configured: true, Advertised: true, SessionActive: true, FenceMatchesPresence: true });
 
-    public string FilesystemUnavailableReason => !Online
-        ? "Client is offline"
+    public string FilesystemUnavailableReason => Actions?.Files == false
+        ? "File read permission is required on this client"
+        : !Online ? "Client is offline"
         : File?.ReadinessReason switch
         {
             "file_gateway_not_advertised" => "File gateway is not advertised by the client",

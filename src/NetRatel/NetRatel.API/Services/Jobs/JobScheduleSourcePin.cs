@@ -25,6 +25,20 @@ internal static class JobScheduleSourcePin
             throw new JobTargetValidationException("schedule_script_review_required", "Review the updated script sources and reauthorize the schedule.");
     }
 
+    internal static string ExecutionDigest(PinnedJobExecutionSnapshot snapshot)
+    {
+        var job = snapshot.Definition.Job;
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            job.Id, job.TenantId, job.AgentId, job.Target, job.ExecutionPolicy,
+            Runtime = JobExecutionRuntimePolicy.FromJob(job),
+            Environment = JobExecutionContextPolicy.FromJob(job),
+            snapshot.Definition.Steps, snapshot.Definition.Params, snapshot.SecretDefaults,
+            Scripts = Fingerprint(snapshot.Scripts),
+            ScriptRevisions = snapshot.Scripts.OrderBy(source => source.Script.Id).Select(source => source.Script.SourceRevision)
+        })));
+    }
+
     private static string Fingerprint(IReadOnlyList<PinnedJobScriptSnapshot> scripts) => Convert.ToHexString(SHA256.HashData(
         JsonSerializer.SerializeToUtf8Bytes(scripts.OrderBy(source => source.Script.Id).Select(source => new
         {

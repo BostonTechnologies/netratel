@@ -155,7 +155,7 @@ public static class ClientPresenceReadEndpoints
                                 }
                             }
                             var actions = new ClientActionPermissions(Allows(permissions.Telemetry, item.AgentId), Allows(permissions.Metrics, item.AgentId),
-                                terminal, terminal && !permissions.WideTerminal, permissions.Files, permissions.LogsAndInventory,
+                                terminal, terminal && !permissions.WideTerminal, Allows(permissions.Files, item.AgentId), permissions.LogsAndInventory,
                                 Allows(permissions.RemoteSupport, item.AgentId)) { ScopedTerminalPrerequisiteMissing = terminalGranted && !terminal };
                             matches.Add(item with
                             {
@@ -163,7 +163,8 @@ public static class ClientPresenceReadEndpoints
                                 Actions = actions,
                                 Terminal = actions.Terminal ? transport : null,
                                 File = actions.Files ? item.File : null,
-                                Capabilities = permissions.Manage ? item.Capabilities : item.Capabilities.Where(capability =>
+                                Capabilities = item.Capabilities.Where(capability =>
+                                    permissions.Manage && (actions.Files || !capability.StartsWith("file-", StringComparison.OrdinalIgnoreCase)) ||
                                     actions.Terminal && capability.StartsWith("terminal-", StringComparison.OrdinalIgnoreCase) ||
                                     actions.Files && capability.StartsWith("file-", StringComparison.OrdinalIgnoreCase) ||
                                     actions.RemoteSupport && capability.StartsWith("remote-support-", StringComparison.OrdinalIgnoreCase) ||
@@ -224,15 +225,15 @@ public static class ClientPresenceReadEndpoints
         Task<Guid[]?> Ids(string permission) => wide.Contains(permission) ? Task.FromResult<Guid[]?>(null) :
             access.GetAuthorizedResourceIdsAsync(user, permission, tenantId, AccessResourceKind.Client, ct);
         return new(wide.Contains(NetRatelPermissions.ClientManagement), wide.Contains(NetRatelPermissions.TerminalAccess),
-            wide.Contains(NetRatelPermissions.FileRead), wide.Contains(NetRatelPermissions.TelemetryRead),
+            wide.Contains(NetRatelPermissions.TelemetryRead), await Ids(NetRatelPermissions.FileRead).ConfigureAwait(false),
             await Ids(NetRatelPermissions.TelemetryRead).ConfigureAwait(false), await Ids(NetRatelPermissions.MetricHistoryRead).ConfigureAwait(false),
             await Ids(NetRatelPermissions.TerminalAccess).ConfigureAwait(false), await Ids(NetRatelPermissions.RemoteSupport).ConfigureAwait(false));
     }
 
     private static bool Allows(Guid[]? scoped, Guid id) => scoped is null || scoped.Contains(id);
 
-    private sealed record FleetPermissions(bool Manage, bool WideTerminal, bool Files, bool LogsAndInventory,
-        Guid[]? Telemetry, Guid[]? Metrics, Guid[]? Terminal, Guid[]? RemoteSupport);
+    private sealed record FleetPermissions(bool Manage, bool WideTerminal, bool LogsAndInventory,
+        Guid[]? Files, Guid[]? Telemetry, Guid[]? Metrics, Guid[]? Terminal, Guid[]? RemoteSupport);
 
     private static ClientPresenceDto Map(
         AgentDirectoryPresentation agent,

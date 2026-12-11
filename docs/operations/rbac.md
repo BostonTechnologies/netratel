@@ -251,4 +251,17 @@ Admin shows System connections for effective integration managers. Tenant mappin
 
 A scoped Fleet terminal requires a compatible grant with terminal.access, execution.run-as and secret.use, an explicitly selected saved profile mapped for terminal use on the target platform, and an online client with a ready shell. Review the role, assignment ceiling and effective grant before changing a mapping. Choosing All credentials does not select an exact profile.
 
+When a terminal reconnects, the API checks the stored handle against the
+selected client and shell and rechecks the current account grant. An expired
+sign-in prompts for authentication. An unavailable or superseded handle offers
+**Start new terminal** and opens the approved account picker. A denied
+reattachment also requires a deliberate fresh launch with current client and
+account permissions. Existing live attachments keep their own browser lease.
+
+Grant `file.read` on the exact client to browse in Basic or Full Explorer.
+Write and delete grants are independent. Review the effective grant at the
+client level when checking the Fleet folder or disk action.
+[Remote file explorer](remote-file-explorer.md)
+
+
 Monitoring **Unknown** describes a series whose state is undetermined. The active occurrence count tracks opened occurrences that have not ended. Acknowledging an active occurrence records the acknowledgement and leaves it active. Use the same tenant, resource selection and observation time when comparing dashboard totals and alert history.

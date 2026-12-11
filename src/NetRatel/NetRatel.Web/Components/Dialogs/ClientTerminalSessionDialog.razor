@@ -1,5 +1,6 @@
 @using NetRatel.Shared.Contracts.Terminals
 @using NetRatel.Web.Components.Pages.Terminal
+@using NetRatel.Web.Services.Authentication
 @using System.Text.Json
 @using Microsoft.JSInterop
 @inject ITerminalService Term
@@ -83,27 +84,38 @@
         </div>
       </div>
       <div class="client-terminal-session-console">
+        @{ var consoleGeneration = _consoleGeneration; }
         <TerminalConsole @key="_consoleGeneration" @ref="_console"
                          SessionId="@(_session?.SessionId ?? string.Empty)"
                          IsInputEnabled="@(_session is not null && _inputEnabled && !_accountSwitchRunning && !_session.AwaitingAccountSwitch)"
                          OnReady="HandleConsoleReadyAsync"
-                         OnResized="HandleConsoleResizedAsync"
-                         OnResizeApplied="RefreshSessionMetadataAsync"
-                         OnInputChannelStatusChanged="HandleInputChannelStatusChangedAsync"
-                         OnConsoleStatusChanged="HandleConsoleStatusChangedAsync"
-                         OnClosed="HandleClosedAsync" />
+                         OnResized="@(size => consoleGeneration == _consoleGeneration ? HandleConsoleResizedAsync(size) : Task.CompletedTask)"
+                         OnResizeApplied="@(() => consoleGeneration == _consoleGeneration ? RefreshSessionMetadataAsync() : Task.CompletedTask)"
+                         OnInputChannelStatusChanged="@(status => consoleGeneration == _consoleGeneration ? HandleInputChannelStatusChangedAsync(status) : Task.CompletedTask)"
+                         OnConsoleStatusChanged="@(status => consoleGeneration == _consoleGeneration ? HandleConsoleStatusChangedAsync(status) : Task.CompletedTask)"
+                         OnClosed="@(reason => consoleGeneration == _consoleGeneration ? HandleClosedAsync(reason) : Task.CompletedTask)" />
         @if (_isOpening)
         {
           <div class="client-terminal-session-loading client-terminal-session-overlay">
             <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Spacing="2">
               <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
-              <MudText Typo="Typo.body2">Measuring terminal layout...</MudText>
+              <MudText Typo="Typo.body2">@(_openStarted ? "Opening terminal…" : "Measuring terminal layout…")</MudText>
             </MudStack>
           </div>
         }
         else if (!string.IsNullOrWhiteSpace(_openError))
         {
-          <MudAlert Class="ma-3 client-terminal-session-error" Severity="Severity.Error">@_openError</MudAlert>
+          <MudAlert Class="ma-3 client-terminal-session-error" Severity="Severity.Error">
+            @_openError
+            @if (_authenticationRequired)
+            {
+              <MudButton Href="/login" Color="Color.Primary">Sign in</MudButton>
+            }
+            else if (_canStartFresh)
+            {
+              <MudButton OnClick="StartFreshTerminalAsync" Color="Color.Primary" Disabled="@_isOpening">Start new terminal</MudButton>
+            }
+          </MudAlert>
         }
       </div>
     </div>
@@ -192,12 +204,12 @@
     }
   }
 
-  private async Task OpenAndStartAsync()
+  private async Task OpenAndStartAsync(bool fresh = false)
   {
     string? openedSessionId = null;
     try
     {
-      if (await TryRestoreGatewaySessionAsync())
+      if (!fresh && await TryRestoreGatewaySessionAsync())
       {
         return;
       }
@@ -210,18 +222,22 @@
         _openError = "A tenant and Agent ID are required to open a terminal session.";
         return;
       }
-      if (SavedAccountRequired)
+      if (SavedAccountRequired || fresh)
       {
-        var account = await ChooseInitialAccountAsync();
+        var account = await ChooseInitialAccountAsync(SavedAccountRequired || _freshRequiresSavedAccount);
         if (IsCloseRequested || account is null)
         {
+          if (fresh && !IsCloseRequested) _canStartFresh = true;
           _openError = "Choose an approved account to open this terminal.";
           return;
         }
         request = request with { RunAs = account };
       }
 
+      var started = System.Diagnostics.Stopwatch.GetTimestamp();
       var response = await Term.OpenGatewaySessionAsync(TenantId.Value, agentId, request);
+      Logger.LogDebug("Terminal creation admitted session={SessionId} elapsedMs={ElapsedMs}",
+        response.SessionId, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
       openedSessionId = response.SessionId;
       await PersistGatewayTerminalHandleAsync(response.SessionId);
 
@@ -274,8 +290,25 @@
 
       if (!IsCloseRequested)
       {
+        if (IsTerminalAuthenticationFailure(ex))
+        {
+          ShowTerminalRecovery("authentication_required");
+          return;
+        }
+        if (fresh && openedSessionId is not null)
+        {
+          _session = null;
+          _restoreAttempted = false;
+          _canReconnect = true;
+        }
+        else if (fresh && ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden })
+        {
+          _canStartFresh = true;
+        }
         _connectionLabel = "failed";
-        _openError = $"Failed to open terminal: {ex.Message}";
+        _openError = ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden }
+          ? "Terminal access was denied for this client or account."
+          : $"Failed to open terminal: {ex.Message}";
         Snack.Add(_openError, Severity.Error);
       }
     }
@@ -306,46 +339,66 @@
     TerminalSessionDto? restored;
     try
     {
-      // A persisted handle must be revalidated through the gateway before it
-      // is restored after a circuit replacement.
-      restored = await Term.GetGatewaySessionAsync(handle.SessionId);
+      restored = await Term.RestoreGatewaySessionAsync(handle.SessionId, handle.TenantId, handle.AgentId, handle.Shell,
+        _attachmentHeartbeatLifecycleCts.Token);
     }
-    catch (Exception)
+    catch (Exception error) when (IsTerminalAuthenticationFailure(error) ||
+                                  error is HttpRequestException or OperationCanceledException or JsonException)
     {
-      if (IsCloseRequested)
+      if (IsCloseRequested) return true;
+      if (IsTerminalAuthenticationFailure(error)) ShowTerminalRecovery("authentication_required");
+      else if (error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden })
+        ShowTerminalRecovery("access_denied");
+      else if (error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
       {
-        if (IsExplicitCloseRequested)
-        {
-          await CloseOpenedSessionAfterDialogCloseAsync(handle.SessionId);
-        }
-
-        return true;
+        await RemoveExactGatewayTerminalHandleAsync(handle);
+        ShowTerminalRecovery("handle_unavailable");
       }
-
-      _session = ToReconnectingSession(handle);
-      MarkTransportReconnecting();
-      _terminalNotice = "Reattaching the previous terminal session; waiting for terminal transport.";
-      Logger.LogDebug("[Terminal] Gateway terminal restore lookup will retry.");
-      await SynchronizeGatewayTerminalAttachmentHeartbeatAsync();
-      await StartSessionObservationAsync();
+      else
+      {
+        _restoreAttempted = false;
+        _canReconnect = true;
+        _connectionLabel = "reconnecting";
+        _openError = "The terminal gateway did not respond. Select Reconnect to retry.";
+      }
+      Logger.LogDebug("Terminal restore failed session={SessionId} generation={Generation} status={Status}",
+        handle.SessionId, handle.Generation, (error as HttpRequestException)?.StatusCode);
       return true;
     }
 
-    if (IsCloseRequested)
+    if (IsCloseRequested) return true;
+    if (restored is null)
     {
-      if (IsExplicitCloseRequested)
-      {
-        await CloseOpenedSessionAfterDialogCloseAsync(handle.SessionId);
-      }
-
+      await RemoveExactGatewayTerminalHandleAsync(handle);
+      ShowTerminalRecovery("handle_unavailable");
       return true;
     }
 
-    if (restored is not null) restored = await ResolveAccountHandoverAsync(restored) ?? restored;
-    if (restored is null || IsTerminalFinalState(restored))
+    if (handle.Generation is { } generation && (restored.Generation != generation ||
+        handle.AttachmentLeaseId is { Length: > 0 } lease && restored.AttachmentLeaseId != lease) &&
+        !IsTerminalFinalState(restored))
     {
-      await RemoveGatewayTerminalHandleAsync(handle.SessionId);
-      return false;
+      await RemoveExactGatewayTerminalHandleAsync(handle);
+      _freshRequiresSavedAccount = restored.RequestedRunAs?.CredentialProfileId is not null;
+      ShowTerminalRecovery("attachment_lost");
+      Logger.LogDebug("Terminal restore fence changed session={SessionId} savedGeneration={SavedGeneration} currentGeneration={CurrentGeneration}",
+        handle.SessionId, generation, restored.Generation);
+      return true;
+    }
+
+    var handover = await ResolveAccountHandoverAsync(restored);
+    if (IsCloseRequested) return true;
+    if (handover is not null)
+    {
+      await RemoveExactGatewayTerminalHandleAsync(handle);
+      restored = handover;
+    }
+    else if (IsTerminalFinalState(restored))
+    {
+      await RemoveExactGatewayTerminalHandleAsync(handle);
+      _freshRequiresSavedAccount = restored.RequestedRunAs?.CredentialProfileId is not null;
+      ShowTerminalRecovery("handle_unavailable");
+      return true;
     }
 
     _session = restored;
@@ -494,6 +547,13 @@
         sessionId,
         generation,
         exception.StatusCode);
+      QueueSessionReconciliation();
+      return new(false);
+    }
+    catch (Exception exception) when (IsTerminalAuthenticationFailure(exception) ||
+                                      exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden })
+    {
+      QueueSessionReconciliation();
       return new(false);
     }
     catch (Exception exception)
@@ -782,25 +842,12 @@
     }
   }
 
-  private static TerminalSessionDto ToReconnectingSession(GatewayTerminalBrowserHandle handle) =>
-    new(
-      handle.SessionId,
-      handle.AgentId.ToString("N"),
-      handle.Shell,
-      "reconnecting",
-      HasWebSocket: true,
-      handle.CreatedUnix,
-      DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-      CloseReason: null,
-      Backend: "agent-pty",
-      handle.Cols,
-      handle.Rows,
-      ["akka-gateway"],
-      TerminalTransportKind.AkkaGateway)
-    {
-      Generation = handle.Generation,
-      AttachmentLeaseId = handle.AttachmentLeaseId
-    };
+  private async Task RemoveExactGatewayTerminalHandleAsync(GatewayTerminalBrowserHandle expected)
+  {
+    var handles = await ReadGatewayTerminalHandlesAsync();
+    if (IsCurrentGatewayTerminalHandle(expected) && handles.Remove(expected))
+      await WriteGatewayTerminalHandlesAsync(handles);
+  }
 
   private sealed record GatewayTerminalBrowserHandle(
     string SessionId,

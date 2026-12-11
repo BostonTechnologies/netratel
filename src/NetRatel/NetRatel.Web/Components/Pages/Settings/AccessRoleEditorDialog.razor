@@ -7,7 +7,8 @@
 <MudDialog Class="access-role-editor-dialog" ContentClass="pa-0">
     <DialogContent>
         <div class="role-editor-body">
-            <MudTabs Elevation="0" MinimumTabWidth="0" TabPanelsClass="role-editor-panels"
+            <MudTabs Elevation="0" MinimumTabWidth="0"
+                     TabPanelsClass="@(_activeTab == ReviewTab ? "role-editor-panels role-editor-review" : "role-editor-panels")"
                      ActivePanelIndex="_activeTab" ActivePanelIndexChanged="ChangeTabAsync">
             <MudTabPanel Text="Identity">
             <MudGrid Spacing="2">
@@ -73,86 +74,108 @@
                 </MudTabPanel>
             }
             <MudTabPanel Text="Review">
-            @if (_scopeLoaded)
-            {
-                <MudTextField T="string" Label="Search permission changes" @bind-Value="_reviewSearch" Immediate="true" Clearable="true"
-                              Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
-                <MudSimpleTable Dense="true" Elevation="0" aria-label="Permission changes">
-                    <thead><tr><th scope="col">Permission</th><th scope="col">Current</th><th scope="col">Proposed</th><th scope="col">Change</th></tr></thead>
-                    <tbody>
-                        @{ var permissions = ReviewPermissions.ToArray(); }
-                        @foreach (var (id, definition) in permissions)
-                        {
-                            var current = _original.Contains(id);
-                            var proposed = _selected.Contains(id);
-                            <tr>
-                                <th scope="row" style="overflow-wrap:anywhere">
-                                    @if (definition is not null)
-                                    {
-                                        <MudText Typo="Typo.body2">@definition.Label</MudText>
-                                        <MudText Typo="Typo.caption">@id · @Label(definition.Category)</MudText>
-                                    }
-                                    else
-                                    {
-                                        <MudText Typo="Typo.body2">@id</MudText>
-                                    }
-                                </th>
-                                <td>@(current ? "Granted" : "None")</td>
-                                <td>@(proposed ? "Granted" : "None")</td>
-                                <td>@(current == proposed ? "Unchanged" : proposed ? "Added" : "Removed")</td>
-                            </tr>
-                        }
-                        @if (permissions.Length == 0)
-                        {
-                            <tr><td colspan="4">No matching permissions</td></tr>
-                        }
-                    </tbody>
-                </MudSimpleTable>
-                @if (TenantId is int reviewTenant)
+                @if (_scopeLoaded)
                 {
-                    <MudSimpleTable Dense="true" Elevation="0" Class="mt-4">
-                        <thead><tr><th scope="col">Resource</th><th scope="col">Current</th><th scope="col">Proposed</th></tr></thead>
-                        <tbody>
-                            @foreach (var resource in ResourceKinds)
-                            {
-                                <tr>
-                                    <th scope="row">@resource.Label</th>
-                                    <td>
-                                        @if (_loadedRole is null)
+                    <div class="role-review">
+                        <MudTabs Class="role-review-tabs" TabPanelsClass="role-review-panels" HideSlider="true"
+                                 Elevation="0" MinimumTabWidth="0" @bind-ActivePanelIndex="_reviewTab"
+                                 data-testid="role-review-tabs">
+                            <MudTabPanel Text="Permissions">
+                                <MudTextField T="string" Label="Search permission changes" @bind-Value="_reviewSearch" Immediate="true" Clearable="true"
+                                              Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" />
+                                <MudSimpleTable Dense="true" Elevation="0" aria-label="Permission changes">
+                                    <thead><tr><th scope="col">Permission</th><th scope="col">Current</th><th scope="col">Proposed</th><th scope="col">Change</th></tr></thead>
+                                    <tbody>
+                                        @{ var permissions = ReviewPermissions.ToArray(); }
+                                        @foreach (var (id, definition) in permissions)
                                         {
-                                            <MudText Typo="Typo.body2">New role</MudText>
+                                            var current = _original.Contains(id);
+                                            var proposed = _selected.Contains(id);
+                                            <tr>
+                                                <th scope="row" style="overflow-wrap:anywhere">
+                                                    @if (definition is not null)
+                                                    {
+                                                        <MudText Typo="Typo.body2">@definition.Label</MudText>
+                                                        <MudText Typo="Typo.caption">@id · @Label(definition.Category)</MudText>
+                                                    }
+                                                    else
+                                                    {
+                                                        <MudText Typo="Typo.body2">@id</MudText>
+                                                    }
+                                                </th>
+                                                <td>@(current ? "Granted" : "None")</td>
+                                                <td>@(proposed ? "Granted" : "None")</td>
+                                                <td>@(current == proposed ? "Unchanged" : proposed ? "Added" : "Removed")</td>
+                                            </tr>
                                         }
-                                        else
+                                        @if (permissions.Length == 0)
                                         {
-                                            <AccessResourceSelectionText TenantId="reviewTenant" Kind="resource.Kind"
-                                                Selection="@AccessScopeLabels.Selection(_loadedRole.ResourceScope, resource.Kind)" />
+                                            <tr><td colspan="4">No matching permissions</td></tr>
                                         }
-                                    </td>
-                                    <td><AccessResourceSelectionText TenantId="reviewTenant" Kind="resource.Kind"
-                                        Selection="@AccessScopeLabels.Selection(ProposedScope, resource.Kind)" /></td>
-                                </tr>
-                            }
-                        </tbody>
-                    </MudSimpleTable>
-                    <MudText Typo="Typo.caption">Proposed scope · @(ProposedScope is null ? "Tenant-wide" : "Resource-limited")</MudText>
+                                    </tbody>
+                                </MudSimpleTable>
+                            </MudTabPanel>
+                            <MudTabPanel Text="Resource scope">
+                                @if (TenantId is int reviewTenant)
+                                {
+                                    <MudSimpleTable Dense="true" Elevation="0" aria-label="Resource scope changes">
+                                        <thead><tr><th scope="col">Resource</th><th scope="col">Current</th><th scope="col">Proposed</th></tr></thead>
+                                        <tbody>
+                                            @foreach (var resource in ResourceKinds)
+                                            {
+                                                <tr>
+                                                    <th scope="row">@resource.Label</th>
+                                                    <td>
+                                                        @if (_loadedRole is null)
+                                                        {
+                                                            <MudText Typo="Typo.body2">New role</MudText>
+                                                        }
+                                                        else
+                                                        {
+                                                            <AccessResourceSelectionText TenantId="reviewTenant" Kind="resource.Kind"
+                                                                Selection="@AccessScopeLabels.Selection(_loadedRole.ResourceScope, resource.Kind)" />
+                                                        }
+                                                    </td>
+                                                    <td><AccessResourceSelectionText TenantId="reviewTenant" Kind="resource.Kind"
+                                                        Selection="@AccessScopeLabels.Selection(ProposedScope, resource.Kind)" /></td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </MudSimpleTable>
+                                    <MudText Typo="Typo.caption">Proposed scope · @(ProposedScope is null ? "Tenant-wide" : "Resource-limited")</MudText>
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.body2">Instance-wide scope</MudText>
+                                }
+                            </MudTabPanel>
+                            <MudTabPanel Text="Assignment impact">
+                                @if (_impact is { } impact)
+                                {
+                                    @AssignmentImpact("Direct assignments", impact.Direct)
+                                    @AssignmentImpact("Group assignments", impact.Groups)
+                                    <MudText Typo="Typo.caption">
+                                        Assignments that follow the role use its current resource scope. An assignment ceiling can further restrict that scope.
+                                    </MudText>
+                                }
+                                else if (!CanPreviewImpact)
+                                {
+                                    <MudText Typo="Typo.body2">@(ReadOnly ? "Open an editable role to preview assignment changes." : "The new role has no assignments.")</MudText>
+                                }
+                            </MudTabPanel>
+                        </MudTabs>
+                    </div>
                 }
-                @if (_impact is { } impact)
-                {
-                    <MudText Typo="Typo.subtitle2" Class="mt-4">Access granted by this role after applying assignment limits</MudText>
-                    @AssignmentImpact("Direct assignments", impact.Direct)
-                    @AssignmentImpact("Group assignments", impact.Groups)
-                }
-                @if (_checkingImpact)
-                {
-                    <MudProgressLinear Indeterminate="true" aria-label="Checking assignment impact" />
-                }
-                @if (_impactError is not null)
-                {
-                    <MudAlert Severity="Severity.Warning" Dense="true">@_impactError</MudAlert>
-                }
-            }
             </MudTabPanel>
             </MudTabs>
+            @if (_activeTab == ReviewTab && _checkingImpact)
+            {
+                <MudProgressLinear Indeterminate="true" aria-label="Checking assignment impact" />
+            }
+            @if (_activeTab == ReviewTab && _impactError is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">@_impactError</MudAlert>
+            }
             @if (_error is not null)
             {
                 <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
@@ -192,6 +215,7 @@
     private string? _impactError;
     private bool _checkingImpact;
     private int _activeTab;
+    private int _reviewTab;
     private int _reviewGeneration;
     private AccessResourceScope? _resourceScope;
     private bool _scopeLoaded;
@@ -199,6 +223,9 @@
     private bool _busy;
     private bool _unavailable;
     private string? _error;
+
+    private int ReviewTab => TenantId is null ? 2 : 3;
+    private bool CanPreviewImpact => _loadedRole is not null && !ReadOnly && !Clone && !_unavailable;
 
     private AccessResourceScope? ProposedScope => AccessScopeLabels.SameSelections(_loadedRole?.ResourceScope, _resourceScope)
         ? _loadedRole?.ResourceScope : _resourceScope;
@@ -265,14 +292,17 @@
         _impact = null;
         _impactError = null;
         _checkingImpact = false;
-        if (tab != (TenantId is null ? 2 : 3) || _loadedRole is not { } role || ReadOnly || Clone || _unavailable) return;
+        if (tab != ReviewTab || !CanPreviewImpact || _loadedRole is not { } role) return;
         _checkingImpact = true;
         var token = _lifetime.Token;
         try
         {
             var preview = await AccessApi.PreviewRoleChangeAsync(role, Draft(), token);
             if (generation == _reviewGeneration && !token.IsCancellationRequested)
-                _impact = preview?.Revision == role.Revision ? preview : null;
+            {
+                if (preview?.Revision == role.Revision) _impact = preview;
+                else _impactError = "Could not verify the proposed assignment changes for this role revision.";
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (HttpRequestException error)
@@ -300,7 +330,7 @@
 
     private async Task ApplyAsync()
     {
-        if (_busy || _loading || !_scopeLoaded || ReadOnly || string.IsNullOrWhiteSpace(_name) || _unavailable) return;
+        if (_busy || _loading || !_scopeLoaded || ReadOnly || string.IsNullOrWhiteSpace(_name) || _selected.Count == 0 || _unavailable) return;
         _busy = true;
         try
         {

@@ -172,14 +172,62 @@ public sealed class JobAggregateOrchestrator(
                 "legacy-schedule", null, null, ct);
         }
         var authority = CaptureAuthority(principal);
-        await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
         var mcp = scheduled is null ? null : JobScheduleAuthority.ReadMcpBinding(job.OptionsJson);
-        if (mcp is not null)
-            await (scheduleMcp ?? throw new ExecutionAdmissionDeniedException("The scheduling policy service is unavailable."))
-                .RequireAllowedAsync(mcp, principal!, plan.TenantId, plan, ct);
+        var review = mcp is null ? null : await RequireScheduleMcpPolicy()
+            .RequireReviewedAsync(mcp, principal!, snapshot, plan, ct);
+        await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
+        if (review is not null)
+        {
+            snapshot = snapshot with { ReviewedLimits = review.NodeLimits };
+            await VerifyReviewedInvocationsAsync(snapshot, plan, request, ct);
+        }
         return await PersistAsync(ids.Next(), snapshot, request, plan, key, authority.PrincipalId,
             authority.CredentialId, occurrenceId is null ? "manual" : mcp is null ? "schedule" : "mcp-schedule", null, null, ct,
-            deferWakeup: scheduled is not null, scheduled: scheduled);
+            deferWakeup: scheduled is not null, scheduled: scheduled, scheduleQuotas: review?.Quotas);
+    }
+
+    internal async Task<JobScheduleMcpReview> ReviewMcpScheduleAsync(JobScheduleMcpBinding binding, ClaimsPrincipal principal,
+        PinnedJobExecutionSnapshot snapshot, bool bindCurrent, CancellationToken ct)
+    {
+        var request = JobInvocationInputs.Resolve(snapshot.Definition, new(JobScheduleAdmission.Source, null, null));
+        var plan = await ResolvePlanAsync(snapshot, request, ct, useDefinitionDefaults: false);
+        var authority = CaptureAuthority(principal);
+        var policy = RequireScheduleMcpPolicy();
+        var review = bindCurrent ? await policy.ReviewAsync(binding, principal, snapshot, plan, ct) :
+            await policy.RequireReviewedAsync(binding, principal, snapshot, plan, ct);
+        await RequirePrincipalAsync(authority.PrincipalId, authority.CredentialId, plan, ct);
+        await VerifyReviewedInvocationsAsync(snapshot with { ReviewedLimits = review.NodeLimits }, plan, request, ct);
+        return review;
+    }
+
+    private JobScheduleMcpPolicy RequireScheduleMcpPolicy() => scheduleMcp ??
+        throw new JobScheduleMcpDenial("schedule_policy_unavailable", "authority", "Verify the recurring MCP policy service.");
+
+    private async Task VerifyReviewedInvocationsAsync(PinnedJobExecutionSnapshot snapshot, JobResolvedTargetPlan plan,
+        RunJobRequest request, CancellationToken ct)
+    {
+        if (snapshot.Definition.Steps.Any(step => step.Enabled && step.Type != JobStepKind.LibraryScript))
+            throw new JobScheduleMcpDenial("schedule_step_unsupported", "steps",
+                "Use reviewed library-script steps for MCP recurring execution.", 422);
+
+        await using var scope = scopes.CreateAsyncScope();
+        var bridge = scope.ServiceProvider.GetRequiredService<JobTaskBridge>();
+        var inputs = JobTemplateHelper.ParseInputs(request.InputsJson);
+        var runtime = JobExecutionRuntimePolicy.FromJobAndRequest(snapshot.Definition.Job, request);
+        foreach (var node in plan.Nodes)
+        {
+            var native = new JobRunInfo(0, plan.JobId, plan.TenantId, "", JobScheduleAdmission.Source,
+                JobRunState.Pending, 0, clock.GetUtcNow(), null, null, null, null, null, node.AgentId);
+            var projected = snapshot with { Definition = ProjectDefinition(snapshot.Definition, node.AgentId) };
+            var parameters = JobNodeTemplateContext.Bind(inputs, node);
+            foreach (var step in projected.Definition.Steps.Where(step => step.Enabled))
+            {
+                var invocation = await bridge.BuildPinnedGatewayInvocationAsync(native, step, parameters, runtime, projected, ct);
+                if (!invocation.Success)
+                    throw new JobScheduleMcpDenial("schedule_step_unsupported", "steps",
+                        "Review the library script and the step's input, working directory and execution engine.", 422);
+            }
+        }
     }
 
     private static string ScheduleAdmissionKey(ulong jobId, string occurrenceId) =>
@@ -384,7 +432,7 @@ public sealed class JobAggregateOrchestrator(
         RunJobRequest request, JobResolvedTargetPlan plan, string? admissionKey, string? principalId,
         string? credentialId, string sourceKind, McpOperatorJobExecutionSnapshot? mcpSnapshot,
         DateTimeOffset? actionDeadline, CancellationToken ct, int? sourceRequestId = null, bool deferWakeup = false,
-        Guid? managedRunAsApproval = null, JobScheduleAdmission? scheduled = null)
+        Guid? managedRunAsApproval = null, JobScheduleAdmission? scheduled = null, IReadOnlyList<McpJobTargetQuota>? scheduleQuotas = null)
     {
         // An advisory key also covers the absent-row case for same-occurrence reservations.
         await using var transaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
@@ -413,6 +461,14 @@ public sealed class JobAggregateOrchestrator(
                     receipt.Operation == "netratel_job_runs/start" && receipt.OperationFamily == McpOperatorOperationFamily.JobExecution &&
                     receipt.AgentId == reviewedRoute.AgentId && receipt.PayloadHash == payloadHash, ct))
                 throw new ExecutionAdmissionDeniedException("The reviewed target admission is no longer pending for this original protected submission.");
+        }
+        if (scheduleQuotas is not null)
+        {
+            var capacity = new McpJobQuotaAdmission(db);
+            if (!await capacity.LockCurrentPoliciesAsync(scheduleQuotas, ct))
+                throw new JobScheduleMcpDenial("schedule_policy_changed", "authority", "Review the current quota policy and reauthorize.");
+            if (await capacity.CapacityFailureAsync(scheduleQuotas, ct) is { } failure)
+                throw new JobScheduleMcpDenial(failure, "targets", "Wait for admitted jobs under this policy to finish.", 409);
         }
         var currentAccounts = await ResolveExecutionAccountsAsync(plan.TenantId, plan.Nodes, plan.ExecutionPolicy.RunAs, ct);
         if (!plan.Nodes.Select(node => node.ExecutionAccount).SequenceEqual(currentAccounts.Select(node => node.ExecutionAccount)))
@@ -478,6 +534,11 @@ public sealed class JobAggregateOrchestrator(
             IntegrationCredentialId = credentialId, SourceKind = sourceKind, ActionDeadlineAtUtc = actionDeadline,
             ProviderInputBindingsJson = providerInputs, ExecutionAccountBindingsJson = accountBindings
         });
+        if (scheduleQuotas is not null)
+            db.Set<McpScheduledJobReservationRecord>().AddRange(scheduleQuotas.Select(quota => new McpScheduledJobReservationRecord
+            {
+                ParentRunId = row.Id, PolicyId = quota.PolicyId, TargetCount = quota.TargetCount, CommandCount = quota.CommandCount
+            }));
         db.Set<JobRunNodeRecord>().AddRange(plan.Nodes.Select((node, index) => new JobRunNodeRecord
         {
             ParentRunId = row.Id, TenantId = plan.TenantId, AgentId = node.AgentId, Ordinal = index + 1,
@@ -700,7 +761,6 @@ public sealed class JobAggregateOrchestrator(
         }
         else
         {
-            await RequirePrincipalAsync(control.PrincipalId, control.IntegrationCredentialId, plan, ct, [agentId]);
             if (control.SourceKind == "mcp-schedule")
             {
                 var original = await runs.GetPinnedExecutionSnapshotAsync(parentId, ct);
@@ -709,8 +769,12 @@ public sealed class JobAggregateOrchestrator(
                 var configuring = JobScheduleAuthority.Read(optionsJson);
                 if (binding is null || configuring is null || scheduleMcp is null)
                     throw new ExecutionAdmissionDeniedException("The admitted recurring-execution policy is unavailable.");
-                await scheduleMcp.RequireAllowedAsync(binding, configuring, plan.TenantId, plan, ct);
+                if (original?.ReviewedLimits is null)
+                    throw new ExecutionAdmissionDeniedException("The admitted recurring-execution limits are unavailable.");
+                try { await scheduleMcp.RequireReviewedAsync(binding, configuring, original, plan, ct); }
+                catch (JobScheduleMcpDenial error) { throw new ExecutionAdmissionDeniedException(error.Code); }
             }
+            await RequirePrincipalAsync(control.PrincipalId, control.IntegrationCredentialId, plan, ct, [agentId]);
         }
     }
 
@@ -924,8 +988,7 @@ public sealed class JobAggregateOrchestrator(
     {
         if (string.IsNullOrWhiteSpace(principalId))
             throw new ExecutionAdmissionDeniedException("A current configuring principal is required; save the schedule again before activation.");
-        // Rehydrate only the existing persisted, expiring validated OIDC authority.
-        // Credential attenuation still applies and no role assertion is copied into admission.
+        // Recheck current application grants for the saved identity and credential reference.
         var principal = JobScheduleAuthority.CreateSavedPrincipal(principalId, credentialId);
         if (!await access.AuthorizeAsync(principal, NetRatelPermissions.JobManagement, plan.TenantId, ct))
             throw new ExecutionAdmissionDeniedException("Current job execution permission was revoked.");

@@ -6,7 +6,20 @@ Basic retains listing/navigation, folder creation, empty-folder deletion, stream
 
 ## Access and operations
 
-Every request checks tenant/agent identity and effective `file.read`, `file.write` and `file.delete` grants, including valid instance administrators. Move/replace require write and delete. Granular file grants do not also require the Operator role. MCP keeps its separate admission policy. Signed-in local and OIDC users with file access can browse native volumes and ordinary paths without configuring `NetRatel:FileGateway:AllowedRoots`; MCP/noninteractive callers remain constrained by that setting and their existing policies. Agent protected paths and filesystem safety checks remain in force.
+Fleet and the filesystem API evaluate permissions on the selected tenant and
+client. Grant `file.read` to open Basic or Full Explorer, discover volumes, list
+directories, preview files, and download. Grant `file.write` for creation and
+`file.delete` for deletion. Rename, move and replacement require both. A
+write-only legacy upload can create a new file when the client supports
+conditional writes. A client with both grants can use the existing overwrite
+route.
+
+Interactive local and OIDC users can browse native volumes and ordinary paths
+using effective RBAC. MCP and noninteractive paths use their existing policy
+and configured folders. The native client still enforces protected paths and
+filesystem safety rules. The Fleet disk action reports file permission separately
+from offline status and gateway readiness.
+
 
 Full intersects permissions with negotiated capabilities: `file-roots-v1`, `file-stat-v1`, `file-create-v1`, `file-move-entry-v1`, `file-delete-recursive-v1`, `file-read-range-v1`, `file-write-conditional-v1`, and existing folder/read/write/delete capabilities. Unsupported commands are disabled. Older clients retain Basic and supported Full browsing; new previews/commands need the corresponding capability. Update the native client for the complete workspace.
 

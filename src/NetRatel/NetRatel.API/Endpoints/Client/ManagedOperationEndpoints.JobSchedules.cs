@@ -47,9 +47,26 @@ public static partial class ManagedOperationEndpoints
                     throw new InvalidOperationException("Unmapped job schedule operation.");
             }
         }
-        catch (JobScheduleValidationException error) { return JobEndpoints.ScheduleValidationProblem(error); }
-        catch (JobScheduleRevisionException error) { return Results.Conflict(new { code = "schedule_revision_changed", detail = error.Message }); }
-        catch (ExecutionAdmissionDeniedException error) { return Results.Problem(error.Message, statusCode: 403); }
+        catch (JobScheduleMcpDenial error)
+        {
+            return Results.Json(new { code = error.Code, field = error.Field, remediation = error.Message,
+                correlationId = http.TraceIdentifier }, statusCode: error.Status);
+        }
+        catch (JobScheduleValidationException error)
+        {
+            return Results.BadRequest(new { code = error.Code, field = error.Field, remediation = error.Message,
+                correlationId = http.TraceIdentifier });
+        }
+        catch (JobScheduleRevisionException error)
+        {
+            return Results.Conflict(new { code = "schedule_revision_changed", field = "expectedRevision",
+                remediation = error.Message, correlationId = http.TraceIdentifier });
+        }
+        catch (ExecutionAdmissionDeniedException)
+        {
+            return Results.Json(new { code = "schedule_application_permission_denied", field = "authority",
+                remediation = "Verify the current configuring identity and tenant permissions.", correlationId = http.TraceIdentifier }, statusCode: 403);
+        }
         catch (JobTargetValidationException error) { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
     }
 }

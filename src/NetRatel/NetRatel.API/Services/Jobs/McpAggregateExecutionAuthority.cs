@@ -70,10 +70,7 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
         {
             var decision = permitted[node.AgentId];
             RequirePlanBounds(snapshot, decision, plan.ExecutionTargetCount);
-            grants.Add(new(node.AgentId, decision.MatchingPolicyIds.Single(), decision.SelectedPolicyVersion!.Value,
-                decision.Request.TargetSetDigest!, ConstraintDigest(decision.EffectiveConstraints!))
-            { MaximumConcurrentJobTargets = decision.EffectiveConstraints!.MaxConcurrentJobTargets,
-                QuotaPolicyId = decision.ConstraintsPolicyId, QuotaPolicyVersion = decision.ConstraintsPolicyVersion });
+            grants.Add(CaptureTargetGrant(node.AgentId, decision));
         }
         // Request IDs are transport facts, not semantics. Canonicalize them so
         // a later confirmation can reproduce the same protected review hash.
@@ -122,16 +119,34 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
         RequirePlanBounds(snapshot, decision, plan.ExecutionTargetCount);
     }
 
-    public static IReadOnlyList<McpJobTargetQuota> Quotas(McpOperatorJobExecutionSnapshot snapshot)
-    {
-        if (snapshot.ReviewedAuthority is not { } authority) return [];
-        return authority.Targets.GroupBy(grant => new { PolicyId = grant.QuotaPolicyId ?? grant.PolicyId,
+    public static IReadOnlyList<McpJobTargetQuota> Quotas(McpOperatorJobExecutionSnapshot snapshot) =>
+        snapshot is { TargetPlan: { } plan, ReviewedAuthority: { } authority } ? Quotas(plan, authority.Targets) : [];
+
+    internal static IReadOnlyList<McpJobTargetQuota> Quotas(JobResolvedTargetPlan plan,
+        IReadOnlyList<McpAggregateTargetGrant> targets) =>
+        targets.GroupBy(grant => new { PolicyId = grant.QuotaPolicyId ?? grant.PolicyId,
             PolicyVersion = grant.QuotaPolicyVersion ?? grant.PolicyVersion })
-            .Select(group => new McpJobTargetQuota(group.Key.PolicyId, group.Key.PolicyVersion,
-                snapshot.TargetPlan?.NeedsHaWorkerSelection == true ? 1 : group.Count(),
-                // The limit is separately captured server-side below; the
-                // digest still binds every effective constraint in the review.
-                group.First().MaximumConcurrentJobTargets)).OrderBy(quota => quota.PolicyId).ToArray();
+            .Select(group =>
+            {
+                var count = plan.NeedsHaWorkerSelection ? 1 : group.Count();
+                return new McpJobTargetQuota(group.Key.PolicyId, group.Key.PolicyVersion, count, group.First().MaximumConcurrentJobTargets)
+                {
+                    MaximumConcurrentCommands = group.First().MaximumConcurrentCommands,
+                    CommandCount = Math.Min(count, plan.ExecutionPolicy.ThreadCount)
+                };
+            }).OrderBy(quota => quota.PolicyId).ToArray();
+
+    internal static McpAggregateTargetGrant CaptureTargetGrant(Guid agentId, McpOperatorDecision decision)
+    {
+        var constraints = decision.EffectiveConstraints!;
+        return new(agentId, decision.MatchingPolicyIds.Single(), decision.SelectedPolicyVersion!.Value,
+            decision.Request.TargetSetDigest!, ConstraintDigest(constraints))
+        {
+            MaximumConcurrentJobTargets = constraints.MaxConcurrentJobTargets,
+            MaximumConcurrentCommands = constraints.MaxConcurrentCommands,
+            QuotaPolicyId = decision.ConstraintsPolicyId,
+            QuotaPolicyVersion = decision.ConstraintsPolicyVersion
+        };
     }
 
     private static McpAggregateReviewedAuthority CaptureAuthority(McpOperatorRouteAccessRequest route, HttpContext http)
@@ -212,6 +227,6 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
         }
     }
 
-    private static string ConstraintDigest(McpOperatorConstraints constraints) => Convert.ToHexString(SHA256.HashData(
+    internal static string ConstraintDigest(McpOperatorConstraints constraints) => Convert.ToHexString(SHA256.HashData(
         JsonSerializer.SerializeToUtf8Bytes(constraints, McpOperatorJsonContext.Default.McpOperatorConstraints)));
 }

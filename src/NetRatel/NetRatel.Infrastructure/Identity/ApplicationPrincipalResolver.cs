@@ -7,6 +7,9 @@ namespace NetRatel.Infrastructure.Identity;
 public interface IApplicationPrincipalResolver
 {
     Task<string?> ResolveExternalAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default);
+
+    Task<string?> FindExternalAsync(string issuer, string subject, CancellationToken cancellationToken = default) =>
+        Task.FromResult<string?>(null);
 }
 
 /// <summary>
@@ -26,6 +29,10 @@ public sealed class ApplicationPrincipalResolver(NetRatelIdentityDbContext db) :
                 principal.ExternalEmail, principal.ExternalIssuer, principal.ExternalSubject))
             .SingleOrDefaultAsync(ct).ConfigureAwait(false);
     }
+
+    public Task<string?> FindExternalAsync(string issuer, string subject, CancellationToken cancellationToken = default) =>
+        db.ApplicationPrincipals.AsNoTracking().Where(principal => principal.ExternalIssuer == issuer && principal.ExternalSubject == subject)
+            .Select(principal => principal.Id).SingleOrDefaultAsync(cancellationToken);
 
     public async Task<string?> ResolveExternalAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
     {

@@ -101,13 +101,20 @@ public sealed class ExecutionAdmissionBudgetExhaustedException() : InvalidOperat
 public sealed record PinnedJobScriptSnapshot(ScriptInfo Script, IReadOnlyList<ScriptParamInfo> Parameters, string ContentHash);
 public sealed record PinnedJobSecretDefault(ulong ParameterId, string Name, string ProtectedValue);
 
+public sealed record ReviewedJobNodeLimits(Guid AgentId, bool Windows,
+    IReadOnlyList<NetRatel.Application.Operations.McpOperatorConstraints> Policies);
+
 /// <summary>A neutral immutable job/script source snapshot, separate from MCP-owned identities and grants.</summary>
 public sealed record PinnedJobExecutionSnapshot(JobDefinitionDetails Definition, IReadOnlyList<PinnedJobScriptSnapshot> Scripts)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<PinnedJobSecretDefault>? SecretDefaults { get; init; }
 
-    public string ComputeDigest() => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this)));
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ReviewedJobNodeLimits>? ReviewedLimits { get; init; }
+
+    public string ComputeDigest() => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+        ReviewedLimits is null ? this : this with { ReviewedLimits = null })));
 
     public void Validate(int tenantId)
     {

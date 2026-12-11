@@ -156,7 +156,13 @@ public sealed record JobSchedulePolicy(bool Enabled, string TimeZoneId, string? 
         => root.TryGetProperty(name, out var node) && node.ValueKind == JsonValueKind.String ? node.GetString() : null;
 }
 
-public sealed class JobScheduleValidationException(string field, string message) : Exception(message)
+public sealed class JobScheduleValidationException(string field, string message, string? code = null) : Exception(message)
 {
     public string Field { get; } = $"schedule.{field}";
+    public string Code { get; } = code ?? (field switch
+    {
+        "cronExpression" or "timeOfDay" or "daysOfWeek" => "schedule_cron_invalid",
+        "timeZoneId" => "schedule_zone_invalid",
+        _ => "schedule_authority_invalid"
+    });
 }

@@ -13,7 +13,7 @@ public static partial class AgentFileGatewayEndpoints
         [FromQuery] string expectedVersion, HttpContext http, IServiceProvider services, CancellationToken cancellationToken)
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, NetRatelPermissions.FileRead, http, services, cancellationToken);
-        if (authorization.Rejection is { } rejection) { await rejection.ExecuteAsync(http); return; }
+        if (authorization is { } rejection) { await rejection.ExecuteAsync(http); return; }
         if (!RemoteFilePath.TryNormalizeDirectory(path, out path) || string.IsNullOrEmpty(expectedVersion) || expectedVersion.Length > 256)
         { await FileProblem("invalid_path").ExecuteAsync(http); return; }
         GatewayFileReadOperation? operation = null;
@@ -95,8 +95,8 @@ public static partial class AgentFileGatewayEndpoints
         CancellationToken cancellationToken)
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, NetRatelPermissions.FileWrite, http, services, cancellationToken);
-        if (authorization.Rejection is { } rejection) return rejection;
-        if (replace && !HasPermission(authorization.Access!, NetRatelPermissions.FileDelete)) return Results.Forbid();
+        if (authorization is { } rejection) return rejection;
+        if (replace && !await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken)) return FileProblem("file_permission_denied");
         if (!RemoteFilePath.TryNormalizeDirectory(path, out path) || RemoteFilePath.IsRoot(path) ||
             (replace && string.IsNullOrEmpty(expectedVersion))) return FileProblem("invalid_dispatch");
         const long maximumUploadBytes = 16L * 1024 * 1024 * 1024;

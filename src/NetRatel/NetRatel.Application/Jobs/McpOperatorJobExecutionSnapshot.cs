@@ -52,6 +52,8 @@ public sealed record McpAggregateTargetGrant(Guid AgentId, Guid PolicyId, long P
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? MaximumConcurrentJobTargets { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaximumConcurrentCommands { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? QuotaPolicyId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? QuotaPolicyVersion { get; init; }
 }
