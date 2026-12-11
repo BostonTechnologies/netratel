@@ -26,7 +26,7 @@ done
 
 [[ -n "$artifacts" && -n "$version" && -n "$runtime" && ( "$extension" == zip || "$extension" == tar.gz ) ]] || usage
 [[ -z "$source_revision" || "$source_revision" =~ ^[0-9a-f]{40}$ ]] || usage
-for required_tool in python3 jq find grep tar unzip; do
+for required_tool in python3 jq find grep tar; do
   command -v "$required_tool" >/dev/null 2>&1 || {
     echo "Required client artifact verifier tool '$required_tool' is unavailable." >&2; exit 1;
   }
@@ -48,7 +48,28 @@ jq -e '
 }
 
 if [[ "$extension" == zip ]]; then
-  entries="$(unzip -Z1 "$artifacts/$archive")"
+  entries="$(python3 - "$artifacts/$archive" <<'PY'
+import stat
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as bundle:
+    seen = set()
+    for entry in bundle.infolist():
+        name = entry.orig_filename
+        path = name.rstrip("/")
+        kind = stat.S_IFMT(entry.external_attr >> 16)
+        if (
+            any(character in name for character in '\\:<>|"?*\0\r\n')
+            or any(not part or part.endswith((" ", ".")) for part in path.split("/"))
+            or path.casefold() in seen
+            or kind not in {0, stat.S_IFDIR, stat.S_IFREG}
+        ):
+            raise SystemExit("Client archive contains an unsafe or duplicate ZIP entry.")
+        seen.add(path.casefold())
+        print(name)
+PY
+)"
 else
   entries="$(tar -tzf "$artifacts/$archive")"
 fi
@@ -91,7 +112,14 @@ else
 fi
 
 if [[ "$extension" == zip ]]; then
-  manifest_json="$(unzip -p "$artifacts/$archive" "$manifest")"
+  manifest_json="$(python3 - "$artifacts/$archive" "$manifest" <<'PY'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as bundle:
+    sys.stdout.buffer.write(bundle.read(sys.argv[2]))
+PY
+)"
 else
   manifest_json="$(tar -xOzf "$artifacts/$archive" "$manifest")"
 fi
@@ -109,7 +137,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$extension" == zip ]]; then
-  unzip -qq "$artifacts/$archive" -d "$extract_dir"
+  python3 -m zipfile -e "$artifacts/$archive" "$extract_dir"
 else
   tar -xzf "$artifacts/$archive" -C "$extract_dir"
 fi
