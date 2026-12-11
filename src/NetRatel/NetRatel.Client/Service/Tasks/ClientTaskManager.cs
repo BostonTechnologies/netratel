@@ -52,6 +52,7 @@ public sealed class ClientTaskManager : IDisposable
     {
         public TaskOutputRedactor Output { get; init; } = new(null);
         public RunAsCredential? Credential { get; init; }
+        public int? MaximumOutputBytes { get; init; }
     }
 
     private sealed record CommandWorkItem(
@@ -533,8 +534,12 @@ public sealed class ClientTaskManager : IDisposable
             outputSecrets = new(payload.OutputSecretValues ?? [], StringComparer.OrdinalIgnoreCase);
             foreach (var (key, value) in protectedParameters) outputSecrets.Add(key, value);
         }
-        task = task with { Output = new TaskOutputRedactor(payload.OutputPolicy, payload.Parameters,
-            IncludeCredentialPassword(outputSecrets, task.Credential)) };
+        task = task with
+        {
+            Output = new TaskOutputRedactor(payload.OutputPolicy, payload.Parameters,
+                IncludeCredentialPassword(outputSecrets, task.Credential)),
+            MaximumOutputBytes = payload.OutputPolicy?.MaximumOutputBytes
+        };
 
         var hasSnapshotContent = !string.IsNullOrEmpty(payload.ScriptContent);
         if (payload.ScriptId <= 0 && !hasSnapshotContent)
@@ -630,13 +635,13 @@ public sealed class ClientTaskManager : IDisposable
     private async Task EmitResultAsync(CommandExecutionContext task, ITaskLogSink sink, ExternalShellRunner.RunResult res,
         ShellExecutor? requestedExecutor = null)
     {
-        var remainingBytes = MaximumGatewayResultBytes;
+        var remainingBytes = Math.Clamp(task.MaximumOutputBytes ?? MaximumGatewayResultBytes, 1, MaximumGatewayResultBytes);
         var stdout = BoundOutput(res.Output.Select(line => task.Output.Redact(line)!).ToArray(), ref remainingBytes, out var stdoutTruncated);
         var stderr = BoundOutput(res.Error.Select(line => task.Output.Redact(line)!).ToArray(), ref remainingBytes, out var stderrTruncated);
         _ = sink;
 
         var payload = JsonSerializer.Serialize(new ShellResultEnvelope(res.ExitCode, stdout, stderr,
-            res.OutputTruncated || stdoutTruncated || stderrTruncated, true, res.ProcessStarted,
+            res.OutputTruncated || stdoutTruncated || stderrTruncated, task.MaximumOutputBytes is null, res.ProcessStarted,
             res.Cancelled, res.TimedOut, res.OutcomeUnknown,
             // Raw arguments can contain private command or parameter values.
             new ShellExecutionDiagnostics(res.ShellPath, null, res.WorkingDirectory, res.DurationMs, res.Cancelled, res.TimedOut)
@@ -656,13 +661,14 @@ public sealed class ClientTaskManager : IDisposable
             () => SafeStatusAsync(task, TaskStatuses.Processing, "Executing…"),
             async (stream, line) =>
             {
+                if (task.MaximumOutputBytes is not null) return;
                 var payload = JsonSerializer.Serialize(new ShellProgressEnvelope(
                     stream == "stdout" ? new[] { task.Output.Redact(line) } : Array.Empty<string>(),
                     stream == "stderr" ? new[] { task.Output.Redact(line) } : Array.Empty<string>(),
                     ++sequence, false, task.Output.Binding), ClientShellJsonContext.Default.ShellProgressEnvelope);
                 try { await _gatewayStatusPublisher(task.RequestId, "progress", payload, null).ConfigureAwait(false); }
                 catch (Exception ex) { _logError($"Output update failed for command {task.RequestId}: {ex.GetType().Name}"); }
-            }, line => task.Output.Redact(line)!) { Credential = task.Credential };
+            }, line => task.Output.Redact(line)!) { Credential = task.Credential, MaximumOutputBytes = task.MaximumOutputBytes };
     }
 
     private static IReadOnlyDictionary<string, string>? IncludeCredentialPassword(IReadOnlyDictionary<string, string>? values, RunAsCredential? credential)

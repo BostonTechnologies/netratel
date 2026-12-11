@@ -47,6 +47,13 @@ HTTP and stdio publish the same closed schemas for
 and [Jobs guide](../operations/JOBS.md) for target modes, typed runtime inputs,
 filter grammar, immutable plans and node-specific output.
 
+For delegated recurring jobs, use `schedule_preview` to verify cadence and UTC
+conversion. Read the schedule revision through `schedule_get` before confirming
+a write. An authorization denial includes a code and correlation ID. Scheduling
+denials also identify the field and action needed where the API has a specific
+reason. After activation, use `schedule_occurrences` and the linked run's node
+and step IDs to verify actual execution and output. [Recurring Jobs workflow](../operations/JOBS.md#rest-cli-and-mcp)
+
 Group management does not grant execution authority. Dynamic discovery and its
 counts respect current target visibility. Explicit-node admission requires
 the whole set; HA pools contain eligible authorized workers and select one

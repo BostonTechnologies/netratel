@@ -42,7 +42,7 @@
                 <MudButton Disabled="@(_busy || !CanMove)" OnClick="@(() => _moving = true)">Move to…</MudButton>
                 <MudButton Disabled="@(_busy || !CanDelete)" Color="Color.Error" OnClick="@(() => DeleteAsync(_selected))">Delete</MudButton>
                 <MudButton Disabled="@(_busy || !HasDirectory || _selected.Count != 1 || _selected[0].IsDirectory)" OnClick="DownloadAsync">Download file</MudButton>
-                <MudCheckBox T="bool" @bind-Value="_replaceUpload" Label="Replace selected file on upload" Disabled="@(SelectedFile is null || _provider?.Listing?.Capabilities.DeleteFile != true)" />
+                <MudCheckBox T="bool" @bind-Value="_replaceUpload" Label="Replace selected file on upload" Disabled="@(SelectedFile is null || _provider?.Listing?.Capabilities.ReplaceFile != true)" />
                 <label class="mud-button-root mud-button-text mud-button-text-primary" style="cursor:pointer">
                     Upload <input type="file" @ref="_upload" @onchange="UploadAsync" disabled="@(_busy || !HasDirectory || _provider?.Listing?.Capabilities.ConditionalUpload != true)" aria-label="Upload remote file" />
                 </label>
@@ -337,7 +337,7 @@
     private async Task UploadAsync() => await RunAsync(async () =>
     {
         string? replacement = null, version = null;
-        if (_replaceUpload && SelectedFile is { } selected)
+        if (_replaceUpload && _provider?.Listing?.Capabilities.ReplaceFile == true && SelectedFile is { } selected)
         {
             if (await Dialogs.ShowMessageBoxAsync($"Replace on {HostLabel}", $"Replace '{selected.FullPath}' with the selected upload?", yesText: "Replace file", cancelText: "Cancel") != true) return;
             var stat = await Gateway.StatAsync(_context.TenantId, _context.AgentId, selected.FullPath, CommandToken);

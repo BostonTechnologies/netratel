@@ -14,6 +14,7 @@ using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Metrics;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Access;
+using NetRatel.Shared.Contracts.FileSystem;
 using NetRatel.Shared.Contracts.Monitoring;
 using Xunit;
 
@@ -72,6 +73,106 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
                 Assert.Equal(row.AgentId != eligible, row.Actions.ScopedTerminalPrerequisiteMissing);
                 Assert.False(row.Actions.Files);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task File_routes_apply_exact_client_grants_before_dispatch(bool throughGroup)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = factory.CreateRuntimeSibling(new Dictionary<string, string?>());
+        using var admin = await host.CreateLocalAdministratorClientAsync();
+        var email = $"file-{Guid.NewGuid():N}@example.test";
+        using var operatorClient = await host.CreateLocalUserClientAsync(email, "A1! synthetic file operator passphrase");
+        foreach (var client in new[] { admin, operatorClient })
+            client.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        await using var scope = host.Services.CreateAsyncScope();
+        var app = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var tenant = new Tenant { Name = "Synthetic file browser tenant" };
+        var other = new Tenant { Name = "Synthetic file browser other tenant" };
+        app.Tenants.AddRange(tenant, other);
+        await app.SaveChangesAsync(ct);
+        var allowed = NewClient(tenant, "Scoped client");
+        var excluded = NewClient(tenant, "Excluded client");
+        var foreign = NewClient(other, "Foreign client");
+        app.Agents.AddRange(allowed, excluded, foreign);
+        await app.SaveChangesAsync(ct);
+
+        var principal = await identity.Users.Where(user => user.Email == email).Select(user => user.PrincipalId).SingleAsync(ct);
+        identity.TenantMemberships.Add(new() { PrincipalId = principal, TenantId = tenant.Id });
+        identity.PrincipalRoleAssignments.Add(new() { TenantId = tenant.Id, PrincipalId = principal,
+            RoleId = (await CreateRoleAsync("Fleet read", [NetRatelPermissions.ClientRead], allowed, excluded)).Id });
+        var files = await CreateRoleAsync("Client filesystem", [NetRatelPermissions.FileRead], allowed);
+        if (throughGroup)
+        {
+            var group = new AccessGroup { TenantId = tenant.Id, Name = "Synthetic file operators" };
+            identity.AccessGroups.Add(group);
+            identity.AccessGroupMemberships.Add(new() { GroupId = group.Id, PrincipalId = principal });
+            identity.AccessGroupRoleAssignments.Add(new() { GroupId = group.Id, RoleId = files.Id });
+        }
+        else identity.PrincipalRoleAssignments.Add(new() { TenantId = tenant.Id, PrincipalId = principal, RoleId = files.Id });
+        await identity.SaveChangesAsync(ct);
+
+        var fleet = await operatorClient.GetFromJsonAsync<ClientPresenceListDto>($"/api/v2/client-presence/?tenantId={tenant.Id}", ct);
+        Assert.True(fleet!.Items.Single(client => client.AgentId == allowed.Id).Actions!.Files);
+        Assert.False(fleet.Items.Single(client => client.AgentId == excluded.Id).Actions!.Files);
+        var route = PathFor(allowed);
+        foreach (var suffix in new[] { "?path=%2Ftmp", "/roots", "/stat?path=%2Ftmp%2Fsample", "/file?path=%2Ftmp%2Fsample" })
+        {
+            using var read = await operatorClient.GetAsync(route + suffix, ct);
+            // No native transport in this fixture. This error proves that the
+            // real API reached gateway admission with the exact read grant.
+            Assert.Equal(HttpStatusCode.Conflict, read.StatusCode);
+            Assert.Contains("session_unavailable", await read.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        }
+        using var excludedRead = await operatorClient.GetAsync(PathFor(excluded) + "/roots", ct);
+        using var foreignRead = await operatorClient.GetAsync(PathFor(foreign) + "/roots", ct);
+        Assert.Equal(HttpStatusCode.Forbidden, excludedRead.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, foreignRead.StatusCode);
+        using var adminRead = await admin.GetAsync(PathFor(excluded) + "/roots", ct);
+        Assert.Equal(HttpStatusCode.Conflict, adminRead.StatusCode);
+
+        using var deniedWrite = await operatorClient.PostAsJsonAsync(route + "/directory", new GatewayFileSystemCreateDirectoryRequest("/tmp", "fixture"), ct);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedWrite.StatusCode);
+        files.Permissions.Add(new() { Permission = NetRatelPermissions.FileWrite });
+        await identity.SaveChangesAsync(ct);
+        using var write = await operatorClient.PostAsJsonAsync(route + "/directory", new GatewayFileSystemCreateDirectoryRequest("/tmp", "fixture"), ct);
+        Assert.Equal(HttpStatusCode.Conflict, write.StatusCode);
+        var move = new GatewayFileSystemMutationRequest("move", [new("/tmp/a", "/tmp/b")]);
+        using var deniedMove = await operatorClient.PostAsJsonAsync(route + "/entries", move, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedMove.StatusCode);
+        using var deniedReplace = await operatorClient.PutAsync(route + "/content?path=%2Ftmp%2Fa&replace=true&expectedVersion=fixture",
+            new ByteArrayContent([1]), ct);
+        Assert.Equal(HttpStatusCode.Forbidden, deniedReplace.StatusCode);
+
+        var delete = new GatewayFileSystemMutationRequest("delete", [new("/tmp/a")]);
+        identity.Remove(files.Permissions.Single(permission => permission.Permission == NetRatelPermissions.FileWrite));
+        files.Permissions.Add(new() { Permission = NetRatelPermissions.FileDelete });
+        await identity.SaveChangesAsync(ct);
+        using var deleteOnly = await operatorClient.PostAsJsonAsync(route + "/entries", delete, ct);
+        Assert.Equal(HttpStatusCode.OK, deleteOnly.StatusCode);
+        using var stillDeniedMove = await operatorClient.PostAsJsonAsync(route + "/entries", move, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, stillDeniedMove.StatusCode);
+
+        identity.Remove(files.Permissions.Single(permission => permission.Permission == NetRatelPermissions.FileRead));
+        await identity.SaveChangesAsync(ct);
+        using var revoked = await operatorClient.GetAsync(route + "/roots", ct);
+        Assert.Equal(HttpStatusCode.Forbidden, revoked.StatusCode);
+
+        static Agent NewClient(Tenant tenant, string name) => new() { TenantId = tenant.Id, Id = Guid.NewGuid(), Name = name };
+        static string PathFor(Agent agent) => $"/api/v2/agents/{agent.TenantId}/{agent.Id:D}/filesystem";
+        async Task<AccessRole> CreateRoleAsync(string name, IEnumerable<string> permissions, params Agent[] targets)
+        {
+            var selected = new AccessResourceScope(new(AccessResourceMode.Selected, targets.Select(agent => agent.Id).ToArray()),
+                new(AccessResourceMode.None), new(AccessResourceMode.None));
+            var role = new AccessRole { Name = name, TenantId = tenant.Id, ResourceScopeJson = AccessResourceScopeStorage.Write(selected) };
+            foreach (var permission in permissions) role.Permissions.Add(new() { Permission = permission });
+            identity.AccessRoles.Add(role);
+            await identity.SaveChangesAsync(ct);
+            return role;
         }
     }
 

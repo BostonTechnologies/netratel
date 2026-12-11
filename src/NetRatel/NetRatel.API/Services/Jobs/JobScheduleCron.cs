@@ -21,7 +21,7 @@ public sealed partial class JobScheduleCron(IOptions<JobScheduleSettings> settin
             throw new JobScheduleValidationException("cronExpression", "The expression has no future occurrence.");
         if (!CertifiesCadence(fields, zone, now, MinimumIntervalSeconds))
             throw new JobScheduleValidationException("cronExpression",
-                $"The schedule must be at least {MinimumIntervalSeconds} seconds apart, including across calendar and clock changes.");
+                $"The schedule must be at least {MinimumIntervalSeconds} seconds apart, including across calendar and clock changes.", "schedule_cadence_invalid");
         return schedule;
     }
 

@@ -297,7 +297,7 @@ public sealed class NetRatelMcpOutboundClient(
                 $"NetRatel API request failed with HTTP {(int)response.StatusCode}.",
                 (int)response.StatusCode,
                 null,
-                AgentClientRemoteError.ExtractSafeCode(errorBody));
+                AgentClientRemoteError.ExtractSafeCode(errorBody)) { CorrelationId = AgentClientRemoteError.ExtractSafeCorrelationId(errorBody) };
         }
 
         var responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);

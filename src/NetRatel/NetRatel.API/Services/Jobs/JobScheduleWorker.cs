@@ -31,6 +31,7 @@ public sealed class JobScheduleWorker(IServiceScopeFactory scopes, TimeProvider 
                 if (timeProvider.GetUtcNow() >= maintenanceAt)
                 {
                     await store.PruneAsync(stoppingToken);
+                    await scope.ServiceProvider.GetRequiredService<McpRecurringOAuthAuthority>().ClearExpiredClaimsAsync(stoppingToken);
                     maintenanceAt = timeProvider.GetUtcNow().AddMinutes(5);
                 }
                 JobScheduleTelemetry.RecordHealthy(await store.ReadBacklogAsync(stoppingToken));

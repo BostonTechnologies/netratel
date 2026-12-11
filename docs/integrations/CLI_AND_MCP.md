@@ -696,11 +696,15 @@ monitored poll. [Sensor configuration and sample interpretation](../operations/S
 
 ## Recurring job scheduling
 
-The `jobs schedule-preview`, `schedule-update`, `schedule-activate`, and
-`schedule-occurrences` commands share the job API contracts. HTTP and stdio MCP
+The `jobs schedule-preview`, `schedule-get`, `schedule-update`,
+`schedule-activate`, and `schedule-occurrences` commands share the job API contracts. HTTP and stdio MCP
 expose the corresponding operations on `netratel_jobs`. The
 [Jobs schedule guide](../operations/JOBS.md#recurring-schedules) covers CLI syntax,
 confirmed MCP writes, and the required application and tenant policy grants.
+Read the schedule before editing and pass its revision in `expectedRevision`.
+Send `schedule.enabled=false` to disable future occurrences. Read the result
+back and inspect `schedule_occurrences` for the linked aggregate run.
+
 
 ## RatelDesk destinations and incident delivery recovery
 

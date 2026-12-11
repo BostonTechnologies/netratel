@@ -40,6 +40,8 @@ public interface ITerminalService
     Task<TerminalSessionDto?> GetSessionAsync(string sessionId, CancellationToken ct = default);
     Task<TerminalSessionDto?> GetGatewaySessionAsync(string sessionId, CancellationToken ct = default) =>
         Task.FromException<TerminalSessionDto?>(new NotSupportedException("Gateway terminal session lookup is not available."));
+    Task<TerminalSessionDto?> RestoreGatewaySessionAsync(string sessionId, int tenantId, Guid agentId, string shell,
+        CancellationToken ct = default) => GetGatewaySessionAsync(sessionId, ct);
 }
 
 public interface ITerminalInputChannel : IAsyncDisposable
@@ -337,28 +339,23 @@ public sealed class TerminalService : ITerminalService
         }
     }
 
-    public async Task<TerminalSessionDto?> GetSessionAsync(string sessionId, CancellationToken ct = default)
+    public Task<TerminalSessionDto?> GetSessionAsync(string sessionId, CancellationToken ct = default) =>
+        GetGatewaySessionAsync(sessionId, ct);
+
+    public Task<TerminalSessionDto?> GetGatewaySessionAsync(string sessionId, CancellationToken ct = default) =>
+        ReadGatewaySessionAsync($"/api/v2/gateway-terminal/{Uri.EscapeDataString(sessionId)}", ct);
+
+    public Task<TerminalSessionDto?> RestoreGatewaySessionAsync(string sessionId, int tenantId, Guid agentId,
+        string shell, CancellationToken ct = default) => ReadGatewaySessionAsync(
+        FormattableString.Invariant($"/api/v2/gateway-terminal/{Uri.EscapeDataString(sessionId)}?restoreTenantId={tenantId}&restoreAgentId={agentId:D}&restoreShell={Uri.EscapeDataString(shell)}"), ct);
+
+    private async Task<TerminalSessionDto?> ReadGatewaySessionAsync(string path, CancellationToken ct)
     {
         using var http = _factory.CreateClient("OrchestratorApi");
-        using var response = await http.GetAsync($"/api/v2/gateway-terminal/{sessionId}", ct).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-        {
-            return null;
-        }
-
-        return await ReadAsync<TerminalSessionDto>(response, ct).ConfigureAwait(false);
-    }
-
-    public async Task<TerminalSessionDto?> GetGatewaySessionAsync(string sessionId, CancellationToken ct = default)
-    {
-        using var http = _factory.CreateClient("OrchestratorApi");
-        using var response = await http.GetAsync($"/api/v2/gateway-terminal/{sessionId}", ct).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-        {
-            return null;
-        }
-
-        return await ReadAsync<TerminalSessionDto>(response, ct).ConfigureAwait(false);
+        using var response = await http.GetAsync(path, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<TerminalSessionDto>(cancellationToken: ct).ConfigureAwait(false);
     }
 
     private static async Task<T> ReadAsync<T>(HttpResponseMessage response, CancellationToken ct)

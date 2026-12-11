@@ -9,6 +9,7 @@ using NetRatel.Akka.Observability;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.FileSystem;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -58,7 +59,7 @@ public static partial class AgentFileGatewayEndpoints
         CancellationToken cancellationToken)
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, NetRatelPermissions.FileRead, http, services, cancellationToken).ConfigureAwait(false);
-        if (authorization.Rejection is { } rejection) return rejection;
+        if (authorization is { } rejection) return rejection;
         if (!IsAllowedPath(path))
         {
             return FileProblem("invalid_path");
@@ -76,8 +77,9 @@ public static partial class AgentFileGatewayEndpoints
                 : sessions.ListAsync(target, path, pageSize ?? DefaultPageSize, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             var capabilities = sessions.GetAvailability(new ClientKey(tenantId, agentId))?.NegotiatedCapabilities ?? [];
-            var canWrite = HasPermission(authorization.Access!, NetRatelPermissions.FileWrite);
-            var canDelete = HasPermission(authorization.Access!, NetRatelPermissions.FileDelete);
+            var canWrite = await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileWrite, http, services, cancellationToken);
+            var canDelete = await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken);
+            var conditionalUpload = capabilities.Contains("file-write-conditional-v1", StringComparer.Ordinal);
             return Results.Ok(new GatewayFileSystemListResponse(
                 tenantId,
                 agentId,
@@ -89,7 +91,7 @@ public static partial class AgentFileGatewayEndpoints
                     LastModifiedUtc = entry.LastModifiedUtc
                 }).ToArray())
             {
-                CanWriteFiles = canWrite,
+                CanWriteFiles = canWrite && (canDelete || conditionalUpload),
                 CanCreateDirectory = canWrite && capabilities.Contains("file-create-directory-v1", StringComparer.Ordinal),
                 CanDeleteDirectory = canDelete && capabilities.Contains("file-delete-directory-v1", StringComparer.Ordinal),
                 Capabilities = new GatewayFileSystemCapabilities
@@ -100,7 +102,8 @@ public static partial class AgentFileGatewayEndpoints
                     DeleteFile = canDelete && capabilities.Contains("file-delete-v1"),
                     DeleteRecursive = canDelete && capabilities.Contains("file-delete-recursive-v1"),
                     ReadRange = capabilities.Contains("file-read-range-v1"),
-                    ConditionalUpload = canWrite && capabilities.Contains("file-write-conditional-v1")
+                    ConditionalUpload = canWrite && conditionalUpload,
+                    ReplaceFile = canWrite && canDelete && conditionalUpload
                 }
             });
         }
@@ -142,7 +145,7 @@ public static partial class AgentFileGatewayEndpoints
     {
         var response = context.Response;
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, NetRatelPermissions.FileRead, context, services, cancellationToken).ConfigureAwait(false);
-        if (authorization.Rejection is { } rejection)
+        if (authorization is { } rejection)
         {
             await rejection.ExecuteAsync(context).ConfigureAwait(false);
             return;
@@ -227,7 +230,7 @@ public static partial class AgentFileGatewayEndpoints
         CancellationToken cancellationToken)
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, NetRatelPermissions.FileWrite, http, services, cancellationToken).ConfigureAwait(false);
-        if (authorization.Rejection is { } rejection) return rejection;
+        if (authorization is { } rejection) return rejection;
         if (!IsAllowedPath(path))
         {
             return FileProblem("invalid_path");
@@ -240,9 +243,24 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var target = new ClientKey(tenantId, agentId);
-            await (IsInteractiveFileAccount(http)
-                ? sessions.WriteAsync(target, path, http.Request.Body, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.WriteAsync(target, path, http.Request.Body, cancellationToken)).ConfigureAwait(false);
+            var interactive = IsInteractiveFileAccount(http);
+            var canReplace = await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken);
+            if (canReplace)
+            {
+                await (interactive
+                    ? sessions.WriteAsync(target, path, http.Request.Body, GatewayFileAccessPolicy.Interactive, cancellationToken)
+                    : sessions.WriteAsync(target, path, http.Request.Body, cancellationToken)).ConfigureAwait(false);
+            }
+            else
+            {
+                var availability = sessions.GetAvailability(target);
+                if (availability is null) return FileProblem("session_unavailable");
+                if (!availability.NegotiatedCapabilities.Contains("file-write-conditional-v1", StringComparer.Ordinal))
+                    return FileProblem("capability_unavailable");
+                await (interactive
+                    ? sessions.WriteConditionalAsync(target, path, http.Request.Body, true, "", GatewayFileAccessPolicy.Interactive, cancellationToken)
+                    : sessions.WriteConditionalAsync(target, path, http.Request.Body, true, "", cancellationToken)).ConfigureAwait(false);
+            }
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             return Results.Ok(new GatewayFileSystemWriteResponse(tenantId, agentId, path, Authority));
         }
@@ -302,7 +320,7 @@ public static partial class AgentFileGatewayEndpoints
         IServiceProvider services, CancellationToken cancellationToken)
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, permission, http, services, cancellationToken).ConfigureAwait(false);
-        if (authorization.Rejection is { } rejection) return rejection;
+        if (authorization is { } rejection) return rejection;
         NetRatelAkkaTelemetry.RecordAuthorityRequest(Feature, Authority, environment.EnvironmentName);
         using var activity = NetRatelAkkaTelemetry.StartAuthorityActivity(Feature, Authority, operation, environment.EnvironmentName);
         try
@@ -341,21 +359,25 @@ public static partial class AgentFileGatewayEndpoints
         }
     }
 
-    private static async Task<(EffectiveAccessSnapshot? Access, IResult? Rejection)> AuthorizeTargetAsync(
+    private static async Task<IResult?> AuthorizeTargetAsync(
         int tenantId, Guid agentId, string permission, HttpContext http, IServiceProvider services, CancellationToken cancellationToken)
     {
         if (http.Items.ContainsKey(McpOperatorDelegationMiddleware.HttpContextItemKey) ||
             http.User.HasClaim("integration_credential_purpose", "http_mcp"))
-            return (null, Results.Forbid());
+            return FileProblem("file_permission_denied");
 
-        var access = await services.GetRequiredService<IEffectiveAccessService>()
-            .GetSnapshotAsync(http.User, tenantId, cancellationToken).ConfigureAwait(false);
-        if (!HasPermission(access, permission)) return (null, Results.Forbid());
+        if (!await HasTargetPermissionAsync(tenantId, agentId, permission, http, services, cancellationToken))
+            return FileProblem("file_permission_denied");
         var agent = await services.GetRequiredService<IAgentManagementService>()
             .GetAsync(tenantId, agentId, cancellationToken).ConfigureAwait(false);
         return agent is null || agent.TenantId != tenantId || agent.AgentId != agentId || agent.DeletedAtUtc is not null
-            ? (null, Results.NotFound()) : (access, null);
+            ? FileProblem("file_client_not_found") : null;
     }
+
+    private static Task<bool> HasTargetPermissionAsync(int tenantId, Guid agentId, string permission,
+        HttpContext http, IServiceProvider services, CancellationToken cancellationToken) =>
+        services.GetRequiredService<IEffectiveAccessService>().AuthorizeResourceAsync(http.User, permission,
+            tenantId, new(AccessResourceKind.Client, agentId), cancellationToken);
 
     private static bool IsInteractiveFileAccount(HttpContext http) =>
         IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(http.User) &&
@@ -366,9 +388,6 @@ public static partial class AgentFileGatewayEndpoints
         http.User.Identities.ToArray() is [var identity] && identity.IsAuthenticated &&
         (identity.AuthenticationType == LocalAuthenticationOptions.Scheme ||
          identity.AuthenticationType == "Oidc" && FileBrowserOidcAuthentication.HasSessionProof(http));
-
-    private static bool HasPermission(EffectiveAccessSnapshot access, string permission) =>
-        access.IsLegacyOperator || access.IsInstanceAdministrator || access.Permissions.Contains(permission);
 
     private static bool IsAllowedPath(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.Length <= 4_096 && !path.Contains('\0');
@@ -394,6 +413,8 @@ public static partial class AgentFileGatewayEndpoints
             "invalid_destination" or "overlapping_selection" => (StatusCodes.Status400BadRequest, "Choose distinct top-level sources and a destination outside the selected directories."),
             "not_a_file" => (StatusCodes.Status409Conflict, "The selected path is a directory."),
             "file_not_found" or "directory_not_found" or "path_not_found" => (StatusCodes.Status404NotFound, "The requested remote path does not exist."),
+            "file_permission_denied" => (StatusCodes.Status403Forbidden, "Your file permissions do not allow this operation on the selected client."),
+            "file_client_not_found" => (StatusCodes.Status404NotFound, "The selected client is unavailable in this tenant."),
             "access_denied" => (StatusCodes.Status403Forbidden, "The remote client denied access to the requested path."),
             "file_roots_not_configured" => (StatusCodes.Status403Forbidden, "File browsing requires an administrator to configure allowed folders on the server."),
             "file_path_outside_roots" => (StatusCodes.Status403Forbidden, "This path is outside the folders allowed by the server. Choose an allowed folder."),

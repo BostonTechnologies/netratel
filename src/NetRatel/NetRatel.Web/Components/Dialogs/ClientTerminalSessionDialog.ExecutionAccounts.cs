@@ -14,15 +14,15 @@ public partial class ClientTerminalSessionDialog
     private bool _accountSwitchRunning;
     private bool _attachAccountSessionAfterRender;
 
-    private async Task<ExecutionIdentitySetting?> ChooseInitialAccountAsync()
+    private async Task<ExecutionIdentitySetting?> ChooseInitialAccountAsync(bool savedAccountRequired)
     {
         var picker = await AccountDialogs.ShowAsync<TerminalAccountSwitchDialog>("Choose a terminal account",
             new DialogParameters<TerminalAccountSwitchDialog>
             {
                 { dialog => dialog.TenantId, TenantId!.Value }, { dialog => dialog.AgentId, AgentId!.Value },
-                { dialog => dialog.Opening, true }, { dialog => dialog.SavedAccountRequired, true }
+                { dialog => dialog.Opening, true }, { dialog => dialog.SavedAccountRequired, savedAccountRequired }
             }, SecretVaultPresentation.Options);
-        return await picker.Result is { Canceled: false, Data: ExecutionIdentitySetting { CredentialProfileId: not null } account }
+        return await picker.Result is { Canceled: false, Data: ExecutionIdentitySetting account } && (!savedAccountRequired || account.CredentialProfileId is not null)
             ? account : null;
     }
 

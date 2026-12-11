@@ -107,26 +107,13 @@ public sealed partial class McpOperatorConfirmationService(OrchestratorDbContext
         if (request.JobTargetPlanDigest is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigit) ||
             quotas.Count > 10000 || quotas.Select(quota => quota.PolicyId).Distinct().Count() != quotas.Count ||
             quotas.Any(quota => quota.PolicyId == Guid.Empty || quota.PolicyVersion <= 0 || quota.TargetCount is < 1 or > 10000 ||
-                quota.MaximumConcurrentJobTargets is <= 0))
+                quota.MaximumConcurrentJobTargets is <= 0 || quota.MaximumConcurrentCommands is <= 0 ||
+                quota.CommandCount < 0 || quota.CommandCount > quota.TargetCount))
             return McpOperatorConfirmationAdmission.Denied("job_target_quota_invalid");
 
         await using var transaction = _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false)
             : null;
-        // Lock in a stable order. All quota consumers and policy mutations use the
-        // same persisted policy rows, so simultaneous whole-plan confirmations
-        // cannot each observe the same remaining capacity.
-        foreach (var quota in quotas.OrderBy(quota => quota.PolicyId))
-        {
-            var policy = _db.Database.IsRelational()
-                ? await _db.McpOperatorPolicies.FromSqlInterpolated($"SELECT * FROM \"McpOperatorPolicies\" WHERE \"Id\" = {quota.PolicyId} FOR UPDATE")
-                    .AsNoTracking().SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false)
-                : await _db.McpOperatorPolicies.AsNoTracking().SingleOrDefaultAsync(policy => policy.Id == quota.PolicyId, cancellationToken).ConfigureAwait(false);
-            if (policy is null || policy.Version != quota.PolicyVersion || policy.DisabledAtUtc is not null ||
-                policy.LifecycleState != McpOperatorPolicyLifecycleState.Active || policy.ExpiresAtUtc <= DateTimeOffset.UtcNow)
-                return McpOperatorConfirmationAdmission.Denied("confirmation_plan_stale");
-        }
-
         // The same source-row fence is used by both definition retirement paths.
         // Holding it through the admission commit makes the accepted material
         // visible to deletion before the source lock can be acquired elsewhere.
@@ -135,6 +122,10 @@ public sealed partial class McpOperatorConfirmationService(OrchestratorDbContext
              !await _db.Jobs.AsNoTracking().AnyAsync(job => job.Id == checked((long)submitted.Snapshot.Definition.Job.Id) &&
                  job.TenantId == request.CurrentDecision.Request.TenantId, cancellationToken).ConfigureAwait(false)))
             return McpOperatorConfirmationAdmission.Denied("job_not_found");
+
+        var capacity = new McpJobQuotaAdmission(_db);
+        if (!await capacity.LockCurrentPoliciesAsync(quotas, cancellationToken).ConfigureAwait(false))
+            return McpOperatorConfirmationAdmission.Denied("confirmation_plan_stale");
 
         var replay = await ConfirmCoreAsync(request with { ReplayOnly = true }, cancellationToken).ConfigureAwait(false);
         if (replay.IsReplay || replay.FailureCode is not null || request.ReplayOnly)
@@ -146,30 +137,15 @@ public sealed partial class McpOperatorConfirmationService(OrchestratorDbContext
             !await CanonicalReviewIsCurrentAsync(canonical, cancellationToken).ConfigureAwait(false))
             return McpOperatorConfirmationAdmission.Denied("confirmation_plan_stale");
 
-        foreach (var quota in quotas.Where(quota => quota.MaximumConcurrentJobTargets.HasValue))
-        {
-            var active = await (from reserved in _db.Set<McpJobTargetReservationRecord>().AsNoTracking()
-                                join admitted in _db.McpOperatorIdempotencyRecords.AsNoTracking() on reserved.IdempotencyId equals admitted.Id
-                                where reserved.PolicyId == quota.PolicyId &&
-                                    (admitted.Outcome == McpOperatorIdempotencyOutcome.Pending ||
-                                     admitted.Outcome == McpOperatorIdempotencyOutcome.Succeeded &&
-                                     _db.JobRuns.Any(run => run.IsAggregate && run.TenantId == admitted.TenantId &&
-                                         (admitted.ResultReference == run.Id.ToString() || _db.McpOperatorJobRuns.Any(owned =>
-                                             owned.IdempotencyId == admitted.Id && run.Id == owned.JobRunId)) &&
-                                         run.Status != (int)JobRunState.Succeeded && run.Status != (int)JobRunState.Failed &&
-                                         run.Status != (int)JobRunState.Cancelled && run.Status != (int)JobRunState.TimedOut &&
-                                         run.Status != (int)JobRunState.Unknown))
-                                select (long)reserved.TargetCount).SumAsync(cancellationToken).ConfigureAwait(false);
-            if (active + quota.TargetCount > quota.MaximumConcurrentJobTargets)
-                return McpOperatorConfirmationAdmission.Denied("job_target_quota_exhausted");
-        }
+        if (await capacity.CapacityFailureAsync(quotas, cancellationToken).ConfigureAwait(false) is { } failure)
+            return McpOperatorConfirmationAdmission.Denied(failure);
 
         var confirmation = await ConfirmCoreAsync(request, cancellationToken).ConfigureAwait(false);
         if (confirmation.IsNewDispatch && confirmation.IdempotencyId is { } id)
         {
             foreach (var quota in quotas)
                 _db.Add(new McpJobTargetReservationRecord
-                { IdempotencyId = id, PolicyId = quota.PolicyId, TargetCount = quota.TargetCount, TargetPlanDigest = digest });
+                { IdempotencyId = id, PolicyId = quota.PolicyId, TargetCount = quota.TargetCount, CommandCount = quota.CommandCount, TargetPlanDigest = digest });
             if (request.JobSubmission is { } submission)
                 await SaveReviewedSubmissionAsync(id, submission, request, cancellationToken).ConfigureAwait(false);
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);

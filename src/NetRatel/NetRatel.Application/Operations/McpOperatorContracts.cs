@@ -595,7 +595,11 @@ public sealed record McpOperatorConfirmationRequest(
 }
 
 public sealed record McpJobTargetQuota(Guid PolicyId, long PolicyVersion, int TargetCount,
-    int? MaximumConcurrentJobTargets);
+    int? MaximumConcurrentJobTargets)
+{
+    public int CommandCount { get; init; }
+    public int? MaximumConcurrentCommands { get; init; }
+}
 
 /// <summary>
 /// Result of confirmation-plan consumption and idempotency admission. Routes

@@ -8,6 +8,7 @@ public sealed class McpJobTargetReservationRecord
     public Guid IdempotencyId { get; set; }
     public Guid PolicyId { get; set; }
     public int TargetCount { get; set; }
+    public int CommandCount { get; set; }
     public string TargetPlanDigest { get; set; } = string.Empty;
 }
 
@@ -25,6 +26,22 @@ public static class McpJobTargetReservationModel
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<McpOperatorIdempotencyRecord>().WithMany().HasForeignKey(row => row.IdempotencyId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+        model.Entity<McpScheduledJobReservationRecord>(entity =>
+        {
+            entity.ToTable("McpScheduledJobReservations");
+            entity.HasKey(row => new { row.ParentRunId, row.PolicyId });
+            entity.HasIndex(row => row.PolicyId);
+            entity.HasOne<JobRunRecord>().WithMany().HasForeignKey(row => row.ParentRunId);
+            entity.HasOne<McpOperatorPolicyRecord>().WithMany().HasForeignKey(row => row.PolicyId).OnDelete(DeleteBehavior.Restrict);
+        });
+        model.Entity<McpRecurringOAuthAuthorityRecord>(entity =>
+        {
+            entity.ToTable("McpRecurringOAuthAuthorities");
+            entity.HasKey(row => row.IdentityKey);
+            entity.Property(row => row.IdentityKey).HasMaxLength(64);
+            entity.Property(row => row.ClaimsJson).HasMaxLength(65536).IsRequired();
+            entity.HasIndex(row => row.ExpiresAtUtc);
         });
         model.Entity<McpJobTargetReservationRecord>(entity =>
         {
@@ -50,4 +67,22 @@ public sealed class McpReviewedJobAdmissionRecord
     public Guid IdempotencyId { get; set; }
     public string ProtectedSubmissionJson { get; set; } = string.Empty;
     public DateTimeOffset CreatedAtUtc { get; set; }
+}
+
+/// <summary>Capacity owned by a durable recurring occurrence's aggregate run.</summary>
+public sealed class McpScheduledJobReservationRecord
+{
+    public long ParentRunId { get; set; }
+    public Guid PolicyId { get; set; }
+    public int TargetCount { get; set; }
+    public int CommandCount { get; set; }
+}
+
+/// <summary>Latest bounded OAuth facts from an authenticated MCP ingress identity.</summary>
+public sealed class McpRecurringOAuthAuthorityRecord
+{
+    public string IdentityKey { get; set; } = string.Empty;
+    public DateTimeOffset IssuedAtUtc { get; set; }
+    public DateTimeOffset ExpiresAtUtc { get; set; }
+    public string ClaimsJson { get; set; } = string.Empty;
 }

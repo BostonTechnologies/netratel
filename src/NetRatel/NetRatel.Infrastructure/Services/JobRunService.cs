@@ -99,7 +99,9 @@ public sealed class JobRunService(OrchestratorDbContext db, IDataProtectionProvi
         await ProtectLegacyTaskAsync(task, ct);
         var safe = TaskOutputProtection.Project(task, output);
         var run = await FindActivityRunAsync(requestId, ct);
-        return run is null ? safe : _protection.Diagnostic(run, safe);
+        if (run is not null) safe = _protection.Diagnostic(run, safe);
+        return TaskOutputProtection.Metadata(task)?.MaximumOutputBytes is { } maximum
+            ? BoundJobTaskOutput.Project(safe, maximum) : safe;
     }
 
     public void BindSubmittedDefinition(ulong runId, JobDefinitionDetails definition)

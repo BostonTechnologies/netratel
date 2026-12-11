@@ -13,7 +13,7 @@ public static partial class AgentFileGatewayEndpoints
         IServiceProvider services, CancellationToken cancellationToken)
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, NetRatelPermissions.FileRead, http, services, cancellationToken);
-        if (authorization.Rejection is { } rejection) return rejection;
+        if (authorization is { } rejection) return rejection;
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
@@ -32,7 +32,7 @@ public static partial class AgentFileGatewayEndpoints
         HttpContext http, IServiceProvider services, CancellationToken cancellationToken)
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, NetRatelPermissions.FileRead, http, services, cancellationToken);
-        if (authorization.Rejection is { } rejection) return rejection;
+        if (authorization is { } rejection) return rejection;
         if (!RemoteFilePath.TryNormalizeDirectory(path, out path)) return FileProblem("invalid_path");
         try
         {
@@ -56,8 +56,8 @@ public static partial class AgentFileGatewayEndpoints
             return FileProblem("invalid_dispatch");
         var permission = request.Operation == "delete" ? NetRatelPermissions.FileDelete : NetRatelPermissions.FileWrite;
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, permission, http, services, cancellationToken);
-        if (authorization.Rejection is { } rejection) return rejection;
-        if (request.Operation == "move" && !HasPermission(authorization.Access!, NetRatelPermissions.FileDelete)) return Results.Forbid();
+        if (authorization is { } rejection) return rejection;
+        if (request.Operation == "move" && !await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken)) return FileProblem("file_permission_denied");
 
         // Preflight the complete selection before dispatching any item. Native
         // validation remains authoritative; the batch is explicitly not atomic.

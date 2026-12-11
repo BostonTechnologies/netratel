@@ -7,6 +7,7 @@ using NetRatel.API.Middleware;
 using NetRatel.API.Gateway;
 using NetRatel.API.Security.Authorization;
 using NetRatel.API.Security.Integration;
+using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Jobs;
 using NetRatel.Application.Presence;
@@ -178,6 +179,9 @@ internal sealed partial class ManagedOperationAdmission(
                 var principalId = await principals.ResolveExternalAsync(user, cancellationToken).ConfigureAwait(false);
                 if (principalId is null)
                     return null;
+                if (delegation.Tool == "netratel_jobs" &&
+                    http.RequestServices.GetService<McpRecurringOAuthAuthority>() is { } externalAuthority)
+                    await externalAuthority.ObserveAsync(delegation, cancellationToken).ConfigureAwait(false);
                 ((ClaimsIdentity)user.Identity!).AddClaims(
                 [
                     new Claim("netratel_principal_id", principalId),

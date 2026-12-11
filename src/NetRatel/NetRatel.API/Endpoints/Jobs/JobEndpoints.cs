@@ -231,6 +231,11 @@ public static partial class JobEndpoints
         { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
         catch (ExecutionAccountException error)
         { return Results.Json(new { code = error.Code, detail = error.Message }, statusCode: error.StatusCode); }
+        catch (JobScheduleMcpDenial error)
+        {
+            return Results.Json(new { code = error.Code, field = error.Field, remediation = error.Message,
+                correlationId = context.HttpContext.TraceIdentifier }, statusCode: error.Status);
+        }
         catch (JobScheduleValidationException error) { return ScheduleValidationProblem(error); }
         catch (JobScheduleRevisionException error) { return Results.Conflict(new { code = "schedule_revision_changed", detail = error.Message }); }
         catch (ExecutionAdmissionDeniedException error) { return Results.Problem(error.Message, statusCode: 403); }

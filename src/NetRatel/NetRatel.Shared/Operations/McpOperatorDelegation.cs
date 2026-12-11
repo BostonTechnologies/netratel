@@ -164,6 +164,9 @@ public sealed record McpOperatorDelegationIdentity(
 {
     /// <summary>Issuer of the validated external identity, distinct from the delegation assertion issuer.</summary>
     public string? ExternalIssuer { get; init; }
+    public DateTimeOffset? ExternalIssuedAtUtc { get; init; }
+    public DateTimeOffset? ExternalExpiresAtUtc { get; init; }
+
 }
 
 /// <summary>Creates bounded audit facts from an already-validated OAuth principal.</summary>
@@ -193,10 +196,16 @@ public static class McpOperatorDelegationIdentityFactory
 
         identity = new McpOperatorDelegationIdentity(subject!, clientId, authorizedParty, groups, roles, scopes, activeTenantId)
         {
-            ExternalIssuer = externalIssuer
+            ExternalIssuer = externalIssuer,
+            ExternalIssuedAtUtc = ReadUnixTime(First(principal, JwtRegisteredClaimNames.Iat)),
+            ExternalExpiresAtUtc = ReadUnixTime(First(principal, JwtRegisteredClaimNames.Exp))
         };
         return true;
     }
+
+    internal static DateTimeOffset? ReadUnixTime(string? value) =>
+        long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds) &&
+        seconds > 0 && seconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds() ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null;
 
     private static string? First(ClaimsPrincipal principal, params string[] types)
         => types.Select(type => principal.FindFirst(type)?.Value).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
@@ -359,6 +368,10 @@ public sealed class McpOperatorDelegationTokenService
         AddOptional(claims, "client_id", identity.ClientId);
         AddOptional(claims, "azp", identity.AuthorizedParty);
         AddOptional(claims, "mcp_external_issuer", identity.ExternalIssuer);
+        if (identity.ExternalIssuedAtUtc is { } externalIssued)
+            claims.Add(new("mcp_external_iat", externalIssued.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        if (identity.ExternalExpiresAtUtc is { } externalExpires)
+            claims.Add(new("mcp_external_exp", externalExpires.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)));
         if (identity.ActiveTenantId is { } activeTenantId)
             claims.Add(new Claim("mcp_active_tenant_id", activeTenantId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         AddOptional(claims, "mcp_resource", request.Resource);
@@ -432,7 +445,9 @@ public sealed class McpOperatorDelegationTokenService
                 Values(principal, "scope"),
                 OptionalPositiveIntClaim(principal, "mcp_active_tenant_id"))
             {
-                ExternalIssuer = OptionalClaim(principal, "mcp_external_issuer")
+                ExternalIssuer = OptionalClaim(principal, "mcp_external_issuer"),
+                ExternalIssuedAtUtc = McpOperatorDelegationIdentityFactory.ReadUnixTime(OptionalClaim(principal, "mcp_external_iat")),
+                ExternalExpiresAtUtc = McpOperatorDelegationIdentityFactory.ReadUnixTime(OptionalClaim(principal, "mcp_external_exp"))
             };
             ValidateIdentity(identity);
             var tool = RequireClaim(principal, "mcp_tool");

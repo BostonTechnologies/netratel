@@ -121,6 +121,36 @@ public sealed class ClientTerminalSessionDialogLifecycleTests
         GetPrivateField(dialog, "_attachmentHeartbeatId").Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, true, false, false)]
+    [InlineData(HttpStatusCode.Forbidden, false, true, false)]
+    [InlineData(HttpStatusCode.NotFound, false, true, true)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, false, false, false)]
+    public async Task Saved_restore_classifies_denials_without_opening_or_clearing_other_shells(
+        HttpStatusCode status, bool signIn, bool startFresh, bool removesHandle)
+    {
+        var first = CreateHandleJson("session-1");
+        var other = CreateHandleJson("other-shell").Replace("\"bash\"", "\"pwsh\"", StringComparison.Ordinal);
+        var storage = new SessionStorageJsRuntime(first[..^1] + "," + other[1..]);
+        var terminals = new CloseResultTerminalService(restoreException: new HttpRequestException("synthetic", null, status));
+        var dialog = CreateDialog(storage, terminals, closedByUser: false);
+        SetPrivateField(dialog, "_session", null);
+        var restore = typeof(ClientTerminalSessionDialog).GetMethod("TryRestoreGatewaySessionAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        var handled = await (Task<bool>)restore.Invoke(dialog, null)!;
+
+        handled.Should().BeTrue();
+        GetPrivateField(dialog, "_authenticationRequired").Should().Be(signIn);
+        GetPrivateField(dialog, "_canStartFresh").Should().Be(startFresh);
+        GetPrivateField(dialog, "_canReconnect").Should().Be(status == HttpStatusCode.ServiceUnavailable);
+        GetPrivateField(dialog, "_session").Should().BeNull();
+        terminals.CloseCalls.Should().Be(0);
+        storage.SetItemCalls.Should().Be(removesHandle ? 1 : 0);
+        storage.StoredPayload.Should().Contain("other-shell");
+        storage.StoredPayload!.Contains("session-1", StringComparison.Ordinal).Should().Be(!removesHandle);
+    }
+
     private static ClientTerminalSessionDialog CreateDialog(
         SessionStorageJsRuntime storage,
         ITerminalService terminals,
@@ -208,7 +238,7 @@ public sealed class ClientTerminalSessionDialogLifecycleTests
         [{"sessionId":"{{sessionId}}","tenantId":7,"agentId":"{{AgentId:D}}","route":"gateway-v2","shell":"bash","cols":80,"rows":24,"createdUnix":1}]
         """;
 
-    private sealed class CloseResultTerminalService(Exception? closeException = null) : ITerminalService
+    private sealed class CloseResultTerminalService(Exception? closeException = null, Exception? restoreException = null) : ITerminalService
     {
         public int CloseCalls { get; private set; }
         public List<(string SessionId, ulong Generation, string LeaseId, string BrowserId, bool ClaimOwnership)> RenewCalls { get; } = [];
@@ -263,6 +293,8 @@ public sealed class ClientTerminalSessionDialogLifecycleTests
         public Task<TerminalSessionDto?> GetSessionAsync(string sessionId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
+        public Task<TerminalSessionDto?> RestoreGatewaySessionAsync(string sessionId, int tenantId, Guid agentId, string shell, CancellationToken ct = default) =>
+            Task.FromException<TerminalSessionDto?>(restoreException ?? throw new NotSupportedException());
     }
 
     private sealed class SessionStorageJsRuntime(string storedPayload) : IJSRuntime

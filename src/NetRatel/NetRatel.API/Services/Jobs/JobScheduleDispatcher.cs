@@ -133,6 +133,8 @@ public sealed class JobScheduleDispatcher(OrchestratorDbContext db, JobScheduleC
             JobScheduleStaleException or JobDefinitionUnavailableException or KeyNotFoundException
                 => (JobScheduleOutcome.StaleSchedule, "schedule_definition_unavailable"),
             JobScheduleWindowClosedException => (JobScheduleOutcome.Missed, "admission_window_elapsed"),
+            JobScheduleMcpDenial denial => (denial.Status == 403 ? JobScheduleOutcome.AuthorityRejected :
+                JobScheduleOutcome.ValidationRejected, denial.Code),
             ExecutionAdmissionDeniedException => (JobScheduleOutcome.AuthorityRejected, "configuring_authority_unavailable"),
             JobTargetValidationException target when target.StatusCode == 403 => (JobScheduleOutcome.AuthorityRejected, target.Code),
             JobTargetValidationException target => (JobScheduleOutcome.ValidationRejected, target.Code),

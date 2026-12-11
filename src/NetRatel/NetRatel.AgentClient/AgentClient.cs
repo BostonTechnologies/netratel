@@ -14,7 +14,7 @@ public sealed class AgentClientRemoteException(string code, string message, int 
     public NetRatel.Shared.Contracts.Monitoring.MonitoringValidationIssue? Validation { get; } = statusCode == 400 ? AgentClientRemoteError.ExtractMonitoringValidation(responseBody) : null;
     public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; } = statusCode == 400
         ? AgentClientRemoteError.ExtractDefinitionValidation(responseBody, remoteCode) : null;
-    public string? CorrelationId { get; } = AgentClientRemoteError.ExtractSafeCorrelationId(responseBody);
+    public string? CorrelationId { get; init; } = AgentClientRemoteError.ExtractSafeCorrelationId(responseBody);
 }
 
 internal static class AgentClientRemoteError

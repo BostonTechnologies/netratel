@@ -367,12 +367,30 @@ The `netratel_jobs` tool offers `schedule_preview`, `schedule_get`,
 `schedule_occurrences`, `schedule_update`, and `schedule_activate` on stdio and
 HTTP. Supply `request.tenantId` and typed `request.data`. Use the draft schedule
 as `data` for preview. For other operations include the job ID in `data.jobId`.
-Mutations require the current `data.expectedRevision` and `confirm: true`.
-Delegated HTTP MCP changes that enable dispatch need a current tenant-level
-recurring-execution policy. Credential and policy revocation block future starts.
-Policies with per-run restrictions that the scheduler cannot enforce stay
-restricted to reviewed executions. Agent-scoped owned-job operations retain
-their existing permission and ownership checks.
+For a new schedule use expected revision 0. For an existing schedule, read
+`revision` with `schedule_get` and send it as `data.expectedRevision` with
+`confirm: true`. The job's definition revision identifies editable job content.
+An occurrence is identified by the schedule revision and scheduled UTC instant.
+
+A delegated HTTP MCP schedule needs a tenant-level recurring-execution policy
+and current execution permission on every resolved client. The saved review
+binds the executable job definition, source revisions, target set and execution
+accounts. After a change in those inputs or the selected policy, review the
+updated job and send `reauthorize: true` with the current schedule revision.
+The schedule retains identity references. The scheduler reads the latest
+validated OAuth facts for the bound client and checks their expiry. Facts expire
+at the original OAuth token expiry or one hour after issuance, whichever comes
+first. Reconnect the configuring OAuth client to refresh them. Local integration
+credentials are checked directly for current validity and grants.
+
+Recurring MCP runs support reviewed library-script steps. Each occurrence applies
+the job, task and fan-out bounds of its execution policies. Scheduled and
+reviewed manual jobs reserve target and command capacity against the same policy
+quota. A command slot represents one node running its ordered steps. Shell,
+working directory, source size, timeout and retained output are bounded before
+native dispatch. Disabled, expired or narrowed authority blocks admission.
+Read `schedule_occurrences` for rejected reasons or an admitted aggregate run ID.
+Inspect the run with `netratel_job_runs` and use its node and step IDs for output.
 
 Public Requests remain singular. Their resolved set must be exactly their
 protected TargetAgentId. RuntimeInput may bind that ID; a wider or different

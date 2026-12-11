@@ -664,19 +664,19 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("FileReader", policy =>
     {
         policy.RequireAuthenticatedUser();
-        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.FileRead));
+        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.FileRead, resourceKind: NetRatel.Shared.Contracts.Access.AccessResourceKind.Client));
     });
 
     options.AddPolicy("FileWriter", policy =>
     {
         policy.RequireAuthenticatedUser();
-        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.FileWrite));
+        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.FileWrite, resourceKind: NetRatel.Shared.Contracts.Access.AccessResourceKind.Client));
     });
 
     options.AddPolicy("FileDeleter", policy =>
     {
         policy.RequireAuthenticatedUser();
-        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.FileDelete));
+        policy.AddRequirements(new EffectiveAccessRequirement(NetRatelPermissions.FileDelete, resourceKind: NetRatel.Shared.Contracts.Access.AccessResourceKind.Client));
     });
     options.AddPolicy(AgentFileGatewayEndpoints.EntryMutationPolicy, AgentFileGatewayEndpoints.ConfigureEntryMutationPolicy);
 

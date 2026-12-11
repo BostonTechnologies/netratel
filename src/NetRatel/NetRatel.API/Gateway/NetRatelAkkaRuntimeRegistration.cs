@@ -154,6 +154,7 @@ public static class NetRatelAkkaRuntimeRegistration
         services.TryAddScoped<JobScheduleClock>();
         services.TryAddScoped<JobScheduleConfiguration>();
         services.TryAddScoped<JobScheduleMcpPolicy>();
+        services.TryAddScoped<McpRecurringOAuthAuthority>();
         services.TryAddScoped<JobScheduleStore>();
         services.TryAddScoped<JobScheduleDispatcher>();
         services.AddHostedService<JobScheduleWorker>();
