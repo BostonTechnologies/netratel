@@ -416,10 +416,11 @@ public sealed partial class JobAggregatePostgresTests
                     Assert.False(competing.GetProperty("success").GetBoolean(), competing.GetRawText());
                     Assert.Equal("job_target_quota_exhausted", competing.GetProperty("failure").GetProperty("code").GetString());
                 }
-                var childId = await CompleteNativeJobAsync(h, run, ct);
-                await InspectNativeJobAsync(client, bearer, h.AgentIds[0], run, 0, ct);
+                var childId = await CompleteNativeJobAsync(h, run, ct, bounded: true);
+                await InspectNativeJobAsync(client, bearer, h.AgentIds[0], run, 0, ct, bounded: true);
+                var scheduledAt = occurrence.GetProperty("scheduledAtUtc").GetDateTimeOffset();
                 TestContext.Current.TestOutputHelper?.WriteLine(
-                    $"Occurrence {revision}/{occurrence.GetProperty("scheduledAtUtc")} · parent {run} · native {childId} · stdout synthetic-job-output · exit 0");
+                    $"Job {jobId} · occurrence cron:{revision}:{scheduledAt.UtcTicks} at {scheduledAt:O} · parent {run} · native {childId} · stdout synthetic-job-output · exit 0");
             }
         }
         Assert.Equal(2, runs.Count);
@@ -447,14 +448,15 @@ public sealed partial class JobAggregatePostgresTests
         Assert.False(disabled.GetProperty("enabled").GetBoolean());
         var disabledRevision = disabled.GetProperty("revision").GetInt64();
         Assert.Equal(disabledRevision, Success(await InvokeAsync("schedule_get", target)).GetProperty("revision").GetInt64());
-        // Observe the next original cadence boundary after disabling.
-        await Task.Delay(TimeSpan.FromSeconds(32), ct);
+        // Observe one full cadence plus the default admission grace after disabling.
+        await Task.Delay(TimeSpan.FromSeconds(42), ct);
         var final = Success(await InvokeAsync("schedule_occurrences", target));
         Assert.Equal(runs.Count, final.EnumerateArray().Count(row => row.GetProperty("parentRunId").ValueKind == JsonValueKind.String));
         TestContext.Current.TestOutputHelper?.WriteLine($"Read revision {revision}, updated {updatedRevision}, disabled {disabledRevision}; no new admissions after disable.");
     }
 
-    private static async Task InspectNativeJobAsync(HttpClient client, string bearer, Guid agentId, ulong run, int exitCode, CancellationToken ct)
+    private static async Task InspectNativeJobAsync(HttpClient client, string bearer, Guid agentId, ulong run, int exitCode,
+        CancellationToken ct, bool bounded = false)
     {
         var node = new { tenantId = 7, agentId, jobRunId = run.ToString(), nodeAgentId = agentId };
         var steps = Success(await InvokeMcpJobToolAsync(client, bearer, "netratel_job_runs", "node_steps", node, ct));
@@ -465,13 +467,27 @@ public sealed partial class JobAggregatePostgresTests
             node.tenantId, node.agentId, node.jobRunId, node.nodeAgentId,
             stepRunId = step.GetProperty("stepRunId").GetString(), maximumBytes = 128
         }, ct));
-        Assert.Contains("synthetic-job-output", output.GetProperty("output").GetProperty("plain").GetString());
+        var readback = output.GetProperty("output");
+        if (bounded)
+        {
+            var stdout = Assert.Single(readback.GetProperty("logs").EnumerateArray(), log => log.GetProperty("stream").GetString() == "stdout");
+            Assert.Equal("synthetic-job-output", stdout.GetProperty("message").GetString());
+        }
+        else Assert.Contains("synthetic-job-output", readback.GetProperty("plain").GetString());
     }
 
-    private static async Task<ulong> CompleteNativeJobAsync(AggregateHarness h, ulong run, CancellationToken ct, int exitCode = 0)
+    private static async Task<ulong> CompleteNativeJobAsync(AggregateHarness h, ulong run, CancellationToken ct,
+        int exitCode = 0, bool bounded = false)
     {
         await h.FillAsync(run, ct);
         var dispatch = Assert.Single(h.Gateway.Active);
+        if (bounded)
+        {
+            var payload = JsonSerializer.Deserialize<ExecLibraryScriptPayload>(dispatch.Value.PayloadJson!)!;
+            Assert.Equal(5, payload.TimeoutSeconds);
+            Assert.Equal(128, payload.OutputPolicy!.MaximumOutputBytes);
+            Assert.Equal("/tmp", payload.WorkingDirectory);
+        }
         var completed = new TaskCompletionSource<(string? Json, int? Exit)>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var native = new ClientTaskManager((_, status, json, exitCode) =>
         {
