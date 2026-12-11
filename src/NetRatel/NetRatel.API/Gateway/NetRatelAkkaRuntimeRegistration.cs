@@ -232,7 +232,6 @@ public static class NetRatelAkkaRuntimeRegistration
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true));
         endpoints.MapGrpcService<AgentRemoteSupportV3RdpGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true));
-        endpoints.MapRdpTransport();
         endpoints.MapGrpcService<AgentTerminalGatewayService>().RequireAuthorization("AgentGatewayAccess");
 
         return endpoints;
