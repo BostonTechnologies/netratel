@@ -26,6 +26,46 @@ public sealed class RemoteSupportViewerProxyTests
     private const string Origin = "https://remote-support.example";
     private const string Cookie = "NetRatel.Local=operator-session";
 
+    [Fact]
+    public async Task TenantSessionAdministrationUsesOnlyTheTwoExplicitWebRoutes()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        var path = $"/api/v2/tenants/{TenantId}/remote-support/v3/sessions";
+        var terminate = $"{path}/{SessionId:D}/terminate";
+        await using var api = LoopbackBuilder().Build();
+        api.MapGet(path, (HttpContext http) => http.Request.Headers.Cookie == Cookie ? Results.Ok() : Results.StatusCode(403));
+        api.MapPost(terminate, (HttpContext http) => http.Request.Headers["X-NetRatel-Account-Request"] == "1"
+            ? Results.NoContent() : Results.BadRequest());
+        await api.StartAsync(ct);
+
+        var builder = LoopbackBuilder();
+        builder.Configuration["ApiBaseUrl"] = Address(api).AbsoluteUri;
+        var options = WebGatewayOptions.Resolve(builder.Configuration);
+        using var routes = WebGatewayConfiguration.Create(builder.Configuration, options);
+        builder.Services.AddReverseProxy().LoadFromConfig(routes.GetSection("ReverseProxy"));
+        await using var web = builder.Build();
+        web.UseRouting();
+        web.UseApiRouteGuard();
+        web.MapReverseProxy();
+        await web.StartAsync(ct);
+
+        using var browser = new HttpClient { BaseAddress = Address(web) };
+        using (var anonymous = await browser.GetAsync(path, ct))
+            Assert.Equal(HttpStatusCode.Forbidden, anonymous.StatusCode);
+        browser.DefaultRequestHeaders.Add("Cookie", Cookie);
+        using (var list = await browser.GetAsync(path, ct))
+            Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        using (var rejected = await browser.PostAsync(terminate, null, ct))
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        browser.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        using (var stopped = await browser.PostAsync(terminate, null, ct))
+            Assert.Equal(HttpStatusCode.NoContent, stopped.StatusCode);
+        using (var other = await browser.GetAsync(path + "/other", ct))
+            Assert.Equal(HttpStatusCode.NotFound, other.StatusCode);
+    }
+
     [Theory]
     [InlineData(false, null)]
     [InlineData(true, null)]

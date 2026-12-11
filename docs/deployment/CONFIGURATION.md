@@ -392,8 +392,8 @@ Arrange a second monitor left of or above the primary with a different
 resolution and scaling setting. Include a portrait rotation. The local view
 prompt shows the number of displays covered by consent. The viewer's
 **Display** selector shows each available approved display and its physical
-resolution. Older Clients and enrolled dedicated desktops use primary-display
-viewing.
+resolution. Older Clients and dedicated enrollments that allow only the primary
+display use primary-display viewing.
 
 | Scenario | Procedure and expected observation |
 | --- | --- |
@@ -589,7 +589,9 @@ An operator needs exact-Client `remote-support.access`, plus
 `remote-support.managed-desktop-control` for keyboard and mouse, and the
 enrollment must allow control. The trusted OIDC identity must have the
 `mfa` authentication method and an `auth_time` within the last five minutes.
-Choose **Managed desktop** in Fleet and enter the support reason. The helper
+Choose **Reauthenticate with MFA** if Fleet asks for a fresh identity-provider
+sign-in. Complete MFA and reopen Remote Support for the same Client. Choose
+**Managed desktop** and enter the support reason. The helper
 shows the managed sharing indicator with local Stop before capturing. Opening
 or renewing the view checks the current enrolled logon and active operator.
 Windows secure desktop remains outside this mode. Managed grants last up to
@@ -601,6 +603,45 @@ This mode uses an existing interactive logon on an enrolled dedicated
 workstation. Managed sign-in after reboot requires a separately authorized
 Windows session provider. [Managed desktop pilot](https://github.com/BostonTechnologies/netratel/issues/1022) ·
 [Managed Windows sign-in](https://github.com/BostonTechnologies/netratel/issues/969)
+
+### Managed access owner-lab acceptance
+
+Use the disposable Proxmox replicas and synthetic roles, accounts and clients.
+Record the exact Web, API and Windows Client source or artifact alongside the
+Windows edition and build. Take lab snapshots before changing Windows policy.
+Pin the operator browser and Client to different ingresses for the cross-replica
+case. The [deployed replica procedure](#deployed-replica-acceptance) covers routing,
+owner process loss and recovery evidence.
+
+Clone or update this repository to the exact candidate on each Windows target.
+In the approved Windows session, run the fixture from the repository root in
+Windows PowerShell. Repeat from each authorized desktop or signed-in RDP session.
+
+```powershell
+.\tools\testing\remote-support-input-fixture.ps1 -CaseId group-e-managed-desktop -EvidencePath .\group-e-input.jsonl
+```
+
+Use the local indicators and fixture counters as evidence for actual delivered
+input. Record the viewer's decoded frame and the corresponding target counts
+for a click, key down and key up. Preserve only metadata in the shared report.
+
+| Target and action | Expected observation |
+| --- | --- |
+| Enrolled dedicated workstation | Designate and enroll the dedicated account, then open Managed desktop from Fleet with a recent MFA login. Verify the persistent sharing indicator, decoded fixture, authorized click and key, and no per-session local approval. Repeat with a view-only role and with primary-only and all-display approvals. Verify Local Stop during held input and explicit End. |
+| Dedicated workstation after reboot | Check that managed desktop is unavailable at the sign-in screen, and that the old viewer cannot attach. Sign in normally as the approved account and request a new grant under the original enrollment. Verify a fresh viewer and real input. Repeat with a different account and verify denial. |
+| Enrollment and operator loss | Renew the enrollment while an old view is active. Verify the prior view closes and its attachment fails. Repeat with expiry, revocation, a removed scoped role and stale MFA. Keep an authorized test device in a second tenant as an isolation control. |
+| Ordinary attended workstation | Verify managed modes are hidden for the ordinary operator. Deny the first attended request locally. Approve viewing on a fresh request and verify that input needs separate local approval. |
+| Cross-replica managed desktop | Enter through one replica while another owns the Client. Open the enrolled desktop, verify fixture input, and abruptly stop the owning lab API process. Verify closure and held-input release. Restore the replica, open a fresh grant and exercise a job, terminal, file listing and presence. |
+| Session administration | As an authorized tenant administrator, list active sessions over Fleet HTTPS with `GET /api/v2/tenants/{tenantId}/remote-support/v3/sessions`. Terminate an approved fixture session with `POST /api/v2/tenants/{tenantId}/remote-support/v3/sessions/{sessionId}/terminate` and a fresh JSON `requestId` GUID. Cookie-authenticated mutations require `X-NetRatel-Account-Request: 1`. Check the target view closes, history includes that termination and an operator from the other tenant is denied. |
+| Windows Server Desktop Experience with no signed-in user | With a provisioned managed sign-in provider, verify normal Windows authentication, decoded RDP desktop and actual fixture input. Exercise disconnect, End access and Windows Sign out independently. Verify the bound OS session and unrelated sessions after each operation. |
+| Dedicated workstation with no signed-in user | With the same supported provider, verify sign-in after reboot and record what happens to the physical console. Exercise expiry and revocation with the browser and the Windows authentication client connected. |
+| Provider fault and replay | On the provisioned sign-in path, retry a consumed grant, attempt the wrong account and device, interrupt the provider and kill the current API owner. Verify the real connection closes within its lease and the next request requires current authorization. |
+
+Mark every row **PASS**, **FAIL**, **BLOCKED**, or **NOT RUN**. A Windows sign-in
+row is **BLOCKED** while Fleet reports `managed_sign_in_provider_unavailable`.
+Attach redacted timestamps, mode and termination outcomes to
+[#913](https://github.com/BostonTechnologies/netratel/issues/913). The installed
+Group D migration, mixed-display, WAN and soak procedures continue independently.
 
 ### Private relay across API replicas
 

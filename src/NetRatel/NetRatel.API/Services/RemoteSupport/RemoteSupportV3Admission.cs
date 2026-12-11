@@ -186,21 +186,28 @@ internal sealed class RemoteSupportV3Admission(
         RemoteSupportV3Login login, ClientKey client, bool control, CancellationToken ct)
     {
         if (!HasManagedStepUp(login) ||
-            !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false))
+            !await IsAuthorizedAsync(login, client, ct).ConfigureAwait(false) ||
+            !await HasManagedDesktopPermissionAsync(login, client, control, ct).ConfigureAwait(false))
             return null;
 
+        var current = await ReadPolicyAsync(client, ct).ConfigureAwait(false);
+        return current.IsValid && current.ManagedDesktop is { } enrolled && enrolled.ExpiresAtUtc > clock.GetUtcNow() &&
+            (!control || enrolled.AllowControl) ? enrolled : null;
+    }
+
+    public Task<RemoteSupportV3Policy> ReadPolicyAsync(ClientKey client, CancellationToken ct) =>
+        policy.ReadAsync(client.TenantId, client.AgentId, ct);
+
+    public async Task<bool> HasManagedDesktopPermissionAsync(RemoteSupportV3Login login, ClientKey client,
+        bool control, CancellationToken ct)
+    {
         await using var scope = scopeFactory.CreateAsyncScope();
         var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
         var resource = new AccessResource(AccessResourceKind.Client, client.AgentId);
-        if (!await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktop,
-                client.TenantId, resource, ct).ConfigureAwait(false) ||
-            control && !await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktopControl,
-                client.TenantId, resource, ct).ConfigureAwait(false))
-            return null;
-
-        var current = await policy.ReadAsync(client.TenantId, client.AgentId, ct).ConfigureAwait(false);
-        return current.ManagedDesktop is { } enrolled && enrolled.ExpiresAtUtc > clock.GetUtcNow() &&
-            (!control || enrolled.AllowControl) ? enrolled : null;
+        return await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktop,
+                client.TenantId, resource, ct).ConfigureAwait(false) &&
+            (!control || await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.RemoteSupportManagedDesktopControl,
+                client.TenantId, resource, ct).ConfigureAwait(false));
     }
 
     public bool HasManagedStepUp(RemoteSupportV3Login login) => OidcStepUp.HasRecentMfa(login.Principal, clock);

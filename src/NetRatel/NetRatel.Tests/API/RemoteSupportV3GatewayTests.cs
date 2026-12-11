@@ -259,7 +259,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             Assert.Equal("0.1.7-beta.30", blocked.ClientVersion);
             Assert.True(blocked.CanManagePolicy);
             Assert.Collection(blocked.UnavailableModes,
-                mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable), mode),
+                mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.IntegrityFailed), mode),
                 mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable), mode));
             using (var supportOperator = app.GetTestClient())
             {
@@ -544,6 +544,17 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
                 Assert.True(enrollment.AccountBound);
                 Assert.Equal(enrollmentRequest.CustomerApprovalReference, enrollment.CustomerApprovalReference);
 
+                access.AllowManagedDesktop = true;
+                using (var loginWithoutMfa = app.GetTestClient())
+                {
+                    loginWithoutMfa.DefaultRequestHeaders.Add("X-Test-Login", "support-operator-without-settings");
+                    var inventoryWithoutMfa = (await loginWithoutMfa.GetFromJsonAsync<RemoteSupportV3InventoryResponse>(path + "/inventory", ct))!;
+                    Assert.Null(inventoryWithoutMfa.ManagedDesktop);
+                    Assert.True(inventoryWithoutMfa.CanRequestManagedStepUp);
+                    Assert.Equal(new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedStepUpRequired),
+                        Assert.Single(inventoryWithoutMfa.UnavailableModes));
+                }
+
                 // A changed account cannot inherit enrollment. The same account can open a fresh logon.
                 inventory.Generation++;
                 inventory.Targets[0].LogonFingerprint = new string('D', 64);
@@ -576,6 +587,10 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
                     await opened.Content.ReadFromJsonAsync<RemoteSupportV3SessionView>(ct));
                 Assert.Equal(RemoteSupportV3AccessMode.ManagedDesktop, session.AccessMode);
                 Assert.Equal("Preparing", session.State);
+                var reservedInventory = (await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>(path + "/inventory", ct))!;
+                Assert.Null(reservedInventory.ManagedDesktop);
+                Assert.Contains(new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedDesktop, "target_busy"),
+                    reservedInventory.UnavailableModes);
                 var sessionPath = $"{path}/sessions/{session.Id:D}";
                 using var ticket = await http.PostAsync(sessionPath + "/viewer-ticket", null, ct);
                 var ws = app.GetTestServer().CreateWebSocketClient();

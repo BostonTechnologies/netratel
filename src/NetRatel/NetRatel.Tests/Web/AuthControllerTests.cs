@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
@@ -21,6 +22,17 @@ public sealed class AuthControllerTests
         result.AuthenticationSchemes.Should().ContainSingle().Which.Should().Be("Oidc");
         result.Properties.Should().NotBeNull();
         result.Properties!.RedirectUri.Should().Be("/clients?status=online#latest");
+    }
+
+    [Fact]
+    public void Managed_step_up_requests_a_fresh_provider_authentication()
+    {
+        var result = Assert.IsType<ChallengeResult>(CreateController().OidcLogin("/clients?tenantId=7", stepUp: true));
+        var properties = Assert.IsType<OpenIdConnectChallengeProperties>(result.Properties);
+
+        Assert.Equal("login", properties.Prompt);
+        Assert.Equal(TimeSpan.Zero, properties.MaxAge);
+        Assert.Equal("/clients?tenantId=7", properties.RedirectUri);
     }
 
     [Theory]

@@ -110,11 +110,12 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
 
         provider.WaitForAssertion(() => Assert.Single(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ViewPolicyDisabled}']")));
         Assert.Single(provider.FindAll("input[type='radio'][value='Attended'][checked]"));
-        Assert.Equal(2, provider.FindAll("input[type='radio'][disabled]").Count);
+        Assert.Equal(isAdministrator ? 2 : 0, provider.FindAll("input[type='radio'][disabled]").Count);
         var button = provider.FindAll("button").SingleOrDefault(button => button.TextContent.Trim() == "Open Remote Support settings");
         if (!isAdministrator)
         {
             Assert.Null(button);
+            Assert.Single(provider.FindAll("input[type='radio']"));
             Assert.Empty(provider.FindAll($"[data-readiness='{RemoteSupportV3Readiness.ManagedSignInProviderUnavailable}']"));
             return;
         }

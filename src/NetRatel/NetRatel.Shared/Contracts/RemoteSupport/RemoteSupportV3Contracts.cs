@@ -52,6 +52,12 @@ public static class RemoteSupportV3Readiness
     public const string UnsupportedClientVersion = "unsupported_client_version";
     public const string MissingClientReadiness = "missing_client_readiness";
     public const string ManagedDesktopUnavailable = "managed_desktop_unavailable";
+    public const string ManagedDesktopNotEnrolled = "managed_desktop_not_enrolled";
+    public const string ManagedDesktopEnrollmentExpired = "managed_desktop_enrollment_expired";
+    public const string ManagedDesktopAccountNotReported = "managed_desktop_account_not_reported";
+    public const string ManagedDesktopLogonUnavailable = "managed_desktop_logon_unavailable";
+    public const string ManagedDesktopPermissionRequired = "managed_desktop_permission_required";
+    public const string ManagedStepUpRequired = "managed_step_up_required";
     public const string ManagedSignInProviderUnavailable = "managed_sign_in_provider_unavailable";
     public const string ControlPermissionRequired = "control_permission_required";
     public const string ViewPolicyDisabled = "tenant_disabled";
@@ -99,7 +105,9 @@ public sealed record RemoteSupportV3InventoryResponse(
     public RemoteSupportV3TargetChoice? ManagedDesktop { get; init; }
     public long ManagedDesktopInventoryGeneration { get; init; }
     public string? ManagedDesktopLogonFingerprint { get; init; }
+    public bool? ManagedDesktopControlAuthorized { get; init; }
     public bool CanManageDesktopEnrollment { get; init; }
+    public bool CanRequestManagedStepUp { get; init; }
 }
 
 public sealed record RemoteSupportV3Availability(bool Available, string? UnavailableReason);

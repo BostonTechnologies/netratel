@@ -76,7 +76,7 @@ internal static class AgentRemoteSupportV3Endpoints
 
     private static async Task<IResult> GetInventoryAsync(int tenantId, Guid agentId, HttpContext http,
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, IAuthorizationService authorization,
-        TimeProvider clock, CancellationToken ct)
+        OrchestratorDbContext db, TimeProvider clock, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         var client = new ClientKey(tenantId, agentId);
@@ -87,11 +87,14 @@ internal static class AgentRemoteSupportV3Endpoints
             managedDesktop: true).ConfigureAwait(false);
         var inventory = edge?.Inventory;
         var attendedBlocker = await admission.PolicyBlockerAsync(client, ct).ConfigureAwait(false);
+        var reserved = edge is not null && await RemoteSupportLifecycleStore.ActiveV3Reservations(db, clock.GetUtcNow())
+            .AnyAsync(row => row.TenantId == tenantId && row.AgentId == agentId, ct).ConfigureAwait(false);
         var blocker = reason ?? attendedBlocker ?? (inventory switch
         {
             null => "client_inventory_pending",
             _ when !inventory.IsFresh(clock.GetTimestamp(), clock) => "client_inventory_stale",
             { Targets.Length: 0 } => "no_active_windows_session",
+            _ when reserved => "target_busy",
             _ => null
         });
         var response = blocker is null && inventory is not null
@@ -99,12 +102,8 @@ internal static class AgentRemoteSupportV3Endpoints
                 inventory.Targets.Select(target => new RemoteSupportV3TargetChoice(target.SessionId, target.Label)).ToArray())
             : new RemoteSupportV3InventoryResponse(false, blocker, 0, []);
         var canManagePolicy = (await authorization.AuthorizeAsync(login.Principal, "InstanceAdministrator").ConfigureAwait(false)).Succeeded;
-        RemoteSupportV3WindowsTarget? managedDesktop = null;
-        if (edge is { ManagedDesktop: true } && inventory?.IsFresh(clock.GetTimestamp(), clock) == true &&
-            await admission.GetManagedDesktopEnrollmentAsync(login, client, control: false, ct).ConfigureAwait(false) is { } enrolled)
-        {
-            managedDesktop = inventory.FindManagedTarget(enrolled);
-        }
+        var (managedDesktop, managedBlocker, canControl) = await GetManagedDesktopReadinessAsync(client, login, admission, edge, reason,
+            canManagePolicy, reserved, clock, ct).ConfigureAwait(false);
         return Results.Ok(response with
         {
             ClientVersion = clientVersion,
@@ -112,15 +111,51 @@ internal static class AgentRemoteSupportV3Endpoints
             ManagedDesktop = managedDesktop is null ? null : new(managedDesktop.SessionId, managedDesktop.Label),
             ManagedDesktopInventoryGeneration = managedDesktop is null ? 0 : inventory!.Generation,
             ManagedDesktopLogonFingerprint = managedDesktop?.LogonFingerprint,
+            ManagedDesktopControlAuthorized = canControl,
             CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login),
-            UnavailableModes = canManagePolicy
-                ? [
-                    .. (managedDesktop is null ? new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedDesktop,
-                        RemoteSupportV3Readiness.ManagedDesktopUnavailable) } : []),
-                    new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)
-                ]
-                : []
+            CanRequestManagedStepUp = (canManagePolicy || managedBlocker == RemoteSupportV3Readiness.ManagedStepUpRequired) &&
+                !admission.HasManagedStepUp(login) && login.Principal.Identities.Any(identity =>
+                    identity.IsAuthenticated && identity.AuthenticationType == "Oidc"),
+            UnavailableModes = [
+                ..(managedBlocker is null ? [] : new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedDesktop, managedBlocker) }),
+                ..(canManagePolicy ? new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
+                    RemoteSupportV3Readiness.ManagedSignInProviderUnavailable) } : [])
+            ]
         });
+    }
+
+    private static async Task<(RemoteSupportV3WindowsTarget? Target, string? Blocker, bool? CanControl)> GetManagedDesktopReadinessAsync(
+        ClientKey client, RemoteSupportV3Login login, RemoteSupportV3Admission admission, RemoteSupportV3ControlEdge? edge,
+        string? gatewayBlocker, bool canManagePolicy, bool reserved, TimeProvider clock, CancellationToken ct)
+    {
+        var permitted = await admission.HasManagedDesktopPermissionAsync(login, client, control: false, ct).ConfigureAwait(false);
+        if (!canManagePolicy && !permitted) return default;
+
+        var policy = await admission.ReadPolicyAsync(client, ct).ConfigureAwait(false);
+        var enrollment = policy.ManagedDesktop;
+        if (!canManagePolicy && enrollment is null) return default;
+
+        var inventory = edge?.Inventory;
+        var blocker = gatewayBlocker ?? (enrollment switch
+        {
+            null => RemoteSupportV3Readiness.ManagedDesktopNotEnrolled,
+            _ when !policy.IsValid => RemoteSupportV3Readiness.ManagedDesktopUnavailable,
+            _ when enrollment.ExpiresAtUtc <= clock.GetUtcNow() => RemoteSupportV3Readiness.ManagedDesktopEnrollmentExpired,
+            _ when !permitted => RemoteSupportV3Readiness.ManagedDesktopPermissionRequired,
+            _ when !admission.HasManagedStepUp(login) => RemoteSupportV3Readiness.ManagedStepUpRequired,
+            _ when edge?.ManagedDesktop != true => RemoteSupportV3Readiness.ManagedDesktopAccountNotReported,
+            _ when inventory is null => "client_inventory_pending",
+            _ when !inventory.IsFresh(clock.GetTimestamp(), clock) => "client_inventory_stale",
+            _ when reserved => "target_busy",
+            _ => null
+        });
+        if (blocker is not null) return (null, blocker, null);
+        if (inventory!.FindManagedTarget(enrollment!) is not { } target)
+            return (null, RemoteSupportV3Readiness.ManagedDesktopLogonUnavailable, null);
+
+        var canControl = edge!.AttendedInput && enrollment!.AllowControl &&
+            await admission.HasManagedDesktopPermissionAsync(login, client, control: true, ct).ConfigureAwait(false);
+        return (target, null, canControl);
     }
 
     private static async Task<IResult> OpenAsync(int tenantId, Guid agentId, RemoteSupportV3OpenRequest request, HttpContext http,
