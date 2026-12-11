@@ -729,11 +729,26 @@ public sealed record GatewayPresenceSession(
 {
     // Record copies share credentials; credentials are not part of fence equality.
     private readonly SessionCredential _credential = new();
+    private readonly System.Threading.Channels.Channel<bool> _softwareInventoryWork =
+        System.Threading.Channels.Channel.CreateBounded<bool>(1);
 
     /// <summary>Returns the latest server-confirmed credential for an isolated child reconnect.</summary>
     public string GetAccessToken(string fallback) => Volatile.Read(ref _credential.AccessToken) ?? fallback;
 
     internal void SetAccessToken(string accessToken) => Volatile.Write(ref _credential.AccessToken, accessToken);
+
+    internal void SignalSoftwareInventoryWork() => _softwareInventoryWork.Writer.TryWrite(true);
+
+    internal void ConsumeSoftwareInventorySignal() => _softwareInventoryWork.Reader.TryRead(out _);
+
+    internal async Task WaitForSoftwareInventoryWorkAsync(TimeSpan interval, TimeProvider clock, CancellationToken ct)
+    {
+        if (interval <= TimeSpan.Zero) return;
+        using var deadline = new CancellationTokenSource(interval, clock);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        try { await _softwareInventoryWork.Reader.ReadAsync(wait.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested) { return; }
+    }
 
     public bool Equals(GatewayPresenceSession? other) => other is not null &&
         TenantId == other.TenantId && AgentId == other.AgentId &&

@@ -21,6 +21,9 @@ Engine with Compose v2, OpenSSL, a Linux host that supports the published
 linux/amd64 images, persistent volumes, and a browser. Local accounts require
 no OIDC or SMTP configuration.
 
+Size the [PostgreSQL connection budget](CONFIGURATION.md#postgresql-connection-budget)
+against the server and include every API replica that can overlap during an upgrade.
+
 Choose a public HTTPS origin before exposing Web beyond loopback. Keep API,
 PostgreSQL, and the agent gateway on a private network. The optional HTTP MCP
 server has its own public resource URL and separate instructions.

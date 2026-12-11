@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Infrastructure.Persistence;
 using NuGet.Versioning;
-using Npgsql;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace NetRatel.API.Services;
@@ -171,15 +170,13 @@ public sealed class ClientUpdateCatalog(IServiceScopeFactory scopes, TimeProvide
 
 public sealed class ClientUpdateCatalogRefreshService(
     IClientUpdateCatalog catalog,
-    IConfiguration configuration,
+    ClientUpdateActivityBroker activity,
     ILogger<ClientUpdateCatalogRefreshService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await RefreshSafelyAsync(stoppingToken).ConfigureAwait(false);
-        await Task.WhenAll(
-            RunPollAsync(stoppingToken),
-            RunListenerAsync(stoppingToken)).ConfigureAwait(false);
+        activity.NotifyCatalogChanged();
+        await Task.WhenAll(RunPollAsync(stoppingToken), RefreshOnChangeAsync(stoppingToken)).ConfigureAwait(false);
     }
 
     private async Task RunPollAsync(CancellationToken stoppingToken)
@@ -187,35 +184,14 @@ public sealed class ClientUpdateCatalogRefreshService(
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
         {
-            await RefreshSafelyAsync(stoppingToken).ConfigureAwait(false);
+            activity.NotifyCatalogChanged();
         }
     }
 
-    private async Task RunListenerAsync(CancellationToken stoppingToken)
+    private async Task RefreshOnChangeAsync(CancellationToken stoppingToken)
     {
-        var connectionString = configuration.GetConnectionString("NetRatelDb")
-            ?? configuration.GetConnectionString("Default");
-        if (string.IsNullOrWhiteSpace(connectionString)) return;
-
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            try
-            {
-                await using var connection = new NpgsqlConnection(connectionString);
-                connection.Notification += (_, _) => _ = RefreshSafelyAsync(stoppingToken);
-                await connection.OpenAsync(stoppingToken).ConfigureAwait(false);
-                await using (var command = new NpgsqlCommand("LISTEN netratel_client_updates", connection))
-                    await command.ExecuteNonQueryAsync(stoppingToken).ConfigureAwait(false);
-                while (!stoppingToken.IsCancellationRequested)
-                    await connection.WaitAsync(stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception exception)
-            {
-                logger.LogWarning(exception, "Client update PostgreSQL notification listener disconnected; polling remains active.");
-                await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken).ConfigureAwait(false);
-            }
-        }
+        await foreach (var _ in activity.CatalogChanges.ReadAllAsync(stoppingToken).ConfigureAwait(false))
+            await RefreshSafelyAsync(stoppingToken).ConfigureAwait(false);
     }
 
     private async Task RefreshSafelyAsync(CancellationToken cancellationToken)

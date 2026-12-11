@@ -128,6 +128,7 @@ public sealed class SoftwareInventoryEndpointTests
                 MonitoringFlowPermissionAuthorization.AddHandlers(services);
                 services.AddDbContext<OrchestratorDbContext>(options => options.UseInMemoryDatabase(database));
                 services.AddScoped<SoftwareInventoryService>();
+                services.AddSingleton<SoftwareInventoryAdmission>();
                 services.AddSingleton<TimeProvider>(TimeProvider.System);
                 services.AddSingleton<IEffectiveAccessService, Access>();
                 services.AddSingleton<Events>();

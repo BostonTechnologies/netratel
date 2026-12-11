@@ -51,8 +51,12 @@ public static class SoftwareInventoryEndpoints
         clients.MapGet("/changes", ClientChangesAsync).RequireAuthorization("TelemetryReader");
         clients.MapPost("/refresh", RefreshAsync).RequireAuthorization("ClientManager");
         var agent = app.MapGroup("/api/v2/agent/software-inventory").WithTags("Agent Software Inventory").RequireAuthorization("AgentGatewayAccess");
-        agent.MapPost("/work", WorkAsync);
-        agent.MapPost("/chunks", UploadAsync).WithMetadata(new RequestSizeLimitAttribute(3 * 1024 * 1024));
+        agent.MapPost("/work", WorkAsync).AddEndpointFilter((context, next) => AdmitAgentAsync(context, next, "work"))
+            .Produces<SoftwareScanWork>().ProducesProblem(StatusCodes.Status429TooManyRequests)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+        agent.MapPost("/chunks", UploadAsync).WithMetadata(new RequestSizeLimitAttribute(3 * 1024 * 1024))
+            .AddEndpointFilter((context, next) => AdmitAgentAsync(context, next, "upload"))
+            .ProducesProblem(StatusCodes.Status429TooManyRequests).ProducesProblem(StatusCodes.Status503ServiceUnavailable);
         return app;
     }
 
@@ -64,7 +68,7 @@ public static class SoftwareInventoryEndpoints
         {
             await service.SetPolicyAsync(tenantId, policy, ct);
             return Results.Ok(policy);
-        }, ct);
+        }, ct, admissionOperation: "policy");
 
     internal static Task<IResult> StatusAsync(int tenantId, Guid agentId, HttpContext http, SoftwareInventoryService service, CancellationToken ct) =>
         ExecuteAsync(tenantId, agentId, NetRatelPermissions.TelemetryRead, "status.read", http, async () =>
@@ -80,7 +84,8 @@ public static class SoftwareInventoryEndpoints
 
     internal static Task<IResult> RefreshAsync(int tenantId, Guid agentId, SoftwareRefreshRequest request, HttpContext http, SoftwareInventoryService service, CancellationToken ct) =>
         ExecuteAsync(tenantId, agentId, NetRatelPermissions.ClientManagement, "scan.request", http,
-            async () => Results.Ok((await service.RefreshAsync(tenantId, agentId, request.Force, ct)) with { CanRefresh = true }), ct);
+            async () => Results.Ok((await service.RefreshAsync(tenantId, agentId, request.Force, ct)) with { CanRefresh = true }), ct,
+            admissionOperation: "refresh");
 
     private static Task<IResult> SnapshotAsync(int tenantId, Guid agentId, [AsParameters] SoftwareInventoryQuery query,
         HttpContext http, SoftwareInventoryService service, CancellationToken ct) => SnapshotCoreAsync(tenantId, agentId, query, http, service, ct);
@@ -121,13 +126,26 @@ public static class SoftwareInventoryEndpoints
             await authorization.ExecuteAsync(http);
             return;
         }
+        var admission = http.RequestServices.GetRequiredService<SoftwareInventoryAdmission>();
+        using var permit = admission.TryEnter(tenantId, "export");
+        if (permit is null)
+        {
+            await SoftwareInventoryAdmission.RetryLater(http).ExecuteAsync(http);
+            return;
+        }
+        await using var rows = service.ExportAsync(tenantId, query, ct).GetAsyncEnumerator(ct);
+        var hasRow = await rows.MoveNextAsync();
         http.Response.ContentType = "text/csv; charset=utf-8";
         http.Response.Headers.ContentDisposition = "attachment; filename=software-inventory.csv";
         await http.Response.WriteAsync("Client,AgentId,Name,Version,Publisher,Architecture,Source,PackageId,OS,DetectedAtUtc,LastSuccessfulScanUtc\r\n", ct);
-        await foreach (var row in service.ExportAsync(tenantId, query, ct))
-                await http.Response.WriteAsync(string.Join(',', new[] { row.Client, row.AgentId.ToString(), row.Package.Name, row.Package.Version,
-                    row.Package.Publisher, row.Package.Architecture, row.Package.Source, row.Package.PackageId, row.Os,
-                    row.DetectedAtUtc.ToString("O"), row.LastSuccessfulScanUtc.ToString("O") }.Select(CsvCell)) + "\r\n", ct);
+        while (hasRow)
+        {
+            var row = rows.Current;
+            await http.Response.WriteAsync(string.Join(',', new[] { row.Client, row.AgentId.ToString(), row.Package.Name, row.Package.Version,
+                row.Package.Publisher, row.Package.Architecture, row.Package.Source, row.Package.PackageId, row.Os,
+                row.DetectedAtUtc.ToString("O"), row.LastSuccessfulScanUtc.ToString("O") }.Select(CsvCell)) + "\r\n", ct);
+            hasRow = await rows.MoveNextAsync();
+        }
     }
 
     internal static string CsvCell(string value)
@@ -165,11 +183,22 @@ public static class SoftwareInventoryEndpoints
             row.IsEnabled && row.Status == AgentStatus.Active && row.RevokedAtUtc == null, ct) ? identity : null;
     }
 
+    private static async ValueTask<object?> AdmitAgentAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next, string operation)
+    {
+        var http = context.HttpContext;
+        if (!AgentGatewayIdentityResolver.TryResolve(http.User, out var identity, out _)) return Results.Forbid();
+        using var permit = http.RequestServices.GetRequiredService<SoftwareInventoryAdmission>().TryEnter(identity!.TenantId, operation);
+        return permit is null ? SoftwareInventoryAdmission.RetryLater(http) : await next(context);
+    }
+
     private static async Task<IResult> ExecuteAsync(int tenant, Guid? agent, string permission, string action, HttpContext http,
-        Func<Task<IResult>> execute, CancellationToken ct)
+        Func<Task<IResult>> execute, CancellationToken ct, string? admissionOperation = null)
     {
         var access = http.RequestServices.GetRequiredService<IEffectiveAccessService>();
         if (tenant <= 0 || !await access.AuthorizeAsync(http.User, permission, tenant, ct)) return Results.Forbid();
+        using var permit = admissionOperation is null ? null :
+            http.RequestServices.GetRequiredService<SoftwareInventoryAdmission>().TryEnter(tenant, admissionOperation);
+        if (admissionOperation is not null && permit is null) return SoftwareInventoryAdmission.RetryLater(http);
         var db = http.RequestServices.GetRequiredService<OrchestratorDbContext>();
         if (!await db.Tenants.AnyAsync(row => row.Id == tenant, ct) ||
             (agent.HasValue && !await db.Agents.AnyAsync(row => row.TenantId == tenant && row.Id == agent, ct))) return Results.NotFound();

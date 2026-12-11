@@ -1023,6 +1023,91 @@ time zone. Select a later UTC date if the credential must survive into the next
 day. The editor accepts dates from tomorrow through the next year and shows
 the UTC interpretation before creation.
 
+## PostgreSQL connection budget
+
+The API application and identity contexts share an Npgsql pool named
+`netratel.application`. The default maximum is 20 connections per API and
+the default connect and checkout timeout is 5 seconds. Explicit connection
+string settings for `Maximum Pool Size` and `Timeout` take precedence over
+`Database__MaxPoolSize` and `Database__CheckoutTimeoutSeconds`. If only a
+minimum pool size is set, the default maximum grows to accommodate it. Keep
+pooling enabled for ordinary application traffic.
+
+Reserve up to three dedicated sockets per API for the execution activity
+listener, the shared client update/inventory listener and the Netclaw owner.
+The bundled migrations service has a separate pool capped at two connections,
+and a bootstrap probe or initialization can hold one connection. Allow for
+any concurrent setup processes and separately configured services in the
+deployment budget. Standalone migration executables use their own configuration
+and must have their own reserve.
+
+Bundled Compose declares a 100-slot server with three PostgreSQL reserved
+slots, five spare slots for operations, one API process and three setup slots.
+For external PostgreSQL, set `NETRATEL_DB_MAX_CONNECTIONS` to the effective
+server limit and include other applications, role/database caps and provider
+limits. Declare overlap before rolling out replicas. For example, a server
+with 100 slots, three reserved, seven allocated to other workloads, ten
+operational headroom slots, and three setup slots can run two APIs plus one
+rolling replacement at a pool size of 20 each. This allocates 92 slots.
+
+In the release bundle's `.env`:
+
+```dotenv
+NETRATEL_DB_MAX_CONNECTIONS=100
+NETRATEL_DB_MAX_POOL_SIZE=20
+NETRATEL_DB_API_REPLICAS=2
+NETRATEL_DB_ROLLING_OVERLAP=1
+NETRATEL_DB_RESERVED_CONNECTIONS=3
+NETRATEL_DB_OTHER_CONNECTIONS=7
+NETRATEL_DB_HEADROOM=10
+NETRATEL_DB_SETUP_CONNECTIONS=3
+```
+
+For a managed API host, use the corresponding `Database__ConnectionBudget__`
+settings from `compose.images.yaml`. The allocation check adds
+`(API replicas + rolling overlap) × (maximum pool size + 3)` to the
+reserved, other workload, headroom and setup slots. An allocation above the
+declared effective server limit fails startup. An omitted capacity reports an
+unknown deployment budget in startup logs. Model failover against the smallest
+destination that must accept all traffic.
+
+Use the Npgsql meter to monitor pool size, used and idle connections, pending
+requests, checkout duration and timeouts. Set alerts when used connections
+remain above 80% of the pool or pending requests rise. The API records
+`netratel.db.request.failures` by failure category and emits coalesced
+availability logs with correlation, first and last times, and occurrence count.
+Software inventory admission and duration are reported by operation and
+outcome. Liveness stays independent of the application database probe.
+
+On `database_server_connections_exhausted`, use an existing PostgreSQL
+administrative session to check server headroom. On
+`database_pool_checkout_exhausted`, compare the API pool usage and checkout
+times against transaction ages and lock waits. Both can respond with HTTP 503
+and `Retry-After`; admission refusals for inventory use HTTP 429.
+
+Run these read-only statements in the existing administrative `psql` session:
+
+```sql
+SHOW max_connections;
+SHOW superuser_reserved_connections;
+SELECT application_name, state, wait_event_type, wait_event, count(*)
+FROM pg_stat_activity
+GROUP BY 1, 2, 3, 4
+ORDER BY count(*) DESC;
+SELECT application_name, state, wait_event_type, now() - xact_start AS transaction_age
+FROM pg_stat_activity
+WHERE xact_start IS NOT NULL
+ORDER BY xact_start
+LIMIT 25;
+```
+
+On PostgreSQL 16 or later also check `reserved_connections`. Record counts
+and versions with identifiers redacted. Verify readiness and agent work recovery
+as connections free up. To roll back, use the preceding verified image bundle,
+retain the PostgreSQL volume and application state, and recalculate the budget
+for both versions during overlap. Older inventory clients use their original
+poll interval. Stage their restart in batches during rollback.
+
 ## Health endpoints
 
 The API's `/health/live` and `/health/ready` routes and their

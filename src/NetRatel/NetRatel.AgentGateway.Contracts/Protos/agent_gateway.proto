@@ -767,8 +767,12 @@ message GatewayControlFrame {
     UninstallRequest uninstall_request = 12;
     ComputerUseDispatch computer_use_dispatch = 13;
     ComputerUseCancellation computer_use_cancellation = 14;
+    SoftwareInventoryWorkAvailable software_inventory_work_available = 15;
   }
 }
+
+// A disposable wake-up. The HTTP endpoint still owns identity checks and durable work claims.
+message SoftwareInventoryWorkAvailable {}
 
 message ControlAccepted {
   string control_authority = 1;
