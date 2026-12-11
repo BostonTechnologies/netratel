@@ -212,6 +212,12 @@ public sealed partial class JobAggregatePostgresTests
 
         if (recurring)
         {
+            await WithFixtureGatewayHeartbeatsAsync(h, RunNativeCampaignAsync, ct);
+            return;
+        }
+
+        async Task RunNativeCampaignAsync()
+        {
             const string source = "printf '%s\\n' 'synthetic-job-output'";
             const string failedSource = "printf '%s\\n' 'synthetic-job-output'; exit 7";
             var script = await ConfirmMutationAsync("netratel_scripts", "tenant_create", new
@@ -235,7 +241,6 @@ public sealed partial class JobAggregatePostgresTests
                 var review = Success(await InvokeAsync(false, jobId: jobId, useInputs: false));
                 return await InvokeAsync(true, review, jobId, useInputs: false);
             });
-            return;
 
             Task<JsonElement> UpdateSourceAsync(string content, string revision) => ConfirmMutationAsync("netratel_scripts", "tenant_update",
                 new { scriptId, expectedSourceRevision = revision, content, contentHash = ContentHash(content) });
@@ -346,6 +351,70 @@ public sealed partial class JobAggregatePostgresTests
         Assert.Equal("{}", (await db.Set<McpRecurringOAuthAuthorityRecord>().AsNoTracking().SingleAsync(ct)).ClaimsJson);
     }
 
+    [Fact]
+    public async Task Recurring_local_credential_rejects_changed_policy_and_revoked_credential_before_dispatch()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct, reviewedMcp: true);
+        var credential = await SeedReviewedMcpAsync(h, ct, sourceTenant: 7);
+        await using var seed = h.Services.CreateAsyncScope();
+        var services = seed.ServiceProvider;
+        var db = services.GetRequiredService<OrchestratorDbContext>();
+        var policy = new McpOperatorPolicyRecord
+        {
+            Id = Guid.NewGuid(), Name = "Synthetic local recurring policy", Environment = McpOperatorEnvironment.Production,
+            Effect = McpOperatorPolicyEffect.Allow, Priority = 10, PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OAuthSubject,
+            PrincipalSelectorValue = McpOwner, TargetSelectorKind = McpOperatorTargetSelectorKind.Tenant, TenantId = 7,
+            OperationFamily = McpOperatorOperationFamily.JobExecution, Operation = "netratel_jobs/schedule_update",
+            ConstraintsJson = JsonSerializer.Serialize(new McpOperatorConstraints(MaxJobTargetCount: 2, MaxFanOut: 2),
+                McpOperatorJsonContext.Default.McpOperatorConstraints),
+            CreatedAtUtc = h.Clock.GetUtcNow(), CreatedBy = "synthetic-independent-admin", Version = 1
+        };
+        db.McpOperatorPolicies.Add(policy);
+        (await db.JobParameters.SingleAsync(ct)).DefaultValue = "synthetic job";
+        await db.SaveChangesAsync(ct);
+
+        var actor = JobScheduleAuthority.CreateSavedPrincipal(McpOwner, credential);
+        var binding = new JobScheduleMcpBinding(McpOperatorEnvironment.Production, 7, McpOwner, credential, null,
+            McpResource, "prod", "synthetic-mcp-service", policy.Operation!, policy.Id, policy.Version, credential, null);
+        var (initial, firstDue) = await ChangeScheduleAsync(binding, false, 0);
+        Assert.Equal(JobScheduleActivation.Active, initial.Activation);
+        policy.Version++;
+        await db.SaveChangesAsync(ct);
+        await AssertRejectedOccurrenceAsync(firstDue, "schedule_policy_changed");
+
+        var (updated, secondDue) = await ChangeScheduleAsync(binding with { PolicyVersion = policy.Version }, true, initial.Revision);
+        Assert.True(updated.Revision > initial.Revision);
+        Assert.True(await services.GetRequiredService<IntegrationCredentialService>().RevokeAsync(McpOwner, credential, McpOwner, ct));
+        await AssertRejectedOccurrenceAsync(secondDue, "schedule_credential_revoked");
+        Assert.False(await db.JobRuns.AnyAsync(ct));
+        Assert.Empty(h.Gateway.Dispatches);
+
+        async Task<(JobScheduleDto Schedule, DateTimeOffset Due)> ChangeScheduleAsync(JobScheduleMcpBinding authority, bool reauthorize, long revision)
+        {
+            await using var scope = h.Services.CreateAsyncScope();
+            var scoped = scope.ServiceProvider;
+            var now = await scoped.GetRequiredService<JobScheduleClock>().GetUtcNowAsync(ct);
+            var due = DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds());
+            var seconds = due.Second % 30;
+            var expression = FormattableString.Invariant($"{seconds},{seconds + 30} * * * * *");
+            var schedule = await scoped.GetRequiredService<JobScheduleConfiguration>().UpdateScheduleAsync(41, 7, actor,
+                new(true, "UTC", CronExpression: expression), false, reauthorize, revision, ct, authority);
+            return (Assert.IsType<JobScheduleDto>(schedule), due);
+        }
+
+        async Task AssertRejectedOccurrenceAsync(DateTimeOffset due, string reason)
+        {
+            await db.Jobs.Where(job => job.Id == 41).ExecuteUpdateAsync(setters => setters.SetProperty(job => job.NextScheduledAtUtc, due), ct);
+            var claim = Assert.Single(await ClaimAsync(h, ct));
+            await DispatchScheduleAsync(h, claim, ct);
+            var outcome = await db.JobScheduleOccurrences.AsNoTracking().SingleAsync(row => row.Revision == claim.Admission.Revision, ct);
+            Assert.Equal(JobScheduleOutcome.AuthorityRejected, outcome.Outcome);
+            Assert.Equal(reason, outcome.Reason);
+            Assert.Null(outcome.ParentRunId);
+        }
+    }
+
     private const string SchedulingGroup = "synthetic-recurring-operators";
 
     private static async Task<JsonElement> InvokeMcpJobToolAsync(HttpClient client, string bearer, string tool, string operation,
@@ -364,6 +433,35 @@ public sealed partial class JobAggregatePostgresTests
     {
         Assert.True(result.GetProperty("success").GetBoolean(), result.GetRawText());
         return result.GetProperty("data");
+    }
+
+    private static async Task WithFixtureGatewayHeartbeatsAsync(AggregateHarness harness, Func<Task> run, CancellationToken ct)
+    {
+        var ownership = harness.Services.GetRequiredService<IClientConnectionEpochStore>();
+        var owner = harness.Gateway.Owners[new ClientKey(7, harness.AgentIds[0])];
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var keepAlive = PulseAsync(lifetime.Token);
+        try { await run(); }
+        finally
+        {
+            await lifetime.CancelAsync();
+            await keepAlive;
+        }
+
+        async Task PulseAsync(CancellationToken stop)
+        {
+            using var interval = new PeriodicTimer(TimeSpan.FromSeconds(8));
+            ulong sequence = 1;
+            try
+            {
+                while (await interval.WaitForNextTickAsync(stop))
+                {
+                    var heartbeat = await ownership.RecordHeartbeatAsync(new(owner, ++sequence, harness.Clock.GetUtcNow()), stop);
+                    Assert.Equal(OwnershipDisposition.Accepted, heartbeat.Disposition);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+        }
     }
 
     private static async Task VerifyRecurringJobAsync(AggregateHarness h, HttpClient client, string bearer, string jobId,
@@ -410,13 +508,8 @@ public sealed partial class JobAggregatePostgresTests
                     !ulong.TryParse(occurrence.GetProperty("parentRunId").GetString(), out var run) || !runs.Add(run)) continue;
                 Assert.Equal("Admitted", occurrence.GetProperty("outcome").GetString());
                 Assert.Equal(revision, occurrence.GetProperty("revision").GetInt64());
-                if (runs.Count == 1)
-                {
-                    var competing = await tryManualStart();
-                    Assert.False(competing.GetProperty("success").GetBoolean(), competing.GetRawText());
-                    Assert.Equal("job_target_quota_exhausted", competing.GetProperty("failure").GetProperty("code").GetString());
-                }
-                var childId = await CompleteNativeJobAsync(h, run, ct, bounded: true);
+                var childId = await CompleteNativeJobAsync(h, run, ct, bounded: true,
+                    afterDispatch: runs.Count == 1 ? VerifyCompetingStartAsync : null);
                 await InspectNativeJobAsync(client, bearer, h.AgentIds[0], run, 0, ct, bounded: true);
                 var scheduledAt = occurrence.GetProperty("scheduledAtUtc").GetDateTimeOffset();
                 TestContext.Current.TestOutputHelper?.WriteLine(
@@ -453,6 +546,13 @@ public sealed partial class JobAggregatePostgresTests
         var final = Success(await InvokeAsync("schedule_occurrences", target));
         Assert.Equal(runs.Count, final.EnumerateArray().Count(row => row.GetProperty("parentRunId").ValueKind == JsonValueKind.String));
         TestContext.Current.TestOutputHelper?.WriteLine($"Read revision {revision}, updated {updatedRevision}, disabled {disabledRevision}; no new admissions after disable.");
+
+        async Task VerifyCompetingStartAsync()
+        {
+            var competing = await tryManualStart();
+            Assert.False(competing.GetProperty("success").GetBoolean(), competing.GetRawText());
+            Assert.Equal("job_target_quota_exhausted", competing.GetProperty("failure").GetProperty("code").GetString());
+        }
     }
 
     private static async Task InspectNativeJobAsync(HttpClient client, string bearer, Guid agentId, ulong run, int exitCode,
@@ -477,9 +577,15 @@ public sealed partial class JobAggregatePostgresTests
     }
 
     private static async Task<ulong> CompleteNativeJobAsync(AggregateHarness h, ulong run, CancellationToken ct,
-        int exitCode = 0, bool bounded = false)
+        int exitCode = 0, bool bounded = false, Func<Task>? afterDispatch = null)
     {
         await h.FillAsync(run, ct);
+        if (h.Gateway.Active.IsEmpty)
+        {
+            var parent = await h.ReadAsync(run, ct);
+            var nodes = await h.NodesAsync(run, ct);
+            Assert.Fail($"No native dispatch for parent {run} in state {parent.Status}. Nodes: {string.Join(", ", nodes.Select(node => $"{node.State}/{node.Reason}"))}");
+        }
         var dispatch = Assert.Single(h.Gateway.Active);
         if (bounded)
         {
@@ -488,6 +594,7 @@ public sealed partial class JobAggregatePostgresTests
             Assert.Equal(128, payload.OutputPolicy!.MaximumOutputBytes);
             Assert.Equal("/tmp", payload.WorkingDirectory);
         }
+        if (afterDispatch is not null) await afterDispatch();
         var completed = new TaskCompletionSource<(string? Json, int? Exit)>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var native = new ClientTaskManager((_, status, json, exitCode) =>
         {
