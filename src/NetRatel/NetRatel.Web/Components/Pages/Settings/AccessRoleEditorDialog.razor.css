@@ -38,8 +38,10 @@
     padding-block: 0;
 }
 
+.role-editor-body ::deep .role-editor-review > [role="tabpanel"],
 .role-review {
     height: 100%;
+    min-height: 0;
 }
 
 .role-review ::deep .role-review-tabs {

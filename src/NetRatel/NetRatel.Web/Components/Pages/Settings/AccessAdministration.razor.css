@@ -104,6 +104,8 @@
     background: var(--mud-palette-surface);
 }
 
+.assignment-panel ::deep .assignment-account-cell::before { display: none; }
+
 .principal-choice {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

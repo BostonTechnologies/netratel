@@ -244,7 +244,7 @@
                         <MudTabPanel Text="Local accounts">
                             <MudTextField T="string" Label="Find a local account" Immediate="true" Clearable="true" @bind-Value="_assignmentSearch" Margin="Margin.Dense" />
                             <MudTable T="LocalUserAccessDto" Items="@_users.Where(user => LocalMatches(user, _assignmentSearch))" Dense="true" RowsPerPage="8">
-                                <RowTemplate><MudTd>
+                                <RowTemplate><MudTd Class="assignment-account-cell">
                                     <button class="principal-choice" aria-pressed="@Selected(context.PrincipalId)" data-testid="@($"access-user-{context.PrincipalId}")" @onclick="() => SelectUserAsync(context.PrincipalId)">
                                         <strong>@context.DisplayName</strong><span>@context.Email · @AccountStatus(context)</span>
                                     </button>
@@ -256,7 +256,7 @@
                         <MudTabPanel Text="OIDC accounts">
                             <MudTextField T="string" Label="Find an OIDC user" @bind-Value="_oidcSearch" Immediate="true" Clearable="true" Margin="Margin.Dense" />
                             <MudTable T="ExternalPrincipalAccessDto" Items="@_externalPrincipals.Where(user => MatchesOidcSearch(user, _oidcSearch))" Dense="true" RowsPerPage="8">
-                                <RowTemplate><MudTd>
+                                <RowTemplate><MudTd Class="assignment-account-cell">
                                     <button class="principal-choice" aria-pressed="@Selected(context.PrincipalId)" data-testid="@($"access-user-{context.PrincipalId}")" @onclick="() => SelectUserAsync(context.PrincipalId)">
                                         <strong>@context.Label</strong><span>@context.Email</span><span>@ProviderLabel(context) · Provider managed</span>
                                     </button>

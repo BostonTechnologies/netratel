@@ -522,9 +522,10 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
 
         public static async Task<AggregateHarness> CreateAsync(string connection, int threads, CancellationToken ct,
             JobNodeFailurePolicy failurePolicy = JobNodeFailurePolicy.StopRemaining, bool reviewedMcp = false, bool keyedFlow = false,
-            bool providerInputs = false, Microsoft.AspNetCore.Builder.WebApplicationBuilder? api = null)
+            bool providerInputs = false, Microsoft.AspNetCore.Builder.WebApplicationBuilder? api = null, bool liveClock = false)
         {
             var h = new AggregateHarness();
+            h.Clock.UseSystemTime = liveClock;
             var services = api?.Services ?? new ServiceCollection();
             services.AddLogging(); services.AddDbContext<OrchestratorDbContext>(builder => builder.UseNpgsql(connection).AddInterceptors(h.ClaimCrash));
             services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
@@ -537,6 +538,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
             services.AddSingleton<JobScheduleCron>();
             services.AddScoped<JobScheduleClock>();
             services.AddScoped<JobScheduleConfiguration>();
+            services.AddScoped<McpRecurringOAuthAuthority>();
             services.AddScoped<JobScheduleStore>();
             services.AddScoped<JobScheduleDispatcher>();
             services.AddOptions<JobAggregateOptions>(); services.AddNetRatelJobObservationPersistence();
@@ -634,14 +636,14 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
         { await using var scope = Services.CreateAsyncScope(); await scope.ServiceProvider.GetRequiredService<IAkkaJobAuthorityService>().RecoverAsync(child, ct); }
         public async Task SucceedNodeAsync(ulong child, CancellationToken ct)
         { while (Gateway.Active.ContainsKey(child)) await ReceiptAsync(child, JobGatewayLifecycleStatus.Completed, "{\"exitCode\":0}", ct); }
-        public async Task ReceiptAsync(ulong child, JobGatewayLifecycleStatus status, string result, CancellationToken ct)
+        public async Task ReceiptAsync(ulong child, JobGatewayLifecycleStatus status, string result, CancellationToken ct, int? nativeExitCode = null)
         {
             var dispatch = Gateway.Active[child]; var client = Gateway.Dispatches.Last(item => item.Dispatch.JobRunId == child).Client;
             await using var scope = Services.CreateAsyncScope();
             await scope.ServiceProvider.GetRequiredService<IAkkaJobAuthorityService>().RecordLifecycleAsync(client,
                 new(child, dispatch.JobStepId, dispatch.JobStepRunId, dispatch.Ordinal, dispatch.RequestId, dispatch.CorrelationId,
                     status, dispatch.NextVersion, dispatch.NextSequence, dispatch.RequestedAtUtc, Clock.GetUtcNow(), 100, result,
-                    status == JobGatewayLifecycleStatus.Failed ? 1 : 0, AuthenticatedOwner: Gateway.Owners[client]), ct);
+                    nativeExitCode ?? (status == JobGatewayLifecycleStatus.Failed ? 1 : 0), AuthenticatedOwner: Gateway.Owners[client]), ct);
             if (JobAggregateOrchestrator.IsTerminal((await ReadAsync(child, ct)).Status)) Gateway.Active.TryRemove(child, out _);
         }
         public async ValueTask DisposeAsync()
@@ -750,8 +752,9 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     }
     private sealed class TestClock : TimeProvider
     {
+        public bool UseSystemTime { get; set; }
         public DateTimeOffset UtcNow = DateTimeOffset.UtcNow;
-        public override DateTimeOffset GetUtcNow() => UtcNow;
+        public override DateTimeOffset GetUtcNow() => UseSystemTime ? TimeProvider.System.GetUtcNow() : UtcNow;
         public void Reset() { var now = DateTimeOffset.UtcNow; UtcNow = new(now.UtcTicks - now.UtcTicks % 10, TimeSpan.Zero); }
     }
     private sealed class NoScripts : IScriptService

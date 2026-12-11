@@ -58,6 +58,14 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         role.ResourceScopeJson = AccessResourceScopeStorage.Write(all with { CredentialProfiles = new(AccessResourceMode.Selected, [profile.Id]) });
         await identity.SaveChangesAsync(ct);
         await VerifyAsync(clients[0].Id);
+        const string missing = "/api/v2/gateway-terminal/expired-fixture-handle";
+        var expectedTarget = $"?restoreTenantId={tenant.Id}&restoreAgentId={clients[0].Id:D}&restoreShell=bash";
+        using var staleHandle = await vendor.GetAsync(missing + expectedTarget, ct);
+        Assert.Equal(HttpStatusCode.NotFound, staleHandle.StatusCode);
+        using var unbound = await vendor.GetAsync(missing, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, unbound.StatusCode);
+        using var stream = await vendor.GetAsync(missing + "/stream" + expectedTarget, ct);
+        Assert.Equal(HttpStatusCode.Forbidden, stream.StatusCode);
         role.ResourceScopeJson = AccessResourceScopeStorage.Write(all);
         await identity.SaveChangesAsync(ct);
         await VerifyAsync(null);
@@ -91,8 +99,8 @@ public sealed class ScopedAccessAdministrationIntegrationTests(ApiFactory factor
         await using var scope = host.Services.CreateAsyncScope();
         var app = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
-        var tenant = new Tenant { Name = "Synthetic file browser tenant" };
-        var other = new Tenant { Name = "Synthetic file browser other tenant" };
+        var tenant = new Tenant { Name = $"Synthetic file browser tenant {Guid.NewGuid():N}" };
+        var other = new Tenant { Name = $"Synthetic file browser other tenant {Guid.NewGuid():N}" };
         app.Tenants.AddRange(tenant, other);
         await app.SaveChangesAsync(ct);
         var allowed = NewClient(tenant, "Scoped client");

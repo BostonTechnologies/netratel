@@ -293,7 +293,6 @@ public sealed partial class JobAggregatePostgresTests
         services.AddScoped<McpJobTargetPolicyReader>(); services.AddScoped<McpAggregateExecutionAuthority>();
         services.AddScoped<JobTaskBridge>();
         services.AddScoped<JobScheduleMcpPolicy>();
-        services.AddScoped<McpRecurringOAuthAuthority>();
         services.AddScoped<IMcpAggregateExecutionAuthority>(provider => provider.GetRequiredService<McpAggregateExecutionAuthority>());
     }
 

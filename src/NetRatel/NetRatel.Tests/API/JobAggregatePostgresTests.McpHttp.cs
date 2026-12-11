@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -53,14 +54,14 @@ public sealed partial class JobAggregatePostgresTests
     private async Task ExerciseProductionJobAsync(int? sourceTenant, bool recurring)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        budget.CancelAfter(TimeSpan.FromSeconds(recurring ? 215 : 90));
+        budget.CancelAfter(TimeSpan.FromSeconds(recurring ? 260 : 90));
         var ct = budget.Token;
         const string issuer = "https://auth.dev.example";
         const string subject = "synthetic-external-job-operator";
         const string gatewayAudience = "synthetic-api-gateway";
         var gatewayKey = new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32));
         var gatewayBearer = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(issuer, gatewayAudience,
-            [new Claim("client_id", "synthetic-mcp-relay")], expires: DateTime.UtcNow.AddMinutes(4),
+            [new Claim("client_id", "synthetic-mcp-relay")], expires: DateTime.UtcNow.AddMinutes(5),
             signingCredentials: new SigningCredentials(gatewayKey, SecurityAlgorithms.HmacSha256)));
         var delegation = NetRatelMcpHttpTests.LocalCredentialDelegationOptions();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
@@ -84,7 +85,10 @@ public sealed partial class JobAggregatePostgresTests
             ManagedOperationAuthorization.AddPolicies(options);
         });
         ManagedOperationAuthorization.AddHandlers(builder.Services);
-        builder.Services.AddSingleton(Options.Create(new M2MOptions { AllowedCallerClientIds = ["synthetic-mcp-relay"] }));
+        builder.Services.AddSingleton(Options.Create(new M2MOptions
+        {
+            Authority = issuer, Audience = gatewayAudience, AllowedCallerClientIds = ["synthetic-mcp-relay"]
+        }));
         if (recurring)
         {
             builder.Services.AddScoped<ManagedOperationAdmission>(services => new(
@@ -94,12 +98,16 @@ public sealed partial class JobAggregatePostgresTests
             builder.Services.AddHostedService<JobScheduleWorker>();
         }
 
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct, reviewedMcp: true, api: builder);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct,
+            reviewedMcp: true, api: builder, liveClock: recurring);
         await SeedReviewedMcpAsync(h, ct, sourceTenant);
         await using (var scope = h.Services.CreateAsyncScope())
         {
             var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
             identity.ApplicationPrincipals.Add(new() { Id = McpOwner, ExternalIssuer = issuer, ExternalSubject = subject });
+            if (recurring)
+                (await identity.AccessRoles.SingleAsync(role => role.Name == "Synthetic job author", ct))
+                    .Permissions.Add(new() { Permission = NetRatelPermissions.ScriptExecute });
             await identity.SaveChangesAsync(ct);
 
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -120,22 +128,34 @@ public sealed partial class JobAggregatePostgresTests
             {
                 policy.PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OidcGroup;
                 policy.PrincipalSelectorValue = SchedulingGroup;
+                policy.TargetSelectorKind = McpOperatorTargetSelectorKind.ExactAgent;
+                policy.AgentId = h.AgentIds[0];
                 policy.Operation = null;
-                policy.OperationFamily |= McpOperatorOperationFamily.AutomationRead;
                 policy.ConstraintsJson = JsonSerializer.Serialize(new McpOperatorConstraints(
                     AllowedShells: ["bash", "sh"], WorkingDirectories: ["/tmp"], MaxScriptBytes: 512,
                     MaxCommandDurationSeconds: 5, MaxConcurrentCommands: 1, MaxOutputBytes: 128,
                     MaxJobTargetCount: 1, MaxTaskTargetCount: 1, MaxFanOut: 1)
                     { MaxConcurrentJobTargets = 1 }, McpOperatorJsonContext.Default.McpOperatorConstraints);
-                (await db.JobParameters.SingleAsync(ct)).DefaultValue = "synthetic-job-output";
-                (await db.Scripts.SingleAsync(ct)).Content = "printf '%s\n' 'synthetic-job-output'";
-                (await db.JobSteps.SingleAsync(step => step.Ordinal == 2, ct)).Enabled = false;
+                foreach (var operation in new[] { "schedule_update", "schedule_activate" })
+                    db.McpOperatorPolicies.Add(TenantPolicy($"netratel_jobs/{operation}", McpOperatorOperationFamily.JobExecution, policy.ConstraintsJson));
+                db.McpOperatorPolicies.Add(TenantPolicy(null, McpOperatorOperationFamily.AutomationRead |
+                    McpOperatorOperationFamily.AutomationWrite | McpOperatorOperationFamily.ScriptsRead | McpOperatorOperationFamily.ScriptsWrite, "{}"));
             }
             await db.SaveChangesAsync(ct);
             var current = await db.McpOperatorPolicies.AsNoTracking().SingleAsync(item => item.Id == policy.Id, ct);
             current.PrincipalSelectorValue.Should().Be(recurring ? SchedulingGroup : subject);
             current.Environment.Should().Be(McpOperatorEnvironment.Production);
             current.TenantId.Should().Be(7);
+
+            McpOperatorPolicyRecord TenantPolicy(string? operation, McpOperatorOperationFamily family, string constraints) => new()
+            {
+                Id = Guid.NewGuid(), Name = $"Synthetic tenant policy {operation ?? "definitions"}",
+                Environment = McpOperatorEnvironment.Production, Effect = McpOperatorPolicyEffect.Allow, Priority = 10,
+                PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OidcGroup, PrincipalSelectorValue = SchedulingGroup,
+                TargetSelectorKind = McpOperatorTargetSelectorKind.Tenant, TenantId = 7, Operation = operation,
+                OperationFamily = family, ConstraintsJson = constraints, CreatedAtUtc = h.Clock.GetUtcNow(),
+                CreatedBy = "synthetic-independent-admin", Version = 1
+            };
         }
 
         var api = h.Application!;
@@ -168,48 +188,76 @@ public sealed partial class JobAggregatePostgresTests
                     .ConfigurePrimaryHttpMessageHandler(() => api.GetTestServer().CreateHandler());
             });
         using var client = mcp.Application.GetTestClient();
+        var scopes = string.Join(' ', NetRatelMcpHttpOptions.DefaultExecuteScope, NetRatelMcpHttpOptions.DefaultObserveScope,
+            NetRatelMcpHttpOptions.DefaultDevelopmentWriteScope);
         var bearer = NetRatelMcpHttpTests.CreateTestToken(new Claim("sub", subject), new Claim("client_id", "synthetic-oidc-client"),
-            new Claim("roles", "AutomationOperator"), new Claim("scope", NetRatelMcpHttpOptions.DefaultExecuteScope),
+            new Claim("roles", "AutomationOperator"), new Claim("scope", scopes),
             new Claim("groups", SchedulingGroup), new Claim("iat", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture), ClaimValueTypes.Integer64));
         const string marker = "synthetic-job-output";
         var inputs = new Dictionary<string, string> { ["Label"] = marker };
 
-        async Task<JsonElement> InvokeAsync(bool confirmed, JsonElement? preview = null)
+        Task<JsonElement> InvokeAsync(bool confirmed, JsonElement? preview = null, string jobId = "41", bool useInputs = true)
         {
-            using var message = NetRatelMcpHttpTests.McpRequest(1, "tools/call", new
-            {
-                name = "netratel_job_runs",
-                arguments = new
+            var values = useInputs ? inputs : new Dictionary<string, string>();
+            var request = confirmed
+                ? (object)new
                 {
-                    operation = "start", confirm = confirmed,
-                    request = confirmed ? (object)new
-                    {
-                        tenantId = 7, agentId = h.AgentIds[0], jobId = "41", inputs,
-                        planToken = preview!.Value.GetProperty("planToken").GetString(),
-                        idempotencyKey = preview.Value.GetProperty("idempotencyKey").GetString()
-                    } : new { tenantId = 7, agentId = h.AgentIds[0], jobId = "41", inputs }
+                    tenantId = 7, agentId = h.AgentIds[0], jobId, inputs = values,
+                    planToken = preview!.Value.GetProperty("planToken").GetString(),
+                    idempotencyKey = preview.Value.GetProperty("idempotencyKey").GetString()
                 }
-            });
-            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
-            using var response = await client.SendAsync(message, ct);
-            response.StatusCode.Should().Be(HttpStatusCode.OK);
-            using var payload = await NetRatelMcpHttpTests.ReadMcpPayloadAsync(response);
-            return payload.RootElement.GetProperty("result").GetProperty("structuredContent").Clone();
-        }
-
-        static JsonElement Success(JsonElement result)
-        {
-            result.GetProperty("success").GetBoolean().Should().BeTrue(result.GetRawText());
-            return result.GetProperty("data");
+                : new { tenantId = 7, agentId = h.AgentIds[0], jobId, inputs = values };
+            return InvokeMcpJobToolAsync(client, bearer, "netratel_job_runs", "start", request, ct, confirmed);
         }
 
         if (recurring)
         {
-            var manual = Success(await InvokeAsync(true, Success(await InvokeAsync(false))));
-            var manualId = ulong.Parse(manual.GetProperty("jobRunId").GetString()!);
-            await CompleteNativeJobAsync(h, manualId, ct);
-            await VerifyRecurringJobAsync(h, client, bearer, ct);
+            const string source = "printf '%s\\n' 'synthetic-job-output'";
+            const string failedSource = "printf '%s\\n' 'synthetic-job-output'; exit 7";
+            var script = await ConfirmMutationAsync("netratel_scripts", "tenant_create", new
+                { name = "Synthetic native output", scriptType = "Bash", content = source, contentHash = ContentHash(source) });
+            var scriptId = script.GetProperty("id").GetString()!;
+            var job = await ConfirmMutationAsync("netratel_jobs", "definition_create", new { name = "Synthetic recurring job" });
+            var jobId = job.GetProperty("id").GetString()!;
+            job = await ConfirmMutationAsync("netratel_jobs", "definition_target_set", new
+                { jobId, expectedRevision = job.GetProperty("revision").GetString(), target = JobTargetDefinition.FromLegacy(h.AgentIds[0]), threadCount = 1 });
+            await ConfirmMutationAsync("netratel_jobs", "definition_link_script", new
+                { jobId, expectedRevision = job.GetProperty("revision").GetString(), scriptId, expectedSourceRevision = script.GetProperty("revision").GetString() });
+
+            await RunNativeManualAsync(0);
+            script = await UpdateSourceAsync(failedSource, script.GetProperty("revision").GetString()!);
+            await RunNativeManualAsync(7);
+            await UpdateSourceAsync(source, script.GetProperty("revision").GetString()!);
+            await RunNativeManualAsync(0);
+            await VerifyRecurringJobAsync(h, client, bearer, jobId, ct);
             return;
+
+            Task<JsonElement> UpdateSourceAsync(string content, string revision) => ConfirmMutationAsync("netratel_scripts", "tenant_update",
+                new { scriptId, expectedSourceRevision = revision, content, contentHash = ContentHash(content) });
+
+            async Task RunNativeManualAsync(int exitCode)
+            {
+                var reviewed = Success(await InvokeAsync(false, jobId: jobId, useInputs: false));
+                Assert.Equal(1, reviewed.GetProperty("targetCount").GetInt32());
+                var run = Success(await InvokeAsync(true, reviewed, jobId, useInputs: false));
+                var manualId = ulong.Parse(run.GetProperty("jobRunId").GetString()!);
+                var replayed = Success(await InvokeAsync(true, reviewed, jobId, useInputs: false));
+                Assert.Equal(manualId.ToString(), replayed.GetProperty("jobRunId").GetString());
+                Assert.True(replayed.GetProperty("replayed").GetBoolean());
+                var childId = await CompleteNativeJobAsync(h, manualId, ct, exitCode);
+                await InspectNativeJobAsync(client, bearer, h.AgentIds[0], manualId, exitCode, ct);
+                TestContext.Current.TestOutputHelper?.WriteLine($"Manual parent {manualId} · native {childId} · stdout {marker} · exit {exitCode}");
+            }
+
+            async Task<JsonElement> ConfirmMutationAsync(string tool, string operation, object data)
+            {
+                var review = Success(await InvokeMcpJobToolAsync(client, bearer, tool, operation, new { tenantId = 7, data }, ct));
+                var request = new { tenantId = 7, data, planToken = review.GetProperty("planToken").GetString(),
+                    idempotencyKey = review.GetProperty("idempotencyKey").GetString() };
+                return Success(await InvokeMcpJobToolAsync(client, bearer, tool, operation, request, ct, confirm: true));
+            }
+
+            static string ContentHash(string content) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
         }
 
         var preview = Success(await InvokeAsync(false));
@@ -293,29 +341,31 @@ public sealed partial class JobAggregatePostgresTests
 
     private const string SchedulingGroup = "synthetic-recurring-operators";
 
-    private static async Task VerifyRecurringJobAsync(AggregateHarness h, HttpClient client, string bearer, CancellationToken ct)
+    private static async Task<JsonElement> InvokeMcpJobToolAsync(HttpClient client, string bearer, string tool, string operation,
+        object request, CancellationToken ct, bool? confirm = null)
     {
-        async Task<JsonElement> InvokeAsync(string operation, object request, bool confirm = false, string tool = "netratel_jobs")
-        {
-            using var message = NetRatelMcpHttpTests.McpRequest(2, "tools/call", new
-            {
-                name = tool, arguments = new { operation, request = tool == "netratel_jobs" ? new { tenantId = 7, data = request } : request, confirm }
-            });
-            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
-            using var response = await client.SendAsync(message, ct);
-            response.EnsureSuccessStatusCode();
-            using var payload = await NetRatelMcpHttpTests.ReadMcpPayloadAsync(response);
-            return payload.RootElement.GetProperty("result").GetProperty("structuredContent").Clone();
-        }
-        static JsonElement Successful(JsonElement result)
-        {
-            Assert.True(result.GetProperty("success").GetBoolean(), result.GetRawText());
-            return result.GetProperty("data");
-        }
-        const int tenantId = 7;
-        const string jobId = "41";
+        var arguments = confirm is { } confirmed ? (object)new { operation, request, confirm = confirmed } : new { operation, request };
+        using var message = NetRatelMcpHttpTests.McpRequest(2, "tools/call", new { name = tool, arguments });
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        using var response = await client.SendAsync(message, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var payload = await NetRatelMcpHttpTests.ReadMcpPayloadAsync(response);
+        return payload.RootElement.GetProperty("result").GetProperty("structuredContent").Clone();
+    }
+
+    private static JsonElement Success(JsonElement result)
+    {
+        Assert.True(result.GetProperty("success").GetBoolean(), result.GetRawText());
+        return result.GetProperty("data");
+    }
+
+    private static async Task VerifyRecurringJobAsync(AggregateHarness h, HttpClient client, string bearer, string jobId, CancellationToken ct)
+    {
+        Task<JsonElement> InvokeAsync(string operation, object request, bool? confirm = null) =>
+            InvokeMcpJobToolAsync(client, bearer, "netratel_jobs", operation, new { tenantId = 7, data = request }, ct, confirm);
+
         var target = new { jobId };
-        var daily = Successful(await InvokeAsync("schedule_preview", new
+        var daily = Success(await InvokeAsync("schedule_preview", new
         {
             enabled = true, timeZoneId = "Africa/Johannesburg", cronExpression = "0 6 * * *"
         }));
@@ -325,38 +375,38 @@ public sealed partial class JobAggregatePostgresTests
         var invalid = await InvokeAsync("schedule_preview", new { enabled = true, cronExpression = "*/10 * * * * *" });
         Assert.Equal("schedule_cadence_invalid", invalid.GetProperty("error").GetProperty("code").GetString());
 
-        var active = Successful(await InvokeAsync("schedule_update", new
+        var saved = Success(await InvokeAsync("schedule_update", new
         {
             jobId, expectedRevision = 0,
             schedule = new { enabled = true, timeZoneId = "Africa/Johannesburg", cronExpression = "*/30 * * * * *" }
         }, confirm: true));
+        var active = Success(await InvokeAsync("schedule_activate", new
+        {
+            jobId, expectedRevision = saved.GetProperty("revision").GetInt64(), reauthorize = true
+        }, confirm: true));
         var revision = active.GetProperty("revision").GetInt64();
-        var persisted = Successful(await InvokeAsync("schedule_get", target));
+        var persisted = Success(await InvokeAsync("schedule_get", target));
         Assert.Equal(revision, persisted.GetProperty("revision").GetInt64());
         Assert.Equal("*/30 * * * * *", persisted.GetProperty("cronExpression").GetString());
+        Assert.Equal("Active", persisted.GetProperty("activation").GetString());
 
         var runs = new HashSet<ulong>();
         using var cadence = new PeriodicTimer(TimeSpan.FromSeconds(1));
         while (runs.Count < 2 && await cadence.WaitForNextTickAsync(ct))
         {
-            var history = Successful(await InvokeAsync("schedule_occurrences", target));
+            var history = Success(await InvokeAsync("schedule_occurrences", target));
             foreach (var occurrence in history.EnumerateArray())
             {
+                Assert.NotEqual("AuthorityRejected", occurrence.GetProperty("outcome").GetString());
+                Assert.NotEqual("ValidationRejected", occurrence.GetProperty("outcome").GetString());
                 if (occurrence.GetProperty("parentRunId").ValueKind != JsonValueKind.String ||
                     !ulong.TryParse(occurrence.GetProperty("parentRunId").GetString(), out var run) || !runs.Add(run)) continue;
+                Assert.Equal("Admitted", occurrence.GetProperty("outcome").GetString());
+                Assert.Equal(revision, occurrence.GetProperty("revision").GetInt64());
                 var childId = await CompleteNativeJobAsync(h, run, ct);
-                var node = new { tenantId, agentId = h.AgentIds[0], jobRunId = run.ToString(), nodeAgentId = h.AgentIds[0] };
-                var steps = Successful(await InvokeAsync("node_steps", node, tool: "netratel_job_runs"));
-                var step = Assert.Single(steps.GetProperty("steps").EnumerateArray());
-                Assert.Equal(0, step.GetProperty("exitCode").GetInt32());
-                var output = Successful(await InvokeAsync("node_logs", new
-                {
-                    tenantId, agentId = h.AgentIds[0], jobRunId = run.ToString(), nodeAgentId = h.AgentIds[0],
-                    stepRunId = step.GetProperty("stepRunId").GetString(), maximumBytes = 128
-                }, tool: "netratel_job_runs"));
-                Assert.Contains("synthetic-job-output", output.GetProperty("output").GetProperty("plain").GetString());
+                await InspectNativeJobAsync(client, bearer, h.AgentIds[0], run, 0, ct);
                 TestContext.Current.TestOutputHelper?.WriteLine(
-                    $"Scheduled {occurrence.GetProperty("scheduledAtUtc")} · parent {run} · native {childId} · stdout synthetic-job-output · exit 0");
+                    $"Occurrence {revision}/{occurrence.GetProperty("scheduledAtUtc")} · parent {run} · native {childId} · stdout synthetic-job-output · exit 0");
             }
         }
         Assert.Equal(2, runs.Count);
@@ -367,29 +417,45 @@ public sealed partial class JobAggregatePostgresTests
         Assert.Equal("schedule_revision_changed", stale.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal("expectedRevision", stale.GetProperty("failure").GetProperty("field").GetString());
 
-        var updated = Successful(await InvokeAsync("schedule_update", new
+        var updated = Success(await InvokeAsync("schedule_update", new
         {
-            jobId, expectedRevision = revision,
+            jobId, expectedRevision = revision, reauthorize = true,
             schedule = new { enabled = true, timeZoneId = "Africa/Johannesburg", cronExpression = "15,45 * * * * *" }
         }, confirm: true));
         var updatedRevision = updated.GetProperty("revision").GetInt64();
         Assert.True(updatedRevision > revision);
-        Assert.Equal(updatedRevision, Successful(await InvokeAsync("schedule_get", target)).GetProperty("revision").GetInt64());
-        var disabled = Successful(await InvokeAsync("schedule_update", new
+        var readback = Success(await InvokeAsync("schedule_get", target));
+        Assert.Equal(updatedRevision, readback.GetProperty("revision").GetInt64());
+        Assert.Equal("15,45 * * * * *", readback.GetProperty("cronExpression").GetString());
+        var disabled = Success(await InvokeAsync("schedule_update", new
         {
             jobId, expectedRevision = updatedRevision, schedule = new { enabled = false }
         }, confirm: true));
         Assert.False(disabled.GetProperty("enabled").GetBoolean());
         var disabledRevision = disabled.GetProperty("revision").GetInt64();
-        Assert.Equal(disabledRevision, Successful(await InvokeAsync("schedule_get", target)).GetProperty("revision").GetInt64());
+        Assert.Equal(disabledRevision, Success(await InvokeAsync("schedule_get", target)).GetProperty("revision").GetInt64());
         // Observe the next original cadence boundary after disabling.
         await Task.Delay(TimeSpan.FromSeconds(32), ct);
-        var final = Successful(await InvokeAsync("schedule_occurrences", target));
+        var final = Success(await InvokeAsync("schedule_occurrences", target));
         Assert.Equal(runs.Count, final.EnumerateArray().Count(row => row.GetProperty("parentRunId").ValueKind == JsonValueKind.String));
         TestContext.Current.TestOutputHelper?.WriteLine($"Read revision {revision}, updated {updatedRevision}, disabled {disabledRevision}; no new admissions after disable.");
     }
 
-    private static async Task<ulong> CompleteNativeJobAsync(AggregateHarness h, ulong run, CancellationToken ct)
+    private static async Task InspectNativeJobAsync(HttpClient client, string bearer, Guid agentId, ulong run, int exitCode, CancellationToken ct)
+    {
+        var node = new { tenantId = 7, agentId, jobRunId = run.ToString(), nodeAgentId = agentId };
+        var steps = Success(await InvokeMcpJobToolAsync(client, bearer, "netratel_job_runs", "node_steps", node, ct));
+        var step = Assert.Single(steps.GetProperty("steps").EnumerateArray());
+        Assert.Equal(exitCode, step.GetProperty("exitCode").GetInt32());
+        var output = Success(await InvokeMcpJobToolAsync(client, bearer, "netratel_job_runs", "node_logs", new
+        {
+            node.tenantId, node.agentId, node.jobRunId, node.nodeAgentId,
+            stepRunId = step.GetProperty("stepRunId").GetString(), maximumBytes = 128
+        }, ct));
+        Assert.Contains("synthetic-job-output", output.GetProperty("output").GetProperty("plain").GetString());
+    }
+
+    private static async Task<ulong> CompleteNativeJobAsync(AggregateHarness h, ulong run, CancellationToken ct, int exitCode = 0)
     {
         await h.FillAsync(run, ct);
         var dispatch = Assert.Single(h.Gateway.Active);
@@ -403,12 +469,14 @@ public sealed partial class JobAggregatePostgresTests
         Assert.True(native.EnqueueGatewayCommand(dispatch.Value.RequestId, dispatch.Value.TaskType,
             dispatch.Value.PayloadJson, 7, 0));
         var outcome = await completed.Task.WaitAsync(ct);
-        Assert.Equal(0, outcome.Exit);
+        Assert.Equal(exitCode, outcome.Exit);
         using var result = JsonDocument.Parse(outcome.Json!);
         Assert.Equal("synthetic-job-output", Assert.Single(result.RootElement.GetProperty("stdout").EnumerateArray()).GetString());
-        await h.ReceiptAsync(dispatch.Key, JobGatewayLifecycleStatus.Completed, outcome.Json!, ct);
+        var succeeded = exitCode == 0;
+        await h.ReceiptAsync(dispatch.Key, succeeded ? JobGatewayLifecycleStatus.Completed : JobGatewayLifecycleStatus.Failed,
+            outcome.Json!, ct, outcome.Exit);
         await h.FillAsync(run, ct);
-        Assert.Equal(JobRunState.Succeeded, (await h.ReadAsync(run, ct)).Status);
+        Assert.Equal(succeeded ? JobRunState.Succeeded : JobRunState.Failed, (await h.ReadAsync(run, ct)).Status);
         return dispatch.Key;
     }
 

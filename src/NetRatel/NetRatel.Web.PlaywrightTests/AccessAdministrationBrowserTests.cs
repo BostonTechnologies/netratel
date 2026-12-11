@@ -68,9 +68,11 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
         await CheckIndicatorsAsync(assignments.GetByTestId("assignment-directory"), "Local accounts", "OIDC accounts");
         await Assertions.Expect(assignments.GetByLabel("Find an OIDC user", new() { Exact = true })).ToHaveValueAsync("");
-        await AssertAccountRowsAlignedAsync(assignments.Locator("button.principal-choice"));
+        var oidcAssignments = assignments.GetByRole(AriaRole.Tabpanel, new() { Name = "OIDC accounts", Exact = true });
+        await AssertAccountRowsAlignedAsync(oidcAssignments.Locator("button.principal-choice"));
         await assignments.GetByRole(AriaRole.Tab, new() { Name = "Local accounts", Exact = true }).ClickAsync();
-        var localRows = assignments.Locator("button.principal-choice");
+        var localAssignments = assignments.GetByRole(AriaRole.Tabpanel, new() { Name = "Local accounts", Exact = true });
+        var localRows = localAssignments.Locator("button.principal-choice");
         await AssertAccountRowsAlignedAsync(localRows);
         await page.GetByLabel("Find a local account").FillAsync("analyst");
         await Assertions.Expect(localRows).ToHaveCountAsync(1);
@@ -126,7 +128,8 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         var scopeTab = review.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true });
         await scopeTab.FocusAsync();
         await scopeTab.PressAsync("Enter");
-        await Assertions.Expect(dialog.GetByRole(AriaRole.Table, new() { Name = "Resource scope changes" })).ToContainTextAsync("Example saved account");
+        var scopeReview = review.GetByRole(AriaRole.Tabpanel, new() { Name = "Resource scope", Exact = true });
+        await Assertions.Expect(scopeReview.GetByRole(AriaRole.Table)).ToContainTextAsync("Example saved account");
         await Assertions.Expect(reviewSearch).ToBeHiddenAsync();
         await CaptureAsync(page, $"access-role-review-scope-{width}-{theme}");
         await review.GetByRole(AriaRole.Tab, new() { Name = "Assignment impact", Exact = true }).ClickAsync();

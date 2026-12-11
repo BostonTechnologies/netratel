@@ -289,6 +289,17 @@ jobs:
                   raise SystemExit(f"Missing passed protocol environment case: {environment}/{instance}")
           print("Both Development/dev and Production/prod protocol cases executed and passed.")
           PY
+      - name: Run bounded recurring HTTP MCP execution with a native Linux shell
+        if: inputs.suite == 'mcp-campaign'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj \
+            --configuration Release --no-build --no-restore --max-parallel-test-modules 1 \
+            --filter-method NetRatel.Tests.API.JobAggregatePostgresTests.Production_HTTP_OIDC_bounded_schedule_dispatches_two_native_shell_executions_and_disables \
+            --minimum-expected-tests 1 --output Detailed --results-directory TestResults/mcp-campaign \
+            --report-trx --report-trx-filename recurring-jobs.trx
+          python3 tools/ci/verify-mtp-trx.py TestResults/mcp-campaign/recurring-jobs.trx --expected-executed 1
       - name: Run supported bridge streaming and recovery contract
         if: inputs.suite == 'mcp-campaign'
         shell: bash
