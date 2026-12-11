@@ -42,8 +42,8 @@ replace Windows, Server or RDS licensing. [RDS roles](https://learn.microsoft.co
 
 Workstation targets use the Windows edition's built-in Remote Desktop host and
 are subject to its remote-use license terms. Use a private lab VLAN. Give each
-guest a stable private DNS name and a trusted
-RDP listener certificate matching that name. In **Settings → System → Remote
+guest a stable Windows computer name or DNS name and a trusted RDP listener
+certificate matching that name. In **Settings → System → Remote
 Desktop** or **Server Manager → Local Server**, enable Remote Desktop with NLA.
 Keep TCP 3389 inaccessible from outside the Windows device. The NetRatel Client
 opens the listener over IPv4 loopback, so the gateway needs network access to
@@ -122,14 +122,14 @@ available.
 | Authority operation | Request and success response |
 | --- | --- |
 | `HEAD /health` | HTTP 204 only when the private authority can adjudicate grants. The gateway's `GET /health/ready` responds 204 on this result and 503 on failure. |
-| `POST /claim` | JSON `grant`, gateway-generated `connection` GUID and exact `target` FQDN with port 3389. Atomically consume the grant only when its current tenant, Client, operator and enrollment authorize the target. Return `session` GUID and `validForSeconds` from 1 to 10. |
+| `POST /claim` | JSON `grant`, gateway-generated `connection` GUID and exact `target` computer or DNS name with port 3389. Atomically consume the grant only when its current tenant, Client, operator and device approval authorize the target. Return `session` GUID and `validForSeconds` from 1 to 10. |
 | `POST /renew` | JSON `session` and `connection` GUIDs. Require the same fenced connection, current operator, current Client and enrollment, and a matching OS logon once bound. Return the same session GUID and a bounded lease. |
 | `POST /disconnect` | JSON `session` and `connection` GUIDs. Record transport closure for the matching lease and return HTTP 204. Disconnected access expires even if this callback cannot reach the authority. |
 | `POST /transport` | HTTP/2 duplex byte stream with `X-NetRatel-Sign-In-Session` and `X-NetRatel-Sign-In-Connection` GUID headers. Consume the claimed transport once and require the exact current Client connection. The stream closes when the lease expires or the Client disconnects. |
 
 The native client should receive an `.rdp` launch file as a download after
 authorization. Use `gatewaycredentialssource:i:5` with a 32-byte base64url PAA
-grant in `gatewayaccesstoken`, the exact approved FQDN in `full address`, and
+grant in `gatewayaccesstoken`, the exact approved Windows name in `full address`, and
 the gateway name in `gatewayhostname`. The destination name verifies the Windows
 certificate and binds the grant to the selected device. Require gateway and destination
 certificate validation and enable CredSSP. Pass the Windows password only to

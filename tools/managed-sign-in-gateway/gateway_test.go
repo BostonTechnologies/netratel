@@ -81,6 +81,17 @@ func TestExactTargetOneUseAndRevocation(t *testing.T) {
 	}
 }
 
+func TestWindowsSignInAcceptsAWorkgroupComputerName(t *testing.T) {
+	if !validTarget("DISPLAY-PC:3389") {
+		t.Fatal("valid Windows computer name was rejected")
+	}
+	for _, target := range []string{"127.0.0.1:3389", "DISPLAY-PC:445", "DISPLAY PC:3389", ":3389"} {
+		if validTarget(target) {
+			t.Errorf("invalid Windows computer target was accepted: %s", target)
+		}
+	}
+}
+
 func TestLeaseReceiptUsesRequestStartAndBoundsExpiry(t *testing.T) {
 	started := time.Now()
 	session := uuid.New()

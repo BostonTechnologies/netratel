@@ -217,7 +217,7 @@ func hasUpgradeToken(values []string) bool {
 
 func validTarget(target string) bool {
 	host, port, err := net.SplitHostPort(target)
-	if err != nil || port != "3389" || len(host) > 253 || !strings.Contains(host, ".") {
+	if err != nil || port != "3389" || len(host) > 253 {
 		return false
 	}
 	if net.ParseIP(host) != nil {
