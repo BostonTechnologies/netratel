@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.Versioning;
 using System.Security;
@@ -29,7 +30,8 @@ internal static class WindowsSupportRdpHost
             return Evaluate(version?.GetValue("InstallationType") as string, version?.GetValue("EditionID") as string,
                 Environment.OSVersion.Version, (policy?.GetValue("fDenyTSConnections") ?? service?.GetValue("fDenyTSConnections")) is 0,
                 (policy?.GetValue("UserAuthentication") ?? listener?.GetValue("UserAuthentication")) is 1,
-                configuredPort, IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == configuredPort));
+                configuredPort, IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint =>
+                    endpoint.Port == configuredPort && (endpoint.Address.Equals(IPAddress.Loopback) || endpoint.Address.Equals(IPAddress.Any))));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or NetworkInformationException)
         {

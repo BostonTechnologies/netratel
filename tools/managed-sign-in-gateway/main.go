@@ -143,8 +143,10 @@ func (config configuration) buildAuthority() (authority, error) {
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    roots, Certificates: []tls.Certificate{cert},
 		},
-		MaxIdleConnsPerHost: 8,
-		DisableCompression:  true,
+		MaxIdleConnsPerHost:   8,
+		DisableCompression:    true,
+		ForceAttemptHTTP2:     true,
+		ResponseHeaderTimeout: 8 * time.Second,
 	}
 	return authority{base: base, client: &http.Client{
 		Transport: transport,

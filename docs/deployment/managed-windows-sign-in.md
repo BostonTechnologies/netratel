@@ -2,13 +2,16 @@
 
 The source gateway under `tools/managed-sign-in-gateway` uses RDPGW's RD Gateway
 protocol implementation. A native Remote Desktop Connection client negotiates
-the gateway over TLS and authenticates directly to the private Windows host with
-NLA. This permits a Windows session to start with nobody signed in. The gateway
-handles a single-use NetRatel grant and relays the RDP channel. The Windows
-password stays in the native client-to-host NLA exchange. The gateway transport and the Client's RDP host
-preflight are available for standalone verification. Fleet still reports the
-provider as unavailable while the NetRatel lease authority and Windows logon
-binding are pending. [RDPGW](https://github.com/bolkedebruin/rdpgw) ·
+the gateway over TLS. The gateway passes the channel to NetRatel API over
+mutually authenticated HTTPS, and API passes it to the already connected
+NetRatel Client. The Client opens the local Windows Remote Desktop listener.
+A native Windows credential prompt and NLA perform the Windows sign-in, even
+when nobody is signed in. The password stays in that exchange. The intended
+Fleet launch supports NetRatel's local accounts. The
+transport and host preflight are available for standalone verification. Fleet
+reports the provider as unavailable while grant issuance, current operator
+authorization and Windows session binding are pending.
+[RDPGW](https://github.com/bolkedebruin/rdpgw) ·
 [Remote Support architecture](../adr/0008-attended-remote-support.md#windows-sign-in-provider)
 
 ## Provision the Windows targets
@@ -42,10 +45,9 @@ are subject to its remote-use license terms. Use a private lab VLAN. Give each
 guest a stable private DNS name and a trusted
 RDP listener certificate matching that name. In **Settings → System → Remote
 Desktop** or **Server Manager → Local Server**, enable Remote Desktop with NLA.
-At the Proxmox and Windows host firewalls allow TCP 3389 from the gateway's
-private address only. Verify that the operator workstation has no direct route to
-the RDP listener. Keep the relay's egress limited to the designated private RDP
-hosts and authority. At the Windows guest set **Allow log on through Remote
+Keep TCP 3389 inaccessible from outside the Windows device. The NetRatel Client
+opens the listener over IPv4 loopback, so the gateway needs network access to
+the NetRatel authority only. At the Windows guest set **Allow log on through Remote
 Desktop Services** to the lab account approved for that device. Verify effective
 local or domain policy, including deny rights and disconnected-session limits.
 [Windows Remote Desktop requirements](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/remote-desktop-allow-access)
@@ -108,11 +110,14 @@ replacing the synthetic names and paths with the designated lab values.
 /var/tmp/netratel-managed-sign-in-gateway /etc/netratel-rdp/gateway.json
 ```
 
-The authority URL must expose the contract below over trusted HTTPS and
-authenticate the gateway client certificate. Fleet-to-RDP launch is blocked on
-these private NetRatel callbacks and exact OS-session binding. The Go race tests
-exercise the transport contract through a disposable TLS fixture. Run Windows
-authentication against the configured host when that integration is available.
+The private authority listener needs trusted TLS with client certificates and
+HTTP/2. The API transport is available on the configured
+`RemoteSupport:ManagedWindowsSignIn:AuthorityPort` when the feature is enabled
+and the caller's certificate matches `GatewayCertificateSha256` in the same
+section. Fleet-to-RDP launch requires the authority operations below and native
+OS-session binding. The Go race tests use a disposable TLS fixture. Run
+Windows authentication against the configured host when that integration is
+available.
 
 | Authority operation | Request and success response |
 | --- | --- |
@@ -120,11 +125,13 @@ authentication against the configured host when that integration is available.
 | `POST /claim` | JSON `grant`, gateway-generated `connection` GUID and exact `target` FQDN with port 3389. Atomically consume the grant only when its current tenant, Client, operator and enrollment authorize the target. Return `session` GUID and `validForSeconds` from 1 to 10. |
 | `POST /renew` | JSON `session` and `connection` GUIDs. Require the same fenced connection, current operator, current Client and enrollment, and a matching OS logon once bound. Return the same session GUID and a bounded lease. |
 | `POST /disconnect` | JSON `session` and `connection` GUIDs. Record transport closure for the matching lease and return HTTP 204. Disconnected access expires even if this callback cannot reach the authority. |
+| `POST /transport` | HTTP/2 duplex byte stream with `X-NetRatel-Sign-In-Session` and `X-NetRatel-Sign-In-Connection` GUID headers. Consume the claimed transport once and require the exact current Client connection. The stream closes when the lease expires or the Client disconnects. |
 
 The native client should receive an `.rdp` launch file as a download after
 authorization. Use `gatewaycredentialssource:i:5` with a 32-byte base64url PAA
 grant in `gatewayaccesstoken`, the exact approved FQDN in `full address`, and
-the gateway name in `gatewayhostname`. Require the gateway and destination
+the gateway name in `gatewayhostname`. The destination name verifies the Windows
+certificate and binds the grant to the selected device. Require gateway and destination
 certificate validation and enable CredSSP. Pass the Windows password only to
 the OS authentication prompt. Disable RDP reconnection using stale grants.
 The adapter accepts the WebSocket transport on `/remoteDesktopGateway/` with

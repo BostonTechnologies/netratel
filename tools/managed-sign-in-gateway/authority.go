@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,6 +46,54 @@ func (r leaseReceipt) deadline(started time.Time) (time.Time, error) {
 type authority struct {
 	base   *url.URL
 	client *http.Client
+}
+
+func (a authority) openTransport(ctx context.Context, lease leaseRequest, onClose func()) (io.ReadWriteCloser, error) {
+	lifetime, cancel := context.WithCancel(ctx)
+	source, sink := io.Pipe()
+	request, err := http.NewRequestWithContext(lifetime, http.MethodPost, a.base.JoinPath("transport").String(), source)
+	if err == nil {
+		request.Header.Set("Content-Type", "application/octet-stream")
+		request.Header.Set("X-NetRatel-Sign-In-Session", lease.Session.String())
+		request.Header.Set("X-NetRatel-Sign-In-Connection", lease.Connection.String())
+		response, failure := a.client.Do(request)
+		if failure == nil && response.StatusCode == http.StatusOK && response.ProtoMajor == 2 {
+			return &transportStream{body: response.Body, writer: sink, cancel: cancel, onClose: onClose}, nil
+		}
+		if response != nil {
+			response.Body.Close()
+		}
+	}
+	cancel()
+	sink.Close()
+	source.Close()
+	return nil, errors.New("Windows sign-in transport was unavailable")
+}
+
+type transportStream struct {
+	body    io.ReadCloser
+	writer  *io.PipeWriter
+	cancel  context.CancelFunc
+	onClose func()
+	closed  sync.Once
+}
+
+func (stream *transportStream) Read(buffer []byte) (int, error) {
+	return stream.body.Read(buffer)
+}
+
+func (stream *transportStream) Write(buffer []byte) (int, error) {
+	return stream.writer.Write(buffer)
+}
+
+func (stream *transportStream) Close() error {
+	stream.closed.Do(func() {
+		stream.cancel()
+		stream.writer.Close()
+		stream.body.Close()
+		stream.onClose()
+	})
+	return nil
 }
 
 func (a authority) exchange(ctx context.Context, operation string, body any, receipt *leaseReceipt) error {

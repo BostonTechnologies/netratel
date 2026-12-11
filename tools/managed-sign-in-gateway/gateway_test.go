@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bolkedebruin/rdpgw/cmd/rdpgw/protocol"
+	protocol "github.com/BostonTechnologies/netratel/tools/managed-sign-in-gateway/internal/rdpgwprotocol"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
@@ -104,12 +104,62 @@ func TestProviderClosesIdleConnectionAtExpiryWithoutASocketDeadline(t *testing.T
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	gateway := newGateway(authority{})
-	go gateway.watch(ctx, server, leaseRequest{}, time.Now().Add(100*time.Millisecond))
+	go gateway.watch(ctx, server, leaseRequest{}, time.Now().Add(100*time.Millisecond), cancel)
 	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("expired connection stayed open: %v", err)
+	}
+}
+
+func TestClientTunnelUsesTheClaimedLeaseOverHTTP2(t *testing.T) {
+	session := uuid.New()
+	server, desktop := net.Pipe()
+	defer server.Close()
+	defer desktop.Close()
+	ctx, cancel := context.WithTimeout(connectionContext(t.Context(), server), 5*time.Second)
+	defer cancel()
+	conn := ctx.Value(connectionKey{}).(*connection)
+	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 || r.Method != http.MethodPost || r.URL.Path != "/authority/transport" ||
+			r.Header.Get("X-NetRatel-Sign-In-Session") != session.String() ||
+			r.Header.Get("X-NetRatel-Sign-In-Connection") != conn.id.String() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		payload := make([]byte, len("from operator"))
+		if _, err := io.ReadFull(r.Body, payload); err != nil || string(payload) != "from operator" {
+			t.Errorf("operator payload did not reach the Client transport: %v", err)
+			return
+		}
+		_, _ = io.WriteString(w, "from Windows")
+	}))
+	backend.EnableHTTP2 = true
+	backend.StartTLS()
+	defer backend.Close()
+	base, err := url.Parse(backend.URL + "/authority")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := newGateway(authority{base: base, client: backend.Client()})
+	if _, err := gateway.openClientTunnel(ctx, "unreachable.example:3389"); err == nil {
+		t.Fatal("a connection without a claim opened the Windows channel")
+	}
+	conn.session = session
+	stream, err := gateway.openClientTunnel(ctx, "unreachable.example:3389")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if _, err := io.WriteString(stream, "from operator"); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, len("from Windows"))
+	if _, err := io.ReadFull(stream, payload); err != nil || string(payload) != "from Windows" {
+		t.Fatalf("Windows payload did not reach the client: %v", err)
 	}
 }
 

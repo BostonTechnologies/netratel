@@ -154,12 +154,14 @@ authorization. An RD Gateway deployment with static access policies alone
 cannot enforce the NetRatel grant and its lifecycle.
 
 The provider lab has an RDPGW-based adapter for the RD Gateway WebSocket
-transport. It requests an atomic grant claim for the exact private RDP target
-over mutual TLS. Each connection enforces a short local deadline and closes
-if it cannot obtain a current lease from the authority. Windows account
-authentication remains end-to-end with the RDP host. Enablement requires the
-durable NetRatel callbacks, exact Windows session binding and real Windows
-acceptance. [Provider lab configuration](../deployment/managed-windows-sign-in.md)
+transport. After the gateway claims a grant over mutual TLS, it opens a
+single-use channel through the authoritative NetRatel Client connection. The
+Client dials its local Windows Remote Desktop listener. Each connection
+enforces a short local deadline and closes if it loses its current lease.
+Windows account authentication remains end-to-end with the RDP host.
+Enablement requires durable grant issuance and renewal, exact Windows session
+binding and real Windows acceptance.
+[Provider lab configuration](../deployment/managed-windows-sign-in.md)
 
 Test Windows Server Desktop Experience and each proposed Windows workstation
 edition with its intended RDS roles, Remote Desktop host support and licensing.

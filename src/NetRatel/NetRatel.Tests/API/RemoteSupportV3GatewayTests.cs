@@ -956,7 +956,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
     }
 
     private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system,
-        CancellationToken ct, RemoteSupportAccessMode initialAccess, string? sharedDatabase = null, ReplicaListener? replica = null)
+        CancellationToken ct, RemoteSupportAccessMode initialAccess, string? sharedDatabase = null, ReplicaListener? replica = null,
+        string? signInCertificatePin = null)
     {
         var connection = sharedDatabase ?? await fixture.CreateOrchestratorDatabaseAsync(ct);
         var builder = WebApplication.CreateBuilder();
@@ -978,6 +979,12 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
         builder.Configuration["Branding:SiteUrl"] = Origin;
+        if (signInCertificatePin is not null)
+        {
+            builder.Configuration["RemoteSupport:ManagedWindowsSignIn:Enabled"] = "true";
+            builder.Configuration["RemoteSupport:ManagedWindowsSignIn:AuthorityPort"] = "9443";
+            builder.Configuration["RemoteSupport:ManagedWindowsSignIn:GatewayCertificateSha256"] = signInCertificatePin;
+        }
         builder.Services.Configure<DeploymentBrandingOptions>(builder.Configuration.GetSection(DeploymentBrandingOptions.SectionName));
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddNetRatelRemoteSupportLifecycle();
@@ -987,6 +994,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddSingleton<IClientPresenceRouter>(new TestPresence(client, agent));
         builder.Services.AddSingleton<RemoteSupportV3Admission>();
         builder.Services.AddSingleton<RemoteSupportV3Runtime>();
+        builder.Services.AddSingleton<RemoteSupportV3RdpTunnels>();
         builder.Services.AddSingleton<RemoteSupportV3Relay>();
         builder.Services.AddSingleton<RemoteSupportV3ControlRelay>();
         builder.Services.AddScoped<IEventRecorder, OutboxEventRecorder>();
@@ -1060,6 +1068,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         app.MapRemoteSupportSessionAdministration();
         app.MapRemoteSupportSettingsEndpoints();
         app.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        app.MapGrpcService<AgentRemoteSupportV3RdpGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        app.MapRdpTransport();
         app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
         app.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess")

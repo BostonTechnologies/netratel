@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	protocol "github.com/BostonTechnologies/netratel/tools/managed-sign-in-gateway/internal/rdpgwprotocol"
 	"github.com/bolkedebruin/rdpgw/cmd/rdpgw/identity"
-	"github.com/bolkedebruin/rdpgw/cmd/rdpgw/protocol"
 	"github.com/google/uuid"
 )
 
@@ -25,6 +26,7 @@ type connection struct {
 	grant     string
 	session   uuid.UUID
 	handshake *time.Timer
+	stop      context.CancelFunc
 }
 
 type gateway struct {
@@ -40,6 +42,7 @@ func newGateway(backend authority) *gateway {
 		TokenAuth:      true,
 		CheckPAACookie: readGrant,
 		CheckHost:      g.claimTarget,
+		OpenTarget:     g.openClientTunnel,
 		RedirectFlags: protocol.RedirectFlags{
 			DisableAll: true,
 		},
@@ -87,12 +90,25 @@ func (g *gateway) claimTarget(ctx context.Context, target string) (bool, error) 
 	if err := conn.socket.SetDeadline(deadline); err != nil {
 		return false, err
 	}
-	go g.watch(ctx, conn.socket, leaseRequest{Session: conn.session, Connection: conn.id}, deadline)
+	go g.watch(ctx, conn.socket, leaseRequest{Session: conn.session, Connection: conn.id}, deadline, conn.stop)
 	return true, nil
 }
 
-func (g *gateway) watch(ctx context.Context, socket net.Conn, lease leaseRequest, deadline time.Time) {
+func (g *gateway) openClientTunnel(ctx context.Context, _ string) (io.ReadWriteCloser, error) {
+	conn, ok := ctx.Value(connectionKey{}).(*connection)
+	if !ok || conn.session == uuid.Nil {
+		return nil, errors.New("Windows sign-in requires a claimed session")
+	}
+	return g.authority.openTransport(ctx, leaseRequest{Session: conn.session, Connection: conn.id}, func() {
+		_ = conn.socket.Close()
+	})
+}
+
+func (g *gateway) watch(ctx context.Context, socket net.Conn, lease leaseRequest, deadline time.Time, stop context.CancelFunc) {
 	defer socket.Close()
+	if stop != nil {
+		defer stop()
+	}
 	ticker := time.NewTicker(renewalInterval)
 	defer ticker.Stop()
 	expiry := time.NewTimer(time.Until(deadline))
@@ -162,6 +178,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
+	conn.stop = cancel
 	// The WebSocket upgrader clears the TCP deadlines. Keep an independent
 	// handshake timer until the authority approves a bounded lease.
 	conn.handshake = time.AfterFunc(handshakeTimeout, func() { conn.socket.Close() })
