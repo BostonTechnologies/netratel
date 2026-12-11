@@ -39,13 +39,16 @@ internal sealed class WindowsSupportTarget
                 var user = QueryText(session.Id, 5);
                 var domain = QueryText(session.Id, 7);
                 var label = !string.IsNullOrWhiteSpace(domain) ? $@"{domain}\{user}" : user;
+                var managed = managedDesktopAccount?.Equals(logon.UserSid) == true;
                 result.Add(new()
                 {
                     SessionId = session.Id,
                     Label = RemoteSupportV3Protocol.ValidText(label, RemoteSupportV3Protocol.MaximumLabelLength)
                         ? label! : $"Windows session {session.Id}",
                     LogonFingerprint = Fingerprint(session.Id, logon),
-                    ManagedDesktopEligible = managedDesktopAccount?.Equals(logon.UserSid) == true
+                    ManagedDesktopEligible = managed,
+                    ManagedDesktopAccountFingerprint = managed
+                        ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(logon.UserSid.Value))) : string.Empty
                 });
             }
 

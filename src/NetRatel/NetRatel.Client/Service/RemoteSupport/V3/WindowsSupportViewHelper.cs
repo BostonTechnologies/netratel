@@ -20,7 +20,7 @@ namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 internal sealed record LocalViewRequest(int SessionId, string TargetLabel, string Operator, string Organization,
     string Reason, int ConsentTimeoutSeconds, int LifetimeSeconds, bool InputAvailable = false,
-    string ManagedDesktopEnrollmentId = "")
+    string ManagedDesktopEnrollmentId = "", bool ManagedDesktopAllDisplays = false)
 {
     public bool IsManagedDesktop => ManagedDesktopEnrollmentId.Length != 0;
 }
@@ -96,7 +96,7 @@ internal static class WindowsSupportViewHelper
             if (!WindowsSupportCapture.IsDefaultInputDesktop())
                 return await RejectAsync(pipe, LocalViewReply.DesktopUnavailable, session.Token).ConfigureAwait(false);
             session.CancelAfter(TimeSpan.FromSeconds(request.ConsentTimeoutSeconds));
-            var capture = new WindowsSupportCapture(allowMultiple: !request.IsManagedDesktop);
+            var capture = new WindowsSupportCapture(allowMultiple: !request.IsManagedDesktop || request.ManagedDesktopAllDisplays);
             var started = Stopwatch.GetTimestamp();
             var decision = request.IsManagedDesktop ? LocalViewReply.ManagedAllowed
                 : await WindowsSupportUi.AskAsync(request, started, session.Token, displays: capture.ApprovedDisplayCount).ConfigureAwait(false);

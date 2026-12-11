@@ -85,7 +85,7 @@ public static partial class NetRatelOpenApiCatalog
                 new("GET", "/managed-desktop-enrollment", "Read dedicated desktop enrollment",
                     "Returns the current enrollment and eligible logons for the selected tenant and opted-in Client. Requires an instance administrator with recent MFA and Remote Support access to the selected Client."),
                 new("PUT", "/managed-desktop-enrollment", "Authorize a dedicated Windows desktop",
-                    "Records customer approval for an exact active Windows logon using the current inventory generation and expected enrollment revision. Requires an instance administrator with recent MFA and Remote Support access to the selected Client."),
+                    "Records or renews customer approval for the configured Windows account on the exact Client. Supply the current inventory generation, logon fingerprint and expected enrollment revision. Requires an instance administrator with recent MFA and Remote Support access to the selected Client."),
                 new("DELETE", "/managed-desktop-enrollment", "Revoke dedicated desktop enrollment",
                     "Revokes the requested enrollment revision and terminates its active managed sessions. Requires an instance administrator with recent MFA and Remote Support access to the selected Client."),
                 new("GET", "/history", "List Windows support history for a Client",

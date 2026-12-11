@@ -512,7 +512,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             inventory.Targets.Add(new RemoteSupportV3WindowsTarget
             {
                 SessionId = 2, Label = "Dedicated test desktop", LogonFingerprint = new string('A', 64),
-                ManagedDesktopEligible = true
+                ManagedDesktopEligible = true, ManagedDesktopAccountFingerprint = new string('C', 64)
             });
             inventory.Targets.Add(new RemoteSupportV3WindowsTarget { SessionId = 3, Label = "Other test desktop", LogonFingerprint = new string('B', 64) });
             var hello = new RemoteSupportV3Presence
@@ -523,7 +523,10 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             await control.RequestStream.WriteAsync(new() { Hello = hello }, ct);
             await PublishInventoryAsync();
             var enrollmentRequest = new RemoteSupportV3EnrollDesktopRequest(2, inventory.Generation,
-                "TEST-APPROVAL", true, DateTimeOffset.UtcNow.AddHours(1), null);
+                "TEST-APPROVAL", true, DateTimeOffset.UtcNow.AddHours(1), null)
+            {
+                ExpectedLogonFingerprint = inventory.Targets[0].LogonFingerprint, AllowAllDisplays = true
+            };
             using (var denied = await http.PutAsJsonAsync(enrollmentPath, enrollmentRequest, ct))
                 Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
             http.DefaultRequestHeaders.Add("X-Test-Step-Up", "mfa");
@@ -538,7 +541,28 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
                 Assert.Equal(HttpStatusCode.OK, created.StatusCode);
                 var enrollment = Assert.IsType<RemoteSupportV3DesktopEnrollmentView>(
                     await created.Content.ReadFromJsonAsync<RemoteSupportV3DesktopEnrollmentView>(ct));
+                Assert.True(enrollment.AccountBound);
+                Assert.Equal(enrollmentRequest.CustomerApprovalReference, enrollment.CustomerApprovalReference);
 
+                // A changed account cannot inherit enrollment. The same account can open a fresh logon.
+                inventory.Generation++;
+                inventory.Targets[0].LogonFingerprint = new string('D', 64);
+                inventory.Targets[0].ManagedDesktopAccountFingerprint = new string('E', 64);
+                await PublishInventoryAsync();
+                access.AllowManagedDesktop = true;
+                using (var differentAccount = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(2), ct))
+                    Assert.Equal(HttpStatusCode.Conflict, differentAccount.StatusCode);
+                using (var staleApproval = await http.PutAsJsonAsync(enrollmentPath,
+                    enrollmentRequest with { ExpectedEnrollmentId = enrollment.Id, InventoryGeneration = inventory.Generation }, ct))
+                    Assert.Equal(HttpStatusCode.Conflict, staleApproval.StatusCode);
+                inventory.Generation++;
+                inventory.Targets[0].ManagedDesktopAccountFingerprint = new string('C', 64);
+                await PublishInventoryAsync();
+                using (var priorLogon = await http.PostAsJsonAsync(path + "/sessions",
+                    OpenRequest(2) with { ExpectedLogonFingerprint = enrollmentRequest.ExpectedLogonFingerprint }, ct))
+                    Assert.Equal(HttpStatusCode.Conflict, priorLogon.StatusCode);
+
+                access.AllowManagedDesktop = false;
                 access.AllowManagedDesktopControl = true;
                 using (var controlOnly = await http.PostAsJsonAsync(path + "/sessions", OpenRequest(2), ct))
                     Assert.Equal(HttpStatusCode.Conflict, controlOnly.StatusCode);
@@ -566,6 +590,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
                 Assert.True(await control.ResponseStream.MoveNext(ct));
                 var request = Assert.IsType<RemoteSupportV3ConsentRequest>(control.ResponseStream.Current.Request);
                 Assert.Equal(enrollment.Id.ToString("D"), request.ManagedDesktopEnrollmentId);
+                Assert.Equal(new string('D', 64), request.Target.LogonFingerprint);
+                Assert.True(request.ManagedDesktopAllDisplays);
                 await control.RequestStream.WriteAsync(new()
                 {
                     Status = new() { SessionId = request.SessionId, Stage = RemoteSupportV3AgentStage.ManagedReady }
@@ -598,7 +624,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             RemoteSupportV3OpenRequest OpenRequest(int session) =>
                 new(Guid.NewGuid(), session, inventory.Generation, "Verify managed access", instance)
                 {
-                    AccessMode = RemoteSupportV3AccessMode.ManagedDesktop
+                    AccessMode = RemoteSupportV3AccessMode.ManagedDesktop,
+                    ExpectedLogonFingerprint = inventory.Targets.FirstOrDefault(target => target.SessionId == session)?.LogonFingerprint
                 };
 
             async Task PublishInventoryAsync()

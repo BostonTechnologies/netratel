@@ -31,7 +31,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         {
             Lifetime = TimeSpan.FromMinutes(modes.RemoteSupportMaximumSessionMinutes),
             ConsentTimeout = TimeSpan.FromSeconds(modes.RemoteSupportConsentTimeoutSeconds),
-            ManagedDesktop = RemoteSupportV3ManagedDesktopEnrollment.Read(modes.ManagedDesktopEnrollmentJson)
+            ManagedDesktop = RemoteSupportV3ManagedDesktopEnrollment.ReadForClient(modes.ManagedDesktopEnrollmentJson, tenantId, agentId)
         };
     }
 

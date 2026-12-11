@@ -84,6 +84,10 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
     public bool AllowsViewFor(Guid? enrollmentId, RemoteSupportV3Target target, DateTimeOffset now) =>
         enrollmentId is { } id ? IsValid && ManagedDesktop?.Matches(id, target, now) == true : AllowsView;
 
+    public bool AllowsOpen(OpenRemoteSupportV3 request, DateTimeOffset now) =>
+        AllowsViewFor(request.ManagedDesktopEnrollmentId, request.Target, now) &&
+        (request.ManagedDesktopEnrollmentId is null || ManagedDesktop?.MatchesAccount(request.ManagedDesktopAccountFingerprint) == true);
+
     public bool AllowsControlFor(RemoteSupportV3Session session, DateTimeOffset now) =>
         session.ManagedDesktopEnrollmentId is { } id
             ? IsValid && ManagedDesktop is { AllowControl: true } enrollment && enrollment.Matches(id, session.Target, now)
@@ -110,18 +114,37 @@ public sealed record RemoteSupportV3Policy(RemoteSupportAccessMode Mode = Remote
 public sealed record RemoteSupportV3ManagedDesktopEnrollment(Guid Id, int WindowsSessionId, string LogonFingerprint,
     bool AllowControl, DateTimeOffset ExpiresAtUtc)
 {
+    public const int MaximumJsonLength = 1024;
+
+    public int TenantId { get; init; }
+    public Guid AgentId { get; init; }
+    public string? AccountFingerprint { get; init; }
+    public string? ApprovedBy { get; init; }
+    public string? CustomerApprovalReference { get; init; }
+    public DateTimeOffset? ApprovedAtUtc { get; init; }
+    public bool AllowAllDisplays { get; init; }
+
     public bool Matches(Guid id, RemoteSupportV3Target target, DateTimeOffset now) =>
-        id != Guid.Empty && Id == id && now < ExpiresAtUtc && WindowsSessionId == target.WindowsSessionId &&
-        LogonFingerprint == target.LogonFingerprint;
+        id != Guid.Empty && Id == id && now < ExpiresAtUtc && MatchesLogon(target.WindowsSessionId, target.LogonFingerprint);
+
+    public bool MatchesLogon(int windowsSessionId, string logonFingerprint) =>
+        AccountFingerprint is not null || (WindowsSessionId == windowsSessionId && LogonFingerprint == logonFingerprint);
+
+    public bool MatchesAccount(string? fingerprint) => AccountFingerprint is null || AccountFingerprint == fingerprint;
+
+    public static RemoteSupportV3ManagedDesktopEnrollment? ReadForClient(string? json, int tenantId, Guid agentId) =>
+        Read(json) is { } enrollment && (enrollment.AccountFingerprint is null ||
+            (enrollment.TenantId == tenantId && enrollment.AgentId == agentId)) ? enrollment : null;
 
     public static RemoteSupportV3ManagedDesktopEnrollment? Read(string? json)
     {
-        if (json is not { Length: > 0 and <= 1024 }) return null;
+        if (json is not { Length: > 0 and <= MaximumJsonLength }) return null;
         try
         {
             var enrollment = JsonSerializer.Deserialize<RemoteSupportV3ManagedDesktopEnrollment>(json);
             return enrollment is { WindowsSessionId: > 0 } &&
-                enrollment.Id != Guid.Empty && RemoteSupportV3Protocol.ValidFingerprint(enrollment.LogonFingerprint)
+                enrollment.Id != Guid.Empty && RemoteSupportV3Protocol.ValidFingerprint(enrollment.LogonFingerprint) &&
+                (enrollment.AccountFingerprint is null || IsAccountEnrollment(enrollment))
                 ? enrollment : null;
         }
         catch (JsonException)
@@ -130,6 +153,12 @@ public sealed record RemoteSupportV3ManagedDesktopEnrollment(Guid Id, int Window
             return null;
         }
     }
+
+    private static bool IsAccountEnrollment(RemoteSupportV3ManagedDesktopEnrollment enrollment) =>
+        RemoteSupportV3Protocol.ValidFingerprint(enrollment.AccountFingerprint) && enrollment.TenantId > 0 &&
+        enrollment.AgentId != Guid.Empty && enrollment.ApprovedAtUtc is { } approvedAt && approvedAt < enrollment.ExpiresAtUtc &&
+        RemoteSupportV3Protocol.ValidText(enrollment.ApprovedBy, 128) &&
+        RemoteSupportV3Protocol.ValidText(enrollment.CustomerApprovalReference, 120);
 
     public override string ToString() => nameof(RemoteSupportV3ManagedDesktopEnrollment);
 }
@@ -149,6 +178,7 @@ public sealed record OpenRemoteSupportV3(
     string Reason)
 {
     public Guid? ManagedDesktopEnrollmentId { get; init; }
+    public string? ManagedDesktopAccountFingerprint { get; init; }
     public override string ToString() => nameof(OpenRemoteSupportV3);
 }
 

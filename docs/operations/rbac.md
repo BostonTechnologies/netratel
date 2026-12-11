@@ -54,6 +54,17 @@ own grant allowlist and uses the application catalog's labels and descriptions.
 Existing persisted roles and grants retain their original permission identifiers.
 See the [authorization inventory](authorization-inventory.md) for route coverage.
 
+### Managed desktop support
+
+Grant a human operator `remote-support.access` and `remote-support.managed-desktop`
+on the exact Client. Grant `remote-support.managed-desktop-control` separately
+for keyboard and mouse. The customer-approved device enrollment also needs to
+allow control. A trusted OIDC login with recent MFA is required. Enrollment and
+renewal require an instance administrator with recent MFA, and account designation
+requires a separate elevated administrator on the Windows Client. Integration,
+MCP and service credentials cannot receive these managed desktop permissions.
+[Managed desktop enrollment and emergency revocation](../deployment/CONFIGURATION.md#dedicated-managed-desktop-pilot)
+
 `GET /api/v2/access/self/tenants` lists active tenant memberships independently
 of tenant administration. The upgrade derives memberships from existing
 positive tenant assignments linked to stable principals. Membership alone

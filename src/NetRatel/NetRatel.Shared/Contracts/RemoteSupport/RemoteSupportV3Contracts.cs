@@ -98,24 +98,41 @@ public sealed record RemoteSupportV3InventoryResponse(
     public IReadOnlyList<RemoteSupportV3UnavailableMode> UnavailableModes { get; init; } = [];
     public RemoteSupportV3TargetChoice? ManagedDesktop { get; init; }
     public long ManagedDesktopInventoryGeneration { get; init; }
+    public string? ManagedDesktopLogonFingerprint { get; init; }
     public bool CanManageDesktopEnrollment { get; init; }
 }
 
 public sealed record RemoteSupportV3Availability(bool Available, string? UnavailableReason);
 
-public sealed record RemoteSupportV3TargetChoice(int WindowsSessionId, string Label);
+public sealed record RemoteSupportV3TargetChoice(int WindowsSessionId, string Label)
+{
+    // Only returned by the enrollment administration endpoint.
+    public string? EnrollmentLogonFingerprint { get; init; }
+}
 
 public sealed record RemoteSupportV3OpenRequest(
     Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason, Guid? ViewerInstance = null)
 {
     public RemoteSupportV3AccessMode AccessMode { get; init; }
+    public string? ExpectedLogonFingerprint { get; init; }
 }
 
 public sealed record RemoteSupportV3EnrollDesktopRequest(int WindowsSessionId, long InventoryGeneration,
-    string CustomerApprovalReference, bool AllowControl, DateTimeOffset ExpiresAtUtc, Guid? ExpectedEnrollmentId);
+    string CustomerApprovalReference, bool AllowControl, DateTimeOffset ExpiresAtUtc, Guid? ExpectedEnrollmentId)
+{
+    public string? ExpectedLogonFingerprint { get; init; }
+    public bool AllowAllDisplays { get; init; }
+}
 
 public sealed record RemoteSupportV3DesktopEnrollmentView(Guid Id, int WindowsSessionId, bool AllowControl,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc)
+{
+    public bool AccountBound { get; init; }
+    public string? ApprovedBy { get; init; }
+    public string? CustomerApprovalReference { get; init; }
+    public DateTimeOffset? ApprovedAtUtc { get; init; }
+    public bool AllowAllDisplays { get; init; }
+}
 
 public sealed record RemoteSupportV3DesktopEnrollmentState(RemoteSupportV3DesktopEnrollmentView? Enrollment,
     long InventoryGeneration, IReadOnlyList<RemoteSupportV3TargetChoice> Targets);

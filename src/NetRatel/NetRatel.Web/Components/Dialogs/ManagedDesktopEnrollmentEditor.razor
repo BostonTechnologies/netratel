@@ -10,7 +10,14 @@
     }
     @if (_state?.Enrollment is { } current)
     {
-        <MudText Typo="Typo.body2">Session @current.WindowsSessionId is enrolled until @current.ExpiresAtUtc.ToLocalTime().ToString("g").</MudText>
+        <MudText Typo="Typo.body2">
+            @(current.AccountBound ? "Dedicated account" : $"Windows session {current.WindowsSessionId}") ·
+            @(current.ExpiresAtUtc > DateTimeOffset.UtcNow ? "Expires" : "Expired") @current.ExpiresAtUtc.ToLocalTime().ToString("g")
+        </MudText>
+        @if (current.CustomerApprovalReference is { } reference)
+        {
+            <MudText Typo="Typo.body2">Approval @reference · @current.ApprovedAtUtc?.ToLocalTime().ToString("g")</MudText>
+        }
         <MudButton Color="Color.Error" Variant="Variant.Outlined" Disabled="_busy" OnClick="RevokeAsync">Revoke enrollment</MudButton>
     }
     @if (_state is { Targets.Count: > 0 } state)
@@ -22,20 +29,22 @@
             }
         </MudSelect>
         <MudTextField T="string" Label="Customer approval reference" @bind-Value="_approval" Immediate="true"
-                      Disabled="_busy" MaxLength="120" Margin="Margin.Dense" />
+                      Disabled="_busy" MaxLength="120" Margin="Margin.Dense" HelperText="Enter a customer approval or ticket reference." />
         <MudSelect T="int" Label="Enrollment duration" @bind-Value="_hours" Disabled="_busy">
             <MudSelectItem Value="1">1 hour</MudSelectItem>
             <MudSelectItem Value="24">24 hours</MudSelectItem>
+            <MudSelectItem Value="168">7 days</MudSelectItem>
         </MudSelect>
         <MudCheckBox T="bool" @bind-Value="_control" Label="Allow keyboard and mouse control" Disabled="_busy" />
+        <MudCheckBox T="bool" @bind-Value="_allDisplays" Label="Allow all displays in the approved desktop" Disabled="_busy" />
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="EnrollAsync"
                    Disabled="@(_busy || _session <= 0 || !RemoteSupportV3Protocol.ValidText(_approval, 120))">
-            Save enrollment
+            @(_state.Enrollment is null ? "Save enrollment" : "Renew enrollment")
         </MudButton>
     }
     else if (_state is not null)
     {
-        <MudText Typo="Typo.body2">Designate the dedicated account on this Windows Client and sign in to that account before refreshing.</MudText>
+        <MudText Typo="Typo.body2">Use a Client that reports account enrollment, designate the dedicated Windows account, and sign in to it.</MudText>
     }
 </MudStack>
 
@@ -48,6 +57,7 @@
     private int _session;
     private int _hours = 1;
     private bool _control;
+    private bool _allDisplays;
     private bool _busy;
     private string _approval = string.Empty;
     private string? _error;
@@ -56,14 +66,20 @@
     {
         _state = await Api.GetManagedEnrollmentAsync(TenantId, AgentId, ct);
         _control = _state.Enrollment?.AllowControl == true;
+        _allDisplays = _state.Enrollment?.AllowAllDisplays == true;
     });
 
     private Task EnrollAsync() => ExecuteAsync(async ct =>
     {
-        if (_state is not { } state) return;
+        if (_state is not { } state || state.Targets.SingleOrDefault(target => target.WindowsSessionId == _session)
+            ?.EnrollmentLogonFingerprint is not { } logon) return;
         await Api.SaveManagedEnrollmentAsync(TenantId, AgentId,
-            new(_session, state.InventoryGeneration, _approval.Trim(), _control,
-                DateTimeOffset.UtcNow.AddHours(_hours), state.Enrollment?.Id), ct);
+            new RemoteSupportV3EnrollDesktopRequest(_session, state.InventoryGeneration, _approval.Trim(), _control,
+                DateTimeOffset.UtcNow.AddHours(_hours), state.Enrollment?.Id)
+            {
+                ExpectedLogonFingerprint = logon,
+                AllowAllDisplays = _allDisplays
+            }, ct);
         _approval = string.Empty;
         await RefreshAsync(ct);
     });

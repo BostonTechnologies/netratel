@@ -119,7 +119,7 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
         }
 
         var now = await store.GetTimeAsync(cancellationToken);
-        if (!policy.AllowsViewFor(request.ManagedDesktopEnrollmentId, request.Target, now))
+        if (!policy.AllowsOpen(request, now))
             return new(RemoteSupportV3Disposition.Rejected);
         var managed = request.ManagedDesktopEnrollmentId.HasValue;
         var expires = now + policy.Lifetime;
