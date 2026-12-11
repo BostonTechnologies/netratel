@@ -12,10 +12,12 @@ internal static class RemoteSupportV3Host
     internal const string HelperCommand = "--remote-support-v3-helper";
     internal const string PackageProbeCommand = "--check-remote-support-v3-package";
     internal const string LogonProbeCommand = "--check-remote-support-v3-logon";
+    internal const string SignInHostProbeCommand = "--check-managed-sign-in-host";
     internal const string ManagedDesktopAccountCommand = "--managed-desktop-account";
 
     public static string CheckPackage() => RemoteSupportV3Readiness.UnsupportedOs;
     public static bool CheckLogon() => false;
+    public static string CheckSignInHost() => RemoteSupportV3Readiness.UnsupportedOs;
 
     public static Task<int> RunHelperAsync(string name, CancellationToken token) => Task.FromResult(2);
 

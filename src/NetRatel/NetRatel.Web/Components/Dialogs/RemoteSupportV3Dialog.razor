@@ -64,6 +64,10 @@
                                                 <span class="support-mode-detail">@Explain(unavailable)</span>
                                             }
                                         }
+                                        @if (mode == RemoteSupportV3AccessMode.ManagedWindowsSignIn && _inventory?.ManagedSignInHostStatus is { } hostStatus)
+                                        {
+                                            <span data-sign-in-host-status="@hostStatus">@ExplainSignInHost(hostStatus)</span>
+                                        }
                                     </span>
                                 </span>
                             </label>
@@ -843,6 +847,20 @@
         RemoteSupportV3Readiness.ManagedStepUpRequired => "MFA required",
         RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Provider unavailable",
         _ => "Unavailable"
+    };
+
+    private static string ExplainSignInHost(string status) => status switch
+    {
+        RemoteSupportV3ManagedSignInHostStatus.Configured => "The Client reports a listening RDP host with NLA configured.",
+        RemoteSupportV3ManagedSignInHostStatus.RemoteDesktopDisabled => "Remote Desktop is disabled on the Windows host.",
+        RemoteSupportV3ManagedSignInHostStatus.NlaRequired => "Require Network Level Authentication on the Windows host.",
+        RemoteSupportV3ManagedSignInHostStatus.UnsupportedPort => "The gateway adapter expects the private RDP listener on TCP 3389.",
+        RemoteSupportV3ManagedSignInHostStatus.ListenerUnavailable => "The Client did not find the configured RDP listener.",
+        RemoteSupportV3ManagedSignInHostStatus.UnsupportedEdition => "This Windows edition cannot host the pilot's RDP session.",
+        RemoteSupportV3ManagedSignInHostStatus.UnsupportedInstallation or RemoteSupportV3Readiness.UnsupportedOs =>
+            "The pilot requires a supported Windows edition with a graphical desktop.",
+        RemoteSupportV3ManagedSignInHostStatus.ConfigurationUnavailable => "The Client could not read the RDP host settings.",
+        _ => "This Client has not reported the RDP host preflight. Check its version and connection."
     };
 
     private static string Explain(string code) => code switch

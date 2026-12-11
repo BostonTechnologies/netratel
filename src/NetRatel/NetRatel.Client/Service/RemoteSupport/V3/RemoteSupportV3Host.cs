@@ -16,12 +16,16 @@ internal static class RemoteSupportV3Host
     internal const string HelperCommand = "--remote-support-v3-helper";
     internal const string PackageProbeCommand = "--check-remote-support-v3-package";
     internal const string LogonProbeCommand = "--check-remote-support-v3-logon";
+    internal const string SignInHostProbeCommand = "--check-managed-sign-in-host";
     internal const string ManagedDesktopAccountCommand = "--managed-desktop-account";
 
     public static string CheckPackage() =>
         OperatingSystem.IsWindows() ? CheckWindowsPackage() : RemoteSupportV3Readiness.UnsupportedOs;
 
     public static bool CheckLogon() => OperatingSystem.IsWindows() && CheckWindowsLogon();
+
+    public static string CheckSignInHost() => OperatingSystem.IsWindows()
+        ? WindowsSupportRdpHost.Probe() : RemoteSupportV3Readiness.UnsupportedOs;
 
     [SupportedOSPlatform("windows")]
     private static bool CheckWindowsLogon()

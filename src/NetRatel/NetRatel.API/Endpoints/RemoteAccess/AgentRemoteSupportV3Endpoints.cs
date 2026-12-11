@@ -116,6 +116,8 @@ internal static class AgentRemoteSupportV3Endpoints
             CanRequestManagedStepUp = (canManagePolicy || managedBlocker == RemoteSupportV3Readiness.ManagedStepUpRequired) &&
                 !admission.HasManagedStepUp(login) && login.Principal.Identities.Any(identity =>
                     identity.IsAuthenticated && identity.AuthenticationType == "Oidc"),
+            ManagedSignInHostStatus = canManagePolicy
+                ? await ReadManagedSignInHostStatusAsync(client, admission, ct).ConfigureAwait(false) : null,
             UnavailableModes = [
                 ..(managedBlocker is null ? [] : new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedDesktop, managedBlocker) }),
                 ..(canManagePolicy ? new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
@@ -156,6 +158,14 @@ internal static class AgentRemoteSupportV3Endpoints
         var canControl = edge!.AttendedInput && enrollment!.AllowControl &&
             await admission.HasManagedDesktopPermissionAsync(login, client, control: true, ct).ConfigureAwait(false);
         return (target, null, canControl);
+    }
+
+    private static async Task<string?> ReadManagedSignInHostStatusAsync(ClientKey client, RemoteSupportV3Admission admission,
+        CancellationToken ct)
+    {
+        var presence = await admission.GetPresenceAsync(client, ct).ConfigureAwait(false);
+        return presence.IsAuthoritative && presence.Status == ClientPresenceStatus.Online
+            ? RemoteSupportV3ManagedSignInHostStatus.Read(presence.Capabilities) : null;
     }
 
     private static async Task<IResult> OpenAsync(int tenantId, Guid agentId, RemoteSupportV3OpenRequest request, HttpContext http,

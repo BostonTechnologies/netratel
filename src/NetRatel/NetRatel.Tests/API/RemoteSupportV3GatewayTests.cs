@@ -251,13 +251,15 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             Assert.Equal(update.SessionLimits, (await http.GetFromJsonAsync<RemoteSupportSettings>(settingsPath, ct))!.SessionLimits);
             var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
             var presence = Assert.IsType<TestPresence>(app.Services.GetRequiredService<IClientPresenceRouter>());
-            presence.Capabilities = [RemoteSupportV3Readiness.Capability(RemoteSupportV3Readiness.IntegrityFailed)];
+            presence.Capabilities = [RemoteSupportV3Readiness.Capability(RemoteSupportV3Readiness.IntegrityFailed),
+                RemoteSupportV3ManagedSignInHostStatus.Capability(RemoteSupportV3ManagedSignInHostStatus.NlaRequired)];
             var blocked = await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct);
             Assert.Equal(new RemoteSupportV3Availability(false, RemoteSupportV3Readiness.IntegrityFailed),
                 new(blocked!.Available, blocked.UnavailableReason));
             Assert.Empty(blocked.Targets);
             Assert.Equal("0.1.7-beta.30", blocked.ClientVersion);
             Assert.True(blocked.CanManagePolicy);
+            Assert.Equal(RemoteSupportV3ManagedSignInHostStatus.NlaRequired, blocked.ManagedSignInHostStatus);
             Assert.Collection(blocked.UnavailableModes,
                 mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.IntegrityFailed), mode),
                 mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable), mode));
@@ -266,6 +268,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
                 supportOperator.DefaultRequestHeaders.Add("X-Test-Login", "support-operator-without-settings");
                 var operatorInventory = (await supportOperator.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct))!;
                 Assert.False(operatorInventory.CanManagePolicy);
+                Assert.Null(operatorInventory.ManagedSignInHostStatus);
                 Assert.Empty(operatorInventory.UnavailableModes);
             }
             presence.Capabilities = [];

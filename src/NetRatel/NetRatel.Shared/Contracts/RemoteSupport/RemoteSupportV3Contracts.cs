@@ -96,6 +96,32 @@ public enum RemoteSupportV3AccessMode
 
 public sealed record RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode Mode, string Reason);
 
+public static class RemoteSupportV3ManagedSignInHostStatus
+{
+    public const string Configured = "rdp_host_configuration_ok";
+    public const string ConfigurationUnavailable = "rdp_host_configuration_unavailable";
+    public const string UnsupportedInstallation = "rdp_unsupported_windows_installation";
+    public const string UnsupportedEdition = "rdp_unsupported_windows_edition";
+    public const string RemoteDesktopDisabled = "rdp_host_disabled";
+    public const string NlaRequired = "rdp_nla_required";
+    public const string UnsupportedPort = "rdp_host_port_unsupported";
+    public const string ListenerUnavailable = "rdp_listener_unavailable";
+    public const string NotReported = "rdp_host_status_not_reported";
+
+    private const string Prefix = "remote-support-v3-sign-in-host:";
+
+    public static string Capability(string code) => Prefix + code;
+
+    public static string Read(IReadOnlyCollection<string> capabilities)
+    {
+        var results = capabilities.Where(value => value.StartsWith(Prefix, StringComparison.Ordinal))
+            .Select(value => value[Prefix.Length..]).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        return results is [Configured or ConfigurationUnavailable or UnsupportedInstallation or UnsupportedEdition or
+                RemoteDesktopDisabled or NlaRequired or UnsupportedPort or ListenerUnavailable or RemoteSupportV3Readiness.UnsupportedOs]
+            ? results[0] : NotReported;
+    }
+}
+
 public sealed record RemoteSupportV3InventoryResponse(
     bool Available, string? UnavailableReason, long Generation, IReadOnlyList<RemoteSupportV3TargetChoice> Targets)
 {
@@ -108,6 +134,7 @@ public sealed record RemoteSupportV3InventoryResponse(
     public bool? ManagedDesktopControlAuthorized { get; init; }
     public bool CanManageDesktopEnrollment { get; init; }
     public bool CanRequestManagedStepUp { get; init; }
+    public string? ManagedSignInHostStatus { get; init; }
 }
 
 public sealed record RemoteSupportV3Availability(bool Available, string? UnavailableReason);

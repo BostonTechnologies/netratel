@@ -9,4 +9,5 @@ Start with [self-hosting](SELF_HOSTING.md) and [first-run setup](FIRST_RUN_SETUP
 - [Self-host NetRatel](SELF_HOSTING.md)
 - [Service identities](SERVICE_IDENTITY.md)
 - [Supported platforms](SUPPORTED_PLATFORMS.md)
+- [Managed Windows sign-in provider lab](managed-windows-sign-in.md)
 - [Deployment branding](deployment-branding.md)

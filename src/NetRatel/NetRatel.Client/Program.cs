@@ -65,6 +65,13 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         Environment.ExitCode = verified ? 0 : 2;
         return;
     }
+    if (cliArgs is [RemoteSupportV3Host.SignInHostProbeCommand])
+    {
+        var host = RemoteSupportV3Host.CheckSignInHost();
+        Console.WriteLine(host);
+        Environment.ExitCode = host == RemoteSupportV3ManagedSignInHostStatus.Configured ? 0 : 2;
+        return;
+    }
     if (cliArgs.Any(argument => argument == RemoteSupportV3Host.ManagedDesktopAccountCommand))
     {
         if (cliArgs is [RemoteSupportV3Host.ManagedDesktopAccountCommand, var account] && !string.IsNullOrWhiteSpace(account))
@@ -442,7 +449,8 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         },
         pendingUpdateAttemptId: updateCoordinator.ReadPendingActivation(DateTimeOffset.UtcNow)?.AttemptId,
         supportsUninstall: offboarding is not null,
-        remoteSupportV3Readiness: remoteSupportReadiness);
+        remoteSupportV3Readiness: remoteSupportReadiness,
+        managedSignInHostProbe: RemoteSupportV3Host.CheckSignInHost);
     await gatewayClient.RunAsync(applicationStopping.Token).ConfigureAwait(false);
     return;
 }
@@ -841,6 +849,7 @@ public sealed class NetRatelWindowsServiceHost : ServiceBase
         "--version",
         RemoteSupportV3Host.PackageProbeCommand,
         RemoteSupportV3Host.LogonProbeCommand,
+        RemoteSupportV3Host.SignInHostProbeCommand,
         RemoteSupportV3Host.ManagedDesktopAccountCommand,
         RemoteSupportV3Host.HelperCommand,
         ClientOffboardingHelper.Command,
