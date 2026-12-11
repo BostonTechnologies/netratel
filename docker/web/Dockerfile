@@ -8,6 +8,10 @@ ARG APP_GID=1654
 RUN test "$(id -u "${APP_USER}")" = "${APP_UID}" \
  && test "$(id -g "${APP_USER}")" = "${APP_GID}"
 
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
+ && rm -rf /var/lib/apt/lists/*
+
 # DataProtection keys dir. DEV mounts this path as the durable cookie key ring.
 ENV NetRatel_KEYS_DIR=/var/netratel/keys \
     NetRatel_HTTP_PORT=9111 \
@@ -27,6 +31,9 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble AS build
 ARG PublicSourceRevision
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
+ && rm -rf /var/lib/apt/lists/*
 COPY ["global.json", "Directory.Build.props", "Directory.Build.targets", "./"]
 COPY ["src/NetRatel/NetRatel.Web/NetRatel.Web.csproj", "src/NetRatel/NetRatel.Web/"]
 COPY ["src/NetRatel/NetRatel.Application/NetRatel.Application.csproj", "src/NetRatel/NetRatel.Application/"]

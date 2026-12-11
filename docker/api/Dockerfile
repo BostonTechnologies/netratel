@@ -11,7 +11,9 @@ RUN test "$(id -u "${APP_USER}")" = "${APP_UID}" \
 
 # ASP.NET's runtime image does not include the Kerberos GSSAPI native library,
 # but the API's negotiated-authentication path loads it at runtime.
-RUN apt-get update \
+# Apply Ubuntu security fixes that can arrive between .NET base rebuilds.
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
  && apt-get install -y --no-install-recommends libgssapi-krb5-2 \
  && rm -rf /var/lib/apt/lists/*
 
@@ -30,6 +32,9 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble AS build
 ARG PublicSourceRevision
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
+ && rm -rf /var/lib/apt/lists/*
 COPY ["global.json", "Directory.Build.props", "Directory.Build.targets", "./"]
 COPY ["src/NetRatel/NetRatel.API/NetRatel.API.csproj", "src/NetRatel/NetRatel.API/"]
 COPY ["src/NetRatel/NetRatel.Application/NetRatel.Application.csproj", "src/NetRatel/NetRatel.Application/"]
@@ -55,13 +60,16 @@ RUN python3 /src/tools/ci/generate-runtime-sbom.py --project-assets obj/project.
 # Canonical's slice supplies the GSSAPI dependency and copyright closure.
 FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble AS chisel
 ARG TARGETARCH
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
+ && rm -rf /var/lib/apt/lists/*
 RUN test "$TARGETARCH" = amd64 \
  && curl --fail --show-error --location --output /tmp/chisel.tar.gz \
       https://github.com/canonical/chisel/releases/download/v1.5.0/chisel_v1.5.0_linux_amd64.tar.gz \
  && echo 'f8ba3f3d04165b50d91aae7eb3bcaca2a714f1877d2af005989617937cf2e375ab30d4a50b1308263e61a61ecb79de5c  /tmp/chisel.tar.gz' | sha384sum -c - \
  && tar -xzf /tmp/chisel.tar.gz -C /usr/bin \
  && mkdir -p /rootfs \
- && chisel cut --release ubuntu-24.04 --root /rootfs base-files_chisel libgssapi-krb5-2_libs \
+ && chisel cut --release ubuntu-24.04 --root /rootfs base-files_chisel libc6_libs libgssapi-krb5-2_libs \
  && install -d -m 0755 -o 1654 -g 1654 /rootfs/app /rootfs/var/netratel /rootfs/var/netratel/keys
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra AS chiseled-candidate

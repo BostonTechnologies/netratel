@@ -6,7 +6,8 @@ ARG APP_GID=10001
 RUN set -eux; \
     groupadd --system --gid "${APP_GID}" "${APP_USER}"; \
     useradd --system --uid "${APP_UID}" --gid "${APP_GID}" --home-dir /app --shell /usr/sbin/nologin "${APP_USER}"; \
-    apt-get update; \
+    apt-get update --error-on=any; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs; \
     apt-get install -y --no-install-recommends ca-certificates curl; \
     rm -rf /var/lib/apt/lists/*
 
@@ -21,6 +22,9 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble AS build
 ARG PublicSourceRevision
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
+RUN apt-get update --error-on=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
+ && rm -rf /var/lib/apt/lists/*
 
 COPY global.json ./
 COPY Directory.Build.props ./

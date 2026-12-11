@@ -17,6 +17,7 @@ image_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image
 docker run --rm -i --platform linux/amd64 --mount "type=bind,source=$archive,target=/client.tar.gz,readonly" \
   "$image_digest" /bin/sh -eu -s "$version" "$revision" <<'ALPINE'
 packages="bash ca-certificates icu-data-full icu-libs krb5 libgcc libssl3 libstdc++ tzdata"
+apk upgrade --no-cache
 apk add --no-cache $packages
 echo "Alpine $(cat /etc/alpine-release) $(uname -m)"
 test "$(uname -m)" = x86_64
