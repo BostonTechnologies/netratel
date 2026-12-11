@@ -98,7 +98,7 @@ public sealed class TerminalResizeAssetTests
         dialog.Should().Contain("GatewayTerminalHandleStorageKey");
         dialog.Should().Contain("sessionStorage.getItem");
         dialog.Should().Contain("TryRestoreGatewaySessionAsync");
-        dialog.Should().Contain("GetGatewaySessionAsync");
+        dialog.Should().Contain("RestoreGatewaySessionAsync(handle.SessionId, handle.TenantId, handle.AgentId, handle.Shell");
         dialog.Should().Contain("DisposeResourcesWithoutClosingSessionAsync");
         dialog.Should().NotContain("var deadline = DateTimeOffset.UtcNow.AddSeconds(10);");
     }

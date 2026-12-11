@@ -30,8 +30,8 @@ public sealed class TerminalAttachmentHeartbeatAssetTests
         script.Should().Contain("claimOwnership");
         dialog.Should().Contain("DotNetObjectReference.Create(this)");
         dialog.Should().Contain("RenewGatewayAttachmentAsync");
-        dialog.Should().Contain("Generation = handle.Generation");
-        dialog.Should().Contain("AttachmentLeaseId = handle.AttachmentLeaseId");
+        dialog.Should().Contain("handle.Generation is { } generation && (restored.Generation != generation");
+        dialog.Should().Contain("handle.AttachmentLeaseId is { Length: > 0 } lease && restored.AttachmentLeaseId != lease");
         dialog.Should().Contain("AttachmentHeartbeatRequestTimeout");
         dialog.Should().Contain("await StopGatewayTerminalAttachmentHeartbeatAsync(cleanupCt);");
     }

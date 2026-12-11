@@ -44,6 +44,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
     internal const string RatelDeskReadinessReconciliationMigration = "20261207182500_AddRatelDeskReadinessReconciliation";
     internal const string AddJobDetailedDescriptionMigration = "20261208064901_AddJobDetailedDescription";
     internal const string AddTenantJobRetentionMigration = "20261209015236_AddTenantJobRetention";
+    internal const string AddMcpRecurringJobAdmissionMigration = "20261211084152_AddMcpRecurringJobAdmission";
     private const string ResourcePrefix = "NetRatel.Tests.MigrationBaselines.CommittedConnectionOwnership.";
     private const string FoundationSha256 = "432115f47c10fb74e6b68a5403fa0c9ef4fa74f63855074a212584a9aad42a8e";
     private const string ServicesSha256 = "90af775cdc7f48184d086feaedd45977fbebdeedeb997b4deedec2ce3296f6dc";
@@ -246,7 +247,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                 .Append(AddRemoteSupportV3ManagedDesktopEnrollmentMigration)
                 .Append(AddRemoteSupportSessionLimitsMigration).Append(AddRemoteSupportV3RelayEdgesMigration)
                 .Append(ScopeCanonicalScriptLibraryMigration).Append(RatelDeskReadinessReconciliationMigration)
-                .Append(AddJobDetailedDescriptionMigration).Append(AddTenantJobRetentionMigration),
+                .Append(AddJobDetailedDescriptionMigration).Append(AddTenantJobRetentionMigration)
+                .Append(AddMcpRecurringJobAdmissionMigration),
             "the exact historical ownership range precedes the registered additive migrations");
         // These historical Down/Up proofs explicitly stop at the shipped native-refresh range.
         // Later pairing, client metadata/offboarding, notification connector, client operation,
@@ -441,7 +443,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                  AddAttendedRemoteSupportV3ControllerMigration, AddAttendedRemoteSupportSettingsMigration,
                  AddRemoteSupportV3ManagedDesktopEnrollmentMigration,
                  AddRemoteSupportSessionLimitsMigration, AddRemoteSupportV3RelayEdgesMigration, ScopeCanonicalScriptLibraryMigration,
-                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration],
+                 RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
+                 AddMcpRecurringJobAdmissionMigration],
             "the historical range leaves exactly the subsequent migrations unapplied");
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }
