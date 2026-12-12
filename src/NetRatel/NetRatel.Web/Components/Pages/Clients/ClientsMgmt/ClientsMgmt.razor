@@ -82,7 +82,7 @@
                                                OnClick="@(() => ToggleReleaseDetailsAsync(context.Version))" data-testid="release-details-toggle" />
                                 <div class="release-cell-content">
                                     <MudText Typo="Typo.subtitle2" data-testid="github-release-name">@context.Name</MudText>
-                                    <small>@context.Channel @if (context.PublishedAtUtc is { } published) { <span>· @published.ToUniversalTime().ToString("dd MMM yyyy")</span> }
+                                    <small>@if (!context.Name.Contains(context.Version, StringComparison.OrdinalIgnoreCase)) { <span>@context.Version · </span> }@context.Channel @if (context.PublishedAtUtc is { } published) { <span>· @published.ToUniversalTime().ToString("dd MMM yyyy")</span> }
                                         @if (context.Remote is not null)
                                         {
                                             <MudLink Href="@context.Remote.DetailsUrl" Target="_blank" rel="noopener noreferrer" aria-label="Upstream release" Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /></MudLink>
@@ -102,9 +102,13 @@
                             }
                             @if (context.Imports.Count == 0)
                             {
-                                <span class="release-state">@(context.Packages.Count > 0 ? context.Releases.Count > 0 ? "Published" : "Stored locally" : "Remote only")</span>
+                                <span class="release-state">@(context.Releases.Count > 0 ? "Published" : context.Packages.Count > 0 ? "Stored locally" : context.Remote is null ? "Cleanup record" : "Remote only")</span>
                             }
-                            @if ((_sourceStates.GetValueOrDefault(context.Version)?.State ?? context.SourceState) is { } source && source != "Available")
+                            @if (context.Remote is null && context.HasLocal)
+                            {
+                                <small title="Upstream availability unconfirmed">Local only</small>
+                            }
+                            else if ((_sourceStates.GetValueOrDefault(context.Version)?.State ?? context.SourceState) is { } source && source != "Available")
                             {
                                 <small>Source · @source</small>
                             }
@@ -115,7 +119,7 @@
                         </div></MudTd>
                         <MudTd DataLabel="Runtimes / storage"><div class="release-cell-content">
                             <div class="release-runtime-chips">@foreach (var runtime in WorkspaceRuntimes(context)) { <span>@runtime</span> }</div>
-                            @if (context.HasLocal)
+                            @if (context.ArchiveBytes > 0 || context.Releases.Count > 0)
                             {
                                 <small>@FormatBytes(context.ArchiveBytes) @if (context.Releases.Count > 0) { <span>· @context.Releases.Count(x => x.Enabled) of @context.Releases.Count enabled</span> }</small>
                             }
