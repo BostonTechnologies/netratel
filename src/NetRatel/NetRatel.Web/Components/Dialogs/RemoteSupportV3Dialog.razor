@@ -988,6 +988,10 @@
             if (forget && _session is { } session) await _module.InvokeVoidAsync("forget", session.Id);
         }
         catch (JSDisconnectedException) { return; }
+        catch (JSException error) when (IsWindows)
+        {
+            Logger.LogDebug("Windows viewer detached during cleanup ({FailureType}).", error.GetType().Name);
+        }
     }
 
     private async Task StopAsync()
@@ -1023,9 +1027,12 @@
         if (_disposed) return;
         _disposed = true;
         await _closing.CancelAsync();
-        // Circuit disposal and document reload only detach the transport. The
-        // explicit End Session action is the operator's terminal command.
-        await CloseCanvasAsync();
+        // A manual sign-in reservation has no socket to release it on navigation.
+        // Attended views still detach for recovery across a document reload.
+        if (IsWindows && _viewerState == "credentials" && !_stopped && _session is { } row && !IsTerminal(row.State))
+            await StopAsync();
+        else
+            await CloseCanvasAsync();
         if (_events is not null) await _events;
         if (_clock is not null) await _clock;
         _reference?.Dispose();

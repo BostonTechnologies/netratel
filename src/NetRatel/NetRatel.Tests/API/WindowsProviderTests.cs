@@ -111,20 +111,28 @@ public sealed partial class RemoteSupportV3GatewayTests
                 await call.RequestStream.WriteAsync(new() { Ready = true }, ct);
                 var tunnel = RemoteSupportV3RdpStream.RelayAsync(host.GetStream(), host.GetStream(),
                     call.ResponseStream, call.RequestStream, session.Token);
-                try { return await ReadDesktop(reader, stream); }
+                string? result = null;
+                try { return result = await ReadDesktop(reader, stream); }
                 finally
                 {
                     await session.CancelAsync();
-                    await Task.WhenAll(ObserveShutdown(tunnel), ObserveShutdown(relay));
+                    await Task.WhenAll(ObserveShutdown(tunnel, result), ObserveShutdown(relay, result));
                 }
             }
         }
         finally { await system.Terminate(); }
 
-        async Task ObserveShutdown(Task task)
+        async Task ObserveShutdown(Task task, string? result)
         {
             try { await task; }
             catch (OperationCanceledException) { ct.ThrowIfCancellationRequested(); }
+            // guacd can reset the RDP stream when rejecting the peer certificate.
+            // Require the explicit provider rejection before accepting that teardown.
+            catch (IOException error) when (result == "listener_tls_failed" &&
+                error.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
+            {
+                ct.ThrowIfCancellationRequested();
+            }
             catch (RpcException error) when (error.StatusCode == StatusCode.Cancelled) { ct.ThrowIfCancellationRequested(); }
         }
 

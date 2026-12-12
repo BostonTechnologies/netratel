@@ -221,6 +221,28 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         });
     }
 
+    [Fact]
+    public async Task Navigating_away_from_a_manual_prompt_releases_the_unclaimed_reservation()
+    {
+        JSInterop.SetupModule("./js/windows-desktop.js").Mode = JSRuntimeMode.Loose;
+        _clients.WindowsAccess = _clients.Reserve = true;
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 }, { dialog => dialog.AgentId, Guid.NewGuid() }, { dialog => dialog.HostLabel, "Lab" }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll("input[value='ManagedWindowsSignIn']")));
+        await provider.Find("input[value='ManagedWindowsSignIn']").ChangeAsync(
+            new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedWindowsSignIn" });
+        await provider.InvokeAsync(() => provider.FindComponent<MudTextField<string>>().Instance.ValueChanged.InvokeAsync("Inspect desktop"));
+        await provider.FindAll("button").Single(b => b.TextContent.Trim() == "Connect").ClickAsync(new MouseEventArgs());
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll("[data-windows-auth]")));
+        Assert.False(_clients.Stopped);
+        await provider.InvokeAsync(async () => await provider.FindComponent<RemoteSupportV3Dialog>().Instance.DisposeAsync());
+        Assert.True(_clients.Stopped);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -328,6 +350,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         public bool? StepUp { get; set; }
         public long Revision { get; set; } = 2;
         public bool WindowsAccess { get; set; }
+        public bool Reserve { get; set; }
+        public bool Stopped { get; private set; }
         public bool ManagedDesktop { get; set; }
         public RemoteSupportV3OpenRequest? Open { get; private set; }
         public UpdateRemoteSupportSettings? Update { get; private set; }
@@ -341,11 +365,17 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 if (uri.AbsolutePath.EndsWith("/sessions", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
                 {
                     state.Open = await request.Content!.ReadFromJsonAsync<RemoteSupportV3OpenRequest>(cancellationToken);
-                    return Json(new RemoteSupportV3SessionView(Guid.NewGuid(), "Ended", "operator_stop",
+                    return Json(new RemoteSupportV3SessionView(Guid.NewGuid(), state.Reserve ? "Connecting" : "Ended",
+                        state.Reserve ? null : "operator_stop",
                         DateTimeOffset.UtcNow.AddMinutes(1), DateTimeOffset.UtcNow)
                     {
                         AccessMode = state.Open!.AccessMode
                     });
+                }
+                if (uri.AbsolutePath.EndsWith("/stop", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
+                {
+                    state.Stopped = true;
+                    return new(HttpStatusCode.NoContent);
                 }
                 if (uri.AbsolutePath.EndsWith("/events", StringComparison.Ordinal))
                     return new(HttpStatusCode.OK) { Content = new StringContent(string.Empty) };

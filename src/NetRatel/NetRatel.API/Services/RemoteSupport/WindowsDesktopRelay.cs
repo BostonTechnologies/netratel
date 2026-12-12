@@ -140,7 +140,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             ct.ThrowIfCancellationRequested();
             var result = first == relay && !attached.Task.IsCompleted ? "tunnel_unavailable" :
                 output.IsCompletedSuccessfully ? await output :
-                first == relay ? "transport_interrupted" :
+                first == relay || output.Exception?.GetBaseException() is WebSocketException ? "transport_interrupted" :
                 first == output ? "provider_failure" :
                 socket.State == WebSocketState.CloseReceived ? "disconnected" : "transport_interrupted";
             // Cancelling the pending input read aborts the socket, so send the reason first.
