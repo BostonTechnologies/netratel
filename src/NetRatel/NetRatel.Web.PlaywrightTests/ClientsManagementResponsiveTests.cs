@@ -2279,7 +2279,9 @@ internal sealed class FixtureClientArtifactsService : IClientArtifactsService
     public Task<ClientUpdateHistoryPageModel> GetUpdateHistoryAsync(int page, int pageSize, string? search = null, string? status = null, int? releaseId = null, string? runtimeId = null, int? tenantId = null, string? version = null, CancellationToken ct = default)
     {
         AttemptPageRequests++;
-        return Task.FromResult(new ClientUpdateHistoryPageModel { Total = 1, Page = page, PageSize = pageSize, Items = [new ClientUpdateHistoryItemModel { AttemptId = HistoryAttemptId, TenantId = 7, TenantName = "Visual fixture", AgentId = AgentId, ClientDisplayName = "Fixture agent", ClientHostName = "fixture-host", RuntimeId = "win-x64", TargetVersion = "0.4.102", Status = HistoryStatus, FailureCode = "fixture_failure", Message = "A bounded visual-fixture failure summary", UpdatedAtUtc = DateTimeOffset.UtcNow }] });
+        var rollout = new ClientRolloutModel(7, "Visual fixture", HistoryStatus == "Accepted" ? 1 : 0,
+            HistoryStatus == "Downloading" ? 1 : 0, HistoryStatus is "Accepted" or "Downloading" ? 0 : 1, DateTimeOffset.UtcNow);
+        return Task.FromResult(new ClientUpdateHistoryPageModel { Total = 1, Page = page, PageSize = pageSize, Rollout = [rollout], Items = [new ClientUpdateHistoryItemModel { AttemptId = HistoryAttemptId, TenantId = 7, TenantName = "Visual fixture", AgentId = AgentId, ClientDisplayName = "Fixture agent", ClientHostName = "fixture-host", RuntimeId = "win-x64", TargetVersion = "0.4.102", Status = HistoryStatus, FailureCode = "fixture_failure", Message = "A bounded visual-fixture failure summary", UpdatedAtUtc = DateTimeOffset.UtcNow }] });
     }
 
     public Task<AgentClientUpdateStatePageModel> GetSuspendedAgentsAsync(int page, int pageSize, string? search = null, int? tenantId = null, CancellationToken ct = default) =>

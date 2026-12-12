@@ -41,6 +41,37 @@ public sealed class ClientUpdateHistoryEndpointPostgresTests(PostgreSqlPersisten
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     [Fact]
+    public async Task Rollout_counts_one_latest_attempt_per_client_across_pages_and_honors_filters()
+    {
+        await SeedAsync();
+        await using var db = new OrchestratorDbContext(_options);
+        var original = await db.ClientUpdateAttempts.SingleAsync();
+        for (var i = 0; i < 12; i++)
+        {
+            db.ClientUpdateAttempts.Add(new ClientUpdateAttemptRecord
+            {
+                PublicId = Guid.NewGuid(), ReleaseId = original.ReleaseId, TenantId = original.TenantId,
+                AgentId = original.AgentId, FromVersion = original.FromVersion, TargetVersion = original.TargetVersion,
+                RuntimeId = original.RuntimeId, State = ClientUpdateAttemptState.Accepted,
+                AdmissionNonceHash = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"),
+                CreatedAtUtc = DateTimeOffset.UtcNow, UpdatedAtUtc = DateTimeOffset.UtcNow
+            });
+        }
+        await db.SaveChangesAsync();
+        using var app = await BuildAppAsync();
+        var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test");
+        const string path = "/api/v1/client-updates/history?page=1&pageSize=10&overview=true";
+        var page = await client.GetFromJsonAsync<ClientUpdateHistoryPageDto>(path);
+        Assert.Equal(13, page!.Total);
+        Assert.Equal(3, page.Items.Count);
+        var counts = Assert.Single(page.Rollout!);
+        Assert.Equal((1, 0, 0), (counts.Accepted, counts.Updating, counts.Attention));
+        var other = await client.GetFromJsonAsync<ClientUpdateHistoryPageDto>(path + "&tenantId=" + (original.TenantId + 1));
+        Assert.Empty(other!.Rollout!);
+    }
+
+    [Fact]
     public async Task History_UsesPostgresPaginationFiltersAndHostnamePresentation()
     {
         var releaseId = await SeedAsync();
@@ -49,12 +80,15 @@ public sealed class ClientUpdateHistoryEndpointPostgresTests(PostgreSqlPersisten
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test");
 
         var response = await client.GetAsync(
-            $"/api/v1/client-updates/history?page=0&pageSize=10&search=canary-host&status=RolledBack&releaseId={releaseId}");
+            $"/api/v1/client-updates/history?page=0&pageSize=10&search=canary-host&status=RolledBack&releaseId={releaseId}&overview=true");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var page = await response.Content.ReadFromJsonAsync<ClientUpdateHistoryPageDto>();
         page.Should().NotBeNull();
         page!.Total.Should().Be(1);
+        var tenant = Assert.Single(page.Rollout!);
+        Assert.Equal(page.Items[0].TenantId, tenant.TenantId);
+        Assert.Equal((0, 0, 1), (tenant.Accepted, tenant.Updating, tenant.Attention));
         page.Items.Should().ContainSingle();
         page.Items[0].ClientHostName.Should().Be("canary-host");
         page.Items[0].ClientDisplayName.Should().Be("Canary agent");

@@ -7,6 +7,7 @@ internal sealed class GatewayPresenceTestClock : TimeProvider
     private readonly List<ManualTimer> _timers = [];
     private DateTimeOffset _utcNow = DateTimeOffset.UtcNow;
     private long _timestamp;
+    internal event Action<TimeSpan>? TimerCreated;
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override DateTimeOffset GetUtcNow() { lock (_gate) return _utcNow; }
     public override long GetTimestamp() { lock (_gate) return _timestamp; }
@@ -24,6 +25,7 @@ internal sealed class GatewayPresenceTestClock : TimeProvider
             var timer = new ManualTimer(this, callback, state);
             timer.Change(dueTime, period);
             _timers.Add(timer);
+            TimerCreated?.Invoke(dueTime);
             return timer;
         }
     }

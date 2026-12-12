@@ -24,6 +24,16 @@ public sealed class ClientUpdateActivityResponsiveTests(ClientsManagementBrowser
             await page.GetByTestId("clients-mgmt-interactive").WaitForAsync(new() { State = WaitForSelectorState.Attached, Timeout = 90_000 });
             await page.Locator(".mud-tab").Filter(new() { HasText = "Activity" }).ClickAsync();
             await Assertions.Expect(page.GetByTestId("activity-live-status")).ToContainTextAsync("Live");
+            await Assertions.Expect(page.GetByTestId("rollout-chart")).ToBeVisibleAsync();
+            await Assertions.Expect(page.GetByTestId("attempt-table")).ToHaveCountAsync(0);
+            await CaptureAsync(page, "rollout-overview");
+            fixture.Data.HistoryStatus = "Downloading";
+            await fixture.ActivityStream.SendAsync("invalidate");
+            var tenant = page.GetByTestId("rollout-tenant");
+            await Assertions.Expect(tenant).ToContainTextAsync("1 updating", new() { Timeout = 10_000 });
+            fixture.Data.HistoryStatus = "RolledBack";
+            await tenant.ClickAsync();
+            await Assertions.Expect(page.GetByTestId("activity-history")).ToHaveAttributeAsync("aria-pressed", "true");
             await page.Locator("button.mud-table-row-expander").ClickAsync();
             await Assertions.Expect(page.GetByTestId("attempt-table")).ToContainTextAsync("RolledBack");
             var detailsToggle = page.GetByTestId("attempt-details-toggle");

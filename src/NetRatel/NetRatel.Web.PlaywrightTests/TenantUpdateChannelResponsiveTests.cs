@@ -121,6 +121,8 @@ public sealed class TenantUpdateChannelResponsiveTests(ClientsManagementBrowserF
             var before = await tabs.BoundingBoxAsync();
             Assert.NotNull(before);
             await tabs.GetByRole(AriaRole.Tab, new() { Name = "Activity", Exact = true }).ClickAsync();
+            await Assertions.Expect(page.GetByTestId("rollout-chart")).ToBeVisibleAsync();
+            await page.GetByTestId("activity-history").ClickAsync();
             await Assertions.Expect(page.GetByTestId("attempt-table")).ToBeVisibleAsync();
             var after = await tabs.BoundingBoxAsync();
             Assert.NotNull(after);

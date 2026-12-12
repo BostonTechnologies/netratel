@@ -107,8 +107,10 @@ public sealed class AgentGatewayServicesPublisherTests
         try
         {
             await gateway.ReadBeforeAcknowledgement.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            while (!time.HasTimer(TimeSpan.FromSeconds(30))) await Task.Delay(10, deadline.Token);
+            var responseTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var budget = TimeSpan.FromSeconds(30);
+            time.TimerCreated += delay => { if (delay == budget) responseTimer.TrySetResult(); };
+            if (!time.HasTimer(budget)) await responseTimer.Task.WaitAsync(TimeSpan.FromSeconds(5));
             time.Advance(TimeSpan.FromSeconds(30));
             await gateway.CompleteInventory.Task.WaitAsync(TimeSpan.FromSeconds(8));
             Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal));

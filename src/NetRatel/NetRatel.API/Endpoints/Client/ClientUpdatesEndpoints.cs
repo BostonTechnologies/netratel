@@ -118,6 +118,7 @@ public static class ClientUpdatesEndpoints
             [FromQuery] string? runtimeId,
             [FromQuery] int? tenantId,
             [FromQuery] string? version,
+            [FromQuery] bool? overview,
             CancellationToken cancellationToken) =>
         {
             if (!TryResolvePage(page, pageSize, out var resolvedPage, out var resolvedPageSize, out var error))
@@ -134,7 +135,7 @@ public static class ClientUpdatesEndpoints
                 parsedStatus = parsed;
             }
 
-            var query = BuildHistoryQuery(db, search, parsedStatus, releaseId, runtimeId, tenantId, version);
+            var query = BuildHistoryQuery(db, search, parsedStatus, releaseId, runtimeId, tenantId, version, out var matching);
             var total = await query.CountAsync(cancellationToken).ConfigureAwait(false);
             var rows = await query
                 .Skip(resolvedPage * resolvedPageSize)
@@ -146,7 +147,10 @@ public static class ClientUpdatesEndpoints
                 rows.Select(MapHistoryItem).ToList(),
                 total,
                 resolvedPage,
-                resolvedPageSize));
+                resolvedPageSize)
+            {
+                Rollout = overview == true ? await RolloutAsync(db, matching, cancellationToken) : null
+            });
         });
 
         admin.MapGet("/management/suspended", async (
@@ -373,6 +377,35 @@ public static class ClientUpdatesEndpoints
         release.SizeBytes,
         release.Channel);
 
+    // Summarize across the filtered history, independently of the visible page. Each
+    // Client contributes one result, even when a failed installation was retried.
+    private static async Task<ClientRolloutDto[]> RolloutAsync(OrchestratorDbContext db,
+        IQueryable<ClientUpdateAttemptRecord> matching, CancellationToken ct)
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddHours(-24);
+        var latest = matching.Where(a => a.UpdatedAtUtc >= cutoff && a.RetiredAtUtc == null)
+            .GroupBy(a => new { a.TenantId, a.AgentId })
+            .Select(group => group.Max(a => a.Id));
+        var counts = db.ClientUpdateAttempts.AsNoTracking().Where(a => latest.Contains(a.Id))
+            .GroupBy(a => a.TenantId)
+            .Select(group => new
+            {
+                TenantId = group.Key,
+                Total = group.Count(),
+                Accepted = group.Count(a => a.State == ClientUpdateAttemptState.Accepted && a.ReconciliationState == null),
+                Updating = group.Count(a => a.State == ClientUpdateAttemptState.Claimed ||
+                    a.State == ClientUpdateAttemptState.Downloading || a.State == ClientUpdateAttemptState.Staged ||
+                    a.State == ClientUpdateAttemptState.Activating || a.State == ClientUpdateAttemptState.GatewayReadmitted),
+                LastChange = group.Max(a => a.UpdatedAtUtc)
+            });
+        return await (from row in counts
+                      join tenant in db.Tenants.AsNoTracking() on row.TenantId equals tenant.Id into tenants
+                      from tenant in tenants.DefaultIfEmpty()
+                      orderby row.Updating descending, row.LastChange descending, row.TenantId
+                      select new ClientRolloutDto(row.TenantId, tenant.Name, row.Accepted, row.Updating,
+                          row.Total - row.Accepted - row.Updating, row.LastChange)).ToArrayAsync(ct);
+    }
+
     private static IQueryable<ClientUpdateHistoryRow> BuildHistoryQuery(
         OrchestratorDbContext db,
         string? search,
@@ -380,7 +413,8 @@ public static class ClientUpdatesEndpoints
         int? releaseId,
         string? runtimeId,
         int? tenantId,
-        string? version)
+        string? version,
+        out IQueryable<ClientUpdateAttemptRecord> matching)
     {
         IQueryable<ClientUpdateAttemptRecord> attempts = db.ClientUpdateAttempts.AsNoTracking();
         if (status.HasValue)
@@ -440,6 +474,7 @@ public static class ClientUpdatesEndpoints
                     (row.Tenant != null && EF.Functions.Like(row.Tenant.Name.ToUpper(), like.ToUpper(), "\\")));
         }
 
+        matching = string.IsNullOrWhiteSpace(search) ? attempts : query.Select(row => row.Attempt);
         return query
             .OrderByDescending(row => row.Attempt.UpdatedAtUtc)
             .ThenByDescending(row => row.Attempt.PublicId)
@@ -637,7 +672,11 @@ public sealed record ClientUpdateHistoryItemDto(Guid AttemptId, int ReleaseId, s
     DateTimeOffset? SuspendedAtUtc = null, string? SuspensionReason = null, long PolicyRevision = 0,
     DateTimeOffset? ResumedAtUtc = null, string? ResumedBy = null,
     DateTimeOffset? RetiredAtUtc = null, string? RetiredBy = null, string? RetirementReason = null);
-public sealed record ClientUpdateHistoryPageDto(IReadOnlyList<ClientUpdateHistoryItemDto> Items, int Total, int Page, int PageSize);
+public sealed record ClientRolloutDto(int TenantId, string? TenantName, int Accepted, int Updating, int Attention, DateTimeOffset LastChange);
+public sealed record ClientUpdateHistoryPageDto(IReadOnlyList<ClientUpdateHistoryItemDto> Items, int Total, int Page, int PageSize)
+{
+    public ClientRolloutDto[]? Rollout { get; init; }
+}
 public sealed record ClientUpdateReleasePageDto(IReadOnlyList<ClientUpdateReleaseDto> Items, int Total, int Page, int PageSize);
 public sealed record ClientUpdateAttemptDiagnosticDto(Guid AttemptId, int ReleaseId, int TenantId, Guid AgentId,
     string FromVersion, string TargetVersion, string RuntimeId, string State, string? FailureCode, string? Message,

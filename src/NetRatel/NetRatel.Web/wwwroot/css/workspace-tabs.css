@@ -1,0 +1,17 @@
+/* Keep tab metrics stable when switching panels, including nested MudTabs. */
+.workspace-sr-only {
+    position:absolute; width:1px; height:1px; overflow:hidden;
+    clip-path:inset(50%); white-space:nowrap; padding:0; margin:-1px;
+}
+.mud-tabs .mud-tabs-tabbar .mud-tab {
+    font-size:.875rem; line-height:1.5; font-weight:600;
+    letter-spacing:normal; text-transform:none; padding:.375rem .75rem;
+    min-height:36px;
+}
+.mud-tabs .mud-tabs-tabbar .mud-tab:focus-visible {
+    outline:2px solid var(--mud-palette-primary); outline-offset:-2px;
+}
+.mud-tabs .mud-tabs-tabbar .mud-tabs-tabbar-inner { min-height:36px; }
+@media(pointer:coarse) {
+    .mud-tabs .mud-tabs-tabbar .mud-tab { min-height:42px; }
+}

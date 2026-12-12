@@ -431,7 +431,7 @@ public class ClientArtifactsService : IClientArtifactsService
         try
         {
             return await _uploads.Http.GetFromJsonAsync<ClientUpdateHistoryPageModel>(
-                       $"/api/v1/client-updates/history?{string.Join('&', query)}", ct)
+                       $"/api/v1/client-updates/history?overview=true&{string.Join('&', query)}", ct)
                    ?? new ClientUpdateHistoryPageModel();
         }
         catch (HttpRequestException ex)
@@ -845,8 +845,14 @@ public sealed class ClientUpdateAttemptModel
     public DateTimeOffset UpdatedAt { get; set; }
 }
 
+public sealed record ClientRolloutModel(int TenantId, string? TenantName, int Accepted, int Updating, int Attention, DateTimeOffset LastChange)
+{
+    public int Total => Accepted + Updating + Attention;
+}
+
 public sealed class ClientUpdateHistoryPageModel
 {
+    public ClientRolloutModel[]? Rollout { get; set; }
     public List<ClientUpdateHistoryItemModel> Items { get; set; } = [];
     public int Total { get; set; }
     public int Page { get; set; }

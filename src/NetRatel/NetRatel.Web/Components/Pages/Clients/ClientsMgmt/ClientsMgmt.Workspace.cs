@@ -174,7 +174,7 @@ public partial class ClientsMgmt
     }
     private async Task InspectCleanupAttemptAsync(string version, ClientReleaseDeletionBlockerModel blocker)
     {
-        CloseCleanupDialog(); _attemptVersion = version; _attemptTenantId = blocker.TenantId;
+        CloseCleanupDialog(); _showHistory = true; _attemptVersion = version; _attemptTenantId = blocker.TenantId;
         await OnTabChanged(ActivityTab);
     }
 }
