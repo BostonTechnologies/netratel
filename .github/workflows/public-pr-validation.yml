@@ -92,6 +92,8 @@ jobs:
     name: .NET build and tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      receipt_id: ${{ steps.receipts.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
@@ -106,6 +108,7 @@ jobs:
       - name: Run fast regressions (Core, Components)
         run: bash tools/ci/run-fast-regressions.sh TestResults/fast core-components
       - name: Retain fast regression receipts
+        id: receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -118,6 +121,8 @@ jobs:
     name: API and PostgreSQL regressions
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      receipt_id: ${{ steps.receipts.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
@@ -132,6 +137,7 @@ jobs:
       - name: Run fast regressions (API)
         run: bash tools/ci/run-fast-regressions.sh TestResults/fast api
       - name: Retain fast regression receipts
+        id: receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -152,19 +158,26 @@ jobs:
           CONTRACTS_RESULT: ${{ needs.contracts.result }}
           DOTNET_RESULT: ${{ needs.dotnet.result }}
           API_RESULT: ${{ needs.api.result }}
+          DOTNET_RECEIPT: ${{ needs.dotnet.outputs.receipt_id }}
+          API_RECEIPT: ${{ needs.api.outputs.receipt_id }}
         run: |
           [[ "$DISCLOSURE_RESULT" == success ]]
           [[ "$CONTRACTS_RESULT" == success ]]
           [[ "$DOTNET_RESULT" == success ]]
           [[ "$API_RESULT" == success ]]
+          # A partial rerun can leave a same-named report from the cancelled attempt.
+          [[ "$DOTNET_RECEIPT" =~ ^[1-9][0-9]*$ && "$API_RECEIPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$DOTNET_RECEIPT" != "$API_RECEIPT" ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dotnet-test-results
+          artifact-ids: ${{ needs.dotnet.outputs.receipt_id }}
+          merge-multiple: true
           path: TestResults/dotnet
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: api-test-results
+          artifact-ids: ${{ needs.api.outputs.receipt_id }}
+          merge-multiple: true
           path: TestResults/api
       - name: Require complete disjoint Core coverage
         run: >-

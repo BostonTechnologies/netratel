@@ -914,6 +914,12 @@ class MtpCiRunnerSelectionTests(unittest.TestCase):
         self.assertIn("API_RESULT: ${{ needs.api.result }}", jobs["pr-validation"])
         self.assertIn('[[ "$API_RESULT" == success ]]', jobs["pr-validation"])
         self.assertEqual(2, jobs["pr-validation"].count("uses: actions/download-artifact@"))
+        for job in ("dotnet", "api"):
+            self.assertIn("id: receipts", jobs[job])
+            self.assertIn("receipt_id: ${{ steps.receipts.outputs.artifact-id }}", jobs[job])
+            self.assertIn("artifact-ids: ${{ needs." + job + ".outputs.receipt_id }}", jobs["pr-validation"])
+            self.assertNotIn("name: " + job + "-test-results", jobs["pr-validation"])
+        self.assertIn('[[ "$DOTNET_RECEIPT" != "$API_RECEIPT" ]]', jobs["pr-validation"])
         for argument in ("--discovery TestResults/dotnet/core-discovery.json",
                          "--api-discovery TestResults/api/core-discovery.json",
                          "--infrastructure TestResults/dotnet/fast-NetRatel.Tests.Infrastructure.trx",
