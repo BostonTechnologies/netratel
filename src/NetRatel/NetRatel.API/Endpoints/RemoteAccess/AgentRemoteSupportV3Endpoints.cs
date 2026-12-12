@@ -118,6 +118,7 @@ internal static class AgentRemoteSupportV3Endpoints
             CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login),
             CanSignInToWindows = windows.Blocker is null,
             WindowsCredentials = windows.Credentials,
+            WindowsProfilesUnavailable = windows.ProfilesUnavailable,
             LocalReauthentication = login.UsesLocalSignIn,
             CanRequestManagedStepUp = (canManagePolicy || managedBlocker == RemoteSupportV3Readiness.ManagedStepUpRequired ||
                 windows.Blocker == RemoteSupportV3Readiness.ManagedStepUpRequired) && !admission.HasManagedStepUp(login) &&

@@ -7,6 +7,7 @@ internal static class RemoteSupportV3Diagnostics
 {
     private static readonly Meter Meter = new("NetRatel");
 
+    public static readonly Histogram<double> WindowsDuration = Meter.CreateHistogram<double>("netratel.remote_support.v3.windows_duration", "s");
     public static readonly ActivitySource Activity = new("NetRatel");
     public static readonly UpDownCounter<long> ActiveViews = Meter.CreateUpDownCounter<long>("netratel.remote_support.v3.active_views");
     public static readonly Counter<long> Lifecycle = Meter.CreateCounter<long>("netratel.remote_support.v3.lifecycle");

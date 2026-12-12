@@ -88,7 +88,11 @@ public sealed partial class RemoteSupportLifecycleStore
             case "administrator_stop" when administrator is not null:
             case "stopped" when actor is not null:
             case "disconnected" or "authorization_revoked" or "gateway_unavailable" or "authentication_failed"
-                or "certificate_unavailable" when connection.HasValue && row.V3RouteOwner == connection:
+                or "certificate_unavailable" or "listener_tls_failed" or "nla_negotiation_failed" or "invalid_credentials"
+                or "windows_access_denied" or "rdp_unavailable" or "windows_session_conflict" or "windows_timeout"
+                or "windows_disconnected" or "transport_interrupted" or "provider_failure" or "tunnel_unavailable"
+                or "lease_lost" or "session_expired" or "profile_unavailable" or "startup_timeout" or "provider_input_timeout"
+                when connection.HasValue && row.V3RouteOwner == connection:
                 row.State = "Ended";
                 row.TerminalAtUtc = now;
                 row.TerminalReasonCode = transition;

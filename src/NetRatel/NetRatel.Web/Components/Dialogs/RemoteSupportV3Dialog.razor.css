@@ -451,3 +451,31 @@
     color: inherit;
 }
 .windows-auth:not([hidden]) + .windows-display { display: none; }
+
+.support-verify {
+    display: grid;
+    gap: .55rem;
+    padding: 1rem;
+    border-inline-start: .25rem solid var(--mud-palette-primary);
+    background: var(--mud-palette-action-default-hover);
+    border-radius: var(--mud-default-borderradius);
+}
+
+.support-viewer:has(.windows-display) {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.support-viewer:has(.windows-display) .support-tool { gap: .3rem; }
+.windows-display[hidden], .windows-telemetry[hidden] { display: none; }
+.windows-display { min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.support-viewer:is(:fullscreen, .support-workspace-expanded) .windows-display { height: 100%; }
+.windows-telemetry { font-size: .85rem; overflow-wrap: anywhere; }
+.windows-telemetry .support-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+    margin-bottom: .55rem;
+}
+.windows-telemetry .support-metrics > div {
+    background: var(--mud-palette-background);
+    padding: .6rem .75rem;
+    border-radius: var(--mud-default-borderradius);
+}

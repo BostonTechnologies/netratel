@@ -19,6 +19,16 @@ internal sealed class RemoteSupportV3ControlWriter(
             RpcException { StatusCode: StatusCode.PermissionDenied, Status.Detail:
                 "tenant_disabled" or "invalid_viewer_origin" or "unsupported_topology" });
 
+    internal static async Task<bool> WaitForRdpSlotAsync(Task previous, CancellationToken ct)
+    {
+        try
+        {
+            await previous.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException) when (!previous.IsCompleted) { return false; }
+    }
+
     public async Task SendAsync(RemoteSupportV3AgentControl frame, CancellationToken operationToken)
     {
         await _writer.WaitAsync(operationToken).ConfigureAwait(false);

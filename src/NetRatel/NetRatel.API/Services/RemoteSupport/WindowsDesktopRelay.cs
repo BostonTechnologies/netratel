@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.API.Services.Secrets;
 using NetRatel.Application.RemoteSupport;
+using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.API.Services.RemoteSupport;
@@ -26,7 +27,8 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, edge.Token);
         var outcome = "authorization_revoked";
         WebSocket? socket = null;
-        Task? monitor = null;
+        Task<string?>? monitor = null;
+        var started = clock.GetTimestamp();
         try
         {
             Deadline(row, lifetime);
@@ -42,16 +44,30 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
         }
         catch (Exception error) when (!ct.IsCancellationRequested)
         {
-            outcome = lifetime.IsCancellationRequested ? "authorization_revoked" :
-                error is EndOfStreamException or WebSocketException ? "disconnected" : "gateway_unavailable";
-            log.LogInformation("Managed Remote Access stopped ({FailureType}).", error.GetType().Name);
+            outcome = error switch
+            {
+                ExecutionAccountException or SecretProviderException => "profile_unavailable",
+                _ when edge.Token.IsCancellationRequested => "tunnel_unavailable",
+                _ when lifetime.IsCancellationRequested => "lease_lost",
+                OperationCanceledException => "startup_timeout",
+                WebSocketException => "transport_interrupted",
+                EndOfStreamException => "disconnected",
+                _ => "gateway_unavailable"
+            };
+            log.LogInformation("Windows session {SessionId} failed ({FailureType}).", row.Id, error.GetType().Name);
         }
         finally
         {
-            if (ct.IsCancellationRequested) outcome = "disconnected";
             await lifetime.CancelAsync();
-            if (monitor is not null) await monitor;
-            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            if (monitor is not null && await monitor is { } reason) outcome = reason;
+            if (ct.IsCancellationRequested) outcome = "transport_interrupted";
+            else if (edge.Token.IsCancellationRequested) outcome = "tunnel_unavailable";
+            else if (row.ExpiresAtUtc <= clock.GetUtcNow()) outcome = "session_expired";
+            RemoteSupportV3Diagnostics.WindowsDuration.Record(clock.GetElapsedTime(started).TotalSeconds,
+                new KeyValuePair<string, object?>("outcome", outcome));
+            log.LogInformation("Windows session {SessionId} ended {Outcome} after {ElapsedMs} ms.",
+                row.Id, outcome, (long)clock.GetElapsedTime(started).TotalMilliseconds);
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(1));
             try
             {
                 if (socket is { State: WebSocketState.Open or WebSocketState.CloseReceived })
@@ -62,7 +78,9 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
                 log.LogDebug("Managed desktop socket closed during cleanup.");
             }
             finally { socket?.Dispose(); }
-            await ChangeAsync(key, login, owner, outcome, cleanup.Token);
+            // A stalled browser close must not spend the database cleanup budget.
+            using var release = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            await ChangeAsync(key, login, owner, outcome, release.Token);
         }
     }
 
@@ -96,10 +114,17 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
         listener.Stop();
         client.NoDelay = true;
         using var rdp = client.GetStream();
-        var relay = tunnels.RelayAsync(edge, row.Id, rdp, rdp, lifetime.Token);
+        var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var relay = tunnels.RelayAsync(edge, row.Id, rdp, rdp, lifetime.Token, _ =>
+        {
+            attached.TrySetResult();
+            log.LogInformation("Windows session {SessionId} Client tunnel ready.", row.Id);
+            return Task.CompletedTask;
+        });
         var input = GuacamoleSession.InputAsync(socket, stream, lifetime.Token);
         var output = GuacamoleSession.DisplayAsync(reader, socket, () =>
         {
+            log.LogInformation("Windows session {SessionId} first provider image.", row.Id);
             displayed.TrySetResult();
             return Task.CompletedTask;
         }, lifetime.Token);
@@ -112,12 +137,12 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
                 client.Close();
                 await Task.WhenAny(output, Task.Delay(TimeSpan.FromSeconds(1), ct));
             }
-            if (!output.IsCompletedSuccessfully)
-            {
-                await first;
-                return "disconnected";
-            }
-            var result = await output;
+            ct.ThrowIfCancellationRequested();
+            var result = first == relay && !attached.Task.IsCompleted ? "tunnel_unavailable" :
+                output.IsCompletedSuccessfully ? await output :
+                first == relay || output.Exception?.GetBaseException() is WebSocketException ? "transport_interrupted" :
+                first == output ? "provider_failure" :
+                socket.State == WebSocketState.CloseReceived ? "disconnected" : "transport_interrupted";
             // Cancelling the pending input read aborts the socket, so send the reason first.
             if (socket.State == WebSocketState.Open)
             {
@@ -140,7 +165,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
         }
     }
 
-    private async Task MonitorAsync(RemoteSupportSessionRecord row, RemoteSupportSessionKey key, RemoteSupportV3Login login,
+    private async Task<string?> MonitorAsync(RemoteSupportSessionRecord row, RemoteSupportSessionKey key, RemoteSupportV3Login login,
         Guid owner, RemoteSupportV3ControlEdge edge, CancellationTokenSource lifetime, Task displayed)
     {
         try
@@ -148,17 +173,20 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3), clock);
             while (await timer.WaitForNextTickAsync(lifetime.Token))
             {
-                if (!await access.CurrentAsync(row, login, edge, false, lifetime.Token)) break;
+                if (!await access.CurrentAsync(row, login, edge, false, lifetime.Token)) return "authorization_revoked";
                 var operation = displayed.IsCompleted && row.State == "Connecting" ? "connected" : "renew";
                 var next = await ChangeAsync(key, login, owner, operation, lifetime.Token);
-                if (next is null) break;
+                if (next is null) return "lease_lost";
                 row = next;
                 Deadline(row, lifetime);
             }
+            return null;
         }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return null; }
         catch (Exception error)
         {
-            if (!lifetime.IsCancellationRequested) log.LogWarning("Windows access lease failed ({FailureType}).", error.GetType().Name);
+            log.LogWarning("Windows session {SessionId} lease failed ({FailureType}).", row.Id, error.GetType().Name);
+            return "lease_lost";
         }
         finally { await lifetime.CancelAsync(); }
     }
