@@ -22,7 +22,7 @@ internal static class RemoteSupportV3GatewayAdmission
             throw new RpcException(new(StatusCode.InvalidArgument, "Invalid Remote Support presence envelope."));
 
         var client = new ClientKey(identity.TenantId, identity.AgentId);
-        if (await admission.GatewayPolicyBlockerAsync(client, hello.ManagedDesktop, context.CancellationToken).ConfigureAwait(false) is { } blocker)
+        if (await admission.GatewayPolicyBlockerAsync(client, hello.ManagedDesktop || hello.BrowserRdp, context.CancellationToken).ConfigureAwait(false) is { } blocker)
         {
             admission.LogBlocker(client, blocker);
             throw new RpcException(new(StatusCode.PermissionDenied, blocker));
@@ -66,7 +66,8 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
         RemoteSupportV3EdgeLocation? location, CancellationTokenSource lease)
     {
         using var edge = runtime.RegisterAgent(client, agent, lease.Token,
-            input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture, input.Current.Hello.ManagedDesktop) ??
+            input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture, input.Current.Hello.ManagedDesktop,
+            input.Current.Hello.BrowserRdp, input.Current.Hello.RdpCertificateSha256) ??
             throw new RpcException(new(StatusCode.ResourceExhausted, "Remote Support control admission is unavailable."));
 
         logger.LogDebug("Remote Support V3 registered control connection {ConnectionId}, epoch {ConnectionEpoch}.",
@@ -107,7 +108,7 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
                     break;
                 }
                 var frame = input.Current;
-                if (await admission.GatewayPolicyBlockerAsync(client, edge.ManagedDesktop, edge.Token).ConfigureAwait(false) is { } blocker)
+                if (await admission.GatewayPolicyBlockerAsync(client, edge.ManagedDesktop || edge.BrowserRdp, edge.Token).ConfigureAwait(false) is { } blocker)
                     throw new RpcException(new(StatusCode.PermissionDenied, blocker));
                 if (frame.Status is { } status)
                 {

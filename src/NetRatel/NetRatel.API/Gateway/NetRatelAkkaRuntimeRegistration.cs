@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Grpc.AspNetCore.Server;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.API.Realtime;
 using NetRatel.API.Realtime.Operations;
 using NetRatel.API.Services;
@@ -56,11 +57,21 @@ public static class NetRatelAkkaRuntimeRegistration
         services.AddNetRatelClientServicesPersistence();
         services.TryAddSingleton<RemoteSupportV3Admission>();
         services.TryAddSingleton<RemoteSupportV3Runtime>();
+        services.TryAddSingleton<RemoteSupportV3RdpTunnels>();
+        services.TryAddSingleton<BrowserRdpHost>();
+        services.AddHostedService(sp => sp.GetRequiredService<BrowserRdpHost>());
+        services.TryAddSingleton<WindowsAccess>();
+        services.TryAddSingleton<WindowsDesktopRelay>();
         services.TryAddSingleton<RemoteSupportV3Relay>();
         services.TryAddSingleton<RemoteSupportV3ControlRelay>();
         services.AddNetRatelAkkaActors(
             configuration[$"{NetRatelAkkaOptions.SectionName}:ActorSystemName"] ?? "NetRatel");
         services.AddGrpc();
+        services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3RdpGatewayService>>().Configure(grpc =>
+        {
+            grpc.MaxReceiveMessageSize = RemoteSupportV3RdpStream.MaximumMessageBytes;
+            grpc.MaxSendMessageSize = RemoteSupportV3RdpStream.MaximumMessageBytes;
+        });
         services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3ControlGatewayService>>().Configure(grpc =>
         {
             grpc.MaxReceiveMessageSize = RemoteSupportV3Protocol.MaximumControlBytes;
@@ -223,6 +234,8 @@ public static class NetRatelAkkaRuntimeRegistration
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
         endpoints.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true));
+        endpoints.MapGrpcService<AgentRemoteSupportV3RdpGatewayService>().RequireAuthorization("AgentGatewayAccess")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
         endpoints.MapGrpcService<AgentTerminalGatewayService>().RequireAuthorization("AgentGatewayAccess");
 
         return endpoints;

@@ -71,10 +71,16 @@ internal static class RemoteSupportSessionAdministrationEndpoints
             return Results.Forbid();
         if (request.RequestId == Guid.Empty) return Results.BadRequest(new { code = "invalid_request" });
         var row = await ForTenant(db, tenantId).Where(row => row.Id == sessionId)
-            .Select(row => new { row.AgentId, row.TerminalAtUtc }).SingleOrDefaultAsync(ct).ConfigureAwait(false);
+            .Select(row => new { row.AgentId, row.TerminalAtUtc, row.TargetKind }).SingleOrDefaultAsync(ct).ConfigureAwait(false);
         if (row is null) return Results.NotFound();
         if (row.TerminalAtUtc is not null) return Results.NoContent();
         var key = new RemoteSupportSessionKey(tenantId, row.AgentId, sessionId);
+        if (row.TargetKind == RemoteSupportLifecycleStore.WindowsTarget)
+        {
+            await RemoteSupportLifecycleStore.ChangeWindowsAsync(db, key, null, null,
+                "administrator_stop", ct, login.Operator.Subject);
+            return Results.NoContent();
+        }
         var result = await authority.ChangeAsync(new TerminateRemoteSupportV3(key, request.RequestId, login.Operator.Subject), ct)
             .ConfigureAwait(false);
         if (result is { Disposition: RemoteSupportV3Disposition.Applied or RemoteSupportV3Disposition.Duplicate, Session.IsTerminal: true })

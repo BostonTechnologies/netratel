@@ -64,7 +64,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
         if (now >= candidate.ConsentDeadlineUtc) return new(RemoteSupportV3Disposition.Rejected);
 
         // An expired route can be reacquired while the same session is recoverable.
-        var active = await ActiveV3Reservations(db, now)
+        var active = await ActiveV3Reservations(db, now).Where(row => row.TargetKind != WindowsTarget)
             .Select(row => row.TenantId)
             .Take(RemoteSupportV3Session.MaximumActiveSessions)
             .ToArrayAsync(cancellationToken).ConfigureAwait(false);
@@ -125,7 +125,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
 
     public static IQueryable<RemoteSupportSessionRecord> ActiveV3Reservations(OrchestratorDbContext db, DateTimeOffset now) =>
         db.RemoteSupportSessions.AsNoTracking().Where(row => row.ContractVersion == RemoteSupportV3Session.ContractVersion &&
-            row.TerminalAtUtc == null && row.ExpiresAtUtc > now &&
+            row.TerminalAtUtc == null && row.ExpiresAtUtc > now && (row.TargetKind != WindowsTarget || row.V3RouteExpiresAtUtc > now) &&
             (row.V3ReconnectDeadlineUtc == null || row.V3ReconnectDeadlineUtc > now) &&
             (row.State != nameof(RemoteSupportV3State.AwaitingConsent) || row.V3ConsentDeadlineUtc > now) &&
             (row.State != nameof(RemoteSupportV3State.Preparing) ||
@@ -158,7 +158,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
                 AND "AgentId" = {key.AgentId} AND "ContractVersion" = {RemoteSupportV3Session.ContractVersion}
             FOR UPDATE
             """).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        if (row is null)
+        if (row is null || row.TargetKind == WindowsTarget)
             return new(RemoteSupportV3Disposition.Missing);
         if (IsRetainedAuditOnly(row) || row.LifecycleRevision != commit.Before.Revision ||
             (commit.ApplyBeforeUtc is { } deadline &&
@@ -220,7 +220,7 @@ public sealed partial class RemoteSupportLifecycleStore : IRemoteSupportV3Policy
 
     private static IQueryable<RemoteSupportSessionRecord> V3Rows(OrchestratorDbContext db, RemoteSupportSessionKey key) =>
         db.RemoteSupportSessions.Where(row => row.Id == key.RemoteSupportSessionId && row.TenantId == key.TenantId &&
-            row.AgentId == key.AgentId && row.ContractVersion == RemoteSupportV3Session.ContractVersion);
+            row.AgentId == key.AgentId && row.TargetKind != WindowsTarget && row.ContractVersion == RemoteSupportV3Session.ContractVersion);
 
     private static bool IsRetainedAuditOnly(RemoteSupportSessionRecord row) =>
         row.TerminalAtUtc.HasValue && row.V3RequestReason is null;

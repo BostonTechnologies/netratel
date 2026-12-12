@@ -35,12 +35,12 @@ internal static class AgentRemoteSupportV3Endpoints
             .Produces<RemoteSupportV3Availability>();
         group.MapGet("/inventory", GetInventoryAsync)
             .WithSummary("List eligible Windows desktops for attended support")
-            .WithDescription("Reports attended readiness and the entitled dedicated managed desktop for the specified tenant and Client. Requires human remote-support.access authority. Managed desktop access also requires a current explicit enrollment, recent MFA and a separate permission.")
+            .WithDescription("Reports attended readiness and the entitled dedicated managed desktop for the specified tenant and Client. Requires human remote-support.access authority. Includes Windows sign-in readiness and authorized credential metadata. Managed modes require recent authentication and separate grants.")
             .Produces<RemoteSupportV3InventoryResponse>();
         group.MapGet("/history", GetHistoryAsync).Produces<RemoteSupportV3HistoryEntry[]>();
         group.MapPost("/sessions", OpenAsync).WithMetadata(new RequestSizeLimitAttribute(4096))
             .WithSummary("Request a Remote Support view")
-            .WithDescription("Starts an attended consent request or opens the exact dedicated managed desktop approved for the tenant and Client. Managed desktop requires a current enrollment, recent MFA and separate operator permission.")
+            .WithDescription("Starts attended consent, opens an enrolled dedicated desktop, or reserves a single browser Windows sign-in for a permitted tenant and Client. Managed modes require recent authentication and their own permissions. Saved credentials require profile use on that device.")
             .Produces<RemoteSupportV3SessionView>(StatusCodes.Status202Accepted);
         group.MapGet("/sessions/{sessionId:guid}", GetAsync)
             .WithSummary("Get attended support status")
@@ -104,6 +104,8 @@ internal static class AgentRemoteSupportV3Endpoints
         var canManagePolicy = (await authorization.AuthorizeAsync(login.Principal, "InstanceAdministrator").ConfigureAwait(false)).Succeeded;
         var (managedDesktop, managedBlocker, canControl) = await GetManagedDesktopReadinessAsync(client, login, admission, edge, reason,
             canManagePolicy, reserved, clock, ct).ConfigureAwait(false);
+        var windows = await ActivatorUtilities.GetServiceOrCreateInstance<WindowsAccess>(http.RequestServices)
+            .CheckAsync(client, login, canManagePolicy, reason, ct);
         return Results.Ok(response with
         {
             ClientVersion = clientVersion,
@@ -113,13 +115,19 @@ internal static class AgentRemoteSupportV3Endpoints
             ManagedDesktopLogonFingerprint = managedDesktop?.LogonFingerprint,
             ManagedDesktopControlAuthorized = canControl,
             CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login),
-            CanRequestManagedStepUp = (canManagePolicy || managedBlocker == RemoteSupportV3Readiness.ManagedStepUpRequired) &&
-                !admission.HasManagedStepUp(login) && login.Principal.Identities.Any(identity =>
-                    identity.IsAuthenticated && identity.AuthenticationType == "Oidc"),
+            CanSignInToWindows = windows.Blocker is null,
+            WindowsCredentials = windows.Credentials,
+            LocalReauthentication = login.UsesLocalSignIn,
+            CanRequestManagedStepUp = (canManagePolicy || managedBlocker == RemoteSupportV3Readiness.ManagedStepUpRequired ||
+                windows.Blocker == RemoteSupportV3Readiness.ManagedStepUpRequired) && !admission.HasManagedStepUp(login) &&
+                (login.UsesLocalSignIn || login.Principal.Identities.Any(identity =>
+                    identity.IsAuthenticated && identity.AuthenticationType == "Oidc")),
+            ManagedSignInHostStatus = canManagePolicy
+                ? await ReadManagedSignInHostStatusAsync(client, admission, ct).ConfigureAwait(false) : null,
             UnavailableModes = [
                 ..(managedBlocker is null ? [] : new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedDesktop, managedBlocker) }),
-                ..(canManagePolicy ? new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
-                    RemoteSupportV3Readiness.ManagedSignInProviderUnavailable) } : [])
+                ..(windows.Discover && windows.Blocker is { } blocked
+                    ? new[] { new RemoteSupportV3UnavailableMode(RemoteSupportV3AccessMode.ManagedWindowsSignIn, blocked) } : [])
             ]
         });
     }
@@ -158,6 +166,14 @@ internal static class AgentRemoteSupportV3Endpoints
         return (target, null, canControl);
     }
 
+    private static async Task<string?> ReadManagedSignInHostStatusAsync(ClientKey client, RemoteSupportV3Admission admission,
+        CancellationToken ct)
+    {
+        var presence = await admission.GetPresenceAsync(client, ct).ConfigureAwait(false);
+        return presence.IsAuthoritative && presence.Status == ClientPresenceStatus.Online
+            ? RemoteSupportV3ManagedSignInHostStatus.Read(presence.Capabilities) : null;
+    }
+
     private static async Task<IResult> OpenAsync(int tenantId, Guid agentId, RemoteSupportV3OpenRequest request, HttpContext http,
         RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
     {
@@ -167,14 +183,33 @@ internal static class AgentRemoteSupportV3Endpoints
         if (login is null) return Results.Forbid();
         if (!await admission.IsAuthorizedAsync(login, client, ct).ConfigureAwait(false)) return Results.Forbid();
 
-        if (request.RequestId == Guid.Empty || request.ViewerInstance == Guid.Empty || request.WindowsSessionId <= 0 || request.InventoryGeneration <= 0 ||
+        if (request.RequestId == Guid.Empty || request.ViewerInstance == Guid.Empty ||
             !RemoteSupportV3Protocol.ValidText(request.Reason, RemoteSupportV3Protocol.MaximumReasonLength))
             return Failure("invalid_request", StatusCodes.Status400BadRequest);
 
         if (!Enum.IsDefined(request.AccessMode))
             return Failure("invalid_request", StatusCodes.Status400BadRequest);
         if (request.AccessMode == RemoteSupportV3AccessMode.ManagedWindowsSignIn)
-            return Failure(RemoteSupportV3Readiness.ManagedSignInProviderUnavailable, StatusCodes.Status409Conflict);
+        {
+            if (request.WindowsSessionId != 0 || request.InventoryGeneration != 0 || request.ExpectedLogonFingerprint is not null)
+                return Failure("invalid_request", StatusCodes.Status400BadRequest);
+            var (owner, unavailable, _) = await FindReadyEdgeAsync(client, http, admission, runtime, ct, managedDesktop: true);
+            var windows = http.RequestServices.GetRequiredService<WindowsAccess>();
+            var check = await windows.CheckAsync(client, login, false, unavailable, ct);
+            if (!check.Discover || !WindowsAccess.Eligible(check, request.WindowsProfileId, request.WindowsProfileRevision))
+                return Results.Forbid();
+            if (owner is null || check.Blocker is not null)
+                return Failure(check.Blocker ?? "client_offline", StatusCodes.Status409Conflict);
+            var policy = await admission.ReadPolicyAsync(client, ct);
+            var row = await RemoteSupportLifecycleStore.ReserveWindowsAsync(
+                http.RequestServices.GetRequiredService<OrchestratorDbContext>(), client, owner.Agent, login.Operator,
+                request, login.ExpiresAtUtc, policy.Lifetime, ct);
+            if (row is null) return Failure("support_capacity", StatusCodes.Status409Conflict);
+            return Results.Accepted($"{RemoteSupportV3Protocol.AgentPath(tenantId, agentId)}/sessions/{row.Id:D}", WindowsAccess.View(row));
+        }
+        if (request.WindowsSessionId <= 0 || request.InventoryGeneration <= 0 ||
+            request.WindowsProfileId.HasValue || request.WindowsProfileRevision.HasValue)
+            return Failure("invalid_request", StatusCodes.Status400BadRequest);
 
         var (edge, reason, _) = await FindReadyEdgeAsync(client, http, admission, runtime, ct,
             managedDesktop: request.AccessMode == RemoteSupportV3AccessMode.ManagedDesktop).ConfigureAwait(false);
@@ -230,6 +265,10 @@ internal static class AgentRemoteSupportV3Endpoints
         var login = await ReadAuthorizedAsync(http, new(tenantId, agentId), admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
 
+        var windows = await RemoteSupportLifecycleStore.WindowsRows(http.RequestServices.GetRequiredService<OrchestratorDbContext>())
+            .AsNoTracking().SingleOrDefaultAsync(r => r.TenantId == tenantId && r.AgentId == agentId && r.Id == sessionId &&
+                r.InitiatingOperatorId == login.Operator.Subject && r.V3OperatorLoginSession == login.Operator.LoginSession, ct);
+        if (windows is not null) return Results.Ok(WindowsAccess.View(windows));
         var session = await authority.GetAsync(new(tenantId, agentId, sessionId), login.Operator, ct).ConfigureAwait(false);
         return session is null ? Results.NotFound() : Results.Ok(
             await GetStatusAsync(session, http, admission, runtime, login, ct).ConfigureAwait(false));
@@ -364,6 +403,14 @@ internal static class AgentRemoteSupportV3Endpoints
         if (login is null) return Results.Forbid();
 
         var key = new RemoteSupportSessionKey(tenantId, agentId, sessionId);
+        var db = http.RequestServices.GetRequiredService<OrchestratorDbContext>();
+        if (await RemoteSupportLifecycleStore.WindowsRows(db).AnyAsync(r => r.Id == sessionId && r.AgentId == agentId &&
+            r.TenantId == tenantId && r.InitiatingOperatorId == login.Operator.Subject &&
+            r.V3OperatorLoginSession == login.Operator.LoginSession, ct))
+        {
+            await RemoteSupportLifecycleStore.ChangeWindowsAsync(db, key, login.Operator, null, "stopped", ct);
+            return Results.NoContent();
+        }
         var view = runtime.FindView(key);
         if (view?.Session.Operator == login.Operator) view.Cancel();
         var result = await authority.ChangeAsync(new StopRemoteSupportV3(key, Guid.NewGuid(), login.Operator), ct).ConfigureAwait(false);
@@ -387,6 +434,17 @@ internal static class AgentRemoteSupportV3Endpoints
         if (login is null)
         {
             http.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+        if (http.WebSockets.WebSocketRequestedProtocols.Contains("netratel.windows.v1", StringComparer.Ordinal))
+        {
+            if (runtime.FindAgent(client) is not { BrowserRdp: true } edge || !admission.HasManagedStepUp(login))
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            await http.RequestServices.GetRequiredService<WindowsDesktopRelay>().RunAsync(http,
+                new(tenantId, agentId, sessionId), login, edge, ct);
             return;
         }
         var view = runtime.FindView(new(tenantId, agentId, sessionId));

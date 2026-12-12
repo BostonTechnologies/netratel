@@ -23,6 +23,10 @@ namespace NetRatel.API.Services.RemoteSupport;
 
 internal sealed record RemoteSupportV3Login(RemoteSupportV3Operator Operator, ClaimsPrincipal Principal, DateTimeOffset ExpiresAtUtc)
 {
+    public bool UsesLocalSignIn => Principal.Identities.Any(identity =>
+        identity.IsAuthenticated && identity.AuthenticationType == LocalAuthenticationOptions.Scheme);
+    public long? LocalSignInTime { get; init; }
+
     public override string ToString() => nameof(RemoteSupportV3Login);
 }
 
@@ -99,7 +103,8 @@ internal sealed class RemoteSupportV3Admission(
         {
             var local = await http.AuthenticateAsync(LocalAuthenticationOptions.Scheme).ConfigureAwait(false);
             var cookieName = LocalAuthenticationOptions.FromConfiguration(configuration).CookieName;
-            if (!local.Succeeded || local.Properties?.ExpiresUtc is not { } expiration ||
+            if (!local.Succeeded || local.Principal?.FindFirstValue(ClaimTypes.NameIdentifier) != localSubject ||
+                local.Properties?.ExpiresUtc is not { } expiration ||
                 expiration <= clock.GetUtcNow() || !http.Request.Cookies.TryGetValue(cookieName, out var cookie) ||
                 string.IsNullOrWhiteSpace(cookie))
                 return null;
@@ -107,7 +112,11 @@ internal sealed class RemoteSupportV3Admission(
             // Store a digest of the authenticated session binding. This also binds
             // existing local login tickets issued before the V3 routes shipped.
             var loginSession = Hash(localSubject, cookie);
-            return new(new(localSubject, loginSession), principal, expiration);
+            return new(new(localSubject, loginSession), principal, expiration)
+            {
+                LocalSignInTime = long.TryParse(local.Properties.GetString(LocalAuthenticationOptions.InteractiveSignInTime),
+                    NumberStyles.None, CultureInfo.InvariantCulture, out var signInTime) ? signInTime : null
+            };
         }
 
         var oidc = principal.Identities.FirstOrDefault(identity => identity.IsAuthenticated && identity.AuthenticationType == "Oidc");
@@ -210,7 +219,14 @@ internal sealed class RemoteSupportV3Admission(
                 client.TenantId, resource, ct).ConfigureAwait(false));
     }
 
-    public bool HasManagedStepUp(RemoteSupportV3Login login) => OidcStepUp.HasRecentMfa(login.Principal, clock);
+    public bool HasManagedStepUp(RemoteSupportV3Login login)
+    {
+        if (!login.UsesLocalSignIn) return OidcStepUp.HasRecentMfa(login.Principal, clock);
+
+        var now = clock.GetUtcNow().ToUnixTimeSeconds();
+        // Sliding cookie renewal preserves the original interactive sign-in time.
+        return login.LocalSignInTime is { } signInTime && signInTime >= now - 300 && signInTime <= now;
+    }
 
     public async Task<bool> IsSessionAuthorizedAsync(RemoteSupportV3Login login, ClientKey client,
         RemoteSupportV3Session session, bool control, CancellationToken ct)

@@ -20,8 +20,12 @@ public sealed class JobRetentionPostgresTests(PostgreSqlPersistenceFixture fixtu
         await using var db = new OrchestratorDbContext(new DbContextOptionsBuilder<OrchestratorDbContext>().UseNpgsql(connection).Options);
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync("20261208064901_AddJobDetailedDescription", ct);
-        db.Tenants.AddRange(new Tenant { Id = 51, Name = "A" }, new Tenant { Id = 52, Name = "B" });
-        await db.SaveChangesAsync(ct);
+        // Seed the historical schema before applying the current model's additional columns.
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "Tenants" ("Id", "Name", "Domains", "AutoUpdate", "AutoUpdateChannel", "Version", "CreatedAtUtc", "UpdatedAtUtc")
+            VALUES (51, 'A', ARRAY[]::text[], false, 'stable', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                   (52, 'B', ARRAY[]::text[], false, 'stable', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """, ct);
         await migrator.MigrateAsync(cancellationToken: ct);
         var store = new JobRetentionStore(db, TimeProvider.System);
         var defaults = await store.ReadAsync(51, ct);

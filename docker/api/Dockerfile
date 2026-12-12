@@ -1,3 +1,7 @@
+FROM ubuntu:24.04 AS browser-rdp
+COPY docker/api/build-browser-rdp.sh /tmp/
+RUN sh /tmp/build-browser-rdp.sh
+
 # --- Base runtime image
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS base
 
@@ -14,7 +18,7 @@ RUN test "$(id -u "${APP_USER}")" = "${APP_UID}" \
 # Apply Ubuntu security fixes that can arrive between .NET base rebuilds.
 RUN apt-get update --error-on=any \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends --with-new-pkgs \
- && apt-get install -y --no-install-recommends libgssapi-krb5-2 \
+ && apt-get install -y --no-install-recommends libgssapi-krb5-2 libcairo2 libjpeg-turbo8 libpng16-16t64 libfreerdp-client3-3 libwinpr3-3 libuuid1 \
  && rm -rf /var/lib/apt/lists/*
 
 ENV NetRatel_KEYS_DIR=/var/netratel/keys \
@@ -86,6 +90,7 @@ ENTRYPOINT ["dotnet", "NetRatel.API.dll"]
 
 # --- Final (default production target)
 FROM base AS final
+COPY --from=browser-rdp /gateway/usr/ /usr/
 WORKDIR /app
 # If your Docker supports it, keep --chown; otherwise chown after COPY
 COPY --chown=${APP_USER}:${APP_USER} --from=publish /app/publish .

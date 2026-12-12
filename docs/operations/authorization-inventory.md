@@ -71,6 +71,12 @@ use their protocol-specific proofs. The Development system-token exchange
 also checks its environment and explicit enablement independently of route
 registration.
 
+The private Windows sign-in transport checks the configured HTTPS listener,
+the pinned gateway client certificate and a current one-use transport lease.
+The Client stream separately checks native Agent identity, current presence
+and the one-use attachment grant. Both connections close when authorization
+or Client presence ends.
+
 Global search reads eligible categories from current application capabilities.
 Each source checks its own grants, including script library access, scoped
 Clients, active and historical alerts, and tenant-level operations. Automation

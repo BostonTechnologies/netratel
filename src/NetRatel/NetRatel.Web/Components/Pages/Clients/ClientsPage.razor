@@ -6,6 +6,7 @@
 @using NetRatel.Web.Services.Clients
 @using NetRatel.Web.Components.Dialogs
 @using NetRatel.Web.Components.Shared.Navigation
+@using NetRatel.Web.Services.RemoteSupport
 
 @inject ClientPresentationService ClientPresentation
 @inject NavigationManager Navigation
@@ -159,11 +160,15 @@
     [SupplyParameterFromQuery(Name = "os")]
     public string? OperatingSystem { get; set; }
 
+    [SupplyParameterFromQuery(Name = "managedDesktop")]
+    public bool ResumeManagedDesktop { get; set; }
+
     private IReadOnlyList<ClientPresentationModel> _clients = [];
     private bool _isLoading = true;
     private bool _loadStarted;
     private int _loadCount;
     private bool _interactiveReady;
+    private bool _managedDesktopResumed;
     private string _lastLoadTrigger = "initial";
     private ClientPresentationFailure? _directoryFailure;
     private int? _selectedTenantId;
@@ -230,7 +235,7 @@
         _ = RefreshPeriodicallyAsync(refreshToken);
     }
 
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
         {
@@ -238,7 +243,16 @@
             StateHasChanged();
         }
 
-        return Task.CompletedTask;
+        if (_isLoading || !ResumeManagedDesktop || _managedDesktopResumed) return;
+        _managedDesktopResumed = true;
+
+        if (_clients.FirstOrDefault(client => client.TenantId == TenantId && client.AgentId == ClientId)
+            is { CanOpenRemoteSupport: true } client)
+        {
+            var parameters = RemoteSupportDialogLauncher.CreateParameters(client);
+            parameters.Add(dialog => dialog.ResumeManagedDesktop, true);
+            await DialogService.ShowAsync<RemoteSupportV3Dialog>("Remote Support", parameters, RemoteSupportDialogLauncher.CreateOptions());
+        }
     }
 
     protected override void OnParametersSet()

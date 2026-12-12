@@ -150,6 +150,33 @@ internal sealed class ExecutionAccountService(OrchestratorDbContext db, ITenantS
             agent.DeletedAtUtc == null && agent.RevokedAtUtc == null && agent.SupersededAtUtc == null && agent.SupersededByAgentId == null, ct)
         ?? throw new ExecutionAccountException("run_as_client_unavailable", "This client is unavailable in the tenant.", 404);
 
+    public async Task<CredentialProfile[]> WindowsProfilesAsync(ClaimsPrincipal principal, ClientKey key, CancellationToken ct)
+    {
+        if (PrincipalKey(principal) is null) return [];
+        var ids = await access.GetWindowsCredentialProfileIdsAsync(principal, key.TenantId, key.AgentId, ct);
+        if (ids is { Length: 0 }) return [];
+        var client = await GetClientAsync(key.TenantId, key.AgentId, ct);
+        return (await vault.ListProfilesAsync(key.TenantId, ct)).Where(profile =>
+            (ids is null || ids.Contains(profile.Id)) && WindowsEligible(profile, client)).ToArray();
+    }
+
+    private static bool WindowsEligible(CredentialProfile profile, Agent client) =>
+        profile.Mode == ExecutionIdentityMode.WindowsPassword && profile.Scope.ManagedRemoteAccess &&
+        profile.Scope.AccountId is null && profile.Scope.AgentIds.Contains(client.Id) &&
+        profile.SupportsPlatform(Platform(client)) && !profile.NeedsUsernameVersion();
+
+    public async Task<RunAsCredential> ResolveWindowsAsync(ClaimsPrincipal principal, ClientKey key,
+        Guid id, long revision, CancellationToken ct)
+    {
+        var profile = (await WindowsProfilesAsync(principal, key, ct))
+            .SingleOrDefault(p => p.Id == id && p.MappingRevision == revision)
+            ?? throw new ExecutionAccountException("run_as_denied", "This Windows credential is unavailable.", 403);
+        var client = await GetClientAsync(key.TenantId, key.AgentId, ct);
+        var binding = new Binding(new(id, profile.Mode, revision),
+            await PinAsync(key.TenantId, profile.UsernameReference, ct), await PinAsync(key.TenantId, profile.PasswordReference, ct));
+        return await ResolveMaterialAsync(client, binding, null, ct);
+    }
+
     public async Task<Binding> BindAccountAsync(Agent client, JobExecutionAccount account, bool forTerminal, CancellationToken ct)
     {
         var profile = await ReadBoundProfileAsync(client, account, forTerminal, ct);
@@ -158,6 +185,9 @@ internal sealed class ExecutionAccountService(OrchestratorDbContext db, ITenantS
     }
 
     public async Task<RunAsCredential> ResolveAsync(Agent client, Binding binding, bool forTerminal, CancellationToken ct)
+        => await ResolveMaterialAsync(client, binding, forTerminal, ct);
+
+    private async Task<RunAsCredential> ResolveMaterialAsync(Agent client, Binding binding, bool? forTerminal, CancellationToken ct)
     {
         if (!client.IsEnabled || client.Status != AgentStatus.Active)
             throw new ExecutionAccountException("run_as_client_unavailable", "This client cannot start an execution account while it is disabled.");
@@ -196,10 +226,12 @@ internal sealed class ExecutionAccountService(OrchestratorDbContext db, ITenantS
         return binding with { Reference = binding.Reference with { VersionMode = SecretVersionMode.Pinned, Version = version } };
     }
 
-    private async Task<CredentialProfile> ReadBoundProfileAsync(Agent client, JobExecutionAccount account, bool forTerminal, CancellationToken ct)
+    private async Task<CredentialProfile> ReadBoundProfileAsync(Agent client, JobExecutionAccount account, bool? forTerminal, CancellationToken ct)
     {
         var profile = await GetProfileAsync(client.TenantId, account.ProfileId, ct);
-        VerifyProfile(profile, client, forTerminal, account.Mode);
+        if (forTerminal is { } terminal) VerifyProfile(profile, client, terminal, account.Mode);
+        else if (!WindowsEligible(profile, client))
+            throw new ExecutionAccountException("run_as_denied", "This Windows credential is unavailable.", 403);
         if (profile.MappingRevision != account.MappingRevision)
             throw new ExecutionAccountException("run_as_profile_changed", "The execution credential changed. Start a new execution.");
         return profile;

@@ -23,6 +23,7 @@ public static class ApiEndpointRegistrationExtensions
         app.MapHealthEndpoints();
         app.MapDocumentationEndpoints();
         app.MapAgentGatewayEndpoints();
+        app.MapRdpTransport();
         app.MapRetiredRemoteSupportV2Endpoints();
         app.MapAgentRemoteSupportV3Endpoints();
         app.MapRemoteSupportSessionAdministration();

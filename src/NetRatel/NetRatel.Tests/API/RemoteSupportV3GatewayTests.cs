@@ -251,13 +251,15 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             Assert.Equal(update.SessionLimits, (await http.GetFromJsonAsync<RemoteSupportSettings>(settingsPath, ct))!.SessionLimits);
             var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
             var presence = Assert.IsType<TestPresence>(app.Services.GetRequiredService<IClientPresenceRouter>());
-            presence.Capabilities = [RemoteSupportV3Readiness.Capability(RemoteSupportV3Readiness.IntegrityFailed)];
+            presence.Capabilities = [RemoteSupportV3Readiness.Capability(RemoteSupportV3Readiness.IntegrityFailed),
+                RemoteSupportV3ManagedSignInHostStatus.Capability(RemoteSupportV3ManagedSignInHostStatus.NlaRequired)];
             var blocked = await http.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct);
             Assert.Equal(new RemoteSupportV3Availability(false, RemoteSupportV3Readiness.IntegrityFailed),
                 new(blocked!.Available, blocked.UnavailableReason));
             Assert.Empty(blocked.Targets);
             Assert.Equal("0.1.7-beta.30", blocked.ClientVersion);
             Assert.True(blocked.CanManagePolicy);
+            Assert.Equal(RemoteSupportV3ManagedSignInHostStatus.NlaRequired, blocked.ManagedSignInHostStatus);
             Assert.Collection(blocked.UnavailableModes,
                 mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.IntegrityFailed), mode),
                 mode => Assert.Equal(new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable), mode));
@@ -266,6 +268,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
                 supportOperator.DefaultRequestHeaders.Add("X-Test-Login", "support-operator-without-settings");
                 var operatorInventory = (await supportOperator.GetFromJsonAsync<RemoteSupportV3InventoryResponse>($"{path}/inventory", ct))!;
                 Assert.False(operatorInventory.CanManagePolicy);
+                Assert.Null(operatorInventory.ManagedSignInHostStatus);
                 Assert.Empty(operatorInventory.UnavailableModes);
             }
             presence.Capabilities = [];
@@ -953,7 +956,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
     }
 
     private async Task<WebApplication> BuildAppAsync(ClientKey client, RemoteSupportV3Agent agent, ActorSystem system,
-        CancellationToken ct, RemoteSupportAccessMode initialAccess, string? sharedDatabase = null, ReplicaListener? replica = null)
+        CancellationToken ct, RemoteSupportAccessMode initialAccess, string? sharedDatabase = null, ReplicaListener? replica = null,
+        string? signInCertificatePin = null)
     {
         var connection = sharedDatabase ?? await fixture.CreateOrchestratorDatabaseAsync(ct);
         var builder = WebApplication.CreateBuilder();
@@ -975,6 +979,12 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
         builder.Configuration["Branding:SiteUrl"] = Origin;
+        if (signInCertificatePin is not null)
+        {
+            builder.Configuration["RemoteSupport:ManagedWindowsSignIn:Enabled"] = "true";
+            builder.Configuration["RemoteSupport:ManagedWindowsSignIn:AuthorityPort"] = "9443";
+            builder.Configuration["RemoteSupport:ManagedWindowsSignIn:GatewayCertificateSha256"] = signInCertificatePin;
+        }
         builder.Services.Configure<DeploymentBrandingOptions>(builder.Configuration.GetSection(DeploymentBrandingOptions.SectionName));
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddNetRatelRemoteSupportLifecycle();
@@ -984,6 +994,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddSingleton<IClientPresenceRouter>(new TestPresence(client, agent));
         builder.Services.AddSingleton<RemoteSupportV3Admission>();
         builder.Services.AddSingleton<RemoteSupportV3Runtime>();
+        builder.Services.AddSingleton<RemoteSupportV3RdpTunnels>();
         builder.Services.AddSingleton<RemoteSupportV3Relay>();
         builder.Services.AddSingleton<RemoteSupportV3ControlRelay>();
         builder.Services.AddScoped<IEventRecorder, OutboxEventRecorder>();
@@ -1057,6 +1068,9 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         app.MapRemoteSupportSessionAdministration();
         app.MapRemoteSupportSettingsEndpoints();
         app.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        app.MapGrpcService<AgentRemoteSupportV3RdpGatewayService>().RequireAuthorization("AgentGatewayAccess")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
+        app.MapRdpTransport();
         app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
         app.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess")

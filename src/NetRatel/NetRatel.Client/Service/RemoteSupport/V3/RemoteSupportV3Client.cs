@@ -66,6 +66,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         await writer.SendAsync(new() { Hello = hello }, stopped.Token).ConfigureAwait(false);
         var publisher = PublishInventoryAsync(writer.SendAsync, presence, managedDesktopAccount, stopped.Token);
         ActiveView? view = null;
+        Task? rdp = null;
         Task<bool>? pendingRead = null;
         var admitted = false;
         Exception? controlFailure = null;
@@ -124,6 +125,9 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.InputOffer when view?.Id == command.InputOffer.SessionId:
                         view.QueueInput(command.InputOffer);
                         break;
+                    case RemoteSupportV3GatewayControl.PayloadOneofCase.RdpOffer when admitted && rdp?.IsCompleted != false:
+                        rdp = RunRdpTunnelAsync(command.RdpOffer, presence, accessToken, stopped.Token);
+                        break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.StopControllerId:
                         if (view is not null)
                             await ObserveInputCancellationAsync(view.StopInputAsync(command.StopControllerId), view.Id).ConfigureAwait(false);
@@ -155,6 +159,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
             var shutdown = Task.WhenAll(stopped.CancelAsync(),
                 ObserveStoppedAsync(publisher, stopped.Token),
                 ObserveStoppedAsync(pendingRead ?? Task.CompletedTask, stopped.Token),
+                rdp ?? Task.CompletedTask,
                 view is null ? Task.CompletedTask : FinishViewAsync(view, presence));
             try
             {
@@ -425,7 +430,9 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         ConnectionEpoch = presence.ConnectionEpoch,
         ForegroundInput = true,
         AdaptiveCapture = true,
-        ManagedDesktop = managedDesktop
+        ManagedDesktop = managedDesktop,
+        BrowserRdp = true,
+        RdpCertificateSha256 = WindowsSupportRdpHost.ListenerPin() ?? ""
     };
 
     internal static Metadata RpcHeaders(GatewayPresenceSession presence, string accessToken) =>

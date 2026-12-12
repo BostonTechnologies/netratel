@@ -1,17 +1,69 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.API.Endpoints.Auth;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Shared.SystemPairing;
 using Xunit;
 
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
 {
+    [Fact]
+    public async Task Managed_desktop_enrollment_requires_a_recent_local_administrator_sign_in()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var clock = new SignInClock();
+        using var runtime = factory.CreateRuntimeSibling(new Dictionary<string, string?>());
+        using var web = runtime.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(clock)));
+        await using var scope = web.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var tenant = new Tenant { Name = "Managed desktop fixture" };
+        db.Tenants.Add(tenant);
+        await db.SaveChangesAsync(ct);
+        var clientId = Guid.NewGuid();
+        db.Agents.Add(new Agent { Id = clientId, TenantId = tenant.Id });
+        await db.SaveChangesAsync(ct);
+
+        var path = RemoteSupportV3Protocol.AgentPath(tenant.Id, clientId);
+        using var admin = web.CreateClient();
+        await SignInAsync();
+        var fresh = await admin.GetFromJsonAsync<RemoteSupportV3InventoryResponse>(path + "/inventory", ct);
+        Assert.True(fresh!.CanManageDesktopEnrollment);
+        Assert.True(fresh.LocalReauthentication);
+        using var allowed = await admin.GetAsync(path + "/managed-desktop-enrollment", ct);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        using var otherClient = await admin.GetAsync(RemoteSupportV3Protocol.AgentPath(tenant.Id, Guid.NewGuid()) + "/managed-desktop-enrollment", ct);
+        Assert.Equal(HttpStatusCode.Forbidden, otherClient.StatusCode);
+
+        clock.Advance(TimeSpan.FromMinutes(6));
+        var stale = await admin.GetFromJsonAsync<RemoteSupportV3InventoryResponse>(path + "/inventory", ct);
+        Assert.False(stale!.CanManageDesktopEnrollment);
+        Assert.True(stale.CanRequestManagedStepUp);
+        Assert.True(stale.LocalReauthentication);
+        using var denied = await admin.GetAsync(path + "/managed-desktop-enrollment", ct);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        await SignInAsync();
+        using var renewed = await admin.GetAsync(path + "/managed-desktop-enrollment", ct);
+        Assert.Equal(HttpStatusCode.OK, renewed.StatusCode);
+
+        async Task SignInAsync()
+        {
+            using var login = await admin.PostAsJsonAsync("/api/v2/local-auth/login", new
+            {
+                Email = ApiFactory.LocalAdministratorEmail,
+                Password = ApiFactory.LocalAdministratorPassword
+            }, ct);
+            Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
+        }
+    }
+
     [Fact]
     public async Task Reissuing_and_redeeming_activation_keeps_handoffs_single_use_and_sessions_revocable()
     {
@@ -112,5 +164,14 @@ public sealed class LocalAccountLifecycleIntegrationTests(ApiFactory factory)
 
         Task<HttpResponseMessage> ActivateAsync(string handoff) => intended.PostAsJsonAsync("/api/v2/local-auth/activate",
             new LocalAuthenticationEndpoints.ActivateLocalAccountRequest(email, handoff, passphrase), ct);
+    }
+
+    private sealed class SignInClock : TimeProvider
+    {
+        private long _offsetTicks;
+
+        public void Advance(TimeSpan offset) => Interlocked.Add(ref _offsetTicks, offset.Ticks);
+
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.AddTicks(Interlocked.Read(ref _offsetTicks));
     }
 }

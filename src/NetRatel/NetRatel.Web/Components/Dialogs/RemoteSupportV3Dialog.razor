@@ -64,19 +64,46 @@
                                                 <span class="support-mode-detail">@Explain(unavailable)</span>
                                             }
                                         }
+                                        @if (mode == RemoteSupportV3AccessMode.ManagedWindowsSignIn && _inventory?.ManagedSignInHostStatus is { } hostStatus)
+                                        {
+                                            <span data-sign-in-host-status="@hostStatus">@ExplainSignInHost(hostStatus)</span>
+                                        }
                                     </span>
                                 </span>
                             </label>
                         }
                     </fieldset>
                     @if (_inventory?.CanRequestManagedStepUp == true &&
-                        ModeBlocker(RemoteSupportV3AccessMode.ManagedDesktop) == RemoteSupportV3Readiness.ManagedStepUpRequired)
+                        _inventory.UnavailableModes.Any(mode => mode.Reason == RemoteSupportV3Readiness.ManagedStepUpRequired))
                     {
-                        <MudButton Variant="Variant.Text" Href="@StepUpHref">Reauthenticate with MFA</MudButton>
+                        <MudButton Variant="Variant.Text" Href="@StepUpHref">@(_inventory.LocalReauthentication ? "Sign in again" : "Reauthenticate with MFA")</MudButton>
                     }
                     @if (_loading)
                     {
                         <MudProgressLinear Indeterminate="true" aria-label="Checking remote support availability" />
+                    }
+                    else if (IsWindows)
+                    {
+                        <div class="support-request-field">
+                            <label><input type="radio" name="windows-auth" checked="@(!_saved)" @onchange="() => _saved = false" /> Enter Windows credentials manually</label>
+                            <label><input type="radio" name="windows-auth" checked="@_saved" @onchange="() => _saved = true"
+                                disabled="@(_inventory?.WindowsCredentials.Length == 0)" /> Use saved Keystore credential</label>
+                            @if (_saved)
+                            {
+                                <MudSelect T="Guid?" Label="Keystore credential" @bind-Value="_profile" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                    @foreach (var profile in _inventory!.WindowsCredentials)
+                                    {
+                                        <MudSelectItem Value="@((Guid?)profile.Id)">@profile.DisplayName</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            }
+                            else if (_inventory?.WindowsCredentials.Length == 0)
+                            {
+                                <MudText Typo="Typo.caption">No saved credentials are authorized for this device.</MudText>
+                            }
+                            <MudTextField T="string" Label="Reason for access" Immediate="true" @bind-Value="_reason" MaxLength="256" Margin="Margin.Dense" />
+                            <MudText Typo="Typo.caption">Windows sign-in can lock the physical display. Disconnect leaves Windows signed in. To sign out, use Start inside Windows.</MudText>
+                        </div>
                     }
                     else if (CanChooseTarget)
                     {
@@ -171,6 +198,20 @@
                         </div>
                     }
                 </div>
+            }
+            else if (IsWindows)
+            {
+                @if (!_saved && !IsTerminal(_session.State))
+                {
+                    <form data-windows-auth hidden autocomplete="off" class="windows-auth" onsubmit="event.preventDefault()">
+                        <strong>Sign in to Windows</strong>
+                        <label>Username<input type="text" required maxlength="256" placeholder="User, DOMAIN\User or user@domain" autocomplete="off" /></label>
+                        <label>Password<input type="password" required maxlength="4096" autocomplete="off" /></label>
+                        <button type="submit" class="mud-button-root mud-button-filled mud-button-filled-primary">Sign in</button>
+                    </form>
+                }
+                <div class="windows-display" @ref="_canvas" tabindex="0" aria-label="Windows desktop"></div>
+                <MudText Typo="Typo.caption">Use Start in Windows to sign out. Disconnect ends your NetRatel connection.</MudText>
             }
             else
             {
@@ -306,7 +347,11 @@
             <div class="support-connection-actions">
                 <MudButton OnClick="ToggleHistoryAsync" aria-expanded="@_showHistory">Session history</MudButton>
                 <div class="support-connection-buttons">
-                    @if (CanChooseTarget)
+                    @if (IsWindows)
+                    {
+                        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync" Disabled="@(!CanRequest)">Connect</MudButton>
+                    }
+                    else if (CanChooseTarget)
                     {
                         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync"
                                    Disabled="@(!CanRequest)" data-test="request-support-view">@(_accessMode == RemoteSupportV3AccessMode.ManagedDesktop ? "Open managed desktop" : "Request view")</MudButton>
@@ -314,6 +359,10 @@
                     <MudButton OnClick="CloseAsync">Close</MudButton>
                 </div>
             </div>
+        }
+        else if (IsWindows && !IsTerminal(_session.State))
+        {
+            <MudButton OnClick="CloseAsync">Disconnect</MudButton>
         }
         else if (IsTerminal(_session.State))
         {
@@ -373,7 +422,13 @@
             ? _inventory?.ManagedDesktop is { } target ? [target] : []
             : _inventory is { Available: true } inventory ? inventory.Targets : [];
     private bool CanChooseTarget => AvailableTargets.Count > 0;
-    private bool CanRequest => !_busy && AvailableTargets.Any(target => target.WindowsSessionId == _selectedSession) &&
+    [Parameter] public bool ResumeManagedDesktop { get; set; }
+    private bool IsWindows => _accessMode == RemoteSupportV3AccessMode.ManagedWindowsSignIn;
+    private bool _saved;
+    private Guid? _profile;
+    private WindowsCredentialOption? SelectedCredential => _saved ? _inventory?.WindowsCredentials.FirstOrDefault(p => p.Id == _profile) : null;
+    private bool CanRequest => !_busy && (IsWindows ? _inventory?.CanSignInToWindows == true && (!_saved || SelectedCredential is not null) :
+        AvailableTargets.Any(target => target.WindowsSessionId == _selectedSession)) &&
         RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
     private bool IsManagedSession => _session?.AccessMode == RemoteSupportV3AccessMode.ManagedDesktop;
     private string ControlStatusId => $"support-control-status-{_viewerInstance:N}";
@@ -526,7 +581,9 @@
         try
         {
             _inventory = await Api.GetInventoryAsync(TenantId, AgentId, deadline.Token);
-            if (_accessMode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory.ManagedDesktop is null)
+            if (ResumeManagedDesktop && _inventory.CanSignInToWindows)
+                ChangeAccessMode(RemoteSupportV3AccessMode.ManagedWindowsSignIn);
+            if (!CanSelectMode(_accessMode))
                 ChangeAccessMode(RemoteSupportV3AccessMode.Attended);
             else if (AvailableTargets is [{ } target])
                 _selectedSession = target.WindowsSessionId;
@@ -554,12 +611,21 @@
 
     private bool CanDiscoverMode(RemoteSupportV3AccessMode mode) => CanSelectMode(mode) || ModeBlocker(mode) is not null;
 
-    private string StepUpHref => $"auth/oidc?stepUp=true&returnUrl={Uri.EscapeDataString("/" + Navigation.ToBaseRelativePath(Navigation.Uri))}";
+    private string StepUpHref
+    {
+        get
+        {
+            var path = Uri.EscapeDataString($"/clients?tenantId={TenantId}&clientId={AgentId:D}&managedDesktop=true");
+            return _inventory?.LocalReauthentication == true
+                ? $"login?localReauth=true&ReturnUrl={path}" : $"auth/oidc?stepUp=true&returnUrl={path}";
+        }
+    }
 
     private string? ModeBlocker(RemoteSupportV3AccessMode mode) =>
         _inventory?.UnavailableModes.FirstOrDefault(option => option.Mode == mode)?.Reason;
 
     private bool CanSelectMode(RemoteSupportV3AccessMode mode) => mode == RemoteSupportV3AccessMode.Attended ||
+        mode == RemoteSupportV3AccessMode.ManagedWindowsSignIn && _inventory?.CanSignInToWindows == true ||
         mode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory?.ManagedDesktop is not null;
 
     private async Task<bool> CanManageSettingsAsync(CancellationToken cancellationToken)
@@ -591,7 +657,8 @@
 
     private async Task RequestAsync()
     {
-        if (!CanRequest || _inventory is not { } inventory || _selectedSession is not { } sessionId) return;
+        if (!CanRequest || _inventory is not { } inventory) return;
+        var sessionId = IsWindows ? 0 : _selectedSession!.Value;
         _busy = true;
         _error = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
@@ -601,13 +668,16 @@
             var generation = _accessMode == RemoteSupportV3AccessMode.ManagedDesktop
                 ? inventory.ManagedDesktopInventoryGeneration : inventory.Generation;
             var session = await Api.OpenAsync(TenantId, AgentId,
-                new(Guid.NewGuid(), sessionId, generation, _reason.Trim(), _viewerInstance)
+                new(Guid.NewGuid(), sessionId, IsWindows ? 0 : generation, _reason.Trim(), _viewerInstance)
                 {
                     AccessMode = _accessMode,
+                    WindowsProfileId = IsWindows ? SelectedCredential?.Id : null,
+                    WindowsProfileRevision = IsWindows ? SelectedCredential?.Revision : null,
                     ExpectedLogonFingerprint = _accessMode == RemoteSupportV3AccessMode.ManagedDesktop
                         ? _inventory?.ManagedDesktopLogonFingerprint : null
                 }, deadline.Token);
-            StartSession(session);
+            if (IsWindows) _session = session;
+            else StartSession(session);
         }
         catch (Exception error) when (IsRequestFailure(error))
         {
@@ -624,6 +694,15 @@
         {
             if (Dialog.Options.MaxWidth != MaxWidth.ExtraExtraLarge)
                 await Dialog.SetOptionsAsync(Dialog.Options with { MaxWidth = MaxWidth.ExtraExtraLarge, NoHeader = true });
+            if (IsWindows)
+            {
+                _module = await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token, $"./{Assets["js/windows-desktop.js"]}");
+                _reference ??= DotNetObjectReference.Create(this);
+                await _module.InvokeVoidAsync("open", _closing.Token, _canvas,
+                    RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
+                    $"./{Assets["js/guacamole/guacamole.js"]}", _saved, _reference);
+                return;
+            }
             _module ??= await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token,
                 $"./{Assets["js/remote-support-v3-viewer.js"]}");
             if (_disposed || _stopped) return;
@@ -747,6 +826,16 @@
     });
 
     [JSInvokable]
+    public Task WindowsStateAsync(string state) => InvokeAsync(() =>
+    {
+        if (_disposed || _stopped || !IsWindows || _session is null) return;
+        _viewerState = state;
+        _session = _session with { State = state == "connected" ? "Viewing" : "Ended" };
+        if (state != "connected") _error = state;
+        StateHasChanged();
+    });
+
+    [JSInvokable]
     public Task ViewerStateAsync(string state) => InvokeAsync(() =>
     {
         if (_disposed || _stopped || state is not ("connecting" or "connected" or "paused" or "resuming" or "reconnecting" or "unavailable")) return;
@@ -824,14 +913,14 @@
     private static string ModeLabel(RemoteSupportV3AccessMode mode) => mode switch
     {
         RemoteSupportV3AccessMode.ManagedDesktop => "Managed desktop access",
-        RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Managed Windows sign-in",
-        _ => "Attended support"
+        RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Managed Remote Access",
+        _ => "Remote Assistance"
     };
 
     private static string ModeDescription(RemoteSupportV3AccessMode mode) => mode switch
     {
         RemoteSupportV3AccessMode.ManagedDesktop => "Connect to a pre-authorised existing desktop.",
-        RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Authenticate to establish a Windows session.",
+        RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Sign in to Windows in your browser.",
         _ => "Request local user approval."
     };
 
@@ -840,9 +929,31 @@
         RemoteSupportV3Readiness.ManagedDesktopUnavailable or RemoteSupportV3Readiness.ManagedDesktopNotEnrolled => "Enrollment required",
         RemoteSupportV3Readiness.ManagedDesktopEnrollmentExpired => "Approval expired",
         RemoteSupportV3Readiness.ManagedDesktopLogonUnavailable => "Dedicated desktop unavailable",
-        RemoteSupportV3Readiness.ManagedStepUpRequired => "MFA required",
+        RemoteSupportV3Readiness.ManagedStepUpRequired => "Sign in again",
         RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Provider unavailable",
+        "windows_policy_disabled" => "Disabled in Remote Support settings",
+        "windows_device_excluded" => "Outside device policy",
+        "permission_required" => "Permission required",
+        "certificate_unavailable" => "Check the RDP certificate",
+        "target_busy" => "Already in use",
+        "client_offline" => "Offline",
+        RemoteSupportV3Readiness.UnsupportedClientVersion => "Update the Client",
+        _ when reason?.StartsWith("rdp_", StringComparison.Ordinal) == true => ExplainSignInHost(reason),
         _ => "Unavailable"
+    };
+
+    private static string ExplainSignInHost(string status) => status switch
+    {
+        RemoteSupportV3ManagedSignInHostStatus.Configured => "The Client reports a listening RDP host with NLA configured.",
+        RemoteSupportV3ManagedSignInHostStatus.RemoteDesktopDisabled => "Remote Desktop is disabled on the Windows host.",
+        RemoteSupportV3ManagedSignInHostStatus.NlaRequired => "Require Network Level Authentication on the Windows host.",
+        RemoteSupportV3ManagedSignInHostStatus.UnsupportedPort => "The gateway adapter expects the private RDP listener on TCP 3389.",
+        RemoteSupportV3ManagedSignInHostStatus.ListenerUnavailable => "The Client did not find the configured RDP listener.",
+        RemoteSupportV3ManagedSignInHostStatus.UnsupportedEdition => "This Windows edition cannot host the pilot's RDP session.",
+        RemoteSupportV3ManagedSignInHostStatus.UnsupportedInstallation or RemoteSupportV3Readiness.UnsupportedOs =>
+            "The pilot requires a supported Windows edition with a graphical desktop.",
+        RemoteSupportV3ManagedSignInHostStatus.ConfigurationUnavailable => "The Client could not read the RDP host settings.",
+        _ => "This Client has not reported the RDP host preflight. Check its version and connection."
     };
 
     private static string Explain(string code) => code switch
@@ -864,8 +975,12 @@
         RemoteSupportV3Readiness.ManagedDesktopAccountNotReported => "Check the dedicated account designation and the Client's managed desktop capability.",
         RemoteSupportV3Readiness.ManagedDesktopLogonUnavailable => "Sign in to the approved account on its normal desktop. Refresh when there is one eligible logon.",
         RemoteSupportV3Readiness.ManagedDesktopPermissionRequired => "Managed desktop viewing requires a separate grant on this Client.",
-        RemoteSupportV3Readiness.ManagedStepUpRequired => "Managed desktop access requires a recent OIDC sign-in with MFA.",
-        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Requires an enrolled Windows target and a gateway with per-connection expiry and revocation.",
+        RemoteSupportV3Readiness.ManagedStepUpRequired => "Sign in again using your NetRatel account.",
+        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "The browser RDP gateway is unavailable.",
+        "authentication_failed" => "Windows rejected sign-in. Check your credentials and Remote Desktop permission.",
+        "gateway_unavailable" => "Windows did not connect. Check the gateway, listener certificate and NLA.",
+        "authorization_revoked" => "Access expired or was revoked.",
+        "disconnected" => "Windows disconnected. Connect again to resume.",
         RemoteSupportV3Readiness.MissingHelper => "The installed Client executable is missing. Reinstall it using the supported Windows installer.",
         RemoteSupportV3Readiness.UnsafeInstall => "The Client executable is outside the protected installation layout or its permissions allow modification. Repair the Client with the Windows installer.",
         RemoteSupportV3Readiness.IntegrityFailed => "The Client executable could not be verified against its release manifest. Reinstall from the verified Windows release and restart the service.",
