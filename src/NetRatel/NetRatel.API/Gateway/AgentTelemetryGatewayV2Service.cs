@@ -49,6 +49,24 @@ public sealed class AgentTelemetryGatewayV2Service(
         IServerStreamWriter<GatewayTelemetryFrame> responseStream,
         ServerCallContext context)
     {
+        try
+        {
+            await ConnectCoreAsync(requestStream, responseStream, context).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!context.CancellationToken.IsCancellationRequested &&
+            GatewayDuplexSession.IsTemporaryFailure(error))
+        {
+            logger.LogWarning("Telemetry stream interrupted by {FailureType}. No pending input was acknowledged.",
+                error.GetType().Name);
+            throw new RpcException(new Status(StatusCode.Unavailable, "Telemetry authority temporarily unavailable."));
+        }
+    }
+
+    private async Task ConnectCoreAsync(
+        IAsyncStreamReader<AgentTelemetryFrame> requestStream,
+        IServerStreamWriter<GatewayTelemetryFrame> responseStream,
+        ServerCallContext context)
+    {
         if (!AgentGatewayIdentityResolver.TryResolve(context.GetHttpContext().User, out var identity, out var error) || identity is null)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, error));

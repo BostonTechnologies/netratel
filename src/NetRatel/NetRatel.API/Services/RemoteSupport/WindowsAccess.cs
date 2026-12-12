@@ -15,6 +15,20 @@ internal sealed record WindowsReadiness(string? Blocker, WindowsCredentialOption
 internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime,
     IServiceScopeFactory scopes, TimeProvider clock, BrowserRdpHost? provider = null)
 {
+    // Only inventory is best effort. Opening and continuing a session always recheck full authority.
+    internal static async Task<WindowsReadiness> PreviewAsync(Func<CancellationToken, Task<WindowsReadiness>> check,
+        bool admin, ILogger<WindowsAccess> log, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        try { return await check(deadline.Token).ConfigureAwait(false); }
+        catch (Exception error) when (!ct.IsCancellationRequested && error is not OutOfMemoryException)
+        {
+            log.LogWarning("Windows sign-in readiness failed ({FailureType}).", error.GetType().Name);
+            return new("windows_readiness_unavailable", [], admin);
+        }
+    }
+
     public async Task<WindowsReadiness> CheckAsync(ClientKey client, RemoteSupportV3Login login, bool admin,
         string? blocker, CancellationToken ct, bool continuing = false, Guid? profile = null)
     {
@@ -24,6 +38,7 @@ internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSu
         var allowed = await access.AuthorizeResourceAsync(login.Principal, NetRatelPermissions.ManagedRemoteAccess,
             client.TenantId, new(AccessResourceKind.Client, client.AgentId), ct);
         if (!admin && !allowed) return new("permission_required", [], false);
+        if (admin && provider is { Enabled: false }) return new("windows_provider_disabled", []);
         if (provider?.Ready != true) return new(RemoteSupportV3Readiness.ManagedSignInProviderUnavailable, []);
         if (!allowed) return new("permission_required", []);
         if (blocker is not null) return new(blocker, []);

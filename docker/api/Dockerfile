@@ -90,6 +90,8 @@ ENTRYPOINT ["dotnet", "NetRatel.API.dll"]
 
 # --- Final (default production target)
 FROM base AS final
+# Upgrades may retain an older Compose file. Keep explicit deployment opt-out effective.
+ENV RemoteSupport__ManagedWindowsSignIn__BrowserEnabled=true
 COPY --from=browser-rdp /gateway/usr/ /usr/
 WORKDIR /app
 # If your Docker supports it, keep --chown; otherwise chown after COPY

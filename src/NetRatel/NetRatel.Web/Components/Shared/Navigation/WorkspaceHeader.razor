@@ -1,7 +1,7 @@
 @inject NavigationManager Navigation
 
 <header class="workspace-header @AreaClass">
-    <div class="workspace-heading">
+    <div class="workspace-heading @(Area == WorkspaceArea.Tasks ? "workspace-sr-only" : null)">
         <h1 id="@HeadingId" tabindex="@(HeadingId is null ? null : "-1")">@Title</h1>
         @TenantContext
     </div>

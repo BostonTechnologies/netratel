@@ -61,6 +61,7 @@ public sealed class MonitoringWorkspaceAcceptanceTests(ClientsManagementBrowserF
     }
 
     [Theory]
+    [InlineData(1920, 1080, false)]
     [InlineData(1280, 900, false)]
     [InlineData(390, 844, true)]
     [InlineData(195, 422, false)]
@@ -108,6 +109,16 @@ public sealed class MonitoringWorkspaceAcceptanceTests(ClientsManagementBrowserF
         var directory = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? Path.GetFullPath("TestResults/playwright");
         Directory.CreateDirectory(directory);
         await page.GetByTestId("monitoring-tab-manage").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("manage-table-rules")).ToBeVisibleAsync();
+        var switcher = page.Locator(".management-toolbar [role=tablist]");
+        await Assertions.Expect(switcher.Locator("button")).ToHaveCountAsync(3);
+        Assert.True(await switcher.EvaluateAsync<bool>("e => e.scrollWidth <= e.clientWidth + 1"));
+        if (width >= 1920)
+        {
+            var controls = await switcher.BoundingBoxAsync();
+            var search = await page.GetByTestId("manage-search").BoundingBoxAsync();
+            Assert.InRange(Math.Abs(controls!.Y + controls.Height - search!.Y - search.Height), 0, 2);
+        }
         await page.ScreenshotAsync(new() { Path = Path.Combine(directory, $"monitoring-management-{width}-{height}.png"), FullPage = true });
     }
 

@@ -1,5 +1,15 @@
-.jobs-console { padding-top: 12px; padding-bottom: 12px; }
-.jobs-console ::deep .jobs-toolbar { gap: 8px; flex-wrap: wrap; }
+.jobs-console { padding-top: .375rem; padding-bottom: 12px; }
+.jobs-toolbar { display:flex; align-items:center; margin-inline-start:auto; }
+.jobs-filters { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+.jobs-filters ::deep .mud-input-control { flex:1 1 14rem; max-width:28rem; margin:4px 0; min-width:0; }
+.jobs-filters ::deep .mud-select { flex:0 1 12rem; min-width:0; }
+.jobs-filters ::deep .mud-input { font-size:.875rem; }
+.jobs-filters ::deep .mud-input-outlined .mud-input-slot { padding-block:7px; }
+.jobs-tree-controls { flex:1 1 14rem; }
+@media(max-width:640px) {
+    .jobs-filters ::deep .mud-input-control,.jobs-filters ::deep .mud-select { flex:1 1 9rem; max-width:100%; }
+    .jobs-console ::deep .jobs-workspace .mud-tab { padding-inline:.375rem; }
+}
 .jobs-console ::deep .jobs-panel { border: 1px solid var(--mud-palette-divider); border-radius: var(--netratel-radius-surface, 7px); }
 .jobs-tenant-filter { max-width: 30rem; }
 .jobs-tree-controls { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }

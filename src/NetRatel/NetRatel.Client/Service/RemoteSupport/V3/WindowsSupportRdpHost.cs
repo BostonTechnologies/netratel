@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.Versioning;
 using System.Security;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Win32;
@@ -87,5 +89,29 @@ internal static class WindowsSupportRdpHost
             (_, _, _, false) => HostStatus.ListenerUnavailable,
             _ => HostStatus.Configured
         };
+    }
+}
+
+// A stalled or inaccessible certificate store disables Windows sign-in only.
+// The single control loop owns this probe and reuses a pending read across retries.
+internal sealed class WindowsListenerCertificateProbe(Func<string?> read, Action<string> log)
+{
+    private Task<string?>? _pending;
+
+    internal async Task<string> ReadAsync(CancellationToken ct)
+    {
+        _pending ??= Task.Run(read);
+        try
+        {
+            var result = await _pending.WaitAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+            _pending = null;
+            return result ?? "";
+        }
+        catch (Exception failure) when (!ct.IsCancellationRequested && failure is not OutOfMemoryException)
+        {
+            if (_pending?.IsCompleted == true) _pending = null;
+            log($"Warning: Remote Support RDP certificate unavailable ({failure.GetType().Name}).");
+            return "";
+        }
     }
 }

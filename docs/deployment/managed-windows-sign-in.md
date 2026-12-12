@@ -42,10 +42,11 @@ Use a test system first. Real Windows acceptance is pending.
 ## Test the two sign-in methods
 
 Choose the device in **Fleet → Remote Support → Managed Remote Access**.
-Enter a reason. For **Enter Windows credentials manually**, click **Connect**
+Under **Windows sign-in account**, choose **Enter Windows credentials manually**
+or an eligible Keystore profile. Enter a reason. For manual sign-in, click **Connect**
 and enter a Windows username and password in the in-app prompt. Use a local
-name, DOMAIN\user or a domain user principal name. For **Use saved Keystore
-credential**, choose the profile and click **Connect**. The API resolves the
+name, DOMAIN\user or a domain user principal name. For a saved profile,
+click **Connect**. The API resolves the
 selected credential at use time. It never sends the saved password to Web.
 
 Verify desktop input. Use **Disconnect** to close the connection. To sign out
@@ -66,7 +67,11 @@ its local stop indicator. Never include passwords or screens in evidence.
   certificate or the single valid Remote Desktop store certificate. Fix
   missing, expired or ambiguous bindings before connecting. Certificate
   checks and NLA are required.
-- Compose runs Guacamole on API loopback only. Setting
+- The API release image starts Guacamole on loopback even when an older Compose
+  file omits the gateway setting. An explicit
+  `RemoteSupport__ManagedWindowsSignIn__BrowserEnabled=false` on the API
+  overrides this default. Tenant and credential opt-in still apply.
+  For the current Compose bundle, setting
   `NETRATEL_BROWSER_RDP_ENABLED=false` and recreating all API replicas
   disables the browser provider. The regular [replica routing setup](CONFIGURATION.md#deployed-replica-acceptance)
   is required in a cluster. A failed owner disconnects its viewers. Wait for

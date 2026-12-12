@@ -17,30 +17,44 @@
 
 <section class="jobs-console">
 <MudContainer MaxWidth="MaxWidth.False">
-    <MudStack Spacing="2">
-        <MudStack Row="true" AlignItems="AlignItems.Center" Class="jobs-toolbar">
-            <MudText Typo="Typo.h6">Jobs</MudText>
-            <MudSpacer />
-            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
-                       StartIcon="@Icons.Material.Filled.Add" Disabled="@(_definitionActionBusy || !_tenantChoices.Any(tenant => tenant.Id.HasValue && tenant.CanManage) || _selectedTenant is { CanManage: false })"
-                       OnClick="@(() => RunDefinitionActionAsync(CreateJobAsync))">New Job</MudButton>
-            <MudTooltip Text="Refresh current tab">
-                <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" aria-label="Refresh current Jobs tab"
-                               Disabled="@(_workspaceTab == RunsTab ? _runsLoading : _isLoading)" OnClick="RefreshWorkspaceAsync" />
-            </MudTooltip>
-        </MudStack>
-        <div class="jobs-tenant-filter">
-            <MudAutocomplete T="TenantChoice" Label="Tenant" Value="_selectedTenant" ValueChanged="SelectTenantAsync"
-                             SearchFunc="SearchTenantsAsync" ToStringFunc="@(choice => choice?.Name)"
-                             Variant="Variant.Outlined" Margin="Margin.Dense" MaxItems="null"
-                             AdornmentIcon="@Icons.Material.Outlined.Business" />
-        </div>
-        <MudTabs ActivePanelIndex="_workspaceTab" ActivePanelIndexChanged="SelectWorkspaceTab" KeepPanelsAlive="true" Elevation="0" Color="Color.Default" Class="jobs-workspace">
+    <h1 class="workspace-sr-only">Jobs</h1>
+    <MudTabs ActivePanelIndex="_workspaceTab" ActivePanelIndexChanged="SelectWorkspaceTab" KeepPanelsAlive="true" MinimumTabWidth="88px" Elevation="0" Color="Color.Default" Class="jobs-workspace">
+        <Header>
+            <div class="jobs-toolbar">
+                @if (_tenantChoices.Count > 1)
+                {
+                    <MudTooltip Text="Filter by tenant">
+                        <MudIconButton Icon="@Icons.Material.Outlined.Business" Size="Size.Small" aria-label="Filter by tenant"
+                                       aria-expanded="@ShowTenantFilter.ToString().ToLowerInvariant()" OnClick="ToggleTenantFilterAsync" />
+                    </MudTooltip>
+                }
+                <MudTooltip Text="New Job">
+                    <MudIconButton Size="Size.Small" Color="Color.Primary" Icon="@Icons.Material.Filled.Add" aria-label="New Job"
+                                   Disabled="@(_definitionActionBusy || !_tenantChoices.Any(tenant => tenant.Id.HasValue && tenant.CanManage) || _selectedTenant is { CanManage: false })"
+                                   OnClick="@(() => RunDefinitionActionAsync(CreateJobAsync))" />
+                </MudTooltip>
+                <MudTooltip Text="Refresh current tab">
+                    <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" aria-label="Refresh current Jobs tab"
+                                   Disabled="@(_workspaceTab == RunsTab ? _runsLoading : _isLoading)" OnClick="RefreshWorkspaceAsync" />
+                </MudTooltip>
+            </div>
+        </Header>
+        <PrePanelContent>
+            @if (ShowTenantFilter)
+            {
+                <div class="jobs-tenant-filter">
+                    <MudAutocomplete T="TenantChoice" Label="Tenant" Value="_selectedTenant" ValueChanged="SelectTenantAsync"
+                                     SearchFunc="SearchTenantsAsync" ToStringFunc="@(choice => choice?.Name)"
+                                     Variant="Variant.Outlined" Margin="Margin.Dense" MaxItems="null"
+                                     AdornmentIcon="@Icons.Material.Outlined.Business" />
+                </div>
+            }
+        </PrePanelContent>
+        <ChildContent>
         <MudTabPanel Text="Definitions">
-        <MudPaper Class="jobs-panel pa-3" Elevation="0">
-            <MudStack Spacing="2">
-                <MudGrid Spacing="2">
-                    <MudItem xs="12" sm="8">
+        <MudPaper Class="jobs-panel pa-2" Elevation="0">
+            <MudStack Spacing="1">
+                <div class="jobs-filters">
                         <MudTextField T="string"
                                       Value="_jobSearch"
                                       ValueChanged="OnJobSearchChanged"
@@ -54,8 +68,6 @@
                                       Clearable="true"
                                       Variant="Variant.Outlined"
                                       Margin="Margin.Dense" />
-                    </MudItem>
-                    <MudItem xs="12" sm="4">
                         <MudSelect T="ClientEnvironment?"
                                    Label="Environment"
                                    Value="_jobEnvironment"
@@ -66,8 +78,15 @@
                             <MudSelectItem T="ClientEnvironment?" Value="@(ClientEnvironment.Dev)">Dev</MudSelectItem>
                             <MudSelectItem T="ClientEnvironment?" Value="@(ClientEnvironment.Prod)">Prod</MudSelectItem>
                         </MudSelect>
-                    </MudItem>
-                </MudGrid>
+                    @if (_branches.Count > 0)
+                    {
+                    <div class="jobs-tree-controls">
+                        <MudButton Size="Size.Small" OnClick="ExpandAll">Expand All</MudButton>
+                        <MudButton Size="Size.Small" OnClick="CollapseAll">Collapse All</MudButton>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" role="status">@DefinitionCount</MudText>
+                    </div>
+                    }
+                </div>
 
                 @if (_definitionsLoadFailed)
                 {
@@ -83,11 +102,6 @@
                 }
                 else if (_branches.Count > 0)
                 {
-                    <div class="jobs-tree-controls">
-                        <MudButton Size="Size.Small" OnClick="ExpandAll">Expand All</MudButton>
-                        <MudButton Size="Size.Small" OnClick="CollapseAll">Collapse All</MudButton>
-                        <MudText Typo="Typo.body2" Color="Color.Secondary" role="status">@DefinitionCount</MudText>
-                    </div>
                     <ul class="jobs-tree" aria-label="Job definitions">
                         @foreach (var branch in _branches)
                         {
@@ -286,8 +300,8 @@
         </MudPaper>
         }
         </MudTabPanel>
-        </MudTabs>
-    </MudStack>
+        </ChildContent>
+    </MudTabs>
 </MudContainer>
 </section>
 
@@ -401,6 +415,19 @@
     private const int DefinitionPageSize = 50;
     private IReadOnlyList<TenantChoice> _tenantChoices = [];
     private TenantChoice? _selectedTenant;
+    private bool _tenantFilterOpen;
+    private bool ShowTenantFilter => _tenantFilterOpen || _selectedTenant?.Id is not null;
+
+    private async Task ToggleTenantFilterAsync()
+    {
+        if (ShowTenantFilter && _tenantChoices.Any(choice => choice.Id is null))
+        {
+            _tenantFilterOpen = false;
+            await SelectTenantAsync(AllTenants);
+        }
+        else _tenantFilterOpen = true;
+    }
+
     private JobDefinitionPage? _jobPage;
     private int _definitionPage;
     private IReadOnlyList<JobDefinitionFolder> _branches = [];

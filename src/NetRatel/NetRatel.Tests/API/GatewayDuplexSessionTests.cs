@@ -8,6 +8,17 @@ namespace NetRatel.Tests.API;
 
 public sealed class GatewayDuplexSessionTests
 {
+    [Fact]
+    public async Task CompletedWorkerTimeoutDoesNotAbortTransportDuringShutdown()
+    {
+        var abort = false;
+        var failure = new TimeoutException("Backend unavailable");
+        var run = GatewayDuplexSession.RunAsync(_ => Task.FromException(failure),
+            CancellationToken.None, CancellationToken.None, NullLogger.Instance, () => abort = true);
+        Assert.Same(failure, await Assert.ThrowsAsync<TimeoutException>(() => run));
+        Assert.False(abort);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

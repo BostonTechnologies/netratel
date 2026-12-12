@@ -1,0 +1,3 @@
+.import-state { display:flex; flex-wrap:wrap; gap:.25rem; align-items:center; font-size:.8125rem; }
+.import-state small { color:var(--mud-palette-text-secondary); font-size:.75rem; font-variant-numeric:tabular-nums; }
+.import-state ::deep .mud-progress-linear { flex-basis:100%; max-width:16rem; }

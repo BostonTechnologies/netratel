@@ -15,10 +15,11 @@ internal sealed class BrowserRdpHost(IConfiguration config, IServiceScopeFactory
     internal const int Port = 4822;
     private volatile bool _ready;
     internal bool Ready => _ready;
+    internal bool Enabled { get; } = config.GetValue<bool>("RemoteSupport:ManagedWindowsSignIn:BrowserEnabled");
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!config.GetValue<bool>("RemoteSupport:ManagedWindowsSignIn:BrowserEnabled")) return;
+        if (!Enabled) return;
         while (!stoppingToken.IsCancellationRequested)
         {
             try { await RunAsync(stoppingToken); }

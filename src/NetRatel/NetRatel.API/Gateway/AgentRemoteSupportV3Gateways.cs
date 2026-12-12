@@ -43,6 +43,24 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
     public override async Task Connect(IAsyncStreamReader<RemoteSupportV3AgentControl> input,
         IServerStreamWriter<RemoteSupportV3GatewayControl> output, ServerCallContext context)
     {
+        try
+        {
+            await ConnectCoreAsync(input, output, context).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!context.CancellationToken.IsCancellationRequested &&
+            GatewayDuplexSession.IsTemporaryFailure(error))
+        {
+            // Preserve the presence fence. A temporary admission failure must not permanently
+            // retire the support extension while the independent heartbeat stays healthy.
+            logger.LogWarning("Remote Support control interrupted by {FailureType}. Waiting for Client reconnect.",
+                error.GetType().Name);
+            throw new RpcException(new(StatusCode.Unavailable, "Remote Support control temporarily unavailable."));
+        }
+    }
+
+    private async Task ConnectCoreAsync(IAsyncStreamReader<RemoteSupportV3AgentControl> input,
+        IServerStreamWriter<RemoteSupportV3GatewayControl> output, ServerCallContext context)
+    {
         using var initial = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
         initial.CancelAfter(TimeSpan.FromSeconds(5));
         if (!await input.MoveNext(initial.Token).ConfigureAwait(false)) return;

@@ -25,6 +25,22 @@ public sealed class ClientsMgmtTests : AsyncBunitContext
     private readonly StubActivityStream _activity = new();
     private readonly ActivityTestClock _clock = new();
 
+    [Fact]
+    public void Import_progress_only_reports_percent_when_the_size_is_known()
+    {
+        var known = Render<ReleaseImportProgress>(p => p.Add(x => x.Import,
+            new ClientReleaseImportModel { State = 2, DownloadedBytes = 50, TotalBytes = 200 }));
+        Assert.Contains("25%", known.Markup);
+        Assert.False(known.FindComponent<MudProgressLinear>().Instance.Indeterminate);
+        var unknown = Render<ReleaseImportProgress>(p => p.Add(x => x.Import,
+            new ClientReleaseImportModel { State = 2, DownloadedBytes = 50 }));
+        Assert.True(unknown.FindComponent<MudProgressLinear>().Instance.Indeterminate);
+        var done = Render<ReleaseImportProgress>(p => p.Add(x => x.Import,
+            new ClientReleaseImportModel { State = 5, PublishedAtUtc = DateTimeOffset.UtcNow }));
+        Assert.Contains("Published", done.Markup);
+        Assert.Empty(done.FindComponents<MudProgressLinear>());
+    }
+
     public ClientsMgmtTests()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;

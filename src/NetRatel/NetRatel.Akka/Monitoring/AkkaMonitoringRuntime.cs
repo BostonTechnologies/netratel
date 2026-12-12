@@ -11,7 +11,18 @@ namespace NetRatel.Akka.Monitoring;
 internal sealed class AkkaMonitoringRuntime(IRequiredActor<ClientMonitoringRegion> region, IMonitoringStore store, TimeSpan timeout) : IMonitoringRuntime
 {
     private async Task<T> Ask<T>(IMonitoringClientMessage message, CancellationToken ct)
-    { var actor = await region.GetAsync(ct).ConfigureAwait(false); return await actor.Ask<T>(message, timeout, ct).ConfigureAwait(false); }
+    {
+        var actor = await region.GetAsync(ct).ConfigureAwait(false);
+        return await actor.Ask<T>(message, ReplyTimeout(message, timeout), ct).ConfigureAwait(false);
+    }
+
+    // Allow the actor to finish one durable operation before an Ask timeout forces
+    // a fresh registration. Request cancellation and the shorter teardown deadline still win.
+    internal static TimeSpan ReplyTimeout(IMonitoringClientMessage message, TimeSpan configured) =>
+        message is BeginMonitoringStream or EndMonitoringStream or RecordMonitoringTelemetry or RecordMonitoringServices
+            ? TimeSpan.FromSeconds(Math.Max(configured.TotalSeconds, ClientMonitoringActor.WorkTimeout.TotalSeconds + 3))
+            : configured;
+
     public Task<MonitoringEvidenceFence?> ReserveEvidenceRegistrationAsync(ClientKey client, Guid connectionId, long connectionEpoch,
         Guid registrationId, CancellationToken ct) => store.ReserveEvidenceRegistrationAsync(client, connectionId, connectionEpoch, registrationId, ct);
     public Task<MonitoringInputResult> BeginEvidenceStreamAsync(MonitoringEvidenceFence fence, CancellationToken ct) => Ask<MonitoringInputResult>(new BeginMonitoringStream(fence), ct);

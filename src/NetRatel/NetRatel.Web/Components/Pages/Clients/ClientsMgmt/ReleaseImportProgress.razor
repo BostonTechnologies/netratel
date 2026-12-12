@@ -1,0 +1,23 @@
+@using NetRatel.Web.Services
+<div class="import-state" data-testid="release-import-state">
+    @if (Import.PublishedAtUtc.HasValue)
+    {
+        <MudIcon Icon="@Icons.Material.Filled.CheckCircleOutline" Size="Size.Small" Color="Color.Success" /><span>Published</span>
+    }
+    else
+    {
+        <span>@ClientsMgmt.ImportState(Import.State)</span>
+        @if (Import.State is >= 0 and <= 4)
+        {
+            var known = Import.State == 2 && Import.TotalBytes is > 0;
+            var percent = known ? Math.Clamp(100d * Import.DownloadedBytes / Import.TotalBytes!.Value, 0, 100) : 0;
+            <small>@(known ? $"{percent:0}% · " : "")@ClientsMgmt.FormatBytes(Import.DownloadedBytes)</small>
+            <MudProgressLinear Value="@percent" Indeterminate="@(!known)" Color="Color.Info" Rounded="true" aria-label="Release import progress" />
+        }
+    }
+    @if (Import.Error is not null) { <MudText Typo="Typo.caption" Color="Color.Error">@Import.Error</MudText> }
+    @if (Import.AutomaticPublishError is not null) { <MudText Typo="Typo.caption" Color="Color.Warning">Automatic publication failed · @Import.AutomaticPublishError</MudText> }
+</div>
+@code {
+    [Parameter, EditorRequired] public ClientReleaseImportModel Import { get; set; } = default!;
+}

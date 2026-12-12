@@ -18,31 +18,24 @@
 }
 <NavigationLock OnBeforeInternalNavigation="GuardAutomationNavigationAsync" ConfirmExternalNavigation="@_automationDirty" />
 <PageTitle>Install &amp; Update · Fleet</PageTitle>
-<FleetWorkspace data-testid="client-management-workspace">
-<header class="client-mgmt-header" data-testid="client-management-header">
-    <MudStack Row="true" Class="flex-wrap client-mgmt-header-actions" Spacing="1">
-        <MudButton @ref="_automationOpener" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Tune" OnClick="OpenAutomationDrawer" data-testid="automation-settings-button">Automation @if (_automationDirty) { <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="ml-1">Unsaved</MudChip> }</MudButton>
-        <MudMenu Dense="true" Size="Size.Small" Variant="Variant.Outlined" Label="Advanced" AriaLabel="Advanced: upload artifact" StartIcon="@Icons.Material.Filled.MoreHoriz" data-testid="advanced-client-actions">
-            <MudMenuItem Icon="@Icons.Material.Filled.Upload" Disabled="@(!_interactiveReady)" OnClick="OpenUpload">Upload legacy artifact</MudMenuItem>
-        </MudMenu>
-    </MudStack>
-</header>
-
+<FleetWorkspace HeaderActions="@ManagementActions" data-testid="client-management-workspace">
+<div class="install-workspace">
 <MudPaper Class="pa-2 client-mgmt-surface" Elevation="0">
-    <MudTabs Rounded="true" KeepPanelsAlive="true" LazyLoadPanels="true" MinimumTabWidth="116px" ActivePanelIndex="@_activeTab" ActivePanelIndexChanged="OnTabChanged" OnPreviewInteraction="GuardAutomationTabChangeAsync" TabPanelsClass="client-mgmt-tab-panel" data-testid="client-management-tabs">
+    <MudTabs Rounded="true" KeepPanelsAlive="true" LazyLoadPanels="true" MinimumTabWidth="88px" ActivePanelIndex="@_activeTab" ActivePanelIndexChanged="OnTabChanged" OnPreviewInteraction="GuardAutomationTabChangeAsync" TabPanelsClass="client-mgmt-tab-panel" data-testid="client-management-tabs">
         <MudTabPanel Text="GitHub releases">
             <MudStack Spacing="1" data-testid="github-release-catalogue">
                 <details class="client-mgmt-automation-summary" data-testid="release-automation-settings">
                     <summary>Release automation <span class="client-mgmt-summary-status">@AutomationSummary</span>@if (!string.IsNullOrWhiteSpace(_automationSaved?.LastError) || !string.IsNullOrWhiteSpace(_automationError)) { <span class="client-mgmt-summary-error">Attention required</span> }</summary>
                     <div class="pa-2">
-                        <MudText Typo="Typo.caption" Color="Color.Secondary">Checks and downloads run here; deployment follows each tenant’s saved channel policy. Edit with Automation above.</MudText>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">Checks and downloads run here; deployment follows each tenant’s saved channel policy. Edit with Automation.</MudText>
+                        @if (_workspace?.SourcePaged == true) { <MudText Typo="Typo.caption">GitHub releases appear first in source order. Use Local state to search stored versions and cleanup receipts. Filters may return fewer rows.</MudText> }
                         <MudText Typo="Typo.caption">@AutomationStatusSummary</MudText>
                         @if (!string.IsNullOrWhiteSpace(_automationSaved?.LastError)) { <MudAlert Severity="Severity.Warning" Dense="true">@_automationSaved.LastError</MudAlert> }
                         @if (!string.IsNullOrWhiteSpace(_automationError)) { <MudAlert Severity="Severity.Error" Dense="true">@_automationError</MudAlert> }
                     </div>
                 </details>
                 <MudStack Row="true" Class="flex-wrap" AlignItems="AlignItems.Center" Spacing="1">
-                    <MudTextField T="string" Value="_workspaceSearch" ValueChanged="SearchWorkspaceAsync" DebounceInterval="300" Label="Search releases and local packages" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" Margin="Margin.Dense" />
+                    <MudTextField T="string" Value="_workspaceSearch" ValueChanged="SearchWorkspaceAsync" DebounceInterval="300" Label="Search releases" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" Margin="Margin.Dense" />
                     <MudSelect T="string" Value="_githubChannel" ValueChanged="OnGitHubChannelChanged" Label="Channel" Margin="Margin.Dense">
                         <MudSelectItem Value="@("all")">All channels</MudSelectItem><MudSelectItem Value="@("stable")">Stable</MudSelectItem><MudSelectItem Value="@("prerelease")">Prerelease</MudSelectItem>
                     </MudSelect>
@@ -55,8 +48,7 @@
                     <MudTooltip Text="Refresh remote discovery and local inventory"><MudIconButton Icon="@Icons.Material.Filled.Refresh" aria-label="Refresh release catalogue" Disabled="_githubLoading" OnClick="@(() => LoadGitHubAsync(true))" /></MudTooltip>
                 </MudStack>
                 @if (_workspace?.RefreshedAtUtc > DateTimeOffset.MinValue) { <MudText Typo="Typo.caption">Upstream checked @_workspace.RefreshedAtUtc.ToUniversalTime().ToString("g") UTC</MudText> }
-                @if (_workspace?.SourcePaged == true) { <MudText Typo="Typo.caption">GitHub releases appear first in source order. Use Local state to search stored versions and cleanup receipts. Filters may return fewer rows.</MudText> }
-                @if (_githubLoading) { <MudProgressLinear Indeterminate="true" aria-label="Loading release catalogue" /> }
+                @if (_githubLoading && _workspace is null) { <MudProgressLinear Indeterminate="true" aria-label="Loading release catalogue" /> }
                 @if (_githubError is not null) { <MudAlert Severity="Severity.Error">@_githubError</MudAlert> }
                 @if (_importsError is not null) { <MudAlert Severity="Severity.Warning">@_importsError</MudAlert> }
                 @if (_workspace?.Warning is not null) { <MudAlert Severity="Severity.Warning">@_workspace.Warning</MudAlert> }
@@ -77,7 +69,7 @@
                     }
                 </MudStack>
                 <MudTable T="ClientReleaseWorkspaceRowModel" Items="@(_workspace?.Items ?? [])" RowsPerPage="_githubPageSize" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="client-github-table" data-testid="github-release-table">
-                    <HeaderContent><MudTh Class="release-select-column">Select</MudTh><MudTh>Release</MudTh><MudTh>Source / local state</MudTh><MudTh>Runtimes / storage</MudTh><MudTh>Actions</MudTh></HeaderContent>
+                    <HeaderContent><MudTh Class="release-select-column">Select</MudTh><MudTh>Release</MudTh><MudTh>Local state</MudTh><MudTh>Runtimes / storage</MudTh><MudTh>Actions</MudTh></HeaderContent>
                     <RowTemplate>
                         <MudTd DataLabel="Select" Class="release-select-column">
                             <MudCheckBox T="bool" Value="@_selectedVersions.Contains(context.Version)" ValueChanged="@(value => SelectVersion(context.Version, value))" Disabled="@(_workspace?.CanManageCleanup != true || !context.HasLocal && context.Cleanup?.State is not ("Pending" or "Failed"))" aria-label="@($"Select local version {context.Version}")" Size="Size.Small" />
@@ -90,28 +82,47 @@
                                                OnClick="@(() => ToggleReleaseDetailsAsync(context.Version))" data-testid="release-details-toggle" />
                                 <div class="release-cell-content">
                                     <MudText Typo="Typo.subtitle2" data-testid="github-release-name">@context.Name</MudText>
-                                    <MudText Typo="Typo.caption">@context.Version · @context.Channel @context.PublishedAtUtc?.ToUniversalTime().ToString("g")</MudText>
-                                    @if (context.Remote is not null) { <MudLink Href="@context.Remote.DetailsUrl" Target="_blank" rel="noopener noreferrer" Typo="Typo.caption">Upstream release</MudLink> }
-                                    else { <MudText Typo="Typo.caption">Local only · upstream availability unconfirmed</MudText> }
+                                    <small>@if (!context.Name.Contains(context.Version, StringComparison.OrdinalIgnoreCase)) { <span>@context.Version · </span> }@context.Channel @if (context.PublishedAtUtc is { } published) { <span>· @published.ToUniversalTime().ToString("dd MMM yyyy")</span> }
+                                        @if (context.Remote is not null)
+                                        {
+                                            <MudLink Href="@context.Remote.DetailsUrl" Target="_blank" rel="noopener noreferrer" aria-label="Upstream release" Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /></MudLink>
+                                        }
+                                    </small>
                                 </div>
                             </div>
                         </MudTd>
                         <MudTd DataLabel="Source / local state"><div class="release-cell-content">
-                            <MudText Typo="Typo.caption">Source: @(_sourceStates.GetValueOrDefault(context.Version)?.State ?? context.SourceState)</MudText>
-                            @if (context.Cleanup is not null) { <MudText Typo="Typo.caption">Cleanup: @context.Cleanup.State · @(context.Cleanup.Suppressed ? "automatic re-import suppressed" : "re-import allowed")</MudText> }
+                            @if (context.Cleanup is not null)
+                            {
+                                <small>Cleanup @context.Cleanup.State @(context.Cleanup.Suppressed ? "· re-import paused" : "")</small>
+                            }
                             @foreach (var import in context.Imports)
                             {
-                                <MudText Typo="Typo.caption">Local: @(import.PublishedAtUtc.HasValue ? "Approved / Published" : ImportState(import.State)) · @FormatBytes(import.DownloadedBytes) / @FormatBytes(import.TotalBytes ?? 0)</MudText>
-                                @if (import.Error is not null) { <MudText Typo="Typo.caption" Color="Color.Error">@import.Error</MudText> }
-                                @if (import.AutomaticPublishError is not null) { <MudText Typo="Typo.caption" Color="Color.Warning">Automatic publication: @import.AutomaticPublishError</MudText> }
+                                <ReleaseImportProgress Import="import" />
                             }
-                            @if (context.Imports.Count == 0 && context.Packages.Count > 0) { <MudText Typo="Typo.caption">Local upload · @(context.Releases.Count > 0 ? "Published" : "Stored package")</MudText> }
-                            @if (!context.HasLocal && context.Cleanup is null) { <MudText Typo="Typo.caption">Not downloaded to this instance</MudText>@if (context.Remote is not null) { <MudText Typo="Typo.caption">Catalogue evidence: @context.Remote.PublicationState</MudText> } }
+                            @if (context.Imports.Count == 0)
+                            {
+                                <span class="release-state">@(context.Releases.Count > 0 ? "Published" : context.Packages.Count > 0 ? "Stored locally" : context.Remote is null ? "Cleanup record" : "Remote only")</span>
+                            }
+                            @if (context.Remote is null && context.HasLocal)
+                            {
+                                <small title="Upstream availability unconfirmed">Local only</small>
+                            }
+                            else if ((_sourceStates.GetValueOrDefault(context.Version)?.State ?? context.SourceState) is { } source && source != "Available")
+                            {
+                                <small>Source · @source</small>
+                            }
+                            @if (context.Remote is { PublicationState: not "verification required" } remote && !context.HasLocal)
+                            {
+                                <small>@remote.PublicationState</small>
+                            }
                         </div></MudTd>
                         <MudTd DataLabel="Runtimes / storage"><div class="release-cell-content">
-                            <div class="release-runtime-chips">@foreach (var runtime in WorkspaceRuntimes(context)) { <MudChip T="string" Size="Size.Small">@runtime</MudChip> }</div>
-                            <MudText Typo="Typo.caption">@context.Releases.Count(x => x.Enabled) / @context.Releases.Count runtime updates enabled</MudText>
-                            <MudText Typo="Typo.caption">Archives @FormatBytes(context.ArchiveBytes) · @(_cleanupPlans.TryGetValue(context.Version, out var plan) ? FormatBytes(plan.ReclaimableBytes) + " owned bytes reclaimable" : "expand for owned disk size")</MudText>
+                            <div class="release-runtime-chips">@foreach (var runtime in WorkspaceRuntimes(context)) { <span>@runtime</span> }</div>
+                            @if (context.ArchiveBytes > 0 || context.Releases.Count > 0)
+                            {
+                                <small>@FormatBytes(context.ArchiveBytes) @if (context.Releases.Count > 0) { <span>· @context.Releases.Count(x => x.Enabled) of @context.Releases.Count enabled</span> }</small>
+                            }
                         </div></MudTd>
                         <MudTd DataLabel="Actions" data-testid="github-release-actions"><div class="release-cell-content">
                             <div class="release-actions">
@@ -190,19 +201,34 @@
         <MudTabPanel Text="Activity">
                 <MudStack Spacing="2" data-testid="attempt-management-panel">
                     <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="flex-wrap" Spacing="1">
+                        @if (_rollout is not null)
+                        {
+                            <div class="activity-views" role="group" aria-label="Activity view">
+                                <button type="button" aria-pressed="@(!_showHistory ? "true" : "false")" @onclick="() => _showHistory = false" data-testid="activity-overview"><MudIcon Icon="@Icons.Material.Outlined.BarChart" Size="Size.Small" />Overview</button>
+                                <button type="button" aria-pressed="@(_showHistory ? "true" : "false")" @onclick="() => _showHistory = true" data-testid="activity-history"><MudIcon Icon="@Icons.Material.Outlined.TableRows" Size="Size.Small" />History table</button>
+                            </div>
+                        }
                         <MudText Typo="Typo.caption" role="status" aria-live="polite" data-testid="activity-live-status">@_activityStatus@if (_activityRefreshPending) { <span> · Updates pending</span> }@if (_activityUpdatedAt is { } updated) { <span> · Updated @ActivityTime(updated)</span> }</MudText>
                         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Refresh" OnClick="RefreshActivityAsync" data-testid="activity-refresh">Refresh</MudButton>
                     </MudStack>
                     @if (!string.IsNullOrWhiteSpace(_activityError)) { <MudAlert Severity="Severity.Warning" Dense="true" data-testid="activity-refresh-error">@_activityError</MudAlert> }
-                    <MudText Typo="Typo.caption" Color="Color.Secondary">Groups count this filtered page.</MudText>
                     <MudGrid Spacing="2">
                         <MudItem xs="12" md="4"><MudTextField T="string" Value="@_attemptSearch" ValueChanged="OnAttemptSearchChanged" Immediate="true" Label="Search attempts" Placeholder="Hostname, tenant, version, status" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" data-testid="attempt-search" /></MudItem>
                         <MudItem xs="12" sm="6" md="2"><MudSelect T="int?" Value="_attemptTenantId" ValueChanged="OnAttemptTenantChanged" Label="Tenant" OpenChanged='open => SetActivityPopup("tenant", open)'><MudSelectItem T="int?" Value="@null">All tenants</MudSelectItem>@foreach (var tenant in _tenants) { <MudSelectItem T="int?" Value="@tenant.TenantId">@tenant.Name</MudSelectItem> }</MudSelect></MudItem>
                         <MudItem xs="12" sm="6" md="2"><MudSelect T="string" Value="@_attemptRid" ValueChanged="OnAttemptRidChanged" Label="Runtime" OpenChanged='open => SetActivityPopup("runtime", open)'><MudSelectItem Value="@string.Empty">All runtimes</MudSelectItem>@foreach (var runtimeId in RuntimeIds) { <MudSelectItem Value="@runtimeId">@runtimeId</MudSelectItem> }</MudSelect></MudItem>
                         <MudItem xs="12" sm="6" md="2"><MudTextField T="string" Value="@_attemptVersion" ValueChanged="OnAttemptVersionChanged" Immediate="true" Label="Version" Clearable="true" /></MudItem>
                         <MudItem xs="12" sm="6" md="2"><MudSelect T="string" Value="@_attemptStatus" ValueChanged="OnAttemptStatusChanged" Label="Status" OpenChanged='open => SetActivityPopup("status", open)'><MudSelectItem Value="@string.Empty">All states</MudSelectItem>@foreach (var state in UpdateStatuses) { <MudSelectItem Value="@state">@state</MudSelectItem> }</MudSelect></MudItem>
-                        <MudItem xs="12" sm="6" md="3"><MudSelect T="string" Value="@_attemptGrouping" ValueChanged="OnAttemptGroupingChanged" Label="Group current page" OpenChanged='open => SetActivityPopup("group", open)'  data-testid="attempt-grouping"><MudSelectItem Value="@("None")">None</MudSelectItem><MudSelectItem Value="@("Tenant")">Tenant</MudSelectItem><MudSelectItem Value="@("Version")">Version</MudSelectItem><MudSelectItem Value="@("RID")">RID</MudSelectItem><MudSelectItem Value="@("Status")">Status</MudSelectItem></MudSelect></MudItem>
+                        @if (ShowActivityTable)
+                        {
+                            <MudItem xs="12" sm="6" md="3"><MudSelect T="string" Value="@_attemptGrouping" ValueChanged="OnAttemptGroupingChanged" Label="Group current page" OpenChanged='open => SetActivityPopup("group", open)'  data-testid="attempt-grouping"><MudSelectItem Value="@("None")">None</MudSelectItem><MudSelectItem Value="@("Tenant")">Tenant</MudSelectItem><MudSelectItem Value="@("Version")">Version</MudSelectItem><MudSelectItem Value="@("RID")">RID</MudSelectItem><MudSelectItem Value="@("Status")">Status</MudSelectItem></MudSelect></MudItem>
+                        }
                     </MudGrid>
+                    @if (!ShowActivityTable && _rollout is not null)
+                    {
+                        <ClientRolloutOverview Rows="_rollout" Inspect="InspectTenantAsync" />
+                    }
+                    else if (ShowActivityTable)
+                    {
                     <div class="client-activity-table">
                     <MudTable T="ActivityRow" Items="_activityItems" RowsPerPage="_activityPageSize" GroupBy="AttemptGroup" RowStyleFunc="ActivityRowStyle" Dense="true" Hover="true" Loading="@(!_activityHasSnapshot && _activityRead is not null)" Breakpoint="Breakpoint.Sm" data-testid="attempt-table">
                         <HeaderContent><MudTh>Client</MudTh><MudTh>Release</MudTh><MudTh>Status</MudTh><MudTh>Failure</MudTh><MudTh>Updated</MudTh></HeaderContent>
@@ -239,6 +265,7 @@
                         </PagerContent>
                     </MudTable>
                     </div>
+                    }
                 </MudStack>
         </MudTabPanel>
 
@@ -256,6 +283,7 @@
         </MudTabPanel>
     </MudTabs>
 </MudPaper>
+</div>
 </FleetWorkspace>
 
 <MudDrawer Anchor="Anchor.Right" Variant="DrawerVariant.Temporary" Width="min(560px, 100vw)"
@@ -472,6 +500,15 @@
 </MudDialog>
 
 @code {
+    private RenderFragment ManagementActions => @<div class="client-mgmt-header" data-testid="client-management-header">
+    <MudStack Row="true" Class="flex-wrap client-mgmt-header-actions" Spacing="1">
+        <MudButton @ref="_automationOpener" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Tune" OnClick="OpenAutomationDrawer" data-testid="automation-settings-button">Automation @if (_automationDirty) { <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="ml-1">Unsaved</MudChip> }</MudButton>
+        <MudMenu Dense="true" Size="Size.Small" Variant="Variant.Outlined" Label="Advanced" AriaLabel="Advanced: upload artifact" StartIcon="@Icons.Material.Filled.MoreHoriz" data-testid="advanced-client-actions">
+            <MudMenuItem Icon="@Icons.Material.Filled.Upload" Disabled="@(!_interactiveReady)" OnClick="OpenUpload">Upload legacy artifact</MudMenuItem>
+        </MudMenu>
+    </MudStack>
+</div>;
+
     private static readonly int[] PageSizes = [20, 50, 100];
     private int _githubPageSize = 20;
     private string? _importsError;
@@ -970,7 +1007,7 @@
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (_activeTab != 0 ||
+                if (_activeTab != 0 || _githubLoading || _importActionBusy ||
                     (!_githubImports.Values.Any(x => x.State is >= 0 and <= 4) && !_localDeletions.Any(x => x.State == "Pending"))) continue;
                 await InvokeAsync(async () => { await RefreshImportsAsync(); StateHasChanged(); });
             }
@@ -1040,7 +1077,7 @@
         finally { _importActionBusy = false; }
     }
 
-    private static string ImportState(int state) => state switch
+    internal static string ImportState(int state) => state switch
     {
         0 => "Queued", 1 => "Resolving", 2 => "Downloading", 3 => "Verifying",
         4 => "Importing", 5 => "Imported; awaiting approval", 6 => "Failed", 7 => "Cancelled", _ => "Unknown"
@@ -1284,7 +1321,7 @@
     private async Task CopyAsync(string value) { if (!string.IsNullOrWhiteSpace(value)) await JsRuntime.InvokeVoidAsync("navigator.clipboard.writeText", value); }
     private static string? EmptyToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     private static string ShortHash(string hash) => string.IsNullOrWhiteSpace(hash) ? string.Empty : hash.Length <= 12 ? hash : $"{hash[..12]}…";
-    private static string FormatBytes(long bytes) => bytes < 1024 ? $"{bytes} B" : $"{bytes / 1024d / 1024d:F1} MiB";
+    internal static string FormatBytes(long bytes) => bytes < 1024 ? $"{bytes} B" : $"{bytes / 1024d / 1024d:F1} MiB";
     private static string ClientTarget(string? hostName, string? displayName, Guid agentId) => FirstPresent(hostName, displayName) ?? $"Unknown client · {agentId.ToString("N")[..8]}";
     private static string StateTarget(AgentClientUpdateStateModel state) => FirstPresent(state.ClientHostName, state.ClientDisplayName, state.AgentName) ?? $"Unknown client · {state.AgentId.ToString("N")[..8]}";
     private static string DisplaySecondaryName(string? hostName, string? displayName) => !string.IsNullOrWhiteSpace(hostName) && !string.IsNullOrWhiteSpace(displayName) && !string.Equals(hostName, displayName, StringComparison.OrdinalIgnoreCase) ? $" · {displayName}" : string.Empty;

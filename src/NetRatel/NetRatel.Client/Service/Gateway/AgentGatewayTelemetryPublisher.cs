@@ -31,8 +31,7 @@ public sealed class AgentGatewayTelemetryPublisher(
     IServiceInventoryCollector? serviceInventoryCollector = null,
     Func<Uri, GrpcChannel>? channelFactory = null)
 {
-    private static readonly TimeSpan InitialRetryDelay = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(30);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public async Task RunForPresenceSessionAsync(
@@ -49,29 +48,39 @@ public sealed class AgentGatewayTelemetryPublisher(
         var collector = new GatewayTelemetrySnapshotCollector(agentVersion, log, _timeProvider);
         using var services = new ServiceCollectionCoordinator(serviceInventoryCollector ?? ServiceInventoryCollectorFactory.Create(_timeProvider), _timeProvider);
         var sequenceCursor = new PresenceTelemetrySequenceCursor();
-        var retryDelay = InitialRetryDelay;
+        var retry = new GatewayReconnectPolicy(_timeProvider, Random.Shared.NextDouble, TimeSpan.FromSeconds(120));
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await RunV2StreamAsync(endpoint, session, accessToken, collector, services, sequenceCursor, stoppingToken).ConfigureAwait(false);
-                retryDelay = InitialRetryDelay;
+                retry.BeginAttempt();
+                await RunV2StreamAsync(endpoint, session, accessToken, collector, services, sequenceCursor, retry, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
-            catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException)
+            catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException or TimeoutException)
             {
-                log($"Telemetry V2 stream failed: {exception.GetType().Name}: {exception.Message}. Retrying in {retryDelay.TotalSeconds:0}s.");
-                await Task.Delay(retryDelay, stoppingToken).ConfigureAwait(false);
-                retryDelay = TimeSpan.FromSeconds(Math.Min(retryDelay.TotalSeconds * 2, MaximumRetryDelay.TotalSeconds));
+                if (stoppingToken.IsCancellationRequested) break;
+                var delay = retry.FailureDelay();
+                var reason = exception switch
+                {
+                    RpcException { StatusCode: StatusCode.DataLoss, Status.Detail: "Telemetry gateway returned an invalid acknowledgement." } =>
+                        "invalid acknowledgement",
+                    RpcException { Status.Detail: "The monitoring input was rejected by its durable evidence fence." } => "monitoring evidence rejected",
+                    RpcException { Status.Detail: "The services chunk was rejected by its projection fence." } => "service projection rejected",
+                    TimeoutException => "response timeout",
+                    _ => "stream interrupted"
+                };
+                log($"Telemetry V2 stream failed: {reason}, {GatewayFailure.Describe(exception)}. Retrying in {delay.TotalSeconds:0.###}s.");
+                await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
             }
         }
     }
 
-    private async Task RunV2StreamAsync(Uri endpoint, GatewayPresenceSession session, string accessToken, GatewayTelemetrySnapshotCollector collector, ServiceCollectionCoordinator services, PresenceTelemetrySequenceCursor sequenceCursor, CancellationToken stoppingToken)
+    private async Task RunV2StreamAsync(Uri endpoint, GatewayPresenceSession session, string accessToken, GatewayTelemetrySnapshotCollector collector, ServiceCollectionCoordinator services, PresenceTelemetrySequenceCursor sequenceCursor, GatewayReconnectPolicy retry, CancellationToken stoppingToken)
     {
         using var streamCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var streamToken = streamCancellation.Token;
@@ -168,7 +177,7 @@ public sealed class AgentGatewayTelemetryPublisher(
                 Sequence = 0,
                 Hello = new AgentTelemetryHello { AgentVersion = agentVersion, Capabilities = { "telemetry-rate-control-v1", ClientServicesLimits.Capability, ClientServicesLimits.RefreshCorrelationCapability } }
             }).ConfigureAwait(false);
-            var admission = await accepted.Task.WaitAsync(streamToken).ConfigureAwait(false);
+            var admission = await accepted.Task.WaitAsync(ResponseTimeout, _timeProvider, streamToken).ConfigureAwait(false);
             if (!GatewayWireProtocol.HasAkkaAuthority(admission.TelemetryAuthority))
             {
                 throw new RpcException(new Status(StatusCode.FailedPrecondition, "Telemetry gateway returned an unsupported authority token."));
@@ -186,8 +195,9 @@ public sealed class AgentGatewayTelemetryPublisher(
                 var acknowledgement = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
                 lock (ackGate) pendingAcknowledgement = acknowledgement;
                 await call.RequestStream.WriteAsync(frame).ConfigureAwait(false);
-                if (await acknowledgement.Task.WaitAsync(streamToken).ConfigureAwait(false) != frame.Sequence)
+                if (await acknowledgement.Task.WaitAsync(ResponseTimeout, _timeProvider, streamToken).ConfigureAwait(false) != frame.Sequence)
                     throw new RpcException(new Status(StatusCode.DataLoss, "Telemetry gateway returned an invalid acknowledgement."));
+                retry.Acknowledged();
                 lock (ackGate) pendingAcknowledgement = null;
             }
             while (!streamToken.IsCancellationRequested)

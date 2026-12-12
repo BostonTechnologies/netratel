@@ -61,7 +61,9 @@ public sealed class RemoteSupportV3ModeChooserTests(ClientsManagementBrowserFixt
         await page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Tab, new() { Name = "Remote Support", Exact = true }).ClickAsync();
         var settings = page.GetByRole(AriaRole.Region, new() { Name = "Remote Support settings", Exact = true });
         await Assertions.Expect(settings.GetByText("Enabled", new() { Exact = true })).ToHaveCountAsync(2);
-        await Assertions.Expect(settings.GetByText("Provider unavailable", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(settings.GetByText("Windows sign-in", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(settings.GetByText("Managed desktop access", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(settings.GetByText("No desktop enrollment is needed.", new() { Exact = false })).ToBeVisibleAsync();
         await Assertions.Expect(settings.GetByLabel("Maximum support session")).ToHaveValueAsync("30");
         await Assertions.Expect(settings.GetByLabel("Consent timeout")).ToHaveValueAsync("120");
         await SaveScreenshotAsync(page, "netratel-remote-support-tenant-settings.png");

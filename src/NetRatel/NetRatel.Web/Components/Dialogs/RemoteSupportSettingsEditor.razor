@@ -68,8 +68,8 @@
         </div>
         <div class="support-settings-group">
             <div class="support-settings-row">
-                <div><strong>Managed desktop access</strong><p>Disabled until a designated Windows logon is enrolled in Fleet</p></div>
-                <span class="support-policy-status">Per-device</span>
+                <div><strong>Windows sign-in</strong><p>Use Windows credentials or an authorized Keystore profile. No desktop enrollment is needed.</p></div>
+                <span class="support-policy-status">@(_managed ? "Enabled" : "Disabled")</span>
             </div>
             <MudSwitch T="bool" @bind-Value="_managed" Disabled="_busy" Color="Color.Primary">Managed Remote Access</MudSwitch>
             @if (_managed)
@@ -92,6 +92,14 @@
                 <MudText>Always exclude these devices</MudText>
                 <JobNodePicker TenantId="TenantId" @bind-Value="_excluded" Disabled="_busy" />
             }
+        </div>
+        <div class="support-settings-group">
+            <div class="support-settings-row">
+                <div><strong>Managed desktop access</strong><p>Share a dedicated desktop already signed in to Windows. Enroll its designated account in Fleet.</p></div>
+                <span class="support-policy-status">Per-device</span>
+            </div>
+        </div>
+        <div class="support-settings-group">
             <div class="support-settings-row">
                 <div><label for="@($"support-max-{TenantId}-{AgentId}")">Maximum support session</label><p>Applies to new sessions</p></div>
                 <MudNumericField T="int" Class="support-settings-limit" @bind-Value="_maximumSessionMinutes" Min="1" Max="30" Disabled="_busy"

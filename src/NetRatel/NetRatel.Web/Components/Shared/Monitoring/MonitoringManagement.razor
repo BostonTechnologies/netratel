@@ -8,33 +8,32 @@
 @inject NavigationManager Navigation
 
 <div class="monitoring-management" data-testid="monitoring-management">
-    <div @ref="_tabs" class="management-tabs" role="tablist" aria-label="Monitoring management sections">
-        @foreach (var section in Sections)
+    <div class="management-toolbar">
+        <div @ref="_tabs" class="management-tabs" role="tablist" aria-label="Monitoring management sections">
+            @foreach (var section in Sections)
+            {
+                <button type="button" role="tab" title="@Help(section)" id="@($"manage-tab-{section}")" aria-controls="@($"manage-panel-{section}")" aria-selected="@(_section == section ? "true" : "false")" tabindex="@(_section == section ? 0 : -1)" @onkeydown="e => TabKey(e, section)" @onclick="() => Select(section)" data-testid="@($"manage-tab-{section}")">
+                    <span>@Title(section)</span><span class="management-count">@Count(section)</span>
+                </button>
+            }
+        </div>
+        <label>Search @Title(_section).ToLowerInvariant()<input id="manage-search" type="search" maxlength="256" value="@Query.Search" @oninput="SearchChanged" data-testid="manage-search" /></label>
+        @if (_section == "rules")
         {
-            <button type="button" role="tab" id="@($"manage-tab-{section}")" aria-controls="@($"manage-panel-{section}")" aria-selected="@(_section == section ? "true" : "false")" tabindex="@(_section == section ? 0 : -1)" @onkeydown="e => TabKey(e, section)" @onclick="() => Select(section)" data-testid="@($"manage-tab-{section}")">
-                <MudIcon Icon="@SectionIcon(section)" Size="Size.Small" /><span>@Title(section)</span><span class="management-count">@Count(section)</span>
-            </button>
+            <label>State<select value="@Query.Filter" @onchange="FilterChanged"><option value="all">All states</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option></select></label>
+            <label>Severity<select value="@Query.Severity" @onchange="SeverityChanged"><option value="all">All severities</option>@foreach (var severity in Enum.GetValues<MonitoringSeverity>()) { <option value="@severity">@severity</option> }</select></label>
+            <label>Metric<select value="@Query.Metric" @onchange="MetricChanged"><option value="all">All metrics</option>@foreach (var metric in Enum.GetValues<MonitoringMetricKind>()) { <option value="@metric">@MetricLabel(metric)</option> }</select></label>
         }
+        @if (_section == "bypasses")
+        {
+            <label>Status<select value="@Query.Filter" @onchange="FilterChanged"><option value="all">All statuses</option><option value="active">Active</option><option value="expired">Expired</option></select></label>
+        }
+        <label>Sort<select value="@Query.Sort" @onchange="SortChanged" data-testid="manage-sort">@foreach (var sort in Sorts) { <option value="@sort.Key">@sort.Value</option> }</select></label>
+        <MudTooltip Text="Reverse sort direction"><MudIconButton Size="Size.Small" Icon="@(Query.Descending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" OnClick="ReverseSort" aria-label="Reverse sort direction" /></MudTooltip>
+        <MudTooltip Text="Refresh configuration"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Refresh" OnClick="Refresh" Disabled="@Busy" aria-label="Refresh configuration" /></MudTooltip>
+        <MudButton id="@($"manage-new-{_section}")" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Disabled="@(Busy || !CanCreate)" OnClick="Create" data-testid="@($"monitoring-new-{Singular}")">New @Singular</MudButton>
     </div>
     <section role="tabpanel" id="@($"manage-panel-{_section}")" aria-labelledby="@($"manage-tab-{_section}")" class="management-panel">
-        <div class="management-toolbar">
-            <div><strong>@Title(_section)</strong><p class="monitoring-secondary">@Help</p></div>
-            <label>Search @Title(_section).ToLowerInvariant()<input id="manage-search" type="search" maxlength="256" value="@Query.Search" @oninput="SearchChanged" data-testid="manage-search" /></label>
-            @if (_section == "rules")
-            {
-                <label>State<select value="@Query.Filter" @onchange="FilterChanged"><option value="all">All states</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option></select></label>
-                <label>Severity<select value="@Query.Severity" @onchange="SeverityChanged"><option value="all">All severities</option>@foreach (var severity in Enum.GetValues<MonitoringSeverity>()) { <option value="@severity">@severity</option> }</select></label>
-                <label>Metric<select value="@Query.Metric" @onchange="MetricChanged"><option value="all">All metrics</option>@foreach (var metric in Enum.GetValues<MonitoringMetricKind>()) { <option value="@metric">@MetricLabel(metric)</option> }</select></label>
-            }
-            @if (_section == "bypasses")
-            {
-                <label>Status<select value="@Query.Filter" @onchange="FilterChanged"><option value="all">All statuses</option><option value="active">Active</option><option value="expired">Expired</option></select></label>
-            }
-            <label>Sort<select value="@Query.Sort" @onchange="SortChanged" data-testid="manage-sort">@foreach (var sort in Sorts) { <option value="@sort.Key">@sort.Value</option> }</select></label>
-            <MudTooltip Text="Reverse sort direction"><MudIconButton Size="Size.Small" Icon="@(Query.Descending ? Icons.Material.Filled.ArrowDownward : Icons.Material.Filled.ArrowUpward)" OnClick="ReverseSort" aria-label="Reverse sort direction" /></MudTooltip>
-            <MudTooltip Text="Refresh configuration"><MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Refresh" OnClick="Refresh" Disabled="@Busy" aria-label="Refresh configuration" /></MudTooltip>
-            <MudButton id="@($"manage-new-{_section}")" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Disabled="@(Busy || !CanCreate)" OnClick="Create" data-testid="@($"monitoring-new-{Singular}")">New @Singular</MudButton>
-        </div>
         @if (Busy) { <MudProgressLinear Indeterminate="true" aria-label="Loading configuration" /> }
         @if (Error is not null) { <MudAlert Severity="Severity.Error">@Error</MudAlert> }
         @if (Error is null)
@@ -138,9 +137,8 @@
     private MonitoringManagementQuery Query => _queries[_section];
     private string Singular => _section == "bypasses" ? "bypass" : _section[..^1];
     private bool CanCreate => _section == "bypasses" ? Permissions.CanBypass : Permissions.CanManage;
-    private string Help => _section switch { "rules" => "Conditions, targets and governed alert actions.", "groups" => "Explicit client membership for rule targeting.", _ => "Suppress new actions while health evaluation continues." };
+    private static string Help(string section) => section switch { "rules" => "Conditions, targets and governed alert actions.", "groups" => "Explicit client membership for rule targeting.", _ => "Suppress new actions while health evaluation continues." };
     private static string Title(string section) => char.ToUpperInvariant(section[0]) + section[1..];
-    private static string SectionIcon(string section) => section switch { "rules" => Icons.Material.Filled.Rule, "groups" => Icons.Material.Filled.GroupWork, _ => Icons.Material.Filled.PauseCircleOutline };
     private int Count(string section) => section switch { "rules" => Configuration.Rules.Length, "groups" => Configuration.Groups.Length, _ => Configuration.Bypasses.Length };
     private static string MetricLabel(MonitoringMetricKind metric) => metric switch { MonitoringMetricKind.CpuUsagePercent => "CPU usage %", MonitoringMetricKind.DiskFreePercent => "Disk free %", MonitoringMetricKind.DiskFreeSpace => "Disk free space", _ => "Expected service state" };
     private static string Condition(MonitoringRuleDto rule) => rule.Condition.Kind == MonitoringMetricKind.ServiceExpectedState

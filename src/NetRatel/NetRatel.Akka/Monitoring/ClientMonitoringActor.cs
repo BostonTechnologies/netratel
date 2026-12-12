@@ -9,6 +9,7 @@ namespace NetRatel.Akka.Monitoring;
 /// <summary>Mailbox-sequential decisions; only committed state is exposed. Continuity is reset on every durable reload after restart.</summary>
 public sealed class ClientMonitoringActor : ReceiveActor, IWithTimers
 {
+    internal static readonly TimeSpan WorkTimeout = TimeSpan.FromSeconds(10);
     private readonly ClientKey _client;
     private readonly IMonitoringStore _store;
     private readonly IMonitoringConfigurationStore _configurations;
@@ -31,7 +32,7 @@ public sealed class ClientMonitoringActor : ReceiveActor, IWithTimers
             var parent = Context.Parent; var self = Self;
             _generation = envelope.Generation; _lastRequest = _time.GetUtcNow();
             object reply;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout = new CancellationTokenSource(WorkTimeout);
             try { reply = await ExecuteAsync(envelope.Message, timeout.Token); }
             catch (Exception exception)
             {
@@ -45,10 +46,11 @@ public sealed class ClientMonitoringActor : ReceiveActor, IWithTimers
         ReceiveAsync<MonitoringRefreshTick>(async _ =>
         {
             var parent = Context.Parent; var self = Self;
+            ScheduleRefresh();
             if (_time.GetUtcNow() - _lastRequest >= _idleTimeout)
             { parent.Tell(new RequestMonitoringPassivation(self, _generation), self); return; }
             if (!_loaded) return;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout = new CancellationTokenSource(WorkTimeout);
             try { await RefreshAsync(timeout.Token); }
             catch { _loaded = false; } // A later authoritative input retries the durable reload; timer failure never acknowledges input.
         });
@@ -56,7 +58,9 @@ public sealed class ClientMonitoringActor : ReceiveActor, IWithTimers
     public static Props Props(ClientKey client, IMonitoringStore store, IMonitoringConfigurationStore configurations,
         IMonitoringClientDirectory directory, TimeProvider time, TimeSpan idleTimeout) =>
         global::Akka.Actor.Props.Create(() => new ClientMonitoringActor(client, store, configurations, directory, time, idleTimeout));
-    protected override void PreStart() => Timers.StartPeriodicTimer("refresh", new MonitoringRefreshTick(), TimeSpan.FromSeconds(5));
+    // Queue at most one refresh when persistence is slower than the refresh interval.
+    protected override void PreStart() => ScheduleRefresh();
+    private void ScheduleRefresh() => Timers.StartSingleTimer("refresh", new MonitoringRefreshTick(), TimeSpan.FromSeconds(5));
 
     private async Task<object> ExecuteAsync(IMonitoringClientMessage message, CancellationToken ct)
     {

@@ -192,10 +192,44 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedWindowsSignIn" });
         Assert.Empty(provider.FindAll("[aria-label='Windows session']"));
         Assert.Contains("Enter Windows credentials manually", provider.Markup);
-        await provider.FindAll("input[name='windows-auth']")[1].ChangeAsync(
-            new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "saved" });
-        Assert.Single(provider.FindComponents<MudSelect<Guid?>>());
+        var accounts = Assert.Single(provider.FindComponents<MudSelect<Guid?>>());
+        Assert.Equal(Guid.Empty, accounts.Instance.GetState(select => select.Value));
+        await provider.InvokeAsync(() => accounts.Instance.ValueChanged.InvokeAsync(_clients.ProfileId));
+        provider.WaitForAssertion(() => Assert.Contains("Windows profile", provider.Markup));
         Assert.Empty(provider.FindAll("input[type='password']"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Assistance_and_saved_windows_sign_in_coexist_without_sharing_credentials(bool windows)
+    {
+        _clients.WindowsAccess = true;
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 },
+                { dialog => dialog.AgentId, Guid.NewGuid() },
+                { dialog => dialog.HostLabel, "Windows fixture" }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll("[data-test='request-support-view']")));
+        await provider.Find("input[value='ManagedWindowsSignIn']").ChangeAsync(
+            new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedWindowsSignIn" });
+        var accounts = provider.FindComponent<MudSelect<Guid?>>();
+        await provider.InvokeAsync(() => accounts.Instance.ValueChanged.InvokeAsync(_clients.ProfileId));
+        if (!windows)
+            await provider.Find("input[value='Attended']").ChangeAsync(
+                new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "Attended" });
+        await provider.InvokeAsync(() => provider.FindComponent<MudTextField<string>>().Instance.ValueChanged.InvokeAsync("Check application"));
+        var button = windows ? provider.FindAll("button").Single(b => b.TextContent.Trim() == "Connect")
+            : provider.Find("[data-test='request-support-view']");
+        await button.ClickAsync(new MouseEventArgs());
+        var request = Assert.IsType<RemoteSupportV3OpenRequest>(_clients.Open);
+        Assert.Equal(windows ? RemoteSupportV3AccessMode.ManagedWindowsSignIn : RemoteSupportV3AccessMode.Attended, request.AccessMode);
+        Assert.Equal(windows ? 0 : 2, request.WindowsSessionId);
+        Assert.Equal(windows ? _clients.ProfileId : (Guid?)null, request.WindowsProfileId);
+        Assert.Equal(windows ? 2L : (long?)null, request.WindowsProfileRevision);
     }
 
     [Fact]
@@ -257,6 +291,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         public Guid TargetId { get; set; }
         public bool IsAdministrator { get; set; }
         public bool ForbidSave { get; set; }
+        public Guid ProfileId { get; } = Guid.NewGuid();
         public bool WindowsAccess { get; set; }
         public bool ManagedDesktop { get; set; }
         public RemoteSupportV3OpenRequest? Open { get; private set; }
@@ -313,7 +348,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 {
                     CanManagePolicy = state.IsAdministrator,
                     CanSignInToWindows = state.WindowsAccess,
-                    WindowsCredentials = state.WindowsAccess ? [new(Guid.NewGuid(), "Windows profile", 2)] : [],
+                    WindowsCredentials = state.WindowsAccess ? [new(state.ProfileId, "Windows profile", 2)] : [],
                     ManagedDesktop = state.ManagedDesktop ? new(8, "Enrolled fixture logon") : null,
                     ManagedDesktopInventoryGeneration = state.ManagedDesktop ? 12 : 0,
                     ManagedDesktopLogonFingerprint = state.ManagedDesktop ? new string('A', 64) : null,

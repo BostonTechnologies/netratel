@@ -85,21 +85,21 @@
                     else if (IsWindows)
                     {
                         <div class="support-request-field">
-                            <label><input type="radio" name="windows-auth" checked="@(!_saved)" @onchange="() => _saved = false" /> Enter Windows credentials manually</label>
-                            <label><input type="radio" name="windows-auth" checked="@_saved" @onchange="() => _saved = true"
-                                disabled="@(_inventory?.WindowsCredentials.Length == 0)" /> Use saved Keystore credential</label>
-                            @if (_saved)
+                            <MudSelect T="Guid?" Label="Windows sign-in account" @bind-Value="_profile" Variant="Variant.Outlined"
+                                       Margin="Margin.Dense" Disabled="_busy" data-test="windows-account" ToStringFunc="AccountLabel">
+                                <MudSelectItem Value="@((Guid?)Guid.Empty)">Enter Windows credentials manually</MudSelectItem>
+                                @foreach (var profile in _inventory!.WindowsCredentials)
+                                {
+                                    <MudSelectItem Value="@((Guid?)profile.Id)">Keystore · @profile.DisplayName</MudSelectItem>
+                                }
+                            </MudSelect>
+                            @if (_inventory.WindowsCredentials.Length == 0)
                             {
-                                <MudSelect T="Guid?" Label="Keystore credential" @bind-Value="_profile" Variant="Variant.Outlined" Margin="Margin.Dense">
-                                    @foreach (var profile in _inventory!.WindowsCredentials)
-                                    {
-                                        <MudSelectItem Value="@((Guid?)profile.Id)">@profile.DisplayName</MudSelectItem>
-                                    }
-                                </MudSelect>
+                                <MudText Typo="Typo.caption">No eligible saved accounts. In Keystore, enable Managed Remote Access on a Windows password profile for this device and check your use permissions.</MudText>
                             }
-                            else if (_inventory?.WindowsCredentials.Length == 0)
+                            else if (_saved && SelectedCredential is null)
                             {
-                                <MudText Typo="Typo.caption">No saved credentials are authorized for this device.</MudText>
+                                <MudText Typo="Typo.caption">The saved account is no longer available. Choose another sign-in method.</MudText>
                             }
                             <MudTextField T="string" Label="Reason for access" Immediate="true" @bind-Value="_reason" MaxLength="256" Margin="Margin.Dense" />
                             <MudText Typo="Typo.caption">Windows sign-in can lock the physical display. Disconnect leaves Windows signed in. To sign out, use Start inside Windows.</MudText>
@@ -424,8 +424,10 @@
     private bool CanChooseTarget => AvailableTargets.Count > 0;
     [Parameter] public bool ResumeManagedDesktop { get; set; }
     private bool IsWindows => _accessMode == RemoteSupportV3AccessMode.ManagedWindowsSignIn;
-    private bool _saved;
-    private Guid? _profile;
+    private Guid? _profile = Guid.Empty;
+    private bool _saved => _profile is { } id && id != Guid.Empty;
+    private string AccountLabel(Guid? id) => id is null || id == Guid.Empty ? "Enter Windows credentials manually" :
+        _inventory?.WindowsCredentials.FirstOrDefault(p => p.Id == id)?.DisplayName ?? "Select an account";
     private WindowsCredentialOption? SelectedCredential => _saved ? _inventory?.WindowsCredentials.FirstOrDefault(p => p.Id == _profile) : null;
     private bool CanRequest => !_busy && (IsWindows ? _inventory?.CanSignInToWindows == true && (!_saved || SelectedCredential is not null) :
         AvailableTargets.Any(target => target.WindowsSessionId == _selectedSession)) &&
@@ -930,6 +932,8 @@
         RemoteSupportV3Readiness.ManagedDesktopEnrollmentExpired => "Approval expired",
         RemoteSupportV3Readiness.ManagedDesktopLogonUnavailable => "Dedicated desktop unavailable",
         RemoteSupportV3Readiness.ManagedStepUpRequired => "Sign in again",
+        "windows_provider_disabled" => "Gateway disabled",
+        "windows_readiness_unavailable" => "Check failed",
         RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "Provider unavailable",
         "windows_policy_disabled" => "Disabled in Remote Support settings",
         "windows_device_excluded" => "Outside device policy",
@@ -976,7 +980,9 @@
         RemoteSupportV3Readiness.ManagedDesktopLogonUnavailable => "Sign in to the approved account on its normal desktop. Refresh when there is one eligible logon.",
         RemoteSupportV3Readiness.ManagedDesktopPermissionRequired => "Managed desktop viewing requires a separate grant on this Client.",
         RemoteSupportV3Readiness.ManagedStepUpRequired => "Sign in again using your NetRatel account.",
-        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "The browser RDP gateway is unavailable.",
+        RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "The API browser gateway is unavailable. Check that the API image includes Guacamole and the browser gateway is enabled.",
+        "windows_provider_disabled" => "The API browser gateway is switched off. Enable RemoteSupport__ManagedWindowsSignIn__BrowserEnabled on the API and restart it.",
+        "windows_readiness_unavailable" => "Could not check Windows sign-in. Refresh to try again. Remote Assistance is checked separately.",
         "authentication_failed" => "Windows rejected sign-in. Check your credentials and Remote Desktop permission.",
         "gateway_unavailable" => "Windows did not connect. Check the gateway, listener certificate and NLA.",
         "authorization_revoked" => "Access expired or was revoked.",
@@ -985,7 +991,7 @@
         RemoteSupportV3Readiness.UnsafeInstall => "The Client executable is outside the protected installation layout or its permissions allow modification. Repair the Client with the Windows installer.",
         RemoteSupportV3Readiness.IntegrityFailed => "The Client executable could not be verified against its release manifest. Reinstall from the verified Windows release and restart the service.",
         RemoteSupportV3Readiness.InvalidClientConfiguration => "Check the Windows Client's LocalSystem service, HTTPS gateway, and supported installation.",
-        "client_gateway_unavailable" => "The Client is online. Its Remote Support control gateway is unavailable. Check the Client's gateway admission and inventory logs, then refresh.",
+        "client_gateway_unavailable" => "The Client is online but its Remote Support connection is missing. Refresh after it reconnects. If this persists, check control gateway logs and API replica routing.",
         "client_inventory_pending" => "The Client control connection is ready and is waiting for Windows session inventory.",
         "client_inventory_stale" => "The Windows session inventory is stale. Refresh after the Client publishes its current sessions.",
         "control_gateway_disconnected" => "The Client lost its Remote Support control connection. Wait for it to reconnect, then request a new session.",

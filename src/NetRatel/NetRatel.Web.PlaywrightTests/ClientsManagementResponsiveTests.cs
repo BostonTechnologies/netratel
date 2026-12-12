@@ -1624,6 +1624,7 @@ public sealed class ClientsManagementFixtureApp : ComponentBase
         AddStylesheet(builder, "/_content/MudBlazor.Extensions/mudBlazorExtensions.min.css");
         AddStylesheet(builder, "/_content/VeloxDev.Razor/veloxdev.workflow.css");
         AddStylesheet(builder, "/_content/XtermBlazor/XtermBlazor.min.css");
+        AddStylesheet(builder, "/css/workspace-tabs.css");
         builder.OpenElement(17, "script");
         builder.AddAttribute(18, "src", "/js/theme-preference.js");
         builder.CloseElement();
@@ -1748,6 +1749,7 @@ internal sealed class ClientsManagementFixtureHost : IAsyncDisposable
             Results.File(ResolvePackageAsset(path), ResolveContentType(path)));
         application.MapGet("/app-site.css", () => Results.File(ResolveWebAsset("wwwroot/app-site.css"), "text/css"));
         application.MapGet("/css/clients-presentation.css", () => Results.File(ResolveWebAsset("wwwroot/css/clients-presentation.css"), "text/css"));
+        application.MapGet("/css/workspace-tabs.css", () => Results.File(ResolveWebAsset("wwwroot/css/workspace-tabs.css"), "text/css"));
         application.MapGet("/NetRatel.Web.styles.css", () => Results.File(Path.Combine(AppContext.BaseDirectory, "NetRatel.Web.styles.css"), "text/css"));
         application.MapGet("/js/theme-preference.js", () => Results.File(ResolveWebAsset("wwwroot/js/theme-preference.js"), "text/javascript"));
         application.MapGet("/js/global-search-hotkeys.js", () => Results.File(ResolveWebAsset("wwwroot/js/global-search-hotkeys.js"), "text/javascript"));
@@ -2279,7 +2281,9 @@ internal sealed class FixtureClientArtifactsService : IClientArtifactsService
     public Task<ClientUpdateHistoryPageModel> GetUpdateHistoryAsync(int page, int pageSize, string? search = null, string? status = null, int? releaseId = null, string? runtimeId = null, int? tenantId = null, string? version = null, CancellationToken ct = default)
     {
         AttemptPageRequests++;
-        return Task.FromResult(new ClientUpdateHistoryPageModel { Total = 1, Page = page, PageSize = pageSize, Items = [new ClientUpdateHistoryItemModel { AttemptId = HistoryAttemptId, TenantId = 7, TenantName = "Visual fixture", AgentId = AgentId, ClientDisplayName = "Fixture agent", ClientHostName = "fixture-host", RuntimeId = "win-x64", TargetVersion = "0.4.102", Status = HistoryStatus, FailureCode = "fixture_failure", Message = "A bounded visual-fixture failure summary", UpdatedAtUtc = DateTimeOffset.UtcNow }] });
+        var rollout = new ClientRolloutModel(7, "Visual fixture", HistoryStatus == "Accepted" ? 1 : 0,
+            HistoryStatus == "Downloading" ? 1 : 0, HistoryStatus is "Accepted" or "Downloading" ? 0 : 1, DateTimeOffset.UtcNow);
+        return Task.FromResult(new ClientUpdateHistoryPageModel { Total = 1, Page = page, PageSize = pageSize, Rollout = [rollout], Items = [new ClientUpdateHistoryItemModel { AttemptId = HistoryAttemptId, TenantId = 7, TenantName = "Visual fixture", AgentId = AgentId, ClientDisplayName = "Fixture agent", ClientHostName = "fixture-host", RuntimeId = "win-x64", TargetVersion = "0.4.102", Status = HistoryStatus, FailureCode = "fixture_failure", Message = "A bounded visual-fixture failure summary", UpdatedAtUtc = DateTimeOffset.UtcNow }] });
     }
 
     public Task<AgentClientUpdateStatePageModel> GetSuspendedAgentsAsync(int page, int pageSize, string? search = null, int? tenantId = null, CancellationToken ct = default) =>

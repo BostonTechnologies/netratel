@@ -27,6 +27,15 @@ public partial class ClientsMgmt
     private DateTimeOffset? _activityUpdatedAt;
     private TableGroupDefinition<ActivityRow>? _activityGroup;
     private IReadOnlyList<ActivityRow> _activityItems = [];
+    private ClientRolloutModel[]? _rollout;
+    private bool _showHistory;
+    private bool ShowActivityTable => _showHistory || (_activityHasSnapshot && _rollout is null);
+
+    private async Task InspectTenantAsync(int tenantId)
+    {
+        _showHistory = true;
+        await OnAttemptTenantChanged(tenantId);
+    }
     private int _activityPage;
     private int? _activityRecoveryPage;
     private int _activityPageSize = 20;
@@ -170,6 +179,7 @@ public partial class ClientsMgmt
 
     private void ClearActivitySnapshot()
     {
+        _rollout = null;
         _activityItems = [];
         _activityTotal = 0;
         _activityRecoveryPage = null;
@@ -330,6 +340,7 @@ public partial class ClientsMgmt
 
     private void ApplyActivityPage(ClientUpdateHistoryPageModel page)
     {
+        _rollout = page.Rollout;
         _activityItems = page.Items.Select(item => new ActivityRow(item)).ToArray();
         var currentAttempts = page.Items.Select(item => item.AttemptId).ToHashSet();
         foreach (var attemptId in _activityDetailLaunchers.Keys.Where(id => !currentAttempts.Contains(id)).ToArray())

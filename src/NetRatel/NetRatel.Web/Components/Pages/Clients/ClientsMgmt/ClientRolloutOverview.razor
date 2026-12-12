@@ -1,0 +1,43 @@
+@using NetRatel.Web.Services
+<section class="rollout" aria-label="Update overview" data-testid="rollout-chart">
+    <div class="rollout-heading">
+        <div><h2>Client updates</h2><small>Last 24 hours · Latest matching attempt per Client across all pages</small></div>
+        <div class="totals">
+            @{ var total = Rows.Sum(x => x.Total); }
+            <span><strong>@total</strong> @(total == 1 ? "Client" : "Clients")</span>
+            <span><i class="updating"></i><strong>@Rows.Sum(x => x.Updating)</strong> Updating</span>
+            <span><i class="accepted"></i><strong>@Rows.Sum(x => x.Accepted)</strong> Accepted</span>
+            <span><i class="attention"></i><strong>@Rows.Sum(x => x.Attention)</strong> Attention</span>
+        </div>
+    </div>
+    @if (Rows.Length == 0)
+    {
+        <p role="status">No matching updates in the last 24 hours. Open History table for older attempts.</p>
+    }
+    else
+    {
+        <div class="tenant legend" aria-hidden="true"><span>Tenant</span><span>Client status</span><span>Updating</span><span>Accepted</span><span>Attention</span><span></span></div>
+        @foreach (var tenant in Rows)
+        {
+            <button type="button" @key="tenant.TenantId" class="tenant" data-testid="rollout-tenant" @onclick="() => Inspect.InvokeAsync(tenant.TenantId)"
+                    title="@($"View history · Last change {tenant.LastChange.UtcDateTime:dd MMM HH:mm} UTC")">
+                <strong>@(tenant.TenantName ?? $"Tenant {tenant.TenantId}")</strong>
+                <span class="bar" aria-hidden="true">
+                    <span class="updating" style="flex:@tenant.Updating"></span>
+                    <span class="accepted" style="flex:@tenant.Accepted"></span>
+                    <span class="attention" style="flex:@tenant.Attention"></span>
+                </span>
+                <span>@tenant.Updating <small>updating</small></span>
+                <span>@tenant.Accepted <small>accepted</small></span>
+                <span>@tenant.Attention <small>need attention</small></span>
+                <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" />
+            </button>
+        }
+        <small>Select a tenant to inspect its update history.</small>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ClientRolloutModel[] Rows { get; set; } = [];
+    [Parameter] public EventCallback<int> Inspect { get; set; }
+}

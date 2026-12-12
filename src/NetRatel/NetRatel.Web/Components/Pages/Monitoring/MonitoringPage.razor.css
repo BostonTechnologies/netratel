@@ -11,8 +11,6 @@
 .monitoring-primary { background:var(--mud-palette-primary); color:var(--mud-palette-primary-text); }
 .monitoring-counts { margin:1rem 0; font-size:.875rem; }
 .monitoring-counts span { border-left:3px solid var(--mud-palette-divider); padding-left:.5rem; }
-.monitoring-tabs { margin:1rem 0; }
-.monitoring-tabs [aria-pressed=true] { border-color:var(--mud-palette-primary); }
 .monitoring-panel { min-width:0; max-width:100%; }
 .monitoring-table { width:100%; border-collapse:collapse; table-layout:fixed; }
 .monitoring-table th,.monitoring-table td { padding:.75rem .5rem; text-align:left; vertical-align:top; overflow-wrap:anywhere; border-bottom:1px solid var(--mud-palette-divider); }
@@ -45,8 +43,14 @@
 .monitoring-filter-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:.35rem .75rem; padding:.25rem .5rem .75rem; }
 .monitoring-filter-heading strong { font-size:.9375rem; }
 .monitoring-filter-heading span { color:var(--mud-palette-text-secondary); font-size:.75rem; }
-.monitoring-tabs { border-bottom:1px solid var(--mud-palette-divider); margin:.5rem 0; gap:.25rem; }
-.monitoring-tabs ::deep .mud-button-root { border-radius:4px 4px 0 0; box-shadow:none; }
+.monitoring-tabs { margin:.625rem 0 .375rem; gap:.25rem; }
+.monitoring-tabs ::deep .mud-button-root { min-width:0; min-height:34px; padding:.375rem .75rem; border-radius:6px; font-size:.875rem; color:var(--mud-palette-text-secondary); }
+.monitoring-tabs ::deep .mud-button-root[aria-selected=true] { background:var(--mud-palette-action-default-hover); color:var(--mud-palette-text-primary); font-weight:600; }
+.monitoring-tabs ::deep .mud-button-root:focus-visible { outline:2px solid var(--mud-palette-primary); outline-offset:1px; }
+@media(max-width:480px) {
+    .monitoring-tabs { gap:.125rem; }
+    .monitoring-tabs ::deep .mud-button-root { flex:1 0 auto; font-size:.8125rem; padding-inline:.25rem; min-height:38px; }
+}
 .monitoring-table th { color:var(--mud-palette-text-secondary); font-weight:500; font-size:.75rem; }
 .monitoring-table th,.monitoring-table td { padding:.5rem; font-size:.8125rem; }
 .monitoring-table th:first-child { width:11rem; }

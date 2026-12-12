@@ -26,6 +26,20 @@ public sealed class BrowserWindowsAccessTests
     }
 
     [Fact]
+    public async Task Unavailable_windows_metadata_only_blocks_sign_in_and_preserves_caller_cancellation()
+    {
+        var log = Microsoft.Extensions.Logging.Abstractions.NullLogger<WindowsAccess>.Instance;
+        var result = await WindowsAccess.PreviewAsync(_ => throw new TimeoutException(), false, log, TestContext.Current.CancellationToken);
+        Assert.Equal("windows_readiness_unavailable", result.Blocker);
+        Assert.Empty(result.Credentials);
+        Assert.False(result.Discover);
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            WindowsAccess.PreviewAsync(token => Task.FromCanceled<WindowsReadiness>(token), true, log, stop.Token));
+    }
+
+    [Fact]
     public void Profile_selection_binds_id_and_mapping_revision_without_fallback()
     {
         var id = Guid.NewGuid();
