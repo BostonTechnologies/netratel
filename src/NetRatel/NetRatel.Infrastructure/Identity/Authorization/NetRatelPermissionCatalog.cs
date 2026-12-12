@@ -78,6 +78,8 @@ public static class NetRatelPermissionCatalog
             PermissionCategory.RemoteSupport, PermissionAction.View, PermissionSensitivity.Privileged),
         new(NetRatelPermissions.RemoteSupportControl, "Control a remote desktop", "Request locally approved keyboard and mouse control in an attended session.",
             PermissionCategory.RemoteSupport, PermissionAction.Control, PermissionSensitivity.Execution, Dependencies: [NetRatelPermissions.RemoteSupport]),
+        new(NetRatelPermissions.ManagedRemoteAccess, "Managed Remote Access", "Sign in through Windows Remote Desktop on authorized Clients.",
+            PermissionCategory.RemoteSupport, PermissionAction.Control, PermissionSensitivity.Execution, Dependencies: [NetRatelPermissions.RemoteSupport]),
         new(NetRatelPermissions.RemoteSupportManagedDesktop, "View an enrolled managed desktop", "View the expressly enrolled interactive logon of a dedicated Windows workstation.",
             PermissionCategory.RemoteSupport, PermissionAction.View, PermissionSensitivity.Privileged, Dependencies: [NetRatelPermissions.RemoteSupport]),
         new(NetRatelPermissions.RemoteSupportManagedDesktopControl, "Control an enrolled managed desktop", "Use keyboard and mouse on an enrolled dedicated Windows workstation that explicitly allows control.",

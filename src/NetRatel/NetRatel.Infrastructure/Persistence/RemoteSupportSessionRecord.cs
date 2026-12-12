@@ -27,6 +27,8 @@ public sealed class RemoteSupportSessionRecord
     public string? TerminalReasonCode { get; set; }
     public string? V3OperatorLoginSession { get; set; }
     public Guid? V3ManagedDesktopEnrollmentId { get; set; }
+    public Guid? V3WindowsProfileId { get; set; }
+    public long? V3WindowsMappingRevision { get; set; }
     public string? V3LogonFingerprint { get; set; }
     public string? V3RequestReason { get; set; }
     public Guid? V3AgentConnectionId { get; set; }

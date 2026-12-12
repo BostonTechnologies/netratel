@@ -526,12 +526,10 @@ matching Web and API releases. Open Notepad in the authorized desktop.
 
 ### Managed access availability
 
-The dedicated desktop pilot starts disabled and uses an approved, already
-signed-in Windows desktop. **Managed Windows sign-in** is unavailable until an
-approved provider can bind normal Windows authentication, expiry and revocation
-to the enrolled device and resulting Windows session. The
-[architecture decision](../adr/0008-attended-remote-support.md#remote-access-modes)
-describes the two paths and their acceptance criteria.
+[Managed Remote Access](managed-windows-sign-in.md) uses browser RDP with
+manual Windows authentication or an authorized Keystore profile. Enable it
+centrally for approved Clients. The dedicated desktop pilot below is separate
+and requires an already signed-in account.
 
 ### Dedicated managed desktop pilot
 

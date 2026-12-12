@@ -108,8 +108,10 @@ internal sealed partial class TenantSecretService
         var scope = request.Scope ?? throw Invalid("An execution scope is required.");
         if (scope.AgentIds is not { Length: > 0 and <= CredentialExecutionScope.MaximumClients } || scope.AgentIds.Contains(Guid.Empty))
             throw Invalid($"Select between 1 and {CredentialExecutionScope.MaximumClients} clients in this tenant.");
-        if (!(scope.Jobs || scope.Terminals))
-            throw Invalid("Select Jobs, Terminals, or both.");
+        if (!(scope.Jobs || scope.Terminals || scope.ManagedRemoteAccess))
+            throw Invalid("Select at least one permitted use.");
+        if (scope.ManagedRemoteAccess && (request.Mode != ExecutionIdentityMode.WindowsPassword || scope.AccountId is not null))
+            throw Invalid("Managed Remote Access requires a Windows password profile without an execution SID restriction.");
         var accountId = OptionalText(scope.AccountId, 184, "Approved account ID");
         var windows = request.Mode == ExecutionIdentityMode.WindowsPassword;
         if (accountId is not null && (windows ? !ObservedExecutionIdentity.IsWindowsAccountId(accountId) : !ObservedExecutionIdentity.IsUnixAccountId(accountId)))

@@ -58,6 +58,10 @@ public static class NetRatelAkkaRuntimeRegistration
         services.TryAddSingleton<RemoteSupportV3Admission>();
         services.TryAddSingleton<RemoteSupportV3Runtime>();
         services.TryAddSingleton<RemoteSupportV3RdpTunnels>();
+        services.TryAddSingleton<BrowserRdpHost>();
+        services.AddHostedService(sp => sp.GetRequiredService<BrowserRdpHost>());
+        services.TryAddSingleton<WindowsAccess>();
+        services.TryAddSingleton<WindowsDesktopRelay>();
         services.TryAddSingleton<RemoteSupportV3Relay>();
         services.TryAddSingleton<RemoteSupportV3ControlRelay>();
         services.AddNetRatelAkkaActors(

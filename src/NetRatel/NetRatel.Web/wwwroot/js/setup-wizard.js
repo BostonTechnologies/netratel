@@ -214,7 +214,9 @@ window.netratelSetup = {
             return;
         }
         if (result.payload?.requiresTwoFactor) {
-            window.location.assign(`/login?localMfa=true&ReturnUrl=${encodeURIComponent(window.netratelSetup.returnPath())}`);
+            const query = new URLSearchParams({ localMfa: "true", ReturnUrl: window.netratelSetup.returnPath() });
+            if (new URLSearchParams(window.location.search).get("localReauth") === "true") query.set("localReauth", "true");
+            window.location.assign(`/login?${query}`);
             return;
         }
         window.location.assign(window.location.origin + window.netratelSetup.returnPath());

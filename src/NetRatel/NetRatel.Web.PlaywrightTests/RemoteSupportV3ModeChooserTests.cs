@@ -23,10 +23,10 @@ public sealed class RemoteSupportV3ModeChooserTests(ClientsManagementBrowserFixt
         await page.GotoAsync(host.BaseAddress + "/clients", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
         await page.GetByRole(AriaRole.Button, new() { Name = "Open remote support", Exact = true }).First.ClickAsync();
         var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Remote Support", Exact = true });
-        await Assertions.Expect(dialog.GetByRole(AriaRole.Radio, new() { Name = "Attended support", Exact = true })).ToBeCheckedAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Radio, new() { Name = "Remote Assistance", Exact = true })).ToBeCheckedAsync();
         var desktop = dialog.GetByRole(AriaRole.Radio, new() { Name = "Managed desktop access", Exact = true });
         await Assertions.Expect(desktop).ToBeEnabledAsync();
-        var signIn = dialog.GetByRole(AriaRole.Radio, new() { Name = "Managed Windows sign-in", Exact = true });
+        var signIn = dialog.GetByRole(AriaRole.Radio, new() { Name = "Managed Remote Access", Exact = true });
         await Assertions.Expect(signIn).ToBeDisabledAsync();
         await Assertions.Expect(dialog.GetByText("Provider unavailable", new() { Exact = true })).ToBeVisibleAsync();
         var target = dialog.GetByRole(AriaRole.Combobox, new() { Name = "Windows session", Exact = true });

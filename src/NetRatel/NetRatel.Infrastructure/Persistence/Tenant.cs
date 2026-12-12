@@ -15,6 +15,7 @@ public sealed class Tenant
     public string AutoUpdateChannel { get; set; } = "stable";
     public string? AutoUpdateTargetVersion { get; set; }
     public RemoteSupportAccessMode RemoteSupportMode { get; set; }
+    public string? ManagedAccessPolicyJson { get; set; }
     public int RemoteSupportMaximumSessionMinutes { get; set; } = RemoteSupportSessionLimits.Default.MaximumSessionMinutes;
     public int RemoteSupportConsentTimeoutSeconds { get; set; } = RemoteSupportSessionLimits.Default.ConsentTimeoutSeconds;
     public DateTimeOffset CreatedAtUtc { get; set; }

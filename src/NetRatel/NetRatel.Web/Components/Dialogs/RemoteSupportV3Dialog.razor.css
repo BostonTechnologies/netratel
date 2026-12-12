@@ -426,3 +426,28 @@
     touch-action: none;
     user-select: none;
 }
+
+.windows-display {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: min(73vh, 1080px);
+    overflow: hidden;
+    background: #101925;
+}
+.windows-display:focus-visible { outline: 2px solid var(--mud-palette-primary); }
+.windows-auth:not([hidden]) {
+    display: grid;
+    gap: 1rem;
+    width: min(26rem, 100%);
+    margin: 1rem auto;
+}
+.windows-auth label { display: grid; gap: .4rem; }
+.windows-auth input {
+    padding: .65rem;
+    border: 1px solid var(--mud-palette-lines-inputs);
+    border-radius: .35rem;
+    color: inherit;
+}
+.windows-auth:not([hidden]) + .windows-display { display: none; }

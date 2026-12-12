@@ -51,6 +51,9 @@ public interface IEffectiveAccessService
         return ids is null || ids.Contains(resource.Id);
     }
 
+    Task<Guid[]?> GetWindowsCredentialProfileIdsAsync(ClaimsPrincipal principal, int tenantId, Guid agentId,
+        CancellationToken cancellationToken = default) => Task.FromResult<Guid[]?>([]);
+
     Task<Guid[]> GetTerminalCredentialProfileIdsAsync(ClaimsPrincipal principal, int tenantId, Guid agentId,
         CancellationToken cancellationToken = default) => Task.FromResult<Guid[]>([]);
 
@@ -233,6 +236,24 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             .Select(grant => grant.Scope.For(kind)).ToArray();
         if (selections.Any(selection => selection?.Mode == AccessResourceMode.All)) return null;
         return selections.Where(selection => selection?.Mode == AccessResourceMode.Selected)
+            .SelectMany(selection => selection!.Ids ?? []).Distinct().ToArray();
+    }
+
+    public async Task<Guid[]?> GetWindowsCredentialProfileIdsAsync(ClaimsPrincipal principal, int tenantId, Guid agentId,
+        CancellationToken cancellationToken = default)
+    {
+        if (tenantId <= 0 || agentId == Guid.Empty || principal.HasClaim(c => c.Type == "netratel_integration_credential_id")) return [];
+        var current = await ReadSnapshotAsync(principal, tenantId, includeResources: true, cancellationToken).ConfigureAwait(false);
+        if (current.IsInstanceAdministrator) return null;
+        var client = new AccessResource(AccessResourceKind.Client, agentId);
+        // The device, operation and saved account must be on the same assignment.
+        return current.ResourceGrants.Where(grant =>
+                grant.Permissions.Contains(NetRatelPermissions.ManagedRemoteAccess, StringComparer.Ordinal) &&
+                grant.Permissions.Contains(NetRatelPermissions.RunAs, StringComparer.Ordinal) &&
+                grant.Permissions.Contains(NetRatelPermissions.SecretUse, StringComparer.Ordinal) &&
+                AccessResourceScopeStorage.Allows(grant.Scope, client))
+            .Select(grant => grant.Scope.CredentialProfiles)
+            .Where(selection => selection?.Mode == AccessResourceMode.Selected)
             .SelectMany(selection => selection!.Ids ?? []).Distinct().ToArray();
     }
 

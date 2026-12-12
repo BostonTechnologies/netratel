@@ -7655,6 +7655,12 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("V3RouteOwner")
                         .HasColumnType("uuid");
 
+                    b.Property<long?>("V3WindowsMappingRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("V3WindowsProfileId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ExpiresAtUtc");
@@ -8813,6 +8819,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasColumnType("text[]");
 
                     b.Property<string>("Location")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ManagedAccessPolicyJson")
                         .HasColumnType("text");
 
                     b.Property<string>("Name")

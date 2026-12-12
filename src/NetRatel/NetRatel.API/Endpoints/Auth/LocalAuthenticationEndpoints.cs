@@ -231,7 +231,8 @@ public static partial class LocalAuthenticationEndpoints
 
     private static async Task CompleteLoginAsync(HttpContext context, UserManager<LocalUser> users, LocalUser user, bool rememberMe, LocalAuthenticationOptions options)
     {
-        user.LastSignInAtUtc = DateTimeOffset.UtcNow;
+        var now = context.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
+        user.LastSignInAtUtc = now;
         if (user.AccessFailedCount > 0)
             await users.ResetAccessFailedCountAsync(user).ConfigureAwait(false);
         else
@@ -251,7 +252,8 @@ public static partial class LocalAuthenticationEndpoints
         await context.SignInAsync(LocalAuthenticationOptions.Scheme, principal, new AuthenticationProperties
         {
             IsPersistent = rememberMe,
-            ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8)
+            ExpiresUtc = now.AddHours(8),
+            Items = { [LocalAuthenticationOptions.InteractiveSignInTime] = now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) }
         }).ConfigureAwait(false);
     }
 

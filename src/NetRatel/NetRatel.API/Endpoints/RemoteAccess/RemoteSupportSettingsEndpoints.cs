@@ -72,6 +72,9 @@ internal static class RemoteSupportSettingsEndpoints
         return Results.Ok(new RemoteSupportSettings(tenant.RemoteSupportMode, origin is not null, admission.TopologySupported,
             settings.OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase).ToArray())
         {
+            ManagedAccess = ManagedAccessPolicy.Read(tenant.ManagedAccessPolicyJson),
+            AvailableGroups = await db.ExecutionGroups.AsNoTracking().Where(g => g.TenantId == tenantId && g.Enabled && !g.Archived)
+                .ToDictionaryAsync(g => g.Id, g => g.Name, ct),
             TenantVersion = tenant.Version,
             SessionLimits = new(tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds),
             SelectedAgentIds = selected.Select(agent => agent.Id).ToArray(),
@@ -93,7 +96,7 @@ internal static class RemoteSupportSettingsEndpoints
         if (request.SessionLimits is { } limits && (request.AgentId is not null || request.ExpectedTenantVersion is null || !limits.IsValid()))
             return Results.BadRequest(new { code = "invalid_remote_support_session_limits" });
         var selection = request.Selection;
-        var retainsSelection = request.SessionLimits is not null && request.Mode == request.ExpectedMode;
+        var retainsSelection = (request.SessionLimits is not null || request.ManagedAccess is not null) && request.Mode == request.ExpectedMode;
         var missingSelection = request.Mode == RemoteSupportAccessMode.SelectedDevicesOnly && selection is null && !retainsSelection;
         if (missingSelection || selection is not null && (request.Mode != RemoteSupportAccessMode.SelectedDevicesOnly ||
                 selection.Access is not (RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl) ||
@@ -109,7 +112,19 @@ internal static class RemoteSupportSettingsEndpoints
 
         RemoteSupportAccessMode? previous = agent is null ? tenant.RemoteSupportMode : agent.RemoteSupportMode;
         var previousLimits = new RemoteSupportSessionLimits(tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds);
-        if (selection is null && previous == request.Mode && (request.SessionLimits is null || request.SessionLimits == previousLimits))
+        if (request.ManagedAccess is { } managed)
+        {
+            if (!admission.HasManagedStepUp(login)) return Results.Forbid();
+            if (agent is not null || request.ExpectedTenantVersion is null || !managed.Valid())
+                return Results.BadRequest(new { code = "invalid_managed_access_policy" });
+            var ids = managed.Include.Concat(managed.Exclude).Distinct().ToArray();
+            if (await db.Agents.CountAsync(a => a.TenantId == tenantId && ids.Contains(a.Id), ct) != ids.Length ||
+                await db.ExecutionGroups.CountAsync(g => g.TenantId == tenantId && g.Enabled && !g.Archived &&
+                    managed.Groups.Contains(g.Id), ct) != managed.Groups.Distinct().Count())
+                return Results.BadRequest(new { code = "invalid_managed_access_scope" });
+            tenant.ManagedAccessPolicyJson = System.Text.Json.JsonSerializer.Serialize(managed);
+        }
+        if (request.ManagedAccess is null && selection is null && previous == request.Mode && (request.SessionLimits is null || request.SessionLimits == previousLimits))
             return Results.NoContent();
         if (previous != request.ExpectedMode || selection is not null && tenant.Version != selection.ExpectedTenantVersion ||
             request.ExpectedTenantVersion is { } expected && tenant.Version != expected)
@@ -160,10 +175,10 @@ internal static class RemoteSupportSettingsEndpoints
                 TenantId = tenantId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 EntityId = request.AgentId?.ToString("D") ?? tenantId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 Severity = "Info",
-                Message = "Attended remote support settings updated.",
+                Message = "Remote support settings updated.",
                 Payload = new
                 {
-                    tenantId, request.AgentId, Operator = login.Operator.Subject, PreviousMode = previous, request.Mode,
+                    tenantId, request.AgentId, request.ManagedAccess, Operator = login.Operator.Subject, PreviousMode = previous, request.Mode,
                     PreviousSelectedAgentIds = previousSelection, SelectedAgentIds = selection?.AgentIds, SelectedAccess = selection?.Access,
                     PreviousSessionLimits = previousLimits, EffectiveSessionLimits = request.SessionLimits ?? previousLimits
                 }

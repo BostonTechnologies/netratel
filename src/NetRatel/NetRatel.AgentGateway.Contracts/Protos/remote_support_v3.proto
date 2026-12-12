@@ -33,6 +33,8 @@ message RemoteSupportV3Presence {
   bool foreground_input = 5;
   bool adaptive_capture = 6;
   bool managed_desktop = 7;
+  bool browser_rdp = 8;
+  string rdp_certificate_sha256 = 9;
 }
 
 message RemoteSupportV3AgentControl {

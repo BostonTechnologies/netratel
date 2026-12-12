@@ -134,6 +134,9 @@ public sealed record RemoteSupportV3InventoryResponse(
     public bool? ManagedDesktopControlAuthorized { get; init; }
     public bool CanManageDesktopEnrollment { get; init; }
     public bool CanRequestManagedStepUp { get; init; }
+    public bool CanSignInToWindows { get; init; }
+    public bool LocalReauthentication { get; init; }
+    public WindowsCredentialOption[] WindowsCredentials { get; init; } = [];
     public string? ManagedSignInHostStatus { get; init; }
 }
 
@@ -145,10 +148,14 @@ public sealed record RemoteSupportV3TargetChoice(int WindowsSessionId, string La
     public string? EnrollmentLogonFingerprint { get; init; }
 }
 
+public sealed record WindowsCredentialOption(Guid Id, string DisplayName, long Revision);
+
 public sealed record RemoteSupportV3OpenRequest(
     Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason, Guid? ViewerInstance = null)
 {
     public RemoteSupportV3AccessMode AccessMode { get; init; }
+    public Guid? WindowsProfileId { get; init; }
+    public long? WindowsProfileRevision { get; init; }
     public string? ExpectedLogonFingerprint { get; init; }
 }
 

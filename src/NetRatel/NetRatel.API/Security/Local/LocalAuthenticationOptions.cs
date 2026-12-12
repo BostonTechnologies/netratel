@@ -9,6 +9,7 @@ public sealed record LocalAuthenticationOptions(
 {
     public const string Scheme = "NetRatelLocal";
     public const string LocalUserPolicy = "LocalUser";
+    internal const string InteractiveSignInTime = "netratel.local.interactive_sign_in_time";
 
     public bool SupportsLocalAccounts => Mode is "Local" or "Hybrid";
 

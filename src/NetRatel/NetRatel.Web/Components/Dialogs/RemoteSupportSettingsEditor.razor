@@ -71,10 +71,27 @@
                 <div><strong>Managed desktop access</strong><p>Disabled until a designated Windows logon is enrolled in Fleet</p></div>
                 <span class="support-policy-status">Per-device</span>
             </div>
-            <div class="support-settings-row">
-                <div><strong>Managed Windows sign-in</strong><p>Explicitly authorised individual devices</p></div>
-                <span class="support-policy-status">Provider unavailable</span>
-            </div>
+            <MudSwitch T="bool" @bind-Value="_managed" Disabled="_busy" Color="Color.Primary">Managed Remote Access</MudSwitch>
+            @if (_managed)
+            {
+                <MudText Typo="Typo.body2">Permit Windows sign-in without local consent on these devices. Windows permissions still apply.</MudText>
+                <MudCheckBox @bind-Value="_all" Label="Include every device in this tenant" Disabled="_busy" />
+                @if (!_all)
+                {
+                    <MudSelect T="Guid" Label="Device groups" MultiSelection="true" @bind-SelectedValues="_groups"
+                               ToStringFunc="@(id => _settings.AvailableGroups.GetValueOrDefault(id, id.ToString()))" Disabled="_busy">
+                        @foreach (var group in _settings.AvailableGroups)
+                        {
+                            <MudSelectItem Value="group.Key">@group.Value</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudTextField @bind-Value="_tags" Label="Match any device tag (comma separated)" Disabled="_busy" Immediate="true" />
+                    <MudText>Include individual devices</MudText>
+                    <JobNodePicker TenantId="TenantId" @bind-Value="_included" Disabled="_busy" />
+                }
+                <MudText>Always exclude these devices</MudText>
+                <JobNodePicker TenantId="TenantId" @bind-Value="_excluded" Disabled="_busy" />
+            }
             <div class="support-settings-row">
                 <div><label for="@($"support-max-{TenantId}-{AgentId}")">Maximum support session</label><p>Applies to new sessions</p></div>
                 <MudNumericField T="int" Class="support-settings-limit" @bind-Value="_maximumSessionMinutes" Min="1" Max="30" Disabled="_busy"
@@ -149,7 +166,19 @@
     private bool AccessChanged => _settings is { } settings && (_tenantMode != settings.TenantMode ||
         _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly &&
         (_selectedAccess != settings.SelectedAccess || !_selectedDevices.ToHashSet().SetEquals(settings.SelectedAgentIds)));
-    private bool HasChanges => AccessChanged || _settings is { } settings && SessionLimits != settings.SessionLimits;
+    private bool _managed, _all;
+    private string _tags = "";
+    private IReadOnlyCollection<Guid>? _groups = [];
+    private IReadOnlyList<Guid> _included = [], _excluded = [];
+    private ManagedAccessPolicy ManagedPolicy => new()
+    {
+        Enabled = _managed, AllDevices = _all, Include = _included.ToArray(), Exclude = _excluded.ToArray(),
+        Tags = _tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+        Groups = (_groups ?? []).ToArray()
+    };
+    private bool ManagedChanged => _settings is { } state &&
+        System.Text.Json.JsonSerializer.Serialize(state.ManagedAccess) != System.Text.Json.JsonSerializer.Serialize(ManagedPolicy);
+    private bool HasChanges => ManagedChanged || AccessChanged || _settings is { } settings && SessionLimits != settings.SessionLimits;
 
     protected override async Task OnInitializedAsync()
     {
@@ -170,6 +199,9 @@
         using var client = Clients.CreateClient("OrchestratorApi");
         _settings = await client.GetFromJsonAsync<RemoteSupportSettings>(path);
         if (_settings is null) return;
+        var policy = _settings.ManagedAccess;
+        (_managed, _all, _groups, _included, _excluded) = (policy.Enabled, policy.AllDevices, policy.Groups, policy.Include, policy.Exclude);
+        _tags = string.Join(", ", policy.Tags);
         _tenantMode = _settings.TenantMode;
         _selectedAccess = _settings.SelectedAccess;
         _selectedDevices = _settings.SelectedAgentIds;
@@ -192,6 +224,7 @@
         if (_busy || _settings is not { } settings || !HasChanges || !SessionLimits.IsValid()) return;
         var request = new UpdateRemoteSupportSettings(null, _tenantMode, settings.TenantMode)
         {
+            ManagedAccess = ManagedChanged ? ManagedPolicy : null,
             Selection = _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly && AccessChanged
                 ? new(_selectedAccess, _selectedDevices, settings.TenantVersion) : null,
             SessionLimits = SessionLimits == settings.SessionLimits ? null : SessionLimits,
@@ -203,6 +236,11 @@
         {
             using var client = Clients.CreateClient("OrchestratorApi");
             using var response = await client.PutAsJsonAsync(Path, request);
+            if (response.StatusCode == HttpStatusCode.Forbidden && ManagedChanged)
+            {
+                Show("Sign in again with an administrator account before changing Managed Remote Access.", Severity.Warning);
+                return;
+            }
             if (response.StatusCode == HttpStatusCode.Conflict)
             {
                 await ReadAsync();

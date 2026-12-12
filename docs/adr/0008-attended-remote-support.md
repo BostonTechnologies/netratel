@@ -104,7 +104,7 @@ All four SPDX inventories contain SIPSorcery, SIPSorceryMedia.Abstractions, SIPS
 | --- | --- | --- |
 | Attended support | Select an eligible existing Windows logon. Effective attended view and control permissions and policy apply. | The selected user approves viewing and separately approves control. The local indicator can stop either. |
 | Managed desktop access | Customer-approved enrollment binds one device and an approved dedicated account to its existing interactive desktop. A human operator requests a time-bound grant using a distinct permission, step-up authentication and a reason. | Bind capture and input to the exact current WTS logon and service-instance fence after validating the accountable enrollment. Show a persistent sharing and control indicator before capture. The local user can stop sharing. |
-| Managed Windows sign-in | A separately enrolled device has a supported Windows session provider and explicit permission for a human operator. The operator steps up and requests a short-lived, target-bound grant. Windows authenticates the account through the provider, including when there are no interactive sessions. | Windows controls sign-in, secure desktop and privilege elevation. The provider disconnects the authorized session on expiry or revoke. Signing out requires separate permission and explicit confirmation for the bound Windows session. |
+| Managed Windows sign-in | A device selected by the tenant Windows policy has a supported Windows session provider and explicit permission for a human operator. The operator steps up and requests a short-lived, target-bound grant. Windows authenticates the account through the provider, including when there are no interactive sessions. | Windows controls sign-in, secure desktop and privilege elevation. The provider disconnects the authorized session on expiry or revoke. Signing out requires separate permission and explicit confirmation for the bound Windows session. |
 
 Managed enrollments start disabled. Record tenant, immutable enrolled agent ID,
 allowed mode, Windows account or provider target identity, approved operations,
@@ -136,32 +136,28 @@ installed Windows Client.
 
 ### Windows sign-in provider
 
-Windows Remote Desktop Services can establish a new authenticated Windows
-session on an enrolled Server Desktop Experience host. RD Gateway supports an
-HTTPS entry point and policies that authorize the connecting user and the exact
-destination separately. The session host remains on the private network and
-applies its normal Windows account authentication and session policy. Evaluate
-RDS licensing for the intended host and usage. [RDS roles](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-roles) · [Gateway resource policy](https://learn.microsoft.com/en-us/windows/win32/termserv/win32-tsgatewayresourceauthorizationpolicy) · [Licensing](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-client-access-license)
+Fleet uses Apache Guacamole and FreeRDP on the owning API replica. The native
+RDPGW adapter remains a laboratory transport and needs an external client.
+The browser path uses the same authenticated Client connection and single-use
+attachment proof. It requires no network route from the API to Windows.
+The API consumes the browser reservation under a database row lock, checking
+the originating operator login, exact tenant and device, current Client
+connection epoch, and expiration. It renews only while the login, policy,
+profile mapping and role grants remain valid. It never maps an unverified
+Windows logon ID to a process or a sign-out command.
 
-Require the gateway integration to enforce each tenant, device and operator
-grant at connection time, bind the resulting Windows session to its lease and
-revoke that session independently. Revalidate the human operator, enrollment
-revision and target on attachment, resume and renewal in both managed modes.
-Enforce bounded expiry at the provider when the authority is unreachable.
-Windows credentials flow directly to the supported authentication client.
-Keep the session host private and require normal NLA and local Windows
-authorization. An RD Gateway deployment with static access policies alone
-cannot enforce the NetRatel grant and its lifecycle.
+The API container is a trusted authentication endpoint. Restrict container
+and host access. The browser sends manual credentials over the authenticated
+same-origin WebSocket. Saved credentials are resolved through the execution
+secret service. Neither mode passes passwords through URLs, audit metadata
+or command lines. The API selects the loopback endpoint, certificate pin
+and NLA settings. Clients can send keyboard, mouse and display acknowledgments
+only. Windows enforces account rights and owns the session after disconnect.
+No Windows security settings change on connection. Console sharing, SAS
+simulation, forced OS logoff and unattended takeover of an existing session
+are outside this mode.
 
-The provider lab has an RDPGW-based adapter for the RD Gateway WebSocket
-transport. After the gateway claims a grant over mutual TLS, it opens a
-single-use channel through the authoritative NetRatel Client connection. The
-Client dials its local Windows Remote Desktop listener. Each connection
-enforces a short local deadline and closes if it loses its current lease.
-Windows account authentication remains end-to-end with the RDP host.
-Enablement requires durable grant issuance and renewal, exact Windows session
-binding and real Windows acceptance.
-[Provider lab configuration](../deployment/managed-windows-sign-in.md)
+[Provider and lab configuration](../deployment/managed-windows-sign-in.md)
 
 Test Windows Server Desktop Experience and each proposed Windows workstation
 edition with its intended RDS roles, Remote Desktop host support and licensing.

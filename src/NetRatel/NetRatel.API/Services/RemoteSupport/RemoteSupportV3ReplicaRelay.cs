@@ -14,7 +14,7 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
     private const string PeerInstanceHeader = "X-NetRatel-Support-Peer-Instance";
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _mediaTransports = peers.CreateTransports();
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _priorityTransports = peers.CreateTransports();
-    private readonly RelayBudget _media = new(24, 6);
+    private readonly RelayBudget _media = new(128, 6);
     private readonly RelayBudget _priority = new(48, 12);
     private static readonly ForwarderRequestConfig ForwarderConfig = new()
     {

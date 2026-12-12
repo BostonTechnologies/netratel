@@ -37,6 +37,7 @@ public static class NetRatelPermissions
     public const string FileDelete = "file.delete";
     public const string RemoteSupport = "remote-support.access";
     public const string RemoteSupportControl = "remote-support.control";
+    public const string ManagedRemoteAccess = "remote-support.windows-sign-in";
     public const string RemoteSupportManagedDesktop = "remote-support.managed-desktop";
     public const string RemoteSupportManagedDesktopControl = "remote-support.managed-desktop-control";
     public const string ComputerUseView = "computer-use.view";

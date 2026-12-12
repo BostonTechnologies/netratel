@@ -1,149 +1,82 @@
-# Managed Windows sign-in provider lab
+# Managed Remote Access in Fleet
 
-The source gateway under `tools/managed-sign-in-gateway` uses RDPGW's RD Gateway
-protocol implementation. A native Remote Desktop Connection client negotiates
-the gateway over TLS. The gateway passes the channel to NetRatel API over
-mutually authenticated HTTPS, and API passes it to the already connected
-NetRatel Client. The Client opens the local Windows Remote Desktop listener.
-A native Windows credential prompt and NLA perform the Windows sign-in, even
-when nobody is signed in. The password stays in that exchange. The intended
-Fleet launch supports NetRatel's local accounts. The
-transport and host preflight are available for standalone verification. Fleet
-reports the provider as unavailable while grant issuance, current operator
-authorization and Windows session binding are pending.
-[RDPGW](https://github.com/bolkedebruin/rdpgw) ·
-[Remote Support architecture](../adr/0008-attended-remote-support.md#windows-sign-in-provider)
+Use **Remote Assistance** to share an existing desktop with local approval.
+**Managed desktop access** shares a previously approved dedicated display.
+**Managed Remote Access** signs in through Windows Remote Desktop, even after
+a reboot with no user signed in. It can lock the console on a workstation.
+Use a test system first. Real Windows acceptance is pending.
 
-## Provision the Windows targets
+## Set up a tenant
 
-In Proxmox, create disposable guests for supported Windows Server Desktop
-Experience and a dedicated Windows 11 Pro, Enterprise or Education workstation.
-A supported Windows 10 Pro, Enterprise or Education installation needs applicable
-servicing coverage. The workstation must tolerate the remote session locking or
-changing the physical console. Windows Home and Server Core are outside this GUI
-pilot. Confirm the effect on the actual display before enrolling a dedicated
-workstation whose display is operationally important.
+1. Deploy the matching [image bundle](../../release/INSTALL.md), including
+   migrations, and update the installed Windows Clients. Use the public HTTPS
+   Web address configured in branding. The API image includes the browser
+   gateway. The Client opens its own local listener connection on demand.
+   No technician VPN, inbound site connection, separate agent, Windows account
+   designation, enrollment renewal or downloaded RDP file is required.
+2. Use Windows management policy to enable Remote Desktop with NLA on the
+   intended systems. Keep the RDP listener at TCP 3389, restrict inbound
+   connectivity and allow the approved accounts to log on through Remote
+   Desktop Services. Review domain deny rights, account policy and licensing.
+   Server Desktop Experience and supported Windows 10 and 11 Pro, Enterprise
+   and Education editions can host a desktop. Home and Server Core cannot
+   provide this workflow. [Windows requirements](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/remote-desktop-allow-access)
+   · [RDS licensing](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-client-access-license)
+3. Sign in with a local NetRatel instance administrator account or OIDC.
+   Local login uses configured MFA. OIDC needs recent MFA. If prompted, sign
+   in again within five minutes of changing policy or starting access.
+4. From **Fleet → Remote Support → Open Remote Support settings**, turn on
+   **Managed Remote Access**. Choose the tenant's groups, tags or individual
+   devices. Use the tenant-wide option only if every device is approved.
+   Exclusions override all matches. Save. Access starts off in every tenant.
+   Treat permission to change selected membership or tags as privileged.
+5. For a delegated operator, grant **remote-support.access** and
+   **remote-support.windows-sign-in** on the approved Clients. For saved
+   accounts, select the Windows password profile in Keystore, enable **Managed
+   Remote Access**, and choose eligible Clients. Use a profile without a
+   job/terminal SID restriction. Assign the Client, selected profile,
+   **execution.run-as**, **secret.use** and Windows sign-in on the same role
+   grant. No secret reveal permission is needed. Jobs and Terminals never
+   implicitly opt a credential into this use.
 
-For a Server lab using the RD Session Host role, run the following in elevated
-Windows PowerShell on the Server guest, then restart if Windows requests it.
+## Test the two sign-in methods
 
-```powershell
-Install-WindowsFeature RDS-RD-Server -IncludeManagementTools
-```
+Choose the device in **Fleet → Remote Support → Managed Remote Access**.
+Enter a reason. For **Enter Windows credentials manually**, click **Connect**
+and enter a Windows username and password in the in-app prompt. Use a local
+name, DOMAIN\user or a domain user principal name. For **Use saved Keystore
+credential**, choose the profile and click **Connect**. The API resolves the
+selected credential at use time. It never sends the saved password to Web.
 
-Configure an activated RD Licensing server and the CAL mode appropriate to the
-lab. Set **Use the specified Remote Desktop license servers** and **Set the
-Remote Desktop licensing mode** under **Computer Configuration → Administrative
-Templates → Windows Components → Remote Desktop Services → Remote Desktop Session
-Host → Licensing**. Apply the appropriate RDS CALs for the Server deployment and
-check licensing with **RD Licensing Diagnoser**. The RDPGW transport does not
-replace Windows, Server or RDS licensing. [RDS roles](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-roles) ·
-[RDS CALs](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-client-access-license)
+Verify desktop input. Use **Disconnect** to close the connection. To sign out
+of Windows, use **Start → account → Sign out** inside the remote desktop.
+Windows manages disconnected sessions. Reconnect by starting a fresh request.
+Verify revocation by excluding the device during a session, then restore the
+approved policy. Test rejected credentials and profile rotation, reboot,
+concurrent devices, lost API owner and disallowed operator and tenant access.
+Verify that Remote Assistance still prompts and dedicated sharing still shows
+its local stop indicator. Never include passwords or screens in evidence.
 
-Workstation targets use the Windows edition's built-in Remote Desktop host and
-are subject to its remote-use license terms. Use a private lab VLAN. Give each
-guest a stable Windows computer name or DNS name and a trusted RDP listener
-certificate matching that name. In **Settings → System → Remote
-Desktop** or **Server Manager → Local Server**, enable Remote Desktop with NLA.
-Keep TCP 3389 inaccessible from outside the Windows device. The NetRatel Client
-opens the listener over IPv4 loopback, so the gateway needs network access to
-the NetRatel authority only. At the Windows guest set **Allow log on through Remote
-Desktop Services** to the lab account approved for that device. Verify effective
-local or domain policy, including deny rights and disconnected-session limits.
-[Windows Remote Desktop requirements](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/remote-desktop-allow-access)
+## Diagnostics and deployment
 
-In elevated Windows PowerShell on each enrolled lab guest, from the directory
-containing the installed candidate Client, run the checks below. Repeat after a
-reboot with no interactive user, for example through the lab hypervisor guest
-execution facility. This probe checks local edition, listener settings, NLA and
-the TCP listener. Record the provider, effective account rights, actual TLS/NLA
-and session behavior as separate cases.
+- Update the Client and check its connection if capability is missing.
+  After changing Windows policy or the listener certificate, reestablish
+  Client presence to refresh its preflight. Windows policy remains authoritative.
+- The Client reports the SHA-256 fingerprint of the configured machine
+  certificate or the single valid Remote Desktop store certificate. Fix
+  missing, expired or ambiguous bindings before connecting. Certificate
+  checks and NLA are required.
+- Compose runs Guacamole on API loopback only. Setting
+  `NETRATEL_BROWSER_RDP_ENABLED=false` and recreating all API replicas
+  disables the browser provider. The regular [replica routing setup](CONFIGURATION.md#deployed-replica-acceptance)
+  is required in a cluster. A failed owner disconnects its viewers. Wait for
+  its lease to expire and issue a new request after Client reconnection.
+- Session lifetime uses the tenant limit and operator expiry. A route must
+  attach within 45 seconds. The API rechecks authorization approximately
+  every three seconds with a ten-second lease. One connection per device,
+  32 per tenant and 128 across the deployment are admission ceilings.
+  These are not tested workload guarantees. No file, audio or clipboard
+  redirection is offered.
 
-```powershell
-.\NetRatel.Client.exe --check-managed-sign-in-host
-Get-CimInstance -ClassName Win32_TSGeneralSetting -Namespace root\cimv2\TerminalServices -Filter "TerminalName='RDP-tcp'" |
-    Select-Object TerminalName, UserAuthenticationRequired, SecurityLayer
-Get-NetTCPConnection -LocalPort 3389 -State Listen
-```
-
-`rdp_host_configuration_ok` means the preflight can see the listener and required
-settings. A blocked check returns a reason such as `rdp_unsupported_windows_edition`,
-`rdp_nla_required` or `rdp_listener_unavailable` and exits with code 2. The probe
-reads settings and leaves policy under the Windows administrator's control.
-An instance administrator can also view the preflight in Fleet under Managed
-Windows sign-in. The Client publishes the observation when it establishes its
-authenticated presence connection. Refresh the connection after a Windows
-configuration change to publish a new observation.
-
-## Build and configure the gateway adapter
-
-On a disposable Linux gateway on the private lab network, install Go 1.27.5 or a
-later supported patch. From the NetRatel checkout run the
-following commands in the gateway project directory. The gateway is an optional
-source build. [Go downloads](https://go.dev/dl/)
-
-```bash
-cd tools/managed-sign-in-gateway
-go test -race ./...
-go build -trimpath -o /var/tmp/netratel-managed-sign-in-gateway .
-```
-
-Provision a server certificate for the gateway DNS name. Have the lab CA issue
-a dedicated client-authentication certificate for this gateway and trust it at
-the private authority only. Put private keys in files readable only by the
-gateway process account. Store the following configuration on the gateway,
-replacing the synthetic names and paths with the designated lab values.
-
-```json
-{
-  "Listen": "192.0.2.10:443",
-  "GatewayCertificate": "/etc/netratel-rdp/gateway.pem",
-  "GatewayKey": "/etc/netratel-rdp/gateway-key.pem",
-  "AuthorityURL": "https://authority.lab.example/internal/managed-windows-sign-in",
-  "AuthorityCA": "/etc/netratel-rdp/authority-ca.pem",
-  "AuthorityCertificate": "/etc/netratel-rdp/client.pem",
-  "AuthorityKey": "/etc/netratel-rdp/client-key.pem"
-}
-```
-
-```bash
-/var/tmp/netratel-managed-sign-in-gateway /etc/netratel-rdp/gateway.json
-```
-
-The private authority listener needs trusted TLS with client certificates and
-HTTP/2. The API transport is available on the configured
-`RemoteSupport:ManagedWindowsSignIn:AuthorityPort` when the feature is enabled
-and the caller's certificate matches `GatewayCertificateSha256` in the same
-section. Fleet-to-RDP launch requires the authority operations below and native
-OS-session binding. The Go race tests use a disposable TLS fixture. Run
-Windows authentication against the configured host when that integration is
-available.
-
-| Authority operation | Request and success response |
-| --- | --- |
-| `HEAD /health` | HTTP 204 only when the private authority can adjudicate grants. The gateway's `GET /health/ready` responds 204 on this result and 503 on failure. |
-| `POST /claim` | JSON `grant`, gateway-generated `connection` GUID and exact `target` computer or DNS name with port 3389. Atomically consume the grant only when its current tenant, Client, operator and device approval authorize the target. Return `session` GUID and `validForSeconds` from 1 to 10. |
-| `POST /renew` | JSON `session` and `connection` GUIDs. Require the same fenced connection, current operator, current Client and enrollment, and a matching OS logon once bound. Return the same session GUID and a bounded lease. |
-| `POST /disconnect` | JSON `session` and `connection` GUIDs. Record transport closure for the matching lease and return HTTP 204. Disconnected access expires even if this callback cannot reach the authority. |
-| `POST /transport` | HTTP/2 duplex byte stream with `X-NetRatel-Sign-In-Session` and `X-NetRatel-Sign-In-Connection` GUID headers. Consume the claimed transport once and require the exact current Client connection. The stream closes when the lease expires or the Client disconnects. |
-
-The native client should receive an `.rdp` launch file as a download after
-authorization. Use `gatewaycredentialssource:i:5` with a 32-byte base64url PAA
-grant in `gatewayaccesstoken`, the exact approved Windows name in `full address`, and
-the gateway name in `gatewayhostname`. The destination name verifies the Windows
-certificate and binds the grant to the selected device. Require gateway and destination
-certificate validation and enable CredSSP. Pass the Windows password only to
-the OS authentication prompt. Disable RDP reconnection using stale grants.
-The adapter accepts the WebSocket transport on `/remoteDesktopGateway/` with
-eight concurrent connections and an 8 MiB client-to-gateway input limit per
-connection. Verify the selected Windows Remote Desktop Connection client supports
-this transport and confirm the input limit with the pilot workload in the lab.
-
-Once the authority and exact Windows logon binding are available, follow the
-managed access owner-lab acceptance in the deployment configuration guide.
-Record Windows sign-in from a logged-out server, a logged-out workstation and
-actual desktop input. Verify disconnect, End access, Windows Sign out, automatic
-expiry, revocation, abrupt owner loss and provider interruption against the same
-bound Windows session. Observe other sessions locally to confirm they remain
-available. [Deployment configuration](CONFIGURATION.md#managed-access-availability) ·
-[Acceptance tracker](https://github.com/BostonTechnologies/netratel/issues/913)
+[Architecture](../adr/0008-attended-remote-support.md#windows-sign-in-provider)
+· [Windows acceptance](https://github.com/BostonTechnologies/netratel/issues/913)

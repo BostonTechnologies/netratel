@@ -430,7 +430,9 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         ConnectionEpoch = presence.ConnectionEpoch,
         ForegroundInput = true,
         AdaptiveCapture = true,
-        ManagedDesktop = managedDesktop
+        ManagedDesktop = managedDesktop,
+        BrowserRdp = true,
+        RdpCertificateSha256 = WindowsSupportRdpHost.ListenerPin() ?? ""
     };
 
     internal static Metadata RpcHeaders(GatewayPresenceSession presence, string accessToken) =>

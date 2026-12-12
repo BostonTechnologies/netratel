@@ -175,6 +175,30 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Windows_access_offers_only_authorized_metadata_without_a_logon()
+    {
+        _clients.WindowsAccess = true;
+        _clients.TargetId = Guid.NewGuid();
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 },
+                { dialog => dialog.AgentId, _clients.TargetId },
+                { dialog => dialog.HostLabel, "Windows fixture" }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll("input[value='ManagedWindowsSignIn']")));
+        await provider.Find("input[value='ManagedWindowsSignIn']").ChangeAsync(
+            new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedWindowsSignIn" });
+        Assert.Empty(provider.FindAll("[aria-label='Windows session']"));
+        Assert.Contains("Enter Windows credentials manually", provider.Markup);
+        await provider.FindAll("input[name='windows-auth']")[1].ChangeAsync(
+            new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "saved" });
+        Assert.Single(provider.FindComponents<MudSelect<Guid?>>());
+        Assert.Empty(provider.FindAll("input[type='password']"));
+    }
+
+    [Fact]
     public async Task Managed_desktop_opens_the_enrolled_target_from_its_own_inventory()
     {
         _clients.ManagedDesktop = true;
@@ -233,6 +257,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         public Guid TargetId { get; set; }
         public bool IsAdministrator { get; set; }
         public bool ForbidSave { get; set; }
+        public bool WindowsAccess { get; set; }
         public bool ManagedDesktop { get; set; }
         public RemoteSupportV3OpenRequest? Open { get; private set; }
         public UpdateRemoteSupportSettings? Update { get; private set; }
@@ -287,6 +312,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 return Json(inventory with
                 {
                     CanManagePolicy = state.IsAdministrator,
+                    CanSignInToWindows = state.WindowsAccess,
+                    WindowsCredentials = state.WindowsAccess ? [new(Guid.NewGuid(), "Windows profile", 2)] : [],
                     ManagedDesktop = state.ManagedDesktop ? new(8, "Enrolled fixture logon") : null,
                     ManagedDesktopInventoryGeneration = state.ManagedDesktop ? 12 : 0,
                     ManagedDesktopLogonFingerprint = state.ManagedDesktop ? new string('A', 64) : null,

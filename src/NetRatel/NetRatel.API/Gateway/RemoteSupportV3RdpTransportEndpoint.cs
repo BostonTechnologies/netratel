@@ -11,7 +11,7 @@ namespace NetRatel.API.Gateway;
 internal static class RemoteSupportV3RdpTransportEndpoint
 {
     internal const string Path = "/internal/managed-windows-sign-in/transport";
-    internal const string TargetKind = "v3-managed-windows-sign-in";
+    internal const string TargetKind = RemoteSupportLifecycleStore.WindowsTarget;
     internal const long ClaimedRoute = 1;
     internal const long AttachedRoute = 2;
 

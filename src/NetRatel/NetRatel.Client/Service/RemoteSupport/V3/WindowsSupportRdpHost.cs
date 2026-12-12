@@ -5,6 +5,8 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.Versioning;
 using System.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Win32;
 using HostStatus = NetRatel.Shared.Contracts.RemoteSupport.RemoteSupportV3ManagedSignInHostStatus;
 
@@ -36,6 +38,35 @@ internal static class WindowsSupportRdpHost
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or NetworkInformationException)
         {
             return HostStatus.ConfigurationUnavailable;
+        }
+    }
+
+    // The authenticated device supplies the binding for the local listener.
+    // Never learn a pin from a remote TLS handshake or a browser request.
+    [SupportedOSPlatform("windows")]
+    internal static string? ListenerPin()
+    {
+        try
+        {
+            using var listener = Registry.LocalMachine.OpenSubKey(ListenerKey);
+            var binding = listener?.GetValue("SSLCertificateSHA1Hash") as byte[];
+            using var store = new X509Store(binding is null ? "Remote Desktop" : "My", StoreLocation.LocalMachine);
+            store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+            var now = DateTime.UtcNow;
+            var certificates = store.Certificates;
+            try
+            {
+                var matches = certificates.Cast<X509Certificate2>().Where(c => c.HasPrivateKey &&
+                    c.NotBefore.ToUniversalTime() <= now && c.NotAfter.ToUniversalTime() > now &&
+                    (binding is null || Convert.ToHexString(binding).Equals(c.Thumbprint, StringComparison.OrdinalIgnoreCase)))
+                    .Take(2).ToArray();
+                return matches.Length == 1 ? matches[0].GetCertHashString(HashAlgorithmName.SHA256) : null;
+            }
+            finally { foreach (var certificate in certificates) certificate.Dispose(); }
+        }
+        catch (Exception error) when (error is CryptographicException or IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return null;
         }
     }
 

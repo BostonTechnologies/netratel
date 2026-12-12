@@ -1953,3 +1953,11 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Apache Guacamole (Apache License, Version 2.0)
+Browser module from apache/guacamole-client 1.6.0, guacamole-common-js
+modules concatenated in filename order, minified with Terser 5.44.1 and
+exported as an ES module. See wwwroot/js/guacamole/LICENSE.txt and NOTICE.txt.
+API provider from apache/guacamole-server 2f75f485f7939faa90a1c4cb97441699fcd2e113
+including GUACAMOLE-2328 for FreeRDP 3 compatibility. License and notice
+installed at /usr/share/doc/guacamole-server in the standard API image.

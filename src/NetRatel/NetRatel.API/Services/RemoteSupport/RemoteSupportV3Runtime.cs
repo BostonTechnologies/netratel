@@ -14,7 +14,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     RemoteSupportV3ReplicaPeers? peers = null)
 {
     // Viewer, helper and connection limits apply to the single-replica relay.
-    private const int MaximumAgentEdges = 128;
+    private const int MaximumAgentEdges = 4096;
 
     private readonly ConcurrentDictionary<ClientKey, RemoteSupportV3ControlEdge> _agents = new();
     private readonly ConcurrentDictionary<RemoteSupportSessionKey, RemoteSupportV3LocalView> _views = new();
@@ -22,7 +22,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     private readonly Guid _ownerId = peers?.Instance ?? Guid.NewGuid();
 
     public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
-        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false)
+        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false, bool browserRdp = false, string? listenerPin = null)
     {
         RemoteSupportV3ControlEdge? previous;
         RemoteSupportV3ControlEdge edge;
@@ -35,7 +35,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             }
             else if (_agents.Count >= MaximumAgentEdges) return null;
 
-            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput, adaptiveCapture, managedDesktop);
+            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput, adaptiveCapture, managedDesktop, browserRdp, listenerPin);
             _agents[client] = edge;
         }
         previous?.Cancel();
@@ -342,13 +342,15 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     private RemoteSupportV3Inventory? _inventory;
 
     public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
-        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false)
+        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false, bool browserRdp = false, string? listenerPin = null)
     {
         Client = client;
         Agent = agent;
         AttendedInput = attendedInput;
         AdaptiveCapture = adaptiveCapture;
         ManagedDesktop = managedDesktop;
+        BrowserRdp = browserRdp;
+        ListenerPin = listenerPin is { Length: 64 } && listenerPin.All(char.IsAsciiHexDigit) ? listenerPin : null;
         _stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Token = _stopping.Token;
     }
@@ -357,6 +359,8 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     public bool AttendedInput { get; }
     public bool AdaptiveCapture { get; }
     public bool ManagedDesktop { get; }
+    public bool BrowserRdp { get; }
+    public string? ListenerPin { get; }
     public RemoteSupportV3Agent Agent { get; }
     public CancellationToken Token { get; }
     public SemaphoreSlim OpenLock { get; } = new(1);
