@@ -8,6 +8,17 @@ namespace NetRatel.Tests.Client;
 public sealed class RemoteSupportV3ControlWriterTests
 {
     [Fact]
+    public void ControlReconnectsOnServerFailureButNeverOnDeniedOrInvalidRequests()
+    {
+        var unknown = new RpcException(new(StatusCode.Unknown, "Server failure"));
+        Assert.True(RemoteSupportV3ControlWriter.CanReconnect(unknown));
+        Assert.True(RemoteSupportV3ControlWriter.CanReconnect(new AggregateException(unknown, new IOException())));
+        foreach (var status in new[] { StatusCode.PermissionDenied, StatusCode.InvalidArgument, StatusCode.Unauthenticated })
+            Assert.False(RemoteSupportV3ControlWriter.CanReconnect(
+                new AggregateException(unknown, new RpcException(new(status, "Rejected")))));
+    }
+
+    [Fact]
     public async Task CancellingOneViewDoesNotCancelAnAlreadyStartedControlWrite()
     {
         var ct = TestContext.Current.CancellationToken;

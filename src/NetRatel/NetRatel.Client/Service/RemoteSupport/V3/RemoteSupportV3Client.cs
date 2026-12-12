@@ -23,6 +23,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
     private bool ManagedDesktopEnabled => readManagedDesktopAccount() is not null;
     private RemoteSupportV3WindowsInventory _inventory = new();
     private int _helperInUse;
+    private readonly WindowsListenerCertificateProbe _certificate = new(WindowsSupportRdpHost.ListenerPin, log);
 
     public async Task RunForPresenceSessionAsync(GatewayPresenceSession presence, string accessToken, CancellationToken ct)
     {
@@ -37,9 +38,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                 await RunControlAsync(presence, accessToken, retry, ct).ConfigureAwait(false);
             }
             catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, ct)) { return; }
-            catch (Exception exception) when (GatewayReconnectPolicy.IsRecoverable(exception) ||
-                exception is RpcException { StatusCode: StatusCode.PermissionDenied, Status.Detail:
-                    "tenant_disabled" or "invalid_viewer_origin" or "unsupported_topology" })
+            catch (Exception exception) when (RemoteSupportV3ControlWriter.CanReconnect(exception))
             {
                 if (ct.IsCancellationRequested) return;
                 var delay = retry.FailureDelay();
@@ -59,10 +58,12 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         });
         using var stopped = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var control = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(channel);
-        using var call = control.Connect(RpcHeaders(presence, accessToken), cancellationToken: stopped.Token);
-        using var writer = new RemoteSupportV3ControlWriter(call.RequestStream, stopped.Token);
         var managedDesktopAccount = readManagedDesktopAccount();
         var hello = ToHello(presence, managedDesktopAccount is not null);
+        // Keep certificate store access outside the gateway's initial frame deadline.
+        hello.RdpCertificateSha256 = await _certificate.ReadAsync(ct).ConfigureAwait(false);
+        using var call = control.Connect(RpcHeaders(presence, accessToken), cancellationToken: stopped.Token);
+        using var writer = new RemoteSupportV3ControlWriter(call.RequestStream, stopped.Token);
         await writer.SendAsync(new() { Hello = hello }, stopped.Token).ConfigureAwait(false);
         var publisher = PublishInventoryAsync(writer.SendAsync, presence, managedDesktopAccount, stopped.Token);
         ActiveView? view = null;
@@ -209,7 +210,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
     {
         try { await task.ConfigureAwait(false); }
         catch (Exception exception) when (ct.IsCancellationRequested &&
-            (GatewayFailure.IsOwnerCancellation(exception, ct) || GatewayReconnectPolicy.IsRecoverable(exception)))
+            (GatewayFailure.IsOwnerCancellation(exception, ct) || RemoteSupportV3ControlWriter.CanReconnect(exception)))
         {
             log($"Remote Support V3 connection task ended ({exception.GetType().Name}).");
         }
@@ -431,8 +432,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         ForegroundInput = true,
         AdaptiveCapture = true,
         ManagedDesktop = managedDesktop,
-        BrowserRdp = true,
-        RdpCertificateSha256 = WindowsSupportRdpHost.ListenerPin() ?? ""
+        BrowserRdp = true
     };
 
     internal static Metadata RpcHeaders(GatewayPresenceSession presence, string accessToken) =>

@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Akka.Configuration;
+using NetRatel.Akka.Monitoring;
 using NetRatel.API.Gateway;
 using NetRatel.API.Realtime;
 using NetRatel.Application.Agents;
@@ -27,12 +28,24 @@ namespace NetRatel.Tests.API;
 
 public sealed class AgentTelemetryGatewayServiceTests
 {
+    [Fact]
+    public void Durable_evidence_has_time_to_commit_without_expanding_interactive_reads()
+    {
+        var client = new ClientKey(93, Guid.NewGuid());
+        var begin = new BeginMonitoringStream(new MonitoringEvidenceFence(client, Guid.NewGuid(), 1, Guid.NewGuid()));
+        var timeout = new NetRatelAkkaOptions().AskTimeout;
+        Assert.True(AkkaMonitoringRuntime.ReplyTimeout(begin, timeout) > ClientMonitoringActor.WorkTimeout);
+        Assert.Equal(timeout, AkkaMonitoringRuntime.ReplyTimeout(new GetClientMonitoring(client), timeout));
+        Assert.Equal(TimeSpan.FromSeconds(25), AkkaMonitoringRuntime.ReplyTimeout(begin, TimeSpan.FromSeconds(25)));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task SharedAcknowledgementWaitsForDurableMonitoringAndFailureClosesStream(bool serviceInput, bool persistenceFailure)
+    [InlineData(false, true, true)]
+    public async Task SharedAcknowledgementWaitsForDurableMonitoringAndFailureClosesStream(bool serviceInput, bool persistenceFailure, bool timeout = false)
     {
         var key = new ClientKey(93, Guid.NewGuid());
         var connection = Guid.NewGuid();
@@ -70,7 +83,8 @@ public sealed class AgentTelemetryGatewayServiceTests
             monitoring.Telemetry.Snapshot.Disks[0].TotalBytes.Should().Be(100);
             monitoring.Telemetry.Snapshot.Disks[0].FreeBytes.Should().Be(40);
         }
-        monitoring.Release.TrySetResult(new(persistenceFailure ? MonitoringInputDisposition.PersistenceUnavailable : MonitoringInputDisposition.Accepted, 1, 1));
+        if (timeout) monitoring.Release.TrySetException(new global::Akka.Actor.AskTimeoutException("Synthetic evidence timeout"));
+        else monitoring.Release.TrySetResult(new(persistenceFailure ? MonitoringInputDisposition.PersistenceUnavailable : MonitoringInputDisposition.Accepted, 1, 1));
         if (persistenceFailure)
         {
             Func<Task> read = async () => await acknowledgement.WaitAsync(TimeSpan.FromSeconds(5));

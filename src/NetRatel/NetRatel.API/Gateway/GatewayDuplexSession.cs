@@ -6,6 +6,10 @@ namespace NetRatel.API.Gateway;
 /// <summary>Joins all workers of a registration-owned RPC, including replacement and worker failure.</summary>
 internal static class GatewayDuplexSession
 {
+    internal static bool IsTemporaryFailure(Exception error) =>
+        error is global::Akka.Actor.AskTimeoutException or TimeoutException or OperationCanceledException
+            or Npgsql.NpgsqlException { IsTransient: true };
+
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(5);
 
     public static async Task RunAsync(
@@ -68,7 +72,7 @@ internal static class GatewayDuplexSession
             {
                 await joined.WaitAsync(ShutdownTimeout).ConfigureAwait(false);
             }
-            catch (TimeoutException exception)
+            catch (TimeoutException exception) when (!joined.IsCompleted)
             {
                 // Cancel actual HTTP/2 I/O before returning. Pumps must check their
                 // lifetime after every dependency await before using the stream or

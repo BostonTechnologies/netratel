@@ -94,6 +94,37 @@ public sealed class AgentGatewayServicesPublisherTests
     }
 
     [Fact]
+    public async Task Missing_ack_expires_and_retries_without_reusing_a_sequence_or_replacing_presence()
+    {
+        var gateway = new RecordingTelemetryGateway(holdFirstAcknowledgement: true);
+        using var host = await BuildHostAsync(gateway);
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var time = new GatewayPresenceTestClock();
+        var session = Session();
+        var logs = new ConcurrentQueue<string>();
+        var run = Publisher(host, new RecordingCollector(), logs: logs, timeProvider: time)
+            .RunForPresenceSessionAsync(session, "test-token", stopping.Token);
+        try
+        {
+            await gateway.ReadBeforeAcknowledgement.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!time.HasTimer(TimeSpan.FromSeconds(30))) await Task.Delay(10, deadline.Token);
+            time.Advance(TimeSpan.FromSeconds(30));
+            await gateway.CompleteInventory.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal));
+            var metrics = gateway.Frames.Where(record => record.Frame.Snapshot is not null).ToArray();
+            Assert.Equal(2, gateway.ConnectionCount);
+            Assert.Equal(new ulong[] { 1, 2 }, metrics.Select(record => record.Frame.Sequence));
+            Assert.All(metrics, record => Assert.Equal(session.ConnectionId.ToString("D"), record.Frame.ConnectionId));
+        }
+        finally
+        {
+            gateway.ReleaseFirstAcknowledgement.TrySetResult();
+            await StopAsync(stopping, run);
+        }
+    }
+
+    [Fact]
     public async Task Invalid_ack_retries_telemetry_stream_while_same_presence_session_remains_live()
     {
         // The first server connection sends a wrong ACK and keeps its reader alive.

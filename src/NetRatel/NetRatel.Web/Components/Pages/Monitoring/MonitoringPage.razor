@@ -392,7 +392,7 @@
     private RenderFragment ViewTabs => @<nav class="monitoring-tabs" role="tablist" aria-label="Monitoring views" data-testid="monitoring-view-tabs">
         @foreach (var tab in new[] { "Active", "Manage", "History", "Metrics" }.Where(tab => TabAvailable(tab, VisiblePermissions)))
         {
-            <MudButton ButtonType="ButtonType.Button" role="tab" Variant="@(_tab == tab ? Variant.Filled : Variant.Text)" Color="Color.Primary"
+            <MudButton ButtonType="ButtonType.Button" role="tab" Variant="Variant.Text" Color="Color.Default"
                 aria-selected="@((_tab == tab).ToString().ToLowerInvariant())" OnClick="() => ChangeTab(tab)" data-testid="@($"monitoring-tab-{tab.ToLowerInvariant()}")">
                 @(tab == "Active" ? "Active alerts" : tab == "Manage" ? "Rules & groups" : tab)
             </MudButton>

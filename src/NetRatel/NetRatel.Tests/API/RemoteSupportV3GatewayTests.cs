@@ -287,8 +287,18 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             using var commands = control.Connect(cancellationToken: ct);
             var hello = new RemoteSupportV3Presence
             {
-                Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, ForegroundInput = true
+                Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, ForegroundInput = true,
+                BrowserRdp = true, RdpCertificateSha256 = ""
             };
+            // Simulate a stalled presence lookup, then recover on the very same Client epoch.
+            using (var interrupted = control.Connect(cancellationToken: ct))
+            {
+                presence.FailNextRead = true;
+                await interrupted.RequestStream.WriteAsync(new() { Hello = hello }, ct);
+                var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => interrupted.ResponseStream.MoveNext(ct));
+                Assert.Equal(Grpc.Core.StatusCode.Unavailable, error.StatusCode);
+                Assert.True(RemoteSupportV3ControlWriter.CanReconnect(error));
+            }
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl { Hello = hello }, ct);
             await commands.RequestStream.WriteAsync(new RemoteSupportV3AgentControl
             {
@@ -1115,9 +1125,18 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         public string[] Capabilities { get; set; } = [RemoteSupportV3Protocol.ViewCapability];
         public string AgentVersion { get; set; } = "0.1.7-beta.30";
 
-        public Task<ClientPresenceSnapshot> GetSnapshotAsync(ClientKey key, CancellationToken cancellationToken) => Task.FromResult(
-            new ClientPresenceSnapshot(key, key == client ? ClientPresenceStatus.Online : ClientPresenceStatus.Offline,
+        public bool FailNextRead { get; set; }
+
+        public Task<ClientPresenceSnapshot> GetSnapshotAsync(ClientKey key, CancellationToken cancellationToken)
+        {
+            if (FailNextRead)
+            {
+                FailNextRead = false;
+                throw new TimeoutException("Synthetic presence deadline");
+            }
+            return Task.FromResult(new ClientPresenceSnapshot(key, key == client ? ClientPresenceStatus.Online : ClientPresenceStatus.Offline,
                 agent.ConnectionEpoch, agent.ConnectionId, 0, DateTimeOffset.UtcNow, AgentVersion, Capabilities, null, "test", true));
+        }
 
         public Task<GatewayPresenceSessionStarted> StartSessionAsync(StartGatewayPresenceSession message, CancellationToken cancellationToken) =>
             throw new NotSupportedException();

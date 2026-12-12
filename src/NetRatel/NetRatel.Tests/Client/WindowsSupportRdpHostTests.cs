@@ -5,6 +5,19 @@ namespace NetRatel.Tests.Client;
 
 public sealed class WindowsSupportRdpHostTests
 {
+    [Fact]
+    public async Task CertificateFailureDoesNotStopSupportAndCanRecover()
+    {
+        var fail = true;
+        var pin = new string('A', 64);
+        var probe = new WindowsListenerCertificateProbe(
+            () => fail ? throw new InvalidOperationException("Store unavailable") : pin, _ => { });
+        var ct = TestContext.Current.CancellationToken;
+        Assert.Empty(await probe.ReadAsync(ct));
+        fail = false;
+        Assert.Equal(pin, await probe.ReadAsync(ct));
+    }
+
     [Theory]
     [InlineData("Server", "ServerStandard", true, true, 3389, true, "rdp_host_configuration_ok")]
     [InlineData("Client", "Professional", true, true, 3389, true, "rdp_host_configuration_ok")]
