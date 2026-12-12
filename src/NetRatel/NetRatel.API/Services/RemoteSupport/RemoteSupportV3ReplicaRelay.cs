@@ -14,8 +14,8 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
     private const string PeerInstanceHeader = "X-NetRatel-Support-Peer-Instance";
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _mediaTransports = peers.CreateTransports();
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _priorityTransports = peers.CreateTransports();
-    private readonly RelayBudget _media = new(128, 6);
-    private readonly RelayBudget _priority = new(48, 12);
+    private readonly RelayBudget _media = new(128, 64, 3);
+    private readonly RelayBudget _priority = new(48, 12, 6);
     private static readonly ForwarderRequestConfig ForwarderConfig = new()
     {
         ActivityTimeout = TimeSpan.FromMinutes(6),
@@ -146,7 +146,7 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
         }
     }
 
-    private sealed class RelayBudget(int globalLimit, int tenantLimit)
+    private sealed class RelayBudget(int globalLimit, int tenantLimit, int agentLimit)
     {
         private readonly object _gate = new();
         private readonly Dictionary<int, int> _tenants = [];
@@ -159,7 +159,7 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
             {
                 var tenant = _tenants.GetValueOrDefault(client.TenantId);
                 var agent = _agents.GetValueOrDefault(client);
-                if (_active >= globalLimit || tenant >= tenantLimit || agent >= tenantLimit / 2) return null;
+                if (_active >= globalLimit || tenant >= tenantLimit || agent >= agentLimit) return null;
                 _active++;
                 _tenants[client.TenantId] = tenant + 1;
                 _agents[client] = agent + 1;

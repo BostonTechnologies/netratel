@@ -106,8 +106,30 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
         try
         {
             var first = await Task.WhenAny(input, output, relay);
-            await first;
-            return output.IsCompletedSuccessfully ? await output : "disconnected";
+            // The RDP stream can close just before guacd reports an NLA rejection.
+            if (first == relay && !ct.IsCancellationRequested)
+            {
+                client.Close();
+                await Task.WhenAny(output, Task.Delay(TimeSpan.FromSeconds(1), ct));
+            }
+            if (!output.IsCompletedSuccessfully)
+            {
+                await first;
+                return "disconnected";
+            }
+            var result = await output;
+            // Cancelling the pending input read aborts the socket, so send the reason first.
+            if (socket.State == WebSocketState.Open)
+            {
+                using var close = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                close.CancelAfter(TimeSpan.FromSeconds(1));
+                try { await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, result, close.Token); }
+                catch (Exception error) when (error is WebSocketException or OperationCanceledException)
+                {
+                    log.LogDebug("Managed Remote Access viewer closed before receiving the outcome.");
+                }
+            }
+            return result;
         }
         finally
         {

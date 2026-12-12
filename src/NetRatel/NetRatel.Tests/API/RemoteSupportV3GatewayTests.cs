@@ -1068,7 +1068,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         app.MapRemoteSupportSessionAdministration();
         app.MapRemoteSupportSettingsEndpoints();
         app.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
-        app.MapGrpcService<AgentRemoteSupportV3RdpGatewayService>().RequireAuthorization("AgentGatewayAccess");
+        app.MapGrpcService<AgentRemoteSupportV3RdpGatewayService>().RequireAuthorization("AgentGatewayAccess")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
         app.MapRdpTransport();
         app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
