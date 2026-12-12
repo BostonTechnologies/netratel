@@ -41,7 +41,13 @@
 .release-cell-content { display:flex; flex-direction:column; gap:.25rem; min-width:0; width:100%; }
 .client-mgmt-header { margin-inline-start:auto; max-width:100%; }
 .client-mgmt-header ::deep .client-mgmt-header-actions { margin-left:auto; justify-content:flex-end; }
-.client-github-table ::deep .release-select-column { width:4rem; }
+@media(min-width:601px) {
+    .install-workspace ::deep .client-github-table .release-select-column { width:4rem; white-space:nowrap; }
+}
+@media(min-width:960px) {
+    .install-workspace ::deep .client-github-table th:nth-child(2) { width:24%; }
+    .install-workspace ::deep .client-github-table th:nth-child(4) { width:32%; }
+}
 .release-name-cell { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:.35rem; min-width:0; }
 .release-name-cell .release-cell-content { width:100%; }
 .release-name-cell ::deep .release-details-toggle { width:2rem; height:2rem; padding:0; flex:none; }

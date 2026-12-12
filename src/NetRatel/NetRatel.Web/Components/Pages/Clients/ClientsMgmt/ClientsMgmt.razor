@@ -48,7 +48,7 @@
                     <MudTooltip Text="Refresh remote discovery and local inventory"><MudIconButton Icon="@Icons.Material.Filled.Refresh" aria-label="Refresh release catalogue" Disabled="_githubLoading" OnClick="@(() => LoadGitHubAsync(true))" /></MudTooltip>
                 </MudStack>
                 @if (_workspace?.RefreshedAtUtc > DateTimeOffset.MinValue) { <MudText Typo="Typo.caption">Upstream checked @_workspace.RefreshedAtUtc.ToUniversalTime().ToString("g") UTC</MudText> }
-                @if (_githubLoading) { <MudProgressLinear Indeterminate="true" aria-label="Loading release catalogue" /> }
+                @if (_githubLoading && _workspace is null) { <MudProgressLinear Indeterminate="true" aria-label="Loading release catalogue" /> }
                 @if (_githubError is not null) { <MudAlert Severity="Severity.Error">@_githubError</MudAlert> }
                 @if (_importsError is not null) { <MudAlert Severity="Severity.Warning">@_importsError</MudAlert> }
                 @if (_workspace?.Warning is not null) { <MudAlert Severity="Severity.Warning">@_workspace.Warning</MudAlert> }
@@ -82,7 +82,7 @@
                                                OnClick="@(() => ToggleReleaseDetailsAsync(context.Version))" data-testid="release-details-toggle" />
                                 <div class="release-cell-content">
                                     <MudText Typo="Typo.subtitle2" data-testid="github-release-name">@context.Name</MudText>
-                                    <small>@context.Channel · @context.PublishedAtUtc?.ToUniversalTime().ToString("dd MMM yyyy")
+                                    <small>@context.Channel @if (context.PublishedAtUtc is { } published) { <span>· @published.ToUniversalTime().ToString("dd MMM yyyy")</span> }
                                         @if (context.Remote is not null)
                                         {
                                             <MudLink Href="@context.Remote.DetailsUrl" Target="_blank" rel="noopener noreferrer" aria-label="Upstream release" Typo="Typo.caption"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /></MudLink>
@@ -216,7 +216,7 @@
                         <MudItem xs="12" sm="6" md="2"><MudSelect T="string" Value="@_attemptStatus" ValueChanged="OnAttemptStatusChanged" Label="Status" OpenChanged='open => SetActivityPopup("status", open)'><MudSelectItem Value="@string.Empty">All states</MudSelectItem>@foreach (var state in UpdateStatuses) { <MudSelectItem Value="@state">@state</MudSelectItem> }</MudSelect></MudItem>
                         @if (ShowActivityTable)
                         {
-                        <MudItem xs="12" sm="6" md="3"><MudSelect T="string" Value="@_attemptGrouping" ValueChanged="OnAttemptGroupingChanged" Label="Group current page" OpenChanged='open => SetActivityPopup("group", open)'  data-testid="attempt-grouping"><MudSelectItem Value="@("None")">None</MudSelectItem><MudSelectItem Value="@("Tenant")">Tenant</MudSelectItem><MudSelectItem Value="@("Version")">Version</MudSelectItem><MudSelectItem Value="@("RID")">RID</MudSelectItem><MudSelectItem Value="@("Status")">Status</MudSelectItem></MudSelect></MudItem>
+                            <MudItem xs="12" sm="6" md="3"><MudSelect T="string" Value="@_attemptGrouping" ValueChanged="OnAttemptGroupingChanged" Label="Group current page" OpenChanged='open => SetActivityPopup("group", open)'  data-testid="attempt-grouping"><MudSelectItem Value="@("None")">None</MudSelectItem><MudSelectItem Value="@("Tenant")">Tenant</MudSelectItem><MudSelectItem Value="@("Version")">Version</MudSelectItem><MudSelectItem Value="@("RID")">RID</MudSelectItem><MudSelectItem Value="@("Status")">Status</MudSelectItem></MudSelect></MudItem>
                         }
                     </MudGrid>
                     @if (!ShowActivityTable && _rollout is not null)
@@ -1003,7 +1003,7 @@
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (_activeTab != 0 ||
+                if (_activeTab != 0 || _githubLoading || _importActionBusy ||
                     (!_githubImports.Values.Any(x => x.State is >= 0 and <= 4) && !_localDeletions.Any(x => x.State == "Pending"))) continue;
                 await InvokeAsync(async () => { await RefreshImportsAsync(); StateHasChanged(); });
             }

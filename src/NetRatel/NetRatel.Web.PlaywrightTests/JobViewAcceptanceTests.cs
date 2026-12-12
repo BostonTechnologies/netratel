@@ -41,6 +41,9 @@ public sealed class JobViewAcceptanceTests(ClientsManagementBrowserFixture brows
         await Assertions.Expect(row).ToHaveCountAsync(0);
         await Assertions.Expect(tree.GetByRole(AriaRole.Link, new() { Name = "Synthetic workflow 05" })).ToBeVisibleAsync();
         await AssertJobCountAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "New Job", Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(page.GetByLabel("Tenant", new() { Exact = true })).ToHaveCountAsync(0);
+        Assert.True((await tree.BoundingBoxAsync())!.Y < 180);
         await CaptureAsync("jobs-tree-collapsed");
 
         await page.GetByRole(AriaRole.Button, new() { Name = "Load more jobs" }).ClickAsync();

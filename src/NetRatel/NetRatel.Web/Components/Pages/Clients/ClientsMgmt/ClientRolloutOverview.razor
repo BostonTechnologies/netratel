@@ -3,10 +3,11 @@
     <div class="rollout-heading">
         <div><h2>Client updates</h2><small>Last 24 hours · Latest matching attempt per Client across all pages</small></div>
         <div class="totals">
-            <span><strong>@Rows.Sum(x => x.Total)</strong> Clients</span>
+            @{ var total = Rows.Sum(x => x.Total); }
+            <span><strong>@total</strong> @(total == 1 ? "Client" : "Clients")</span>
             <span><i class="updating"></i><strong>@Rows.Sum(x => x.Updating)</strong> Updating</span>
             <span><i class="accepted"></i><strong>@Rows.Sum(x => x.Accepted)</strong> Accepted</span>
-            <span><i class="attention"></i><strong>@Rows.Sum(x => x.Attention)</strong> Need attention</span>
+            <span><i class="attention"></i><strong>@Rows.Sum(x => x.Attention)</strong> Attention</span>
         </div>
     </div>
     @if (Rows.Length == 0)
