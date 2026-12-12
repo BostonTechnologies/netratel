@@ -219,7 +219,9 @@ internal sealed class RemoteSupportV3Admission(
                 client.TenantId, resource, ct).ConfigureAwait(false));
     }
 
-    public bool HasManagedStepUp(RemoteSupportV3Login login)
+    public bool HasManagedStepUp(RemoteSupportV3Login login) => HasManagedStepUp(login, clock);
+
+    internal static bool HasManagedStepUp(RemoteSupportV3Login login, TimeProvider clock)
     {
         if (!login.UsesLocalSignIn) return OidcStepUp.HasRecentMfa(login.Principal, clock);
 

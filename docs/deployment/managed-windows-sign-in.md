@@ -85,3 +85,79 @@ its local stop indicator. Never include passwords or screens in evidence.
 
 [Architecture](../adr/0008-attended-remote-support.md#windows-sign-in-provider)
 · [Windows acceptance](https://github.com/BostonTechnologies/netratel/issues/913)
+
+## Troubleshooting a managed Windows connection
+
+In Fleet, **Sign in again** verifies the local NetRatel identity. For OIDC,
+**Reauthenticate with MFA** requires the configured identity provider to
+report recent MFA. Both return to the selected Client. The subsequent prompt
+is for Windows only. Select **Tenants → edit tenant → Secrets & credentials →
+Credentials** to manage Keystore profiles. A Jobs or Terminals selection alone
+does not authorize Windows sign-in. Save legacy username references again to
+pin them. A provider lookup failure offers Refresh. An empty successful lookup
+exposes no details about other operators' accounts.
+
+**Fit** follows the available viewport. **Maximize** expands the workspace.
+Use **Exit fullscreen** or Escape to leave browser fullscreen. Click inside
+the display to return keyboard focus. **Disconnect** stops the connection and
+keeps the viewer open. **Reconnect** requests fresh authorization, a new
+reservation and a new tunnel. Re-enter the same manual account or confirm
+a changed saved profile. Windows determines whether the account resumes its
+disconnected session. **End access and close** closes the viewer as well.
+Neither button signs out of Windows.
+
+Open **Diagnostics** and record UTC, session ID, outcome and the last received
+time. Look up that ID in Session history and in the corresponding API and
+Client logs. Compare tunnel attachment, first provider image and end time
+with Windows Terminal Services events. On a failed upgrade, verify HTTPS,
+origin and replica routing. For a tunnel failure check Client presence and
+the current control owner. For listener TLS failure check the certificate
+and refresh Client presence. A TLS error alone does not identify the cause.
+Session expiration, revocation and lease loss require a new authorized request.
+Never collect passwords, keystrokes, transport contents or screenshots.
+
+The browser counts incoming UTF-8 WebSocket payload bytes including protocol
+overhead, excluding TLS and socket framing. Rates use elapsed monotonic time.
+Updates count display flush acknowledgements with drawing activity. These
+cannot establish video FPS, network latency, or Windows input delivery.
+
+## Installed acceptance procedure
+
+Use disposable, authorized machines, synthetic accounts and matching Web,
+API and installed Client versions. Record Windows edition, version, policy
+limits and replica topology. Keep the listener certificate verified and NLA
+enabled. Record results per case, with UTC and correlation IDs only.
+
+1. Use a workstation with an existing session, then a designated workstation
+   after reboot before console sign-in, and Windows Server Desktop Experience.
+   Repeat with local and domain or UPN accounts where available. Verify the
+   console state and check the Windows session ID before and after reconnect.
+2. Verify fresh, stale and failed local sign-in separately from fresh, stale
+   and missing-MFA OIDC. Confirm the return device and mode. Try manual entry,
+   then an explicitly enabled Windows password profile on just one Client.
+   Use the scoped role described above without reveal or vault browsing.
+   Exclude a second Client, profile and tenant. Verify denial after removing
+   the grant, editing the mapping or deleting the profile. Rotate a disposable
+   password in Windows and Keystore and verify the next connection uses it.
+3. Perform 20 Disconnect → Reconnect cycles per baseline, respecting the
+   12 requests per operator per rolling minute limit. Record each connection
+   time and outcome. Confirm the previous grant cannot attach, that the
+   previous session is terminal, and that provider worker, socket and lease
+   counts return to baseline. Try duplicate tabs and an immediate reconnect.
+4. Run at least 60 continuous minutes within the approved policy window.
+   Alternate ten-minute intervals of static desktop, scrolling, typing,
+   animated browser content, video and fullscreen video. At each transition
+   record CPU, resident memory, network rate, display updates and last activity.
+   Exercise fit, maximize, fullscreen, browser zoom and pointer edges. Require
+   zero unexpected disconnects. Use the same target, NLA, certificate, display
+   size and workload for any standalone Guacamole comparison.
+5. Separately test one rejected password, a controlled certificate mismatch,
+   browser refresh, navigation, a temporary network interruption, Windows
+   sign-out, access expiry and administrator revocation. Restore each fixture
+   before retrying. Require fresh authorization, no silent account switch and
+   no service restart. Verify no access after revocation.
+6. Repeat with simultaneous authorized Clients, then with separate replica
+   ingresses as in [deployed replica acceptance](CONFIGURATION.md#deployed-replica-acceptance).
+   Stop a disposable gateway and owner separately. Check fencing and recovery
+   after registration and lease expiry. Retest Remote Assistance consent and
+   dedicated desktop enrollment, local stop and control separately.

@@ -40,6 +40,20 @@ public sealed class RemoteSupportV3ControlWriterTests
         Assert.Equal(2, transport.Sent);
     }
 
+    [Fact]
+    public async Task Fresh_tunnel_offer_waits_for_cleanup_and_observes_control_cancellation()
+    {
+        var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slot = RemoteSupportV3ControlWriter.WaitForRdpSlotAsync(cleanup.Task, TestContext.Current.CancellationToken);
+        Assert.False(slot.IsCompleted);
+        using var stopped = new CancellationTokenSource();
+        var duplicate = RemoteSupportV3ControlWriter.WaitForRdpSlotAsync(cleanup.Task, stopped.Token);
+        await stopped.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => duplicate);
+        cleanup.SetResult();
+        Assert.True(await slot);
+    }
+
     private sealed class GatedWrite : IClientStreamWriter<RemoteSupportV3AgentControl>
     {
         public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

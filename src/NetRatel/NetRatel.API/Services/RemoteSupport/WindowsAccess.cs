@@ -10,7 +10,7 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Services.RemoteSupport;
 
-internal sealed record WindowsReadiness(string? Blocker, WindowsCredentialOption[] Credentials, bool Discover = true);
+internal sealed record WindowsReadiness(string? Blocker, WindowsCredentialOption[] Credentials, bool Discover = true, bool ProfilesUnavailable = false);
 
 internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime,
     IServiceScopeFactory scopes, TimeProvider clock, BrowserRdpHost? provider = null)
@@ -73,7 +73,7 @@ internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSu
             var profiles = await services.GetRequiredService<ExecutionAccountService>().WindowsProfilesAsync(login.Principal, client, ct);
             return new(null, profiles.Select(p => new WindowsCredentialOption(p.Id, p.DisplayName, p.MappingRevision)).ToArray());
         }
-        catch (SecretProviderException) { return new(null, []); }
+        catch (SecretProviderException) { return new(null, [], ProfilesUnavailable: true); }
     }
 
     public async Task<bool> CurrentAsync(RemoteSupportSessionRecord row, RemoteSupportV3Login login,

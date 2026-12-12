@@ -126,7 +126,15 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.InputOffer when view?.Id == command.InputOffer.SessionId:
                         view.QueueInput(command.InputOffer);
                         break;
-                    case RemoteSupportV3GatewayControl.PayloadOneofCase.RdpOffer when admitted && rdp?.IsCompleted != false:
+                    case RemoteSupportV3GatewayControl.PayloadOneofCase.RdpOffer when admitted:
+                        // A fresh lease can be issued while the previous gRPC call unwinds.
+                        // Wait within the attach budget without running two tunnels.
+                        if (rdp is { IsCompleted: false } &&
+                            !await RemoteSupportV3ControlWriter.WaitForRdpSlotAsync(rdp, stopped.Token).ConfigureAwait(false))
+                        {
+                            log($"Remote Support Windows tunnel cleanup still pending. epoch={presence.ConnectionEpoch}.");
+                            break;
+                        }
                         rdp = RunRdpTunnelAsync(command.RdpOffer, presence, accessToken, stopped.Token);
                         break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.StopControllerId:

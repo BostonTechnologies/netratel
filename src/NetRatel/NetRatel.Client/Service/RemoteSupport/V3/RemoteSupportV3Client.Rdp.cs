@@ -42,8 +42,10 @@ internal sealed partial class RemoteSupportV3Client
             await rdp.ConnectAsync(IPAddress.Loopback, 3389, startup.Token).ConfigureAwait(false);
             await call.RequestStream.WriteAsync(new() { Ready = true }, startup.Token).ConfigureAwait(false);
             startup.CancelAfter(Timeout.InfiniteTimeSpan);
+            log($"Remote Support Windows tunnel attached. session={session:D} epoch={presence.ConnectionEpoch}.");
             using var stream = rdp.GetStream();
             await RemoteSupportV3RdpStream.RelayAsync(stream, stream, call.ResponseStream, call.RequestStream, ct).ConfigureAwait(false);
+            log($"Remote Support Windows tunnel ended. session={session:D}.");
         }
         catch (Exception failure) when (failure is RpcException or IOException or SocketException or OperationCanceledException)
         {

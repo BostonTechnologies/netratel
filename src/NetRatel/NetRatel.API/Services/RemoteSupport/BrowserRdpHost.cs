@@ -60,7 +60,7 @@ internal sealed class BrowserRdpHost(IConfiguration config, IServiceScopeFactory
             process.EnableRaisingEvents = true;
             while (!process.HasExited)
             {
-                await ReapAsync(ct);
+                await TryReapAsync(ReapAsync, log, ct);
                 await Task.Delay(TimeSpan.FromSeconds(10), ct);
             }
         }
@@ -69,6 +69,17 @@ internal sealed class BrowserRdpHost(IConfiguration config, IServiceScopeFactory
             _ready = false;
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync(CancellationToken.None);
+        }
+    }
+
+    // Reaping is housekeeping. A database outage must not kill guacd and
+    // every unrelated desktop. Each active connection still enforces its lease.
+    internal static async Task TryReapAsync(Func<CancellationToken, Task> reap, ILogger log, CancellationToken ct)
+    {
+        try { await reap(ct); }
+        catch (Exception error) when (!ct.IsCancellationRequested && error is not OutOfMemoryException)
+        {
+            log.LogWarning("Windows reservation cleanup deferred ({FailureType}).", error.GetType().Name);
         }
     }
 

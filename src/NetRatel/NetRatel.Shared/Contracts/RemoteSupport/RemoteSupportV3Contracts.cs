@@ -136,6 +136,7 @@ public sealed record RemoteSupportV3InventoryResponse(
     public bool CanRequestManagedStepUp { get; init; }
     public bool CanSignInToWindows { get; init; }
     public bool LocalReauthentication { get; init; }
+    public bool WindowsProfilesUnavailable { get; init; }
     public WindowsCredentialOption[] WindowsCredentials { get; init; } = [];
     public string? ManagedSignInHostStatus { get; init; }
 }

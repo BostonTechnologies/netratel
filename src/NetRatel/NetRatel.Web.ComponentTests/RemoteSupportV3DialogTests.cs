@@ -200,6 +200,28 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     }
 
     [Theory]
+    [InlineData(true, "login?localReauth=true&ReturnUrl=")]
+    [InlineData(false, "auth/oidc?stepUp=true&returnUrl=")]
+    public async Task Verification_preserves_device_and_sign_in_mode(bool local, string path)
+    {
+        _clients.StepUp = local;
+        var id = Guid.NewGuid();
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 }, { dialog => dialog.AgentId, id }, { dialog => dialog.HostLabel, "Lab" }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+        provider.WaitForAssertion(() =>
+        {
+            var link = provider.Find(".support-verify a");
+            Assert.Contains("mud-button-filled-primary", link.ClassList);
+            Assert.Equal(path + Uri.EscapeDataString($"/clients?tenantId=7&clientId={id:D}&managedDesktop=true"), link.GetAttribute("href"));
+            Assert.True(provider.Find("input[value='ManagedWindowsSignIn']").HasAttribute("disabled"));
+        });
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Assistance_and_saved_windows_sign_in_coexist_without_sharing_credentials(bool windows)
@@ -230,6 +252,17 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.Equal(windows ? 0 : 2, request.WindowsSessionId);
         Assert.Equal(windows ? _clients.ProfileId : (Guid?)null, request.WindowsProfileId);
         Assert.Equal(windows ? 2L : (long?)null, request.WindowsProfileRevision);
+        if (windows)
+        {
+            await provider.FindAll("button").Single(b => b.TextContent.Trim() == "Reconnect").ClickAsync(new MouseEventArgs());
+            var next = Assert.IsType<RemoteSupportV3OpenRequest>(_clients.Open);
+            Assert.NotEqual(request.RequestId, next.RequestId);
+            Assert.Equal(request.WindowsProfileId, next.WindowsProfileId);
+            _clients.Revision++;
+            await provider.FindAll("button").Single(b => b.TextContent.Trim() == "Reconnect").ClickAsync(new MouseEventArgs());
+            Assert.Same(next, _clients.Open);
+            Assert.Contains("saved profile changed", provider.Markup);
+        }
     }
 
     [Fact]
@@ -292,6 +325,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         public bool IsAdministrator { get; set; }
         public bool ForbidSave { get; set; }
         public Guid ProfileId { get; } = Guid.NewGuid();
+        public bool? StepUp { get; set; }
+        public long Revision { get; set; } = 2;
         public bool WindowsAccess { get; set; }
         public bool ManagedDesktop { get; set; }
         public RemoteSupportV3OpenRequest? Open { get; private set; }
@@ -348,11 +383,15 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 {
                     CanManagePolicy = state.IsAdministrator,
                     CanSignInToWindows = state.WindowsAccess,
-                    WindowsCredentials = state.WindowsAccess ? [new(state.ProfileId, "Windows profile", 2)] : [],
+                    WindowsCredentials = state.WindowsAccess ? [new(state.ProfileId, "Windows profile", state.Revision)] : [],
                     ManagedDesktop = state.ManagedDesktop ? new(8, "Enrolled fixture logon") : null,
                     ManagedDesktopInventoryGeneration = state.ManagedDesktop ? 12 : 0,
                     ManagedDesktopLogonFingerprint = state.ManagedDesktop ? new string('A', 64) : null,
-                    UnavailableModes = state.IsAdministrator
+                    CanRequestManagedStepUp = state.StepUp.HasValue,
+                    LocalReauthentication = state.StepUp == true,
+                    UnavailableModes = state.StepUp.HasValue
+                        ? [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedStepUpRequired)]
+                        : state.IsAdministrator
                         ? [
                             new(RemoteSupportV3AccessMode.ManagedDesktop, RemoteSupportV3Readiness.ManagedDesktopUnavailable),
                             new(RemoteSupportV3AccessMode.ManagedWindowsSignIn, RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)

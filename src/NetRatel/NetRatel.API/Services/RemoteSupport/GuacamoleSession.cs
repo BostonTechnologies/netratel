@@ -83,7 +83,7 @@ internal static class GuacamoleSession
             "width" => width,
             "height" => height,
             "dpi" => "96",
-            "color-depth" => "24",
+            "color-depth" => "32",
             "timeout" => "15",
             "disable-audio" or "disable-upload" or "disable-download" or "disable-copy" or "disable-paste" => "true",
             _ => ""
@@ -108,12 +108,12 @@ internal static class GuacamoleSession
             var fields = await InstructionAsync(reader, ct);
             switch (fields[0])
             {
-                case "error": return fields[^1] is "769" or "771" ? "authentication_failed" : "gateway_unavailable";
+                case "error": return Failure(fields);
                 case "disconnect": return "disconnected";
                 case "required": return "authentication_failed";
                 case "argv": case "file": case "pipe": case "clipboard": case "audio": case "video":
                     return "gateway_unavailable";
-                case "img" or "png" or "jpeg" when !displayed:
+                case "img" or "png" or "jpeg" or "rect" when !displayed && IsDesktopUpdate(fields):
                     await connected();
                     displayed = true;
                     break;
@@ -122,12 +122,50 @@ internal static class GuacamoleSession
         }
     }
 
+    // A cursor image on a negative buffer may precede the actual desktop.
+    // A solid desktop can be represented entirely by filled rectangles.
+    internal static bool IsDesktopUpdate(string[] fields) => fields is
+        ["img", _, _, "0", ..] or ["png" or "jpeg", _, "0", ..] or ["rect", "0", ..];
+
+    // Guacamole maps several FreeRDP failures to the same status. Only
+    // disambiguate known provider strings. Never forward arbitrary error text.
+    internal static string Failure(string[] fields) => fields switch
+    {
+        ["error", "Security negotiation failed (wrong security type?)", "769"] => "nla_negotiation_failed",
+        ["error", "Authentication failure (invalid credentials?)", "769"] => "invalid_credentials",
+        ["error", _, "769"] => "authentication_failed",
+        ["error", _, "771"] => "windows_access_denied",
+        ["error", "SSL/TLS connection failed (untrusted/self-signed certificate?)", "519"] => "listener_tls_failed",
+        ["error", _, "519" or "520"] => "rdp_unavailable",
+        ["error", _, "521"] => "windows_session_conflict",
+        ["error", _, "522"] => "windows_timeout",
+        ["error", _, "523"] => "windows_disconnected",
+        ["error", _, "776"] => "provider_input_timeout",
+        ["error", _, "514" or "515"] => "transport_interrupted",
+        _ => "provider_failure"
+    };
+
     internal static async Task InputAsync(WebSocket socket, Stream stream, CancellationToken ct)
     {
         var buffer = new byte[512];
+        // guacd expects application traffic within 15 seconds. Browser timers
+        // may be suspended. Keep one socket read and one provider writer, both
+        // governed by browser, Client and authorization cancellation.
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        var tick = timer.WaitForNextTickAsync(ct).AsTask();
+        var keepAlive = "3.nop;"u8.ToArray();
+        var sent = false;
         while (!ct.IsCancellationRequested)
         {
-            var length = await ReceiveAsync(socket, buffer, ct);
+            var receive = ReceiveAsync(socket, buffer, ct);
+            while (await Task.WhenAny(tick, receive) == tick)
+            {
+                if (!await tick) return;
+                if (!sent) await stream.WriteAsync(keepAlive, ct);
+                sent = false;
+                tick = timer.WaitForNextTickAsync(ct).AsTask();
+            }
+            var length = await receive;
             var values = JsonSerializer.Deserialize<long[]>(buffer.AsSpan(0, length));
             var opcode = values switch
             {
@@ -141,6 +179,7 @@ internal static class GuacamoleSession
             var instruction = opcode == "ack" ? Encode("ack", values[1].ToString(CultureInfo.InvariantCulture), "OK", "0") :
                 Encode(values.Skip(1).Select(x => x.ToString(CultureInfo.InvariantCulture)).Prepend(opcode));
             await stream.WriteAsync(Encoding.ASCII.GetBytes(instruction), ct);
+            sent = true;
         }
     }
 
