@@ -96,10 +96,23 @@ public sealed class AgentGatewayServicesPublisherTests
     [Fact]
     public async Task Missing_ack_expires_and_retries_without_reusing_a_sequence_or_replacing_presence()
     {
-        var gateway = new RecordingTelemetryGateway(holdFirstAcknowledgement: true);
+        var time = new GatewayPresenceTestClock();
+        // Admission and the first ACK share a 30-second budget. The admission
+        // timer can still be registered while its continuation writes the first
+        // metric. Force admission to arm first, then await the distinct ACK timer.
+        var budget = TimeSpan.FromSeconds(30);
+        var admissionTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var responseTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        time.TimerCreated += delay =>
+        {
+            if (delay == budget && !admissionTimer.TrySetResult()) responseTimer.TrySetResult();
+        };
+        var gateway = new RecordingTelemetryGateway(holdFirstAcknowledgement: true)
+        {
+            AdmissionGate = admissionTimer.Task
+        };
         using var host = await BuildHostAsync(gateway);
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var time = new GatewayPresenceTestClock();
         var session = Session();
         var logs = new ConcurrentQueue<string>();
         var run = Publisher(host, new RecordingCollector(), logs: logs, timeProvider: time)
@@ -107,11 +120,8 @@ public sealed class AgentGatewayServicesPublisherTests
         try
         {
             await gateway.ReadBeforeAcknowledgement.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var responseTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var budget = TimeSpan.FromSeconds(30);
-            time.TimerCreated += delay => { if (delay == budget) responseTimer.TrySetResult(); };
-            if (!time.HasTimer(budget)) await responseTimer.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            time.Advance(TimeSpan.FromSeconds(30));
+            await responseTimer.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            time.Advance(budget);
             await gateway.CompleteInventory.Task.WaitAsync(TimeSpan.FromSeconds(8));
             Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal));
             var metrics = gateway.Frames.Where(record => record.Frame.Snapshot is not null).ToArray();
@@ -443,6 +453,7 @@ public sealed class AgentGatewayServicesPublisherTests
         public ServiceWatchPolicy? InitialServicePolicy { get; init; }
         public IReadOnlyList<ServiceWatchPolicy> ServicePoliciesBeforeFirstAcknowledgement { get; init; } = [];
         public bool RefreshAfterFirstInventory { get; init; }
+        public Task AdmissionGate { get; init; } = Task.CompletedTask;
         public TaskCompletionSource SecondMetric { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CompleteInventory { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondCompleteInventory { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -466,6 +477,7 @@ public sealed class AgentGatewayServicesPublisherTests
                     Frames.Enqueue((connection, frame));
                     if (frame.Hello is not null)
                     {
+                        await AdmissionGate.WaitAsync(context.CancellationToken);
                         var admission = new TelemetryConnectAccepted { TelemetryAuthority = "akka", MaximumInFlightFrames = 1 };
                         if (negotiateServices) admission.AcceptedCapabilities.Add(ClientServicesLimits.Capability);
                         await responseStream.WriteAsync(new GatewayTelemetryFrame { Accepted = admission });
