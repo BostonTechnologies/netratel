@@ -75,6 +75,8 @@
             @if (_managed)
             {
                 <MudText Typo="Typo.body2">Permit Windows sign-in without local consent on these devices. Windows permissions still apply.</MudText>
+                <MudCheckBox T="bool" @bind-Value="_requireSaved" Disabled="_busy" Label="Require a KeyStore credential for Windows sign-in" />
+                <MudText Typo="Typo.caption">This disables manual entry for everyone, including administrators, and ends manual connections on the next authorization check.</MudText>
                 <MudCheckBox @bind-Value="_all" Label="Include every device in this tenant" Disabled="_busy" />
                 @if (!_all)
                 {
@@ -174,13 +176,13 @@
     private bool AccessChanged => _settings is { } settings && (_tenantMode != settings.TenantMode ||
         _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly &&
         (_selectedAccess != settings.SelectedAccess || !_selectedDevices.ToHashSet().SetEquals(settings.SelectedAgentIds)));
-    private bool _managed, _all;
+    private bool _managed, _all, _requireSaved;
     private string _tags = "";
     private IReadOnlyCollection<Guid>? _groups = [];
     private IReadOnlyList<Guid> _included = [], _excluded = [];
     private ManagedAccessPolicy ManagedPolicy => new()
     {
-        Enabled = _managed, AllDevices = _all, Include = _included.ToArray(), Exclude = _excluded.ToArray(),
+        Enabled = _managed, RequireSavedCredential = _requireSaved, AllDevices = _all, Include = _included.ToArray(), Exclude = _excluded.ToArray(),
         Tags = _tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
         Groups = (_groups ?? []).ToArray()
     };
@@ -208,6 +210,7 @@
         _settings = await client.GetFromJsonAsync<RemoteSupportSettings>(path);
         if (_settings is null) return;
         var policy = _settings.ManagedAccess;
+        _requireSaved = policy.RequireSavedCredential;
         (_managed, _all, _groups, _included, _excluded) = (policy.Enabled, policy.AllDevices, policy.Groups, policy.Include, policy.Exclude);
         _tags = string.Join(", ", policy.Tags);
         _tenantMode = _settings.TenantMode;

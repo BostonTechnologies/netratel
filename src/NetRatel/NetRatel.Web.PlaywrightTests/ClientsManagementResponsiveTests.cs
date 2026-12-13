@@ -1701,12 +1701,20 @@ internal sealed class ClientsManagementFixtureHost : IAsyncDisposable
     public FixtureClientUpdateActivityStream ActivityStream => _application.Services.GetRequiredService<FixtureClientUpdateActivityStream>();
     public IReadOnlyList<string> StartupServerDiagnostics => _serverDiagnostics.Snapshot();
 
-    public static async Task<ClientsManagementFixtureHost> StartAsync(Action<IServiceCollection>? configureServices = null)
+    public static async Task<ClientsManagementFixtureHost> StartAsync(Action<IServiceCollection>? configureServices = null, bool https = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         var serverDiagnostics = new FixtureServerDiagnosticLoggerProvider();
         builder.Logging.AddProvider(serverDiagnostics);
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        if (https)
+        {
+            using var key = System.Security.Cryptography.RSA.Create(2048);
+            var request = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost", key,
+                System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+            var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0, options => options.UseHttps(certificate)));
+        }
+        else builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddRazorComponents().AddInteractiveServerComponents();
         builder.Services.AddControllers().AddApplicationPart(typeof(NetRatel.Web.Controllers.FileBrowserContentController).Assembly);
         builder.Services.AddCascadingAuthenticationState();
@@ -1768,7 +1776,7 @@ internal sealed class ClientsManagementFixtureHost : IAsyncDisposable
             .RequireAuthorization();
         application.MapRazorComponents<ClientsManagementFixtureApp>().AddInteractiveServerRenderMode();
         await application.StartAsync().ConfigureAwait(false);
-        var address = application.Urls.Single(url => url.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
+        var address = application.Urls.Single();
         return new ClientsManagementFixtureHost(
             application,
             address,
@@ -2321,6 +2329,7 @@ internal sealed class ClientDirectoryFixtureData
 
     public bool EnableTerminalSession { get; set; }
     public bool EnableManagedDesktop { get; set; }
+    public bool WindowsSignIn { get; set; }
     public bool RestrictedFleet { get; set; }
     public int TerminalCloses => Volatile.Read(ref _terminalCloses);
 
@@ -2428,6 +2437,14 @@ internal sealed class ClientDirectoryFixtureData
         if (EnableManagedDesktop && request.RequestUri?.AbsolutePath == "/api/v2/tenants/7/remote-support/settings")
             return Json(HttpStatusCode.OK, new RemoteSupportSettings(RemoteSupportAccessMode.AllDevicesAttendedControl, true, true, []));
 
+        if (WindowsSignIn && request.Method == HttpMethod.Post &&
+            request.RequestUri?.AbsolutePath == $"{RemoteSupportV3Protocol.AgentPath(3, OnlineAgentId)}/sessions")
+        {
+            return Json(HttpStatusCode.Accepted, new RemoteSupportV3SessionView(Guid.NewGuid(), "Connecting", null,
+                DateTimeOffset.UtcNow.AddMinutes(5), DateTimeOffset.UtcNow.AddSeconds(45), DateTimeOffset.UtcNow)
+                { AccessMode = RemoteSupportV3AccessMode.ManagedWindowsSignIn });
+        }
+
         if (EnableManagedDesktop && request.RequestUri?.AbsolutePath == $"{RemoteSupportV3Protocol.AgentPath(3, OnlineAgentId)}/inventory")
         {
             return Json(HttpStatusCode.OK, new RemoteSupportV3InventoryResponse(true, null, 1, [new(2, "Windows desktop")])
@@ -2439,7 +2456,9 @@ internal sealed class ClientDirectoryFixtureData
                 ManagedDesktopInventoryGeneration = 1,
                 ManagedDesktopLogonFingerprint = new string('A', 64),
                 ManagedDesktopControlAuthorized = false,
-                UnavailableModes = [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
+                CanSignInToWindows = WindowsSignIn,
+                WindowsCredentials = WindowsSignIn ? [new(Guid.NewGuid(), "Fixture credential", 1)] : [],
+                UnavailableModes = WindowsSignIn ? [] : [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
                     RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)]
             });
         }

@@ -7,6 +7,7 @@ using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Clients;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Shared.Contracts.Secrets;
 
 namespace NetRatel.API.Services.Secrets;
@@ -150,28 +151,57 @@ internal sealed class ExecutionAccountService(OrchestratorDbContext db, ITenantS
             agent.DeletedAtUtc == null && agent.RevokedAtUtc == null && agent.SupersededAtUtc == null && agent.SupersededByAgentId == null, ct)
         ?? throw new ExecutionAccountException("run_as_client_unavailable", "This client is unavailable in the tenant.", 404);
 
-    public async Task<CredentialProfile[]> WindowsProfilesAsync(ClaimsPrincipal principal, ClientKey key, CancellationToken ct)
+    internal sealed record WindowsSelection(WindowsCredentialOption[] Options, WindowsCredentialReview[] Reviews, bool Denied = false);
+
+    public async Task<WindowsSelection> WindowsSelectionAsync(ClaimsPrincipal principal, ClientKey key, CancellationToken ct,
+        bool includeReview = false)
     {
-        if (PrincipalKey(principal) is null) return [];
+        if (PrincipalKey(principal) is null) return new([], [], true);
         var ids = await access.GetWindowsCredentialProfileIdsAsync(principal, key.TenantId, key.AgentId, ct);
-        if (ids is { Length: 0 }) return [];
+        if (ids is { Length: 0 }) return new([], [], true);
         var client = await GetClientAsync(key.TenantId, key.AgentId, ct);
-        return (await vault.ListProfilesAsync(key.TenantId, ct)).Where(profile =>
-            (ids is null || ids.Contains(profile.Id)) && WindowsEligible(profile, client)).ToArray();
+        var providers = (await vault.ListConnectionsAsync(key.TenantId, false, ct)).ToDictionary(c => c.Id, c => c.Kind);
+        List<WindowsCredentialOption> options = [];
+        List<WindowsCredentialReview> reviews = [];
+        foreach (var profile in await vault.ListProfilesAsync(key.TenantId, ct))
+        {
+            if (ids is not null && !ids.Contains(profile.Id)) continue;
+            if (profile.Mode != ExecutionIdentityMode.WindowsPassword) continue;
+            var reasons = WindowsExclusions(profile, client).ToList();
+            var provider = profile.PasswordReference?.ConnectionId;
+            if (provider is null || !providers.ContainsKey(provider.Value) ||
+                profile.UsernameReference is { } username && !providers.ContainsKey(username.ConnectionId))
+                reasons.Add("Check the profile’s provider connections and password reference.");
+            if (reasons.Count == 0)
+                options.Add(new(profile.Id, profile.DisplayName, profile.MappingRevision) { Provider = providers[provider!.Value] });
+            else if (includeReview && ids is null)
+                reviews.Add(new(profile.Id, profile.DisplayName, reasons.ToArray()));
+        }
+        return new(options.ToArray(), reviews.ToArray());
     }
 
-    private static bool WindowsEligible(CredentialProfile profile, Agent client) =>
-        profile.Mode == ExecutionIdentityMode.WindowsPassword && profile.Scope.ManagedRemoteAccess &&
-        profile.Scope.AccountId is null && profile.Scope.AgentIds.Contains(client.Id) &&
-        profile.SupportsPlatform(Platform(client)) && !profile.NeedsUsernameVersion();
+    private static IEnumerable<string> WindowsExclusions(CredentialProfile profile, Agent client)
+    {
+        if (profile.Mode != ExecutionIdentityMode.WindowsPassword || !profile.SupportsPlatform(Platform(client)))
+            yield return "Check that this Client reports a supported Windows platform.";
+        if (!profile.Scope.ManagedRemoteAccess)
+            yield return "Managed Remote Access is off. Review the allowed Clients before enabling it.";
+        if (profile.Scope.AccountId is not null)
+            yield return "This account has a SID restriction. Keep it and create a separate approved Windows profile.";
+        if (!profile.Scope.AgentIds.Contains(client.Id))
+            yield return "This Client is outside the profile’s allowed Clients.";
+        if (profile.NeedsUsernameVersion())
+            yield return "Review and save the username reference to pin its version.";
+    }
 
     public async Task<RunAsCredential> ResolveWindowsAsync(ClaimsPrincipal principal, ClientKey key,
         Guid id, long revision, CancellationToken ct)
     {
-        var profile = (await WindowsProfilesAsync(principal, key, ct))
-            .SingleOrDefault(p => p.Id == id && p.MappingRevision == revision)
-            ?? throw new ExecutionAccountException("run_as_denied", "This Windows credential is unavailable.", 403);
+        var ids = await access.GetWindowsCredentialProfileIdsAsync(principal, key.TenantId, key.AgentId, ct);
+        if (PrincipalKey(principal) is null || ids is not null && !ids.Contains(id))
+            throw new ExecutionAccountException("run_as_denied", "This Windows credential is unavailable.", 403);
         var client = await GetClientAsync(key.TenantId, key.AgentId, ct);
+        var profile = await ReadBoundProfileAsync(client, new(id, ExecutionIdentityMode.WindowsPassword, revision), null, ct);
         var binding = new Binding(new(id, profile.Mode, revision),
             await PinAsync(key.TenantId, profile.UsernameReference, ct), await PinAsync(key.TenantId, profile.PasswordReference, ct));
         return await ResolveMaterialAsync(client, binding, null, ct);
@@ -230,7 +260,7 @@ internal sealed class ExecutionAccountService(OrchestratorDbContext db, ITenantS
     {
         var profile = await GetProfileAsync(client.TenantId, account.ProfileId, ct);
         if (forTerminal is { } terminal) VerifyProfile(profile, client, terminal, account.Mode);
-        else if (!WindowsEligible(profile, client))
+        else if (WindowsExclusions(profile, client).Any())
             throw new ExecutionAccountException("run_as_denied", "This Windows credential is unavailable.", 403);
         if (profile.MappingRevision != account.MappingRevision)
             throw new ExecutionAccountException("run_as_profile_changed", "The execution credential changed. Start a new execution.");

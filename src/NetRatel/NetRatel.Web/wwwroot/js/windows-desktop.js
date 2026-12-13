@@ -1,10 +1,11 @@
+import { bindDesktopLayout } from "./desktop-layout.js";
 // Only the authenticated viewer socket receives manual credentials. Keep input,
 // display contents and credential fields out of diagnostics and browser storage.
 const active = new WeakMap();
 export function close(root) { active.get(root)?.(); }
 export function forget() {}
 
-export async function open(root, path, library, saved, onState, session, attachBy) {
+export async function open(root, path, library, saved, onState, session, attachBy, quality = 0) {
     close(root);
     const events = new AbortController();
     const signal = events.signal;
@@ -66,8 +67,7 @@ export async function open(root, path, library, saved, onState, session, attachB
         client.disconnect();
         socket?.close();
         screen.remove();
-        if (document.fullscreenElement === viewer) document.exitFullscreen().catch(() => {});
-        viewer.classList.remove("support-workspace-expanded");
+        releaseLayout();
         report();
         set("health", "Closed");
         active.delete(root);
@@ -85,33 +85,22 @@ export async function open(root, path, library, saved, onState, session, attachB
     window.addEventListener("pagehide", stop, { signal });
     window.addEventListener("blur", () => keyboard.reset(), { signal });
     screen.addEventListener("mousedown", () => root.focus(), { signal });
-    const mouse = new Guacamole.Mouse(screen);
-    mouse.onEach(["mousedown", "mousemove", "mouseup"], e => client.sendMouseState(e.state, true));
-    screen.addEventListener("contextmenu", e => e.preventDefault(), { signal });
-    const button = name => viewer.querySelector("[data-windows-" + name + "]");
-    const maximize = button("maximize"), fullscreen = button("fullscreen");
-    function toggleLabel(control, pressed, label) {
-        control.setAttribute("aria-pressed", String(pressed));
-        control.querySelector("span").textContent = label;
+    // Guacamole uses offsetParent coordinates, which don't include page zoom
+    // or a transformed dialog. Use the same viewport units for both sides.
+    let x = 0, y = 0;
+    function locate(event) {
+        const rect = screen.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        x = (event.clientX - rect.left) * display.getWidth() / rect.width;
+        y = (event.clientY - rect.top) * display.getHeight() / rect.height;
     }
-    button("fit")?.addEventListener("click", () => { fit(); root.focus(); }, { signal });
-    maximize?.addEventListener("click", () => {
-        const expanded = viewer.classList.toggle("support-workspace-expanded");
-        toggleLabel(maximize, expanded, expanded ? "Restore" : "Maximize");
-        root.focus();
-    }, { signal });
-    fullscreen?.addEventListener("click", async () => {
-        try {
-            if (document.fullscreenElement === viewer) await document.exitFullscreen();
-            else await viewer.requestFullscreen();
-        }
-        catch { set("notice", "Fullscreen unavailable. Use Maximize."); }
-    }, { signal });
-    document.addEventListener("fullscreenchange", () => {
-        const full = document.fullscreenElement === viewer;
-        toggleLabel(fullscreen, full, full ? "Exit fullscreen" : "Fullscreen");
-        root.focus();
-    }, { signal });
+    for (const type of ["mousemove", "mousedown", "mouseup", "wheel"])
+        screen.addEventListener(type, locate, { signal, capture: true, passive: true });
+    const mouse = new Guacamole.Mouse(screen);
+    mouse.onEach(["mousedown", "mousemove", "mouseup"], e => client.sendMouseState({ ...e.state, x, y }));
+    screen.addEventListener("contextmenu", e => e.preventDefault(), { signal });
+    const releaseLayout = bindDesktopLayout(viewer, viewer.querySelector("[data-viewer-fullscreen]"),
+        () => keyboard.reset(), () => { fit(); root.focus(); });
 
     const opcodes = { nop: 0, sync: 1, key: 2, mouse: 3, ack: 4 };
     tunnel.sendMessage = (op, ...args) => {
@@ -152,6 +141,7 @@ export async function open(root, path, library, saved, onState, session, attachB
             if (signal.aborted) return;
             clearTimeout(expiry);
             const fields = { Width: root.clientWidth, Height: root.clientHeight };
+            if (quality !== 0) fields.Quality = quality;
             if (!saved) {
                 fields.Username = form.querySelector("input[type=text]").value.trim();
                 fields.Password = form.querySelector("input[type=password]").value;

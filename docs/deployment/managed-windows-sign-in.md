@@ -30,24 +30,55 @@ Use a test system first. Real Windows acceptance is pending.
    devices. Use the tenant-wide option only if every device is approved.
    Exclusions override all matches. Save. Access starts off in every tenant.
    Treat permission to change selected membership or tags as privileged.
-5. For a delegated operator, grant **remote-support.access** and
-   **remote-support.windows-sign-in** on the approved Clients. For saved
-   accounts, select the Windows password profile in Keystore, enable **Managed
-   Remote Access**, and choose eligible Clients. Use a profile without a
-   job/terminal SID restriction. Assign the Client, selected profile,
-   **execution.run-as**, **secret.use** and Windows sign-in on the same role
-   grant. No secret reveal permission is needed. Jobs and Terminals never
-   implicitly opt a credential into this use.
+5. To require a saved profile for everyone, first verify an administrator
+   can connect with one. Then select **Require a KeyStore credential for
+   Windows sign-in** in Remote Support settings and save. This also ends
+   active manual connections on the next authorization check. Existing
+   tenants continue to allow manual entry until this option is selected.
+
+## Review existing Windows credentials
+
+In **Fleet → Client → Remote Support → Managed Remote Access**, choose
+**Use KeyStore credential**. After recent sign-in, an instance administrator
+sees all eligible profiles for this Client without an extra role. Expand
+**Review unavailable Windows profiles** and choose **Edit profile**, or go
+to **Tenants → Edit Tenant → Secrets & credentials → Credentials**.
+
+1. Choose a **Windows password logon** profile. Check the username source,
+   domain and password reference. Review and save legacy username references
+   to pin the account version. Leave password rotation on the existing vault
+   provider. Refresh the picker after making changes.
+2. Check **Allowed clients** before enabling **Managed Remote Access**.
+   This list is shared by all checked uses. Keep Jobs and Terminals unchanged.
+   If only a subset should be eligible, or the account has a SID restriction,
+   use **Create separate profile** with the approved references and just the
+   intended Windows Clients. Leave the original restriction in place.
+3. Enable **Managed Remote Access** and choose **Save credential profile**.
+   Enabling Jobs or Terminals alone never opts the profile in. Verify the
+   Client reports Windows and that the referenced providers are enabled.
+   A picker entry confirms the mapping. Access to the provider, current
+   secret versions and the Windows logon are checked at connection time.
+4. For a vendor, add the test account to the correct tenant. Grant Fleet
+   visibility for the selected Clients. On **one role assignment** select
+   the authorized Clients and the exact credential profiles, with
+   `remote-support.access`, `remote-support.windows-sign-in`,
+   `execution.run-as` and `secret.use`. Review the effective assignment
+   scope. An all-credentials selection does not designate a specific profile.
+   No vault browsing, management or password reveal permission is needed.
 
 ## Test the two sign-in methods
 
-Choose the device in **Fleet → Remote Support → Managed Remote Access**.
-Under **Windows sign-in account**, choose **Enter Windows credentials manually**
-or an eligible Keystore profile. Enter a reason. For manual sign-in, click **Connect**
-and enter a Windows username and password in the in-app prompt. Use a local
-name, DOMAIN\user or a domain user principal name. For a saved profile,
-click **Connect**. The API resolves the
-selected credential at use time. It never sends the saved password to Web.
+In **Fleet → Client → Remote Support → Managed Remote Access** choose
+**Use KeyStore credential**, search by display name, select one entry, enter
+a reason and choose **Connect**. Confirm the Windows desktop opens without
+a password prompt. Verify the OS identity on the disposable target. Do not
+record the username or the contents of the screen. If the profile changes,
+refresh and explicitly select the current mapping.
+
+Where permitted, choose **Enter Windows credentials manually**, enter a
+reason and click **Connect**. Enter a Windows username and password in
+the in-app prompt. Use a local name, DOMAIN\user or a domain user principal
+name. A failed saved sign-in never switches to manual automatically.
 
 Verify desktop input. Use **Disconnect** to close the connection. To sign out
 of Windows, use **Start → account → Sign out** inside the remote desktop.
@@ -97,6 +128,23 @@ does not authorize Windows sign-in. Save legacy username references again to
 pin them. A provider lookup failure offers Refresh. An empty successful lookup
 exposes no details about other operators' accounts.
 
+**Streaming quality** changes live on supported native sharing sessions.
+For Windows sign-in, select quality before connecting, or choose a different
+setting in the viewer and use **Apply and reconnect**. This disconnects the
+current session and requests a new authorized connection. Manual credentials
+must be entered again. Windows can negotiate a different size. Check the
+resolution in Diagnostics.
+
+| Profile | Windows sign-in request |
+| --- | --- |
+| Automatic | Available viewport within 800 × 600 to 1920 × 1080, 32-bit color |
+| Low bandwidth | 1280 × 720, 16-bit color, graphics pipeline disabled |
+| Balanced | 1600 × 900, 32-bit color |
+| High clarity | 1920 × 1080, 32-bit color, lossless Guacamole encoding |
+
+Lower color depth can introduce banding. Lossless encoding can increase
+traffic substantially on moving images. No profile guarantees a bitrate.
+
 **Fit** follows the available viewport. **Maximize** expands the workspace.
 Use **Exit fullscreen** or Escape to leave browser fullscreen. Click inside
 the display to return keyboard focus. **Disconnect** stops the connection and
@@ -132,7 +180,17 @@ enabled. Record results per case, with UTC and correlation IDs only.
    after reboot before console sign-in, and Windows Server Desktop Experience.
    Repeat with local and domain or UPN accounts where available. Verify the
    console state and check the Windows session ID before and after reconnect.
-2. Verify fresh, stale and failed local sign-in separately from fresh, stale
+2. Prepare two tenants, two Windows Clients in the first tenant and one in
+   the second. As an instance administrator, verify three existing Jobs and
+   Terminal profiles appear under Review until explicitly approved. Keep a
+   fourth enabled profile outside the vendor grant. Enable the three for
+   the first Client. Connect with each and confirm the intended Windows
+   identity. Repeat from a separate vendor browser session with only the
+   first Client and three profiles assigned. Verify the fourth profile and
+   other Clients are absent, including from search. Check that the vendor
+   cannot view exclusions. Enable the saved-only policy, confirm that
+   manual entry is disabled for both users and retry a saved login.
+   Verify fresh, stale and failed local sign-in separately from fresh, stale
    and missing-MFA OIDC. Confirm the return device and mode. Try manual entry,
    then an explicitly enabled Windows password profile on just one Client.
    Use the scoped role described above without reveal or vault browsing.
@@ -150,7 +208,12 @@ enabled. Record results per case, with UTC and correlation IDs only.
    record CPU, resident memory, network rate, display updates and last activity.
    Exercise fit, maximize, fullscreen, browser zoom and pointer edges. Require
    zero unexpected disconnects. Use the same target, NLA, certificate, display
-   size and workload for any standalone Guacamole comparison.
+   size and workload for any standalone Guacamole comparison. Repeat the
+   same static, scrolling, typing and video sample for each quality. Verify
+   Restore and diagnostics in each layout, including portrait and zoom.
+   Check Terminal → Change execution context on a wide and a narrow screen.
+   Confirm successful fresh switches, failed-switch recovery and a Jobs run
+   with the original profile.
 5. Separately test one rejected password, a controlled certificate mismatch,
    browser refresh, navigation, a temporary network interruption, Windows
    sign-out, access expiry and administrator revocation. Restore each fixture

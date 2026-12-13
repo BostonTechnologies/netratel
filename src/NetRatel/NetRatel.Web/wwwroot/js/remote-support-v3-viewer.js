@@ -1,3 +1,4 @@
+import { bindDesktopLayout } from "./desktop-layout.js";
 import { bindAttendedControl } from "./remote-support-v3-input.js";
 
 const viewers = new WeakMap();
@@ -477,54 +478,8 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         visibilityChanged();
     }
 
-    const immersiveEnter = viewer.querySelector('[data-immersive-enter]');
-    const immersiveExit = viewer.querySelector('[data-immersive-exit]');
-
-    function toggleFullscreen() {
-        control?.pause();
-        const wasExpanded = viewer.classList.contains('support-workspace-expanded');
-        viewer.classList.remove('support-workspace-expanded');
-        if (document.fullscreenElement !== viewer && wasExpanded) return;
-        const operation = document.fullscreenElement === viewer
-            ? document.exitFullscreen?.() : viewer.requestFullscreen?.();
-        operation?.catch(() => {});
-    }
-
-    function exitImmersive() {
-        control?.pause();
-        viewer.classList.remove('support-immersive');
-        immersiveEnter?.focus();
-    }
-
-    function enterImmersive() {
-        control?.pause();
-        viewer.classList.add('support-immersive');
-        immersiveExit?.focus();
-        if (document.fullscreenElement === viewer) return;
-        viewer.classList.add('support-workspace-expanded');
-        viewer.requestFullscreen?.().catch(() => {
-            // Keep the expanded viewport when the browser blocks fullscreen.
-        });
-    }
-
-    function fullscreenChanged() {
-        control?.pause();
-        if (document.fullscreenElement === viewer) {
-            viewer.classList.remove('support-workspace-expanded');
-        } else if (viewer.classList.contains('support-immersive')) {
-            // Browser-level Escape can leave fullscreen before dispatching a key event.
-            viewer.classList.add('support-workspace-expanded');
-            exitImmersive();
-        }
-    }
-
-    function immersiveKey(event) {
-        if (event.key !== 'Escape' || !viewer.classList.contains('support-immersive')) return;
-        event.preventDefault();
-        event.stopPropagation();
-        viewer.classList.add('support-workspace-expanded');
-        exitImmersive();
-    }
+    const releaseLayout = bindDesktopLayout(viewer, fullscreen, () => control?.pause(),
+        () => canvas.closest(".support-viewport")?.focus());
 
     const metricsTimer = setInterval(updateMetrics, 1000);
     viewers.set(canvas, () => {
@@ -538,15 +493,9 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         document.removeEventListener('visibilitychange', visibilityChanged);
         document.removeEventListener('freeze', pageFrozen);
         document.removeEventListener('resume', pageResumed);
-        fullscreen.removeEventListener('click', toggleFullscreen);
-        immersiveEnter?.removeEventListener('click', enterImmersive);
-        immersiveExit?.removeEventListener('click', exitImmersive);
-        viewer.removeEventListener('keydown', immersiveKey, true);
-        document.removeEventListener('fullscreenchange', fullscreenChanged);
+        releaseLayout();
         for (const selector of qualitySelectors) selector.removeEventListener('change', qualityChanged);
         for (const selector of displaySelectors) selector.removeEventListener('change', displayChanged);
-        viewer.classList.remove('support-immersive', 'support-workspace-expanded');
-        if (document.fullscreenElement === viewer) document.exitFullscreen?.().catch(() => {});
         delete canvas.dataset.viewerState;
         viewers.delete(canvas);
     });
@@ -556,11 +505,6 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     document.addEventListener('visibilitychange', visibilityChanged);
     document.addEventListener('freeze', pageFrozen);
     document.addEventListener('resume', pageResumed);
-    fullscreen.addEventListener('click', toggleFullscreen);
-    immersiveEnter?.addEventListener('click', enterImmersive);
-    immersiveExit?.addEventListener('click', exitImmersive);
-    viewer.addEventListener('keydown', immersiveKey, true);
-    document.addEventListener('fullscreenchange', fullscreenChanged);
     for (const selector of qualitySelectors) selector.addEventListener('change', qualityChanged);
     for (const selector of displaySelectors) selector.addEventListener('change', displayChanged);
     report('connecting');

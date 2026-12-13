@@ -245,9 +245,13 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         if (tenantId <= 0 || agentId == Guid.Empty || principal.HasClaim(c => c.Type == "netratel_integration_credential_id")) return [];
         var current = await ReadSnapshotAsync(principal, tenantId, includeResources: true, cancellationToken).ConfigureAwait(false);
         if (current.IsInstanceAdministrator) return null;
+        if (current.PrincipalId is not { } principalId || !await db.TenantMemberships.AsNoTracking()
+            .AnyAsync(m => m.PrincipalId == principalId && m.TenantId == tenantId, cancellationToken).ConfigureAwait(false))
+            return [];
         var client = new AccessResource(AccessResourceKind.Client, agentId);
         // The device, operation and saved account must be on the same assignment.
         return current.ResourceGrants.Where(grant =>
+                grant.Permissions.Contains(NetRatelPermissions.RemoteSupport, StringComparer.Ordinal) &&
                 grant.Permissions.Contains(NetRatelPermissions.ManagedRemoteAccess, StringComparer.Ordinal) &&
                 grant.Permissions.Contains(NetRatelPermissions.RunAs, StringComparer.Ordinal) &&
                 grant.Permissions.Contains(NetRatelPermissions.SecretUse, StringComparer.Ordinal) &&

@@ -37,7 +37,7 @@ public partial class ClientTerminalSessionDialog
         var picker = await AccountDialogs.ShowAsync<TerminalAccountSwitchDialog>("Change execution context",
             new DialogParameters<TerminalAccountSwitchDialog> { { dialog => dialog.TenantId, TenantId!.Value }, { dialog => dialog.AgentId, AgentId!.Value },
                 { dialog => dialog.SavedAccountRequired, SavedAccountRequired } },
-            _isFullscreen ? new DialogOptions { FullScreen = true, CloseOnEscapeKey = true } : SecretVaultPresentation.Options);
+            TerminalAccountSwitchDialog.Options);
         if (await picker.Result is not { Canceled: false, Data: ExecutionIdentitySetting requested } ||
             !CanSwitchAccount || _session?.SessionId != original.SessionId) return;
 

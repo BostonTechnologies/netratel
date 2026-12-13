@@ -48,6 +48,7 @@ public sealed record RemoteSupportSessionLimits(int MaximumSessionMinutes, int C
 public sealed record ManagedAccessPolicy
 {
     public bool Enabled { get; init; }
+    public bool RequireSavedCredential { get; init; }
     public bool AllDevices { get; init; }
     public Guid[] Groups { get; init; } = [];
     public string[] Tags { get; init; } = [];

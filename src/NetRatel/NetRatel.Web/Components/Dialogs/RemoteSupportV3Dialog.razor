@@ -1,3 +1,4 @@
+@using NetRatel.Web.Components.Shared.Secrets
 @using NetRatel.Shared.Contracts.RemoteSupport
 @using NetRatel.Web.Configuration
 @using NetRatel.Web.Services.Access
@@ -12,34 +13,26 @@
 
 <MudDialog Gutters="false">
     <DialogContent>
-        <section class="support-viewer" aria-label="Remote Support" @key="_session?.Id">
-            <header class="support-header">
-                <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" />
-                <div class="support-identity">
-                    <h2>@HostLabel</h2>
-                    @if (TargetSummary.Length > 0)
-                    {
-                        <span>@TargetSummary</span>
-                    }
-                </div>
-                @if (_session is null)
-                {
+        @if (_session is null)
+        {
+            <section class="support-viewer" aria-label="Remote Support">
+                <header class="support-header">
+                    <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" />
+                    <div class="support-identity">
+                        <h2>@HostLabel</h2>
+                        @if (TargetSummary.Length > 0)
+                        {
+                            <span>@TargetSummary</span>
+                        }
+                    </div>
                     <MudIconButton Icon="@Icons.Material.Filled.Refresh" title="Refresh Windows sessions"
                                    aria-label="Refresh Windows sessions" OnClick="RefreshAsync" Disabled="@(_busy || _loading)" />
-                }
-                else
-                {
-                    <span class="support-state" data-state="@(_session.State == "Viewing" ? _viewerState : _session.State)"
-                          aria-live="polite" data-test="support-state">@SessionStatus</span>
-                }
-            </header>
+                </header>
 
-            @if (_error is not null)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true" aria-live="polite">@Explain(_error)</MudAlert>
-            }
-            @if (_session is null)
-            {
+                @if (_error is not null)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" aria-live="polite">@Explain(_error)</MudAlert>
+                }
                 <div class="support-request">
                     <fieldset class="support-mode-picker" disabled="@(_loading || _busy)" data-test="support-access-mode">
                         <legend>Connection mode</legend>
@@ -93,26 +86,34 @@
                     else if (IsWindows)
                     {
                         <div class="support-request-field">
-                            <MudSelect T="Guid?" Label="Windows sign-in account" @bind-Value="_profile" Variant="Variant.Outlined"
-                                       Margin="Margin.Dense" Disabled="_busy" data-test="windows-account" ToStringFunc="AccountLabel">
-                                <MudSelectItem Value="@((Guid?)Guid.Empty)">Enter Windows credentials manually</MudSelectItem>
-                                @foreach (var profile in _inventory!.WindowsCredentials)
+                            <fieldset class="support-mode-picker" disabled="@_busy">
+                                <legend>Windows sign-in account</legend>
+                                <label class="support-mode-option">
+                                    <input type="radio" name="windows-method" value="manual" checked="@(!_saved)"
+                                           disabled="@_inventory!.WindowsSavedCredentialRequired" @onchange="UseManual" />
+                                    Enter Windows credentials manually
+                                </label>
+                                <label class="support-mode-option">
+                                    <input type="radio" name="windows-method" value="keystore" checked="@_saved" @onchange="() => _saved = true" />
+                                    Use KeyStore credential
+                                </label>
+                            </fieldset>
+                            @if (_inventory.WindowsSavedCredentialRequired)
+                            {
+                                <small>Tenant policy requires an approved KeyStore credential.</small>
+                            }
+                            @if (_saved)
+                            {
+                                <CredentialProfileBrowser TenantId="TenantId" WindowsOptions="_inventory" SelectedId="SelectedCredential?.Id"
+                                    WindowsSelected="profile => _selection = profile" Refresh="RefreshAsync" Disabled="_busy" />
+                                @if (_selection is not null && SelectedCredential is null)
                                 {
-                                    <MudSelectItem Value="@((Guid?)profile.Id)">Keystore · @profile.DisplayName</MudSelectItem>
+                                    <span role="alert">The saved profile changed or is no longer available. Select a current profile.</span>
                                 }
-                            </MudSelect>
-                            @if (_inventory.WindowsProfilesUnavailable)
-                            {
-                                <MudText Typo="Typo.caption" role="status">Keystore could not load saved accounts. Refresh to retry or enter credentials manually.</MudText>
                             }
-                            else if (_inventory.WindowsCredentials.Length == 0)
-                            {
-                                <MudText Typo="Typo.caption">No eligible saved accounts. In Tenants → Secrets &amp; credentials → Credentials, an administrator can enable Managed Remote Access for this device on a Windows password profile without a SID restriction. Check that one role grants this device, the profile, Windows sign-in, Run as and Use secrets.</MudText>
-                            }
-                            else if (_saved && SelectedCredential is null)
-                            {
-                                <MudText Typo="Typo.caption">The saved account is no longer available. Choose another sign-in method.</MudText>
-                            }
+                            <label class="quality-choice">Streaming quality
+                                <DesktopQualitySelector ReconnectRequired="true" @bind-Value="_quality" Disabled="_busy" />
+                            </label>
                             <MudTextField T="string" Label="Reason for access" Immediate="true" @bind-Value="_reason" MaxLength="256" Margin="Margin.Dense" />
                             <MudText Typo="Typo.caption">Windows sign-in can lock the physical display. Disconnect leaves Windows signed in. To sign out, use Start inside Windows.</MudText>
                         </div>
@@ -210,194 +211,18 @@
                         </div>
                     }
                 </div>
-            }
-            else if (IsWindows)
-            {
-                var ended = IsTerminal(_session.State);
-                var connected = _session.State == "Viewing";
-                <div class="support-toolbar" role="group" aria-label="Windows viewer controls">
-                    @if (!ended)
-                    {
-                        <button type="button" class="support-tool" data-windows-fit disabled="@(!connected)">
-                            <MudIcon Icon="@Icons.Material.Filled.FitScreen" Size="Size.Small" /> Fit
-                        </button>
-                        <button type="button" class="support-tool" data-windows-maximize aria-pressed="false" disabled="@(!connected)">
-                            <MudIcon Icon="@Icons.Material.Filled.OpenInFull" Size="Size.Small" /><span>Maximize</span>
-                        </button>
-                        <button type="button" class="support-tool" data-windows-fullscreen aria-pressed="false" disabled="@(!connected)">
-                            <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" /><span>Fullscreen</span>
-                        </button>
-                    }
-                    <button type="button" class="support-tool" aria-expanded="@_diagnostics" @onclick="() => _diagnostics = !_diagnostics">
-                        <MudIcon Icon="@Icons.Material.Outlined.Insights" Size="Size.Small" /> Diagnostics
-                    </button>
-                    @if (ended)
-                    {
-                        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="ReconnectWindowsAsync" Disabled="@_busy">Reconnect</MudButton>
-                    }
-                    else
-                    {
-                        <MudButton Class="support-end" Color="Color.Error" Variant="Variant.Outlined" OnClick="StopAsync" Disabled="@_busy">Disconnect</MudButton>
-                    }
-                </div>
-                @if (!_saved && !ended)
-                {
-                    <form data-windows-auth hidden autocomplete="off" class="windows-auth" onsubmit="event.preventDefault()">
-                        <strong>Sign in to Windows</strong>
-                        <label>Username<input type="text" required maxlength="256" placeholder="User, DOMAIN\User or user@domain" autocomplete="off" /></label>
-                        <label>Password<input type="password" required maxlength="4096" autocomplete="off" /></label>
-                        <button type="submit" class="mud-button-root mud-button-filled mud-button-filled-primary">Sign in</button>
-                    </form>
-                }
-                <div class="windows-display" hidden="@ended" @ref="_canvas" tabindex="0" aria-label="Windows desktop"></div>
-                <div class="windows-telemetry" hidden="@(!_diagnostics)">
-                    <dl class="support-metrics">
-                        <div><dt>Resolution</dt><dd data-windows-metric="resolution">—</dd></div>
-                        <div><dt>Display updates</dt><dd data-windows-metric="updates">—</dd></div>
-                        <div><dt>Throughput</dt><dd data-windows-metric="throughput">—</dd></div>
-                        <div><dt>Session duration</dt><dd data-windows-metric="duration">—</dd></div>
-                        <div><dt>Transport</dt><dd data-windows-metric="health">Waiting</dd></div>
-                        <div><dt>Average</dt><dd data-windows-metric="average">—</dd></div>
-                        <div><dt>Received</dt><dd data-windows-metric="bytes">—</dd></div>
-                        <div><dt>Last received</dt><dd data-windows-metric="activity">—</dd></div>
-                        <div><dt>Reconnects</dt><dd>@_reconnects</dd></div>
-                    </dl>
-                    <small>Received WebSocket payload and display flushes with drawing activity. Transport latency and input acknowledgement unavailable.</small>
-                    <div>Session <code>@_session.Id</code></div>
-                    @if (_session.ReasonCode is { } reason) { <div>Outcome <code>@reason</code></div> }
-                </div>
-                <footer class="support-footer">
-                    <small>RDP · @AccountLabel(_profile) · Disconnect ends this connection. Use Start → Sign out inside Windows to end the Windows session.</small>
-                    <span role="status" data-windows-metric="notice"></span>
-                </footer>
-            }
-            else
-            {
-                var viewing = _session.State == "Viewing" && _viewerState == "connected";
-                <div class="support-toolbar" role="group" aria-label="Viewer controls">
-                    <div class="support-display">
-                        <MudIcon Icon="@Icons.Material.Outlined.Monitor" Size="Size.Small" />
-                        <span data-support-primary>Primary display</span>
-                        <select class="support-tool" aria-label="Display" data-support-display hidden disabled></select>
-                    </div>
-                    <button type="button" class="support-tool" aria-pressed="@(_zoom == 0)" disabled="@(!viewing)" @onclick="() => _zoom = 0">Fit</button>
-                    <button type="button" class="support-tool" aria-pressed="@(_zoom == 100)" disabled="@(!viewing)" @onclick="() => _zoom = 100">Actual size</button>
-                    <select class="support-tool" aria-label="Zoom" @bind="_zoom" disabled="@(!viewing)">
-                        <option value="0">Fit</option>
-                        <option value="100">100%</option>
-                        <option value="125">125%</option>
-                        <option value="150">150%</option>
-                        <option value="200">200%</option>
-                    </select>
-                    <select class="support-tool" aria-label="Streaming quality" data-support-quality hidden>
-                        <option value="0">Automatic</option>
-                        <option value="1">Low bandwidth</option>
-                        <option value="2">Balanced</option>
-                        <option value="3">High clarity</option>
-                    </select>
-                    <button type="button" @ref="_fullscreen" class="support-tool support-fullscreen" title="Fullscreen workspace"
-                            aria-label="Fullscreen workspace" disabled="@(!viewing)">
-                        <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" />
-                    </button>
-                    <button type="button" class="support-tool" data-immersive-enter disabled="@(!viewing)">Immersive fullscreen</button>
-                    @if (!IsTerminal(_session.State))
-                    {
-                        <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
-                                title="@ControlStatus" aria-describedby="@ControlStatusId">@ControlAction</button>
-                        <MudButton Class="support-end" Color="Color.Error" Variant="Variant.Outlined" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.PowerSettingsNew" OnClick="StopAsync" Disabled="@_busy">End remote support</MudButton>
-                    }
-                </div>
-
-                <div class="support-viewport" tabindex="0" aria-label="Remote screen area" data-session-state="@_session.State">
-                    <div class="support-immersive-controls" role="group" aria-label="Immersive fullscreen controls">
-                        <button type="button" class="support-tool" data-immersive-exit>Exit immersive · Esc</button>
-                        @if (!IsTerminal(_session.State))
-                        {
-                            <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
-                                    title="@ControlStatus" aria-describedby="@(ControlStatusId + "-immersive")">@ControlAction</button>
-                            <span id="@(ControlStatusId + "-immersive")" class="support-control-state" role="status">@ControlStatus</span>
-                        }
-                        <select class="support-tool" aria-label="Immersive zoom" @bind="_zoom">
-                            <option value="0">Fit</option>
-                            <option value="100">Actual size</option>
-                            <option value="125">125%</option>
-                            <option value="150">150%</option>
-                            <option value="200">200%</option>
-                        </select>
-                        <select class="support-tool" aria-label="Immersive streaming quality" data-support-quality hidden>
-                            <option value="0">Automatic</option>
-                            <option value="1">Low bandwidth</option>
-                            <option value="2">Balanced</option>
-                            <option value="3">High clarity</option>
-                        </select>
-                        <select class="support-tool" aria-label="Immersive display" data-support-display hidden disabled></select>
-                    </div>
-                    <canvas @ref="_canvas" class="support-screen" data-fit="@(_zoom == 0 ? "true" : "false")" style="@ZoomStyle"
-                            width="1" height="1" aria-label="Shared display" hidden="@IsTerminal(_session.State)" data-test="support-canvas"></canvas>
-                    <div class="support-placeholder">
-                        @if (!IsTerminal(_session.State) && _viewerState is not ("paused" or "unavailable"))
-                        {
-                            <MudProgressCircular Indeterminate="true" Size="Size.Small" />
-                        }
-                        <span>@SessionStatus</span>
-                        @if (_session.State == "AwaitingConsent")
-                        {
-                            <time datetime="@_session.ConsentDeadlineUtc.ToString("O")">@TimeLeft(_session.ConsentDeadlineUtc) remaining</time>
-                        }
-                        else if (!IsTerminal(_session.State) && _session.ReconnectDeadlineUtc is { } reconnect)
-                        {
-                            <time datetime="@reconnect.ToString("O")">@TimeLeft(reconnect) remaining</time>
-                        }
-                    </div>
-                </div>
-
-                <dl class="support-metrics">
-                    <div><dt>Rendered FPS</dt><dd data-support-metric="fps">—</dd></div>
-                    <div><dt title="Relay send through receipt of the matching render acknowledgement">Render ACK time</dt><dd data-support-metric="renderAck">—</dd></div>
-                    <div><dt>Stream throughput</dt><dd data-support-metric="throughput">—</dd></div>
-                    <div><dt>Resolution</dt><dd data-support-metric="resolution">—</dd></div>
-                    <div><dt title="Time elapsed since the browser last rendered a frame">Frame age</dt><dd data-support-metric="age">—</dd></div>
-                    @if (IsTerminal(_session.State))
-                    {
-                        <div><dt>Session duration</dt><dd>@SessionDuration</dd></div>
-                    }
-                    else
-                    {
-                        <div><dt>Session remaining</dt><dd><time datetime="@_session.ExpiresAtUtc.ToString("O")">@TimeLeft(_session.ExpiresAtUtc)</time></dd></div>
-                    }
-                </dl>
-
-                <footer class="support-footer">
-                    <span id="@ControlStatusId" class="support-display support-control-status" role="status"
-                          data-control-readiness="@ControlBlocker"><MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="Size.Small" /> @ControlStatus</span>
-                    <details class="support-diagnostics">
-                        <summary>Diagnostics</summary>
-                        <dl>
-                            <div><dt>Session</dt><dd><code>@_session.Id.ToString("D")</code></dd></div>
-                            <div><dt>Codec</dt><dd>JPEG</dd></div>
-                            <div><dt>Capture provider</dt><dd>Windows GDI</dd></div>
-                            <div><dt title="Elapsed time from viewer attachment through the first browser render. Includes consent on a new session.">First frame</dt><dd data-support-metric="firstFrame">—</dd></div>
-                            <div><dt title="Round trip from the relay requesting a snapshot to receiving it, including Client capture and JPEG encoding">Capture + transport</dt><dd data-support-metric="capture">—</dd></div>
-                            <div><dt>Abandoned frames on current route</dt><dd data-support-metric="abandoned">—</dd></div>
-                            <div><dt>Media reconnects</dt><dd>@Math.Max(0, _session.RouteEpoch - 1)</dd></div>
-                            <div><dt>Browser input events observed</dt><dd data-support-metric="inputObserved">—</dd></div>
-                            <div><dt>Real events sent / acknowledged</dt><dd data-support-metric="inputDelivery">—</dd></div>
-                            <div><dt>Windows accepted / no-op / unclassified</dt><dd data-support-metric="inputNative">—</dd></div>
-                            <div><dt>Discarded / coalesced / timed out</dt><dd data-support-metric="inputDiscarded">—</dd></div>
-                            <div><dt>Control grant</dt><dd data-support-metric="inputController">—</dd></div>
-                            <div><dt>Input excluded by hit testing / frame geometry</dt><dd data-support-metric="inputHitTesting">—</dd></div>
-                            <div><dt>Input excluded by focus or unsupported event</dt><dd data-support-metric="inputExcluded">—</dd></div>
-                            <div><dt>Last real input acknowledgement</dt><dd data-support-metric="inputAckAge">—</dd></div>
-                            @if (!IsTerminal(_session.State))
-                            {
-                                <div><dt>Session duration</dt><dd>@SessionDuration</dd></div>
-                            }
-                        </dl>
-                    </details>
-                </footer>
-            }
-        </section>
+            </section>
+        }
+        else
+        {
+            <RemoteDesktopViewer @key="_session.Id" @ref="_viewer" Session="_session" Capabilities="DesktopCapabilities.For(_accessMode)"
+                HostLabel="@HostLabel" TargetSummary="@TargetSummary" ViewerState="@_viewerState" SessionStatus="@SessionStatus"
+                Error="@(_error is null ? null : Explain(_error))" Ended="IsTerminal(_session.State)" Busy="_busy"
+                Manual="@(!_saved)" Account="@(SelectedCredential?.DisplayName ?? "Manual sign-in")" Reconnects="_reconnects"
+                CanUseControlButton="CanUseControlButton" ControlAction="@ControlAction" ControlStatus="@ControlStatus"
+                ControlBlocker="@ControlBlocker" ControlStatusId="@ControlStatusId" Stop="StopAsync" Reconnect="ReconnectWindowsAsync"
+                @bind-Quality="_quality" RequestedQuality="_requestedQuality" ApplyQuality="ApplyQualityAsync" />
+        }
     </DialogContent>
     <DialogActions>
         @if (_session is null)
@@ -452,11 +277,11 @@
     private DotNetObjectReference<RemoteSupportV3Dialog>? _reference;
     private Task? _events;
     private Task? _clock;
+    private RemoteDesktopViewer? _viewer;
     private ElementReference _canvas;
-    private ElementReference _fullscreen;
+    private RemoteSupportV3Quality _quality, _requestedQuality;
     private int? _selectedSession;
     private RemoteSupportV3AccessMode _accessMode;
-    private int _zoom;
     private string _reason = "";
     private string? _historySearch;
     private RemoteSupportV3HistoryEntry[]? _history;
@@ -473,11 +298,9 @@
     private bool _historyLoading;
     private bool _stopped;
     private bool _disposed;
-    private bool _diagnostics;
     private bool _resumeHandled;
     private int _reconnects;
 
-    private string ZoomStyle => FormattableString.Invariant($"--support-zoom: {_zoom / 100d}");
     private IReadOnlyList<RemoteSupportV3TargetChoice> AvailableTargets =>
         _accessMode == RemoteSupportV3AccessMode.ManagedDesktop
             ? _inventory?.ManagedDesktop is { } target ? [target] : []
@@ -485,12 +308,18 @@
     private bool CanChooseTarget => AvailableTargets.Count > 0;
     [Parameter] public bool ResumeManagedDesktop { get; set; }
     private bool IsWindows => _accessMode == RemoteSupportV3AccessMode.ManagedWindowsSignIn;
-    private Guid? _profile = Guid.Empty;
-    private bool _saved => _profile is { } id && id != Guid.Empty;
-    private string AccountLabel(Guid? id) => id == Guid.Empty ? "Enter Windows credentials manually" :
-        _inventory?.WindowsCredentials.FirstOrDefault(p => p.Id == id)?.DisplayName ?? "Select an account";
-    private WindowsCredentialOption? SelectedCredential => _saved ? _inventory?.WindowsCredentials.FirstOrDefault(p => p.Id == _profile) : null;
-    private bool CanRequest => !_busy && (IsWindows ? _inventory?.CanSignInToWindows == true && (_profile == Guid.Empty || SelectedCredential is not null) :
+    private bool _saved;
+    private WindowsCredentialOption? _selection;
+    private void UseManual()
+    {
+        if (_inventory?.WindowsSavedCredentialRequired != false) return;
+        _saved = false;
+        _selection = null;
+    }
+    private WindowsCredentialOption? SelectedCredential =>
+        _saved && _selection is not null && _inventory?.WindowsCredentials.Contains(_selection) == true ? _selection : null;
+    private bool CanRequest => !_busy && !_loading && (IsWindows ? _inventory?.CanSignInToWindows == true &&
+        (_saved ? SelectedCredential is not null : !_inventory.WindowsSavedCredentialRequired) :
         AvailableTargets.Any(target => target.WindowsSessionId == _selectedSession)) &&
         RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength);
     private bool IsManagedSession => _session?.AccessMode == RemoteSupportV3AccessMode.ManagedDesktop;
@@ -621,15 +450,6 @@
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
     }
 
-    private string SessionDuration => _session switch
-    {
-        { CreatedAtUtc: { } started, EndedAtUtc: { } ended } => FormatTime(ended - started),
-        { CreatedAtUtc: { } started } session when !IsTerminal(session.State) => FormatTime(DateTimeOffset.UtcNow - started),
-        _ => "—"
-    };
-
-    private static string TimeLeft(DateTimeOffset deadline) => FormatTime(deadline - DateTimeOffset.UtcNow);
-
     private static string FormatTime(TimeSpan interval)
     {
         var seconds = Math.Max(0, (int)Math.Ceiling(interval.TotalSeconds));
@@ -647,6 +467,7 @@
         try
         {
             _inventory = await Api.GetInventoryAsync(TenantId, AgentId, deadline.Token);
+            if (_inventory.WindowsSavedCredentialRequired) _saved = true;
             if (ResumeManagedDesktop && _inventory.CanSignInToWindows && !_resumeHandled)
             {
                 _resumeHandled = true;
@@ -747,6 +568,7 @@
                 }, deadline.Token);
             if (IsWindows)
             {
+                _requestedQuality = _quality;
                 _viewerState = _saved ? "connecting" : "credentials";
                 _session = session;
             }
@@ -762,6 +584,8 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_disposed || _stopped || _viewerInitialized || _session is not { } session || IsTerminal(session.State)) return;
+        if (_viewer is null) return;
+        _canvas = _viewer.Surface;
         _viewerInitialized = true;
         try
         {
@@ -775,14 +599,14 @@
                 await _module.InvokeVoidAsync("open", _closing.Token, _canvas,
                     RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
                     $"./{Assets["js/guacamole/guacamole.js"]}", _saved, _reference, session.Id,
-                    (session.ConsentDeadlineUtc - DateTimeOffset.UtcNow).TotalMilliseconds);
+                    (session.ConsentDeadlineUtc - DateTimeOffset.UtcNow).TotalMilliseconds, (int)_requestedQuality);
                 return;
             }
             _module ??= await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token,
                 $"./{Assets["js/remote-support-v3-viewer.js"]}");
             if (_disposed || _stopped) return;
             _reference ??= DotNetObjectReference.Create(this);
-            await _module.InvokeVoidAsync("open", _closing.Token, _canvas, _fullscreen,
+            await _module.InvokeVoidAsync("open", _closing.Token, _canvas, _viewer.Fullscreen,
                 RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
                 _reference, new RemoteSupportV3ViewerRecovery(TenantId, AgentId, session.Id, _viewerInstance, HostLabel, TenantLabel),
                 (session.ExpiresAtUtc - DateTimeOffset.UtcNow).TotalMilliseconds,
@@ -940,6 +764,13 @@
         StateHasChanged();
     });
 
+    private async Task ApplyQualityAsync()
+    {
+        if (_busy || !IsWindows || _session?.State != "Viewing") return;
+        await StopAsync();
+        if (_stopped) await ReconnectWindowsAsync();
+    }
+
     private async Task ReconnectWindowsAsync()
     {
         if (_busy || _session is null || !IsTerminal(_session.State)) return;
@@ -963,7 +794,7 @@
         }
         if (_saved && (previous is null || previous != SelectedCredential))
         {
-            _profile = null;
+            _selection = null;
             _error = "profile_unavailable";
             return;
         }

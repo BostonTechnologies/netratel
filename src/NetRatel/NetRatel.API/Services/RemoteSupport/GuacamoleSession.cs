@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using NetRatel.Shared.Contracts.RemoteSupport;
+
 namespace NetRatel.API.Services.RemoteSupport;
 
 // The browser may send only input events. Provider configuration and the entire
@@ -17,6 +19,24 @@ internal static class GuacamoleSession
         public string? Domain { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
+
+        public RemoteSupportV3Quality Quality { get; set; }
+
+        internal void ApplyDisplaySettings()
+        {
+            if (!Enum.IsDefined(Quality)) throw new InvalidDataException("Unknown display profile.");
+            if (Quality == RemoteSupportV3Quality.Automatic)
+            {
+                Width = Math.Clamp(Width, 800, 1920);
+                Height = Math.Clamp(Height, 600, 1080);
+                return;
+            }
+
+            // Explicit RDP profiles request a desktop size at connection time.
+            // Capture pacing, bandwidth and JPEG settings only apply to native sharing.
+            var size = RemoteSupportV3QualitySettings.For(Quality);
+            (Width, Height) = (size.Width, size.Height);
+        }
 
         internal void Validate()
         {
@@ -42,8 +62,6 @@ internal static class GuacamoleSession
             var fields = JsonSerializer.Deserialize<Login>(buffer.AsSpan(0, count)) ?? throw new InvalidDataException();
             if (saved && (fields.Username is not null || fields.Password is not null || fields.Domain is not null))
                 throw new InvalidDataException("A saved account cannot be overridden.");
-            fields.Width = Math.Clamp(fields.Width, 800, 1920);
-            fields.Height = Math.Clamp(fields.Height, 600, 1080);
             return fields;
         }
         finally { CryptographicOperations.ZeroMemory(buffer); }
@@ -66,6 +84,7 @@ internal static class GuacamoleSession
     internal static async Task<StreamReader> ConnectAsync(Stream stream, int port, string pin, Login login, CancellationToken ct)
     {
         login.Validate();
+        login.ApplyDisplaySettings();
         if (pin.Length != 64 || !pin.All(char.IsAsciiHexDigit)) throw new InvalidDataException("Missing RDP certificate.");
         var (reader, args) = await SelectAsync(stream, ct);
         var width = login.Width.ToString(CultureInfo.InvariantCulture);
@@ -83,7 +102,9 @@ internal static class GuacamoleSession
             "width" => width,
             "height" => height,
             "dpi" => "96",
-            "color-depth" => "32",
+            "color-depth" => login.Quality == RemoteSupportV3Quality.LowBandwidth ? "16" : "32",
+            "disable-gfx" when login.Quality == RemoteSupportV3Quality.LowBandwidth => "true",
+            "force-lossless" when login.Quality == RemoteSupportV3Quality.HighClarity => "true",
             "timeout" => "15",
             "disable-audio" or "disable-upload" or "disable-download" or "disable-copy" or "disable-paste" => "true",
             _ => ""

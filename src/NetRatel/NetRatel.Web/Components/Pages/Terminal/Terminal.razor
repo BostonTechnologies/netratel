@@ -135,7 +135,7 @@
     if (!CanSwitchAccount || _session is not { } original || !Guid.TryParse(original.ClientIdentityHex, out var agentId)) return;
     var dialog = await Dialogs.ShowAsync<TerminalAccountSwitchDialog>("Change execution context",
       new DialogParameters<TerminalAccountSwitchDialog> { { x => x.TenantId, original.TenantId!.Value }, { x => x.AgentId, agentId } },
-      SecretVaultPresentation.Options);
+      TerminalAccountSwitchDialog.Options);
     if (await dialog.Result is not { Canceled: false, Data: ExecutionIdentitySetting requested } ||
         !CanSwitchAccount || _session?.SessionId != original.SessionId) return;
     original = _session;
