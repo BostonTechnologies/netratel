@@ -126,10 +126,12 @@ public sealed partial class RemoteSupportV3GatewayTests
         {
             try { await task; }
             catch (OperationCanceledException) { ct.ThrowIfCancellationRequested(); }
-            // guacd can reset the RDP stream when rejecting the peer certificate.
-            // Require the explicit provider rejection before accepting that teardown.
+            // After guacd explicitly rejects the certificate, the relay can see
+            // ECONNRESET on read or EPIPE on a Linux write to the closed socket.
             catch (IOException error) when (result == "listener_tls_failed" &&
-                error.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
+                error.InnerException is SocketException socket &&
+                (socket.SocketErrorCode == SocketError.ConnectionReset ||
+                 OperatingSystem.IsLinux() && socket.NativeErrorCode == 32))
             {
                 ct.ThrowIfCancellationRequested();
             }
