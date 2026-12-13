@@ -121,7 +121,9 @@ public sealed partial class SoftwareInventoryService(OrchestratorDbContext db, T
         var packages = SoftwareInventoryWire.Decode(upload.Payload);
         // Hash the unmodified wire message: old durable outboxes must still receive identical replay acknowledgements.
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(upload, SoftwareInventoryWire.JsonOptions))));
-        await using var transaction = await LockAgentAsync(tenant, agent, ct);
+        await using var transaction = await LockAgentAsync(tenant, agent, ct, required: false);
+        if (transaction is null && db.Database.IsNpgsql())
+            return new(upload.CollectionId, upload.Index, false, "UnknownCollection");
         var state = await StateAsync(tenant, agent, ct);
         var scan = await db.Set<SoftwareInventoryScanRecord>().SingleOrDefaultAsync(row => row.TenantId == tenant && row.AgentId == agent && row.CollectionId == upload.CollectionId, ct);
         if (scan is null) return new(upload.CollectionId, upload.Index, false, "UnknownCollection");
@@ -419,28 +421,29 @@ public sealed partial class SoftwareInventoryService(OrchestratorDbContext db, T
         !policy.Enabled ? null : scan?.Status == "Complete" && state?.LastSuccessfulScanUtc is { } completed
             ? policy.NextDue(completed, state.AgentId) : state?.NextDueUtc;
 
-    private Task<IDbContextTransaction?> LockAgentAsync(int tenant, Guid agent, CancellationToken ct) =>
-        LockAsync($"SELECT 1 AS \"Value\" FROM \"Agents\" WHERE \"TenantId\"={tenant} AND \"Id\"={agent} FOR UPDATE", ct);
+    private Task<IDbContextTransaction?> LockAgentAsync(int tenant, Guid agent, CancellationToken ct, bool required = true) =>
+        LockAsync($"SELECT 1 AS \"Value\" FROM \"Agents\" WHERE \"TenantId\"={tenant} AND \"Id\"={agent} FOR UPDATE", ct, required);
 
     private Task<IDbContextTransaction?> LockTenantAsync(int tenant, CancellationToken ct) =>
         LockAsync($"SELECT 1 AS \"Value\" FROM \"Tenants\" WHERE \"Id\"={tenant} FOR UPDATE", ct);
 
-    private async Task<IDbContextTransaction?> LockAsync(FormattableString statement, CancellationToken ct)
+    private async Task<IDbContextTransaction?> LockAsync(FormattableString statement, CancellationToken ct, bool required = true)
     {
         if (!db.Database.IsNpgsql()) return null;
         var transaction = await db.Database.BeginTransactionAsync(ct);
         try
         {
             await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '2s'", ct);
-            if ((await db.Database.SqlQuery<int>(statement).ToListAsync(ct)).Count != 1)
-                throw new InvalidOperationException("Inventory target is no longer available.");
-            return transaction;
+            if ((await db.Database.SqlQuery<int>(statement).ToListAsync(ct)).Count == 1) return transaction;
+            if (required) throw new InvalidOperationException("Inventory target is no longer available.");
         }
         catch
         {
             await transaction.DisposeAsync();
             throw;
         }
+        await transaction.DisposeAsync();
+        return null;
     }
 
     // Reading status must not enqueue or mutate a scan. Surface an elapsed deadline immediately; the next
