@@ -1,0 +1,209 @@
+@page "/settings/cluster"
+@attribute [Authorize]
+@rendermode InteractiveServer
+<PageTitle>Cluster operations</PageTitle>
+<section class="cluster" data-testid="cluster-operations">
+    <header class="mast">
+        <div>
+            <span class="eyebrow">Settings / Cluster</span>
+            <h1>Cluster operations</h1>
+            @if (_view is { } identity && Allowed)
+            {
+                <span>@identity.Name · @(identity.Clustered ? "Akka cluster" : "Local actors") · @identity.At.ToString("HH:mm:ss 'UTC'")</span>
+            }
+        </div>
+        @if (Allowed)
+        {
+            <div class="controls">
+                <span class="state @(Live && !_paused ? "good" : "warn")" role="status">@Link</span>
+                <div class="ranges" aria-label="History range" role="group">
+                    @foreach (var minutes in Ranges)
+                    {
+                        <button aria-pressed="@((_range == minutes).ToString().ToLowerInvariant())" @onclick="() => Range(minutes)">@(minutes == 15 ? "15m" : minutes == 60 ? "1h" : "24h")</button>
+                    }
+                </div>
+                <button aria-label="@(_paused ? "Resume updates" : "Pause updates")" title="@(_paused ? "Resume" : "Pause")" @onclick="Pause">
+                    <MudIcon Icon="@(_paused ? Icons.Material.Outlined.PlayArrow : Icons.Material.Outlined.Pause)" Size="Size.Small" />
+                </button>
+                <button aria-label="Refresh cluster" title="Refresh cluster" @onclick="Restart"><MudIcon Icon="@Icons.Material.Outlined.Refresh" Size="Size.Small" /></button>
+            </div>
+        }
+    </header>
+    @if (!Allowed)
+    {
+        @if (_denied || Access?.PrincipalId != null)
+        { <MudAlert Severity="Severity.Warning">Only instance administrators can inspect this cluster.</MudAlert> }
+        else { <p role="status">Checking access…</p> }
+    }
+    else if (_view is not { } view)
+    {
+        <p class="panel" role="status">@(_link == "Connecting" ? "Waiting for the first observation…" : "No cluster observations available. Reconnecting…")</p>
+    }
+    else
+    {
+        var fresh = view.Replicas.Where(r => r.Fresh(Now)).ToArray();
+        var cpu = fresh.Where(r => r.Cpu.HasValue && r.Processors > 0).ToArray();
+        var limit = fresh.Length > 0 && fresh.All(r => r.MemoryLimit.HasValue) ? fresh.Sum(r => r.MemoryLimit) : null;
+        var ready = fresh.Count(r => Status(r) == "Ready");
+        var db = view.Database;
+        var selected = view.Replicas.FirstOrDefault(r => r.Id == _selected);
+        var member = view.Members.FirstOrDefault(m => m.Id == _selected);
+        var count = view.Replicas.Select(r => r.Id).Union(view.Members.Select(m => m.Id)).Count();
+        var versions = fresh.Select(r => r.Version).Distinct().ToArray();
+        var unreachable = view.Members.Count(m => m.Unreachable);
+        var draining = view.Members.Count(m => m.Status is "Leaving" or "Exiting" or "PreparingForShutdown" or "ReadyForShutdown");
+        <section class="overview" aria-label="Cluster overview">
+            <div>
+                <span><MudIcon Icon="@Icons.Material.Outlined.Dns" /> API readiness</span>
+                <b class="@(ready == count && count > 0 && (view.Desired == null || ready == view.Desired) && Live && !_paused ? "good" : "warn")">@ready / @count</b>
+                <small>@fresh.Length reporting · @(view.Desired?.ToString() ?? "Unknown") desired</small>
+            </div>
+            <div>
+                <span><MudIcon Icon="@Icons.Material.Outlined.Memory" /> Process CPU</span>
+                <b>@(cpu.Length == 0 ? "—" : Metric(cpu.Sum(r => r.Cpu * r.Processors) / cpu.Sum(r => r.Processors), "%"))</b>
+                <small>@cpu.Length reporting · @cpu.Sum(r => r.Processors) logical CPUs</small>
+            </div>
+            <div>
+                <span><MudIcon Icon="@Icons.Material.Outlined.Storage" /> Working set</span>
+                <b>@(fresh.Length > 0 ? Bytes(fresh.Sum(r => r.WorkingSet)) : "—")</b>
+                <small>@(limit.HasValue ? $"{Bytes(limit)} cgroup limit" : "Cgroup limit unknown")</small>
+            </div>
+            <div>
+                <span><MudIcon Icon="@Icons.Material.Outlined.Cable" /> PostgreSQL</span>
+                <b>@(db == null ? "—" : $"{db.Connections} / {db.MaxConnections}")</b>
+                <small>@(db == null ? "Diagnostics unavailable" : $"{db.MaxConnections - db.Reserved - db.Connections} unreserved slots left")</small>
+            </div>
+            <div>
+                <span><MudIcon Icon="@Icons.Material.Outlined.Layers" /> Inventory queue</span>
+                <b>@(db?.Queued.ToString() ?? "—")</b>
+                <small>@(db == null ? "Queue unknown" : $"{db.Processing} claimed · {Bytes(db.StagedBytes)} staged")</small>
+            </div>
+        </section>
+        <div class="upper">
+            <section class="panel topology">
+                <div class="title"><h2>Service topology</h2><span>@(versions.Length > 1 ? "Mixed versions" : versions.FirstOrDefault() ?? "Version unknown")</span></div>
+                <div class="map">
+                    <div class="services">
+                        <div><MudIcon Icon="@Icons.Material.Outlined.Public" /><strong>Ingress</strong><span>Unverified</span></div>
+                        <div><MudIcon Icon="@Icons.Material.Outlined.Language" /><strong>Web gateway</strong><span>@(Configuration["WebGateway:Topology"] ?? "Current Web")</span></div>
+                        <div><MudIcon Icon="@Icons.Material.Outlined.Extension" /><strong>MCP</strong><span>@(Configuration.GetValue<bool>("WebGateway:Mcp:Enabled") ? "Configured" : "Route disabled")</span></div>
+                    </div>
+                    <div class="edge"><span>API traffic</span></div>
+                    <div class="nodes" role="group" aria-label="API replicas">
+                        @foreach (var r in view.Replicas)
+                        {
+                            var m = view.Members.FirstOrDefault(item => item.Id == r.Id);
+                            var status = Status(r);
+                            <button @key="r.Id" class="node" aria-pressed="@((_selected == r.Id).ToString().ToLowerInvariant())"
+                                    @onclick="() => _selected = r.Id" @onfocus="() => _selected = r.Id" title="@($"{r.Id} · {status} · {r.At:HH:mm:ss} UTC")">
+                                <strong>@r.Id <i class="@(status == "Ready" && Live && !_paused ? "good" : "warn")"></i></strong>
+                                <span>@(m?.Leader == true ? "Leader" : view.Clustered ? (m is null ? "Unknown" : "Member") : "Local") · @status</span>
+                                <span class="resource">CPU <b>@Metric(r.Cpu, "%")</b></span>
+                                <div class="meter"><i style="width:@Percent(r.Cpu)"></i></div>
+                                <span class="resource">RAM <b>@Bytes(r.WorkingSet)</b></span>
+                                @if (r.MemoryLimit is > 0) { <div class="meter ram"><i style="width:@Percent(100d * r.WorkingSet / r.MemoryLimit)"></i></div> }
+                                <span>@r.Version</span>
+                            </button>
+                        }
+                        @foreach (var m in view.Members.Where(m => !view.Replicas.Any(r => r.Id == m.Id)))
+                        {
+                            <button class="node" aria-pressed="@((_selected == m.Id).ToString().ToLowerInvariant())" @onclick="() => _selected = m.Id" @onfocus="() => _selected = m.Id">
+                                <strong>@m.Id</strong><span class="warn">@(m.Unreachable ? "Unreachable" : "No telemetry")</span>
+                            </button>
+                        }
+                    </div>
+                    <div class="edge"><span>Private relay · @(fresh.Any(r => r.Relay == "Forwarded recently") ? "Traffic observed" : fresh.Any(r => r.Relay == "Configured") ? "Configured" : "No traffic observed")</span></div>
+                    <div class="storage"><MudIcon Icon="@Icons.Material.Outlined.Storage" /><strong>PostgreSQL · @fresh.Count(r => r.DatabaseConnected) connected</strong>
+                        <span>@(db == null ? "Unknown" : db.Standby ? "Standby" : db.Replicas == 0 ? "Primary · Redundancy unverified" : $"Primary · {db.Replicas} replication connections")</span>
+                    </div>
+                </div>
+            </section>
+            <section class="panel inspector" aria-label="Replica inspector">
+                <div class="title"><h2>@_selected</h2><span>@(selected == null ? "Not reporting" : $"{Age((Now - selected.At).TotalSeconds)} ago")</span></div>
+                <dl>
+                    <dt>Membership</dt><dd>@(member == null ? view.Clustered ? "Unknown" : "Local" : $"{member.Status} · {(member.Leader ? "Leader" : "Member")}")</dd>
+                    @if (member != null) { <dt>Roles</dt><dd>@string.Join(", ", member.Roles)</dd> }
+                    @if (selected is { } node)
+                    {
+                        <dt>Readiness</dt><dd>@Status(node)</dd>
+                        <dt>Uptime</dt><dd>@Age(node.UptimeSeconds)</dd>
+                        <dt>Gateway leases</dt><dd>@Metric(node.Agents)</dd>
+                        <dt>API p95 / 5xx</dt><dd>@Metric(node.ApiP95, " ms") · @Metric(node.ErrorPercent, "%")</dd>
+                        <dt>Database round trip</dt><dd>@(node.DatabaseConnected ? Metric(node.DbMs, " ms") : "Disconnected")</dd>
+                        <dt>Npgsql used / max</dt><dd>@Metric(node.PoolUsed) / @Metric(node.PoolMax)</dd>
+                        <dt>Thread queue / heap</dt><dd>@node.PendingThreads · @Bytes(node.Heap)</dd>
+                        <dt>Private relay</dt><dd>@node.Relay</dd>
+                    }
+                </dl>
+                @if (selected is { } detail)
+                {
+                    <details>
+                        <summary>Runtime, network and workload</summary>
+                        <dl>
+                            <dt>Incarnation</dt><dd>@detail.Incarnation</dd>
+                            <dt>Commit</dt><dd>@(detail.Commit ?? "Unavailable")</dd>
+                            <dt>Image</dt><dd>@(detail.Digest ?? "Unavailable")</dd>
+                            <dt>Desired version</dt><dd>@(view.DesiredVersion ?? "Unknown")</dd>
+                            <dt>Local shards</dt><dd>@Metric(detail.Shards)</dd>
+                            <dt>Network RX / TX</dt><dd>@Bytes(detail.NetworkRx)/s · @Bytes(detail.NetworkTx)/s</dd>
+                            <dt>Interface errors</dt><dd>@Metric(detail.NetworkErrors)</dd>
+                            <dt>Host storage / I/O</dt><dd>Unavailable</dd>
+                            <dt>Pool waiting</dt><dd>@Metric(detail.PoolWaiting)</dd>
+                            <dt>Local job executions</dt><dd>@Metric(detail.Jobs)</dd>
+                            <dt>Views / forwards</dt><dd>@detail.RemoteViews / @detail.Forwards</dd>
+                            <dt>Credits / relay errors</dt><dd>@detail.Credits / @Metric(detail.RelayErrors)</dd>
+                        </dl>
+                    </details>
+                }
+            </section>
+        </div>
+        <ClusterPerformance Points="_points" End="view.At" Minutes="_range" Selected="_selected" />
+        <div class="lower">
+            <section class="panel">
+                <h2>Akka.NET &amp; workload</h2>
+                <dl>
+                    <dt>Members up</dt><dd>@(view.Clustered ? view.Members.Count(m => m.Status == "Up") : "Local mode")</dd>
+                    <dt>Unreachable / draining</dt><dd>@(view.Clustered ? $"{unreachable} / {draining}" : "N/A")</dd>
+                    <dt>Seen by</dt><dd>@(view.Clustered ? $"{view.Members.Count(m => m.Seen)} of {view.Members.Length}" : "N/A")</dd>
+                    <dt>Running jobs / flows</dt><dd>@Metric(db?.RunningJobs) / @Metric(db?.RunningFlows)</dd>
+                    <dt>Fenced support edges</dt><dd>@Metric(db?.LiveEdges)</dd>
+                </dl>
+            </section>
+            <section class="panel">
+                <div class="title"><h2>PostgreSQL</h2><span>@db?.At.ToString("HH:mm:ss 'UTC'")</span></div>
+                <dl>
+                    <dt>Version</dt><dd>@(db?.Version ?? "Unknown")</dd>
+                    <dt>Size</dt><dd>@Bytes(db?.SizeBytes)</dd>
+                    <dt>Locks / runs over 30s</dt><dd>@Metric(db?.LockWaits) / @Metric(db?.LongQueries)</dd>
+                    <dt>Schema</dt><dd>@(db == null ? "Unknown" : db.SchemaCurrent == true ? "Migrations applied" : "Pending migrations")</dd>
+                    <dt>Replay lag / backup</dt><dd>@Metric(db?.LagSeconds, "s") / Unknown</dd>
+                </dl>
+            </section>
+            <section class="panel">
+                <div class="title"><h2>Inventory pipeline</h2><span>@_selected</span></div>
+                @if (selected?.Inventory is { } ingest)
+                {
+                    <dl>
+                        <dt>Workers / configured</dt><dd>@ingest.Busy / @ingest.Workers</dd>
+                        <dt>Polls / chunks per s</dt><dd>@Metric(ingest.DiscoveryRate) / @Metric(ingest.StageRate)</dd>
+                        <dt>Finalized per min</dt><dd>@Metric(ingest.FinalRate)</dd>
+                        <dt>Last transaction</dt><dd>@(ingest.LastWriteMs > 0 ? Metric(ingest.LastWriteMs, " ms") : "Unavailable")</dd>
+                        <dt>Retries / busy / DB errors</dt><dd>@ingest.Retries / @ingest.Rejected / @ingest.DatabaseErrors</dd>
+                        <dt>Oldest in cluster</dt><dd>@(db?.OldestSeconds is { } seconds ? Age(seconds) : "—")</dd>
+                    </dl>
+                    <small>@ingest.Slots request slots · @ingest.Capacity scans · @Bytes(ingest.ByteCapacity) limit</small>
+                }
+            </section>
+        </div>
+        <section class="panel">
+            <div class="title"><h2>Cluster events</h2><span>Latest first · UTC</span></div>
+            <div class="timeline">
+                @foreach (var change in view.Events)
+                {
+                    <button @onclick="() => _selected = change.Id"><time>@change.At.ToString("HH:mm:ss")</time>
+                        <i class="@(change.Attention ? "warn" : "good")"></i><b>@change.Id</b><span>@change.Description</span></button>
+                }
+            </div>
+        </section>
+    }
+</section>

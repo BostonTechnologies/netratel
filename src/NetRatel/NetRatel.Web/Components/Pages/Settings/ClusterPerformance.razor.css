@@ -1,0 +1,18 @@
+.performance { padding: var(--pad); border: var(--rule); border-radius: 10px; background: var(--mud-palette-surface); }
+.chart-title, .legend, .legend span { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chart-title h2 { font-size: 1rem; font-weight: 600; }
+.chart-title span, .ticks, .legend, .axis, .empty { font-size: .77rem; color: var(--muted); }
+.chart-title select { margin-left: auto; padding: 6px 10px; color: inherit; background: var(--mud-palette-surface); font: inherit; border-radius: 6px; border: var(--rule); }
+.graph { display: flex; margin: 18px 5px 28px 0; height: clamp(130px, 19dvh, 280px); gap: 12px; }
+.axis { display: flex; flex-direction: column; justify-content: space-between; text-align: end; margin: -9px 0; min-width: 32px; }
+.plot { flex: 1; position: relative; border-top: var(--rule); background: repeating-linear-gradient(to top, var(--mud-palette-divider) 0 1px, transparent 1px 25%); }
+.plot svg, .targets, .empty { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.targets, .empty { display: flex; align-items: center; justify-content: center; }
+.targets span { flex: 1; height: 100%; cursor: crosshair; }
+.ticks { width: 100%; position: absolute; display: flex; top: calc(100% + 4px); justify-content: space-between; }
+.legend { gap: 8px 20px; min-height: 30px; }
+.legend i { width: 18px; height: 3px; border-radius: 4px; }
+.legend b { color: var(--mud-palette-text-primary); }
+.legend time { margin-inline-start: auto; }
+.legend:focus-visible, select:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+@media (pointer: coarse) { .chart-title select { min-height: 44px; } }

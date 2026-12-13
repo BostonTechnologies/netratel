@@ -99,6 +99,7 @@ public sealed class AgentGatewayAuthenticationLeaseRegistry(TimeProvider timePro
 {
     private readonly object _sync = new();
     private readonly Dictionary<(ClientKey Client, Guid ConnectionId, ulong Epoch), AgentGatewayAuthenticationLease> _leases = [];
+    internal int ActiveLeases { get { lock (_sync) return _leases.Count; } }
 
     public AgentGatewayAuthenticationLease Register(ClientKey client, Guid connectionId, ulong connectionEpoch, DateTimeOffset expiresAtUtc)
     {
