@@ -17,25 +17,23 @@
 
 <section class="jobs-console">
 <MudContainer MaxWidth="MaxWidth.False">
-    <header class="jobs-mast">
-        <h1><MudIcon Icon="@Icons.Material.Outlined.AccountTree" /> Jobs</h1>
-        @if (_workspaceTab != RunsTab && _jobPage is { Items.Count: > 0 } loaded && !_definitionsLoadFailed)
-        {
-            var scheduled = loaded.Items.Count(j => j.ScheduleActivation != JobScheduleActivation.None);
-            var missing = loaded.Items.Count(j => !j.HasTarget);
-            <div aria-label="Loaded definitions" class="jobs-snapshot">
-                <span><b>@loaded.Items.Count</b> loaded</span>
-                <span><MudIcon Icon="@Icons.Material.Outlined.Schedule" /> <b>@scheduled</b> with schedules</span>
-                @if (missing > 0)
-                {
-                    <span class="jobs-attention"><MudIcon Icon="@Icons.Material.Outlined.Adjust" /> <b>@missing</b> need targets</span>
-                }
-            </div>
-        }
-    </header>
+    <h1 class="workspace-sr-only">Jobs</h1>
     <MudTabs ActivePanelIndex="_workspaceTab" ActivePanelIndexChanged="SelectWorkspaceTab" KeepPanelsAlive="true" MinimumTabWidth="88px" Elevation="0" Color="Color.Default" Class="jobs-workspace">
         <Header>
             <div class="jobs-toolbar">
+                @if (_workspaceTab != RunsTab && _jobPage is { Items.Count: > 0 } loaded && !_definitionsLoadFailed)
+                {
+                    var scheduled = loaded.Items.Count(j => j.ScheduleActivation != JobScheduleActivation.None);
+                    var missing = loaded.Items.Count(j => !j.HasTarget);
+                    <div aria-label="Loaded definitions" class="jobs-snapshot">
+                        <span><b>@loaded.Items.Count</b> loaded</span>
+                        <span><MudIcon Icon="@Icons.Material.Outlined.Schedule" /> <b>@scheduled</b> with schedules</span>
+                        @if (missing > 0)
+                        {
+                            <span class="jobs-attention"><MudIcon Icon="@Icons.Material.Outlined.Adjust" /> <b>@missing</b> need targets</span>
+                        }
+                    </div>
+                }
                 @if (_tenantChoices.Count > 1)
                 {
                     <MudTooltip Text="Filter by tenant">

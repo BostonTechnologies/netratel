@@ -13,7 +13,7 @@
         <div class="job-stats-window"><strong>Execution overview</strong> <span>Last 30 days · @stats.FromUtc.ToString("dd MMM") – @stats.ToUtc.ToString("dd MMM yyyy 'UTC'")</span></div>
         <dl class="job-stats-metrics">
             <div><dt>Executions</dt><dd>@stats.ExecutionCount</dd></div>
-            <div class="job-success"><dt>Success rate</dt><dd>@successRate</dd>
+            <div class="job-success @(knownOutcomes == 0 ? "unknown" : stats.Succeeded == 0 ? "failed" : null)"><dt>Success rate</dt><dd>@successRate</dd>
                 @if (knownOutcomes > 0)
                 {
                     <svg viewBox="0 0 40 40" aria-hidden="true">

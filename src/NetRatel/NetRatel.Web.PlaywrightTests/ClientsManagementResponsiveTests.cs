@@ -200,6 +200,13 @@ public sealed class ClientsManagementResponsiveTests : IClassFixture<ClientsMana
                 """);
             await AssertAutomationActionsReachableAsync(page, viewportName);
             await CaptureAutomationStateAsync(page, evidenceDirectory, viewportName, "open", width, height);
+            Assert.True(await page.GetByTestId("automation-drawer-content").EvaluateAsync<bool>("""
+                body => {
+                    const input = body.querySelector('.mud-select .mud-input');
+                    const switches = body.querySelector('.automation-switches');
+                    return switches.getBoundingClientRect().top - input.getBoundingClientRect().bottom < 50;
+                }
+                """), "The check frequency and download options should stay together.");
             await page.GetByTestId("close-automation-settings").FocusAsync();
             await page.Keyboard.PressAsync("Tab");
             Assert.True(
@@ -1764,6 +1771,7 @@ internal sealed class ClientsManagementFixtureHost : IAsyncDisposable
         application.MapGet("/js/theme-preference.js", () => Results.File(ResolveWebAsset("wwwroot/js/theme-preference.js"), "text/javascript"));
         application.MapGet("/js/global-search-hotkeys.js", () => Results.File(ResolveWebAsset("wwwroot/js/global-search-hotkeys.js"), "text/javascript"));
         application.MapGet("/js/flows-editor.js", () => Results.File(ResolveWebAsset("wwwroot/js/flows-editor.js"), "text/javascript"));
+        application.MapGet("/js/cluster-visibility.js", () => Results.File(ResolveWebAsset("wwwroot/js/cluster-visibility.js"), "text/javascript"));
         application.MapGet("/js/operator-time.js", () => Results.File(ResolveWebAsset("wwwroot/js/operator-time.js"), "text/javascript"));
         application.MapGet("/js/client-services-focus.js", () => Results.File(ResolveWebAsset("wwwroot/js/client-services-focus.js"), "text/javascript"));
         application.UseStaticFiles(new StaticFileOptions { FileProvider = ResolveStaticAssetProvider() });

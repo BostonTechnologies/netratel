@@ -9,6 +9,8 @@
 .job-stats-metrics dt { font-size: .8rem; color: var(--mud-palette-text-secondary); }
 .job-stats-metrics dd { margin: 0; line-height: 1.2; font-size: clamp(1.3rem, 4.5cqw, 2.1rem); font-weight: 600; letter-spacing: -.04em; }
 .job-success { color: var(--ok); }
+.job-success.failed { color: var(--fail); }
+.job-success.unknown { color: var(--mud-palette-text-secondary); }
 .job-success svg { position: absolute; right: 3cqw; top: 50%; width: min(8cqw, 52px); transform: translateY(-50%); }
 .job-stats-last { padding: 8px 12px; background: var(--mud-palette-action-default-hover); border-radius: 5px; }
 .chart-heading { margin: 18px 0 8px; }

@@ -1353,7 +1353,10 @@
     .release-filters .mud-input { font-size: .85rem; }
     .release-selection { padding: 4px 8px; background: var(--mud-palette-action-default-hover); }
     .automation-title { flex: 0 0 auto; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--mud-palette-divider); }
-    .automation-switches { display: grid; gap: .25rem; }
+    .client-mgmt-automation-content > * { flex: 0 0 auto; }
+    .automation-switches { display: grid; gap: .4rem; }
+    .automation-switches .mud-switch { min-height: 32px; }
+    @@media (pointer: coarse) { .automation-switches .mud-switch { min-height: 44px; } }
     .automation-switches .mud-typography { font-size: .875rem; }
     .automation-status { padding-top: .85rem; border-top: 1px solid var(--mud-palette-divider); font-size:.825rem; overflow-wrap:anywhere; }
     .automation-status > span { display:block; color:var(--mud-palette-text-secondary); }

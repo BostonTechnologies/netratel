@@ -47,8 +47,20 @@ public sealed class OperationsWorkspaceTests(ClientsManagementBrowserFixture bro
         await Capture("cluster", ".cluster");
         await page.GetByLabel("Performance metric").SelectOptionAsync("Memory");
         await page.GetByRole(AriaRole.Button, new() { Name = "1h", Exact = true }).ClickAsync();
+        await Assertions.Expect(other).ToContainTextAsync("Unreachable");
+        await Assertions.Expect(page.Locator(".overview")).ToContainTextAsync("Diagnostics unavailable");
+        await Assertions.Expect(page.Locator(".overview")).ToContainTextAsync("1 / 2");
         await page.Locator(".legend").PressAsync("ArrowLeft");
         await Assertions.Expect(page.Locator(".legend time")).ToContainTextAsync("UTC");
+        await page.EvaluateAsync("Object.defineProperty(document, 'visibilityState', {configurable:true, value:'hidden'}); document.dispatchEvent(new Event('visibilitychange'))");
+        await Assertions.Expect(page.Locator(".state")).ToHaveTextAsync("Suspended");
+        await page.EvaluateAsync("delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange'))");
+        await Assertions.Expect(page.Locator(".state")).ToHaveTextAsync("Live");
+        await page.GetByRole(AriaRole.Button, new() { Name = "24h", Exact = true }).ClickAsync();
+        await Assertions.Expect(other).ToContainTextAsync("Stale");
+        await Assertions.Expect(page.Locator(".overview")).ToContainTextAsync("1 reporting");
+        await page.GetByRole(AriaRole.Button, new() { Name = "15m", Exact = true }).ClickAsync();
+        await Assertions.Expect(other).ToContainTextAsync("Ready");
         await page.GetByLabel("Pause updates").ClickAsync();
         await page.GetByLabel("Resume updates").ClickAsync();
         await Assertions.Expect(page.Locator(".state")).ToHaveTextAsync("Live");
@@ -140,8 +152,16 @@ public sealed class OperationsWorkspaceTests(ClientsManagementBrowserFixture bro
                     r.WorkingSet, 23, 3, 12, 1900000000, 4500))).ToArray();
             var frame = new ClusterSnapshot(1, now, "Operations lab", true, 2, null, nodes[0].Id,
                 nodes.Select((n, i) => new ClusterMember(n.Id, "Up", false, i == 0, ["gateway"], true)).ToArray(), nodes,
-                new(now, "16", false, 0, null, 1900000000, 18, 80, 3, 0, 0, true, 13, 2, 2200000, 4, 3, 1, 14),
+                new(now, "16", false, 0, null, 1900000000, 18, 80, 3, 0, 0, true, 13, 2, 2200000, 4, 3, 1, 14, "replica"),
                 [new(now, nodes[1].Id, "Observation received", false), new(now.AddMinutes(-3), nodes[1].Id, "Telemetry stale", true)], history);
+            // Exercise independent failure states as new subscriptions arrive.
+            if (request.RequestUri?.Query == "?minutes=60")
+            {
+                frame.Members[1] = frame.Members[1] with { Unreachable = true };
+                frame = frame with { Database = null };
+            }
+            if (request.RequestUri?.Query == "?minutes=1440")
+                frame.Replicas[1] = frame.Replicas[1] with { At = now.AddMinutes(-1) };
             var data = "data: " + JsonSerializer.Serialize(frame, JsonSerializerOptions.Web) + "\n\n";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = request.RequestUri!.AbsolutePath.EndsWith("/snapshot", StringComparison.Ordinal)
                 ? JsonContent.Create(frame) : new StreamContent(new LiveFrame(Encoding.UTF8.GetBytes(data))) });
