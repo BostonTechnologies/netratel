@@ -46,6 +46,8 @@ public sealed class BrowserWindowsAccessTests
         var check = new WindowsReadiness(null, [new(id, "Windows lab", 2)]);
         Assert.True(WindowsAccess.Eligible(check, id, 2));
         Assert.True(WindowsAccess.Eligible(check, null, null));
+        Assert.False(WindowsAccess.Eligible(check with { RequireSaved = true }, null, null));
+        Assert.True(WindowsAccess.Eligible(check with { RequireSaved = true }, id, 2));
         Assert.False(WindowsAccess.Eligible(check, id, null));
         Assert.False(WindowsAccess.Eligible(check, null, 2));
         Assert.False(WindowsAccess.Eligible(check, id, 1));

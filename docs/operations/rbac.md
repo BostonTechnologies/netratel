@@ -205,6 +205,11 @@ capacity when those measurements are available.
 
 ### Execution and delegated operations
 
+For a saved Windows desktop sign-in, follow the
+[Managed Remote Access grant and profile review](../deployment/managed-windows-sign-in.md#review-existing-windows-credentials).
+The approved Client, named profile and all four required permissions must
+intersect on one assignment. Terminal use is independent.
+
 For a scoped terminal, grant `terminal.access`, `execution.run-as`, and
 `secret.use` together with the approved client and an explicitly selected
 credential profile. The execution account picker shows the eligible profile

@@ -1,0 +1,30 @@
+@using NetRatel.Shared.Contracts.RemoteSupport
+
+<select class="support-tool" aria-label="@(Immersive ? "Immersive streaming quality" : "Streaming quality")"
+        title="@(ReconnectRequired ? "RDP quality is negotiated on connection" : "Streaming quality")"
+        data-support-quality hidden="@(!ReconnectRequired)" disabled="@Disabled" value="@((int)Value)" @onchange="ChangeAsync">
+    @foreach (var profile in Enum.GetValues<RemoteSupportV3Quality>())
+    {
+        <option value="@((int)profile)">@Label(profile)</option>
+    }
+</select>
+
+@code {
+    [Parameter] public bool Immersive { get; set; }
+    [Parameter] public bool ReconnectRequired { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public RemoteSupportV3Quality Value { get; set; }
+    [Parameter] public EventCallback<RemoteSupportV3Quality> ValueChanged { get; set; }
+
+    private Task ChangeAsync(ChangeEventArgs args) => ReconnectRequired &&
+        Enum.TryParse<RemoteSupportV3Quality>(args.Value?.ToString(), out var value) && Enum.IsDefined(value)
+            ? ValueChanged.InvokeAsync(value) : Task.CompletedTask;
+
+    public static string Label(RemoteSupportV3Quality profile) => profile switch
+    {
+        RemoteSupportV3Quality.LowBandwidth => "Low bandwidth",
+        RemoteSupportV3Quality.Balanced => "Balanced",
+        RemoteSupportV3Quality.HighClarity => "High clarity",
+        _ => "Automatic"
+    };
+}

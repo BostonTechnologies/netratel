@@ -1,0 +1,234 @@
+@using NetRatel.Shared.Contracts.RemoteSupport
+
+<section class="support-viewer support-session" aria-label="Remote desktop">
+    <header class="support-header">
+        <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" />
+        <div class="support-identity">
+            <h2>@HostLabel</h2>
+            <span>@TargetSummary</span>
+        </div>
+        <span class="support-state" data-state="@(Session.State == "Viewing" ? ViewerState : Session.State)"
+              aria-live="polite" data-test="support-state">@SessionStatus</span>
+    </header>
+    @if (Error is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" aria-live="polite">@Error</MudAlert>
+    }
+    <div class="support-toolbar" role="group" aria-label="Viewer controls">
+        @if (Capabilities.DisplaySelection)
+        {
+            <div class="support-display">
+                <MudIcon Icon="@Icons.Material.Outlined.Monitor" Size="Size.Small" />
+                <span data-support-primary>Primary display</span>
+                <select class="support-tool" aria-label="Display" data-support-display hidden disabled></select>
+            </div>
+        }
+        <button type="button" class="support-tool" data-viewer-fit disabled="@(!Viewing)" @onclick="() => _zoom = 0">
+            <MudIcon Icon="@Icons.Material.Filled.FitScreen" Size="Size.Small" /> Fit
+        </button>
+        @if (Capabilities.Zoom)
+        {
+            <button type="button" class="support-tool" aria-pressed="@(_zoom == 100)" disabled="@(!Viewing)" @onclick="() => _zoom = 100">Actual size</button>
+            <select class="support-tool" aria-label="Zoom" @bind="_zoom" disabled="@(!Viewing)">
+                <option value="0">Fit</option>
+                <option value="100">100%</option>
+                <option value="125">125%</option>
+                <option value="150">150%</option>
+                <option value="200">200%</option>
+            </select>
+        }
+        <DesktopQualitySelector ReconnectRequired="Capabilities.Reconnect" Value="Quality" ValueChanged="QualityChanged"
+                                Disabled="@(Busy || !Viewing && !Ended)" />
+        <button type="button" class="support-tool" data-viewer-maximize aria-pressed="false" disabled="@(!Viewing)">
+            <MudIcon Icon="@Icons.Material.Filled.OpenInFull" Size="Size.Small" /><span>Maximize</span>
+        </button>
+        <button type="button" class="support-tool" @ref="Fullscreen" data-viewer-fullscreen aria-pressed="false" disabled="@(!Viewing)">
+            <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" /><span>Fullscreen</span>
+        </button>
+        @if (Capabilities.Immersive)
+        {
+            <button type="button" class="support-tool" data-immersive-enter disabled="@(!Viewing)">Immersive fullscreen</button>
+        }
+        <button type="button" class="support-tool" aria-expanded="@(_diagnostics ? "true" : "false")" @onclick="() => _diagnostics = !_diagnostics">
+            <MudIcon Icon="@Icons.Material.Outlined.Insights" Size="Size.Small" /> Diagnostics
+        </button>
+        @if (!Ended && Capabilities.Control)
+        {
+            <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
+                    title="@ControlStatus" aria-describedby="@ControlStatusId">@ControlAction</button>
+        }
+        @if (Ended && Capabilities.Reconnect)
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Reconnect" Disabled="Busy">Reconnect</MudButton>
+        }
+        else if (!Ended)
+        {
+            <MudButton Class="support-end" Color="Color.Error" Variant="Variant.Outlined" Size="Size.Small" OnClick="Stop" Disabled="Busy">
+                @(Capabilities.Reconnect ? "Disconnect" : "End remote support")
+            </MudButton>
+        }
+    </div>
+    @if (Capabilities.Reconnect && Quality != RequestedQuality && !Ended)
+    {
+        <div class="quality-change" role="status">
+            Quality changes require a new connection and fresh authorization.
+            <MudButton Size="Size.Small" Color="Color.Primary" Disabled="Busy" OnClick="ApplyQuality">Apply and reconnect</MudButton>
+        </div>
+    }
+    <div class="support-viewport" tabindex="@(Capabilities.Rdp ? -1 : 0)" aria-label="Remote screen area" data-session-state="@Session.State">
+        @if (Capabilities.Rdp)
+        {
+            @if (Manual && !Ended)
+            {
+                <form data-windows-auth hidden autocomplete="off" class="windows-auth" onsubmit="event.preventDefault()">
+                    <strong>Sign in to Windows</strong>
+                    <label>Username<input type="text" required maxlength="256" placeholder="User, DOMAIN\User or user@domain" autocomplete="off" /></label>
+                    <label>Password<input type="password" required maxlength="4096" autocomplete="off" /></label>
+                    <button type="submit" class="mud-button-root mud-button-filled mud-button-filled-primary">Sign in</button>
+                </form>
+            }
+            <div class="windows-display" hidden="@Ended" @ref="Surface" tabindex="0" aria-label="Windows desktop"></div>
+            @if (Ended) { <div class="support-placeholder">@SessionStatus</div> }
+        }
+        else
+        {
+            <div class="support-immersive-controls" role="group" aria-label="Immersive fullscreen controls">
+                <button type="button" class="support-tool" data-immersive-exit>Exit immersive · Esc</button>
+                @if (!Ended)
+                {
+                    <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
+                            title="@ControlStatus" aria-describedby="@(ControlStatusId + "-immersive")">@ControlAction</button>
+                    <span id="@(ControlStatusId + "-immersive")" class="support-control-state" role="status">@ControlStatus</span>
+                }
+                <select class="support-tool" aria-label="Immersive zoom" @bind="_zoom">
+                    <option value="0">Fit</option>
+                    <option value="100">Actual size</option>
+                    <option value="125">125%</option>
+                    <option value="150">150%</option>
+                    <option value="200">200%</option>
+                </select>
+                <DesktopQualitySelector Immersive="true" />
+                <select class="support-tool" aria-label="Immersive display" data-support-display hidden disabled></select>
+            </div>
+            <canvas @ref="Surface" class="support-screen" data-fit="@(_zoom == 0 ? "true" : "false")" style="@ZoomStyle"
+                    width="1" height="1" aria-label="Shared display" hidden="@Ended" data-test="support-canvas"></canvas>
+            <div class="support-placeholder">
+                @if (!Ended && ViewerState is not ("paused" or "unavailable"))
+                {
+                    <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+                }
+                <span>@SessionStatus</span>
+                @if (Session.State == "AwaitingConsent")
+                {
+                    <time datetime="@Session.ConsentDeadlineUtc.ToString("O")">@TimeLeft(Session.ConsentDeadlineUtc) remaining</time>
+                }
+                else if (!Ended && Session.ReconnectDeadlineUtc is { } reconnect)
+                {
+                    <time datetime="@reconnect.ToString("O")">@TimeLeft(reconnect) remaining</time>
+                }
+            </div>
+        }
+    </div>
+    <section class="support-diagnostics" aria-label="Session diagnostics" tabindex="0" hidden="@(!_diagnostics)">
+        <dl class="support-metrics">
+            <div><dt>Resolution</dt><dd data-windows-metric="resolution" data-support-metric="resolution">—</dd></div>
+            <div><dt>Throughput</dt><dd data-windows-metric="throughput" data-support-metric="throughput">—</dd></div>
+            <div><dt>Session duration</dt><dd data-windows-metric="duration">@SessionDuration</dd></div>
+            <div><dt>Reconnects</dt><dd>@(Capabilities.Rdp ? Reconnects : Math.Max(0, Session.RouteEpoch - 1))</dd></div>
+            @if (Capabilities.Rdp)
+            {
+                <div><dt>Display updates</dt><dd data-windows-metric="updates">—</dd></div>
+                <div><dt>Transport</dt><dd data-windows-metric="health">Waiting</dd></div>
+                <div><dt>Average</dt><dd data-windows-metric="average">—</dd></div>
+                <div><dt>Received</dt><dd data-windows-metric="bytes">—</dd></div>
+                <div><dt>Last received</dt><dd data-windows-metric="activity">—</dd></div>
+            }
+            else
+            {
+                <div><dt>Rendered FPS</dt><dd data-support-metric="fps">—</dd></div>
+                <div><dt title="Relay send through receipt of the matching render acknowledgement">Render ACK time</dt><dd data-support-metric="renderAck">—</dd></div>
+                <div><dt>Frame age</dt><dd data-support-metric="age">—</dd></div>
+                <div><dt>Codec</dt><dd>JPEG</dd></div>
+                <div><dt>Capture provider</dt><dd>Windows GDI</dd></div>
+                <div><dt title="Elapsed time from viewer attachment through the first browser render. Includes consent on a new session.">First frame</dt><dd data-support-metric="firstFrame">—</dd></div>
+                <div><dt title="Round trip from the relay requesting a snapshot to receiving it, including Client capture and JPEG encoding">Capture + transport</dt><dd data-support-metric="capture">—</dd></div>
+                <div><dt>Abandoned frames on current route</dt><dd data-support-metric="abandoned">—</dd></div>
+                <div><dt>Browser input events observed</dt><dd data-support-metric="inputObserved">—</dd></div>
+                <div><dt>Real events sent / acknowledged</dt><dd data-support-metric="inputDelivery">—</dd></div>
+                <div><dt>Windows accepted / no-op / unclassified</dt><dd data-support-metric="inputNative">—</dd></div>
+                <div><dt>Discarded / coalesced / timed out</dt><dd data-support-metric="inputDiscarded">—</dd></div>
+                <div><dt>Control grant</dt><dd data-support-metric="inputController">—</dd></div>
+                <div><dt>Input excluded by hit testing / frame geometry</dt><dd data-support-metric="inputHitTesting">—</dd></div>
+                <div><dt>Input excluded by focus or unsupported event</dt><dd data-support-metric="inputExcluded">—</dd></div>
+                <div><dt>Last real input acknowledgement</dt><dd data-support-metric="inputAckAge">—</dd></div>
+            }
+        </dl>
+        @if (Capabilities.Rdp)
+        {
+            <small>Incoming WebSocket payload and display updates with drawing activity. Transport latency and input acknowledgement unavailable.</small>
+        }
+        <div>Session <code>@Session.Id</code></div>
+        @if (Session.ReasonCode is { } reason) { <div>Outcome <code>@reason</code></div> }
+    </section>
+    <footer class="support-footer">
+        @if (Capabilities.Rdp)
+        {
+            <small>RDP · @Account · Requested @DesktopQualitySelector.Label(RequestedQuality) · Disconnect leaves Windows signed in.</small>
+        }
+        else
+        {
+            <span id="@ControlStatusId" class="support-display support-control-status" role="status"
+                  data-control-readiness="@ControlBlocker"><MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" Size="Size.Small" /> @ControlStatus</span>
+            @if (!Ended) { <small>Session remaining @TimeLeft(Session.ExpiresAtUtc)</small> }
+        }
+        <span role="status" data-viewer-notice></span>
+    </footer>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public RemoteSupportV3SessionView Session { get; set; } = default!;
+    [Parameter, EditorRequired] public DesktopCapabilities Capabilities { get; set; } = default!;
+    [Parameter] public string HostLabel { get; set; } = "";
+    [Parameter] public string TargetSummary { get; set; } = "";
+    [Parameter] public string ViewerState { get; set; } = "";
+    [Parameter] public string SessionStatus { get; set; } = "";
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public bool Ended { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Manual { get; set; }
+    [Parameter] public string? Account { get; set; }
+    [Parameter] public int Reconnects { get; set; }
+    [Parameter] public bool CanUseControlButton { get; set; }
+    [Parameter] public string? ControlAction { get; set; }
+    [Parameter] public string? ControlStatus { get; set; }
+    [Parameter] public string? ControlStatusId { get; set; }
+    [Parameter] public string? ControlBlocker { get; set; }
+    [Parameter] public EventCallback Stop { get; set; }
+    [Parameter] public EventCallback Reconnect { get; set; }
+    [Parameter] public EventCallback ApplyQuality { get; set; }
+    [Parameter] public RemoteSupportV3Quality Quality { get; set; }
+    [Parameter] public RemoteSupportV3Quality RequestedQuality { get; set; }
+    [Parameter] public EventCallback<RemoteSupportV3Quality> QualityChanged { get; set; }
+
+    public ElementReference Surface { get; private set; }
+    public ElementReference Fullscreen { get; private set; }
+    private bool Viewing => Session.State == "Viewing" && ViewerState == "connected";
+    private int _zoom;
+    private bool _diagnostics;
+    private string ZoomStyle => FormattableString.Invariant($"--support-zoom: {_zoom / 100d}");
+    private string SessionDuration => Session switch
+    {
+        { CreatedAtUtc: { } started, EndedAtUtc: { } ended } => FormatTime(ended - started),
+        { CreatedAtUtc: { } started } session when !Ended => FormatTime(DateTimeOffset.UtcNow - started),
+        _ => "—"
+    };
+
+    private static string TimeLeft(DateTimeOffset deadline) => FormatTime(deadline - DateTimeOffset.UtcNow);
+
+    private static string FormatTime(TimeSpan interval)
+    {
+        var seconds = Math.Max(0, (int)Math.Ceiling(interval.TotalSeconds));
+        return $"{seconds / 60:00}:{seconds % 60:00}";
+    }
+
+}

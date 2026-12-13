@@ -10,7 +10,12 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Services.RemoteSupport;
 
-internal sealed record WindowsReadiness(string? Blocker, WindowsCredentialOption[] Credentials, bool Discover = true, bool ProfilesUnavailable = false);
+internal sealed record WindowsReadiness(string? Blocker, WindowsCredentialOption[] Credentials, bool Discover = true, bool ProfilesUnavailable = false)
+{
+    public bool RequireSaved { get; init; }
+    public bool ProfilesDenied { get; init; }
+    public WindowsCredentialReview[] Reviews { get; init; } = [];
+}
 
 internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime,
     IServiceScopeFactory scopes, TimeProvider clock, BrowserRdpHost? provider = null)
@@ -67,13 +72,17 @@ internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSu
             r.TenantId == client.TenantId && r.AgentId == client.AgentId && r.TerminalAtUtc == null &&
             r.V3RouteExpiresAtUtc > clock.GetUtcNow() && r.ExpiresAtUtc > clock.GetUtcNow(), ct))
             return new("target_busy", []);
-        if (continuing && profile is null) return new(null, []);
+        if (continuing && profile is null) return new(null, []) { RequireSaved = policy.RequireSavedCredential };
         try
         {
-            var profiles = await services.GetRequiredService<ExecutionAccountService>().WindowsProfilesAsync(login.Principal, client, ct);
-            return new(null, profiles.Select(p => new WindowsCredentialOption(p.Id, p.DisplayName, p.MappingRevision)).ToArray());
+            var profiles = await services.GetRequiredService<ExecutionAccountService>().WindowsSelectionAsync(
+                login.Principal, client, ct, includeReview: admin);
+            return new(null, profiles.Options)
+            {
+                RequireSaved = policy.RequireSavedCredential, ProfilesDenied = profiles.Denied, Reviews = profiles.Reviews
+            };
         }
-        catch (SecretProviderException) { return new(null, [], ProfilesUnavailable: true); }
+        catch (SecretProviderException) { return new(null, [], ProfilesUnavailable: true) { RequireSaved = policy.RequireSavedCredential }; }
     }
 
     public async Task<bool> CurrentAsync(RemoteSupportSessionRecord row, RemoteSupportV3Login login,
@@ -88,7 +97,7 @@ internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSu
     }
 
     public static bool Eligible(WindowsReadiness check, Guid? profile, long? revision) =>
-        profile is null ? revision is null : check.Credentials.Any(p => p.Id == profile && p.Revision == revision);
+        profile is null ? !check.RequireSaved && revision is null : check.Credentials.Any(p => p.Id == profile && p.Revision == revision);
 
     public static RemoteSupportV3SessionView View(RemoteSupportSessionRecord row) =>
         new(row.Id, row.State, row.TerminalReasonCode, row.ExpiresAtUtc!.Value, row.V3RouteExpiresAtUtc!.Value,

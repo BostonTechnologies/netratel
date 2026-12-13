@@ -287,6 +287,7 @@ public sealed partial class TenantSecretVaultPostgresTests(PostgreSqlPersistence
         var rotated = await vault.WriteAsync(tenant.Id, connection.Id, update, ct);
         Assert.Equal("fixture-user", (await vault.RevealAsync(tenant.Id, user, ct)).Value);
         Assert.Equal("synthetic rotation", (await vault.RevealAsync(tenant.Id, password, ct)).Value);
+        await CheckExternalProfileAsync(db, vault, tenant.Id, SecretProviderKind.OpenBao, password, "synthetic rotation", ct);
         Assert.Equal(SecretProviderFailure.Conflict, (await Assert.ThrowsAsync<SecretProviderException>(() => vault.WriteAsync(tenant.Id, connection.Id, update, ct))).Reason);
         var deleted = await vault.DeleteAsync(tenant.Id, connection.Id, connection.Revision, new("login", rotated.Revision!, rotated.Version!), ct);
         Assert.Equal(SecretDeletionMode.SoftDeleteCurrentVersion, deleted.Mode);

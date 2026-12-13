@@ -18,9 +18,9 @@ public sealed class WindowsViewerTests(ClientsManagementBrowserFixture fixture) 
                 ContentType = "text/html",
                 Body = """
                     <section class="support-viewer">
-                    <button data-windows-fit>Fit</button>
-                    <button data-windows-maximize><span>Maximize</span></button>
-                    <button data-windows-fullscreen><span>Fullscreen</span></button>
+                    <button data-viewer-fit>Fit</button>
+                    <button data-viewer-maximize><span>Maximize</span></button>
+                    <button data-viewer-fullscreen><span>Fullscreen</span></button>
                     <div tabindex="0" class="windows-display" style="width:1201px;height:650px;display:grid;place-items:center;overflow:hidden"></div>
                     <span data-windows-metric="resolution"></span>
                     </section>
@@ -28,7 +28,7 @@ public sealed class WindowsViewerTests(ClientsManagementBrowserFixture fixture) 
             }) : route.FulfillAsync(new()
             {
                 ContentType = "text/javascript",
-                Path = Path.Combine(assets, file == "/viewer.js" ? "windows-desktop.js" : "guacamole/guacamole.js")
+                Path = Path.Combine(assets, file switch { "/viewer.js" => "windows-desktop.js", "/desktop-layout.js" => "desktop-layout.js", _ => "guacamole/guacamole.js" })
             });
         });
         await page.GotoAsync("https://viewer.example/");

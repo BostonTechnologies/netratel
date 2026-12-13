@@ -1,3 +1,5 @@
+using NetRatel.Shared.Contracts.Secrets;
+
 namespace NetRatel.Shared.Contracts.RemoteSupport;
 
 public static class RemoteSupportV3Protocol
@@ -136,6 +138,9 @@ public sealed record RemoteSupportV3InventoryResponse(
     public bool CanRequestManagedStepUp { get; init; }
     public bool CanSignInToWindows { get; init; }
     public bool LocalReauthentication { get; init; }
+    public bool WindowsSavedCredentialRequired { get; init; }
+    public bool WindowsProfilesDenied { get; init; }
+    public WindowsCredentialReview[] WindowsCredentialReviews { get; init; } = [];
     public bool WindowsProfilesUnavailable { get; init; }
     public WindowsCredentialOption[] WindowsCredentials { get; init; } = [];
     public string? ManagedSignInHostStatus { get; init; }
@@ -149,7 +154,12 @@ public sealed record RemoteSupportV3TargetChoice(int WindowsSessionId, string La
     public string? EnrollmentLogonFingerprint { get; init; }
 }
 
-public sealed record WindowsCredentialOption(Guid Id, string DisplayName, long Revision);
+public sealed record WindowsCredentialOption(Guid Id, string DisplayName, long Revision)
+{
+    public SecretProviderKind? Provider { get; init; }
+}
+
+public sealed record WindowsCredentialReview(Guid Id, string DisplayName, string[] Reasons);
 
 public sealed record RemoteSupportV3OpenRequest(
     Guid RequestId, int WindowsSessionId, long InventoryGeneration, string Reason, Guid? ViewerInstance = null)

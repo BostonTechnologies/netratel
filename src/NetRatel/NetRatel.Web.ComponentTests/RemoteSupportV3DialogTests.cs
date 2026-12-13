@@ -192,9 +192,9 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedWindowsSignIn" });
         Assert.Empty(provider.FindAll("[aria-label='Windows session']"));
         Assert.Contains("Enter Windows credentials manually", provider.Markup);
-        var accounts = Assert.Single(provider.FindComponents<MudSelect<Guid?>>());
-        Assert.Equal(Guid.Empty, accounts.Instance.GetState(select => select.Value));
-        await provider.InvokeAsync(() => accounts.Instance.ValueChanged.InvokeAsync(_clients.ProfileId));
+        await provider.Find("input[value='keystore']").ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "keystore" });
+        await provider.Find(".credential-choice").ClickAsync(new MouseEventArgs());
+        Assert.Equal("true", provider.Find(".credential-choice").GetAttribute("aria-pressed"));
         provider.WaitForAssertion(() => Assert.Contains("Windows profile", provider.Markup));
         Assert.Empty(provider.FindAll("input[type='password']"));
     }
@@ -260,8 +260,9 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         provider.WaitForAssertion(() => Assert.Single(provider.FindAll("[data-test='request-support-view']")));
         await provider.Find("input[value='ManagedWindowsSignIn']").ChangeAsync(
             new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedWindowsSignIn" });
-        var accounts = provider.FindComponent<MudSelect<Guid?>>();
-        await provider.InvokeAsync(() => accounts.Instance.ValueChanged.InvokeAsync(_clients.ProfileId));
+        await provider.Find("input[value='keystore']").ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "keystore" });
+        await provider.Find(".credential-choice").ClickAsync(new MouseEventArgs());
+        Assert.Equal("true", provider.Find(".credential-choice").GetAttribute("aria-pressed"));
         if (!windows)
             await provider.Find("input[value='Attended']").ChangeAsync(
                 new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "Attended" });
