@@ -30,6 +30,11 @@ public sealed class SoftwareInventoryScanRecord
     public DateTimeOffset? CompletedAtUtc { get; set; }
     public DateTimeOffset? DetectedAtUtc { get; set; }
     public int TotalChunks { get; set; }
+    public long StagedBytes { get; set; }
+    public DateTimeOffset? QueuedAtUtc { get; set; }
+    public Guid? LeaseId { get; set; }
+    public DateTimeOffset? AvailableAtUtc { get; set; }
+    public int Attempts { get; set; }
     public int ReceivedChunks { get; set; }
     public bool Complete { get; set; }
     public string Os { get; set; } = "";
@@ -99,6 +104,8 @@ public static class SoftwareInventoryPersistenceModel
         {
             entity.ToTable("SoftwareInventoryScans");
             entity.HasKey(row => new { row.TenantId, row.AgentId, row.CollectionId });
+            entity.HasIndex(row => new { row.Status, row.AvailableAtUtc, row.TenantId })
+                .HasFilter("\"Status\" IN ('Pending','Collecting','Queued','Finalizing')");
             entity.Property(row => row.Status).HasMaxLength(16);
             entity.Property(row => row.Os).HasMaxLength(32);
             entity.HasIndex(row => new { row.TenantId, row.AgentId, row.RequestedAtUtc });

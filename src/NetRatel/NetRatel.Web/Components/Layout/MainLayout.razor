@@ -70,12 +70,16 @@
                 </MudMenu>
             </MudTooltip>
             <MudMenu Icon="@Icons.Material.Filled.Settings"
-                     aria-label="Settings"
+                     AriaLabel="Settings"
                      AnchorOrigin="Origin.TopRight"
                      TransformOrigin="Origin.TopRight">
                 @if (_workspaceAccess?.Workspace?.IntegrationAdministration == true || _workspaceAccess?.IsInstanceAdministrator == true)
                 {
                     <MudMenuItem Href="/account/integration-credentials">System connections</MudMenuItem>
+                }
+                @if (_workspaceAccess?.IsInstanceAdministrator == true)
+                {
+                    <MudMenuItem Icon="@Icons.Material.Outlined.Hub" Href="/settings/cluster">Cluster</MudMenuItem>
                 }
             </MudMenu>
         </div>
@@ -112,6 +116,10 @@
                 @if (_workspaceAccess?.Workspace?.IntegrationAdministration == true || _workspaceAccess?.IsInstanceAdministrator == true)
                 {
                     <MudMenuItem Icon="@Icons.Material.Filled.Settings" Href="/account/integration-credentials">System connections</MudMenuItem>
+                }
+                @if (_workspaceAccess?.IsInstanceAdministrator == true)
+                {
+                    <MudMenuItem Icon="@Icons.Material.Outlined.Hub" Href="/settings/cluster">Cluster</MudMenuItem>
                 }
             </MudMenu>
         </div>

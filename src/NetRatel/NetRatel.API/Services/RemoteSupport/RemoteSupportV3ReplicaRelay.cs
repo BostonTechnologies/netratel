@@ -11,6 +11,10 @@ internal sealed record RemoteSupportV3ReplicaRoute(bool Agent = false, bool Medi
 internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers peers, RemoteSupportV3EdgeDirectory directory,
     RemoteSupportV3Admission admission, IHttpForwarder forwarder, ILogger<RemoteSupportV3ReplicaRelay> logger) : IDisposable
 {
+    private long _failures;
+    private long _lastSuccess;
+    internal long Failures => Interlocked.Read(ref _failures);
+    internal long LastSuccess => Interlocked.Read(ref _lastSuccess);
     private const string PeerInstanceHeader = "X-NetRatel-Support-Peer-Instance";
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _mediaTransports = peers.CreateTransports();
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _priorityTransports = peers.CreateTransports();
@@ -108,6 +112,10 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
             var config = http.WebSockets.IsWebSocketRequest ? WebSocketConfig : ForwarderConfig;
             var result = await forwarder.SendAsync(http, peer.Address.AbsoluteUri, peer.Transport, config,
                 new PeerTransform(location.Instance), ct).ConfigureAwait(false);
+            if (result == ForwarderError.None && http.Response.StatusCode < 400)
+                Interlocked.Exchange(ref _lastSuccess, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            else if (!ct.IsCancellationRequested)
+                Interlocked.Increment(ref _failures);
             if (result != ForwarderError.None && !ct.IsCancellationRequested)
                 logger.LogInformation("Remote Support forwarding ended for replica {Replica}, presence epoch {Epoch}: {ForwarderError}.",
                     location.Replica, location.Agent.ConnectionEpoch, result);

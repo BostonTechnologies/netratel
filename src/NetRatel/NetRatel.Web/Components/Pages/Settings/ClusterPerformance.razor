@@ -1,0 +1,113 @@
+@using System.Globalization
+@using System.Text
+<section class="performance" aria-label="Replica performance">
+    <div class="chart-title">
+        <h2>Replica performance</h2>
+        <span>@Units[_metric]</span>
+        <select aria-label="Performance metric" @bind="_metric">
+            @foreach (var metric in Units.Keys) { <option value="@metric">@metric</option> }
+        </select>
+    </div>
+    @{
+        var series = Points.Where(p => p.At >= End.AddMinutes(-Minutes) && Read(p) != null)
+            .GroupBy(p => p.Id).OrderBy(s => s.Key).ToList();
+        var visible = series.OrderByDescending(s => s.Key == Selected).Take(8).OrderBy(s => s.Key).ToList();
+        var max = _metric == "CPU" ? 100 : Math.Max(1, Math.Ceiling(visible.SelectMany(s => s).Select(Read).DefaultIfEmpty().Max() ?? 0));
+        var start = End.AddMinutes(-Minutes);
+        var times = visible.SelectMany(s => s).Select(p => p.At).Distinct().Order().ToArray();
+        var cursor = _time.HasValue && times.Length > 0 ? times.MinBy(t => Math.Abs((t - _time.Value).TotalSeconds)) : End;
+    }
+    <div class="graph">
+        <div class="axis">@for (var i = 4; i >= 0; i--) { <span>@((max * i / 4).ToString("0.##"))</span> }</div>
+        <div class="plot">
+            @if (times.Length == 0)
+            {
+                <span class="empty">Waiting for measurements</span>
+            }
+            else
+            {
+                <svg viewBox="0 0 1000 200" preserveAspectRatio="none" role="img" aria-label="@($"{_metric} over {Minutes} minutes")">
+                @foreach (var line in visible)
+                {
+                    var color = Palette[series.IndexOf(line) % Palette.Length];
+                    <path stroke="@color" fill="none" stroke-width="@(line.Key == Selected ? 3 : 2)" vector-effect="non-scaling-stroke"
+                          stroke-linejoin="round" stroke-linecap="round" d="@Path(line, max)" />
+                }
+                @if (_time.HasValue)
+                {
+                    <line x1="@X(cursor)" x2="@X(cursor)" y1="0" y2="200" stroke="currentColor" stroke-width="1" stroke-dasharray="4 4" />
+                }
+                </svg>
+                <div class="targets" @onmouseleave="Clear">
+                    @for (var i = 0; i < 100; i++)
+                    {
+                        var at = start.AddMinutes(Minutes * (i + .5) / 100);
+                        <span @onmouseenter="() => Inspect(at)" @onclick="() => Inspect(at)"></span>
+                    }
+                </div>
+            }
+            <div class="ticks"><time>@start.ToString("HH:mm")</time><time>@start.AddMinutes(Minutes / 2d).ToString("HH:mm")</time><time>@End.ToString("HH:mm") UTC</time></div>
+        </div>
+    </div>
+    <div class="legend" tabindex="0" role="group" aria-label="Use left and right arrows to inspect samples" @onkeydown="e => Move(e, times, cursor)">
+        @foreach (var line in visible)
+        {
+            var point = line.MinBy(p => Math.Abs((p.At - cursor).TotalSeconds))!;
+            <span><i style="background:@Palette[series.IndexOf(line) % Palette.Length]"></i>@line.Key
+                <b>@(Math.Abs((point.At - cursor).TotalSeconds) <= Gap ? Read(point)?.ToString("0.##") : "—")</b>
+            </span>
+        }
+        @if (series.Count > visible.Count) { <span>Showing @visible.Count of @series.Count</span> }
+        <time>@(_time.HasValue ? cursor.ToString("dd MMM HH:mm:ss 'UTC'") : "Latest · ← → to inspect")</time>
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyList<ReplicaPoint> Points { get; set; } = [];
+    [Parameter] public DateTimeOffset End { get; set; }
+    [Parameter] public int Minutes { get; set; }
+    [Parameter] public string? Selected { get; set; }
+    private DateTimeOffset? _time;
+    private string _metric = "CPU";
+    private static readonly string[] Palette = ["var(--blue)", "var(--teal)", "#ae80eb", "#dc8236", "#db699b", "#839713", "#4ea9b5", "#949cae"];
+    private static readonly Dictionary<string, string> Units = new()
+    {
+        ["CPU"] = "Process · %", ["Memory"] = "Working set · MiB", ["API p95"] = "Latency · ms",
+        ["PostgreSQL"] = "Round trip · ms", ["Database size"] = "Shared · MiB", ["Network RX"] = "Interfaces · KiB/s",
+        ["Gateway"] = "Active leases"
+    };
+    private double? Read(ReplicaPoint p) => _metric switch
+    {
+        "CPU" => p.Cpu, "Memory" => p.Memory / 1048576d, "API p95" => p.Latency,
+        "PostgreSQL" => p.DatabaseMs, "Database size" => p.DatabaseBytes / 1048576d,
+        "Network RX" => p.NetworkRx / 1024d, _ => p.Agents
+    };
+    private int Gap => Minutes switch { 15 => 22, 60 => 100, _ => 400 };
+    private string X(DateTimeOffset t) => Math.Clamp(1000 - 1000 * (End - t).TotalMinutes / Minutes, 0, 1000).ToString("0.##", CultureInfo.InvariantCulture);
+    private string Path(IEnumerable<ReplicaPoint> line, double max)
+    {
+        var result = new StringBuilder();
+        DateTimeOffset? previous = null;
+        foreach (var p in line.OrderBy(p => p.At))
+        {
+            var gap = previous == null || (p.At - previous.Value).TotalSeconds > Gap;
+            result.Append(gap ? 'M' : 'L').Append(X(p.At)).Append(' ')
+                .Append((200 - 200 * Read(p)!.Value / max).ToString("0.##", CultureInfo.InvariantCulture));
+            if (gap) result.Append("h0.01");
+            previous = p.At;
+        }
+        return result.ToString();
+    }
+    private void Inspect(DateTimeOffset at) => _time = at;
+    private void Clear() => _time = null;
+    private void Move(KeyboardEventArgs e, DateTimeOffset[] times, DateTimeOffset cursor)
+    {
+        if (times.Length == 0) return;
+        if (e.Key == "Escape") Clear();
+        if (e.Key is "ArrowLeft" or "ArrowRight")
+        {
+            var i = Array.IndexOf(times, cursor);
+            _time = times[Math.Clamp((i < 0 ? times.Length : i) + (e.Key == "ArrowRight" ? 1 : -1), 0, times.Length - 1)];
+        }
+    }
+}

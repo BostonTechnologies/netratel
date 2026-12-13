@@ -2,8 +2,7 @@
 @inject IClientArtifactsService Artifacts
 @inject IDialogService Dialogs
 
-<details class="my-2">
-    <summary>Artifact retention</summary>
+<section aria-label="Artifact retention preview">
     <MudStack Class="pa-2" Spacing="1">
         <MudButton Size="Size.Small" Disabled="_busy" OnClick="RefreshAsync">Preview retention</MudButton>
         @if (_message is not null)
@@ -45,7 +44,7 @@
             </MudStack>
         }
     </MudStack>
-</details>
+</section>
 
 @code {
     [Parameter] public EventCallback Applied { get; set; }

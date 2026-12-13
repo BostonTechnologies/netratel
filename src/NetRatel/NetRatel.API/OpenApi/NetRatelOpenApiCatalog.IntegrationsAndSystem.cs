@@ -244,6 +244,13 @@ public static partial class NetRatelOpenApiCatalog
                 new("GET", "/origins", "Read automation resource origins",
                     "Returns origin links visible under the selected tenant and source permissions."),
         ]),
+        new(Tag.Health, "/api/v1/cluster",
+        [
+                new("GET", "/snapshot", "Inspect cluster operations",
+                    "Interactive instance administrators only. Returns replica observations, memberships and bounded history for minutes=15, 60 or 1440. Returns 503 before the first sample."),
+                new("GET", "/stream", "Watch cluster operations",
+                    "Streams the initial snapshot and sequenced observations as server-sent events for minutes=15, 60 or 1440. Revalidates interactive instance administration on each interval. Reconnect for a fresh snapshot."),
+        ]),
         new(Tag.Health, "/health",
         [
                 new("GET", "/live", "Liveness probe",

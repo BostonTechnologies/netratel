@@ -24,25 +24,15 @@
     <MudTabs Rounded="true" KeepPanelsAlive="true" LazyLoadPanels="true" MinimumTabWidth="88px" ActivePanelIndex="@_activeTab" ActivePanelIndexChanged="OnTabChanged" OnPreviewInteraction="GuardAutomationTabChangeAsync" TabPanelsClass="client-mgmt-tab-panel" data-testid="client-management-tabs">
         <MudTabPanel Text="GitHub releases">
             <MudStack Spacing="1" data-testid="github-release-catalogue">
-                <details class="client-mgmt-automation-summary" data-testid="release-automation-settings">
-                    <summary>Release automation <span class="client-mgmt-summary-status">@AutomationSummary</span>@if (!string.IsNullOrWhiteSpace(_automationSaved?.LastError) || !string.IsNullOrWhiteSpace(_automationError)) { <span class="client-mgmt-summary-error">Attention required</span> }</summary>
-                    <div class="pa-2">
-                        <MudText Typo="Typo.caption" Color="Color.Secondary">Checks and downloads run here; deployment follows each tenant’s saved channel policy. Edit with Automation.</MudText>
-                        @if (_workspace?.SourcePaged == true) { <MudText Typo="Typo.caption">GitHub releases appear first in source order. Use Local state to search stored versions and cleanup receipts. Filters may return fewer rows.</MudText> }
-                        <MudText Typo="Typo.caption">@AutomationStatusSummary</MudText>
-                        @if (!string.IsNullOrWhiteSpace(_automationSaved?.LastError)) { <MudAlert Severity="Severity.Warning" Dense="true">@_automationSaved.LastError</MudAlert> }
-                        @if (!string.IsNullOrWhiteSpace(_automationError)) { <MudAlert Severity="Severity.Error" Dense="true">@_automationError</MudAlert> }
-                    </div>
-                </details>
-                <MudStack Row="true" Class="flex-wrap" AlignItems="AlignItems.Center" Spacing="1">
+                <MudStack Row="true" Class="flex-wrap release-filters" AlignItems="AlignItems.Center" Spacing="1">
                     <MudTextField T="string" Value="_workspaceSearch" ValueChanged="SearchWorkspaceAsync" DebounceInterval="300" Label="Search releases" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" Margin="Margin.Dense" />
-                    <MudSelect T="string" Value="_githubChannel" ValueChanged="OnGitHubChannelChanged" Label="Channel" Margin="Margin.Dense">
+                    <MudSelect T="string" Dense="true" Value="_githubChannel" ValueChanged="OnGitHubChannelChanged" Label="Channel" Margin="Margin.Dense">
                         <MudSelectItem Value="@("all")">All channels</MudSelectItem><MudSelectItem Value="@("stable")">Stable</MudSelectItem><MudSelectItem Value="@("prerelease")">Prerelease</MudSelectItem>
                     </MudSelect>
-                    <MudSelect T="string" Value="_workspaceRuntime" ValueChanged="FilterWorkspaceRuntimeAsync" Label="Runtime" Margin="Margin.Dense">
+                    <MudSelect T="string" Dense="true" Value="_workspaceRuntime" ValueChanged="FilterWorkspaceRuntimeAsync" Label="Runtime" Margin="Margin.Dense">
                         <MudSelectItem Value="@string.Empty">All runtimes</MudSelectItem>@foreach (var runtime in RuntimeIds) { <MudSelectItem Value="@runtime">@runtime</MudSelectItem> }
                     </MudSelect>
-                    <MudSelect T="string" Value="_workspaceLocalState" ValueChanged="FilterWorkspaceLocalStateAsync" Label="Local state" Margin="Margin.Dense">
+                    <MudSelect T="string" Dense="true" Value="_workspaceLocalState" ValueChanged="FilterWorkspaceLocalStateAsync" Label="Local state" Margin="Margin.Dense">
                         <MudSelectItem Value="@string.Empty">All states</MudSelectItem><MudSelectItem Value="@("local")">Stored locally</MudSelectItem><MudSelectItem Value="@("remote")">Remote only</MudSelectItem><MudSelectItem Value="@("enabled")">Updates enabled</MudSelectItem><MudSelectItem Value="@("disabled")">Updates disabled</MudSelectItem><MudSelectItem Value="@("cleanup")">Cleanup receipts</MudSelectItem>
                     </MudSelect>
                     <MudTooltip Text="Refresh remote discovery and local inventory"><MudIconButton Icon="@Icons.Material.Filled.Refresh" aria-label="Refresh release catalogue" Disabled="_githubLoading" OnClick="@(() => LoadGitHubAsync(true))" /></MudTooltip>
@@ -53,23 +43,26 @@
                 @if (_importsError is not null) { <MudAlert Severity="Severity.Warning">@_importsError</MudAlert> }
                 @if (_workspace?.Warning is not null) { <MudAlert Severity="Severity.Warning">@_workspace.Warning</MudAlert> }
                 @if (_localDeleteMessage is not null) { <MudAlert Dense="true" Severity="Severity.Info" data-testid="local-release-deletion-status">@_localDeleteMessage</MudAlert> }
-                @if (_workspace?.CanManageCleanup == true)
+                @if (_selectedVersions.Count > 0 && _workspace?.CanManageCleanup == true)
                 {
-                    <ClientReleaseRetention Applied="@(() => LoadGitHubAsync(false))" />
-                }
-                <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap" Spacing="1" data-testid="release-selection-toolbar">
-                    <MudButton Size="Size.Small" Disabled="@(_githubLoading || _workspace?.CanManageCleanup != true)" OnClick="SelectWorkspacePage">Select local versions on this page</MudButton>
-                    <MudButton Size="Size.Small" Disabled="@(_githubLoading || _workspace is null || !_workspace.CanManageCleanup || _workspace.SelectableVersions.Length > 100)" OnClick="SelectAllFilteredVersions">Select all filtered local versions</MudButton>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap release-selection" Spacing="1" data-testid="release-selection-toolbar">
+                    <MudButton Size="Size.Small" Disabled="@(_githubLoading || _workspace.SelectableVersions.Length > 100)" OnClick="SelectAllFilteredVersions">Select all filtered local versions</MudButton>
                     @if (_workspace?.SelectableVersions.Length > 100) { <MudText Typo="Typo.caption">More than 100 local matches. Select pages or narrow filters; each reviewed batch allows 100 versions.</MudText> }
-                    @if (_selectedVersions.Count > 0)
-                    {
+
                         <MudText Typo="Typo.caption">@_selectedVersions.Count versions selected across pages</MudText>
                         <MudTooltip Text="Preview owned disk assets and blockers for the exact selected versions"><MudIconButton Icon="@Icons.Material.Filled.DeleteSweep" Color="Color.Error" aria-label="Preview purge of selected local versions" Disabled="_localDeleteBusy" OnClick="PreviewSelectedCleanupAsync" /></MudTooltip>
                         <MudButton Size="Size.Small" OnClick="@(() => _selectedVersions.Clear())">Clear selection</MudButton>
-                    }
                 </MudStack>
+                }
                 <MudTable T="ClientReleaseWorkspaceRowModel" Items="@(_workspace?.Items ?? [])" RowsPerPage="_githubPageSize" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="client-github-table" data-testid="github-release-table">
-                    <HeaderContent><MudTh Class="release-select-column">Select</MudTh><MudTh>Release</MudTh><MudTh>Local state</MudTh><MudTh>Runtimes / storage</MudTh><MudTh>Actions</MudTh></HeaderContent>
+                    <HeaderContent><MudTh Class="release-select-column">
+                            @if (_workspace?.CanManageCleanup == true)
+                            {
+                                <MudTooltip Text="Select local versions on this page">
+                                    <MudIconButton Icon="@Icons.Material.Outlined.SelectAll" Size="Size.Small" aria-label="Select local versions on this page" Disabled="_githubLoading" OnClick="SelectWorkspacePage" />
+                                </MudTooltip>
+                            }
+                        </MudTh><MudTh>Release</MudTh><MudTh>Local state</MudTh><MudTh>Runtimes / storage</MudTh><MudTh>Actions</MudTh></HeaderContent>
                     <RowTemplate>
                         <MudTd DataLabel="Select" Class="release-select-column">
                             <MudCheckBox T="bool" Value="@_selectedVersions.Contains(context.Version)" ValueChanged="@(value => SelectVersion(context.Version, value))" Disabled="@(_workspace?.CanManageCleanup != true || !context.HasLocal && context.Cleanup?.State is not ("Pending" or "Failed"))" aria-label="@($"Select local version {context.Version}")" Size="Size.Small" />
@@ -286,66 +279,65 @@
 </div>
 </FleetWorkspace>
 
-<MudDrawer Anchor="Anchor.Right" Variant="DrawerVariant.Temporary" Width="min(560px, 100vw)"
+    <MudDialog Visible="@(_retentionOpen && _workspace?.CanManageCleanup == true)" VisibleChanged="@(open => _retentionOpen = open)" AriaLabel="Artifact retention"
+               Options="@(new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Medium, CloseOnEscapeKey = true })">
+        <TitleContent><MudText Typo="Typo.h6">Artifact retention</MudText></TitleContent>
+        <DialogContent><ClientReleaseRetention Applied="@(() => LoadGitHubAsync(false))" /></DialogContent>
+        <DialogActions><MudButton OnClick="@(() => _retentionOpen = false)">Close</MudButton></DialogActions>
+    </MudDialog>
+<MudDrawer Anchor="Anchor.Right" Variant="DrawerVariant.Temporary" Width="min(460px, 100vw)"
            Open="_automationDrawerOpen" OpenChanged="OnAutomationDrawerChanged" OverlayAutoClose="false">
     <MudStack Class="client-mgmt-automation-drawer" Spacing="0" data-testid="automation-drawer">
-        <MudStack Class="pa-4 client-mgmt-automation-content" Spacing="2" data-testid="automation-drawer-content">
-        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
-            <MudStack Spacing="0">
-                <MudText Typo="Typo.h6">Release automation settings</MudText>
-                <MudText Typo="Typo.caption" Color="Color.Secondary">Draft changes stay local until you save them.</MudText>
-            </MudStack>
+        <MudStack Row="true" Class="automation-title" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+            <MudText Typo="Typo.h6">Release automation</MudText>
             <MudIconButton Icon="@Icons.Material.Filled.Close" aria-label="Close automation settings" OnClick="CloseAutomationDrawer" data-testid="close-automation-settings" />
         </MudStack>
+        <MudStack Class="pa-4 client-mgmt-automation-content" Spacing="2" data-testid="automation-drawer-content">
         @if (_automationDraft is null)
         {
-            <MudProgressLinear Indeterminate="true" />
+            @if (_automationLoading) { <MudProgressLinear Indeterminate="true" /> }
+            else
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" data-testid="automation-drawer-error">@_automationError</MudAlert>
+                <MudButton OnClick="LoadAutomationAsync">Retry</MudButton>
+            }
         }
         else
         {
             @if (_automationDirty)
             {
-                <MudAlert Severity="Severity.Warning" Dense="true" data-testid="automation-unsaved">Unsaved changes. Refresh is disabled until you save or cancel this draft.</MudAlert>
+                <MudAlert Severity="Severity.Warning" Dense="true" data-testid="automation-unsaved">Unsaved changes. Save or cancel before refreshing.</MudAlert>
+                <details><summary>Saved policy</summary><MudText Typo="Typo.body2">@AutomationStatusSummary</MudText></details>
             }
-            <MudPaper Class="client-mgmt-automation-group pa-3" Elevation="0">
-                <MudStack Spacing="1">
-                    <MudText Typo="Typo.subtitle2">Schedule &amp; downloads</MudText>
-                    <MudText Typo="Typo.caption" Color="Color.Secondary">Choose how often this instance checks GitHub and which packages it stages for verification.</MudText>
-                    <MudSelect T="int" @bind-Value="_automationDraft.CheckEveryHours" Label="Automatic checks (UTC)" Margin="Margin.Dense" Disabled="_automationBusy" data-testid="automation-check-frequency">
+                    <MudSelect T="int" Dense="true" Variant="Variant.Outlined" @bind-Value="_automationDraft.CheckEveryHours" Label="Automatic checks (UTC)" Margin="Margin.Dense" Disabled="_automationBusy" data-testid="automation-check-frequency">
                         <MudSelectItem Value="0">Off</MudSelectItem>
                         <MudSelectItem Value="12">Twice daily</MudSelectItem>
                         <MudSelectItem Value="24">Daily</MudSelectItem>
                     </MudSelect>
-                    <MudSwitch T="bool" @bind-Value="_automationDraft.DownloadStable" Color="Color.Primary" Label="Download new stable releases" Disabled="_automationBusy" data-testid="automation-download-stable" />
-                    <MudSwitch T="bool" @bind-Value="_automationDraft.DownloadPrerelease" Color="Color.Warning" Label="Include prereleases in downloads" Disabled="_automationBusy" data-testid="automation-download-prerelease" />
-                </MudStack>
-            </MudPaper>
-            <MudPaper Class="client-mgmt-automation-group pa-3" Elevation="0">
-                <MudStack Spacing="1">
-                    <MudText Typo="Typo.subtitle2">Publication</MudText>
-                    <MudText Typo="Typo.caption" Color="Color.Secondary">Imports remain verification-required until this saved policy permits automatic publication.</MudText>
-                    <MudSwitch T="bool" @bind-Value="_automationDraft.PublishAutomatically" Color="Color.Warning" Label="Publish verified imports automatically" Disabled="_automationBusy" data-testid="automation-publish-automatically" />
-                    <MudText Typo="Typo.caption" Color="Color.Secondary">Importing a release may therefore be followed by automatic publication under this policy.</MudText>
-                </MudStack>
-            </MudPaper>
-            <MudPaper Class="client-mgmt-automation-group pa-3" Elevation="0">
-                <MudStack Spacing="1">
-                    <MudText Typo="Typo.subtitle2">Prerelease rollout</MudText>
-                    <MudText Typo="Typo.caption" Color="Color.Secondary">Only tenants already allowing prereleases can receive an automatic prerelease deployment.</MudText>
-                    <MudSwitch T="bool" @bind-Value="_automationDraft.DeployPrereleaseAutomatically" Color="Color.Error" Label="Allow automatic prerelease deployment" Disabled="_automationBusy" data-testid="automation-deploy-prerelease" />
-                    @if (AutomationValidationError is not null)
-                    {
-                        <MudAlert Severity="Severity.Error" Dense="true" data-testid="automation-validation">@AutomationValidationError</MudAlert>
-                    }
-                    else
-                    {
-                        <MudAlert Severity="Severity.Warning" Dense="true">Automatic prerelease deployment can update enrolled clients on prerelease-enabled tenant policies. Existing disabled releases and suspended agents remain blocked.</MudAlert>
-                    }
-                </MudStack>
-            </MudPaper>
-            <MudDivider />
-            <MudText Typo="Typo.subtitle2">Saved policy status</MudText>
-            <MudText Typo="Typo.caption">Last attempt: @UtcTime(_automationSaved?.LastAttemptAtUtc) · Last success: @UtcTime(_automationSaved?.LastSuccessAtUtc) · Next check: @UtcTime(_automationSaved?.NextCheckAtUtc)</MudText>
+            <div class="automation-switches">
+                <MudSwitch T="bool" Size="Size.Small" @bind-Value="_automationDraft.DownloadStable" Color="Color.Primary" Label="Download new stable releases" Disabled="_automationBusy" data-testid="automation-download-stable" />
+                <MudSwitch T="bool" Size="Size.Small" @bind-Value="_automationDraft.DownloadPrerelease" Color="Color.Warning" Label="Include prereleases in downloads" Disabled="_automationBusy" data-testid="automation-download-prerelease" />
+                <MudSwitch T="bool" Size="Size.Small" @bind-Value="_automationDraft.PublishAutomatically" Color="Color.Warning" Label="Publish verified imports automatically" Disabled="_automationBusy" data-testid="automation-publish-automatically" />
+                <MudSwitch T="bool" Size="Size.Small" @bind-Value="_automationDraft.DeployPrereleaseAutomatically" Color="Color.Error" Label="Allow automatic prerelease deployment" Disabled="_automationBusy" data-testid="automation-deploy-prerelease" />
+            </div>
+            @if (AutomationValidationError is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" data-testid="automation-validation">@AutomationValidationError</MudAlert>
+            }
+            else if (_automationDraft.DeployPrereleaseAutomatically)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">Automatic deployment updates clients in prerelease-enabled tenants. Disabled releases and suspended agents remain blocked.</MudAlert>
+            }
+            <div class="automation-status">
+                <strong>Saved policy</strong>
+                <span>@AutomationSummary</span>
+                <dl>
+                    <dt>Last attempt</dt><dd>@UtcTime(_automationSaved?.LastAttemptAtUtc)</dd>
+                    <dt>Last success</dt><dd>@UtcTime(_automationSaved?.LastSuccessAtUtc)</dd>
+                    <dt>Next check</dt><dd>@UtcTime(_automationSaved?.NextCheckAtUtc)</dd>
+                </dl>
+                @if (!string.IsNullOrWhiteSpace(_automationSaved?.LastError)) { <MudAlert Severity="Severity.Warning" Dense="true">@_automationSaved.LastError</MudAlert> }
+            </div>
             @if (_automationSaved?.UpdatedAtUtc is not null)
             {
                 <MudText Typo="Typo.caption">Policy updated by @_automationSaved.UpdatedBy at @UtcTime(_automationSaved.UpdatedAtUtc)</MudText>
@@ -362,7 +354,7 @@
         </MudStack>
         @if (_automationDraft is not null)
         {
-            <MudPaper Class="client-mgmt-automation-action-footer pa-4" Elevation="0" data-testid="automation-action-footer">
+            <MudPaper Class="client-mgmt-automation-action-footer pa-3" Elevation="0" data-testid="automation-action-footer">
                 <MudStack Row="true" Class="flex-wrap" Spacing="1">
                     <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_automationBusy || !_automationDirty || AutomationValidationError is not null)" OnClick="SaveAutomationAsync" data-testid="save-automation-policy">Save policy</MudButton>
                     <MudButton Variant="Variant.Text" Disabled="@(_automationBusy || !_automationDirty)" OnClick="CancelAutomationDraft" data-testid="cancel-automation-policy">Cancel</MudButton>
@@ -502,10 +494,23 @@
 @code {
     private RenderFragment ManagementActions => @<div class="client-mgmt-header" data-testid="client-management-header">
     <MudStack Row="true" Class="flex-wrap client-mgmt-header-actions" Spacing="1">
-        <MudButton @ref="_automationOpener" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Tune" OnClick="OpenAutomationDrawer" data-testid="automation-settings-button">Automation @if (_automationDirty) { <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="ml-1">Unsaved</MudChip> }</MudButton>
-        <MudMenu Dense="true" Size="Size.Small" Variant="Variant.Outlined" Label="Advanced" AriaLabel="Advanced: upload artifact" StartIcon="@Icons.Material.Filled.MoreHoriz" data-testid="advanced-client-actions">
-            <MudMenuItem Icon="@Icons.Material.Filled.Upload" Disabled="@(!_interactiveReady)" OnClick="OpenUpload">Upload legacy artifact</MudMenuItem>
-        </MudMenu>
+        <MudTooltip Text="@AutomationHint">
+            <MudIconButton @ref="_automationOpener" Size="Size.Small" Color="@(AutomationAttention ? Color.Warning : Color.Default)"
+                           Icon="@(AutomationAttention ? Icons.Material.Outlined.WarningAmber : Icons.Material.Outlined.Tune)"
+                           aria-label="Release automation" OnClick="OpenAutomationDrawer" data-testid="automation-settings-button" />
+        </MudTooltip>
+        @if (_workspace?.CanManageCleanup == true)
+        {
+            <MudTooltip Text="Artifact retention">
+                <MudIconButton Icon="@Icons.Material.Outlined.Inventory2" Size="Size.Small" aria-label="Artifact retention"
+                               OnClick="@(() => _retentionOpen = true)" data-testid="retention-settings-button" />
+            </MudTooltip>
+        }
+        <MudTooltip Text="Advanced">
+            <MudMenu Dense="true" Size="Size.Small" AriaLabel="Advanced: upload artifact" Icon="@Icons.Material.Filled.MoreHoriz" data-testid="advanced-client-actions">
+                <MudMenuItem Icon="@Icons.Material.Filled.Upload" Disabled="@(!_interactiveReady)" OnClick="OpenUpload">Upload legacy artifact</MudMenuItem>
+            </MudMenu>
+        </MudTooltip>
     </MudStack>
 </div>;
 
@@ -579,7 +584,10 @@
     private List<ClientInstallLinkMetadataModel>? _scriptLinks;
     private bool _scriptLinksLoading;
     private bool _interactiveReady;
-    private MudButton? _automationOpener;
+    private MudIconButton? _automationOpener;
+    private bool _retentionOpen;
+    private bool AutomationAttention => _automationDirty || !string.IsNullOrWhiteSpace(_automationSaved?.LastError) || !string.IsNullOrWhiteSpace(_automationError);
+    private string AutomationHint => _automationDirty ? "Release automation · Unsaved" : AutomationAttention ? "Release automation · Attention required" : "Release automation";
     private bool _restoreAutomationFocus;
     private int? _pendingTabReload;
 
@@ -1330,7 +1338,7 @@
 }
 
 <style>
-    .client-mgmt-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; padding: .25rem .25rem .5rem; }
+    .client-mgmt-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; padding: 0; }
     .client-mgmt-identity { min-width: 0; }
     .client-mgmt-surface { border: 1px solid var(--mud-palette-divider); border-radius: var(--netratel-radius-surface, 7px); min-width: 0; }
     .client-mgmt-tab-panel { min-width: 0; }
@@ -1338,12 +1346,25 @@
     .client-mgmt-surface .mud-table-container { max-width: 100%; overflow-x: auto; }
     .client-mgmt-surface .mud-tabs-toolbar { min-height: 42px; }
     .client-mgmt-surface .mud-tab { min-height: 42px; padding: 0 0.75rem; }
-    .client-mgmt-automation-summary { border-bottom: 1px solid var(--mud-palette-divider); overflow-wrap: anywhere; font-size: .8rem; }
-    .client-mgmt-automation-summary summary { padding: .45rem .25rem; cursor: pointer; }
-    .client-mgmt-automation-summary summary:focus-visible { outline: 2px solid var(--mud-palette-primary); outline-offset: 2px; }
-    .client-mgmt-summary-status { margin-left: .6rem; color: var(--mud-palette-text-secondary); }
-    .client-mgmt-summary-error { margin-left: .6rem; color: var(--mud-palette-warning); }
-    .client-mgmt-automation-group { border: 1px solid var(--mud-palette-divider); overflow-wrap: anywhere; }
+    .client-mgmt-header-actions .mud-icon-button { width: 34px; height: 34px; }
+    .client-mgmt-header-actions { gap: 3px !important; }
+    .release-filters .mud-input-control { flex: 1 1 145px; min-width: 0; }
+    .release-filters .mud-input-control:first-child { flex: 2 1 200px; }
+    .release-filters .mud-input { font-size: .85rem; }
+    .release-selection { padding: 4px 8px; background: var(--mud-palette-action-default-hover); }
+    .automation-title { flex: 0 0 auto; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--mud-palette-divider); }
+    .client-mgmt-automation-content > * { flex: 0 0 auto; }
+    .automation-switches { display: grid; gap: .4rem; }
+    .automation-switches .mud-switch { min-height: 32px; }
+    @@media (pointer: coarse) { .automation-switches .mud-switch { min-height: 44px; } }
+    .automation-switches .mud-typography { font-size: .875rem; }
+    .automation-status { padding-top: .85rem; border-top: 1px solid var(--mud-palette-divider); font-size:.825rem; overflow-wrap:anywhere; }
+    .automation-status > span { display:block; color:var(--mud-palette-text-secondary); }
+    .automation-status dl { display:grid; grid-template-columns: auto 1fr; gap:.4rem; margin: .7rem 0; }
+    .automation-status dt { color:var(--mud-palette-text-secondary); }
+    .automation-status dd { margin:0; text-align:end; }
+    .client-mgmt-automation-action-footer .mud-button-root { font-size: .8rem; min-height: 34px; }
+    @@media (pointer: coarse) { .client-mgmt-header-actions .mud-icon-button { width: 44px; height: 44px; } }
     .client-mgmt-channel-filter { min-width: 190px; max-width: 240px; }
     .client-github-table { min-width: 0; width: 100%; table-layout: fixed; }
     .client-github-table .mud-table-cell,

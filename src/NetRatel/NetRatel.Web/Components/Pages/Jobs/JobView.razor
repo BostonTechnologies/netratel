@@ -26,7 +26,7 @@
     else
     {
         var job = overview.Job;
-        <MudPaper Class="job-view-card" Outlined="true" Elevation="0">
+        <header class="job-masthead">
             <nav class="job-view-breadcrumb" aria-label="Job location">
                 <MudLink Href="/jobs" Typo="Typo.body2">← Jobs</MudLink>
                 <span> / @(job.TenantDisplayName ?? "Unassigned")</span>
@@ -35,11 +35,15 @@
                     <span> / @folder</span>
                 }
             </nav>
+            <div class="job-heading">
+                <span class="job-symbol" aria-hidden="true"><MudIcon Icon="@Icons.Material.Outlined.AccountTree" Size="Size.Large" /></span>
+                <div class="job-heading-copy">
             <h1>@job.Name</h1>
             @if (JobDescription.ShortLine(job.Description) is { } shortDescription)
             {
                 <p class="job-view-short">@shortDescription</p>
             }
+                </div>
             <div class="job-view-actions">
                 @if (overview.CanManage)
                 {
@@ -52,21 +56,59 @@
                            OnClick="CopyIdAsync">Copy ID</MudButton>
                 <code aria-label="Job ID">#@job.Id</code>
             </div>
-            @if (!string.IsNullOrWhiteSpace(job.DetailedDescriptionMarkdown) || IsMultiline(job.Description))
-            {
-                <section class="job-view-docs" aria-label="Job documentation">
-                    @if (!string.IsNullOrWhiteSpace(job.DetailedDescriptionMarkdown))
+            </div>
+        </header>
+        <div class="job-workspace">
+            <div class="job-primary">
+        <MudPaper Class="job-view-card job-view-executions" Outlined="true" Elevation="0">
+            <MudTabs MinimumTabWidth="96px" ActivePanelIndex="_tab" ActivePanelIndexChanged="SelectTabAsync" Elevation="0">
+                <MudTabPanel Text="Stats">
+                    <JobViewStats JobId="job.Id" Stats="_stats" Failed="_statsFailed" />
+                </MudTabPanel>
+                <MudTabPanel Text="Activity">
+                    @if (_tab == 1)
                     {
-                        <JobDocumentation MarkdownText="@job.DetailedDescriptionMarkdown" />
+                        <JobViewActivity @key="job.Id" JobId="job.Id" TenantId="job.TenantId" />
                     }
-                    @if (IsMultiline(job.Description))
-                    {
-                        <p class="job-view-original-description">@job.Description</p>
-                    }
+                </MudTabPanel>
+            </MudTabs>
+        </MudPaper>
+                <section class="job-flow">
+                <details class="job-view-steps" open>
+                    <summary>Workflow definition <span>@overview.Steps.Count @(overview.Steps.Count == 1 ? "step" : "steps")</span></summary>
+                    @if (overview.Steps.Count == 0) { <p>No steps configured.</p> }
+                    <ol>
+                        @foreach (var step in overview.Steps)
+                        {
+                            <li value="@step.Ordinal" class="@(!step.Enabled ? "disabled-step" : "")">
+                                <b>@step.Ordinal.ToString("00")</b>
+                                <div><strong>@StepLabel(step)</strong><span class="job-view-secondary">@StepRuntime(step)</span></div>
+                                <span class="job-view-secondary">@StepScope(step)@(!step.Enabled ? " · Disabled" : null)</span>
+                            </li>
+                        }
+                    </ol>
+                </details>
+                @if (overview.Inputs.Count > 0)
+                {
+                    <section class="job-view-section" aria-labelledby="job-inputs-heading">
+                        <h2 id="job-inputs-heading">Job inputs</h2>
+                        <div class="job-view-table"><table>
+                            <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Default</th><th scope="col">Description</th></tr></thead>
+                            <tbody>
+                                @foreach (var input in overview.Inputs)
+                                {
+                                    <tr><th scope="row">@input.Name</th><td data-label="Type">@input.Type @(input.Required ? "· Required" : "· Optional")</td>
+                                        <td data-label="Default">@InputDefault(input)</td><td data-label="Description">@(input.Description ?? "—")</td></tr>
+                                }
+                            </tbody>
+                        </table></div>
+                    </section>
+                }
                 </section>
-            }
+            </div>
+            <div class="job-secondary">
             <section class="job-view-configuration" aria-labelledby="job-configuration-heading">
-                <h2 id="job-configuration-heading">Execution configuration</h2>
+                <h2 id="job-configuration-heading"><MudIcon Icon="@Icons.Material.Outlined.Tune" Size="Size.Small" /> Execution configuration</h2>
                 <dl class="job-view-facts">
                     <div><dt>Tenant</dt><dd>@(job.TenantDisplayName ?? "Unassigned")</dd></div>
                     <div><dt>Targets</dt><dd>@TargetLabel(overview)</dd></div>
@@ -76,7 +118,7 @@
                     }
                     @if (overview.Nodes.Count > 0)
                     {
-                        <div><dt>Resolved nodes</dt><dd>
+                        <div class="job-resolved"><dt>Resolved nodes</dt><dd>
                             <details><summary>@overview.TargetCount @(overview.TargetCount == 1 ? "node" : "nodes")</summary>
                                 <ul>@foreach (var node in overview.Nodes) { <li>@(node.DisplayName ?? node.Hostname)</li> }</ul>
                                 @if (overview.TargetCount > overview.Nodes.Count) { <span>Showing @overview.Nodes.Count of @overview.TargetCount</span> }
@@ -99,51 +141,23 @@
                     <div><dt>Run as</dt><dd>@RunAsLabel(overview.RunAsMode)</dd></div>
                 </dl>
 
-                @if (overview.Inputs.Count > 0)
-                {
-                    <section class="job-view-section" aria-labelledby="job-inputs-heading">
-                        <h2 id="job-inputs-heading">Job inputs</h2>
-                        <div class="job-view-table"><table>
-                            <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Default</th><th scope="col">Description</th></tr></thead>
-                            <tbody>
-                                @foreach (var input in overview.Inputs)
-                                {
-                                    <tr><th scope="row">@input.Name</th><td>@input.Type @(input.Required ? "· Required" : "· Optional")</td>
-                                        <td>@InputDefault(input)</td><td>@(input.Description ?? "—")</td></tr>
-                                }
-                            </tbody>
-                        </table></div>
-                    </section>
-                }
-                <details class="job-view-section job-view-steps" open>
-                    <summary>Workflow definition</summary>
-                    @if (overview.Steps.Count == 0) { <p>No steps configured.</p> }
-                    <ol>
-                        @foreach (var step in overview.Steps)
-                        {
-                            <li value="@step.Ordinal">
-                                <div><span>@step.Ordinal. @StepLabel(step)</span><span class="job-view-secondary">@StepRuntime(step)</span></div>
-                                <span class="job-view-secondary">@StepScope(step)@(!step.Enabled ? " · Disabled" : null)</span>
-                            </li>
-                        }
-                    </ol>
-                </details>
             </section>
-        </MudPaper>
-
-        <MudPaper Class="job-view-card job-view-executions" Outlined="true" Elevation="0">
-            <MudTabs ActivePanelIndex="_tab" ActivePanelIndexChanged="SelectTabAsync" Elevation="0">
-                <MudTabPanel Text="Stats">
-                    <JobViewStats JobId="job.Id" Stats="_stats" Failed="_statsFailed" />
-                </MudTabPanel>
-                <MudTabPanel Text="Activity">
-                    @if (_tab == 1)
+            @if (!string.IsNullOrWhiteSpace(job.DetailedDescriptionMarkdown) || IsMultiline(job.Description))
+            {
+                <section class="job-view-docs" aria-label="Job documentation">
+                    <h2>Documentation</h2>
+                    @if (!string.IsNullOrWhiteSpace(job.DetailedDescriptionMarkdown))
                     {
-                        <JobViewActivity @key="job.Id" JobId="job.Id" TenantId="job.TenantId" />
+                        <JobDocumentation MarkdownText="@job.DetailedDescriptionMarkdown" />
                     }
-                </MudTabPanel>
-            </MudTabs>
-        </MudPaper>
+                    @if (IsMultiline(job.Description))
+                    {
+                        <p class="job-view-original-description">@job.Description</p>
+                    }
+                </section>
+            }
+            </div>
+        </div>
     }
 </main>
 

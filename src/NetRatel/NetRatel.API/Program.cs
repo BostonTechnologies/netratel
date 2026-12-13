@@ -4,6 +4,7 @@ using NetRatel.API.Endpoints.Auth;
 using NetRatel.Infrastructure.Netclaw;
 using NetRatel.API.Services.Monitoring;
 using NetRatel.API.Services.Sensors;
+using NetRatel.API.Services.ClusterOperations;
 using NetRatel.API.Endpoints.Monitoring;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -940,6 +941,15 @@ builder.Services.AddHostedService<GlobalSearchQueryWarmupService>();
 builder.Services.AddNetRatelApplication();
 builder.Services.AddNetRatelInfrastructure(builder.Configuration);
 builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryService>();
+var inventoryLimits = builder.Configuration.GetSection("SoftwareInventory").Get<InventoryLimits>() ?? new();
+var poolSize = new Npgsql.NpgsqlConnectionStringBuilder(NetRatelDatabaseConfigurationResolver.Resolve(builder.Configuration).ConnectionString).MaxPoolSize;
+inventoryLimits = inventoryLimits.Budget(poolSize);
+builder.Services.AddSingleton(inventoryLimits);
+builder.Services.AddSingleton<InventoryPipeline>();
+builder.Services.AddHostedService<InventoryFinalizer>();
+builder.Services.AddSingleton<RuntimeSignals>();
+builder.Services.AddSingleton<ClusterMonitor>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<ClusterMonitor>());
 builder.Services.AddMonitoringFlowBridge();
 builder.Services.AddOptions<SensorRuntimeOptions>().BindConfiguration(SensorRuntimeOptions.SectionName).ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<SensorRuntimeOptions>, SensorRuntimeOptionsValidator>();
@@ -1072,6 +1082,15 @@ app.UseMiddleware<NetRatel.API.Middleware.PairingRequestBodyLimitMiddleware>();
 
 app.MapApiEndpoints();
 app.MapClientUpdateActivityEndpoints();
+app.MapClusterOperations();
+var runtimeSignals = app.Services.GetRequiredService<RuntimeSignals>();
+app.Use(async (context, next) =>
+{
+    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+    await next(context);
+    if (context.Request.Path.StartsWithSegments("/api") && context.Response.ContentType?.StartsWith("text/event-stream", StringComparison.Ordinal) != true)
+        runtimeSignals.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, context.Response.StatusCode >= 500);
+});
 app.MapTaskExecutionStreamEndpoints();
 app.MapManagedOperationEndpoints();
 app.MapReadyBootstrapStatus(bootstrapDescriptor);

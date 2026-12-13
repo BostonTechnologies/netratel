@@ -159,7 +159,7 @@ public sealed class ClientsManagementResponsiveTests : IClassFixture<ClientsMana
             await page.GetByTestId("automation-settings-button").WaitForAsync(shellWait);
             Assert.Equal(3, await page.GetByRole(AriaRole.Tab).CountAsync());
             await page.GetByTestId("github-release-catalogue").WaitForAsync();
-            await page.GetByTestId("release-automation-settings").WaitForAsync();
+            await Assertions.Expect(page.GetByTestId("release-automation-settings")).ToHaveCountAsync(0);
             var initialImportPack = page.GetByTestId("github-release-name")
                 .GetByText(ExpectedGitHubReleases[0].Name, new() { Exact = true })
                 .Locator("xpath=ancestor::tr[1]")
@@ -186,7 +186,7 @@ public sealed class ClientsManagementResponsiveTests : IClassFixture<ClientsMana
 
             Assert.False(await page.EvaluateAsync<bool>("() => document.documentElement.scrollWidth > window.innerWidth"), $"{viewportName} management view has horizontal overflow.");
             await AssertReleaseRowContentReachableAsync(page, viewportName);
-            Assert.Equal(0, await page.Locator("[data-testid='release-automation-settings'] button").CountAsync());
+            await Assertions.Expect(page.GetByTestId("github-release-catalogue").GetByText("Preview retention")).ToHaveCountAsync(0);
 
             await page.GetByTestId("automation-settings-button").ClickAsync();
             await page.GetByTestId("automation-drawer").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
@@ -200,6 +200,13 @@ public sealed class ClientsManagementResponsiveTests : IClassFixture<ClientsMana
                 """);
             await AssertAutomationActionsReachableAsync(page, viewportName);
             await CaptureAutomationStateAsync(page, evidenceDirectory, viewportName, "open", width, height);
+            Assert.True(await page.GetByTestId("automation-drawer-content").EvaluateAsync<bool>("""
+                body => {
+                    const input = body.querySelector('.mud-select .mud-input');
+                    const switches = body.querySelector('.automation-switches');
+                    return switches.getBoundingClientRect().top - input.getBoundingClientRect().bottom < 50;
+                }
+                """), "The check frequency and download options should stay together.");
             await page.GetByTestId("close-automation-settings").FocusAsync();
             await page.Keyboard.PressAsync("Tab");
             Assert.True(
@@ -281,10 +288,11 @@ public sealed class ClientsManagementResponsiveTests : IClassFixture<ClientsMana
                 """
                 () => {
                     const drawer = document.querySelector("[data-testid='automation-drawer']")?.closest("aside");
-                    if (!drawer) return false;
-                    const animations = drawer.getAnimations();
-                    return drawer.getBoundingClientRect().left >= window.innerWidth &&
-                        animations.every(animation => animation.playState !== "running" && !animation.pending);
+                    if (!drawer) return !document.querySelector("[data-testid='automation-drawer']");
+                    const bounds = drawer.getBoundingClientRect();
+                    return drawer.classList.contains("mud-drawer--closed") &&
+                        (bounds.left >= document.documentElement.clientWidth - 1 || bounds.width === 0 || getComputedStyle(drawer).visibility === "hidden") &&
+                        drawer.getAnimations().every(animation => animation.playState !== "running" && !animation.pending);
                 }
                 """,
                 null,
@@ -1597,6 +1605,7 @@ public sealed class ClientsManagementBrowserFixture : IAsyncLifetime
 [Route("/scriptlibrary")]
 [Route("/tasks/new")]
 [Route("/notifications")]
+[Route("/settings/cluster")]
 [Route("/jobs")]
 [Route("/jobs/42")]
 [Route("/requests")]
@@ -1762,6 +1771,7 @@ internal sealed class ClientsManagementFixtureHost : IAsyncDisposable
         application.MapGet("/js/theme-preference.js", () => Results.File(ResolveWebAsset("wwwroot/js/theme-preference.js"), "text/javascript"));
         application.MapGet("/js/global-search-hotkeys.js", () => Results.File(ResolveWebAsset("wwwroot/js/global-search-hotkeys.js"), "text/javascript"));
         application.MapGet("/js/flows-editor.js", () => Results.File(ResolveWebAsset("wwwroot/js/flows-editor.js"), "text/javascript"));
+        application.MapGet("/js/cluster-visibility.js", () => Results.File(ResolveWebAsset("wwwroot/js/cluster-visibility.js"), "text/javascript"));
         application.MapGet("/js/operator-time.js", () => Results.File(ResolveWebAsset("wwwroot/js/operator-time.js"), "text/javascript"));
         application.MapGet("/js/client-services-focus.js", () => Results.File(ResolveWebAsset("wwwroot/js/client-services-focus.js"), "text/javascript"));
         application.UseStaticFiles(new StaticFileOptions { FileProvider = ResolveStaticAssetProvider() });
@@ -2370,6 +2380,8 @@ internal sealed class ClientDirectoryFixtureData
 
     public HttpResponseMessage Respond(HttpRequestMessage request)
     {
+        if (request.RequestUri?.AbsolutePath == "/api/v2/software-inventory/tenants")
+            return new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(new { items = Array.Empty<object>(), total = 0, page = 0, pageSize = 26 }) };
         if (request.RequestUri?.AbsolutePath == "/api/v2/client-presence")
         {
             ClientDirectoryFixtureMode mode;

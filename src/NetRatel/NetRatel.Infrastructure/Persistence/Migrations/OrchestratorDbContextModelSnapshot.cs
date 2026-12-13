@@ -8713,6 +8713,12 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("CollectionId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("AvailableAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<bool>("Complete")
                         .HasColumnType("boolean");
 
@@ -8726,16 +8732,25 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("LeaseId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Os")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset?>("QueuedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("ReceivedChunks")
                         .HasColumnType("integer");
 
                     b.Property<DateTimeOffset>("RequestedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("StagedBytes")
+                        .HasColumnType("bigint");
 
                     b.Property<DateTimeOffset?>("StartedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -8749,6 +8764,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("TenantId", "AgentId", "CollectionId");
+
+                    b.HasIndex("Status", "AvailableAtUtc", "TenantId")
+                        .HasFilter("\"Status\" IN ('Pending','Collecting','Queued','Finalizing')");
 
                     b.HasIndex("TenantId", "AgentId", "RequestedAtUtc");
 

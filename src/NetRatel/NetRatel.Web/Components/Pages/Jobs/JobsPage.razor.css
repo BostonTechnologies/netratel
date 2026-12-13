@@ -95,3 +95,29 @@
 .jobs-console ::deep .jobs-runs-table .mud-icon-button { padding:3px; }
 .jobs-run-tenant { color:var(--mud-palette-text-secondary); font-size:.75rem; }
 @media(pointer:coarse) { .jobs-console ::deep .jobs-runs-table .mud-icon-button { min-height:44px; min-width:44px; } }
+
+.jobs-console ::deep .jobs-panel { padding: 0 14px 14px !important; border-radius: 9px; }
+.jobs-filters { padding-top: 4px; }
+.jobs-tree { border: 0; padding: 0; }
+.jobs-tree ::deep .jobs-branch-toggle { background: var(--mud-palette-action-default-hover); min-height: 34px; font-weight: 600; margin-block: 3px; }
+.jobs-tree ::deep .jobs-branch-children { border-inline-start: 1px solid var(--mud-palette-divider); margin-inline-start: 12px; }
+.jobs-definition { min-height: 38px; border-bottom: 1px solid var(--mud-palette-divider); border-radius: 0; }
+.jobs-definition:focus-within { background: var(--mud-palette-action-default-hover); }
+.jobs-definition-name { font-weight: 600; }
+.jobs-schedule { display: none; color: var(--mud-palette-text-secondary); font-size: .78rem; }
+@media (min-width: 960px) {
+    .jobs-definition { grid-template-columns: auto minmax(0, 1fr) 9rem minmax(10rem,auto); }
+    .jobs-schedule { display: flex; align-items: center; gap: .4rem; }
+    .jobs-row-actions { justify-content: end; }
+    .jobs-definition-link { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+}
+@media (pointer: fine) { .jobs-definition ::deep .mud-icon-button { width: 32px; height: 32px; } }
+
+.jobs-snapshot, .jobs-snapshot span { display: flex; align-items: center; gap: 8px; }
+.jobs-snapshot { margin-inline-end: 1.25rem; }
+@media (max-width: 1060px) { .jobs-snapshot { display: none; } }
+.jobs-snapshot { color: var(--mud-palette-text-secondary); font-size: .8rem; gap: .5rem 1rem; font-variant-numeric: tabular-nums; }
+.jobs-snapshot span { gap: .35rem; }
+.jobs-snapshot b { color: var(--mud-palette-text-primary); }
+.jobs-snapshot ::deep svg { font-size: 1rem; }
+.jobs-attention ::deep svg { color: var(--mud-palette-warning); }

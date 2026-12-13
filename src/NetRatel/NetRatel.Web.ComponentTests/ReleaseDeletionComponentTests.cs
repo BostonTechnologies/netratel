@@ -59,9 +59,10 @@ public sealed class ReleaseDeletionComponentTests : AsyncBunitContext
         var cut = Render<ClientsMgmt>();
         cut.WaitForAssertion(() => cut.FindAll("[data-testid=github-release-name]").Should().HaveCount(20));
         var pager = cut.FindComponent<ClientManagementPager>();
-        cut.Find("details[data-testid=release-automation-settings]").HasAttribute("open").Should().BeFalse();
+        cut.FindAll("details[data-testid=release-automation-settings]").Should().BeEmpty();
+        cut.Find("[data-testid=retention-settings-button]").Should().NotBeNull();
         await cut.InvokeAsync(() => cut.Find("[data-testid=release-details-toggle]").Click());
-        await cut.InvokeAsync(() => cut.FindAll("button").Single(x => x.TextContent.Trim() == "Select local versions on this page").Click());
+        await cut.InvokeAsync(() => cut.Find("button[aria-label='Select local versions on this page']").Click());
         await pager.InvokeAsync(() => pager.Instance.PageChanged.InvokeAsync(1));
         cut.WaitForAssertion(() =>
         {
@@ -131,7 +132,7 @@ public sealed class ReleaseDeletionComponentTests : AsyncBunitContext
         var dialogs = Render<MudDialogProvider>();
         var cut = Render<ClientsMgmt>();
         cut.WaitForAssertion(() => cut.FindAll("[data-testid=github-release-name]").Should().HaveCount(2));
-        await cut.InvokeAsync(() => cut.FindAll("button").Single(x => x.TextContent.Trim() == "Select local versions on this page").Click());
+        await cut.InvokeAsync(() => cut.Find("button[aria-label='Select local versions on this page']").Click());
         await cut.InvokeAsync(() => cut.Find("button[aria-label='Preview purge of selected local versions']").Click());
         dialogs.WaitForAssertion(() => dialogs.Markup.Should().Contain("1 eligible").And.Contain("1 blocked"));
         await dialogs.InvokeAsync(() => dialogs.Find("[data-testid=confirm-local-purge]").Click());

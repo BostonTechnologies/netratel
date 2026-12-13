@@ -253,6 +253,7 @@ message PresenceAuthRenewed {
 }
 
 message HeartbeatAccepted {
+  bool software_inventory_pending = 7;
   bool duplicate = 1;
   google.protobuf.Timestamp received_at_utc = 2;
   string presence_authority = 3;

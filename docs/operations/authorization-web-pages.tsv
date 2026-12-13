@@ -44,3 +44,4 @@ Route	Page	Router gate	Page attribute	Data authority
 /tenants/{TenantId:int}/agents	Components/Pages/Tenants/TenantAgentsPage.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Current API or protocol authorization
 /tenants/{TenantId:int}/enrollment	Components/Pages/Tenants/TenantEnrollmentCodes.razor	Signed-in route view	Microsoft.AspNetCore.Authorization.Authorize	Current API or protocol authorization
 /terminal/{SessionId}	Components/Pages/Terminal/Terminal.razor	Signed-in route view		Current API or protocol authorization
+/settings/cluster	Components/Pages/Settings/ClusterOperations.razor	Signed-in route view	Authorize	Interactive instance administrator, revalidated by API on every frame

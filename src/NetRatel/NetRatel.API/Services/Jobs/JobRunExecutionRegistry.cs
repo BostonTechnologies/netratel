@@ -19,6 +19,7 @@ public sealed class JobRunExecutionRegistry
         return new JobRunExecutionLease(this, runId, cts);
     }
 
+    internal int ActiveCount => _activeRuns.Count;
     public bool IsActive(ulong runId) => _activeRuns.ContainsKey(runId);
 
     public bool Cancel(ulong runId)

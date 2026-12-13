@@ -34,8 +34,8 @@ public partial class SoftwareInventoryPanel
     private DateTimeOffset _lastProgress = DateTimeOffset.UtcNow;
     private Task? _poll;
     private static readonly string[] Sources = ["registry", "appx", "dpkg", "rpm", "pacman", "snap", "flatpak"];
-    private static readonly string[] Statuses = ["fresh", "stale", "Pending", "Collecting", "Complete", "Partial", "Error"];
-    private bool ActiveScan => _status?.LatestScan?.Status is "Pending" or "Collecting";
+    private static readonly string[] Statuses = ["fresh", "stale", "Pending", "Collecting", "Queued", "Finalizing", "Complete", "Partial", "Error"];
+    private bool ActiveScan => _status?.LatestScan?.Status is "Pending" or "Collecting" or "Queued" or "Finalizing";
     private bool Stalled => _status?.LatestScan?.Status == "Collecting" && DateTimeOffset.UtcNow - _lastProgress >= TimeSpan.FromMinutes(1);
     private bool HasFilters => new[] { _search, _name, _version, _publisher, _os, _source, _filterStatus }.Any(text => !string.IsNullOrWhiteSpace(text)) || _selectedClient is not null;
     private bool SoftwareView => _view is "installations" or "aggregate";
@@ -48,12 +48,12 @@ public partial class SoftwareInventoryPanel
     private static string ClientLabel(Guid id, string? label) => !string.IsNullOrWhiteSpace(label) && !Guid.TryParse(label, out _) ? label : "Client-" + id.ToString("N")[..8];
     private static string StatusLabel(string status) => status switch
     {
-        "NeverScanned" => "Never scanned", "Pending" => "Queued", "Collecting" => "Receiving inventory",
+        "NeverScanned" => "Never scanned", "Pending" => "Awaiting client", "Queued" => "Queued for processing", "Collecting" => "Receiving inventory",
         "Complete" => "Complete", "Partial" => "Incomplete scan", "Error" => "Needs attention", _ => status
     };
     private static Color StatusColor(string status) => status switch
     {
-        "Complete" => Color.Success, "Pending" or "Collecting" => Color.Info,
+        "Complete" => Color.Success, "Pending" or "Collecting" or "Queued" or "Finalizing" => Color.Info,
         "Error" or "Partial" => Color.Warning, _ => Color.Default
     };
     private static string ErrorLabel(string error) => error switch
@@ -281,7 +281,7 @@ public partial class SoftwareInventoryPanel
                     {
                         if (token.IsCancellationRequested) return;
                         var completed = status.LastSuccessfulScanUtc != _status?.LastSuccessfulScanUtc;
-                        var terminal = ActiveScan && status.LatestScan?.Status is not ("Pending" or "Collecting");
+                        var terminal = ActiveScan && status.LatestScan?.Status is not ("Pending" or "Collecting" or "Queued" or "Finalizing");
                         UpdateStatus(status);
                         if (completed || terminal) await LoadAsync(token);
                         StateHasChanged();
