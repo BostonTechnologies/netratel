@@ -44,6 +44,30 @@ public sealed class SoftwareInventoryPostgresTests(PostgreSqlPersistenceFixture 
             foreach (var chunk in SoftwareInventoryWire.Encode(work.CollectionId!.Value, new(packages, true, "linux", []), DateTimeOffset.UtcNow))
                 (await service.UploadAsync(tenant, agent, chunk, default)).Accepted.Should().BeTrue();
         }
+        // A second tenant must get a turn even while the first has a backlog.
+        var previousTenant = 0;
+        for (var i = 0; i < 3; i++)
+        {
+            await using var worker = Open();
+            var queue = new SoftwareInventoryService(worker, TimeProvider.System);
+            var claim = await queue.ClaimAsync(previousTenant, default);
+            claim.Should().NotBeNull();
+            claim!.TenantId.Should().Be(i == 1 ? 8 : 7);
+            previousTenant = claim.TenantId;
+            (await queue.FinishAsync(claim!, default)).Should().BeTrue();
+        }
+        // Hold an exclusive row lock on another connection. Idle discovery must
+        // read the committed snapshot and return without waiting for a writer.
+        await using (var writer = Open())
+        await using (var tx = await writer.Database.BeginTransactionAsync())
+        await using (var reader = Open())
+        {
+            await writer.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Agents\" WHERE \"Id\"={first} FOR UPDATE");
+            var idle = await new SoftwareInventoryService(reader, TimeProvider.System).WorkAsync(7, first, default);
+            idle.CollectionId.Should().BeNull();
+            idle.PollAfterSeconds.Should().BeGreaterThanOrEqualTo(60);
+            reader.Database.CurrentTransaction.Should().BeNull();
+        }
         await using (var db = Open())
         {
             var service = new SoftwareInventoryService(db, TimeProvider.System);
@@ -74,6 +98,68 @@ public sealed class SoftwareInventoryPostgresTests(PostgreSqlPersistenceFixture 
             (await service.ChangesAsync(7, first, 0, 50, default)).Items.Should().OnlyContain(item => item.Client == "linux-example");
             (await service.SummaryAsync(999, default)).Clients.Should().Be(0);
         }
+    }
+
+    [Fact]
+    public async Task Pool_pressure_throttles_work_and_reopens_after_relief()
+    {
+        var limits = new InventoryLimits().Budget(8);
+        (limits.Workers + limits.RequestSlots + 1).Should().BeLessThanOrEqualTo(6);
+        using var pipeline = new InventoryPipeline(limits);
+        pipeline.Observe(97, 2, 7, 8, 1);
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        var busy = await pipeline.AdmitAsync(context, true, () =>
+            pipeline.AdmitAsync(context, false, () => throw new InvalidOperationException("unexpected admission")));
+        ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)busy).StatusCode.Should().Be(429);
+        context.Response.Headers.RetryAfter.ToString().Should().Be("5");
+        pipeline.Observe(97, 2, 1, 8, 0);
+        var ok = await pipeline.AdmitAsync(context, true, () =>
+            pipeline.AdmitAsync(context, false, () => Task.FromResult(Microsoft.AspNetCore.Http.Results.Ok())));
+        ((Microsoft.AspNetCore.Http.IStatusCodeHttpResult)ok).StatusCode.Should().Be(200);
+    }
+
+    [Fact]
+    public async Task Admission_rejects_excess_without_ack_and_accepts_after_drain()
+    {
+        var connection = await fixture.CreateDatabaseAsync();
+        OrchestratorDbContext Open() => new(new DbContextOptionsBuilder<OrchestratorDbContext>().UseNpgsql(connection).Options);
+        var agents = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        using var pipeline = new InventoryPipeline(new InventoryLimits { QueueCapacity = 1, TenantCapacity = 1 });
+        SoftwareInventoryService Service(OrchestratorDbContext db) => new(db, TimeProvider.System, pipeline);
+        await using (var db = Open())
+        {
+            await db.Database.MigrateAsync();
+            db.Add(new Tenant { Id = 8, Name = "Example" });
+            db.AddRange(agents.Select(id => new Agent { Id = id, TenantId = 8, Name = id.ToString() }));
+            await db.SaveChangesAsync();
+        }
+
+        async Task<SoftwareChunkUpload> Work(Guid agent)
+        {
+            await using var db = Open();
+            var id = (await Service(db).WorkAsync(8, agent, default)).CollectionId!.Value;
+            return SoftwareInventoryWire.Encode(id, new([new("Tool", "1", "Example", "x64", "one", "rpm")], true, "linux", []),
+                DateTimeOffset.UtcNow).Single();
+        }
+        async Task<SoftwareChunkAcknowledgement> Upload(Guid agent, SoftwareChunkUpload chunk)
+        {
+            await using var db = Open();
+            return await Service(db).UploadAsync(8, agent, chunk, default);
+        }
+
+        var first = await Work(agents[0]);
+        var second = await Work(agents[1]);
+        (await Upload(agents[0], first)).Accepted.Should().BeTrue();
+        await Assert.ThrowsAsync<InventoryBusyException>(() => Upload(agents[1], second));
+        (await Upload(agents[0], first)).Accepted.Should().BeTrue();
+        await using (var db = Open())
+        {
+            var service = Service(db);
+            (await service.StatusAsync(8, agents[1], default)).LatestScan!.ReceivedChunks.Should().Be(0);
+            var claim = await service.ClaimAsync(0, default);
+            (await service.FinishAsync(claim!, default)).Should().BeTrue();
+        }
+        (await Upload(agents[1], second)).Status.Should().Be("Queued");
     }
 
     [Fact]
@@ -119,7 +205,22 @@ public sealed class SoftwareInventoryPostgresTests(PostgreSqlPersistenceFixture 
         (await Upload(chunks[1])).Accepted.Should().BeTrue();
         var final = await Upload(chunks[2]);
         final.Accepted.Should().BeTrue();
-        final.Status.Should().Be("Complete");
+        final.Status.Should().Be("Queued");
+        (await Upload(chunks[2])).Status.Should().Be("Queued");
+        await using (var worker = Open())
+        {
+            var queue = new SoftwareInventoryService(worker, TimeProvider.System);
+            var claim = (await queue.ClaimAsync(0, default))!;
+            await using var peer = Open();
+            var other = new SoftwareInventoryService(peer, TimeProvider.System);
+            (await other.ClaimAsync(0, default)).Should().BeNull();
+            await peer.Set<SoftwareInventoryScanRecord>().Where(s => s.CollectionId == collection)
+                .ExecuteUpdateAsync(update => update.SetProperty(s => s.AvailableAtUtc, DateTimeOffset.UtcNow.AddMinutes(-1)));
+            var replacement = (await other.ClaimAsync(0, default))!;
+            (await queue.FinishAsync(claim, default)).Should().BeFalse();
+            (await other.FinishAsync(replacement, default)).Should().BeTrue();
+            (await peer.Set<SoftwareInventoryScanRecord>().AsNoTracking().SingleAsync()).Status.Should().Be("Complete");
+        }
         (await Upload(chunks[0])).Status.Should().Be("Complete");
         await using (var db = Open())
         {

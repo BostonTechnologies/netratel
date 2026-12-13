@@ -60,7 +60,10 @@ public sealed record SoftwareScanDto(Guid CollectionId, string Status, DateTimeO
     DateTimeOffset? StartedAtUtc = null);
 public sealed record SoftwareInventoryStatus(int TenantId, Guid AgentId, DateTimeOffset? LastSuccessfulScanUtc,
     DateTimeOffset? NextDueUtc, SoftwareScanDto? LatestScan, SoftwareInventoryPolicy Policy, bool CanRefresh = false);
-public sealed record SoftwareScanWork(SoftwareInventoryPolicy Policy, Guid? CollectionId, DateTimeOffset? NextDueUtc);
+public sealed record SoftwareScanWork(SoftwareInventoryPolicy Policy, Guid? CollectionId, DateTimeOffset? NextDueUtc)
+{
+    public int PollAfterSeconds { get; init; } = 120;
+}
 public sealed record SoftwareRefreshRequest(bool Force = true);
 public sealed record SoftwareChunkUpload(Guid CollectionId, int Index, int Count, bool Complete,
     string Os, DateTimeOffset DetectedAtUtc, IReadOnlyList<string> Errors, string Payload);
@@ -84,7 +87,7 @@ public sealed record SoftwareInventoryQuery(int Page = 0, int PageSize = 50, str
         if (Page < 0 || Page > 100_000 || PageSize < 1 || PageSize > 100 || AgentId == Guid.Empty ||
             new[] { Search, Name, Version, Publisher, Os, Source, Status }.Any(value => value is { Length: > 256 } || value?.Any(char.IsControl) == true) ||
             Sort is not ("name" or "version" or "publisher" or "source" or "client" or "detected") ||
-            Status is not (null or "fresh" or "stale" or "Pending" or "Collecting" or "Complete" or "Partial" or "Error"))
+            Status is not (null or "fresh" or "stale" or "Pending" or "Collecting" or "Queued" or "Finalizing" or "Complete" or "Partial" or "Error"))
             throw new ArgumentException("Invalid inventory filters or pagination (pageSize 1–100).");
     }
 }

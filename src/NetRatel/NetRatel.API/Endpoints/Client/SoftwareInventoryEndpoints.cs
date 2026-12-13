@@ -51,8 +51,10 @@ public static class SoftwareInventoryEndpoints
         clients.MapGet("/changes", ClientChangesAsync).RequireAuthorization("TelemetryReader");
         clients.MapPost("/refresh", RefreshAsync).RequireAuthorization("ClientManager");
         var agent = app.MapGroup("/api/v2/agent/software-inventory").WithTags("Agent Software Inventory").RequireAuthorization("AgentGatewayAccess");
-        agent.MapPost("/work", WorkAsync);
-        agent.MapPost("/chunks", UploadAsync).WithMetadata(new RequestSizeLimitAttribute(3 * 1024 * 1024));
+        agent.MapPost("/work", WorkAsync).AddEndpointFilter(Admission).Produces<SoftwareScanWork>().Produces(403).ProducesProblem(429).ProducesProblem(503);
+        agent.MapPost("/chunks", UploadAsync).AddEndpointFilter(Admission).Produces<SoftwareChunkAcknowledgement>()
+            .ProducesProblem(400).Produces(403).Produces<SoftwareChunkAcknowledgement>(409).ProducesProblem(429).ProducesProblem(503)
+            .WithMetadata(new RequestSizeLimitAttribute(3 * 1024 * 1024));
         return app;
     }
 
@@ -138,6 +140,15 @@ public static class SoftwareInventoryEndpoints
     }
 
     private static bool StartsWithAnyFormulaCharacter(this string value) => value.Length > 0 && value[0] is '=' or '+' or '-' or '@';
+
+    private static async ValueTask<object?> Admission(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var http = context.HttpContext;
+        var pipeline = http.RequestServices.GetService<InventoryPipeline>();
+        if (pipeline is null) return await next(context);
+        return await pipeline.AdmitAsync(http, http.Request.Path.Value!.TrimEnd('/').EndsWith("/work", StringComparison.OrdinalIgnoreCase),
+            async () => (IResult)(await next(context))!);
+    }
 
     private static async Task<IResult> WorkAsync(HttpContext http, OrchestratorDbContext db, SoftwareInventoryService service, CancellationToken ct)
     {

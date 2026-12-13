@@ -2,7 +2,7 @@
 
 Software Inventory collects installed package metadata on Windows and Linux. Open
 the **Software Inventory** action on a `/clients` card for a reusable full-screen
-client view, or use **Estate → Software Inventory** for tenant-wide asset
+client view, or use **Fleet → Installed Software** for tenant-wide asset
 intelligence. Every query selects one authorized tenant.
 
 The estate overview shows inventoried devices, distinct software products,
@@ -36,9 +36,15 @@ The default tenant policy is enabled, every seven days. The **Software Inventory
 tab beside **Auto Update** in tenant settings changes the interval in hours,
 days, weeks or calendar months. The minimum is one hour, the maximum is one year
 (52 weeks or 12 months). Stable positive jitter adds up to 10% to the interval.
-Healthy agents check for work every 5–7 seconds; transport failures back off to
-20–29 seconds. Polling does not itself cause collection: the server issues work
-only when due or explicitly requested. There are no client-level overrides.
+Updated agents spread startup over 0.3–8 seconds. Idle discovery uses a
+server-directed interval of up to 180 seconds with 20% jitter and a shorter
+interval near the due time. A bounded set of pending requests is refreshed every
+five seconds on each API. A hint on the next authenticated heartbeat (normally
+15 seconds) wakes the client early. Missing hints fall back to durable
+discovery. Errors back off exponentially with jitter and honor Retry-After.
+Older clients keep their existing cadence. Both use the same server-side
+read-only discovery query, which includes the current policy on each request.
+Only due work takes the agent lock for a second check and claim.
 Disabling scheduling still permits an explicit authorized refresh.
 
 Opening a client dialog loads the saved snapshot independently of scan status and
@@ -54,7 +60,8 @@ state from an empty filtered result, shows received-chunk progress, and updates
 automatically when the complete snapshot is committed. A minute without new
 chunks displays a stalled-progress explanation instead of an endless animation.
 Pending means queued for the client; Collecting means it accepted work. Offline
-queued requests remain durable. Complete, Partial and Error are terminal states.
+queued requests remain durable. Queued means all chunks are committed.
+Finalizing means a worker owns a lease. Complete, Partial and Error are terminal states.
 Transient status failures reconnect automatically without clearing saved rows.
 
 Agent collection has an overall two-minute cancellation deadline and individual
@@ -62,7 +69,7 @@ HTTP requests have a 30-second deadline. A collection accepted by the client has
 a five-minute server deadline; the next scheduled retry is an hour later while
 scheduling is enabled. Explicit **Retry scan** can start a new attempt without
 waiting for that retry interval. Status reads report an elapsed deadline without
-scheduling work or changing inventory; the next agent write or explicit refresh
+scheduling work or changing inventory; a maintenance sweep, agent write or explicit refresh
 persists the terminal state under the agent lock. Partial failures also retry
 after an hour while scheduling is enabled.
 
@@ -213,11 +220,12 @@ inventory-capable agent connects. Missing tenant policy rows use the seven-day
 enabled default. Keep the migration when rolling application binaries back;
 removing it deletes inventory and change history.
 
-The chunk-precision fix requires the updated API; it does not rewrite existing
-agent outboxes or require a schema migration. The responsive workspace requires
-the updated Web application. Shorter discovery cadence and collection deadlines
-require the updated native agent. Merging source alone does not update a running
-installation.
+Apply `QueueSoftwareInventory` before starting the new API. It adds queue
+fields and accounts for already staged chunks. Upgrade API replicas together
+before Web and clients. Avoid submitting manual refreshes through older APIs
+during the change. Before reverting binaries, drain Queued and Finalizing work
+with a current worker. Older APIs cannot finish durable claims. Keep the
+additive schema, replay hashes and client outboxes intact.
 
 Focused automated coverage exercises collectors, chunk boundaries/replay,
 reconciliation, cache/cadence, tenant authorization, PostgreSQL migration/query
@@ -228,3 +236,97 @@ acceptance, offline process-restart delivery, and deployment smoke remain
 owner-run checks. During owner acceptance, verify a first scan completes, cached
 rows are visible during refresh, complete snapshots update without reopening,
 client names are readable and a failed attempt preserves the previous snapshot.
+
+## Capacity and recovery
+
+A chunk acknowledgement means the payload or its matching replay hash was
+committed. The last acknowledgement makes finalization durable in that same
+transaction. Workers rotate through tenants, claim one row with
+`FOR UPDATE SKIP LOCKED` and fence publication by lease ID and latest scan.
+The two-minute lease permits another API to recover abandoned work. After five
+unsuccessful leases the next claim records a terminal error. Reconciliation
+deduplicates identities, writes changes and replaces installations in one
+PostgreSQL transaction. Partial or superseded scans leave installations intact.
+An interrupted upload expires five minutes after collection started.
+
+These are deployment-wide API settings. Apply them consistently to each API.
+The tenant scheduling policy still controls collection frequency.
+
+| Environment variable | Default | Scope |
+| --- | ---: | --- |
+| `SoftwareInventory__Workers` | 2 | Active finalizers per replica, 1–8 |
+| `SoftwareInventory__RequestSlots` | 8 | Concurrent discovery and upload handlers per replica, 1–64 |
+| `SoftwareInventory__QueueCapacity` | 2048 | Shared scans with staged data |
+| `SoftwareInventory__TenantCapacity` | 512 | Staged scans per tenant |
+| `SoftwareInventory__QueueBytes` | 2147483648 | Shared normalized staging bytes |
+| `SoftwareInventory__TenantBytes` | 536870912 | Normalized staging bytes per tenant |
+| `SoftwareInventory__ScanBytes` | 67108864 | Normalized staging bytes per scan |
+
+The expanded wire limit and the normalized staging limit both apply. Size the
+per-scan ceiling for the largest expected fleet image. Replay of committed
+chunks remains possible when the queue is full. Clients receive 429 for busy
+admission or full staging and 503 for transient database pressure, with a
+five-second Retry-After. Repeated failures keep the outbox for replay. An
+oversized scan needs operator attention and a new scan after expiry.
+
+### Connection budget
+
+Use **Settings → Cluster** to compare server-wide sessions with the selected
+replica's Npgsql pools. PostgreSQL 53300 indicates connection exhaustion. It
+does not identify which component caused it. Record other clients, migration
+and maintenance windows, server reservations, pool count per process and
+overlapping deployments. Measure latency and lock waits during enrollment
+bursts before raising concurrency.
+
+For example, on a 100-slot server with three reserved slots, allow 17 for
+non-API clients and 16 for operational headroom. With two APIs and one
+shared pool per API, budget at most 32 connections per pool. With three APIs,
+budget 21. Include all distinct data sources and any overlap during replacement.
+Set `Maximum Pool Size` in the deployment's Npgsql connection string according
+to that budget. The inventory handlers, workers and maintenance task together
+use up to 11 concurrent database sessions per API with default settings. The API reduces these limits
+when the configured Npgsql maximum would otherwise leave less than a quarter
+free, subject to one request, one worker and a maintenance slot. Avoid pools
+smaller than four. Observed server slots and replica count can further reduce
+admission. At 85% observed pool utilization or with checkout waiters, only one
+inventory handler is admitted until pressure eases. Leave
+additional room for authentication, gateway traffic, telemetry, jobs and other
+background work. These limits do not provide a hard reservation across other
+pool users. Reduce inventory slots first if control-plane latency or pool waits
+rise. No extra proxy is required.
+
+### Reproducing the load test
+
+Use a disposable Linux development machine. Install the .NET SDK specified in
+`global.json` from [Microsoft](https://dotnet.microsoft.com/download) and
+[Docker Engine](https://docs.docker.com/engine/install/). Start Docker. From
+a Bash terminal in the source checkout, run the following with a test account
+that can start containers. The harness creates a private PostgreSQL instance
+and local API host. It accepts no live deployment URL.
+
+```bash
+project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj
+dotnet build "$project"
+INVENTORY_AGENTS=100 INVENTORY_PACKAGES=110 INVENTORY_ROUNDS=3 \
+INVENTORY_CONCURRENCY=8 INVENTORY_RECEIPT="$PWD/receipt.json" \
+dotnet test --project "$project" --no-build --filter-class InventoryCapacityTests
+```
+
+Start with 100 agents. Repeat with 1,000, 2,000 and 5,000 and separate receipts.
+Use 1–2,000 packages, 1–100 idle rounds and 1–128 concurrent senders. The
+harness uses ten tenants, alternating Linux and Windows metadata, production
+bearer authentication, the real codec, reversed chunk order for a quarter of
+clients and one duplicate per scan. It asserts exact installation and change
+counts after drain. Compare claims, uploads and idle request p50/p95/p99,
+completion, staging, retries, CPU time and working set. Sampled peaks can miss
+short spikes. The manual probe requests up to 20
+refreshes, inspects the same hint used by the gateway after one 15-second
+heartbeat period and calls the authenticated work endpoint. This excludes
+the actual gRPC network hop. The process includes both the test driver and API. Database CPU,
+native collection, Web traffic, TLS and WAN latency need separate measurement.
+
+Use 250 ms p95 idle discovery and 30 seconds to discover a manual refresh for
+an online upgraded client on default heartbeat timing as initial targets.
+Investigate a sustained queue age above two minutes, saturation or pool waits.
+Validate against real tenant distribution, client versions, network delays
+and authentication traffic before committing to a fleet size.

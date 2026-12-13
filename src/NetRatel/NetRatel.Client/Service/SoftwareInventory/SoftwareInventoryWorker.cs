@@ -28,9 +28,15 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
         Directory.CreateDirectory(directory);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var path = Path.Combine(directory, "pending.json");
+        var failures = 0;
+        TimeSpan? retryAfter;
+        if (pollingInterval is null)
+            await Task.Delay(Random.Shared.Next(300, 8000), ct).ConfigureAwait(false);
         while (!ct.IsCancellationRequested)
         {
             var retry = false;
+            var idleSeconds = 120;
+            retryAfter = null;
             try
             {
                 if (File.Exists(path))
@@ -58,7 +64,7 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                         if (ack is null || !ack.Accepted || ack.CollectionId != chunk.CollectionId || ack.Index != chunk.Index)
                         { acknowledged = false; retry = true; break; }
                     }
-                    if (acknowledged) { File.Delete(path); continue; }
+                    if (acknowledged) { File.Delete(path); failures = 0; continue; }
                 }
                 else
                 {
@@ -66,6 +72,7 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                     using var response = await SendAsync(request).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
                     var work = await response.Content.ReadFromJsonAsync(SoftwareInventoryJsonContext.Default.SoftwareScanWork, cancellationToken: ct).ConfigureAwait(false);
+                    idleSeconds = Math.Clamp(work?.PollAfterSeconds ?? 120, 5, 300);
                     if (work?.CollectionId is { } id)
                     {
                         SoftwareCollection collection;
@@ -100,16 +107,29 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                 retry = true;
                 log("Software inventory delivery is pending; it will retry after reconnect or backoff (" + error.GetType().Name + ").");
             }
-            // Discovery never collects unless the server issues work. Keep healthy interactive discovery short,
-            // but back off transport/validation failures rather than retrying uploads at the interactive cadence.
-            await Task.Delay(pollingInterval ?? TimeSpan.FromSeconds(retry ? 20 + Random.Shared.Next(10) : 5 + Random.Shared.Next(3)), ct).ConfigureAwait(false);
+            if (pollingInterval is { } interval)
+                await Task.Delay(interval, ct).ConfigureAwait(false);
+            else if (retry)
+            {
+                failures = Math.Min(7, failures + 1);
+                var seconds = Math.Max(retryAfter?.TotalSeconds ?? 0, Math.Min(300, 2 << failures));
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(86400, seconds) + Random.Shared.NextDouble() * 4), ct).ConfigureAwait(false);
+            }
+            else
+            {
+                failures = 0;
+                await session.WaitForInventoryAsync(TimeSpan.FromSeconds(idleSeconds * (0.8 + Random.Shared.NextDouble() * .2)), ct).ConfigureAwait(false);
+            }
         }
 
         async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            return await http.SendAsync(message, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
+            var response = await http.SendAsync(message, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
+            var retryHeader = response.Headers.RetryAfter;
+            retryAfter = retryHeader?.Delta ?? (retryHeader?.Date - DateTimeOffset.UtcNow);
+            return response;
         }
 
         HttpRequestMessage Request(string route, SoftwareChunkUpload? upload)

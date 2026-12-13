@@ -389,6 +389,7 @@ public sealed class AgentGatewayPresenceClient(
                     throw new RpcException(new Status(StatusCode.FailedPrecondition, "Gateway returned an unsupported heartbeat authority token."));
                 }
                 diagnostics.AcknowledgeHeartbeat();
+                if (response.HeartbeatAccepted.SoftwareInventoryPending) session.SignalInventory();
                 lastHeartbeatAt = _timeProvider.GetTimestamp();
                 acknowledged(heartbeatTimeout);
                 var measured = _timeProvider.GetElapsedTime(started).TotalMilliseconds;
@@ -732,6 +733,18 @@ public sealed record GatewayPresenceSession(
 {
     // Record copies share credentials; credentials are not part of fence equality.
     private readonly SessionCredential _credential = new();
+    private readonly System.Threading.Channels.Channel<bool> _inventory =
+        System.Threading.Channels.Channel.CreateBounded<bool>(1);
+
+    internal void SignalInventory() => _inventory.Writer.TryWrite(true);
+
+    internal async Task WaitForInventoryAsync(TimeSpan delay, CancellationToken ct)
+    {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        idle.CancelAfter(delay);
+        try { await _inventory.Reader.ReadAsync(idle.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return; }
+    }
 
     /// <summary>Returns the latest server-confirmed credential for an isolated child reconnect.</summary>
     public string GetAccessToken(string fallback) => Volatile.Read(ref _credential.AccessToken) ?? fallback;

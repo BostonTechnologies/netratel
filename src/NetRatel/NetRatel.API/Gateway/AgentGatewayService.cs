@@ -22,7 +22,8 @@ public sealed class AgentGatewayService(
     IHostEnvironment environment,
     ILogger<AgentGatewayService> logger,
     AgentGatewayRenewalAuthenticator? renewalAuthenticator = null,
-    AgentGatewayAuthenticationLeaseRegistry? authenticationLeases = null)
+    AgentGatewayAuthenticationLeaseRegistry? authenticationLeases = null,
+    InventoryPipeline? inventory = null)
     : global::NetRatel.AgentGateway.Contracts.V1.AgentGateway.AgentGatewayBase
 {
     private const string Authority = "akka";
@@ -317,6 +318,7 @@ public sealed class AgentGatewayService(
 
                 var heartbeatAccepted = new HeartbeatAccepted
                 {
+                    SoftwareInventoryPending = inventory?.Pending(client.TenantId, client.AgentId) == true,
                     Duplicate = result.Disposition == PresenceMessageDisposition.Duplicate,
                     ReceivedAtUtc = Timestamp.FromDateTimeOffset(heartbeatReceivedAtUtc),
                     PresenceAuthority = responseAuthority
