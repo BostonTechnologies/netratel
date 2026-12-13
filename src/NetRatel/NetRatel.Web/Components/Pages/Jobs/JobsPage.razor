@@ -17,7 +17,22 @@
 
 <section class="jobs-console">
 <MudContainer MaxWidth="MaxWidth.False">
-    <h1 class="workspace-sr-only">Jobs</h1>
+    <header class="jobs-mast">
+        <h1><MudIcon Icon="@Icons.Material.Outlined.AccountTree" /> Jobs</h1>
+        @if (_workspaceTab != RunsTab && _jobPage is { Items.Count: > 0 } loaded && !_definitionsLoadFailed)
+        {
+            var scheduled = loaded.Items.Count(j => j.ScheduleActivation != JobScheduleActivation.None);
+            var missing = loaded.Items.Count(j => !j.HasTarget);
+            <div aria-label="Loaded definitions" class="jobs-snapshot">
+                <span><b>@loaded.Items.Count</b> loaded</span>
+                <span><MudIcon Icon="@Icons.Material.Outlined.Schedule" /> <b>@scheduled</b> with schedules</span>
+                @if (missing > 0)
+                {
+                    <span class="jobs-attention"><MudIcon Icon="@Icons.Material.Outlined.Adjust" /> <b>@missing</b> need targets</span>
+                }
+            </div>
+        }
+    </header>
     <MudTabs ActivePanelIndex="_workspaceTab" ActivePanelIndexChanged="SelectWorkspaceTab" KeepPanelsAlive="true" MinimumTabWidth="88px" Elevation="0" Color="Color.Default" Class="jobs-workspace">
         <Header>
             <div class="jobs-toolbar">
@@ -69,7 +84,7 @@
                                       Variant="Variant.Outlined"
                                       Margin="Margin.Dense" />
                         <MudSelect T="ClientEnvironment?"
-                                   Label="Environment"
+                                   Label="Environment" Dense="true"
                                    Value="_jobEnvironment"
                                    ValueChanged="OnJobEnvironmentChanged"
                                    Variant="Variant.Outlined"
@@ -208,7 +223,7 @@
                     </MudItem>
                     <MudItem xs="12" sm="6" md="3">
                         <MudSelect T="ClientEnvironment?"
-                                   Label="Environment"
+                                   Label="Environment" Dense="true"
                                    Value="_runEnvironment"
                                    ValueChanged="OnRunEnvironmentChanged"
                                    Variant="Variant.Outlined"
@@ -321,6 +336,12 @@
                 <span class="jobs-definition-description" title="@summary">@summary</span>
             }
         </a>
+        <span class="jobs-schedule">
+            @if (!job.HasTarget) { <span>Target required</span> }
+            else if (job.ScheduleActivation != JobScheduleActivation.None)
+            { <MudIcon Icon="@Icons.Material.Outlined.Schedule" /> @job.ScheduleActivation }
+            else { <span>On demand</span> }
+        </span>
         <span class="jobs-row-actions">
         @if (job.CanManage)
         {

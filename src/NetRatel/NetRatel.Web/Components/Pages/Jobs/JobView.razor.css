@@ -1,29 +1,81 @@
-.job-view { width: min(100% - 2rem, 61rem); margin: 1rem auto 2rem; display: grid; gap: .75rem; }
-.job-view ::deep .job-view-card { padding: 1.1rem; background: var(--mud-palette-surface); overflow: hidden; }
-.job-view-breadcrumb, .job-view-short, .job-view-secondary, .job-view-facts dt { color: var(--mud-palette-text-secondary); }
-.job-view-breadcrumb { display: flex; flex-wrap: wrap; gap: .35rem; font-size: .8125rem; }
-.job-view h1 { margin-top: .8rem; font-size: clamp(1.25rem, 3vw, 1.65rem); font-weight: 600; }
-.job-view-short { margin-top: .35rem; }
-.job-view-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; margin-top: .8rem; }
-.job-view-actions code { font-size: .75rem; color: var(--mud-palette-text-secondary); }
-.job-view-docs { border-top: 1px solid var(--mud-palette-divider); margin-top: 1.15rem; padding-top: 1rem; }
-.job-view-original-description { white-space: pre-wrap; overflow-wrap: anywhere; margin: .4rem 0 .8rem; }
-.job-view-configuration { margin-top: .9rem; padding: .8rem; border: 1px solid var(--mud-palette-divider); border-radius: var(--netratel-radius-surface, 7px); }
-.job-view h2, .job-view-steps > summary { margin: 0 0 .45rem; font-size: .95rem; font-weight: 600; }
-.job-view-facts { margin: 0; font-size: .8125rem; }
-.job-view-facts > div { display: grid; grid-template-columns: minmax(6.5rem, 27%) minmax(0, 1fr); gap: .65rem; padding: .5rem 0; border-bottom: 1px solid var(--mud-palette-divider); }
-.job-view-facts > div:last-child { border-bottom: 0; }
-.job-view-facts dd { margin: 0; overflow-wrap: anywhere; }
-.job-view-facts summary, .job-view-steps > summary { cursor: pointer; }
-.job-view-facts ul { padding-inline-start: 1.2rem; }
-.job-view-section { border-top: 1px solid var(--mud-palette-divider); margin-top: .7rem; padding-top: .7rem; }
-.job-view-table { overflow: auto; }
-.job-view-table table { width: 100%; font-size: .8125rem; border-collapse: collapse; }
-.job-view-table :is(td, th) { text-align: start; padding: .45rem .4rem .45rem 0; border-bottom: 1px solid var(--mud-palette-divider); }
-.job-view-table thead { color: var(--mud-palette-text-secondary); }
-.job-view-steps ol { margin: 0; padding: 0; list-style: none; }
-.job-view-steps li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .5rem; padding: .4rem 0; font-size: .8125rem; }
-.job-view-steps li > div { display: flex; gap: .5rem; flex-wrap: wrap; }
-.job-view ::deep .job-view-executions { padding: .35rem .8rem .85rem; }
-.job-view ::deep .job-view-executions .mud-tab { min-height: 38px; text-transform: none; }
-@media (pointer: coarse) { .job-view-actions ::deep .mud-button-root, .job-view ::deep .job-view-executions .mud-tab { min-height: 44px; } }
+.job-view {
+    --gap: clamp(12px, 1vw, 22px);
+    --rule: 1px solid var(--mud-palette-divider);
+    --accent: var(--mud-palette-primary);
+    --muted: var(--mud-palette-text-secondary);
+    container: job / inline-size;
+    display: grid;
+    gap: var(--gap);
+    width: 100%;
+    min-width: 0;
+    padding: var(--gap) clamp(12px, 1.4vw, 32px) 2rem;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.job-masthead { display: grid; gap: 10px; }
+.job-view-breadcrumb, .job-heading, .job-view-actions, .job-view h2 {
+    display: flex; align-items: center; flex-wrap: wrap; gap: .5rem;
+}
+.job-view-breadcrumb { font-size: .8125rem; color: var(--muted); }
+.job-heading { gap: 14px; }
+.job-symbol { display: grid; place-content: center; width: 52px; height: 52px; border-radius: 12px; color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); }
+.job-heading-copy { flex: 1 1 16rem; min-width: 0; }
+.job-heading h1 { font-size: clamp(1.35rem, 2cqw, 2rem); font-weight: 650; line-height: 1.18; letter-spacing: -.035em; }
+.job-view-short { margin-top: 4px; font-size: .875rem; color: var(--muted); }
+.job-view-actions code { order: -1; color: var(--muted); font-size: .77rem; padding-right: 5px; }
+.job-view-actions ::deep .mud-button-root { min-height: 36px; padding-inline: .85rem; box-shadow: none; }
+.job-view-actions ::deep .mud-button-filled { order: 2; }
+.job-workspace { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(315px, 1fr); align-items: start; gap: var(--gap); }
+.job-primary, .job-secondary { display: grid; gap: var(--gap); min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.job-view ::deep .job-view-executions, .job-flow, .job-view-configuration, .job-view-docs {
+    border: var(--rule); background: var(--mud-palette-surface); border-radius: 10px;
+    padding: clamp(14px, 1.25cqw, 24px); min-width: 0;
+}
+.job-view ::deep .job-view-executions { padding-top: 0; }
+.job-view ::deep .job-view-executions .mud-tab { min-height: 43px; min-width: 100px; text-transform: none; }
+.job-view ::deep .job-view-executions .mud-tabs-tabbar { border-bottom: var(--rule); }
+.job-view h2, .job-view-steps > summary { font-size: 1rem; font-weight: 600; margin: 0 0 .65rem; }
+.job-view h2 ::deep svg { color: var(--muted); }
+.job-view-docs, .job-view-facts, .job-view-table, .job-view-steps ol { font-size: .85rem; }
+.job-view-docs { max-height: 50dvh; overflow: auto; }
+.job-view-docs > h2 { padding-bottom: .6rem; border-bottom: var(--rule); }
+.job-view-original-description { white-space: pre-wrap; margin-top: .75rem; }
+.job-view-facts { margin: 0; }
+.job-view-facts > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .75rem; padding: .62rem 0; border-bottom: var(--rule); }
+.job-view-facts > div:last-child { border-bottom: none; padding-bottom: 0; }
+.job-view-facts dd { margin: 0; font-weight: 500; text-align: end; }
+.job-view-facts dt, .job-view-secondary, .job-view-table thead { color: var(--muted); }
+.job-view summary { cursor: pointer; }
+.job-resolved summary { color: var(--accent); }
+.job-view-facts ul { list-style: none; padding: 0; }
+.job-view-section { margin-top: 1rem; padding-top: 1rem; border-top: var(--rule); }
+.job-view-table { overflow-x: auto; }
+.job-view-table table { width: 100%; border-collapse: collapse; font-size: inherit; }
+.job-view-table :is(td, th) { text-align: start; padding: .4rem .45rem .4rem 0; border-bottom: var(--rule); }
+.job-view-steps > summary span { float: right; font-weight: 400; font-size: .8rem; color: var(--muted); }
+.job-view-steps ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.job-view-steps li { position: relative; display: grid; gap: .15rem .6rem; grid-template-columns: auto 1fr; align-content: start; padding: .8rem; border: var(--rule); border-radius: 8px; }
+.job-view-steps li:not(:last-child)::after { content: ""; width: 15px; border-top: 2px dotted var(--mud-palette-divider); position: absolute; left: 100%; top: 50%; }
+.job-view-steps li b { grid-row: span 2; font: 600 .78rem monospace; color: var(--accent); line-height: 1.6; }
+.job-view-steps li div { display: grid; gap: .3rem; }
+.job-view-steps li.disabled-step { border-style: dashed; color: var(--muted); }
+.job-view-secondary { font-size: .77rem; }
+@container job (max-width: 820px) {
+    .job-workspace { grid-template-columns: minmax(0, 1fr); }
+    .job-view-actions { width: 100%; }
+    .job-view-actions ::deep .mud-button-root { padding-inline: .6rem; }
+    .job-view-steps li:not(:last-child)::after { display: none; }
+}
+@container job (max-width: 470px) {
+    .job-symbol { display: none; }
+    .job-view-table thead { position: absolute; clip-path: inset(50%); height: 1px; overflow: hidden; }
+    .job-view-table tbody tr { display: grid; margin-block: .5rem; gap: .25rem; border-bottom: var(--rule); padding-bottom: .6rem; }
+    .job-view-table tbody :is(th, td) { padding: 0; border: 0; }
+    .job-view-table td { display: grid; grid-template-columns: 6rem minmax(0, 1fr); }
+    .job-view-table td::before { content: attr(data-label); color: var(--muted); }
+    .job-heading { gap: 10px; }
+    .job-view-actions { gap: 6px; }
+    .job-view-actions code { padding-right: 0; }
+    .job-view-actions ::deep .mud-button-root { font-size: .78rem; min-width: 0; }
+}
+@media (pointer: coarse) { .job-view-actions ::deep .mud-button-root, .job-view ::deep .mud-tab, .job-view summary { min-height: 44px; } }

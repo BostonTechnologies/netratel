@@ -27,3 +27,9 @@
     .script-library-workspace.script-library-picker .script-library-tree-column { height: 100%; }
 }
 @media (pointer: coarse) { .script-library-tree-scroll ::deep .mud-treeview-item-content { min-height: 40px; } }
+
+.script-library-toolbar ::deep .mud-icon-button { width: 34px; height: 34px; }
+.script-library-toolbar ::deep [data-testid=script-library-new] { background: color-mix(in srgb, var(--mud-palette-primary) 10%, transparent); }
+.script-library-scope ::deep .mud-input-control, .script-library-tree-panel ::deep .mud-input-control { margin-block: 4px; font-size: .85rem; }
+.script-library-scope ::deep .mud-input, .script-library-tree-panel ::deep .mud-input { font-size: .85rem; min-height: 36px; }
+@media (pointer: coarse) { .script-library-toolbar ::deep .mud-icon-button { width: 44px; height: 44px; } }

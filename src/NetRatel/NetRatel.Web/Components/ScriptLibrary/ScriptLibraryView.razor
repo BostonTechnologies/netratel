@@ -16,18 +16,20 @@
 <div class="script-library-shell">
     <div class="script-library-toolbar" data-testid="script-library-toolbar">
         <MudText Typo="Typo.h6">Script Library</MudText>
-        <MudText Typo="Typo.caption" Color="Color.Secondary">@(_loading ? "Loading…" : _loadFailed ? "Library refresh unavailable" : $"{_all.Count} script{(_all.Count == 1 ? string.Empty : "s")}")</MudText>
         @if (!ReadOnly && AllowAdding && _writableScopes.Count > 0)
         {
-            <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
-                       OnClick="NewScript" data-testid="script-library-new">New Script</MudButton>
+            <MudTooltip Text="New Script">
+                <MudIconButton Color="Color.Primary" Icon="@Icons.Material.Filled.Add" Size="Size.Small"
+                               aria-label="New Script" OnClick="NewScript" data-testid="script-library-new" />
+            </MudTooltip>
         }
+        <MudText Typo="Typo.caption" Color="Color.Secondary">@(_loading ? "Loading…" : _loadFailed ? "Library refresh unavailable" : $"{_all.Count} script{(_all.Count == 1 ? string.Empty : "s")}")</MudText>
         <MudTooltip Text="Refresh list">
             <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="ReloadAsync" aria-label="Refresh script library" />
         </MudTooltip>
     </div>
     <div class="script-library-scope">
-        <MudAutocomplete T="ScriptScopeChoice" Label="Scope" Value="_scope" ValueChanged="ChangeScopeAsync"
+        <MudAutocomplete T="ScriptScopeChoice" Dense="true" Label="Scope" Value="_scope" ValueChanged="ChangeScopeAsync"
                          SearchFunc="SearchScopesAsync" ToStringFunc="@(scope => scope?.Name)" MaxItems="null"
                          Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(_fullScreenOpen || _draft?.Busy == true)"
                          data-testid="script-library-scope" />

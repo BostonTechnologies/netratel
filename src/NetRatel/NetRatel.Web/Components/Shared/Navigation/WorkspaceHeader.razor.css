@@ -27,3 +27,12 @@
     outline: 2px solid var(--mud-palette-primary);
     outline-offset: -2px;
 }
+
+.workspace-heading { min-height: 36px; }
+.workspace-heading h1 { line-height: 1.25; letter-spacing: -.025em; }
+.fleet-header .workspace-heading { justify-content: space-between; gap: 4px; }
+.workspace-tabs a { transition: background-color .12s; }
+@media (pointer: coarse) {
+    .workspace-heading, .workspace-tabs a { min-height: 44px; }
+    .workspace-tabs a { display: grid; align-items: center; }
+}

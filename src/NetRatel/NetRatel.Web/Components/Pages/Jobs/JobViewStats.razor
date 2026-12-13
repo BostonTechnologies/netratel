@@ -10,11 +10,19 @@
         var knownOutcomes = stats.Succeeded + stats.Failed + stats.Cancelled + stats.TimedOut;
         var successRate = knownOutcomes == 0 ? "N/A" : (stats.Succeeded / (double)knownOutcomes).ToString("P1");
         var scale = Math.Max(1, stats.Buckets.Select(bucket => Math.Max(bucket.Succeeded, bucket.Unsuccessful)).DefaultIfEmpty().Max());
-        <div class="job-stats-window">Last 30 days · @stats.FromUtc.ToString("dd MMM") – @stats.ToUtc.ToString("dd MMM yyyy 'UTC'")</div>
+        <div class="job-stats-window"><strong>Execution overview</strong> <span>Last 30 days · @stats.FromUtc.ToString("dd MMM") – @stats.ToUtc.ToString("dd MMM yyyy 'UTC'")</span></div>
         <dl class="job-stats-metrics">
             <div><dt>Executions</dt><dd>@stats.ExecutionCount</dd></div>
-            <div><dt>Success rate</dt><dd>@successRate</dd></div>
-            <div><dt>Average completed duration</dt><dd>@(stats.AverageCompletedSeconds is { } seconds ? $"{seconds:0.#} s" : "N/A")</dd></div>
+            <div class="job-success"><dt>Success rate</dt><dd>@successRate</dd>
+                @if (knownOutcomes > 0)
+                {
+                    <svg viewBox="0 0 40 40" aria-hidden="true">
+                        <circle cx="20" cy="20" r="16" fill="none" stroke="var(--mud-palette-divider)" stroke-width="4" />
+                        <circle cx="20" cy="20" r="16" fill="none" stroke="currentColor" stroke-width="4" pathLength="100" stroke-dasharray="@FormattableString.Invariant($"{100d * stats.Succeeded / knownOutcomes:0.##} 100")" transform="rotate(-90 20 20)" />
+                    </svg>
+                }
+            </div>
+            <div><dt>Avg. duration</dt><dd>@(stats.AverageCompletedSeconds is { } seconds ? $"{seconds:0.#} s" : "N/A")</dd></div>
         </dl>
         @if (stats.Last is { } last)
         {
@@ -25,22 +33,28 @@
         }
         @if (stats.ExecutionCount > 0)
         {
+            <div class="chart-heading"><strong>Weekly outcomes</strong>
+                <div class="job-stats-legend"><span><i class="job-stats-succeeded"></i>Succeeded</span><span><i class="job-stats-unsuccessful"></i>Unsuccessful</span></div>
+            </div>
             <div class="job-stats-chart" aria-label="Weekly known outcomes">
                 @foreach (var bucket in stats.Buckets)
                 {
-                    <div class="job-stats-column">
+                    <div class="job-stats-column" tabindex="0" title="@($"{bucket.FromUtc:dd MMM} · {bucket.Succeeded} succeeded · {bucket.Unsuccessful} unsuccessful")">
                         <div class="job-stats-bars" role="img" aria-label="@($"From {bucket.FromUtc:dd MMM}: {bucket.Succeeded} succeeded, {bucket.Unsuccessful} unsuccessful")">
-                            <span class="job-stats-succeeded" style="height: @(Percent(bucket.Succeeded, scale))" title="@($"{bucket.Succeeded} succeeded")"></span>
-                            <span class="job-stats-unsuccessful" style="height: @(Percent(bucket.Unsuccessful, scale))" title="@($"{bucket.Unsuccessful} unsuccessful")"></span>
+                            <span class="job-stats-succeeded" style="height: @(Percent(bucket.Succeeded, scale))" title="@($"{bucket.Succeeded} succeeded")">@if (bucket.Succeeded > 0) { <b>@bucket.Succeeded</b> }</span>
+                            <span class="job-stats-unsuccessful" style="height: @(Percent(bucket.Unsuccessful, scale))" title="@($"{bucket.Unsuccessful} unsuccessful")">@if (bucket.Unsuccessful > 0) { <b>@bucket.Unsuccessful</b> }</span>
                         </div>
                         <span>@bucket.FromUtc.ToString("dd MMM")</span>
                     </div>
                 }
             </div>
-            <div class="job-stats-legend"><span><i class="job-stats-succeeded"></i>Succeeded</span><span><i class="job-stats-unsuccessful"></i>Unsuccessful</span></div>
+        }
+        else
+        {
+            <p class="no-executions">No executions in this period.</p>
         }
         <p class="job-stats-outcomes">@stats.Failed failed · @stats.Cancelled cancelled · @stats.TimedOut timed out · @stats.Unknown unknown · @stats.InFlight in flight</p>
-        <p class="job-stats-note">Runs count by submission time. Success rate uses known terminal outcomes. Duration uses known terminal runs with both timestamps.</p>
+        <details class="job-stats-note"><summary>How these metrics are calculated</summary>Runs count by submission time. Success rate uses known terminal outcomes. Duration uses known terminal runs with both timestamps.</details>
     }
     else if (!Failed)
     {
