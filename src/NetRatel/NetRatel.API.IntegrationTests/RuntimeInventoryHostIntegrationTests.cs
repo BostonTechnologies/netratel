@@ -373,6 +373,7 @@ public sealed class RuntimeInventoryHostIntegrationTests
         {
             using var unavailable = await administrator.GetAsync(route);
             unavailable.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+            (unavailable.Headers.RetryAfter?.Delta).Should().Be(TimeSpan.FromSeconds(5));
             await using var content = await unavailable.Content.ReadAsStreamAsync();
             using var problem = await JsonDocument.ParseAsync(content);
             problem.RootElement.GetProperty("code").GetString().Should().Be("local_authentication_unavailable");

@@ -253,9 +253,9 @@ public static partial class NetRatelOpenApiCatalog
         new(Tag.SoftwareInventory, "/api/v2/agent/software-inventory",
         [
                 new("POST", "/work", "Request software inventory work as a Client",
-                    "Returns pending inventory collection work for the authenticated native Client."),
+                    "Returns pending collection work or optional next-poll guidance for the enrolled Client. HTTP 429 and 503 can include Retry-After."),
                 new("POST", "/chunks", "Upload a software inventory chunk as a Client",
-                    "Accepts bounded collection data for the authenticated Client's scan. The HTTP body limit is 3 MiB."),
+                    "Accepts bounded collection data for the authenticated Client's scan. The body limit is 3 MiB. HTTP 429 and 503 can include Retry-After."),
         ]),
         new(Tag.Offboarding, "/api/v2/agents/{tenantId:int}/{agentId:guid}/offboarding",
         [

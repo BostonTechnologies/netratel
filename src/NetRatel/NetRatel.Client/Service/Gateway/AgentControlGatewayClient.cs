@@ -4,6 +4,7 @@ using Grpc.Net.Client;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Client.Service.Offboarding;
 using NetRatel.Shared.Contracts.ComputerUse;
+using NetRatel.Shared.Contracts.SoftwareInventory;
 using System;
 using System.IO;
 using System.Net.Http;
@@ -90,7 +91,7 @@ public sealed class AgentControlGatewayClient(
             WriteResponseAsync, streamLifetime.Cancel, streamLifetime.Token, log);
         try
         {
-            var hello = new AgentControlHello { Capabilities = { "ping" } };
+            var hello = new AgentControlHello { Capabilities = { "ping", SoftwareInventoryControl.WorkAvailableCapability } };
             if (offboarding is not null) hello.Capabilities.Add(ClientOffboardingCoordinator.Capability);
             if (executeComputerUse is not null) hello.Capabilities.Add(ComputerUseContract.Capability);
             await call.RequestStream.WriteAsync(new AgentControlFrame
@@ -119,6 +120,11 @@ public sealed class AgentControlGatewayClient(
                 var request = call.ResponseStream.Current;
                 ValidateRequest(request, session, lastInboundSequence);
                 lastInboundSequence = request.Sequence;
+                if (request.PayloadCase == GatewayControlFrame.PayloadOneofCase.SoftwareInventoryWorkAvailable)
+                {
+                    session.SignalSoftwareInventoryWork();
+                    continue;
+                }
                 if (request.PayloadCase == GatewayControlFrame.PayloadOneofCase.ComputerUseDispatch)
                 {
                     computerUse.Dispatch(request.ComputerUseDispatch);

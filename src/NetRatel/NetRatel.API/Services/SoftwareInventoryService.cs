@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Options;
 using NetRatel.Infrastructure.Clients;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.SoftwareInventory;
@@ -11,10 +13,12 @@ using NetRatel.Shared.Contracts.SoftwareInventory;
 namespace NetRatel.API.Services;
 
 /// <summary>Durable inventory authority. Every writer serializes on the enrolled agent's database row.</summary>
-public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvider clock)
+public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvider clock,
+    IOptions<SoftwareInventoryPollingOptions>? polling = null, SoftwareInventoryWorkNotifications? notifications = null)
 {
     private DateTimeOffset Now => clock.GetUtcNow();
     private static readonly TimeSpan ScanDeadline = TimeSpan.FromMinutes(5);
+    private readonly SoftwareInventoryPollingOptions _polling = polling?.Value ?? new();
 
     public async Task<SoftwareInventoryPolicy> PolicyAsync(int tenant, CancellationToken ct)
     {
@@ -52,6 +56,7 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
 
     public async Task<SoftwareInventoryStatus> RefreshAsync(int tenant, Guid agent, bool force, CancellationToken ct)
     {
+        var pending = false;
         await using (var transaction = await LockAgentAsync(tenant, agent, ct))
         {
             var state = await StateAsync(tenant, agent, ct);
@@ -59,23 +64,36 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
             await ExpireAsync(state, latest, ct);
             if (latest?.Status is not ("Pending" or "Collecting") &&
                 (force || state.LastSuccessfulScanUtc is null || state.LastSuccessfulScanUtc <= Now.AddMinutes(-30)))
-                CreateScan(state);
+                latest = CreateScan(state);
             await db.SaveChangesAsync(ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
+            pending = latest?.Status == "Pending";
         }
+        if (pending && notifications is not null) await notifications.NotifyAsync(tenant, agent, ct);
         return await StatusAsync(tenant, agent, ct);
     }
 
     public async Task<SoftwareScanWork> WorkAsync(int tenant, Guid agent, CancellationToken ct)
     {
+        var current = await ReadScheduleAsync(tenant, agent, ct);
+        var policy = current.Policy ?? new();
+        var due = Due(policy, agent, current.LastSuccessful, current.NextDue, current.Status);
+        if (current.Status == "Collecting" && !Expired(current.Status, current.StartedAt))
+            return new(policy, current.CollectionId, due);
+        if (current.Status is not ("Pending" or "Collecting") && !IsDue(policy, due))
+            return IdleWork(policy, due);
+
         await using var transaction = await LockAgentAsync(tenant, agent, ct);
-        var state = await StateAsync(tenant, agent, ct);
-        var policy = await PolicyAsync(tenant, ct);
-        var latest = await LatestAsync(state, ct);
-        await ExpireAsync(state, latest, ct);
-        var due = Due(policy, state, latest);
-        if (latest?.Status is not ("Pending" or "Collecting") && policy.Enabled && (due is null || due <= Now))
+        var state = await FindStateAsync(tenant, agent, ct);
+        policy = await PolicyAsync(tenant, ct);
+        var latest = state is null ? null : await LatestAsync(state, ct);
+        if (state is not null) await ExpireAsync(state, latest, ct);
+        due = Due(policy, state, latest);
+        if (latest?.Status is not ("Pending" or "Collecting") && IsDue(policy, due))
+        {
+            if (state is null) db.Add(state = new() { TenantId = tenant, AgentId = agent });
             latest = CreateScan(state);
+        }
         if (latest is { Status: "Pending" })
         {
             latest.Status = "Collecting";
@@ -83,7 +101,37 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
         }
         await db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
-        return new(policy, latest?.Status == "Collecting" ? latest.CollectionId : null, due);
+        return latest?.Status == "Collecting" ? new(policy, latest.CollectionId, due) : IdleWork(policy, due);
+    }
+
+    private async Task<Schedule> ReadScheduleAsync(int tenant, Guid agent, CancellationToken ct)
+    {
+        var schedule = from tenantRow in db.Tenants.AsNoTracking()
+                       where tenantRow.Id == tenant
+                       join configuredPolicy in db.Set<SoftwareInventoryPolicyRecord>().AsNoTracking()
+                           on tenantRow.Id equals configuredPolicy.TenantId into policies
+                       from policy in policies.DefaultIfEmpty()
+                       join agentState in db.Set<SoftwareInventoryStateRecord>().AsNoTracking().Where(row => row.AgentId == agent)
+                           on tenantRow.Id equals agentState.TenantId into states
+                       from state in states.DefaultIfEmpty()
+                       join agentScan in db.Set<SoftwareInventoryScanRecord>().AsNoTracking().Where(row => row.AgentId == agent)
+                           on new { TenantId = tenantRow.Id, CollectionId = state.LatestScanId }
+                           equals new { agentScan.TenantId, CollectionId = (Guid?)agentScan.CollectionId } into scans
+                       from latest in scans.DefaultIfEmpty()
+                       select new Schedule(
+                           policy == null ? null : new(policy.Enabled, policy.Interval, policy.Unit),
+                           state == null ? null : state.LastSuccessfulScanUtc, state == null ? null : state.NextDueUtc,
+                           latest == null ? null : latest.CollectionId, latest == null ? null : latest.Status,
+                           latest == null ? null : latest.StartedAtUtc);
+        return await schedule.SingleOrDefaultAsync(ct) ?? new(null, null, null, null, null, null);
+    }
+
+    private bool IsDue(SoftwareInventoryPolicy policy, DateTimeOffset? due) => policy.Enabled && (due is null || due <= Now);
+
+    private SoftwareScanWork IdleWork(SoftwareInventoryPolicy policy, DateTimeOffset? due)
+    {
+        var seconds = (due - Now)?.TotalSeconds ?? _polling.MaximumSeconds;
+        return new(policy, null, due, (int)Math.Ceiling(Math.Clamp(seconds, _polling.MinimumSeconds, _polling.MaximumSeconds)));
     }
 
     public async Task<SoftwareChunkAcknowledgement> UploadAsync(int tenant, Guid agent, SoftwareChunkUpload upload, CancellationToken ct)
@@ -244,9 +292,28 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
     public async IAsyncEnumerable<SoftwareInstallationDto> ExportAsync(int tenant, SoftwareInventoryQuery query,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var row in Query(tenant, query).OrderBy(row => row.Item.AgentId).ThenBy(row => row.Item.Identity)
-            .AsAsyncEnumerable().WithCancellation(ct))
-            yield return Installation(row);
+        const int batchSize = 250;
+        var rows = Query(tenant, query);
+        InstallationRow? last = null;
+        while (true)
+        {
+            var batch = rows;
+            if (last is not null)
+            {
+                var agent = last.Item.AgentId;
+                var identity = last.Item.Identity;
+                batch = batch.Where(row => row.Item.AgentId.CompareTo(agent) > 0 ||
+                    row.Item.AgentId == agent && string.Compare(row.Item.Identity, identity) > 0);
+            }
+            var page = await batch.OrderBy(row => row.Item.AgentId).ThenBy(row => row.Item.Identity).Take(batchSize).ToListAsync(ct);
+            foreach (var row in page)
+            {
+                ct.ThrowIfCancellationRequested();
+                yield return Installation(row);
+            }
+            if (page.Count < batchSize) yield break;
+            last = page[^1];
+        }
     }
 
     public async Task<SoftwarePage<SoftwarePrevalenceDto>> AggregateAsync(int tenant, SoftwareInventoryQuery query, CancellationToken ct)
@@ -343,10 +410,13 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
 
     private async Task<SoftwareInventoryStateRecord> StateAsync(int tenant, Guid agent, CancellationToken ct)
     {
-        var state = await db.Set<SoftwareInventoryStateRecord>().SingleOrDefaultAsync(row => row.TenantId == tenant && row.AgentId == agent, ct);
+        var state = await FindStateAsync(tenant, agent, ct);
         if (state is null) db.Add(state = new() { TenantId = tenant, AgentId = agent });
         return state;
     }
+
+    private Task<SoftwareInventoryStateRecord?> FindStateAsync(int tenant, Guid agent, CancellationToken ct) =>
+        db.Set<SoftwareInventoryStateRecord>().SingleOrDefaultAsync(row => row.TenantId == tenant && row.AgentId == agent, ct);
 
     private Task<SoftwareInventoryScanRecord?> LatestAsync(SoftwareInventoryStateRecord state, CancellationToken ct) =>
         db.Set<SoftwareInventoryScanRecord>().SingleOrDefaultAsync(row => row.TenantId == state.TenantId && row.AgentId == state.AgentId && row.CollectionId == state.LatestScanId, ct);
@@ -360,7 +430,10 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
     }
 
     private bool Expired(SoftwareInventoryScanRecord scan) =>
-        scan is { Status: "Collecting", StartedAtUtc: { } started } && started < Now - ScanDeadline;
+        Expired(scan.Status, scan.StartedAtUtc);
+
+    private bool Expired(string? status, DateTimeOffset? started) =>
+        status == "Collecting" && started < Now - ScanDeadline;
 
     private async Task ExpireAsync(SoftwareInventoryStateRecord state, SoftwareInventoryScanRecord? scan, CancellationToken ct)
     {
@@ -377,23 +450,34 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
     }
 
     private static DateTimeOffset? Due(SoftwareInventoryPolicy policy, SoftwareInventoryStateRecord? state, SoftwareInventoryScanRecord? scan) =>
-        !policy.Enabled ? null : scan?.Status == "Complete" && state?.LastSuccessfulScanUtc is { } completed
-            ? policy.NextDue(completed, state.AgentId) : state?.NextDueUtc;
+        Due(policy, state?.AgentId ?? Guid.Empty, state?.LastSuccessfulScanUtc, state?.NextDueUtc, scan?.Status);
 
-    private async Task<IDbContextTransaction?> LockAgentAsync(int tenant, Guid agent, CancellationToken ct)
+    private static DateTimeOffset? Due(SoftwareInventoryPolicy policy, Guid agent, DateTimeOffset? lastSuccessful,
+        DateTimeOffset? nextDue, string? status) => !policy.Enabled ? null : status == "Complete" && lastSuccessful is { } completed
+            ? policy.NextDue(completed, agent) : nextDue;
+
+    private Task<IDbContextTransaction?> LockAgentAsync(int tenant, Guid agent, CancellationToken ct) =>
+        LockAsync($"SELECT 1 FROM \"Agents\" WHERE \"TenantId\"={tenant} AND \"Id\"={agent} FOR UPDATE", ct);
+
+    private Task<IDbContextTransaction?> LockTenantAsync(int tenant, CancellationToken ct) =>
+        LockAsync($"SELECT 1 FROM \"Tenants\" WHERE \"Id\"={tenant} FOR UPDATE", ct);
+
+    private async Task<IDbContextTransaction?> LockAsync(FormattableString statement, CancellationToken ct)
     {
         if (!db.Database.IsNpgsql()) return null;
         var transaction = await db.Database.BeginTransactionAsync(ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Agents\" WHERE \"TenantId\"={tenant} AND \"Id\"={agent} FOR UPDATE", ct);
-        return transaction;
-    }
-
-    private async Task<IDbContextTransaction?> LockTenantAsync(int tenant, CancellationToken ct)
-    {
-        if (!db.Database.IsNpgsql()) return null;
-        var transaction = await db.Database.BeginTransactionAsync(ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Tenants\" WHERE \"Id\"={tenant} FOR UPDATE", ct);
-        return transaction;
+        var lockStarted = Stopwatch.GetTimestamp();
+        try
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(statement, ct);
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
+        finally { SoftwareInventoryAdmission.RecordLockDuration(lockStarted); }
     }
 
     // Reading status must not enqueue or mutate a scan. Surface an elapsed deadline immediately; the next
@@ -401,6 +485,9 @@ public sealed class SoftwareInventoryService(OrchestratorDbContext db, TimeProvi
     private SoftwareScanDto Map(SoftwareInventoryScanRecord scan) => new(scan.CollectionId, Expired(scan) ? "Error" : scan.Status,
         scan.RequestedAtUtc, scan.CompletedAtUtc, scan.ReceivedChunks, scan.TotalChunks,
         Expired(scan) ? ["scan_expired"] : JsonSerializer.Deserialize<string[]>(scan.ErrorsJson) ?? [], scan.StartedAtUtc);
+
+    private sealed record Schedule(SoftwareInventoryPolicy? Policy, DateTimeOffset? LastSuccessful, DateTimeOffset? NextDue,
+        Guid? CollectionId, string? Status, DateTimeOffset? StartedAt);
 
     private sealed class InstallationRow
     {

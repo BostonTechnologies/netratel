@@ -4,8 +4,37 @@ using Npgsql;
 
 namespace NetRatel.Infrastructure.Persistence;
 
+public enum DatabaseRequestFailure
+{
+    ServerConnectionsExhausted,
+    PoolCheckoutExhausted,
+    DatabaseUnavailable
+}
+
 public static class DatabaseExceptionClassifier
 {
+    public static DatabaseRequestFailure? ClassifyRequestFailure(Exception exception) => exception switch
+    {
+        OperationCanceledException => null,
+        PostgresException { SqlState: PostgresErrorCodes.TooManyConnections } =>
+            DatabaseRequestFailure.ServerConnectionsExhausted,
+        PostgresException postgres when IsAvailabilitySqlState(postgres.SqlState, postgres.Routine) =>
+            DatabaseRequestFailure.DatabaseUnavailable,
+        // Npgsql 10.0.4 reports queue expiry as NpgsqlException + TimeoutException.
+        // Command timeouts use a different provider message.
+        NpgsqlException { InnerException: TimeoutException } pool when
+            pool.Message.StartsWith("The connection pool has been exhausted,", StringComparison.Ordinal) =>
+            DatabaseRequestFailure.PoolCheckoutExhausted,
+        NpgsqlException { InnerException: SocketException or IOException } => DatabaseRequestFailure.DatabaseUnavailable,
+        NpgsqlException { InnerException: TimeoutException } connect when
+            connect.Message.StartsWith("Failed to connect to ", StringComparison.Ordinal) =>
+            DatabaseRequestFailure.DatabaseUnavailable,
+        AggregateException aggregate when aggregate.InnerExceptions.Count == 1 =>
+            ClassifyRequestFailure(aggregate.InnerExceptions[0]),
+        { InnerException: { } inner } => ClassifyRequestFailure(inner),
+        _ => null
+    };
+
     public static bool IsAvailabilityFailure(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);

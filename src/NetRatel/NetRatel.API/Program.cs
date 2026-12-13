@@ -190,7 +190,8 @@ if (bootstrapDescriptor.State != BootstrapState.Ready)
 var aiAgentOpsLogBuffer = new AiAgentOpsLogBuffer();
 
 builder.AddServiceDefaults();
-builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddNpgsql());
+builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddNpgsql())
+    .WithMetrics(metrics => metrics.AddMeter("Npgsql", "NetRatel.DatabaseAvailability", "NetRatel.SoftwareInventory"));
 builder.Services.AddNetRatelAkkaRuntime(builder.Configuration);
 builder.Services.AddSingleton<AgentGatewayRenewalAuthenticator>();
 builder.Services.AddSingleton<AgentGatewayAuthenticationLeaseRegistry>();
@@ -488,7 +489,7 @@ builder.Services
             }
             catch (Exception exception) when (DatabaseExceptionClassifier.IsAvailabilityFailure(exception))
             {
-                throw new LocalAuthenticationUnavailableException();
+                throw new LocalAuthenticationUnavailableException(exception);
             }
 
             if (user is null || !LocalSessionValidator.IsValid(context.Principal!, user))
@@ -939,7 +940,14 @@ builder.Services.AddHostedService<NetRatel.Infrastructure.Flows.FlowRunWorker>()
 builder.Services.AddHostedService<GlobalSearchQueryWarmupService>();
 builder.Services.AddNetRatelApplication();
 builder.Services.AddNetRatelInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<NetRatel.API.Middleware.DatabaseAvailabilityTelemetry>();
+builder.Services.AddHealthChecks().AddCheck<NetRatel.API.Middleware.DatabaseReadinessCheck>(
+    "postgresql", tags: ["ready"], timeout: TimeSpan.FromSeconds(3));
 builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryService>();
+builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryWorkNotifications>();
+builder.Services.AddSingleton<NetRatel.API.Services.SoftwareInventoryAdmission>();
+builder.Services.AddOptions<NetRatel.API.Services.SoftwareInventoryPollingOptions>()
+    .BindConfiguration("SoftwareInventory:Polling").Validate(options => options.IsValid()).ValidateOnStart();
 builder.Services.AddMonitoringFlowBridge();
 builder.Services.AddOptions<SensorRuntimeOptions>().BindConfiguration(SensorRuntimeOptions.SectionName).ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<SensorRuntimeOptions>, SensorRuntimeOptionsValidator>();
@@ -1051,6 +1059,12 @@ builder.WebHost.ConfigureKestrel(k =>
 });
 
 var app = builder.Build();
+var databaseBudget = app.Services.GetRequiredService<NetRatelDatabaseConfiguration>();
+_ = app.Services.GetRequiredService<NetRatel.API.Services.SoftwareInventoryAdmission>();
+app.Logger.Log(
+    databaseBudget.AllocatedConnections.HasValue ? LogLevel.Information : LogLevel.Warning,
+    "PostgreSQL pool enabled={Pooling} max={MaxPoolSize} checkoutSeconds={CheckoutSeconds} declaredDeploymentAllocation={AllocatedConnections}",
+    databaseBudget.Pooling, databaseBudget.MaxPoolSize, databaseBudget.CheckoutTimeoutSeconds, databaseBudget.AllocatedConnections);
 secretKeyRing.VerifyRestoredKeys(app.Services);
 await using (var keyScope = app.Services.CreateAsyncScope())
 {
@@ -1082,40 +1096,34 @@ app.UseExceptionHandler(errorApp =>
     {
         var feature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
         var ex = feature?.Error;
+        var corr = context.Request.Headers["X-Correlation-Id"].FirstOrDefault() ?? context.TraceIdentifier;
+        if (ex is LocalAuthenticationUnavailableException)
+        {
+            await LocalAuthenticationUnavailableException.WriteResponseAsync(context, corr);
+            return;
+        }
 
         var (status, title) = ex switch
         {
-            LocalAuthenticationUnavailableException => (StatusCodes.Status503ServiceUnavailable, "Local authentication is temporarily unavailable."),
             RequestValidationException => (StatusCodes.Status400BadRequest, "Validation error"),
             FileNotFoundException => (StatusCodes.Status404NotFound, "Resource not found"),
             BadHttpRequestException => (StatusCodes.Status400BadRequest, "Invalid request"),
             _ => (StatusCodes.Status500InternalServerError, "Unexpected error")
         };
 
-        var corr = context.Request.Headers["X-Correlation-Id"].FirstOrDefault() ?? context.TraceIdentifier;
         context.Response.StatusCode = status;
         context.Response.ContentType = "application/problem+json";
         context.Response.Headers["X-Correlation-Id"] = corr;
 
-        object problem = ex is LocalAuthenticationUnavailableException
-            ? new
-            {
-                type = $"https://httpstatuses.com/{status}",
-                title,
-                status,
-                code = "local_authentication_unavailable",
-                traceId = context.TraceIdentifier,
-                extensions = new { correlationId = corr }
-            }
-            : new
-            {
-                type = $"https://httpstatuses.com/{status}",
-                title,
-                status,
-                detail = status >= 500 ? "The operation failed. Use the correlation reference to inspect server logs." : ex?.Message,
-                traceId = context.TraceIdentifier,
-                extensions = new { correlationId = corr }
-            };
+        var problem = new
+        {
+            type = $"https://httpstatuses.com/{status}",
+            title,
+            status,
+            detail = status >= 500 ? "The operation failed. Use the correlation reference to inspect server logs." : ex?.Message,
+            traceId = context.TraceIdentifier,
+            extensions = new { correlationId = corr }
+        };
 
         await context.Response.WriteAsJsonAsync(problem);
     });

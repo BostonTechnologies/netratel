@@ -15,12 +15,14 @@ namespace NetRatel.Client.Service.SoftwareInventory;
 
 /// <summary>Presence-scoped poller with an installation-local atomic outbox. Delete only after matching acknowledgement.</summary>
 public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirectory, Action<string> log,
-    ISoftwareInventoryCollector? collector = null, TimeSpan? pollingInterval = null)
+    ISoftwareInventoryCollector? collector = null, TimeSpan? pollingInterval = null, TimeProvider? clock = null)
 {
     private readonly ISoftwareInventoryCollector _collector = collector ?? (OperatingSystem.IsWindows()
         ? new WindowsSoftwareInventoryCollector() : OperatingSystem.IsLinux() ? new LinuxSoftwareInventoryCollector() : new UnsupportedSoftwareInventoryCollector());
     private static readonly Lazy<SoftwareInventoryJsonContext> OutboxMetadata = new(
         () => new(new JsonSerializerOptions(SoftwareInventoryWire.JsonOptions)));
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private RetryWindow? _retryWindow;
 
     public async Task RunAsync(GatewayPresenceSession session, string accessToken, CancellationToken ct)
     {
@@ -28,9 +30,22 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
         Directory.CreateDirectory(directory);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var path = Path.Combine(directory, "pending.json");
+        var previousRetry = Volatile.Read(ref _retryWindow);
+        if (previousRetry is not null && (previousRetry.TenantId != session.TenantId || previousRetry.AgentId != session.AgentId))
+            previousRetry = null;
+        var consecutiveFailures = previousRetry?.Failures ?? 0;
+        var startup = TimeSpan.FromSeconds(Random.Shared.Next(31));
+        if (previousRetry is not null)
+        {
+            var remaining = previousRetry.Delay - _clock.GetElapsedTime(previousRetry.Started);
+            if (remaining > startup) startup = remaining;
+        }
+        if (!await DelayAsync(pollingInterval ?? startup, ct).ConfigureAwait(false)) return;
         while (!ct.IsCancellationRequested)
         {
             var retry = false;
+            TimeSpan? retryAfter = null;
+            var pollIn = TimeSpan.FromSeconds(300);
             try
             {
                 if (File.Exists(path))
@@ -44,6 +59,7 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                     {
                         using var request = Request("/api/v2/agent/software-inventory/chunks", chunk);
                         using var response = await SendAsync(request).ConfigureAwait(false);
+                        retryAfter = RetryAfter(response, _clock.GetUtcNow());
                         if (response.StatusCode == HttpStatusCode.Conflict)
                         {
                             var rejected = await response.Content.ReadFromJsonAsync(SoftwareInventoryJsonContext.Default.SoftwareChunkAcknowledgement, cancellationToken: ct).ConfigureAwait(false);
@@ -51,22 +67,30 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                                 rejected.CollectionId == chunk.CollectionId && rejected.Index == chunk.Index)
                             { log("A superseded or expired software scan was retired."); break; }
                         }
-                        if (!response.IsSuccessStatusCode)
-                            log($"Software inventory upload {chunk.Index + 1}/{chunk.Count} received HTTP {(int)response.StatusCode}; the durable outbox is retained.");
                         response.EnsureSuccessStatusCode();
                         var ack = await response.Content.ReadFromJsonAsync(SoftwareInventoryJsonContext.Default.SoftwareChunkAcknowledgement, cancellationToken: ct).ConfigureAwait(false);
                         if (ack is null || !ack.Accepted || ack.CollectionId != chunk.CollectionId || ack.Index != chunk.Index)
                         { acknowledged = false; retry = true; break; }
                     }
-                    if (acknowledged) { File.Delete(path); continue; }
+                    if (acknowledged)
+                    {
+                        File.Delete(path);
+                        consecutiveFailures = 0;
+                        Volatile.Write(ref _retryWindow, null);
+                        continue;
+                    }
                 }
                 else
                 {
+                    session.ConsumeSoftwareInventorySignal();
                     using var request = Request("/api/v2/agent/software-inventory/work", null);
                     using var response = await SendAsync(request).ConfigureAwait(false);
+                    retryAfter = RetryAfter(response, _clock.GetUtcNow());
                     response.EnsureSuccessStatusCode();
                     var work = await response.Content.ReadFromJsonAsync(SoftwareInventoryJsonContext.Default.SoftwareScanWork, cancellationToken: ct).ConfigureAwait(false);
-                    if (work?.CollectionId is { } id)
+                    if (work is null) throw new InvalidDataException("Empty inventory work response.");
+                    pollIn = NextPoll(work, _clock.GetUtcNow());
+                    if (work.CollectionId is { } id)
                     {
                         SoftwareCollection collection;
                         using (var collectionTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -90,6 +114,8 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                             stream.Flush(true);
                         }
                         File.Move(temporary, path, true);
+                        consecutiveFailures = 0;
+                        Volatile.Write(ref _retryWindow, null);
                         continue;
                     }
                 }
@@ -98,11 +124,23 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
             catch (Exception error) when (error is HttpRequestException or IOException or JsonException or ArgumentException or OperationCanceledException)
             {
                 retry = true;
-                log("Software inventory delivery is pending; it will retry after reconnect or backoff (" + error.GetType().Name + ").");
+                if (consecutiveFailures is 0 or 3)
+                    log("Software inventory delivery is pending (" + error.GetType().Name + ").");
             }
-            // Discovery never collects unless the server issues work. Keep healthy interactive discovery short,
-            // but back off transport/validation failures rather than retrying uploads at the interactive cadence.
-            await Task.Delay(pollingInterval ?? TimeSpan.FromSeconds(retry ? 20 + Random.Shared.Next(10) : 5 + Random.Shared.Next(3)), ct).ConfigureAwait(false);
+            consecutiveFailures = retry ? Math.Min(6, consecutiveFailures + 1) : 0;
+            var delay = retry ? Backoff(consecutiveFailures, retryAfter) : pollIn;
+            if (retry)
+            {
+                Volatile.Write(ref _retryWindow,
+                    new(session.TenantId, session.AgentId, _clock.GetTimestamp(), delay, consecutiveFailures));
+                if (!await DelayAsync(pollingInterval ?? delay, ct).ConfigureAwait(false)) return;
+            }
+            else
+            {
+                Volatile.Write(ref _retryWindow, null);
+                try { await session.WaitForSoftwareInventoryWorkAsync(pollingInterval ?? delay, _clock, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            }
         }
 
         async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message)
@@ -120,6 +158,43 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
             return message;
         }
     }
+
+    private async Task<bool> DelayAsync(TimeSpan delay, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(delay, _clock, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
+    }
+
+    private static TimeSpan NextPoll(SoftwareScanWork work, DateTimeOffset now)
+    {
+        var advised = Math.Clamp(work.NextPollAfterSeconds ?? 240, 60, 300);
+        var untilDue = (work.NextDueUtc - now)?.TotalSeconds ?? advised;
+        var seconds = Math.Clamp(Math.Min(untilDue, advised), 60, 300);
+        // Use positive jitter near a due time and spread a full idle interval below the cap.
+        var floor = Math.Min(seconds, 270);
+        return TimeSpan.FromSeconds(floor + Random.Shared.NextDouble() * Math.Min(30, 300 - floor));
+    }
+
+    private static TimeSpan? RetryAfter(HttpResponseMessage response, DateTimeOffset now)
+    {
+        if (response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)) return null;
+        var header = response.Headers.RetryAfter;
+        return header?.Delta ?? header?.Date - now;
+    }
+
+    private static TimeSpan Backoff(int consecutiveFailures, TimeSpan? retryAfter)
+    {
+        var exponential = Math.Min(270, 5 * Math.Pow(2, consecutiveFailures - 1));
+        var requested = Math.Clamp(retryAfter?.TotalSeconds ?? 0, 0, 300);
+        var floor = Math.Max(exponential, requested);
+        return TimeSpan.FromSeconds(floor + Random.Shared.NextDouble() * Math.Min(floor / 3, 300 - floor));
+    }
+
+    private sealed record RetryWindow(int TenantId, Guid AgentId, long Started, TimeSpan Delay, int Failures);
 
     public sealed record PendingInventory(IReadOnlyList<SoftwareChunkUpload> Chunks);
 }

@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.API.Gateway;
+using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
 using Npgsql;
 
@@ -26,10 +28,14 @@ public static class ClientUpdateActivityNotifications
 
 public sealed class ClientUpdateActivityBroker
 {
+    private readonly Channel<bool> _catalogChanges = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+    { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
     private readonly ConcurrentDictionary<Guid, Subscription> _subscriptions = new();
     private readonly object _gate = new();
     private bool _connected;
     public bool IsConnected => Volatile.Read(ref _connected);
+    internal ChannelReader<bool> CatalogChanges => _catalogChanges.Reader;
+    internal void NotifyCatalogChanged() => _catalogChanges.Writer.TryWrite(true);
 
     public Subscription? Subscribe(int? tenantId, int[]? authorizedTenants)
     {
@@ -80,14 +86,16 @@ public sealed class ClientUpdateActivityBroker
 }
 
 public sealed class ClientUpdateActivityListener(
-    IConfiguration configuration, ClientUpdateActivityBroker broker,
+    NetRatelDatabaseConfiguration database, ClientUpdateActivityBroker broker,
+    IAgentControlSessionRegistry controlSessions,
     ILogger<ClientUpdateActivityListener> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var connectionString = configuration.GetConnectionString("NetRatelDb") ?? configuration.GetConnectionString("Default");
-        if (string.IsNullOrWhiteSpace(connectionString)) return;
-        var listenerConnectionString = new NpgsqlConnectionStringBuilder(connectionString) { KeepAlive = 15 }.ConnectionString;
+        var listenerConnectionString = new NpgsqlConnectionStringBuilder(database.ConnectionString)
+        {
+            Pooling = false, KeepAlive = 15, ApplicationName = "netratel.client-update-listener"
+        }.ConnectionString;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -95,17 +103,35 @@ public sealed class ClientUpdateActivityListener(
                 await using var connection = new NpgsqlConnection(listenerConnectionString);
                 connection.Notification += (_, message) =>
                 {
+                    if (message.Channel == "netratel_client_updates")
+                    {
+                        broker.NotifyCatalogChanged();
+                        return;
+                    }
                     try
                     {
+                        if (message.Channel == SoftwareInventoryWorkNotifications.ChannelName)
+                        {
+                            if (JsonSerializer.Deserialize<SoftwareInventoryWorkHint>(message.Payload) is { TenantId: > 0 } hint &&
+                                hint.AgentId != Guid.Empty)
+                            {
+                                var sent = controlSessions.TrySignalSoftwareInventory(new ClientKey(hint.TenantId, hint.AgentId));
+                                SoftwareInventoryWorkNotifications.Record(sent ? "forwarded" : "no_local_delivery");
+                            }
+                            return;
+                        }
                         var notification = JsonSerializer.Deserialize<ClientUpdateActivityNotification>(message.Payload);
                         if (notification is not null) broker.Publish(notification);
                     }
-                    catch (JsonException) { /* Unrecognized notification is not a history row. */ }
+                    catch (JsonException) { logger.LogDebug("Ignoring an invalid client activity notification."); }
                 };
                 await connection.OpenAsync(stoppingToken).ConfigureAwait(false);
-                await using (var command = new NpgsqlCommand("LISTEN " + ClientUpdateActivityNotifications.ChannelName, connection))
+                await using (var command = new NpgsqlCommand(
+                    "LISTEN " + ClientUpdateActivityNotifications.ChannelName + "; LISTEN netratel_client_updates; LISTEN " +
+                    SoftwareInventoryWorkNotifications.ChannelName, connection))
                     await command.ExecuteNonQueryAsync(stoppingToken).ConfigureAwait(false);
                 broker.SetConnected(true);
+                broker.NotifyCatalogChanged();
                 while (!stoppingToken.IsCancellationRequested)
                     await connection.WaitAsync(stoppingToken).ConfigureAwait(false);
             }

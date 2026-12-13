@@ -4,13 +4,17 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using NetRatel.Application.Events;
+using NetRatel.API.Security.Local;
+using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.API.Middleware;
 
-public sealed class ExceptionNotificationMiddleware(RequestDelegate next, ILogger<ExceptionNotificationMiddleware> logger)
+public sealed class ExceptionNotificationMiddleware(RequestDelegate next, ILogger<ExceptionNotificationMiddleware> logger,
+    DatabaseAvailabilityTelemetry? databaseTelemetry = null)
 {
     private readonly RequestDelegate _next = next;
     private readonly ILogger<ExceptionNotificationMiddleware> _logger = logger;
+    private readonly DatabaseAvailabilityTelemetry _databaseTelemetry = databaseTelemetry ?? new(logger, TimeProvider.System);
 
     public async Task InvokeAsync(HttpContext context, IEventRecorder events, ICorrelationContext correlation)
     {
@@ -40,6 +44,28 @@ public sealed class ExceptionNotificationMiddleware(RequestDelegate next, ILogge
                 context.Request.Path,
                 correlationId);
             return;
+        }
+        catch (Exception ex) when (ex is LocalAuthenticationUnavailableException ||
+            DatabaseExceptionClassifier.ClassifyRequestFailure(ex).HasValue)
+        {
+            if (context.RequestAborted.IsCancellationRequested) return;
+            var correlationId = correlation.GetOrCreate();
+            var failure = DatabaseExceptionClassifier.ClassifyRequestFailure(ex) ?? DatabaseRequestFailure.DatabaseUnavailable;
+            _databaseTelemetry.Record(failure, correlationId, Activity.Current?.TraceId.ToString() ?? context.TraceIdentifier);
+            if (context.Response.HasStarted) throw;
+            context.Response.Headers.Remove("Content-Disposition");
+            if (ex is LocalAuthenticationUnavailableException)
+            {
+                await LocalAuthenticationUnavailableException.WriteResponseAsync(context, correlationId);
+                return;
+            }
+            context.Response.Headers.RetryAfter = "5";
+            await Results.Problem(title: "The application database is temporarily unavailable.",
+                statusCode: StatusCodes.Status503ServiceUnavailable, extensions: new Dictionary<string, object?>
+                {
+                    ["code"] = DatabaseAvailabilityTelemetry.Code(failure),
+                    ["correlationId"] = correlationId
+                }).ExecuteAsync(context);
         }
         catch (Exception ex)
         {

@@ -209,7 +209,7 @@ public sealed class BootstrapInitializationService(
     }
 
     private static DbConnection CreateConnection(NetRatelDatabaseConfiguration database) =>
-        new NpgsqlConnection(database.ConnectionString);
+        new NpgsqlConnection(new NpgsqlConnectionStringBuilder(database.ConnectionString) { Pooling = false }.ConnectionString);
 
     private static DbContextOptions<OrchestratorDbContext> CreateApplicationOptions(
         DbConnection connection)

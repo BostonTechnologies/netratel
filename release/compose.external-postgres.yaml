@@ -12,6 +12,7 @@ services:
   api:
     environment:
       ConnectionStrings__NetRatelDb: ${NETRATEL_EXTERNAL_DATABASE_CONNECTION_STRING:?set NETRATEL_EXTERNAL_DATABASE_CONNECTION_STRING}
+      Database__ConnectionBudget__MaxConnections: ${NETRATEL_DB_MAX_CONNECTIONS:-}
 
   web:
     environment:
