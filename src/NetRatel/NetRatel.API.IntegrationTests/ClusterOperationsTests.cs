@@ -34,6 +34,8 @@ public sealed class ClusterOperationsTests(ApiFactory factory)
         var first = await FrameAsync(reader, deadline.Token);
         Assert.False(first.Clustered);
         Assert.NotNull(first.Database);
+        Assert.NotNull(first.Database.WalLevel);
+        Assert.True(first.Database.MaxConnections > first.Database.Reserved);
         Assert.NotNull(first.History);
         Assert.Contains(first.Replicas, r => r.Id == first.Observer && r.DatabaseConnected);
         var second = await FrameAsync(reader, deadline.Token);

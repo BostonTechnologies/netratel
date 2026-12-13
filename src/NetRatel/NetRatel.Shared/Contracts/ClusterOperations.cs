@@ -22,7 +22,7 @@ public sealed record InventorySample(double? DiscoveryRate, double? StageRate, d
 
 public sealed record DatabaseSample(DateTimeOffset At, string Version, bool Standby, int Replicas, double? LagSeconds,
     long SizeBytes, int Connections, int MaxConnections, int Reserved, int LockWaits, int LongQueries, bool? SchemaCurrent,
-    int Queued, int Processing, long StagedBytes, double? OldestSeconds, int RunningJobs, int RunningFlows, int LiveEdges);
+    int Queued, int Processing, long StagedBytes, double? OldestSeconds, int RunningJobs, int RunningFlows, int LiveEdges, string? WalLevel = null);
 
 public sealed record ReplicaPoint(string Id, DateTimeOffset At, double? Cpu, long Memory, double? Latency, double? DatabaseMs,
     int? Agents, long? DatabaseBytes, long? NetworkRx);

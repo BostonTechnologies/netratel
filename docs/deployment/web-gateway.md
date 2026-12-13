@@ -142,6 +142,17 @@ Use shell-safe route identifiers such as `mcpRoute`. Shell entrypoints can disca
 
 ## Streaming, authentication and trust
 
+For [Cluster operations](../operations/cluster.md), preserve interactive Blazor
+WebSocket upgrades and sticky circuits when running several Web replicas.
+The server-side component connects to the configured API client. For direct
+REST consumers through YARP, preserve `text/event-stream` on
+`/api/v1/cluster/stream`. Disable response buffering, transformation and caching
+on that route at every proxy hop. Allow idle periods longer than the eight-second
+observation interval with room for transient delays. With an authorized test
+account, verify the first event arrives before the connection closes and the
+sequence advances on the open connection. Verify a revoked session stops
+receiving frames. Private Akka and relay endpoints must remain internal.
+
 Keep YARP `AllowResponseBuffering=false` for MCP. Choose an activity/idle budget that accommodates expected streams; it measures inactivity, not an unlimited whole-request lifetime. Preserve cancellation and incremental delivery. At the outer ingress, disable response buffering/caching for `/mcp`, forward Authorization and protocol headers, and set compatible read/send/idle budgets. Validate an incremental response through the actual ingress; a completed buffered response proves only that the request eventually finished.
 
 Forwarded headers affect public URL construction only from explicitly trusted proxy addresses/networks. Configure `ForwardedHeaders__KnownProxies`, `KnownIPNetworks` and `AllowedHosts` for the real ingress, using the [configuration trust guidance](CONFIGURATION.md#reverse-proxy-trust). Public resources and Web API-reference URLs come from deployment-owned configuration, never an arbitrary incoming Host header. Without a configured public origin, Web uses relative Web-root reference/OpenAPI URLs.

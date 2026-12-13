@@ -118,7 +118,7 @@
                     </div>
                 </div>
             </section>
-            <section class="panel inspector" aria-label="Replica inspector">
+            <section @ref="_inspector" class="panel inspector" tabindex="-1" aria-label="Replica inspector">
                 <div class="title"><h2>@_selected</h2><span>@(selected == null ? "Not reporting" : $"{Age((Now - selected.At).TotalSeconds)} ago")</span></div>
                 <dl>
                     <dt>Membership</dt><dd>@(member == null ? view.Clustered ? "Unknown" : "Local" : $"{member.Status} · {(member.Leader ? "Leader" : "Member")}")</dd>
@@ -176,6 +176,7 @@
                     <dt>Size</dt><dd>@Bytes(db?.SizeBytes)</dd>
                     <dt>Locks / runs over 30s</dt><dd>@Metric(db?.LockWaits) / @Metric(db?.LongQueries)</dd>
                     <dt>Schema</dt><dd>@(db == null ? "Unknown" : db.SchemaCurrent == true ? "Migrations applied" : "Pending migrations")</dd>
+                    <dt>WAL level</dt><dd>@(db?.WalLevel ?? "Unknown")</dd>
                     <dt>Replay lag / backup</dt><dd>@Metric(db?.LagSeconds, "s") / Unknown</dd>
                 </dl>
             </section>
@@ -200,7 +201,7 @@
             <div class="timeline">
                 @foreach (var change in view.Events)
                 {
-                    <button @onclick="() => _selected = change.Id"><time>@change.At.ToString("HH:mm:ss")</time>
+                    <button @onclick="() => InspectEventAsync(change.Id)"><time>@change.At.ToString("HH:mm:ss")</time>
                         <i class="@(change.Attention ? "warn" : "good")"></i><b>@change.Id</b><span>@change.Description</span></button>
                 }
             </div>

@@ -57,7 +57,8 @@ internal static class ClusterStore
               extract(epoch FROM now()-min("QueuedAtUtc"))::float8,
               (SELECT count(*)::int FROM "JobRuns" WHERE "Status"=1 AND "ParentRunId" IS NULL),
               (SELECT count(*)::int FROM "FlowRuns" WHERE "Status"=2),
-              (SELECT count(*)::int FROM "RemoteSupportV3Edges" WHERE "ExpiresAt">now())
+              (SELECT count(*)::int FROM "RemoteSupportV3Edges" WHERE "ExpiresAt">now()),
+              current_setting('wal_level')
             FROM "SoftwareInventoryScans" WHERE "Status" IN ('Collecting','Queued','Finalizing')
             """;
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -66,6 +67,6 @@ internal static class ClusterStore
             reader.IsDBNull(3) ? null : reader.GetDouble(3), reader.GetInt64(4), reader.GetInt32(5),
             reader.GetInt32(6), reader.GetInt32(7), reader.GetInt32(8), reader.GetInt32(9), current,
             reader.GetInt32(10), reader.GetInt32(11), reader.GetInt64(12),
-            reader.IsDBNull(13) ? null : reader.GetDouble(13), reader.GetInt32(14), reader.GetInt32(15), reader.GetInt32(16));
+            reader.IsDBNull(13) ? null : reader.GetDouble(13), reader.GetInt32(14), reader.GetInt32(15), reader.GetInt32(16), reader.GetString(17));
     }
 }

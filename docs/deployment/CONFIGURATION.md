@@ -641,6 +641,25 @@ Attach redacted timestamps, mode and termination outcomes to
 [#913](https://github.com/BostonTechnologies/netratel/issues/913). The installed
 Group D migration, mixed-display, WAN and soak procedures continue independently.
 
+### Cluster visibility and inventory capacity
+
+Run the migration job before starting updated replicas. Start with one API
+and Web pair on a disposable database. Open **Settings → Cluster**, confirm
+membership and API readiness separately and compare the PostgreSQL connection
+count with a server observation. Add a second API using the normal private
+cluster network. Inspect both replicas, then verify the surviving access path
+after a graceful stop. A missing database sample can indicate restricted
+statistics access. Do not grant superuser or Docker privileges for this view.
+
+Set `ClusterOperations__ExpectedReplicas` on every API when the desired count
+is known. Include rolling overlap in the PostgreSQL budget. The
+[cluster guide](../operations/cluster.md#deployment-inputs) covers optional
+identity, version and digest inputs. The [inventory guide](../client/software-inventory.md#capacity-and-recovery)
+covers admission limits, headroom, retry behavior and a disposable load run.
+Review queue age, connection pressure and gateway health before rolling out
+additional clients. Keep an updated worker available until queued work drains
+before reverting to older API binaries.
+
 ### Private relay across API replicas
 
 The default topology admits Remote Support on a single API replica. Explicit

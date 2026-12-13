@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
 using NetRatel.Shared.Contracts;
 using NetRatel.Web.Services.Access;
 
@@ -11,6 +12,11 @@ public partial class ClusterOperations : IAsyncDisposable
     [CascadingParameter] public EffectiveAccessSummaryDto? Access { get; set; }
     [Inject] private IHttpClientFactory Clients { get; set; } = null!;
     [Inject] private IConfiguration Configuration { get; set; } = null!;
+    [Inject] private IJSRuntime JS { get; set; } = null!;
+    [Inject] private ILogger<ClusterOperations> Logger { get; set; } = null!;
+    private DotNetObjectReference<ClusterOperations>? _reference;
+    private IJSObjectReference? _visibility;
+    private bool _hidden, _disposed;
     private CancellationTokenSource? _stop;
     private Task? _reader;
     private ClusterSnapshot? _view;
@@ -25,9 +31,23 @@ public partial class ClusterOperations : IAsyncDisposable
     private string Link => _paused ? "Paused" : _connected && !Live ? "Stale" : _link;
     private bool Allowed => Access?.IsInstanceAdministrator == true && !_denied;
 
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (Allowed && !_started)
+        if (firstRender)
+        {
+            try
+            {
+                await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/cluster-visibility.js");
+                if (_disposed) return;
+                _reference = DotNetObjectReference.Create(this);
+                _visibility = await module.InvokeAsync<IJSObjectReference>("subscribe", _reference);
+                if (_disposed) { await ReleaseVisibilityAsync(); return; }
+                _hidden = await _visibility.InvokeAsync<bool>("hidden");
+            }
+            catch (Exception e) when (e is JSException or OperationCanceledException or ObjectDisposedException)
+            { Logger.LogDebug("Cluster visibility unavailable ({Reason})", e.GetType().Name); }
+        }
+        if (!_disposed && Allowed && !_started && !_hidden)
         {
             _started = true;
             Restart();
@@ -39,7 +59,25 @@ public partial class ClusterOperations : IAsyncDisposable
             _view = null;
             _points.Clear();
         }
-        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public void OnVisibilityChanged(bool hidden)
+    {
+        if (_disposed || hidden == _hidden) return;
+        _hidden = hidden;
+        if (hidden)
+        {
+            _stop?.Cancel();
+            _connected = false;
+            _link = "Suspended";
+        }
+        else if (Allowed && !_paused)
+        {
+            _started = true;
+            Restart();
+        }
+        StateHasChanged();
     }
 
     private void Restart()
@@ -50,6 +88,14 @@ public partial class ClusterOperations : IAsyncDisposable
         _connected = false;
         _link = "Connecting";
         _reader = ReadAsync(_stop.Token);
+    }
+
+    private ElementReference _inspector;
+
+    private async Task InspectEventAsync(string id)
+    {
+        _selected = id;
+        await _inspector.FocusAsync();
     }
 
     private void Range(int minutes)
@@ -169,9 +215,25 @@ public partial class ClusterOperations : IAsyncDisposable
         return r.Ready == true ? "Ready" : "Readiness unknown";
     }
 
+    private async Task ReleaseVisibilityAsync()
+    {
+        if (_visibility is not { } subscription) return;
+        _visibility = null;
+        try
+        {
+            await subscription.InvokeVoidAsync("dispose");
+            await subscription.DisposeAsync();
+        }
+        catch (Exception e) when (e is JSException or OperationCanceledException or ObjectDisposedException)
+        { Logger.LogDebug("Cluster visibility subscription ended ({Reason})", e.GetType().Name); }
+    }
+
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         _stop?.Cancel();
+        await ReleaseVisibilityAsync();
+        _reference?.Dispose();
         if (_reader != null) await _reader;
         _stop?.Dispose();
     }

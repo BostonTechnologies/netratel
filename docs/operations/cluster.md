@@ -19,7 +19,7 @@ integration credentials and MCP service identities do not grant access.
   at missing observations. For large deployments the chart includes the
   selected replica and up to seven peers.
 - Pause closes the subscription. Refresh while paused reads one snapshot.
-  Resume resynchronizes with the serving API. Check the UTC timestamps after
+  Resume resynchronizes with the serving API. Hiding the tab suspends streaming. Returning to a live tab requests fresh history. Check the UTC timestamps after
   a disconnect. An observation older than 30 seconds is stale.
 - Read running jobs, flows, support edges and queue counts once per database.
   Local execution and gateway lease counts describe the selected process.
@@ -37,7 +37,7 @@ integration credentials and MCP service identities do not grant access.
 | Gateway, jobs and remote support | Local authentication leases, execution registry and relay counters. Recent forwarding is evidence of traffic in the last minute. An idle configured route gives no connectivity guarantee. |
 | Ingress, Web and MCP | Current Web gateway configuration. External availability, Web replica count and upstream load-balancer health require separate observation. |
 | Database | A pooled round trip per API. Npgsql metrics aggregate process pools. Server-wide client sessions and reserved slots come from PostgreSQL. Lock waits and active queries over 30 seconds are limited to this database and the statistics visible to the application role. |
-| Recovery and redundancy | PostgreSQL recovery mode, visible replication connections and reported replay lag. A replication connection alone does not establish synchronous durability or automatic failover. Independently verify backups. |
+| Recovery and redundancy | PostgreSQL recovery mode, WAL level, visible replication connections and reported replay lag. A replication connection alone does not establish synchronous durability or automatic failover. Independently verify backups. |
 | Inventory | Shared staging and pending work, plus rates and limits for the selected replica. See [inventory capacity](../client/software-inventory.md#capacity-and-recovery). |
 
 The API samples once per process about every eight seconds. Database diagnostics
