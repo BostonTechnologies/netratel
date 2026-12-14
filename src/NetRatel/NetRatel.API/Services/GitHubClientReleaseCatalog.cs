@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Collections.Immutable;
 using System.Net.Http.Headers;
 using System.Globalization;
@@ -45,6 +46,7 @@ public sealed record GitHubReleaseDiscoverySlice(
     string? Warning)
 {
     public int SourceSlotCount { get; init; }
+    public GitHubClientRelease? MatchingRelease { get; init; }
 }
 
 public interface IGitHubClientReleaseCatalog
@@ -84,6 +86,7 @@ public sealed class GitHubClientReleaseCatalog(
     private string? _warning;
     private int _consecutiveFailures;
     private Discovery _discovery = new();
+    private GitHubClientRelease? _matchingRelease;
 
     // Workspace offsets count GitHub source rows. Incompatible and duplicate versions
     // consume a slot, so neither sparse filters nor malformed metadata widen a read.
@@ -154,7 +157,7 @@ public sealed class GitHubClientReleaseCatalog(
                 discovery.Slots.Count >= end && !discovery.Complete && _warning is null),
             discovery.Complete && _warning is null, restart, discovery.LastPage?.FetchedAtUtc ?? default,
             restart ? "GitHub release discovery changed. Showing the first page of the new discovery order." : _warning)
-        { SourceSlotCount = discovery.Slots.Count };
+        { SourceSlotCount = discovery.Slots.Count, MatchingRelease = _warning is null ? null : _matchingRelease };
     }
 
     public async Task<GitHubClientReleasePage> ListAsync(string channel, int page, bool refresh, CancellationToken cancellationToken)
@@ -276,7 +279,11 @@ public sealed class GitHubClientReleaseCatalog(
 
         try
         {
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            // Bound the body read too. ResponseHeadersRead stops HttpClient's timer at the headers.
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(TimeSpan.FromSeconds(page == 1 ? 9 : 15));
+            if (page == 1) _matchingRelease = null;
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotModified && prior is not null)
             {
                 _consecutiveFailures = 0;
@@ -305,8 +312,8 @@ public sealed class GitHubClientReleaseCatalog(
                 logger.LogWarning("GitHub release catalogue returned {StatusCode}", (int)response.StatusCode);
                 return prior;
             }
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            using var document = await JsonDocument.ParseAsync(stream, new JsonDocumentOptions { MaxDepth = 32 }, cancellationToken).ConfigureAwait(false);
+            await using var stream = await response.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
+            using var document = await JsonDocument.ParseAsync(stream, new JsonDocumentOptions { MaxDepth = 32 }, budget.Token).ConfigureAwait(false);
             if (document.RootElement.ValueKind != JsonValueKind.Array)
                 throw new JsonException("GitHub release list must be an array.");
             var slots = document.RootElement.EnumerateArray().Select(TryParseRelease).ToArray();
@@ -317,13 +324,50 @@ public sealed class GitHubClientReleaseCatalog(
             _warning = null;
             return _pages[page] = new CachedPage(slots, sourceIds, hasNext, response.Headers.ETag, now);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or IOException or JsonException)
         {
-            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested) throw;
+            cancellationToken.ThrowIfCancellationRequested();
             logger.LogWarning(exception, "GitHub release catalogue refresh failed");
-            BackOff(now);
-            _warning = "GitHub release metadata is temporarily unavailable; cached releases remain available.";
+            var timeout = exception is OperationCanceledException;
+            _warning = timeout
+                ? "GitHub release metadata is temporarily unavailable. The request timed out. Check API connectivity to api.github.com. Cached releases remain available."
+                : "GitHub release metadata is temporarily unavailable. Cached releases remain available.";
+            if (page == 1 && timeout && prior is null)
+            {
+                _matchingRelease = await ReadMatchingReleaseAsync(cancellationToken).ConfigureAwait(false);
+                if (_matchingRelease is not null)
+                    _warning = "The GitHub release list timed out. Showing the release matching this server and locally retained releases.";
+            }
+            BackOff(clock.GetUtcNow());
             return prior;
+        }
+    }
+
+    // Only the interactive workspace may use a single tag as a fallback. Never infer a complete
+    // catalogue or make an automation, retention or deletion decision from this partial response.
+    private async Task<GitHubClientRelease?> ReadMatchingReleaseAsync(CancellationToken cancellationToken)
+    {
+        var version = typeof(GitHubClientReleaseCatalog).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
+        if (!NuGetVersion.TryParse(version, out var parsed) || parsed.ToNormalizedString() != version) return null;
+        var tag = $"v{version}";
+        using var request = CreateRequest($"repos/{Repository}/releases/tags/{Uri.EscapeDataString(tag)}");
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(6));
+        try
+        {
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+            if (response.StatusCode != HttpStatusCode.OK) return null;
+            await using var stream = await response.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
+            using var document = await JsonDocument.ParseAsync(stream, new JsonDocumentOptions { MaxDepth = 32 }, budget.Token).ConfigureAwait(false);
+            var release = TryParseRelease(document.RootElement);
+            return release is { Id: > 0, PublicationState: "verification required" } && release.Tag == tag ? release : null;
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException or JsonException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            logger.LogWarning(error, "GitHub release lookup for the installed server version failed");
+            return null;
         }
     }
 

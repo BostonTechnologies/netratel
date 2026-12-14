@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using AwesomeAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -119,6 +120,34 @@ public sealed class GitHubClientReleaseCatalogTests
         stale.Warning.Should().Contain("temporarily unavailable");
         (await catalog.ListAsync("all", 0, true, CancellationToken.None)).Items.Should().HaveCount(1);
         calls.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cold_timeout_allows_only_the_matching_tag_without_claiming_a_complete_catalogue(bool matching)
+    {
+        var tag = "v" + typeof(GitHubClientReleaseCatalog).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+        var calls = 0;
+        using var client = Client(request =>
+        {
+            if (++calls == 1) throw new TaskCanceledException("metadata timeout");
+            Assert.Equal($"/repos/BostonTechnologies/netratel/releases/tags/{tag}", request.RequestUri!.AbsolutePath);
+            return Json(Release(42, matching ? tag : "v9.8.7", matching && tag.Contains('-'), true));
+        });
+        var catalog = Catalog(client);
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var slice = await catalog.DiscoverAsync(0, 20, null, true, default);
+            Assert.False(slice.Complete);
+            Assert.False(slice.HasMore);
+            Assert.Empty(slice.Items);
+            Assert.Contains("timed out", slice.Warning);
+            Assert.Equal(matching ? tag : null, slice.MatchingRelease?.Tag);
+        }
+        Assert.Empty((await catalog.ListAsync("all", 0, false, default)).Items);
+        Assert.Equal(2, calls);
     }
 
     [Fact]

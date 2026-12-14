@@ -878,7 +878,13 @@ builder.Services.AddHttpClient("GitHubClientReleases", http =>
         http.BaseAddress = new Uri("https://api.github.com/");
         http.Timeout = TimeSpan.FromSeconds(15);
     })
-    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
+        ConnectTimeout = TimeSpan.FromSeconds(5),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    });
 builder.Services.AddSingleton<IGitHubClientReleaseCatalog>(services =>
     new GitHubClientReleaseCatalog(
         services.GetRequiredService<IHttpClientFactory>().CreateClient("GitHubClientReleases"),
