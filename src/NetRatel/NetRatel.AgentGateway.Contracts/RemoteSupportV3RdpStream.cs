@@ -31,6 +31,7 @@ public static class RemoteSupportV3RdpStream
             catch (Exception error) when (error is RpcException or OperationCanceledException or InvalidOperationException)
             {
                 // The peer can close concurrently. Both pumps are observed below.
+                drain.Cancel();
             }
         }
         await lifetime.CancelAsync().ConfigureAwait(false);
