@@ -128,6 +128,7 @@ public sealed class AgentGatewayServicesPublisherTests
             await gateway.CompleteInventory.Task.WaitAsync(TimeSpan.FromSeconds(8));
             Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal) &&
                 line.Contains("Unconfirmed frames=1, replayed=0", StringComparison.Ordinal));
+            Assert.Single(logs, line => line.Contains("capability recovered. capability=telemetry", StringComparison.Ordinal));
             var metrics = gateway.Frames.Where(record => record.Frame.Snapshot is not null).ToArray();
             Assert.Equal(2, gateway.ConnectionCount);
             Assert.Equal(new ulong[] { 1, 2 }, metrics.Select(record => record.Frame.Sequence));

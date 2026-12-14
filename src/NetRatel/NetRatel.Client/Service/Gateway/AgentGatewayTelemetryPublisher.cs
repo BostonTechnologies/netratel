@@ -57,30 +57,29 @@ public sealed class AgentGatewayTelemetryPublisher(
                 retry.BeginAttempt();
                 await RunV2StreamAsync(endpoint, session, accessToken, collector, services, sequenceCursor, retry, stoppingToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
             catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException or TimeoutException or OperationCanceledException)
             {
-                if (stoppingToken.IsCancellationRequested) break;
+                if (GatewayFailure.IsOwnerCancellation(exception, stoppingToken)) break;
                 var delay = retry.FailureDelay();
-                var reason = EvidenceFailureReason(exception) ?? exception switch
-                {
-                    RpcException { StatusCode: StatusCode.DataLoss, Status.Detail: "Telemetry gateway returned an invalid acknowledgement." } =>
-                        "invalid acknowledgement",
-                    RpcException { Status.Detail: "The monitoring input was rejected by its durable evidence fence." } => "monitoring evidence rejected",
-                    RpcException { Status.Detail: "The services chunk was rejected by its projection fence." } => "service projection rejected",
-                    TimeoutException => "response timeout",
-                    OperationCanceledException => "independent cancellation",
-                    _ => "stream interrupted"
-                };
                 var unconfirmed = sequenceCursor.AbandonUnconfirmed();
-                log($"Telemetry V2 stream failed: {reason}, {GatewayFailure.Describe(exception)}. Unconfirmed frames={unconfirmed}, replayed=0. Retrying in {delay.TotalSeconds:0.###}s.");
+                session.Diagnostics.Failed(session, "telemetry", exception, stoppingToken.IsCancellationRequested ? null : delay, log, unconfirmed);
+                if (stoppingToken.IsCancellationRequested) break;
                 await Task.Delay(delay, _timeProvider, stoppingToken).ConfigureAwait(false);
             }
         }
     }
+
+    internal static string FailureReason(Exception exception) =>
+        EvidenceFailureReason(exception) ?? exception switch
+        {
+            RpcException { StatusCode: StatusCode.DataLoss, Status.Detail: "Telemetry gateway returned an invalid acknowledgement." } =>
+                "invalid acknowledgement",
+            RpcException { Status.Detail: "The monitoring input was rejected by its durable evidence fence." } => "monitoring evidence rejected",
+            RpcException { Status.Detail: "The services chunk was rejected by its projection fence." } => "service projection rejected",
+            TimeoutException => "response timeout",
+            OperationCanceledException => "independent cancellation",
+            _ => "stream interrupted"
+        };
 
     internal static string? EvidenceFailureReason(Exception error)
     {
@@ -213,6 +212,7 @@ public sealed class AgentGatewayTelemetryPublisher(
                 if (await acknowledgement.Task.WaitAsync(ResponseTimeout, _timeProvider, streamToken).ConfigureAwait(false) != frame.Sequence)
                     throw new RpcException(new Status(StatusCode.DataLoss, "Telemetry gateway returned an invalid acknowledgement."));
                 sequenceCursor.Confirm();
+                session.Diagnostics.Recovered(session, "telemetry", log);
                 retry.Acknowledged();
                 lock (ackGate) pendingAcknowledgement = null;
             }
@@ -303,6 +303,10 @@ public sealed class AgentGatewayTelemetryPublisher(
                 await ObserveSelectionCancellationAsync(policySignal).ConfigureAwait(false);
                 await ObserveSelectionCancellationAsync(servicePolicySignal).ConfigureAwait(false);
             }
+        }
+        catch (Exception error) when (stoppingToken.IsCancellationRequested && GatewayFailure.IsOwnerCancellation(error, streamToken))
+        {
+            throw new OperationCanceledException(stoppingToken);
         }
         finally
         {

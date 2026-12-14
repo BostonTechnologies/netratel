@@ -28,10 +28,8 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
     public async Task RunForPresenceSessionAsync(GatewayPresenceSession presence, string accessToken, CancellationToken ct)
     {
         var retry = new GatewayReconnectPolicy(TimeProvider.System, Random.Shared.NextDouble, TimeSpan.FromSeconds(120));
-        var attempt = 0L;
         while (!ct.IsCancellationRequested)
         {
-            attempt++;
             retry.BeginAttempt();
             try
             {
@@ -40,9 +38,9 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
             catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, ct)) { return; }
             catch (Exception exception) when (RemoteSupportV3ControlWriter.CanReconnect(exception))
             {
-                if (ct.IsCancellationRequested) return;
                 var delay = retry.FailureDelay();
-                log($"Warning: Remote Support V3 control disconnected. connection={presence.ConnectionId:D} epoch={presence.ConnectionEpoch} attempt={attempt} failure={GatewayFailure.Describe(exception)} retrySeconds={delay.TotalSeconds:0.###}.");
+                presence.Diagnostics.Failed(presence, RemoteSupportV3Protocol.ViewCapability, exception, ct.IsCancellationRequested ? null : delay, log);
+                if (ct.IsCancellationRequested) return;
                 await Task.Delay(delay, ct).ConfigureAwait(false);
             }
         }
@@ -111,6 +109,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                 {
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.Accepted when command.Accepted:
                         retry.Acknowledged();
+                        presence.Diagnostics.Recovered(presence, RemoteSupportV3Protocol.ViewCapability, log);
                         if (!admitted) log($"Remote Support V3 control gateway admitted. connection={presence.ConnectionId:D} epoch={presence.ConnectionEpoch}.");
                         admitted = true;
                         break;

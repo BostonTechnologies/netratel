@@ -51,20 +51,18 @@ public sealed class AgentSensorGatewayClient(GatewayClientOptions options, strin
                 delay = TimeSpan.FromMilliseconds(Math.Clamp(offer.RetryAfterMilliseconds, 500, 30000));
                 if (offer.Poll is not null)
                     await RunAsync(gateway, offer, session, accessToken, ct).ConfigureAwait(false);
+                session.Diagnostics.Recovered(session, "sensors", log);
             }
             catch (RpcException error) when (error.StatusCode == StatusCode.Unimplemented)
             {
                 // Keep communicating with an older server through the original gateway services.
                 delay = TimeSpan.FromMinutes(2);
             }
-            catch (RpcException error) when (!ct.IsCancellationRequested)
-            {
-                log($"Sensor transport unavailable ({error.StatusCode}).");
-                delay = TimeSpan.FromSeconds(15);
-            }
-            catch (HttpRequestException)
+            catch (Exception error) when (GatewayFailure.IsOwnerCancellation(error, ct)) { return; }
+            catch (Exception error) when (error is RpcException or HttpRequestException)
             {
                 delay = TimeSpan.FromSeconds(15);
+                session.Diagnostics.Failed(session, "sensors", error, ct.IsCancellationRequested ? null : delay, log);
             }
             await Task.Delay(delay, ct).ConfigureAwait(false);
         }

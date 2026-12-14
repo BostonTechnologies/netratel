@@ -66,17 +66,14 @@ public sealed class AgentLogGatewayClient
                 await RunStreamAsync(endpoint, session, accessToken, stoppingToken).ConfigureAwait(false);
                 retryDelay = InitialRetryDelay;
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (RpcException exception) when (stoppingToken.IsCancellationRequested && exception.StatusCode == StatusCode.Cancelled)
+            catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, stoppingToken))
             {
                 break;
             }
             catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException)
             {
-                LogManager.WriteLog($"[Gateway] Log stream retrying after {DescribeRetry(exception)}.");
+                session.Diagnostics.Failed(session, "log", exception, stoppingToken.IsCancellationRequested ? null : retryDelay, LogGatewayEvent);
+                if (stoppingToken.IsCancellationRequested) break;
                 try
                 {
                     await Task.Delay(retryDelay, stoppingToken).ConfigureAwait(false);
@@ -140,6 +137,7 @@ public sealed class AgentLogGatewayClient
             }
 
             ValidateAccepted(call.ResponseStream.Current, session, operationId);
+            session.Diagnostics.Recovered(session, "log", LogGatewayEvent);
             var maximumEncodedFrameBytes = checked((int)call.ResponseStream.Current.Accepted.MaximumEncodedBatchBytes);
             responseDrain = DrainResponsesAsync(call.ResponseStream, session, async query =>
             {
@@ -172,6 +170,11 @@ public sealed class AgentLogGatewayClient
                     await WriteRecordAsync(call.RequestStream, session, checked((ulong)Interlocked.Increment(ref streamSequence)), record, Interlocked.Exchange(ref dropped, 0), writeGate, maximumEncodedFrameBytes, streamToken).ConfigureAwait(false);
                 }
             }
+        }
+        catch (Exception exception) when (cancellationToken.IsCancellationRequested && GatewayFailure.IsOwnerCancellation(exception, streamToken))
+        {
+            failure = exception;
+            throw new OperationCanceledException(cancellationToken);
         }
         catch (Exception exception)
         {
@@ -512,7 +515,7 @@ public sealed class AgentLogGatewayClient
 
     private static string BeforeCursor(string cursor) => cursor.StartsWith("before:", StringComparison.Ordinal) ? cursor : $"before:{cursor}";
 
-    private static AgentLogRecord ToAgentRecord(ClientRuntimeLogRecord record) => new()
+    internal static AgentLogRecord ToAgentRecord(ClientRuntimeLogRecord record) => new()
     {
         Cursor = record.Cursor,
         RecordSequence = record.Sequence,
@@ -570,14 +573,7 @@ public sealed class AgentLogGatewayClient
         }
     }
 
-    private static string DescribeRetry(Exception exception) => exception switch
-    {
-        RpcException { StatusCode: var statusCode } => $"gRPC status {statusCode}",
-        HttpRequestException { StatusCode: { } statusCode } => $"HTTP status {(int)statusCode}",
-        HttpRequestException => "HTTP transport error",
-        IOException => "I/O transport error",
-        _ => "transport error"
-    };
+    private static void LogGatewayEvent(string message) => LogManager.WriteLog($"[Gateway] {message}");
 
     private void ValidateAccepted(GatewayLogFrame frame, GatewayPresenceSession session, Guid operationId)
     {

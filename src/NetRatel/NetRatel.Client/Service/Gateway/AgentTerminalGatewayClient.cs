@@ -116,32 +116,20 @@ public sealed class AgentTerminalGatewayClient : IDisposable
                 _log("Terminal gateway session stopped because its presence fence was superseded.");
                 break;
             }
-            catch (OperationCanceledException) when (linked.IsCancellationRequested)
+            catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, linked.Token))
             {
-                _log("Terminal gateway session stopped with its presence owner.");
-                break;
-            }
-            catch (RpcException exception) when (linked.IsCancellationRequested && exception.StatusCode == StatusCode.Cancelled)
-            {
-                _log("Terminal gateway session stopped with its presence owner.");
                 break;
             }
             catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException)
             {
-                if (linked.IsCancellationRequested)
-                {
-                    _log("Terminal gateway session stopped with its presence owner.");
-                    break;
-                }
-
-                _log($"Terminal gateway session failed: {exception.GetType().Name}: {exception.Message}. Retrying in {retryDelay.TotalSeconds:0}s.");
+                session.Diagnostics.Failed(session, "terminal", exception, linked.IsCancellationRequested ? null : retryDelay, _log);
+                if (linked.IsCancellationRequested) break;
                 try
                 {
                     await Task.Delay(retryDelay, linked.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (linked.IsCancellationRequested)
                 {
-                    _log("Terminal gateway session stopped with its presence owner.");
                     break;
                 }
 
@@ -180,6 +168,7 @@ public sealed class AgentTerminalGatewayClient : IDisposable
         }
 
         ValidateAccepted(call.ResponseStream.Current, session);
+        session.Diagnostics.Recovered(session, "terminal", _log);
         _log($"Terminal gateway admitted. authority={call.ResponseStream.Current.Accepted.TerminalAuthority}.");
 
         ThrowIfPresenceFenceSuperseded(presenceFence);
@@ -486,7 +475,7 @@ public sealed class AgentTerminalGatewayClient : IDisposable
 
                 terminalSession.Fence();
                 QueueCleanup(terminalSession, "terminal_spawn_failed", reportClosed: false);
-                _log($"Terminal gateway PTY backend failed session={start.SessionId} backend={candidate.Backend}: {exception.GetType().Name}: {exception.Message}. Trying the next backend.");
+                _log($"Terminal gateway PTY backend failed session={start.SessionId} backend={candidate.Backend}: {GatewayFailure.Describe(exception)}. Trying the next backend.");
             }
         }
 
@@ -861,7 +850,7 @@ public sealed class AgentTerminalGatewayClient : IDisposable
         }
         catch (Exception exception)
         {
-            _log($"Terminal gateway cleanup failed session={work.Session.SessionId} generation={work.Session.Generation}: {exception.GetType().Name}: {exception.Message}");
+            _log($"Terminal gateway cleanup failed session={work.Session.SessionId} generation={work.Session.Generation}: {GatewayFailure.Describe(exception)}");
         }
         finally
         {
@@ -1051,7 +1040,7 @@ public sealed class AgentTerminalGatewayClient : IDisposable
         }
         catch (Exception exception)
         {
-            _log($"Terminal gateway reconciliation ended unexpectedly: {exception.GetType().Name}: {exception.Message}");
+            _log($"Terminal gateway reconciliation ended unexpectedly: {GatewayFailure.Describe(exception)}");
         }
     }
 
@@ -1067,7 +1056,7 @@ public sealed class AgentTerminalGatewayClient : IDisposable
         }
         catch (Exception exception)
         {
-            _log($"Terminal gateway writer stopped with an expected stream transition: {exception.GetType().Name}: {exception.Message}");
+            _log($"Terminal gateway writer stopped with an expected stream transition: {GatewayFailure.Describe(exception)}");
         }
     }
 

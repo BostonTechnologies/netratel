@@ -103,17 +103,14 @@ public sealed class AgentFileGatewayClient
                 await RunStreamAsync(endpoint, session, accessToken, stoppingToken).ConfigureAwait(false);
                 retryDelay = InitialRetryDelay;
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception exception) when (stoppingToken.IsCancellationRequested && IsTransientFailure(exception))
+            catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, stoppingToken))
             {
                 break;
             }
             catch (Exception exception) when (IsTransientFailure(exception))
             {
-                log($"File gateway session failed: {exception.GetType().Name}: {exception.Message}. Retrying in {retryDelay.TotalSeconds:0}s.");
+                session.Diagnostics.Failed(session, "file", exception, stoppingToken.IsCancellationRequested ? null : retryDelay, log);
+                if (stoppingToken.IsCancellationRequested) break;
                 try
                 {
                     await Task.Delay(retryDelay, stoppingToken).ConfigureAwait(false);
@@ -155,6 +152,7 @@ public sealed class AgentFileGatewayClient
             }
 
             ValidateAccepted(call.ResponseStream.Current, session);
+            session.Diagnostics.Recovered(session, "file", log);
             log($"File gateway admitted. authority={call.ResponseStream.Current.Accepted.FileAuthority}.");
 
             ulong lastServerSequence = 0;
@@ -192,6 +190,8 @@ public sealed class AgentFileGatewayClient
         catch (Exception exception)
         {
             failure = workers.Failure ?? exception;
+            if (stoppingToken.IsCancellationRequested && GatewayFailure.IsOwnerCancellation(failure, streamToken))
+                throw new OperationCanceledException(stoppingToken);
             ExceptionDispatchInfo.Capture(failure).Throw();
             throw;
         }

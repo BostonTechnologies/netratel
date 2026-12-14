@@ -63,6 +63,8 @@ public sealed class AgentGatewayPresenceClient(
             settings, recoveryStateStore);
         if (pendingUpdateAttemptId is { } updateAttempt && retry.TryConsumeUpdateAttempt(updateAttempt))
             log($"Recovery consumed the matching pending update attempt {updateAttempt:D}; outage history is retained.");
+        var capabilities = new GatewayCapabilityDiagnostics(_timeProvider);
+        long? offlineAt = null;
         string? lastFailureKey = null;
         long lastFailureLog = 0;
         var suppressedFailures = 0;
@@ -102,7 +104,7 @@ public sealed class AgentGatewayPresenceClient(
                 diagnostics = new GatewaySessionDiagnostics(options.Endpoint, _timeProvider);
                 var online = false;
                 await RunSessionAsync(token.AccessToken, token.ExpiresAtUtc, sessionTenantId, sessionAgentId,
-                    TimeSpan.FromSeconds(settings.AttemptTimeoutSeconds), diagnostics, heartbeatWatchdog =>
+                    TimeSpan.FromSeconds(settings.AttemptTimeoutSeconds), diagnostics, capabilities, heartbeatWatchdog =>
                     {
                         // The 30s budget covers finite auth/admission/first-heartbeat
                         // work only. A healthy presence stream has no finite lifetime.
@@ -110,6 +112,12 @@ public sealed class AgentGatewayPresenceClient(
                         {
                             finiteBudget.Dispose();
                             online = true;
+                            if (offlineAt is { } since)
+                            {
+                                log($"Gateway presence recovered. {diagnostics.AdmissionSummary}, durationSeconds={_timeProvider.GetElapsedTime(since).TotalSeconds:0.###}, suppressed={suppressedFailures}.");
+                                offlineAt = null;
+                                suppressedFailures = 0;
+                            }
                             log($"Operational state=Online, agentId={sessionAgentId:D}, tenantId={sessionTenantId}.");
                         }
                         if (retry.AuthoritativeHeartbeat(heartbeatWatchdog))
@@ -134,6 +142,12 @@ public sealed class AgentGatewayPresenceClient(
                 diagnostics ??= new GatewaySessionDiagnostics(options.Endpoint, _timeProvider);
                 if (exception is OperationCanceledException && finiteBudget.IsCancellationRequested)
                     diagnostics.FailureReason("finite_attempt_timeout");
+                if (diagnostics.PlannedRenewal)
+                {
+                    log($"Gateway renewal reconnect scheduled. state=WaitingForBackend, {diagnostics.AdmissionSummary}, retry={retryDelay.TotalSeconds:0.###}s.");
+                    continue;
+                }
+                offlineAt ??= _timeProvider.GetTimestamp();
                 var failure = diagnostics.Failure(exception, retryDelay);
                 var failureKey = $"{attention}/{failure.Key}/{(exception as AgentClientAuthException)?.Code}";
                 if (failureKey != lastFailureKey || _timeProvider.GetElapsedTime(lastFailureLog) >= TimeSpan.FromSeconds(30))
@@ -145,7 +159,7 @@ public sealed class AgentGatewayPresenceClient(
                         $"servicePolicy={NativeServiceRecoveryPolicy.Status}, " +
                         $"reason={(exception as AgentClientAuthException)?.Code ?? "stream"}, " +
                         $"outageSeconds={retry.OutageDuration.TotalSeconds:0}, phase={retry.Phase}, attempt={retry.AttemptCount}, " +
-                        $"suppressedRepeatedFailures={suppressedFailures}.");
+                        $"{capabilities.Summary(diagnostics)}, suppressedRepeatedFailures={suppressedFailures}.");
                     lastFailureKey = failureKey;
                     lastFailureLog = _timeProvider.GetTimestamp();
                     suppressedFailures = 0;
@@ -157,7 +171,7 @@ public sealed class AgentGatewayPresenceClient(
 
     private async Task RunSessionAsync(string accessToken, DateTimeOffset cacheExpiresAtUtc,
         int sessionTenantId, Guid sessionAgentId, TimeSpan finiteAttemptBudget, GatewaySessionDiagnostics diagnostics,
-        Action<TimeSpan> acknowledged, Action<string> currentAccessTokenChanged, CancellationToken stoppingToken)
+        GatewayCapabilityDiagnostics capabilities, Action<TimeSpan> acknowledged, Action<string> currentAccessTokenChanged, CancellationToken stoppingToken)
     {
         if (!Uri.TryCreate(options.Endpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme != Uri.UriSchemeHttps)
             throw new InvalidOperationException("Gateway:Endpoint must be an absolute HTTPS URL.");
@@ -328,7 +342,11 @@ public sealed class AgentGatewayPresenceClient(
             diagnostics.Admitted(acceptedConnectionId);
             log($"Presence admitted. {diagnostics.AdmissionSummary}, connectionEpoch={accepted.ConnectionEpoch}, heartbeatInterval={heartbeatInterval.TotalSeconds:0}s.");
 
-            var session = new GatewayPresenceSession(sessionTenantId, sessionAgentId, accepted.ConnectionEpoch, acceptedConnectionId);
+            var session = new GatewayPresenceSession(sessionTenantId, sessionAgentId, accepted.ConnectionEpoch, acceptedConnectionId)
+            {
+                Diagnostics = capabilities
+            };
+            capabilities.Bind(session, diagnostics);
             session.SetAccessToken(accessToken);
             ulong sequence = 0;
             double? lastAcknowledgedRoundTripMs = null;
@@ -433,6 +451,7 @@ public sealed class AgentGatewayPresenceClient(
                     }
                     if (!accepted.Connected.SupportsAuthenticatedRenewal)
                     {
+                        diagnostics.PlannedRenewal = true;
                         log($"Refreshing the gateway session before the agent token expires. {diagnostics.AdmissionSummary}");
                         throw new RpcException(new Status(StatusCode.Unavailable, "Presence requires fresh connection authority."));
                     }
@@ -567,9 +586,11 @@ public sealed class AgentGatewayPresenceClient(
             diagnostics.FailureReason("access_token_expired");
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Current presence authorization expired."));
         }
-        catch
+        catch (Exception error)
         {
             diagnostics.SessionFailed();
+            if (!stoppingToken.IsCancellationRequested && !diagnostics.PlannedRenewal)
+                capabilities.ParentStopped(diagnostics, error);
             throw;
         }
         finally
@@ -732,6 +753,7 @@ public sealed record GatewayPresenceSession(
     Guid ConnectionId)
 {
     // Record copies share credentials; credentials are not part of fence equality.
+    internal GatewayCapabilityDiagnostics Diagnostics { get; init; } = new(TimeProvider.System);
     private readonly SessionCredential _credential = new();
     private readonly System.Threading.Channels.Channel<bool> _inventory =
         System.Threading.Channels.Channel.CreateBounded<bool>(1);

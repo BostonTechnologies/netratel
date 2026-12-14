@@ -34,7 +34,7 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
             await Task.Delay(Random.Shared.Next(300, 8000), ct).ConfigureAwait(false);
         while (!ct.IsCancellationRequested)
         {
-            var retry = false;
+            Exception? deliveryFailure = null;
             var idleSeconds = 120;
             retryAfter = null;
             try
@@ -57,14 +57,18 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                                 rejected.CollectionId == chunk.CollectionId && rejected.Index == chunk.Index)
                             { log("A superseded or expired software scan was retired."); break; }
                         }
-                        if (!response.IsSuccessStatusCode)
-                            log($"Software inventory upload {chunk.Index + 1}/{chunk.Count} received HTTP {(int)response.StatusCode}; the durable outbox is retained.");
                         response.EnsureSuccessStatusCode();
                         var ack = await response.Content.ReadFromJsonAsync(SoftwareInventoryJsonContext.Default.SoftwareChunkAcknowledgement, cancellationToken: ct).ConfigureAwait(false);
                         if (ack is null || !ack.Accepted || ack.CollectionId != chunk.CollectionId || ack.Index != chunk.Index)
-                        { acknowledged = false; retry = true; break; }
+                        { acknowledged = false; deliveryFailure = new InvalidDataException("Invalid inventory receipt."); break; }
                     }
-                    if (acknowledged) { File.Delete(path); failures = 0; continue; }
+                    if (acknowledged)
+                    {
+                        File.Delete(path);
+                        failures = 0;
+                        session.Diagnostics.Recovered(session, "software-inventory", log);
+                        continue;
+                    }
                 }
                 else
                 {
@@ -73,6 +77,7 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                     response.EnsureSuccessStatusCode();
                     var work = await response.Content.ReadFromJsonAsync(SoftwareInventoryJsonContext.Default.SoftwareScanWork, cancellationToken: ct).ConfigureAwait(false);
                     idleSeconds = Math.Clamp(work?.PollAfterSeconds ?? 120, 5, 300);
+                    if (work is not null) session.Diagnostics.Recovered(session, "software-inventory", log);
                     if (work?.CollectionId is { } id)
                     {
                         SoftwareCollection collection;
@@ -101,20 +106,22 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
                     }
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception error) when (GatewayFailure.IsOwnerCancellation(error, ct)) { return; }
             catch (Exception error) when (error is HttpRequestException or IOException or JsonException or ArgumentException or OperationCanceledException)
             {
-                retry = true;
-                log("Software inventory delivery is pending; it will retry after reconnect or backoff (" + error.GetType().Name + ").");
+                deliveryFailure = error;
             }
-            if (pollingInterval is { } interval)
-                await Task.Delay(interval, ct).ConfigureAwait(false);
-            else if (retry)
+            if (deliveryFailure is not null)
             {
                 failures = Math.Min(7, failures + 1);
                 var seconds = Math.Max(retryAfter?.TotalSeconds ?? 0, Math.Min(300, 2 << failures));
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(86400, seconds) + Random.Shared.NextDouble() * 4), ct).ConfigureAwait(false);
+                var delay = pollingInterval ?? TimeSpan.FromSeconds(Math.Min(86400, seconds) + Random.Shared.NextDouble() * 4);
+                session.Diagnostics.Failed(session, "software-inventory", deliveryFailure, ct.IsCancellationRequested ? null : delay, log);
+                if (ct.IsCancellationRequested) return;
+                await Task.Delay(delay, ct).ConfigureAwait(false);
             }
+            else if (pollingInterval is { } interval)
+                await Task.Delay(interval, ct).ConfigureAwait(false);
             else
             {
                 failures = 0;
@@ -126,7 +133,21 @@ public sealed class SoftwareInventoryWorker(HttpClient http, string stateDirecto
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            var response = await http.SendAsync(message, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
+            HttpResponseMessage response;
+            try
+            {
+                response = await http.SendAsync(message, HttpCompletionOption.ResponseContentRead, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException error) when (error.InnerException is HttpRequestException)
+            {
+                // HttpClient can wrap an independent transport failure when shutdown races delivery.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+                throw;
+            }
+            catch (OperationCanceledException error) when (ct.IsCancellationRequested && error.CancellationToken == timeout.Token)
+            {
+                throw new OperationCanceledException(ct);
+            }
             var retryHeader = response.Headers.RetryAfter;
             retryAfter = retryHeader?.Delta ?? (retryHeader?.Date - DateTimeOffset.UtcNow);
             return response;

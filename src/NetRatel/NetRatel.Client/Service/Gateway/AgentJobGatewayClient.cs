@@ -49,10 +49,11 @@ public sealed class AgentJobGatewayClient(GatewayClientOptions options, Action<s
                     await RunStreamAsync(endpoint, session, accessToken, taskManager, writer, stoppingToken).ConfigureAwait(false);
                     retryDelay = InitialRetryDelay;
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, stoppingToken)) { break; }
                 catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException)
                 {
-                    log($"Job gateway session failed: {exception.GetType().Name}: {exception.Message}. Retrying in {retryDelay.TotalSeconds:0}s.");
+                    session.Diagnostics.Failed(session, "job", exception, stoppingToken.IsCancellationRequested ? null : retryDelay, log);
+                    if (stoppingToken.IsCancellationRequested) break;
                     await Task.Delay(retryDelay, stoppingToken).ConfigureAwait(false);
                     retryDelay = TimeSpan.FromSeconds(Math.Min(retryDelay.TotalSeconds * 2, MaximumRetryDelay.TotalSeconds));
                 }
@@ -91,6 +92,7 @@ public sealed class AgentJobGatewayClient(GatewayClientOptions options, Action<s
             await writer.AttachAsync(call.RequestStream, streamLifetime.Token).ConfigureAwait(false);
             if (negotiated.Contains(ShellInventoryDetector.JobInventoryRefreshCapability))
                 inventoryRefresh = writer.RefreshInventoryAsync(call.RequestStream, streamLifetime.Token);
+            session.Diagnostics.Recovered(session, "job", log);
             log($"Job gateway admitted. authority={call.ResponseStream.Current.Accepted.JobAuthority}.");
             ulong lastServerSequence = 0;
             while (await call.ResponseStream.MoveNext(stoppingToken).ConfigureAwait(false))
@@ -124,6 +126,10 @@ public sealed class AgentJobGatewayClient(GatewayClientOptions options, Action<s
             }
             if (!stoppingToken.IsCancellationRequested)
                 throw new RpcException(new Status(StatusCode.Unavailable, "Job gateway closed before the presence session ended."));
+        }
+        catch (Exception error) when (stoppingToken.IsCancellationRequested && GatewayFailure.IsOwnerCancellation(error, streamLifetime.Token))
+        {
+            throw new OperationCanceledException(stoppingToken);
         }
         finally
         {
