@@ -673,7 +673,9 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
             (await db.JobRuns.SingleAsync(x => x.Id == checked((long)run.Id), ownedCt)).Error = "expired uncommitted mutation";
             await db.SaveChangesAsync(ownedCt);
             entered.TrySetResult();
-            try { await Task.Delay(Timeout.InfiniteTimeSpan, ownedCt); }
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = ownedCt.Register(() => cancelled.TrySetCanceled(ownedCt));
+            try { await cancelled.Task.WaitAsync(ct); }
             finally { unwinding.TrySetResult(); await release.Task.WaitAsync(ct); }
             return true;
         }, ct);
