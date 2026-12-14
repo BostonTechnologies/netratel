@@ -38,8 +38,11 @@ public sealed class FleetDesktopTests(ClientsManagementBrowserFixture browser) :
             Assert.Equal("1", route.Request.Headers["x-netratel-account-request"]);
             await route.FulfillAsync(new() { Status = ++attempts == 1 ? 400 : 204 });
         });
+        await page.RouteAsync("**/auth/session/local-token", route =>
+            route.FulfillAsync(new() { Json = new { token = "verification" } }));
         await page.RouteAsync("**/auth/session/local", async route =>
         {
+            Assert.Equal("verification", route.Request.Headers["requestverificationtoken"]);
             directory.VerifyLocal = false;
             await route.FulfillAsync(new() { Status = 204 });
         });

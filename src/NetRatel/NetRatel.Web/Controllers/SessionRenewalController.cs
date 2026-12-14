@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
@@ -6,19 +7,29 @@ using NetRatel.Web.Services.Authentication;
 
 namespace NetRatel.Web.Controllers;
 
-[AllowAnonymous]
 [Route("auth/session")]
 public sealed class SessionRenewalController(ITokenService tokens, BrowserSessionRenewalBroker broker) : Controller
 {
+    private const string LocalScheme = "NetRatelLocal";
+
+    [Authorize(AuthenticationSchemes = LocalScheme)]
+    [HttpGet("local-token")]
+    public IActionResult LocalToken([FromServices] IAntiforgery antiforgery)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new { token = antiforgery.GetAndStoreTokens(HttpContext).RequestToken });
+    }
+
+    [Authorize(AuthenticationSchemes = LocalScheme)]
+    [ValidateAntiForgeryToken]
     [HttpPost("local")]
     public async Task<IActionResult> Local([FromServices] Microsoft.Extensions.Options.IOptionsMonitor<CookieAuthenticationOptions> options)
     {
         Response.Headers.CacheControl = "no-store";
-        const string scheme = "NetRatelLocal";
         var id = Request.Headers["X-NetRatel-Session-Renewal"].ToString();
         if (id.Length != 64 || id.Any(character => !Uri.IsHexDigit(character))) return BadRequest();
-        var auth = await HttpContext.AuthenticateAsync(scheme);
-        var name = options.Get(scheme).Cookie.Name;
+        var auth = await HttpContext.AuthenticateAsync(LocalScheme);
+        var name = options.Get(LocalScheme).Cookie.Name;
         if (!auth.Succeeded || auth.Principal is null || !OperatorApiCredentialState.IsLocal(auth.Principal)
             || auth.Properties?.ExpiresUtc is not { } expiry
             || !auth.Properties.Items.TryGetValue("netratel.local.interactive_sign_in_time", out var stamp)
@@ -31,6 +42,7 @@ public sealed class SessionRenewalController(ITokenService tokens, BrowserSessio
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpPost("renew")]
     public async Task<IActionResult> Renew(CancellationToken cancellationToken)
     {

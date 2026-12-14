@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
+using NetRatel.API.Security;
 using NetRatel.API.Security.Local;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
@@ -225,7 +226,9 @@ public static partial class LocalAuthenticationEndpoints
         }).RequireAuthorization(LocalAuthenticationOptions.LocalUserPolicy).RequireRateLimiting("local-security");
 
         group.MapPost("/reauthenticate", ReauthenticateAsync)
-            .RequireAuthorization(LocalAuthenticationOptions.LocalUserPolicy).RequireRateLimiting("local-login");
+            .RequireAuthorization(LocalAuthenticationOptions.LocalUserPolicy)
+            .AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync)
+            .RequireRateLimiting("local-login");
 
         MapLocalAccountAdministration(group);
 
@@ -242,7 +245,7 @@ public static partial class LocalAuthenticationEndpoints
         LocalAuthenticationOptions options, HttpContext context, ILoggerFactory logs)
     {
         context.Response.Headers.CacheControl = "no-store";
-        if (!options.SupportsLocalAccounts || context.Request.Headers["X-NetRatel-Account-Request"] != "1")
+        if (!options.SupportsLocalAccounts)
             return Results.Forbid();
 
         // Never select a user from form input. Reject a cookie changed in another tab

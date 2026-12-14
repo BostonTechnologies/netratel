@@ -10,8 +10,14 @@ window.netratelSessionRenewal = {
                 ...options, body, headers: { "Content-Type": "application/json", "X-NetRatel-Account-Request": "1" }
             });
             if (response.status !== 204 || !form.isConnected) return response.status === 204 ? 401 : response.status;
+            const verification = await fetch(new URL("auth/session/local-token", document.baseURI), {
+                ...options, method: "GET"
+            });
+            if (!verification.ok) return verification.status;
+            const { token } = await verification.json();
+            if (!token || !form.isConnected) return 401;
             const bound = await fetch(new URL("auth/session/local", document.baseURI), {
-                ...options, headers: { "X-NetRatel-Session-Renewal": correlation }
+                ...options, headers: { "X-NetRatel-Session-Renewal": correlation, RequestVerificationToken: token }
             });
             return bound.status;
         } catch {
