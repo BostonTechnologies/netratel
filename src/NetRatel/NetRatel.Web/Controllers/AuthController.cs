@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.ActionConstraints;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using NetRatel.Web.Configuration;
@@ -11,7 +12,6 @@ using System.Security.Claims;
 
 namespace NetRatel.Web.Controllers;
 
-[AllowAnonymous]
 [Route("auth")]
 public class AuthController(
     IHostEnvironment environment,
@@ -20,34 +20,46 @@ public class AuthController(
     IOptions<MachineTokenOptions> machineTokenOptions,
     IMachineTokenValidator machineTokenValidator) : Controller
 {
+    [AllowAnonymous]
     [HttpGet("oidc")]
     [HttpGet("azure")]
-    public IActionResult OidcLogin(string? returnUrl = null, bool stepUp = false)
+    [OidcFlow(verification: false)]
+    public IActionResult OidcLogin(string? returnUrl = null)
     {
-        if (string.Equals(configuration["Authentication:Mode"], "Local", StringComparison.OrdinalIgnoreCase) ||
-            (string.IsNullOrWhiteSpace(configuration["Authentication:Oidc:Authority"]) &&
-             string.IsNullOrWhiteSpace(configuration["Authentication:Azure:Authority"]) &&
-             string.IsNullOrWhiteSpace(configuration["AzureAd:TenantId"])))
-        {
-            return NotFound();
-        }
+        if (!OidcConfigured) return NotFound();
+        var target = NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/");
+        return Challenge(LoginProperties(target), "Oidc");
+    }
 
-        returnUrl = NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/");
-        var props = new OpenIdConnectChallengeProperties
-        {
-            RedirectUri = returnUrl,
-            IsPersistent = true,
-            ExpiresUtc = DateTimeOffset.UtcNow.Add(
-                configuration.GetValue<TimeSpan?>("Authentication:Cookie:ExpireTimeSpan") ?? TimeSpan.FromHours(8))
-        };
-        if (stepUp)
-        {
-            props.Prompt = "login";
-            props.MaxAge = TimeSpan.Zero;
-        }
+    [Authorize]
+    [HttpGet("oidc")]
+    [HttpGet("azure")]
+    [OidcFlow(verification: true)]
+    public IActionResult VerifyOidc(string? returnUrl = null)
+    {
+        if (!OidcConfigured) return NotFound();
+        var props = LoginProperties(NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/"));
+        if (!ManagedOidcVerification.Bind(props, User, DateTimeOffset.UtcNow)) return Unauthorized();
+        props.Prompt = "login";
+        props.MaxAge = TimeSpan.Zero;
         return Challenge(props, "Oidc");
     }
 
+    private bool OidcConfigured =>
+        !string.Equals(configuration["Authentication:Mode"], "Local", StringComparison.OrdinalIgnoreCase) &&
+        (!string.IsNullOrWhiteSpace(configuration["Authentication:Oidc:Authority"]) ||
+         !string.IsNullOrWhiteSpace(configuration["Authentication:Azure:Authority"]) ||
+         !string.IsNullOrWhiteSpace(configuration["AzureAd:TenantId"]));
+
+    private OpenIdConnectChallengeProperties LoginProperties(string target) => new()
+    {
+        RedirectUri = target,
+        IsPersistent = true,
+        ExpiresUtc = DateTimeOffset.UtcNow.Add(
+            configuration.GetValue<TimeSpan?>("Authentication:Cookie:ExpireTimeSpan") ?? TimeSpan.FromHours(8))
+    };
+
+    [AllowAnonymous]
     [HttpGet("/logout")]
     [HttpGet("logout")]
     public async Task<IActionResult> Logout()
@@ -70,6 +82,7 @@ public class AuthController(
             "Oidc");
     }
 
+    [AllowAnonymous]
     [HttpPost("machine-token/exchange")]
     [HttpPost("ai-agent/exchange")]
     public async Task<IActionResult> MachineTokenExchange([FromBody] MachineTokenExchangeRequest? request)
@@ -114,6 +127,7 @@ public class AuthController(
         return LocalRedirect(returnUrl);
     }
 
+    [AllowAnonymous]
     [HttpGet("development")]
     public async Task<IActionResult> DevelopmentLogin(string? returnUrl = null)
     {
@@ -182,6 +196,21 @@ public class AuthController(
 
     private string NormalizeLocalRedirect(string? value, string fallback) =>
         value is not null && value.StartsWith("/", StringComparison.Ordinal) && Url.IsLocalUrl(value) ? value : fallback;
+}
+
+// Preserve the existing Fleet and Azure alias URLs. Select an endpoint
+// before authorization so only the ordinary login can be anonymous.
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class OidcFlowAttribute(bool verification) : Attribute, IActionConstraint
+{
+    public int Order => 0;
+
+    public bool Accept(ActionConstraintContext context)
+    {
+        var query = context.RouteContext.HttpContext.Request.Query;
+        if (!query.TryGetValue("stepUp", out var values)) return !verification;
+        return values.Count == 1 && bool.TryParse(values[0], out var requested) && requested == verification;
+    }
 }
 
 public sealed record MachineTokenExchangeRequest(string? Token, string? ReturnUrl);

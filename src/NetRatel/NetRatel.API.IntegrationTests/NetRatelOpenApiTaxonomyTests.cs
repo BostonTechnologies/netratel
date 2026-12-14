@@ -85,6 +85,20 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
                 services.AddSingleton<IForwarderHttpClientFactory>(new ApiTestTransport(factory.Server))));
         using var browser = web.CreateClient();
         AssertWebActionInventory(web.Services);
+        // Both legacy spellings share a URL with ordinary anonymous login.
+        // Routing must select the protected action before a provider challenge.
+        using var anonymous = web.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+            AllowAutoRedirect = false
+        });
+        foreach (var alias in new[] { "oidc", "azure" })
+        {
+            using var challenge = await anonymous.GetAsync($"/auth/{alias}?stepUp=true");
+            Assert.Equal(System.Net.HttpStatusCode.Found, challenge.StatusCode);
+            Assert.Equal("/login", challenge.Headers.Location?.AbsolutePath);
+        }
+
         var scalar = await browser.GetStringAsync("/api/docs/");
         Assert.Contains("<title>NetRatel API</title>", scalar, StringComparison.Ordinal);
         Assert.Contains("api/openapi/v1.json", scalar, StringComparison.Ordinal);
