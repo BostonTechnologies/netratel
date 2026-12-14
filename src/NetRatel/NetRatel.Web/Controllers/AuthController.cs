@@ -11,7 +11,6 @@ using System.Security.Claims;
 
 namespace NetRatel.Web.Controllers;
 
-[AllowAnonymous]
 [Route("auth")]
 public class AuthController(
     IHostEnvironment environment,
@@ -20,35 +19,47 @@ public class AuthController(
     IOptions<MachineTokenOptions> machineTokenOptions,
     IMachineTokenValidator machineTokenValidator) : Controller
 {
+    [AllowAnonymous]
     [HttpGet("oidc")]
     [HttpGet("azure")]
     public IActionResult OidcLogin(string? returnUrl = null, bool stepUp = false)
     {
-        if (string.Equals(configuration["Authentication:Mode"], "Local", StringComparison.OrdinalIgnoreCase) ||
-            (string.IsNullOrWhiteSpace(configuration["Authentication:Oidc:Authority"]) &&
-             string.IsNullOrWhiteSpace(configuration["Authentication:Azure:Authority"]) &&
-             string.IsNullOrWhiteSpace(configuration["AzureAd:TenantId"])))
-        {
-            return NotFound();
-        }
+        if (!OidcConfigured) return NotFound();
+        var target = NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/");
+        // Retain existing launcher links. The authenticated action below is
+        // the only place that can initiate managed verification.
+        return stepUp
+            ? RedirectToAction(nameof(VerifyOidc), new { returnUrl = target })
+            : Challenge(LoginProperties(target), "Oidc");
+    }
 
-        returnUrl = NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/");
-        var props = new OpenIdConnectChallengeProperties
-        {
-            RedirectUri = returnUrl,
-            IsPersistent = true,
-            ExpiresUtc = DateTimeOffset.UtcNow.Add(
-                configuration.GetValue<TimeSpan?>("Authentication:Cookie:ExpireTimeSpan") ?? TimeSpan.FromHours(8))
-        };
-        if (stepUp)
-        {
-            if (!ManagedOidcVerification.Bind(props, User, DateTimeOffset.UtcNow)) return Unauthorized();
-            props.Prompt = "login";
-            props.MaxAge = TimeSpan.Zero;
-        }
+    [Authorize]
+    [HttpGet("oidc/verify")]
+    public IActionResult VerifyOidc(string? returnUrl = null)
+    {
+        if (!OidcConfigured) return NotFound();
+        var props = LoginProperties(NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/"));
+        if (!ManagedOidcVerification.Bind(props, User, DateTimeOffset.UtcNow)) return Unauthorized();
+        props.Prompt = "login";
+        props.MaxAge = TimeSpan.Zero;
         return Challenge(props, "Oidc");
     }
 
+    private bool OidcConfigured =>
+        !string.Equals(configuration["Authentication:Mode"], "Local", StringComparison.OrdinalIgnoreCase) &&
+        (!string.IsNullOrWhiteSpace(configuration["Authentication:Oidc:Authority"]) ||
+         !string.IsNullOrWhiteSpace(configuration["Authentication:Azure:Authority"]) ||
+         !string.IsNullOrWhiteSpace(configuration["AzureAd:TenantId"]));
+
+    private OpenIdConnectChallengeProperties LoginProperties(string target) => new()
+    {
+        RedirectUri = target,
+        IsPersistent = true,
+        ExpiresUtc = DateTimeOffset.UtcNow.Add(
+            configuration.GetValue<TimeSpan?>("Authentication:Cookie:ExpireTimeSpan") ?? TimeSpan.FromHours(8))
+    };
+
+    [AllowAnonymous]
     [HttpGet("/logout")]
     [HttpGet("logout")]
     public async Task<IActionResult> Logout()
@@ -71,6 +82,7 @@ public class AuthController(
             "Oidc");
     }
 
+    [AllowAnonymous]
     [HttpPost("machine-token/exchange")]
     [HttpPost("ai-agent/exchange")]
     public async Task<IActionResult> MachineTokenExchange([FromBody] MachineTokenExchangeRequest? request)
@@ -115,6 +127,7 @@ public class AuthController(
         return LocalRedirect(returnUrl);
     }
 
+    [AllowAnonymous]
     [HttpGet("development")]
     public async Task<IActionResult> DevelopmentLogin(string? returnUrl = null)
     {
