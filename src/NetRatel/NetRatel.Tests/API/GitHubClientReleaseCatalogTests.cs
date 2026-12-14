@@ -151,6 +151,26 @@ public sealed class GitHubClientReleaseCatalogTests
     }
 
     [Fact]
+    public async Task Matching_tag_rate_limit_survives_the_shorter_list_timeout_backoff()
+    {
+        var clock = new NetRatel.Tests.Client.GatewayPresenceTestClock();
+        var calls = 0;
+        using var client = Client(_ =>
+        {
+            if (++calls == 1) throw new TaskCanceledException("metadata timeout");
+            var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromMinutes(2));
+            return limited;
+        });
+        var catalog = new GitHubClientReleaseCatalog(client, new ConfigurationBuilder().Build(), clock,
+            NullLogger<GitHubClientReleaseCatalog>.Instance);
+        Assert.Contains("rate limited", (await catalog.DiscoverAsync(0, 20, null, true, default)).Warning);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Null((await catalog.DiscoverAsync(0, 20, null, true, default)).MatchingRelease);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
     public async Task ResolvesTheTagToAnImmutableCommitInsteadOfUsingTargetCommitish()
     {
         var expected = new string('a', 40);

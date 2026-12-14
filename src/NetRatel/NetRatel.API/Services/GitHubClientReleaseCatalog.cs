@@ -290,19 +290,7 @@ public sealed class GitHubClientReleaseCatalog(
                 _warning = null;
                 return _pages[page] = prior with { FetchedAtUtc = now };
             }
-            if (response.StatusCode == HttpStatusCode.TooManyRequests || response.StatusCode == HttpStatusCode.Forbidden &&
-                (response.Headers.RetryAfter is not null || response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining) && remaining.FirstOrDefault() == "0"))
-            {
-                var delay = response.Headers.RetryAfter?.Delta ??
-                    (response.Headers.RetryAfter?.Date - now) ?? TimeSpan.FromMinutes(1);
-                if (response.Headers.TryGetValues("X-RateLimit-Reset", out var values) &&
-                    long.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var resetEpoch) &&
-                    resetEpoch > now.ToUnixTimeSeconds())
-                    delay = TimeSpan.FromSeconds(Math.Max(delay.TotalSeconds, resetEpoch - now.ToUnixTimeSeconds()));
-                _retryAfterUtc = now + TimeSpan.FromSeconds(Math.Clamp(delay.TotalSeconds + Random.Shared.NextDouble() * 5, 5, 3600));
-                _warning = "GitHub requests are rate limited; cached releases remain available.";
-                return prior;
-            }
+            if (DeferRateLimitedRequests(response, now)) return prior;
             if (response.StatusCode != HttpStatusCode.OK)
             {
                 BackOff(now);
@@ -332,13 +320,13 @@ public sealed class GitHubClientReleaseCatalog(
             _warning = timeout
                 ? "GitHub release metadata is temporarily unavailable. The request timed out. Check API connectivity to api.github.com. Cached releases remain available."
                 : "GitHub release metadata is temporarily unavailable. Cached releases remain available.";
+            BackOff(clock.GetUtcNow());
             if (page == 1 && timeout && prior is null)
             {
                 _matchingRelease = await ReadMatchingReleaseAsync(cancellationToken).ConfigureAwait(false);
                 if (_matchingRelease is not null)
                     _warning = "The GitHub release list timed out. Showing the release matching this server and locally retained releases.";
             }
-            BackOff(clock.GetUtcNow());
             return prior;
         }
     }
@@ -357,7 +345,7 @@ public sealed class GitHubClientReleaseCatalog(
         try
         {
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
-            if (response.StatusCode != HttpStatusCode.OK) return null;
+            if (DeferRateLimitedRequests(response, clock.GetUtcNow()) || response.StatusCode != HttpStatusCode.OK) return null;
             await using var stream = await response.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
             using var document = await JsonDocument.ParseAsync(stream, new JsonDocumentOptions { MaxDepth = 32 }, budget.Token).ConfigureAwait(false);
             var release = TryParseRelease(document.RootElement);
@@ -369,6 +357,26 @@ public sealed class GitHubClientReleaseCatalog(
             logger.LogWarning(error, "GitHub release lookup for the installed server version failed");
             return null;
         }
+    }
+
+    private bool DeferRateLimitedRequests(HttpResponseMessage response, DateTimeOffset now)
+    {
+        if (response.StatusCode != HttpStatusCode.TooManyRequests &&
+            !(response.StatusCode == HttpStatusCode.Forbidden && (response.Headers.RetryAfter is not null ||
+                response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining) && remaining.FirstOrDefault() == "0")))
+            return false;
+
+        var delay = response.Headers.RetryAfter?.Delta ??
+            (response.Headers.RetryAfter?.Date - now) ?? TimeSpan.FromMinutes(1);
+        var seconds = delay.TotalSeconds;
+        if (response.Headers.TryGetValues("X-RateLimit-Reset", out var values) &&
+            long.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var resetEpoch) &&
+            resetEpoch > now.ToUnixTimeSeconds())
+            seconds = Math.Max(seconds, resetEpoch - now.ToUnixTimeSeconds());
+        var resume = now.AddSeconds(Math.Clamp(seconds + Random.Shared.NextDouble() * 5, 5, 3600));
+        if (resume > _retryAfterUtc) _retryAfterUtc = resume;
+        _warning = "GitHub requests are rate limited; cached releases remain available.";
+        return true;
     }
 
     private void BackOff(DateTimeOffset now)
