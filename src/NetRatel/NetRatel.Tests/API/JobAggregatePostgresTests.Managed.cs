@@ -37,6 +37,7 @@ using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.ServiceIdentity;
 using NetRatel.Shared.SystemPairing;
 using NetRatel.Tests.Infrastructure;
+using Npgsql;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -49,7 +50,26 @@ public sealed partial class JobAggregatePostgresTests
     public async Task Issued_pairing_token_admits_one_durable_parent_and_callbacks_wait_for_the_complete_target_plan(bool ha)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90)); var ct = deadline.Token;
-        var connection = await postgres.CreateOrchestratorDatabaseAsync(ct);
+        // The paired hosts repeatedly open short-lived contexts for authorization and job progress.
+        // Reuse physical connections only within this test's isolated database.
+        var connection = new NpgsqlConnectionStringBuilder(await postgres.CreateOrchestratorDatabaseAsync(ct))
+        {
+            Pooling = true,
+            MaxPoolSize = 8
+        }.ConnectionString;
+        try
+        {
+            await VerifyPairedAggregateAsync(connection, ha, ct);
+        }
+        finally
+        {
+            using var pool = new NpgsqlConnection(connection);
+            NpgsqlConnection.ClearPool(pool);
+        }
+    }
+
+    private static async Task VerifyPairedAggregateAsync(string connection, bool ha, CancellationToken ct)
+    {
         await using var h = await AggregateHarness.CreateAsync(connection, 2, ct, JobNodeFailurePolicy.ContinueRemaining);
         if (ha) await UseHaGroupAsync(h, 5, ct);
         var directory = Path.Combine(Path.GetTempPath(), "managed-aggregate-" + Guid.NewGuid().ToString("N"));
