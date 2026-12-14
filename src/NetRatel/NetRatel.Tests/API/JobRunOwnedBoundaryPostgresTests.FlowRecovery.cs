@@ -36,7 +36,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct, retainFlowRecovery: true);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct, retainFlowRecovery: true);
         const string submittedSecret = "synthetic-native-secret-output-value";
         if (withholdOutput)
         {

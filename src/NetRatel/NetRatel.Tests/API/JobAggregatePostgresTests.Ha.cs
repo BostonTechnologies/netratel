@@ -21,7 +21,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task Ha_dispatch_uses_per_node_defaults_and_the_explicit_job_override()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct, providerInputs: true);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct, providerInputs: true);
         await UseHaGroupAsync(h, 2, ct);
         var agentIds = h.AgentIds.Take(2).ToArray();
         await using var setup = h.Services.CreateAsyncScope();
@@ -62,7 +62,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task Keyed_HA_redelivery_keeps_one_worker_original_rerun_keeps_its_choice_and_schema_one_remains_frozen()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, keyedFlow: true);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, keyedFlow: true);
         await UseHaGroupAsync(h, 2, ct);
         await using var scope = h.Services.CreateAsyncScope(); var services = scope.ServiceProvider;
         var snapshot = await services.GetRequiredService<IJobExecutionSnapshotCapture>().CaptureAsync(41, 7, ct);
@@ -92,7 +92,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task One_hundred_HA_admissions_balance_one_worker_per_run_across_independent_scopes(int workers)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 100, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 100, ct);
         var groupId = await UseHaGroupAsync(h, workers, ct);
         var preview = await h.PlanAsync(ct);
         preview.Version.Should().Be(2); preview.ExecutionTargetCount.Should().Be(1); preview.Nodes.Should().HaveCount(workers);
@@ -123,7 +123,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task HA_previews_do_not_rotate_and_failed_workers_are_skipped_without_replaying_admitted_work()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct);
         var groupId = await UseHaGroupAsync(h, 2, ct);
         var preview = await h.PlanAsync(ct); await h.PlanAsync(ct);
         await using (var proof = h.Services.CreateAsyncScope())
@@ -147,7 +147,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task Scaling_an_HA_pool_balances_new_work_and_schedule_redelivery_does_not_advance_the_cursor()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct);
         var groupId = await UseHaGroupAsync(h, 2, ct);
         await h.StartAsync(ct); await h.StartAsync(ct);
         await using (var edit = h.Services.CreateAsyncScope())
@@ -179,7 +179,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task Invocation_subsets_run_without_mutating_saved_targets_and_reject_empty_duplicate_or_foreign_ids()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 5, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 5, ct);
         foreach (var invalid in new IReadOnlyList<Guid>[] { [], [h.AgentIds[0], h.AgentIds[0]], [Guid.NewGuid()] })
             (await Assert.ThrowsAsync<JobTargetValidationException>(() => h.StartAsync(ct,
                 new("synthetic-manager", null, null) { SelectedTargetAgentIds = invalid }))).Code.Should().Be("invocation_targets_invalid");

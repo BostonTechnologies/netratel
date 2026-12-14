@@ -49,7 +49,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task Issued_pairing_token_admits_one_durable_parent_and_callbacks_wait_for_the_complete_target_plan(bool ha)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90)); var ct = deadline.Token;
-        var connection = await postgres.CreateDatabaseAsync(ct);
+        var connection = await postgres.CreateOrchestratorDatabaseAsync(ct);
         await using var h = await AggregateHarness.CreateAsync(connection, 2, ct, JobNodeFailurePolicy.ContinueRemaining);
         if (ha) await UseHaGroupAsync(h, 5, ct);
         var directory = Path.Combine(Path.GetTempPath(), "managed-aggregate-" + Guid.NewGuid().ToString("N"));

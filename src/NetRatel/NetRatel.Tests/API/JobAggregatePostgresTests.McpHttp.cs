@@ -98,7 +98,7 @@ public sealed partial class JobAggregatePostgresTests
             builder.Services.AddHostedService<JobScheduleWorker>();
         }
 
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct,
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct,
             reviewedMcp: true, api: builder, liveClock: recurring);
         await SeedReviewedMcpAsync(h, ct, sourceTenant);
         await using (var scope = h.Services.CreateAsyncScope())

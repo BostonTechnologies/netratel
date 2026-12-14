@@ -14,7 +14,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests
     public async Task Accepted_native_request_is_observed_after_its_definition_switches_target_mode_without_becoming_an_aggregate()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30)); var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct, retainDefinitionSnapshot: true);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct, retainDefinitionSnapshot: true);
         var request = await h.SubmitCanonicalRequestAsync("{}", ct);
         var original = await h.StartRequestAsync(request, false, ct);
         var before = await h.DurableSnapshotAsync(original.Id, ct);
