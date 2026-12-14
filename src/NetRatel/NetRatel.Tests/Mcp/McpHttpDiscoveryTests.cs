@@ -52,6 +52,19 @@ public sealed class McpHttpDiscoveryTests
         Assert.Equal(published.Sum(tool => tool.GetProperty("inputSchema").GetProperty("oneOf").GetArrayLength()), data.GetProperty("catalog").GetProperty("operationCount").GetInt32());
         Assert.DoesNotContain("https://", data.GetRawText());
 
+        var cluster = published.Single(tool => tool.GetProperty("name").GetString() == "netratel_cluster");
+        foreach (var entry in cluster.GetProperty("inputSchema").GetProperty("oneOf").EnumerateArray())
+        {
+            var operationName = entry.GetProperty("properties").GetProperty("operation").GetProperty("const").GetString();
+            using var selected = await CallAsync(client, 7, "tools/call", new
+            {
+                name = "netratel_capabilities", arguments = new { operation = "schema", request = new { tool = "netratel_cluster", operation = operationName } }
+            });
+            var content = selected.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.True(JsonElement.DeepEquals(entry, content.GetProperty("data").GetProperty("inputSchema")));
+            Assert.InRange(Encoding.UTF8.GetByteCount(content.GetRawText()), 1, NetRatelMcpDiscovery.MaxStructuredResponseBytes);
+        }
+
         // A read-scoped caller can inspect a mutation's contract without
         // acquiring that mutation's scope or dispatching its handler.
         using var schema = await CallAsync(client, 4, "tools/call", new

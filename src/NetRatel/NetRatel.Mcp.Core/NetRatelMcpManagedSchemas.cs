@@ -116,7 +116,9 @@ public static partial class NetRatelMcpToolDefinitions
                 properties["data"]!["description"] = MonitoringAuthoringGuidance.Text;
                 properties["data"]!["examples"] = MonitoringExamples(operation.Operation == "preview_targets");
             }
-            if (operation.Operation == "metrics_query")
+            if (operation.Tool == "netratel_cluster")
+                AnnotateClusterQuery(properties["data"]!["properties"]!.AsObject());
+            if (operation.Tool == "netratel_monitoring" && operation.Operation == "metrics_query")
             {
                 var metricFields = properties["data"]!["properties"]!;
                 metricFields["seriesIds"]!["minItems"] = 1;
@@ -161,8 +163,32 @@ public static partial class NetRatelMcpToolDefinitions
             ["type"] = "object", ["additionalProperties"] = false,
             ["properties"] = properties,
             ["required"] = new JsonArray(operation.RequiredProperties.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray()),
-            ["description"] = $"Requires {string.Join(", ", new[] { operation.Permission }.Concat(operation.AdditionalPermissions))} for this tenant plus current MCP operation policy. Typed data uses the same request contract as the UI."
+            ["description"] = $"Requires {string.Join(", ", new[] { operation.Permission }.Concat(operation.AdditionalPermissions))} for this {(operation.ControlPlane ? "instance" : "tenant")} plus current MCP operation policy. Typed data uses the same request contract as the UI."
         }, true);
+    }
+
+    private static void AnnotateClusterQuery(JsonObject fields)
+    {
+        foreach (var (field, min, max) in new[] { ("limit", 1, 8), ("skip", 0, 12000), ("seconds", 1, 10),
+                     ("afterSequence", 0, int.MaxValue), ("bucketSeconds", 1, 86400) })
+        {
+            if (fields[field] is not JsonObject property) continue;
+            property["minimum"] = min;
+            property["maximum"] = max;
+        }
+        foreach (var field in new[] { "nodeId", "observer" })
+            if (fields[field] is JsonObject id)
+                id["pattern"] = "^api-[a-f0-9]{10}$";
+        if (fields["incarnation"] is JsonObject incarnation)
+            incarnation["pattern"] = "^[a-fA-F0-9]{32}$";
+        if (fields["metrics"] is JsonObject metrics)
+        {
+            metrics["minItems"] = 1;
+            metrics["maxItems"] = 7;
+            metrics["uniqueItems"] = true;
+            metrics["items"] = new JsonObject { ["type"] = "string",
+                ["enum"] = new JsonArray(ClusterMetricQuery.Names.Select(name => (JsonNode?)JsonValue.Create(name)).ToArray()) };
+        }
     }
 
     private static void AnnotateMonitoringCondition(JsonObject schema)

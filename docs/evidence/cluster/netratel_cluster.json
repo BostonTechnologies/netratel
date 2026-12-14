@@ -1,0 +1,768 @@
+{
+  "name": "netratel_cluster",
+  "title": "Netratel Cluster",
+  "description": "Inspect cached instance telemetry under mcp.cluster.read and an Observability control-plane policy. Start with overview and request {}. Use request.data for other operations. Pass observer, incarnation and afterSequence to stream_window for one bounded update. Restart history on resync. Null observations are unavailable. Operations: overview, nodes, node, akka, database, workloads, inventory, metrics_query, events, stream_window. Available over HTTP and stdio. Set operation and supply only the matching closed request schema.",
+  "inputSchema": {
+    "type": "object",
+    "description": "Use operation to select exactly one catalogued operation. Put operation-specific fields only in request.",
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "overview",
+            "description": "Select the overview operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "nodes",
+            "description": "Select the nodes operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "nodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null,
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "skip": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "limit": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "node",
+            "description": "Select the node operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "nodeId": {
+                    "type": "string",
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  }
+                },
+                "required": [
+                  "nodeId"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "akka",
+            "description": "Select the akka operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "nodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null,
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "skip": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "limit": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "database",
+            "description": "Select the database operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "nodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null,
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "skip": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "limit": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "workloads",
+            "description": "Select the workloads operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "nodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null,
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "skip": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "limit": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "inventory",
+            "description": "Select the inventory operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "nodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null,
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "skip": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "limit": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "metrics_query",
+            "description": "Select the metrics_query operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "metrics": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "cpu",
+                        "memory",
+                        "latency",
+                        "databaseMs",
+                        "agents",
+                        "databaseBytes",
+                        "networkRx"
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 7,
+                    "uniqueItems": true
+                  },
+                  "fromUtc": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "toExclusiveUtc": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "bucketSeconds": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 1,
+                    "minimum": 1,
+                    "maximum": 86400
+                  },
+                  "nodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null,
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "skip": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "limit": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                },
+                "required": [
+                  "metrics",
+                  "fromUtc",
+                  "toExclusiveUtc"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "events",
+            "description": "Select the events operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "fromUtc": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "default": null
+                  },
+                  "toExclusiveUtc": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "default": null
+                  },
+                  "attention": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "default": null
+                  },
+                  "nodeId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "default": null,
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "skip": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 12000
+                  },
+                  "limit": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 8,
+                    "minimum": 1,
+                    "maximum": 8
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "const": "stream_window",
+            "description": "Select the stream_window operation."
+          },
+          "request": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "observer": {
+                    "type": "string",
+                    "pattern": "^api-[a-f0-9]{10}$"
+                  },
+                  "incarnation": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{32}$"
+                  },
+                  "afterSequence": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  },
+                  "seconds": {
+                    "type": [
+                      "string",
+                      "integer"
+                    ],
+                    "pattern": "^-?(?:0|[1-9]\\d*)$",
+                    "default": 10,
+                    "minimum": 1,
+                    "maximum": 10
+                  }
+                },
+                "required": [
+                  "observer",
+                  "incarnation",
+                  "afterSequence"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "data"
+            ],
+            "description": "Requires mcp.cluster.read for this instance plus current MCP operation policy. Typed data uses the same request contract as the UI."
+          }
+        },
+        "required": [
+          "operation",
+          "request"
+        ]
+      }
+    ]
+  },
+  "outputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "success": {
+        "type": "boolean"
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "completed",
+          "confirmation_required",
+          "invalid_request",
+          "failed"
+        ]
+      },
+      "summary": {
+        "type": "string"
+      },
+      "data": true,
+      "affectedIds": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "upstreamStatus": {
+                "type": "integer"
+              },
+              "allowedOperations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "code",
+              "retryable"
+            ]
+          }
+        ]
+      },
+      "failure": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "layer": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "requiredScopes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "requiredOperation": {
+                "type": "string"
+              },
+              "target": true,
+              "safeDetails": {
+                "type": "string"
+              },
+              "remediation": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "layer",
+              "retryable",
+              "requiredScopes",
+              "requiredOperation",
+              "target",
+              "safeDetails",
+              "remediation"
+            ]
+          }
+        ]
+      },
+      "correlationId": {
+        "type": "string"
+      },
+      "requiresConfirmation": {
+        "type": "boolean"
+      },
+      "confirmation": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "confirmField": {
+                "type": "string"
+              },
+              "requiredValue": {
+                "type": "boolean"
+              },
+              "operation": {
+                "type": "string"
+              },
+              "affectedIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "confirmField",
+              "requiredValue",
+              "operation",
+              "affectedIds"
+            ]
+          }
+        ]
+      }
+    },
+    "required": [
+      "success",
+      "status",
+      "summary"
+    ]
+  },
+  "annotations": {
+    "title": "Netratel Cluster",
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  }
+}
