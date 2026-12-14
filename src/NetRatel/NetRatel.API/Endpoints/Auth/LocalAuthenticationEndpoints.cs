@@ -224,9 +224,49 @@ public static partial class LocalAuthenticationEndpoints
             return Results.NoContent();
         }).RequireAuthorization(LocalAuthenticationOptions.LocalUserPolicy).RequireRateLimiting("local-security");
 
+        group.MapPost("/reauthenticate", ReauthenticateAsync)
+            .RequireAuthorization(LocalAuthenticationOptions.LocalUserPolicy).RequireRateLimiting("local-login");
+
         MapLocalAccountAdministration(group);
 
         return app;
+    }
+
+    public sealed record LocalReauthenticationRequest(string ExpectedUserId, string Password, string? Code)
+    {
+        public override string ToString() => nameof(LocalReauthenticationRequest);
+    }
+
+    private static async Task<IResult> ReauthenticateAsync(
+        [FromBody] LocalReauthenticationRequest request, UserManager<LocalUser> users,
+        LocalAuthenticationOptions options, HttpContext context, ILoggerFactory logs)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (!options.SupportsLocalAccounts || context.Request.Headers["X-NetRatel-Account-Request"] != "1")
+            return Results.Forbid();
+
+        // Never select a user from form input. Reject a cookie changed in another tab
+        // before charging any failure to the newly signed-in account.
+        var auth = await context.AuthenticateAsync(LocalAuthenticationOptions.Scheme).ConfigureAwait(false);
+        if (!auth.Succeeded || auth.Principal is null) return Results.Unauthorized();
+        var user = await CurrentLocalUserAsync(users, auth.Principal).ConfigureAwait(false);
+        if (user is null || user.Id != request.ExpectedUserId || !user.IsEnabled ||
+            await users.IsLockedOutAsync(user).ConfigureAwait(false))
+            return Results.Unauthorized();
+
+        var log = logs.CreateLogger(typeof(LocalAuthenticationEndpoints));
+        if (string.IsNullOrEmpty(request.Password) || !await users.CheckPasswordAsync(user, request.Password).ConfigureAwait(false)
+            || (await users.GetTwoFactorEnabledAsync(user).ConfigureAwait(false) &&
+                (string.IsNullOrWhiteSpace(request.Code) || !await IsSecondFactorValidAsync(users, user, request.Code).ConfigureAwait(false))))
+        {
+            await users.AccessFailedAsync(user).ConfigureAwait(false);
+            log.LogWarning("Local verification rejected for principal {PrincipalId}", user.PrincipalId);
+            return Results.BadRequest();
+        }
+
+        await CompleteLoginAsync(context, users, user, auth.Properties?.IsPersistent == true, options).ConfigureAwait(false);
+        log.LogInformation("Local verification succeeded for principal {PrincipalId}", user.PrincipalId);
+        return Results.NoContent();
     }
 
     private static async Task CompleteLoginAsync(HttpContext context, UserManager<LocalUser> users, LocalUser user, bool rememberMe, LocalAuthenticationOptions options)

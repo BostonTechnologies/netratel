@@ -6,7 +6,7 @@ using Microsoft.JSInterop;
 namespace NetRatel.Web.Services.Authentication;
 
 /// <summary>
-/// Transfers an access token from a cookie-authenticated HTTP request to its waiting
+/// Transfers a protected local ticket or access token from a cookie-authenticated HTTP request to its waiting
 /// circuit. Refresh tokens remain in the encrypted cookie and never enter this broker.
 /// </summary>
 public sealed class BrowserSessionRenewalBroker
@@ -26,17 +26,18 @@ public sealed class BrowserSessionRenewalBroker
         return id;
     }
 
-    internal bool Complete(string id, ClaimsPrincipal principal, string accessToken, DateTimeOffset expiresAt)
+    internal bool Complete(string id, ClaimsPrincipal principal, string accessToken, DateTimeOffset expiresAt, string? localCookieName = null)
     {
         if (!_pending.TryGetValue(id, out var pending)
             || pending.ExpiresAt <= DateTimeOffset.UtcNow
+            || OperatorApiCredentialState.IsLocal(principal) != (localCookieName is not null)
             || !OperatorApiCredentialState.SamePrincipal(pending.Principal, principal)
             || expiresAt <= DateTimeOffset.UtcNow.AddMinutes(5))
         {
             return false;
         }
 
-        return Interlocked.CompareExchange(ref pending.Result, new RenewedAccessToken(accessToken, expiresAt), null) is null;
+        return Interlocked.CompareExchange(ref pending.Result, new RenewedAccessToken(accessToken, expiresAt, localCookieName), null) is null;
     }
 
     internal RenewedAccessToken? Take(string id)
@@ -57,7 +58,10 @@ public sealed class BrowserSessionRenewalBroker
     }
 }
 
-internal sealed record RenewedAccessToken(string Value, DateTimeOffset ExpiresAt);
+internal sealed record RenewedAccessToken(string Value, DateTimeOffset ExpiresAt, string? LocalCookieName = null)
+{
+    public override string ToString() => nameof(RenewedAccessToken);
+}
 
 /// <summary>Renews the browser cookie on a fresh HTTP response without navigating or replaying an API request.</summary>
 public sealed class BrowserSessionRenewal(
@@ -80,7 +84,7 @@ public sealed class BrowserSessionRenewal(
             // refresh grant both belong to the authenticated HTTP request below.
             var succeeded = await js.InvokeAsync<bool>("netratelSessionRenewal.renew", cancellationToken, id);
             var result = broker.Take(id);
-            return succeeded && credentials.IsBoundTo(principal, generation) ? result : null;
+            return succeeded && result?.LocalCookieName is null && credentials.IsBoundTo(principal, generation) ? result : null;
         }
         catch (JSException exception)
         {

@@ -1794,3 +1794,7 @@ html.netratel-flow-editor-open .mud-popover.mud-tooltip { pointer-events: none; 
         border-radius: 0;
     }
 }
+
+.mud-dialog:has(.support-launcher) { max-width: 46rem; max-height: calc(100dvh - 2rem); }
+.mud-dialog:has(.support-launcher) .mud-dialog-content { min-height: 0; overflow: auto; padding: 0; }
+.mud-dialog:has(.support-launcher) .mud-dialog-actions { flex-shrink: 0; }

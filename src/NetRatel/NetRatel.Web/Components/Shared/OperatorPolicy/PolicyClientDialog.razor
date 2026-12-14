@@ -1,12 +1,13 @@
 @using NetRatel.Web.Components.Pages.Jobs
 @using NetRatel.Web.Services.OperatorPolicy
 @using NetRatel.Shared.Contracts.Jobs
-@inject IMcpOperatorPolicyApiService PolicyApi
+@inject IServiceProvider Services
 
 <MudDialog>
     <DialogContent>
         <JobNodePicker TenantId="TenantId" @bind-Value="_clients" MaximumSelection="@MaximumSelection"
-                       SearchNodes="@(SearchNodes ?? PolicyApi.SearchClientsAsync)" ResolveNodes="@(ResolveNodes ?? PolicyApi.ResolveClientsAsync)"
+                       Candidates="Candidates" SearchNodes="@(Candidates is null ? SearchNodes ?? PolicyApi.SearchClientsAsync : null)"
+                       ResolveNodes="@(Candidates is null ? ResolveNodes ?? PolicyApi.ResolveClientsAsync : null)"
                        AlwaysExpanded="true" Label="@($"Selected {ResourceName}s")" ResourceName="@ResourceName" ShowPresence="@ShowPresence"
                        SelectionReadOnly="ReadOnly" StartWithSelected="ReadOnly" />
         @if (_clients.Count > Limit)
@@ -18,13 +19,15 @@
         <MudButton OnClick="Cancel">@(ReadOnly ? "Close" : "Cancel")</MudButton>
         @if (!ReadOnly)
         {
-            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Apply" Disabled="@(_clients.Count > Limit)">Apply selection</MudButton>
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Apply" Disabled="@(_clients.Count > Limit || (MaximumSelection == 1 && _clients.Count == 0))">Apply selection</MudButton>
         }
     </DialogActions>
 </MudDialog>
 
 @code {
     [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    private IMcpOperatorPolicyApiService PolicyApi => Services.GetRequiredService<IMcpOperatorPolicyApiService>();
+    [Parameter] public IReadOnlyList<JobNodeInventoryDto>? Candidates { get; set; }
     [Parameter] public int TenantId { get; set; }
     [Parameter] public int? MaximumSelection { get; set; }
     [Parameter] public IReadOnlyList<Guid> Clients { get; set; } = [];

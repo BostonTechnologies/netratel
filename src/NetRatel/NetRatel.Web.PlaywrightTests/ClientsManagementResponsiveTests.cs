@@ -1768,6 +1768,7 @@ internal sealed class ClientsManagementFixtureHost : IAsyncDisposable
         application.MapGet("/css/clients-presentation.css", () => Results.File(ResolveWebAsset("wwwroot/css/clients-presentation.css"), "text/css"));
         application.MapGet("/css/workspace-tabs.css", () => Results.File(ResolveWebAsset("wwwroot/css/workspace-tabs.css"), "text/css"));
         application.MapGet("/NetRatel.Web.styles.css", () => Results.File(Path.Combine(AppContext.BaseDirectory, "NetRatel.Web.styles.css"), "text/css"));
+        application.MapGet("/js/session-renewal.js", () => Results.File(ResolveWebAsset("wwwroot/js/session-renewal.js"), "text/javascript"));
         application.MapGet("/js/theme-preference.js", () => Results.File(ResolveWebAsset("wwwroot/js/theme-preference.js"), "text/javascript"));
         application.MapGet("/js/global-search-hotkeys.js", () => Results.File(ResolveWebAsset("wwwroot/js/global-search-hotkeys.js"), "text/javascript"));
         application.MapGet("/js/flows-editor.js", () => Results.File(ResolveWebAsset("wwwroot/js/flows-editor.js"), "text/javascript"));
@@ -2339,6 +2340,10 @@ internal sealed class ClientDirectoryFixtureData
 
     public bool EnableTerminalSession { get; set; }
     public bool EnableManagedDesktop { get; set; }
+    public bool VerifyLocal { get; set; }
+    public bool ProfilesDenied { get; set; }
+    public string? ProfileName { get; set; } = "Fixture credential";
+    private readonly Guid _profileId = Guid.NewGuid();
     public bool WindowsSignIn { get; set; }
     public bool RestrictedFleet { get; set; }
     public int TerminalCloses => Volatile.Read(ref _terminalCloses);
@@ -2450,6 +2455,11 @@ internal sealed class ClientDirectoryFixtureData
             return Json(HttpStatusCode.OK, new RemoteSupportSettings(RemoteSupportAccessMode.AllDevicesAttendedControl, true, true, []));
 
         if (WindowsSignIn && request.Method == HttpMethod.Post &&
+            request.RequestUri?.AbsolutePath.StartsWith($"{RemoteSupportV3Protocol.AgentPath(3, OnlineAgentId)}/sessions/", StringComparison.Ordinal) == true &&
+            request.RequestUri.AbsolutePath.EndsWith("/stop", StringComparison.Ordinal))
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+
+        if (WindowsSignIn && request.Method == HttpMethod.Post &&
             request.RequestUri?.AbsolutePath == $"{RemoteSupportV3Protocol.AgentPath(3, OnlineAgentId)}/sessions")
         {
             return Json(HttpStatusCode.Accepted, new RemoteSupportV3SessionView(Guid.NewGuid(), "Connecting", null,
@@ -2468,9 +2478,13 @@ internal sealed class ClientDirectoryFixtureData
                 ManagedDesktopInventoryGeneration = 1,
                 ManagedDesktopLogonFingerprint = new string('A', 64),
                 ManagedDesktopControlAuthorized = false,
-                CanSignInToWindows = WindowsSignIn,
-                WindowsCredentials = WindowsSignIn ? [new(Guid.NewGuid(), "Fixture credential", 1)] : [],
-                UnavailableModes = WindowsSignIn ? [] : [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
+                CanSignInToWindows = WindowsSignIn && !VerifyLocal,
+                CanRequestManagedStepUp = VerifyLocal,
+                LocalReauthentication = VerifyLocal,
+                WindowsProfilesDenied = ProfilesDenied,
+                WindowsCredentials = WindowsSignIn && ProfileName is not null && !ProfilesDenied ? [new(_profileId, ProfileName, 1)] : [],
+                UnavailableModes = VerifyLocal ? [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
+                    RemoteSupportV3Readiness.ManagedStepUpRequired)] : WindowsSignIn ? [] : [new(RemoteSupportV3AccessMode.ManagedWindowsSignIn,
                     RemoteSupportV3Readiness.ManagedSignInProviderUnavailable)]
             });
         }

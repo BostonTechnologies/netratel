@@ -1,0 +1,73 @@
+@using NetRatel.Web.Services.Authentication
+@inject ILocalVerification Verification
+@implements IDisposable
+
+<MudDialog>
+    <DialogContent>
+        <form class="local-step-up" @ref="_form" @onsubmit="VerifyAsync" @onsubmit:preventDefault aria-busy="@_pending">
+            <p>Confirm your current NetRatel account to use managed access.</p>
+            <label>NetRatel password
+                <input data-password type="password" autocomplete="current-password" required disabled="@_pending" />
+            </label>
+            <label>Authenticator or recovery code (if enabled)
+                <input data-code type="password" autocomplete="one-time-code" disabled="@_pending" />
+            </label>
+            @if (_message is not null)
+            {
+                <div role="alert">@_message</div>
+            }
+            <div class="verification-actions">
+                <MudButton OnClick="Cancel">Cancel</MudButton>
+                <MudButton ButtonType="ButtonType.Submit" Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_pending || _expired)">
+                    @(_pending ? "Verifying…" : "Verify")
+                </MudButton>
+            </div>
+        </form>
+    </DialogContent>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = default!;
+    private readonly CancellationTokenSource _closing = new();
+    private ElementReference _form;
+    private bool _pending, _expired;
+    private string? _message;
+
+    private async Task VerifyAsync()
+    {
+        if (_pending || _expired) return;
+        _pending = true;
+        _message = null;
+        try
+        {
+            var status = await Verification.VerifyAsync(_form, _closing.Token);
+            if (_closing.IsCancellationRequested) return;
+            if (status == 204) { Dialog.Close(DialogResult.Ok(true)); return; }
+            _expired = status is 401 or 403;
+            _message = status switch
+            {
+                400 => "Verification failed. Check your NetRatel password and any required code.",
+                401 or 403 => "This session is no longer available. Close this dialog and sign in again.",
+                429 => "Too many attempts. Wait before trying again.",
+                _ => "Verification could not finish. Check your connection and try again."
+            };
+        }
+        catch (Exception error) when (error is JSException or OperationCanceledException)
+        {
+            _message = "Verification was interrupted. Try again.";
+        }
+        finally { _pending = false; }
+    }
+
+    private void Cancel()
+    {
+        _closing.Cancel();
+        Dialog.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _closing.Cancel();
+        _closing.Dispose();
+    }
+}

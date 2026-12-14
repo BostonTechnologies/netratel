@@ -193,14 +193,18 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.Empty(provider.FindAll("[aria-label='Windows session']"));
         Assert.Contains("Enter Windows credentials manually", provider.Markup);
         await provider.Find("input[value='keystore']").ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "keystore" });
-        await provider.Find(".credential-choice").ClickAsync(new MouseEventArgs());
-        Assert.Equal("true", provider.Find(".credential-choice").GetAttribute("aria-pressed"));
+        var choosing = provider.Find(".credential-summary").ClickAsync(new MouseEventArgs());
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll("[aria-label='Select Windows profile']")));
+        await provider.Find("[aria-label='Select Windows profile']").ClickAsync(new MouseEventArgs());
+        await provider.FindAll("button").Single(b => b.TextContent.Trim() == "Apply selection").ClickAsync(new MouseEventArgs());
+        await choosing;
+        provider.WaitForAssertion(() => Assert.Contains("Windows profile", provider.Find(".credential-summary").TextContent));
         provider.WaitForAssertion(() => Assert.Contains("Windows profile", provider.Markup));
         Assert.Empty(provider.FindAll("input[type='password']"));
     }
 
     [Theory]
-    [InlineData(true, "login?localReauth=true&ReturnUrl=")]
+    [InlineData(true, "")]
     [InlineData(false, "auth/oidc?stepUp=true&returnUrl=")]
     public async Task Verification_preserves_device_and_sign_in_mode(bool local, string path)
     {
@@ -214,9 +218,10 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             }, RemoteSupportDialogLauncher.CreateOptions()));
         provider.WaitForAssertion(() =>
         {
-            var link = provider.Find(".support-verify a");
+            var link = provider.Find(local ? ".support-verify button" : ".support-verify a");
             Assert.Contains("mud-button-filled-primary", link.ClassList);
-            Assert.Equal(path + Uri.EscapeDataString($"/clients?tenantId=7&clientId={id:D}&managedDesktop=true"), link.GetAttribute("href"));
+            if (local) Assert.Null(link.GetAttribute("href"));
+            else Assert.Equal(path + Uri.EscapeDataString($"/clients?tenantId=7&clientId={id:D}&managedDesktop=true"), link.GetAttribute("href"));
             Assert.True(provider.Find("input[value='ManagedWindowsSignIn']").HasAttribute("disabled"));
         });
     }
@@ -261,8 +266,12 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         await provider.Find("input[value='ManagedWindowsSignIn']").ChangeAsync(
             new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedWindowsSignIn" });
         await provider.Find("input[value='keystore']").ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "keystore" });
-        await provider.Find(".credential-choice").ClickAsync(new MouseEventArgs());
-        Assert.Equal("true", provider.Find(".credential-choice").GetAttribute("aria-pressed"));
+        var choosing = provider.Find(".credential-summary").ClickAsync(new MouseEventArgs());
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll("[aria-label='Select Windows profile']")));
+        await provider.Find("[aria-label='Select Windows profile']").ClickAsync(new MouseEventArgs());
+        await provider.FindAll("button").Single(b => b.TextContent.Trim() == "Apply selection").ClickAsync(new MouseEventArgs());
+        await choosing;
+        provider.WaitForAssertion(() => Assert.Contains("Windows profile", provider.Find(".credential-summary").TextContent));
         if (!windows)
             await provider.Find("input[value='Attended']").ChangeAsync(
                 new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "Attended" });
