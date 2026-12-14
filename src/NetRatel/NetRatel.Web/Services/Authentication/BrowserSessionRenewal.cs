@@ -26,7 +26,8 @@ public sealed class BrowserSessionRenewalBroker
         return id;
     }
 
-    internal bool Complete(string id, ClaimsPrincipal principal, string accessToken, DateTimeOffset expiresAt, string? localCookieName = null)
+    internal bool Complete(string id, ClaimsPrincipal principal, string accessToken, DateTimeOffset expiresAt, string? localCookieName = null,
+        string? policyProof = null)
     {
         if (!_pending.TryGetValue(id, out var pending)
             || pending.ExpiresAt <= DateTimeOffset.UtcNow
@@ -37,7 +38,7 @@ public sealed class BrowserSessionRenewalBroker
             return false;
         }
 
-        return Interlocked.CompareExchange(ref pending.Result, new RenewedAccessToken(accessToken, expiresAt, localCookieName), null) is null;
+        return Interlocked.CompareExchange(ref pending.Result, new RenewedAccessToken(accessToken, expiresAt, localCookieName, policyProof), null) is null;
     }
 
     internal RenewedAccessToken? Take(string id)
@@ -58,7 +59,7 @@ public sealed class BrowserSessionRenewalBroker
     }
 }
 
-internal sealed record RenewedAccessToken(string Value, DateTimeOffset ExpiresAt, string? LocalCookieName = null)
+internal sealed record RenewedAccessToken(string Value, DateTimeOffset ExpiresAt, string? LocalCookieName = null, string? PolicyProof = null)
 {
     public override string ToString() => nameof(RenewedAccessToken);
 }
@@ -70,6 +71,17 @@ public sealed class BrowserSessionRenewal(
     OperatorApiCredentialState credentials,
     ILogger<BrowserSessionRenewal> logger)
 {
+    internal async Task<bool> BindPolicyVerificationAsync(CancellationToken cancellationToken)
+    {
+        var principal = credentials.GetBoundPrincipal(out var generation);
+        if (principal is null || OperatorApiCredentialState.IsLocal(principal) ||
+            await RenewAsync(principal, generation, cancellationToken) is not { PolicyProof: { Length: > 0 } proof } ticket)
+            return false;
+        var updated = new OperatorApiCredential(OperatorApiCredentialKind.Bearer, ticket.Value, ticket.ExpiresAt)
+            { ManagedPolicyProof = proof };
+        return credentials.SetCredential(principal, updated, generation);
+    }
+
     internal async Task<RenewedAccessToken?> RenewAsync(ClaimsPrincipal principal, long generation, CancellationToken cancellationToken)
     {
         if (!credentials.IsBoundTo(principal, generation))

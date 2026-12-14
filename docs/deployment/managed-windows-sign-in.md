@@ -22,9 +22,15 @@ Use a test system first. Real Windows acceptance is pending.
    and Education editions can host a desktop. Home and Server Core cannot
    provide this workflow. [Windows requirements](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/clients/remote-desktop-allow-access)
    · [RDS licensing](https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/rds-client-access-license)
-3. Sign in with a local NetRatel instance administrator account or OIDC.
-   Local login uses configured MFA. OIDC needs recent MFA. If prompted, sign
-   in again within five minutes of changing policy or starting access.
+3. Sign in as an instance administrator with an interactive local or OIDC
+   account. To change managed policy, use the lock if prompted. Confirm
+   your NetRatel password and any configured MFA locally. For OIDC, sign
+   in to the same account through your provider in the new tab, then
+   return to the original tab and choose **Save**. The editor keeps your
+   draft. The API checks administrator access again and accepts the fresh
+   provider confirmation for five minutes on that token for policy only.
+   Starting a desktop separately requires recent local verification or a
+   recent OIDC MFA claim. Saving policy never starts a connection.
 4. From **Fleet → Remote Support → Open Remote Support settings**, turn on
    **Managed Remote Access**. Choose the tenant's groups, tags or individual
    devices. Use the tenant-wide option only if every device is approved.

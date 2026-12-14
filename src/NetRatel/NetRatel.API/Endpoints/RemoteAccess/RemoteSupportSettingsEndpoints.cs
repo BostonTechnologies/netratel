@@ -5,6 +5,7 @@ using NetRatel.API.Services.RemoteSupport;
 using NetRatel.Application.Events;
 using NetRatel.Application.RemoteSupport;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.ServiceDefaults;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Endpoints;
@@ -21,11 +22,16 @@ internal static class RemoteSupportSettingsEndpoints
         group.MapPut("", UpdateAsync);
     }
 
+    private static bool Verified(HttpContext http, RemoteSupportV3Admission admission, RemoteSupportV3Login login,
+        ManagedPolicyProof proof) => admission.HasManagedStepUp(login) ||
+            !login.UsesLocalSignIn && proof.Matches(http.Request.Headers[ManagedPolicyProof.Header],
+                http.Request.Headers.Authorization.ToString());
+
     private static async Task<IResult> ReadAsync(int tenantId, Guid? agentId, string? search, HttpContext http,
-        OrchestratorDbContext db, RemoteSupportV3Admission admission, CancellationToken ct)
+        OrchestratorDbContext db, RemoteSupportV3Admission admission, ManagedPolicyProof proof, CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
-        if (await admission.ReadLoginAsync(http).ConfigureAwait(false) is null) return Results.Forbid();
+        if (await admission.ReadLoginAsync(http).ConfigureAwait(false) is not { } login) return Results.Forbid();
 
         var tenant = await db.Tenants.AsNoTracking().SingleOrDefaultAsync(item => item.Id == tenantId && item.DeletedAtUtc == null, ct);
         if (tenant is null) return Results.NotFound();
@@ -72,6 +78,8 @@ internal static class RemoteSupportSettingsEndpoints
         return Results.Ok(new RemoteSupportSettings(tenant.RemoteSupportMode, origin is not null, admission.TopologySupported,
             settings.OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase).ToArray())
         {
+            ManagedVerificationRequired = !Verified(http, admission, login, proof),
+            LocalReauthentication = login.UsesLocalSignIn,
             ManagedAccess = ManagedAccessPolicy.Read(tenant.ManagedAccessPolicyJson),
             AvailableGroups = await db.ExecutionGroups.AsNoTracking().Where(g => g.TenantId == tenantId && g.Enabled && !g.Archived)
                 .ToDictionaryAsync(g => g.Id, g => g.Name, ct),
@@ -84,7 +92,7 @@ internal static class RemoteSupportSettingsEndpoints
     }
 
     private static async Task<IResult> UpdateAsync(int tenantId, [FromBody] UpdateRemoteSupportSettings request, HttpContext http,
-        OrchestratorDbContext db, RemoteSupportV3Admission admission, IEventRecorder events, ICorrelationContext correlation,
+        OrchestratorDbContext db, RemoteSupportV3Admission admission, ManagedPolicyProof proof, IEventRecorder events, ICorrelationContext correlation,
         TimeProvider clock, CancellationToken ct)
     {
         if (await admission.ReadLoginAsync(http).ConfigureAwait(false) is not { } login ||
@@ -114,7 +122,9 @@ internal static class RemoteSupportSettingsEndpoints
         var previousLimits = new RemoteSupportSessionLimits(tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds);
         if (request.ManagedAccess is { } managed)
         {
-            if (!admission.HasManagedStepUp(login)) return Results.Forbid();
+            if (!Verified(http, admission, login, proof))
+                return Results.Json(new { code = "managed_policy_verification_required" },
+                    statusCode: StatusCodes.Status428PreconditionRequired);
             if (agent is not null || request.ExpectedTenantVersion is null || !managed.Valid())
                 return Results.BadRequest(new { code = "invalid_managed_access_policy" });
             var ids = managed.Include.Concat(managed.Exclude).Distinct().ToArray();

@@ -796,6 +796,7 @@ builder.Services.AddAuthorization(options =>
 #region DataProtection keys
 secretKeyRing.Configure(builder.Services);
 builder.Services.AddSingleton<FileBrowserOidcCredential>();
+builder.Services.AddSingleton<ManagedPolicyProof>();
 builder.Services.AddSingleton<NetRatel.Application.RatelDesk.IRatelDeskCredentialProtector,
     NetRatel.API.Services.RatelDesk.RatelDeskCredentialProtector>();
 #endregion

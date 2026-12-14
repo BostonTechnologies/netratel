@@ -68,7 +68,8 @@ public sealed class SessionRenewalController(ITokenService tokens, BrowserSessio
             var accessToken = await tokens.GetValidAccessTokenAsync(cancellationToken);
             var expiresAt = OperatorApiCredentialState.ReadBearerExpiration(accessToken);
             return expiresAt is { } expiration
-                   && broker.Complete(id, authentication.Principal, accessToken, expiration)
+                   && broker.Complete(id, authentication.Principal, accessToken, expiration,
+                       policyProof: authentication.Properties?.GetString(ManagedOidcVerification.PolicyProof))
                 ? NoContent()
                 : Unauthorized();
         }

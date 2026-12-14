@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
+using NetRatel.Web.Services.Authentication;
 using Microsoft.Playwright;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
@@ -17,7 +19,10 @@ public sealed class RemoteSupportV3SettingsBrowserTests(ClientsManagementBrowser
     public async Task Tenant_settings_fit_and_save_with_a_small_keyboard_accessible_button(int width, int height)
     {
         await using var app = await ClientsManagementFixtureHost.StartAsync(services =>
-            services.AddSingleton<IHttpClientFactory, SettingsClients>());
+        {
+            services.AddSingleton<IHttpClientFactory, SettingsClients>();
+            services.AddScoped<ILocalVerification, VerifyAccount>();
+        });
         await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
         var page = await context.NewPageAsync();
         await page.GotoAsync(app.BaseAddress + "/tenants");
@@ -46,6 +51,27 @@ public sealed class RemoteSupportV3SettingsBrowserTests(ClientsManagementBrowser
         dialog = await OpenSettingsAsync(page);
         await Assertions.Expect(dialog.GetByRole(AriaRole.Combobox, new() { Name = "Tenant access", Exact = true }))
             .ToHaveTextAsync("All devices · View only");
+        var managed = dialog.GetByLabel("Managed Remote Access", new() { Exact = true });
+        await managed.CheckAsync();
+        await dialog.GetByLabel("Include every device in this tenant").CheckAsync();
+        await Assertions.Expect(dialog.GetByText("Unsaved changes", new() { Exact = true })).ToBeVisibleAsync();
+        var verify = dialog.GetByRole(AriaRole.Button, new() { Name = "Verify NetRatel identity" });
+        await verify.ClickAsync();
+        var prompt = page.GetByRole(AriaRole.Dialog, new() { Name = "Verify your NetRatel identity" });
+        await prompt.GetByRole(AriaRole.Button, new() { Name = "Cancel" }).ClickAsync();
+        await Assertions.Expect(managed).ToBeCheckedAsync();
+        await verify.ClickAsync();
+        await prompt.GetByLabel("NetRatel password").FillAsync("synthetic-fixture");
+        await prompt.GetByRole(AriaRole.Button, new() { Name = "Verify", Exact = true }).ClickAsync();
+        await Assertions.Expect(verify).ToHaveCountAsync(0);
+        await Assertions.Expect(dialog.GetByText("Unsaved changes", new() { Exact = true })).ToBeVisibleAsync();
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Save Remote Support settings" }).ClickAsync();
+        await Assertions.Expect(dialog.GetByText("Remote Support settings saved.")).ToBeVisibleAsync();
+        await page.ReloadAsync();
+        dialog = await OpenSettingsAsync(page);
+        await Assertions.Expect(dialog.GetByLabel("Managed Remote Access", new() { Exact = true })).ToBeCheckedAsync();
+        await Assertions.Expect(dialog.GetByLabel("Include every device in this tenant")).ToBeCheckedAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Save Remote Support settings" })).ToBeDisabledAsync();
         Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
     }
 
@@ -63,9 +89,15 @@ public sealed class RemoteSupportV3SettingsBrowserTests(ClientsManagementBrowser
         return dialog;
     }
 
+    private sealed class VerifyAccount : ILocalVerification
+    {
+        public Task<int> VerifyAsync(ElementReference form, CancellationToken cancellationToken) => Task.FromResult(204);
+    }
+
     private sealed class SettingsClients(ClientDirectoryFixtureData directory) : IHttpClientFactory
     {
         private RemoteSupportAccessMode _mode;
+        private ManagedAccessPolicy _managed = new();
 
         public HttpClient CreateClient(string name) => new(new SettingsHandler(this)) { BaseAddress = new("https://netratel.test") };
 
@@ -79,9 +111,10 @@ public sealed class RemoteSupportV3SettingsBrowserTests(ClientsManagementBrowser
                 {
                     var update = await request.Content!.ReadFromJsonAsync<UpdateRemoteSupportSettings>(ct);
                     owner._mode = Assert.IsType<RemoteSupportAccessMode>(update?.Mode);
+                    if (update?.ManagedAccess is { } policy) owner._managed = policy;
                     return new(HttpStatusCode.NoContent);
                 }
-                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new RemoteSupportSettings(owner._mode, true, true, [])) };
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new RemoteSupportSettings(owner._mode, true, true, []) { ManagedAccess = owner._managed, LocalReauthentication = true, ManagedVerificationRequired = true }) };
             }
         }
 

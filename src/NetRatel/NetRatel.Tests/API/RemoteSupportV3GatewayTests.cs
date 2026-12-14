@@ -19,6 +19,7 @@ using NetRatel.Akka.RemoteSupport;
 using NetRatel.API.Endpoints;
 using NetRatel.API.Gateway;
 using NetRatel.API.Services.RemoteSupport;
+using NetRatel.ServiceDefaults;
 using NetRatel.Application.Events;
 using NetRatel.Application.Presence;
 using NetRatel.Application.RemoteSupport;
@@ -150,7 +151,46 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             new UpdateRemoteSupportSettings(client.AgentId, RemoteSupportAccessMode.SelectedDevicesOnly, null), ct))
             Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
 
+        // The administrator lacks API MFA claims. Only a fresh, token-bound Web challenge can save policy.
+        var initial = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        var enable = new UpdateRemoteSupportSettings(null, initial.TenantMode, initial.TenantMode)
+        {
+            ExpectedTenantVersion = initial.TenantVersion,
+            ManagedAccess = new() { Enabled = true, Include = [client.AgentId], RequireSavedCredential = true }
+        };
+        using (var other = app.GetTestClient())
+        {
+            other.DefaultRequestHeaders.Add("X-Test-Login", "other-operator");
+            other.DefaultRequestHeaders.Add("X-Test-Step-Up", "mfa");
+            using var denied = await other.PutAsJsonAsync(path, enable, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+        Assert.True(initial.ManagedVerificationRequired);
+        Assert.False(initial.LocalReauthentication);
+        using (var unverified = await http.PutAsJsonAsync(path, enable, ct))
+            Assert.Equal(HttpStatusCode.PreconditionRequired, unverified.StatusCode);
+        var proof = app.Services.GetRequiredService<ManagedPolicyProof>();
+        const string token = "synthetic-operator-access";
+        http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        foreach (var invalidProof in new[] { "invalid", proof.Issue("different-token", DateTimeOffset.UtcNow.AddMinutes(5)),
+                     proof.Issue(token, DateTimeOffset.UtcNow.AddSeconds(-1)) })
+        {
+            http.DefaultRequestHeaders.Add(ManagedPolicyProof.Header, invalidProof);
+            using var rejected = await http.PutAsJsonAsync(path, enable, ct);
+            Assert.Equal(HttpStatusCode.PreconditionRequired, rejected.StatusCode);
+            http.DefaultRequestHeaders.Remove(ManagedPolicyProof.Header);
+        }
+        http.DefaultRequestHeaders.Add(ManagedPolicyProof.Header, proof.Issue(token, DateTimeOffset.UtcNow.AddMinutes(5)));
+        using (var enabled = await http.PutAsJsonAsync(path, enable, ct))
+            Assert.Equal(HttpStatusCode.NoContent, enabled.StatusCode);
+        using (var staleUpdate = await http.PutAsJsonAsync(path, enable, ct))
+            Assert.Equal(HttpStatusCode.Conflict, staleUpdate.StatusCode);
         var allSettings = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        Assert.False(allSettings.ManagedVerificationRequired);
+        Assert.True(allSettings.ManagedAccess.Enabled);
+        Assert.True(allSettings.ManagedAccess.RequireSavedCredential);
+        Assert.Equal(client.AgentId, Assert.Single(allSettings.ManagedAccess.Include));
+        Assert.False(allSettings.ManagedAccess.Allows(otherAgentId, [], []));
         var selection = new RemoteSupportDeviceSelection(RemoteSupportAccessMode.AttendedControl, [client.AgentId], allSettings.TenantVersion);
         var setSelection = new UpdateRemoteSupportSettings(null, RemoteSupportAccessMode.SelectedDevicesOnly, allSettings.TenantMode)
         {
@@ -1002,6 +1042,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<IEffectiveAccessService, TestOperatorAccess>();
         builder.Services.AddSingleton<IClientPresenceRouter>(new TestPresence(client, agent));
+        builder.Services.AddSingleton<ManagedPolicyProof>();
         builder.Services.AddSingleton<RemoteSupportV3Admission>();
         builder.Services.AddSingleton<RemoteSupportV3Runtime>();
         builder.Services.AddSingleton<RemoteSupportV3RdpTunnels>();

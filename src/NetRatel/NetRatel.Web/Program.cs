@@ -327,6 +327,7 @@ builder.Services.AddDataProtection()
         builder.Configuration.GetSection("DataProtection")["ApplicationName"]
         ?? "NetRatel-Keyring");
 builder.Services.AddSingleton<FileBrowserOidcCredential>();
+builder.Services.AddSingleton<ManagedPolicyProof>();
 #endregion
 
 builder.Services.AddTransient<RedirectReissueHandler>();

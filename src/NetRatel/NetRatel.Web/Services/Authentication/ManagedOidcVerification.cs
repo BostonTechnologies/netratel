@@ -11,6 +11,7 @@ namespace NetRatel.Web.Services.Authentication;
 // owns correlation, nonce, issuer, authorization code and PKCE validation.
 internal static class ManagedOidcVerification
 {
+    internal const string PolicyProof = "netratel.managed.policy_proof";
     private const string Binding = "netratel.managed.subject";
     private const string Started = "netratel.managed.started";
 
@@ -43,7 +44,27 @@ internal static class ManagedOidcVerification
     // replacement Web cookie. Never turn an account switch into step-up.
     internal static Task TicketReceivedAsync(TicketReceivedContext context)
     {
-        if (Accept(context.Properties, context.Principal, DateTimeOffset.UtcNow)) return Task.CompletedTask;
+        var properties = context.Properties;
+        var now = DateTimeOffset.UtcNow;
+        var challenged = properties?.Items.ContainsKey(Binding) == true;
+        if (Accept(properties, context.Principal, now))
+        {
+            // Only a validated prompt=login, max_age=0 round trip can issue this proof.
+            // A refresh grant, cookie renewal or normal sign-in cannot renew it. Some
+            // providers omit authentication methods from the API access token.
+            if (challenged && properties?.GetTokenValue("access_token") is { Length: > 0 } token)
+            {
+                var authTime = context.Principal?.FindFirst("auth_time")?.Value;
+                var seconds = now.ToUnixTimeSeconds();
+                if (authTime is null || long.TryParse(authTime, NumberStyles.None, CultureInfo.InvariantCulture, out seconds) &&
+                    seconds >= now.ToUnixTimeSeconds() - 300 && seconds <= now.ToUnixTimeSeconds())
+                {
+                    var proof = context.HttpContext.RequestServices.GetRequiredService<ManagedPolicyProof>();
+                    properties.Items[PolicyProof] = proof.Issue(token, DateTimeOffset.FromUnixTimeSeconds(seconds).AddMinutes(5));
+                }
+            }
+            return Task.CompletedTask;
+        }
         context.HandleResponse();
         context.Response.Headers.CacheControl = "no-store";
         return Results.LocalRedirect(context.ReturnUri ?? "/clients").ExecuteAsync(context.HttpContext);
