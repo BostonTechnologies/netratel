@@ -27,6 +27,8 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
     private readonly Queue<ReplicaPoint> _recent = new();
     private readonly Queue<ReplicaPoint> _minutes = new();
     private readonly Queue<ClusterTransition> _events = new();
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Dictionary<int, ReplicaPoint[]> _history = new();
     private ClusterSnapshot? _current;
     private PipelineCounters? _previous;
     private long _sequence;
@@ -40,14 +42,33 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
         lock (_gate)
         {
             if (_current is null || !history) return _current;
+            if (_history.TryGetValue(minutes, out var cached)) return _current with { History = cached };
             var cutoff = _current.At.AddMinutes(-minutes);
             var bucket = minutes switch { 15 => 1, 60 => 30, _ => 300 };
             var data = (minutes == 15 ? _recent : _minutes.Concat(_recent))
                 .Where(p => p.At >= cutoff)
                 .GroupBy(p => (p.Id, p.At.ToUnixTimeSeconds() / bucket)).Select(g => g.Last())
                 .OrderBy(p => p.At).TakeLast(12000).ToArray();
+            if (minutes is 15 or 60 or 1440) _history[minutes] = data;
             return _current with { History = data };
         }
+    }
+
+    internal async Task<bool> WaitForChangeAsync(ClusterWindowQuery window, CancellationToken ct)
+    {
+        Task signal;
+        lock (_gate)
+        {
+            if (_current?.Observer != window.Observer || _current.Sequence != window.AfterSequence ||
+                window.Incarnation != _incarnation) return true;
+            signal = _changed.Task;
+        }
+        try
+        {
+            await signal.WaitAsync(TimeSpan.FromSeconds(window.Seconds), time, ct);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
     }
 
     internal bool TrySubscribe()
@@ -204,7 +225,10 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
             }
             while (_recent.Count > 16000 || _recent.TryPeek(out var first) && first.At < now.AddMinutes(-16)) _recent.Dequeue();
             while (_minutes.Count > 100000 || _minutes.TryPeek(out var oldest) && oldest.At < now.AddDays(-1)) _minutes.Dequeue();
+            _history.Clear();
             _current = sample with { Events = _events.Reverse().Take(32).ToArray() };
+            _changed.TrySetResult();
+            _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 }

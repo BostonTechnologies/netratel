@@ -69,13 +69,14 @@ to **Tenants → Edit Tenant → Secrets & credentials → Credentials**.
 ## Test the two sign-in methods
 
 In **Fleet → Client → Remote Support → Managed Remote Access** choose
-**Use KeyStore credential**, search by display name, select one entry, enter
+**KeyStore credential → Choose credential**, search by display name,
+select one entry and choose **Apply selection**. Enter
 a reason and choose **Connect**. Confirm the Windows desktop opens without
 a password prompt. Verify the OS identity on the disposable target. Do not
 record the username or the contents of the screen. If the profile changes,
 refresh and explicitly select the current mapping.
 
-Where permitted, choose **Enter Windows credentials manually**, enter a
+Where permitted, choose **Manual sign-in**, enter a
 reason and click **Connect**. Enter a Windows username and password in
 the in-app prompt. Use a local name, DOMAIN\user or a domain user principal
 name. A failed saved sign-in never switches to manual automatically.
@@ -119,18 +120,21 @@ its local stop indicator. Never include passwords or screens in evidence.
 
 ## Troubleshooting a managed Windows connection
 
-In Fleet, **Sign in again** verifies the local NetRatel identity. For OIDC,
-**Reauthenticate with MFA** requires the configured identity provider to
-report recent MFA. Both return to the selected Client. The subsequent prompt
-is for Windows only. Select **Tenants → edit tenant → Secrets & credentials →
+In Fleet, use the lock beside the recent sign-in requirement. For a local
+account, enter your current NetRatel password and any required second
+factor. Cancel leaves the launcher open. A successful verification rotates
+the protected ticket for the same account, refreshes access and reloads
+the selected Client. OIDC redirects through the configured identity provider
+for recent MFA and returns to the selected Client. Choose **Connect**
+explicitly after verification. The subsequent manual prompt is for Windows only. Select **Tenants → edit tenant → Secrets & credentials →
 Credentials** to manage Keystore profiles. A Jobs or Terminals selection alone
 does not authorize Windows sign-in. Save legacy username references again to
 pin them. A provider lookup failure offers Refresh. An empty successful lookup
 exposes no details about other operators' accounts.
 
 **Streaming quality** changes live on supported native sharing sessions.
-For Windows sign-in, select quality before connecting, or choose a different
-setting in the viewer and use **Apply and reconnect**. This disconnects the
+Windows sign-in starts on **Automatic**. Choose a different setting in the
+viewer and use **Apply and reconnect**. This disconnects the
 current session and requests a new authorized connection. Manual credentials
 must be entered again. Windows can negotiate a different size. Check the
 resolution in Diagnostics.
@@ -153,6 +157,24 @@ reservation and a new tunnel. Re-enter the same manual account or confirm
 a changed saved profile. Windows determines whether the account resumes its
 disconnected session. **End access and close** closes the viewer as well.
 Neither button signs out of Windows.
+
+The API waits for a one-use Client grant and local listener readiness before
+it starts provider sign-in. Only a still-unclaimed offer can expire and be
+withdrawn for one fresh offer after 150–350 ms. The same 30-second setup
+budget applies. The gateway rechecks the lease, presence epoch, authorization,
+policy and exact profile revision. A claimed offer, ambiguous outcome,
+certificate failure or authentication error cannot trigger another submission.
+If sign-in is rejected, check Windows logs for account restrictions and Remote
+Desktop logon rights. A working Terminal credential alone cannot prove those
+rights. A transport error before first display leaves the sign-in result unknown.
+
+**Automatic tunnel retries** counts replacement offers. **Manual reconnects**
+includes applying a new quality setting. **First display** measures time from
+WebSocket open to the first flushed desktop drawing. In API telemetry, the
+count of `netratel.remote_support.v3.windows_stage_elapsed` observations at
+`provider_submission` counts attempted writes of the Guacamole connect
+instruction. Correlate with Windows events for actual OS authentication.
+The provider may reject the certificate before Windows checks the password.
 
 Open **Diagnostics** and record UTC, session ID, outcome and the last received
 time. Look up that ID in Session history and in the corresponding API and

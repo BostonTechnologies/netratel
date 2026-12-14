@@ -14,7 +14,26 @@ public static class RemoteSupportV3RdpStream
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var send = SendAsync(source, output, lifetime.Token);
         var receive = ReceiveAsync(destination, input, lifetime.Token);
-        await Task.WhenAny(send, receive).ConfigureAwait(false);
+        var first = await Task.WhenAny(send, receive).ConfigureAwait(false);
+        // A Windows listener can send a final NLA response immediately before EOF.
+        // Cancelling the outstanding gRPC read resets the entire call. Half-close
+        // the Client request first so the gateway can drain the ordered response.
+        if (first == send && send.IsCompletedSuccessfully && !receive.IsCompleted &&
+            output is IClientStreamWriter<RemoteSupportV3RdpFrame> request && !ct.IsCancellationRequested)
+        {
+            using var drain = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            drain.CancelAfter(TimeSpan.FromSeconds(1));
+            try
+            {
+                await request.CompleteAsync().WaitAsync(drain.Token).ConfigureAwait(false);
+                await Task.WhenAny(receive, Task.Delay(Timeout.InfiniteTimeSpan, drain.Token)).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is RpcException or OperationCanceledException or InvalidOperationException)
+            {
+                // The peer can close concurrently. Both pumps are observed below.
+                drain.Cancel();
+            }
+        }
         await lifetime.CancelAsync().ConfigureAwait(false);
         try { await Task.WhenAll(send, receive).ConfigureAwait(false); }
         catch (OperationCanceledException) { ct.ThrowIfCancellationRequested(); }

@@ -55,6 +55,7 @@ public static class NetRatelPermissions
     public const string ArtifactPublication = "artifact.publish";
     public const string McpPolicyAdministration = "mcp.policy.admin";
     public const string McpDiscoveryRead = "mcp.discovery.read";
+    public const string McpClusterRead = "mcp.cluster.read";
     public const string McpConnectivityRead = "mcp.connectivity.read";
     public const string McpConnectivityTest = "mcp.connectivity.test";
     public const string FlowRead = "flow.read";

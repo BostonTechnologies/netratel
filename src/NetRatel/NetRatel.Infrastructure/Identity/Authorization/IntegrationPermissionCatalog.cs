@@ -7,8 +7,8 @@ public sealed record IntegrationPermissionDescriptor(string Id, string Label, st
 /// <summary>Human-readable permission descriptions shared by the delegation API and Web editor.</summary>
 public static class IntegrationPermissionCatalog
 {
-    public static int MaximumPermissionsPerScope => Delegable.Count;
-    public static int MaximumTenantGrants => IntegrationCredentialLimits.MaximumTenantScopes * MaximumPermissionsPerScope;
+    public static int MaximumPermissionsPerScope => InstanceDelegable.Count;
+    public static int MaximumTenantGrants => IntegrationCredentialLimits.MaximumTenantScopes * Delegable.Count;
 
     // Preserve the credential grant allowlist and its ordering independently of the application catalog.
     public static IReadOnlyList<IntegrationPermissionDescriptor> Delegable { get; } = Array.ConvertAll<string, IntegrationPermissionDescriptor>(
@@ -64,9 +64,16 @@ public static class IntegrationPermissionCatalog
         return new(permission.Id, permission.Label, permission.Description);
     });
 
+    // Cluster topology is opt-in at instance scope. Existing unrestricted
+    // tenant and server grants must not acquire it during catalog sync.
+    public static IReadOnlyList<IntegrationPermissionDescriptor> InstanceDelegable { get; } =
+        [.. Delegable, new(NetRatelPermissions.McpClusterRead,
+            NetRatelPermissionCatalog.ById[NetRatelPermissions.McpClusterRead].Label,
+            NetRatelPermissionCatalog.ById[NetRatelPermissions.McpClusterRead].Description)];
+
     public static IntegrationCredentialLimits Limits { get; } =
         new(IntegrationCredentialLimits.MaximumTenantScopes, MaximumPermissionsPerScope, MaximumTenantGrants,
             IntegrationCredentialLimits.MaximumAccountRequestBytes);
 
-    internal static bool IsDelegable(string? permission) => Delegable.Any(entry => entry.Id == permission);
+    internal static bool IsDelegable(string? permission) => InstanceDelegable.Any(entry => entry.Id == permission);
 }

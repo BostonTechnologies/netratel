@@ -85,3 +85,11 @@ Some diagnostics, including health and policy-list reads, authorize their creden
 Authorization and runtime readiness are separate: policy allowed does not certify connectivity, online state or capability. Disabled targets report disabled; unchecked runtime facts remain labelled unchecked. Supported stored monitoring reads remain available while a client is offline. Dispatch re-resolves current facts and rechecks credential binding, owner authority, expiry/revocation, policy, confirmations and runtime requirements.
 
 Missing Production policies require the [supported reviewed proposal](setup.md#reviewed-client-access-and-exact-expiry): submit an exact `reconcile` proposal with the retained configured grants, selected tenant/operation targets and original exact UTC expiry, have an authorized operator inspect and approve it, then inspect/resume the same saved request ID. The credential owner may self-approve only with current MCP policy administration and every selected durable permission; the receipt identifies `owner_self_approval`. Do not request blanket scopes, replace a working credential or create hidden setup policies. The resulting admission applies only to the reviewed targets; unrelated tenants retain their existing access boundaries. Verify a permitted read through the configured client after reconciliation.
+
+### Cluster observation
+
+For read-only instance telemetry use [netratel_cluster](../operations/cluster.md#read-from-an-agent).
+It requires an explicit server-level `mcp.cluster.read` credential grant,
+the owner's effective instance permission and an allowing Observability
+control-plane policy. Tenant operations and the dashboard retain their own
+authorization checks. Reconnect after upgrade to refresh tools and schemas.

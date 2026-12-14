@@ -81,10 +81,14 @@
             @if (Manual && !Ended)
             {
                 <form data-windows-auth hidden autocomplete="off" class="windows-auth" onsubmit="event.preventDefault()">
-                    <strong>Sign in to Windows</strong>
+                    <div class="windows-heading">
+                        <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" Size="Size.Large" />
+                        <strong>Sign in to Windows</strong>
+                        <small>Managed Remote Access</small>
+                    </div>
                     <label>Username<input type="text" required maxlength="256" placeholder="User, DOMAIN\User or user@domain" autocomplete="off" /></label>
                     <label>Password<input type="password" required maxlength="4096" autocomplete="off" /></label>
-                    <button type="submit" class="mud-button-root mud-button-filled mud-button-filled-primary">Sign in</button>
+                    <button type="submit" class="mud-button-root mud-button mud-button-filled mud-button-filled-primary mud-button-filled-size-medium">Sign in</button>
                 </form>
             }
             <div class="windows-display" hidden="@Ended" @ref="Surface" tabindex="0" aria-label="Windows desktop"></div>
@@ -134,9 +138,18 @@
             <div><dt>Resolution</dt><dd data-windows-metric="resolution" data-support-metric="resolution">—</dd></div>
             <div><dt>Throughput</dt><dd data-windows-metric="throughput" data-support-metric="throughput">—</dd></div>
             <div><dt>Session duration</dt><dd data-windows-metric="duration">@SessionDuration</dd></div>
-            <div><dt>Reconnects</dt><dd>@(Capabilities.Rdp ? Reconnects : Math.Max(0, Session.RouteEpoch - 1))</dd></div>
+            <div><dt>@(Capabilities.Rdp ? "Manual reconnects" : "Reconnects")</dt><dd>@(Capabilities.Rdp ? Reconnects : Math.Max(0, Session.RouteEpoch - 1))</dd></div>
             @if (Capabilities.Rdp)
             {
+                <div><dt>Initial attempts</dt><dd data-windows-metric="attempts">0</dd></div>
+                <div><dt>Automatic tunnel retries</dt><dd data-windows-metric="retries">0</dd></div>
+                <div><dt>Provider</dt><dd data-windows-metric="provider">Waiting</dd></div>
+                <div><dt>First display</dt><dd data-windows-metric="firstDisplay">—</dd></div>
+                @if (WindowsAccessFailure.FromCode(Session.ReasonCode) is { } failure)
+                {
+                    <div><dt>Stage</dt><dd>@failure.Stage</dd></div>
+                    <div><dt>Result</dt><dd>@failure.Code</dd></div>
+                }
                 <div><dt>Display updates</dt><dd data-windows-metric="updates">—</dd></div>
                 <div><dt>Transport</dt><dd data-windows-metric="health">Waiting</dd></div>
                 <div><dt>Average</dt><dd data-windows-metric="average">—</dd></div>

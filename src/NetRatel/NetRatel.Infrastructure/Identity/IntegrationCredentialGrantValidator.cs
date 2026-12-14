@@ -101,7 +101,7 @@ public sealed class IntegrationCredentialGrantValidator(NetRatelIdentityDbContex
     {
         ValidateGrantCounts(grants.Count, instance.Count);
         if (grants.Count == 0 && instance.Count == 0 || grants.Any(grant => grant is null || grant.TenantId <= 0 ||
-                !IntegrationPermissionCatalog.IsDelegable(grant.Permission)))
+                grant.Permission == NetRatelPermissions.McpClusterRead || !IntegrationPermissionCatalog.IsDelegable(grant.Permission)))
             throw IntegrationCredentialGrantValidationException.Invalid("grants", "integration_grants_invalid");
         var scopes = grants.GroupBy(grant => grant.TenantId).ToArray();
         var limits = IntegrationPermissionCatalog.Limits;

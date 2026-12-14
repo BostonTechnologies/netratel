@@ -91,7 +91,7 @@ public static partial class IntegrationCredentialEndpoints
             var durableOwner = IntegrationCredentialGrantValidator.OwnerPrincipal(owner);
             var durableInstance = await access.GetSnapshotAsync(durableOwner, null, ct).ConfigureAwait(false);
             var blocked = new List<IntegrationCredentialBlockedScope>();
-            var instancePermissions = AssignablePermissions(instance);
+            var instancePermissions = AssignablePermissions(instance, includeInstanceOnly: true);
             await CheckOwnerAsync(0, instancePermissions);
             foreach (var candidate in candidates)
             {
@@ -338,7 +338,10 @@ public static partial class IntegrationCredentialEndpoints
         public IntegrationExpiryOptions? ExpiryOptions { get; init; }
     }
 
-    private static IReadOnlyList<IntegrationPermissionDescriptor> AssignablePermissions(EffectiveAccessSnapshot snapshot) =>
-        snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator ? IntegrationPermissionCatalog.Delegable :
-            IntegrationPermissionCatalog.Delegable.Where(permission => snapshot.Permissions.Contains(permission.Id)).ToArray();
+    private static IReadOnlyList<IntegrationPermissionDescriptor> AssignablePermissions(EffectiveAccessSnapshot snapshot, bool includeInstanceOnly = false)
+    {
+        var options = includeInstanceOnly ? IntegrationPermissionCatalog.InstanceDelegable : IntegrationPermissionCatalog.Delegable;
+        return snapshot.IsInstanceAdministrator || snapshot.IsLegacyOperator ? options :
+            options.Where(permission => snapshot.Permissions.Contains(permission.Id)).ToArray();
+    }
 }

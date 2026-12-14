@@ -90,6 +90,16 @@ public static class ManagedOperationCatalog
 
     public static IReadOnlyList<ManagedOperationDescriptor> Operations { get; } =
     [
+        new("netratel_cluster", "overview", "mcp.cluster.read", false, false) { ControlPlane = true },
+        new("netratel_cluster", "nodes", "mcp.cluster.read", false, false, typeof(ClusterPage)) { ControlPlane = true },
+        new("netratel_cluster", "node", "mcp.cluster.read", false, false, typeof(ClusterNodeQuery)) { ControlPlane = true },
+        new("netratel_cluster", "akka", "mcp.cluster.read", false, false, typeof(ClusterPage)) { ControlPlane = true },
+        new("netratel_cluster", "database", "mcp.cluster.read", false, false, typeof(ClusterPage)) { ControlPlane = true },
+        new("netratel_cluster", "workloads", "mcp.cluster.read", false, false, typeof(ClusterPage)) { ControlPlane = true },
+        new("netratel_cluster", "inventory", "mcp.cluster.read", false, false, typeof(ClusterPage)) { ControlPlane = true },
+        new("netratel_cluster", "metrics_query", "mcp.cluster.read", false, false, typeof(ClusterMetricQuery)) { ControlPlane = true },
+        new("netratel_cluster", "events", "mcp.cluster.read", false, false, typeof(ClusterEventQuery)) { ControlPlane = true },
+        new("netratel_cluster", "stream_window", "mcp.cluster.read", false, false, typeof(ClusterWindowQuery)) { ControlPlane = true },
         new("netratel_client_releases", "list", "artifact.publish", false, false, typeof(ClientReleasePageQuery)) { ControlPlane = true },
         new("netratel_client_releases", "get", "artifact.publish", false, false, typeof(ClientReleaseVersionQuery)) { ControlPlane = true },
         new("netratel_client_releases", "upstream_releases", "artifact.publish", false, false, typeof(ClientReleaseUpstreamQuery)) { ControlPlane = true },
@@ -331,6 +341,8 @@ public static class ManagedOperationCatalog
                 var body = request.GetProperty("data").Deserialize(dataType, JsonOptions);
                 if (body is null)
                     return Invalid("data must contain the typed request body.", out error);
+                if (body is IClusterQuery query && !query.IsValid())
+                    return Invalid("Invalid cluster filter, time range, metric, page or observation window.", out error);
                 if (body is FlowDeleteRequest { ExpectedRevision: <= 0 })
                     return Invalid("expectedRevision must be positive.", out error);
                 var flowGraph = body switch

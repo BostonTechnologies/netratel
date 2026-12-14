@@ -180,3 +180,13 @@ netratel_ai	send	client.manage	telemetry.read, secret.use	True	False	False	inves
 netratel_ai	respond	client.manage	telemetry.read, secret.use	True	False	True	investigationId	Execute
 netratel_ai	reconcile	client.manage	telemetry.read, secret.use	True	False	False	investigationId	Execute
 netratel_ai	archive	client.manage	telemetry.read	True	False	False	investigationId	Execute
+netratel_cluster	overview	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	nodes	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	node	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	akka	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	database	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	workloads	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	inventory	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	metrics_query	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	events	mcp.cluster.read		False	False	False		Observe
+netratel_cluster	stream_window	mcp.cluster.read		False	False	False		Observe

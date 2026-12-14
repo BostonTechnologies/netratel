@@ -45,3 +45,22 @@ The Chromium fixture used synthetic tenants, jobs, and scripts on both builds. T
 | Script Library | Mobile, 390 × 844 | [Before](orchestration/before/scripts-short-tree-390x844-dark-dpr1.png) | [After](orchestration/after/scripts-short-tree-390x844-dark-dpr1.png) |
 
 [Chromium fixtures](../../../src/NetRatel/NetRatel.Web.PlaywrightTests/OperatorWorkspacesResponsiveTests.cs) · [Jobs tree acceptance](https://github.com/BostonTechnologies/netratel/issues/1050) · [Script Library acceptance](https://github.com/BostonTechnologies/netratel/issues/1051)
+
+## Fleet managed access
+
+These dialog crops use the routed Chromium [Fleet fixture](../../../src/NetRatel/NetRatel.Web.PlaywrightTests/FleetDesktopTests.cs).
+The computer label, Client version and long credential label are synthetic.
+The viewer uses a simulated display stream. The form and modal captures
+contain no input secrets or desktop content.
+
+| View | Before | After |
+| --- | --- | --- |
+| KeyStore, dark, 1366 × 768 | [Inline list](fleet/launcher-before.png) | [Compact picker](fleet/launcher-1366.png) |
+| Manual Windows sign-in, light, 1366 × 768 | [Stretched controls](fleet/login-before.png) | [Sign-in card](fleet/login.png) |
+
+Also see the [1912 × 914 launcher](fleet/launcher-1912.png), [390 × 844 launcher](fleet/launcher-390.png),
+[local verification](fleet/verification.png) and [quality focus](fleet/toolbar.png).
+At both desktop sizes the reason and Connect are visible without scrolling.
+The fixture exercises cancellation, a rejected attempt and success using
+stubbed identity responses. Test installed authentication and RDP separately
+using the [deployment procedure](../../deployment/managed-windows-sign-in.md).

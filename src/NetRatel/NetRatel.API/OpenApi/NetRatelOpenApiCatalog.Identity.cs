@@ -37,6 +37,8 @@ public static partial class NetRatelOpenApiCatalog
                     "Returns the identity and profile claims of the signed-in local account."),
                 new("GET", "/security/status", "Read local account security status",
                     "Returns whether two-factor authentication is enabled and the configured minimum password length."),
+                new("POST", "/reauthenticate", "Verify the current local account",
+                    "Requires the signed-in account, current password, configured second factor and X-NetRatel-Account-Request set to 1. Renews the protected session."),
                 new("POST", "/change-password", "Change the local account password",
                     "Validates the current password before setting a new password for the signed-in account."),
                 new("POST", "/two-factor/setup", "Prepare an authenticator",

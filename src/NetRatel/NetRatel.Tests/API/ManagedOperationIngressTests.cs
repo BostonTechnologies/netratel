@@ -186,6 +186,12 @@ public sealed partial class ManagedOperationIngressTests
             builder.Services.AddSingleton<IClientPresenceReadModel, OfflinePresence>();
             builder.Services.AddSingleton(scenario._delegation);
             builder.Services.AddSingleton<McpOperatorDelegationTokenService>();
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddHealthChecks();
+            builder.Services.AddSingleton(new NetRatel.API.Services.InventoryLimits());
+            builder.Services.AddSingleton<NetRatel.API.Services.InventoryPipeline>();
+            builder.Services.AddSingleton<NetRatel.API.Services.ClusterOperations.RuntimeSignals>();
+            builder.Services.AddSingleton<NetRatel.API.Services.ClusterOperations.ClusterMonitor>();
             builder.Services.AddSingleton(scenario);
             builder.Services.AddSingleton(Options.Create(new M2MOptions
             {

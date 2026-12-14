@@ -73,7 +73,7 @@ public sealed partial class ManagedOperationsMcpTests
         {
             ["netratel_config"] = typeof(ReadOnlyTools), ["netratel_remote_support_v2"] = typeof(MutationTools)
         }, "prod").ToDictionary(tool => tool.ProtocolTool.Name);
-        foreach (var name in new[] { "netratel_services", "netratel_monitoring", "netratel_sensors", "netratel_flows", "netratel_ai", "netratel_software" })
+        foreach (var name in new[] { "netratel_services", "netratel_monitoring", "netratel_sensors", "netratel_flows", "netratel_ai", "netratel_software", "netratel_cluster" })
         {
             var schema = http[name].ProtocolTool.InputSchema;
             schema.GetRawText().Should().Be(stdio[name].ProtocolTool.InputSchema.GetRawText());
