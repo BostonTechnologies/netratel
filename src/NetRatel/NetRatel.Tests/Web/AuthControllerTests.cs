@@ -29,9 +29,6 @@ public sealed class AuthControllerTests
     public void Managed_step_up_requests_a_fresh_provider_authentication()
     {
         var controller = CreateController();
-        var redirect = Assert.IsType<RedirectToActionResult>(controller.OidcLogin("/clients?tenantId=7", stepUp: true));
-        Assert.Equal(nameof(AuthController.VerifyOidc), redirect.ActionName);
-        Assert.Equal("/clients?tenantId=7", redirect.RouteValues!["returnUrl"]);
         Assert.IsType<UnauthorizedResult>(controller.VerifyOidc("/clients?tenantId=7"));
         controller.HttpContext.User = new(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, "operator"), new Claim("auth_mode", "local")], "NetRatelLocal"));

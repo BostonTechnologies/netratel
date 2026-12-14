@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.ActionConstraints;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using NetRatel.Web.Configuration;
@@ -22,19 +23,18 @@ public class AuthController(
     [AllowAnonymous]
     [HttpGet("oidc")]
     [HttpGet("azure")]
-    public IActionResult OidcLogin(string? returnUrl = null, bool stepUp = false)
+    [OidcFlow(verification: false)]
+    public IActionResult OidcLogin(string? returnUrl = null)
     {
         if (!OidcConfigured) return NotFound();
         var target = NormalizeLocalRedirect(returnUrl, Url.Content("~/") ?? "/");
-        // Retain existing launcher links. The authenticated action below is
-        // the only place that can initiate managed verification.
-        return stepUp
-            ? RedirectToAction(nameof(VerifyOidc), new { returnUrl = target })
-            : Challenge(LoginProperties(target), "Oidc");
+        return Challenge(LoginProperties(target), "Oidc");
     }
 
     [Authorize]
-    [HttpGet("oidc/verify")]
+    [HttpGet("oidc")]
+    [HttpGet("azure")]
+    [OidcFlow(verification: true)]
     public IActionResult VerifyOidc(string? returnUrl = null)
     {
         if (!OidcConfigured) return NotFound();
@@ -196,6 +196,21 @@ public class AuthController(
 
     private string NormalizeLocalRedirect(string? value, string fallback) =>
         value is not null && value.StartsWith("/", StringComparison.Ordinal) && Url.IsLocalUrl(value) ? value : fallback;
+}
+
+// Preserve the existing Fleet and Azure alias URLs. Select an endpoint
+// before authorization so only the ordinary login can be anonymous.
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class OidcFlowAttribute(bool verification) : Attribute, IActionConstraint
+{
+    public int Order => 0;
+
+    public bool Accept(ActionConstraintContext context)
+    {
+        var query = context.RouteContext.HttpContext.Request.Query;
+        if (!query.TryGetValue("stepUp", out var values)) return !verification;
+        return values.Count == 1 && bool.TryParse(values[0], out var requested) && requested == verification;
+    }
 }
 
 public sealed record MachineTokenExchangeRequest(string? Token, string? ReturnUrl);
