@@ -42,7 +42,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(60));
         var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct, providerInputs: true);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct, providerInputs: true);
         const string initial = "synthetic-aggregate-first-119";
         const string rotated = "synthetic-aggregate-rotated-220";
         await using var setup = h.Services.CreateAsyncScope();
@@ -136,7 +136,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Five_nodes_own_complete_ordered_workflows_and_refill_only_freed_slots(int threads)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), threads, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), threads, ct);
         var parent = await h.StartAsync(ct);
         parent.AgentId.Should().BeNull(); parent.IsAggregate.Should().BeTrue(); parent.TargetCount.Should().Be(5);
         h.Gateway.Dispatches.Should().BeEmpty(); // Admission commits before the first coordinator turn.
@@ -180,7 +180,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Terminal_failure_serializes_with_claims_and_drains_both_existing_slots(JobNodeFailurePolicy policy)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, policy);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, policy);
         var parent = await h.StartAsync(ct); await h.FillAsync(parent.Id, ct);
         var initial = h.Gateway.Active.Keys.Order().ToArray(); initial.Should().HaveCount(2);
         await h.ReceiptAsync(initial[0], JobGatewayLifecycleStatus.Failed, "{\"error\":\"synthetic node failure\"}", ct);
@@ -210,7 +210,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Unknown_execution_closes_continue_policy_and_cancel_or_action_deadline_waits_for_truthful_receipts()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, JobNodeFailurePolicy.ContinueRemaining);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, JobNodeFailurePolicy.ContinueRemaining);
         await using (var source = h.Services.CreateAsyncScope())
         {
             var db = source.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -293,7 +293,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Legacy_singleton_node_context_is_protected_once_and_reserved_inputs_reject_before_acceptance()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
         var agent = h.AgentIds[0];
         const string display = "Synthetic O'Neil; $(printf ignored)";
         await using (var setup = h.Services.CreateAsyncScope())
@@ -339,7 +339,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Concurrent_turns_and_recovery_keep_one_native_identity_and_never_replay_ambiguous_dispatch()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, JobNodeFailurePolicy.ContinueRemaining);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, JobNodeFailurePolicy.ContinueRemaining);
         var parent = await h.StartAsync(ct);
         await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => h.PumpAsync(parent.Id, ct)));
         h.Gateway.Active.Count.Should().Be(2); h.Gateway.Peak.Should().Be(2);
@@ -359,7 +359,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Crash_after_claim_commit_before_native_start_retains_the_identity_and_never_replays_that_claim()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
         var parent = await h.StartAsync(ct);
         h.ClaimCrash.Arm();
         await Assert.ThrowsAsync<IOException>(() => h.PumpAsync(parent.Id, ct));
@@ -381,7 +381,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Equal_step_ordinals_on_two_nodes_read_isolated_forward_pages_and_keep_retained_native_history()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct);
         var parent = await h.StartAsync(ct); await h.FillAsync(parent.Id, ct);
         var active = h.Gateway.Active.OrderBy(item => item.Key).ToArray();
         var a = active[0].Value; var b = active[1].Value;
@@ -417,7 +417,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task New_group_admission_sees_changes_existing_plan_and_review_digest_do_not_expand()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
         var group = Guid.NewGuid();
         await using (var scope = h.Services.CreateAsyncScope())
         {
@@ -461,7 +461,7 @@ public sealed partial class JobAggregatePostgresTests(PostgreSqlPersistenceFixtu
     public async Task Historical_fixed_schedule_retains_native_target_and_one_occurrence_is_idempotent()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45)); var ct = deadline.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 1, ct);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 1, ct);
         await using (var scope = h.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(); var job = await db.Jobs.SingleAsync(ct);

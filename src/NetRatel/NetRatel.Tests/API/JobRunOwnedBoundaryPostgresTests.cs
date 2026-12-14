@@ -47,7 +47,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         await using (var scope = h.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -82,7 +82,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         Assert.Null(run.StartedAtUtc);
         var nativeStartedAt = h.Clock.GetUtcNow().AddHours(-3);
@@ -116,7 +116,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         await using (var scope = h.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -145,7 +145,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct, legacyClientIdentity);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct, legacyClientIdentity);
         var run = await h.StartAsync(ct);
         Assert.Equal(legacyClientIdentity, run.ClientIdentity);
         Assert.Equal(h.AgentId, run.AgentId);
@@ -213,7 +213,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct, string.Empty);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct, string.Empty);
         ulong runId;
         if (recordedHistory)
         {
@@ -298,7 +298,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         await h.LifecycleAsync(run.Id, JobGatewayLifecycleStatus.Started, 3, null, false, ct);
         h.Gate.Arm(run.Id, cancelFirst ? GateKind.CancelRequested : GateKind.TerminalRun);
@@ -329,7 +329,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         await h.LifecycleAsync(run.Id, JobGatewayLifecycleStatus.Started, 3, null, false, ct);
         h.Gate.Arm(run.Id, GateKind.TerminalRun);
@@ -356,7 +356,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var pending = await h.SeedPendingIngressAsync(ct);
         await h.AdvanceWithPresenceHeartbeatsAsync(h.Clock.GetUtcNow().AddSeconds(4), ct); // Existing configured three-second Ask admission budget.
         await h.RecoverAsync(pending.RunId, true, ct); // Fresh actor region, only durable database state survives.
@@ -384,7 +384,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var pending = await h.SeedPendingIngressAsync(ct, authorized: true);
         var original = await h.DetailsAsync(pending.RunId, ct);
         h.Gate.Arm(pending.RunId, GateKind.CancelRequested);
@@ -467,7 +467,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         h.Gateway.AmbiguousNextDispatch = true;
         await Assert.ThrowsAsync<TimeoutException>(() => h.StartAsync(ct));
         var runId = h.Gateway.LastDispatchRunId;
@@ -492,7 +492,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         await h.LifecycleAsync(run.Id, JobGatewayLifecycleStatus.Started, 3, null, false, ct);
         await using (var scope = h.Services.CreateAsyncScope())
@@ -527,7 +527,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         await h.LifecycleAsync(run.Id, JobGatewayLifecycleStatus.Started, 3, null, false, ct);
         const string originalResult = "{\"stdout\":[\"accepted original native result\"],\"exitCode\":0}";
@@ -584,7 +584,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         await h.LifecycleAsync(run.Id, JobGatewayLifecycleStatus.Started, 3, null, false, ct);
         await using var staleScope = h.Services.CreateAsyncScope();
@@ -619,7 +619,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         using var operationCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -657,7 +657,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         var router = h.ProductionRouter(TimeSpan.FromSeconds(1));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -673,7 +673,9 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
             (await db.JobRuns.SingleAsync(x => x.Id == checked((long)run.Id), ownedCt)).Error = "expired uncommitted mutation";
             await db.SaveChangesAsync(ownedCt);
             entered.TrySetResult();
-            try { await Task.Delay(Timeout.InfiniteTimeSpan, ownedCt); }
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = ownedCt.Register(() => cancelled.TrySetCanceled(ownedCt));
+            try { await cancelled.Task.WaitAsync(ct); }
             finally { unwinding.TrySetResult(); await release.Task.WaitAsync(ct); }
             return true;
         }, ct);
@@ -694,7 +696,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var run = await h.StartAsync(ct);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -749,7 +751,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         await using (var setup = h.Services.CreateAsyncScope())
         {
             var db = setup.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -800,7 +802,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct);
         var requestId = await h.SubmitCanonicalRequestAsync("{}", ct);
         await using (var edit = h.Services.CreateAsyncScope())
         {
@@ -839,7 +841,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct, retainStepScriptReplay: true);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct, retainStepScriptReplay: true);
         var flow = await PrepareStepReplayFlowAsync(h, ct);
         ScriptInfo script;
         await using (var setup = h.Services.CreateAsyncScope())
@@ -968,7 +970,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests(PostgreSqlPersisten
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct, retainStepScriptReplay: true);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct, retainStepScriptReplay: true);
         var run = await h.StartAsync(ct);
         var child = Assert.Single((await h.DetailsAsync(run.Id, ct)).Activities);
         await h.LifecycleAsync(run.Id, JobGatewayLifecycleStatus.Started, 3, null, false, ct);

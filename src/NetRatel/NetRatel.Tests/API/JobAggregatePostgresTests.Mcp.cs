@@ -40,7 +40,7 @@ public sealed partial class JobAggregatePostgresTests
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(60));
         var ct = budget.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, reviewedMcp: true);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, reviewedMcp: true);
         var credential = await SeedReviewedMcpAsync(h, ct, sourceTenant);
         await using (var scope = h.Services.CreateAsyncScope())
         {
@@ -86,7 +86,7 @@ public sealed partial class JobAggregatePostgresTests
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(60));
         var ct = budget.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, reviewedMcp: true);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, reviewedMcp: true);
         var credential = await SeedReviewedMcpAsync(h, ct);
         await using var scope = h.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
@@ -126,7 +126,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task HA_Mcp_confirmation_keeps_whole_pool_grants_but_admits_and_dispatches_only_one_worker()
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60)); var ct = budget.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 100, ct, reviewedMcp: true);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 100, ct, reviewedMcp: true);
         var credential = await SeedReviewedMcpAsync(h, ct);
         await UseHaGroupAsync(h, 2, ct);
         await using (var scope = h.Services.CreateAsyncScope())
@@ -170,7 +170,7 @@ public sealed partial class JobAggregatePostgresTests
     public async Task Actual_Mcp_confirmation_recovers_protected_original_plan_and_dispatches_native_nodes_under_current_credentials()
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60)); var ct = budget.Token;
-        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateDatabaseAsync(ct), 2, ct, reviewedMcp: true);
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, reviewedMcp: true);
         var credentialId = await SeedReviewedMcpAsync(h, ct);
         var request = new McpOperatorJobRunRequest(new Dictionary<string, string> { ["Label"] = "@node.id@" });
 

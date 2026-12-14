@@ -16,7 +16,7 @@ public sealed partial class JobRunOwnedBoundaryPostgresTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
-        await using var h = await Harness.CreateAsync(await postgres.CreateDatabaseAsync(ct), ct, retainDefinitionSnapshot: true);
+        await using var h = await Harness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), ct, retainDefinitionSnapshot: true);
         var sawEarlyTenantFence = false;
         var sawTerminalFactInOwnerTransaction = false;
         h.Gate.ObserveSaved = db =>
