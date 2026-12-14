@@ -121,7 +121,9 @@ public sealed class AkkaGatewayCanarySourceTests
             "../../../../NetRatel.Client/Service/Gateway/AgentControlGatewayClient.cs"));
 
         source.Should().Contain("AgentControlGatewayClient");
-        source.Should().Contain("Retrying in");
+        source.Should().Contain("while (!stoppingToken.IsCancellationRequested)");
+        source.Should().Contain("session.Diagnostics.Failed(session, \"control\"");
+        source.Should().Contain("await Task.Delay(retryDelay, stoppingToken)");
         source.Should().Contain("PingResponse");
         source.Should().NotContain("using Spacetime");
         source.Should().NotContain("TerminalSessionManager");
