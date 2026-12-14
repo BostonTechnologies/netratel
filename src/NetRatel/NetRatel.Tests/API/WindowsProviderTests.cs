@@ -38,6 +38,83 @@ public sealed class WindowsProviderTests
     }
 
     [Fact]
+    public void Transport_loss_before_display_never_claims_an_authentication_result()
+    {
+        var closed = Task.FromResult("transport_interrupted");
+        Assert.Equal("handshake_interrupted", WindowsDesktopRelay.SelectOutcome(closed, true, System.Net.WebSockets.WebSocketState.Open, false));
+        Assert.Equal("transport_interrupted", WindowsDesktopRelay.SelectOutcome(closed, true, System.Net.WebSockets.WebSocketState.Open, true));
+        Assert.False(WindowsAccessFailure.FromCode("handshake_interrupted")!.Retryable);
+    }
+
+    [Theory]
+    [InlineData("769", "authentication_failed")]
+    [InlineData("771", "windows_access_denied")]
+    [InlineData("561", "provider_failure")]
+    public async Task Handshake_and_simultaneous_close_preserve_only_safe_provider_status(string status, string expected)
+    {
+        var input = GuacamoleSession.Encode("error", "arbitrary private text", status);
+        using var scripted = new ScriptedHandshake(input);
+        var error = await Assert.ThrowsAsync<GuacamoleSession.ProviderException>(() =>
+            GuacamoleSession.SelectAsync(scripted, TestContext.Current.CancellationToken));
+        Assert.Equal(expected, error.Code);
+        var outcome = WindowsDesktopRelay.SelectOutcome(Task.FromResult(error.Code), true,
+            System.Net.WebSockets.WebSocketState.CloseReceived, false);
+        Assert.Equal(expected, outcome);
+        var details = Assert.IsType<WindowsAccessFailure>(WindowsAccessFailure.FromCode(outcome));
+        Assert.False(details.Retryable);
+        Assert.DoesNotContain("private", details.Message);
+        Assert.Null(WindowsAccessFailure.FromCode("arbitrary private text"));
+    }
+
+    private sealed class ScriptedHandshake(string response) : MemoryStream(System.Text.Encoding.UTF8.GetBytes(response))
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("cancel")]
+    [InlineData("revoked")]
+    public async Task Only_unclaimed_offers_can_retry_and_only_once_with_a_new_grant(string decision)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(5));
+        var agent = new RemoteSupportV3Agent(Guid.NewGuid(), 1);
+        var client = new ClientKey(1, Guid.NewGuid());
+        using var edge = new RemoteSupportV3ControlEdge(client, agent, stop.Token, browserRdp: true, listenerPin: new string('0', 64));
+        var tunnels = new RemoteSupportV3RdpTunnels();
+        var attempts = 0;
+        var checks = 0;
+        var opening = tunnels.OpenForDesktopAsync(edge, Guid.NewGuid(), _ =>
+        {
+            checks++;
+            return decision == "revoked" ? Task.FromException(new UnauthorizedAccessException()) : Task.CompletedTask;
+        }, _ =>
+        {
+            attempts++;
+            if (decision == "cancel") stop.Cancel();
+            return Task.CompletedTask;
+        }, stop.Token, TimeSpan.FromMilliseconds(100));
+        var first = (await edge.Commands.ReadAsync(TestContext.Current.CancellationToken)).RdpOffer;
+        if (decision == "timeout")
+        {
+            var second = (await edge.Commands.ReadAsync(stop.Token)).RdpOffer;
+            Assert.Equal(first.SessionId, second.SessionId);
+            Assert.NotEqual(first.AttachGrant, second.AttachGrant);
+            var late = await Assert.ThrowsAsync<RpcException>(() =>
+                tunnels.AttachAsync(client, agent, first, null!, null!, stop.Token));
+            Assert.Equal(StatusCode.PermissionDenied, late.StatusCode);
+            await Assert.ThrowsAsync<RemoteSupportV3RdpTunnels.UnclaimedOfferException>(() => opening);
+        }
+        else if (decision == "revoked") await Assert.ThrowsAsync<UnauthorizedAccessException>(() => opening);
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening);
+        Assert.Equal(1, attempts);
+        Assert.Equal(decision == "cancel" ? 0 : 1, checks);
+        Assert.False(edge.Commands.TryRead(out _));
+    }
+
+    [Fact]
     public async Task Reaper_failure_does_not_exit_the_shared_daemon_loop_and_shutdown_is_observed()
     {
         await BrowserRdpHost.TryReapAsync(_ => throw new TimeoutException(), NullLogger.Instance, TestContext.Current.CancellationToken);
@@ -81,21 +158,16 @@ public sealed partial class RemoteSupportV3GatewayTests
             Assert.Equal("listener_tls_failed", await Connect(new string('0', 64), "synthetic-only"));
             Assert.Equal("invalid_credentials", await Connect(pin, "incorrect"));
             for (var i = 0; i < 20; i++)
-                Assert.Equal("desktop", await Connect(pin, "synthetic-only"));
+                Assert.Equal("desktop", await Connect(pin, "synthetic-only", dropFirst: i < 2));
 
-            async Task<string> Connect(string fingerprint, string password)
+            async Task<string> Connect(string fingerprint, string password, bool dropFirst = false)
             {
-                using var daemon = new TcpClient();
-                await daemon.ConnectAsync(IPAddress.Loopback, 14822, ct);
-                var stream = daemon.GetStream();
-                using var listener = new TcpListener(IPAddress.Loopback, 0);
-                listener.Start(1);
-                var login = new GuacamoleSession.Login { Username = "fixture", Password = password, Width = 1280, Height = 720 };
-                using var reader = await GuacamoleSession.ConnectAsync(stream, ((IPEndPoint)listener.LocalEndpoint).Port, fingerprint, login, ct);
-                Assert.Null(login.Password);
-                using var upstream = await listener.AcceptTcpClientAsync(ct);
+                var retries = 0;
+                var submissions = 0;
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var relay = tunnels.RelayAsync(edge, Guid.NewGuid(), upstream.GetStream(), upstream.GetStream(), session.Token);
+                var opening = tunnels.OpenForDesktopAsync(edge, Guid.NewGuid(), _ => Task.CompletedTask,
+                    _ => { retries++; return Task.CompletedTask; }, session.Token, dropFirst ? TimeSpan.FromSeconds(1) : null);
+                if (dropFirst) _ = await edge.Commands.ReadAsync(ct);
                 var offer = (await edge.Commands.ReadAsync(ct)).RdpOffer;
                 using var call = gateway.Connect(cancellationToken: session.Token);
                 var hello = new RemoteSupportV3Presence
@@ -109,6 +181,20 @@ public sealed partial class RemoteSupportV3GatewayTests
                 using var host = new TcpClient();
                 await host.ConnectAsync(IPAddress.Loopback, 13390, ct);
                 await call.RequestStream.WriteAsync(new() { Ready = true }, ct);
+                using var ready = await opening;
+                Assert.Equal(dropFirst ? 1 : 0, retries);
+                Assert.Equal(0, submissions);
+                using var daemon = new TcpClient();
+                await daemon.ConnectAsync(IPAddress.Loopback, 14822, ct);
+                var stream = daemon.GetStream();
+                using var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start(1);
+                var login = new GuacamoleSession.Login { Username = "fixture", Password = password, Width = 1280, Height = 720 };
+                using var reader = await GuacamoleSession.ConnectAsync(stream, ((IPEndPoint)listener.LocalEndpoint).Port, fingerprint, login, ct, () => submissions++);
+                Assert.Equal(1, submissions);
+                Assert.Null(login.Password);
+                using var upstream = await listener.AcceptTcpClientAsync(ct);
+                var relay = ready.RelayAsync(upstream.GetStream(), upstream.GetStream(), session.Token);
                 var tunnel = RemoteSupportV3RdpStream.RelayAsync(host.GetStream(), host.GetStream(),
                     call.ResponseStream, call.RequestStream, session.Token);
                 string? result = null;

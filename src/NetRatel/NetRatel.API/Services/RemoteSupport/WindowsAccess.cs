@@ -86,14 +86,26 @@ internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSu
     }
 
     public async Task<bool> CurrentAsync(RemoteSupportSessionRecord row, RemoteSupportV3Login login,
+        RemoteSupportV3ControlEdge edge, bool starting, CancellationToken ct) =>
+        await FailureAsync(row, login, edge, starting, ct) is null;
+
+    public async Task<string?> FailureAsync(RemoteSupportSessionRecord row, RemoteSupportV3Login login,
         RemoteSupportV3ControlEdge edge, bool starting, CancellationToken ct)
     {
         if (edge.Token.IsCancellationRequested || edge.Agent.ConnectionId != row.V3AgentConnectionId ||
             edge.Agent.ConnectionEpoch != row.V3AgentConnectionEpoch || runtime.FindAgent(edge.Client) != edge ||
             !await admission.IsAuthorizedAsync(login, edge.Client, ct) || starting && !admission.HasManagedStepUp(login))
-            return false;
+            return "authorization_revoked";
         var check = await CheckAsync(edge.Client, login, false, null, ct, true, row.V3WindowsProfileId);
-        return check.Blocker is null && Eligible(check, row.V3WindowsProfileId, row.V3WindowsMappingRevision);
+        if (check.Blocker is not null) return check.Blocker switch
+        {
+            "client_gateway_unavailable" or "client_offline" => "tunnel_unavailable",
+            "certificate_unavailable" => "certificate_unavailable",
+            RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "gateway_unavailable",
+            _ => "authorization_revoked"
+        };
+        if (check.ProfilesUnavailable) return "secret_provider_unavailable";
+        return Eligible(check, row.V3WindowsProfileId, row.V3WindowsMappingRevision) ? null : "profile_unavailable";
     }
 
     public static bool Eligible(WindowsReadiness check, Guid? profile, long? revision) =>

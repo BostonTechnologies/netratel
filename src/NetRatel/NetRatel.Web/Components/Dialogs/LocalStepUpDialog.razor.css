@@ -1,0 +1,14 @@
+.local-step-up, .local-step-up label { display: grid; gap: .9rem; min-width: 0; }
+.local-step-up label { gap: .3rem; font-weight: 500; font-size: .875rem; }
+.local-step-up input {
+    color: var(--mud-palette-text-primary);
+    background: var(--mud-palette-surface);
+    border: 1px solid var(--mud-palette-lines-inputs);
+    border-radius: var(--mud-default-borderradius);
+    min-width: 0;
+    height: 2.6rem;
+    padding: 0 .75rem;
+}
+.local-step-up input:focus-visible { outline: 2px solid var(--mud-palette-primary); }
+.local-step-up [role=alert] { color: var(--mud-palette-error); }
+.verification-actions { display: flex; justify-content: flex-end; gap: .5rem; }

@@ -12,6 +12,17 @@ namespace NetRatel.API.Services.RemoteSupport;
 // Guacamole handshake, including Keystore material, stay on the API replica.
 internal static class GuacamoleSession
 {
+    internal sealed class ProviderException(string code) : IOException("RDP provider refused the handshake.")
+    {
+        public string Code { get; } = code;
+    }
+
+    private static void CheckHandshake(string[] fields)
+    {
+        if (fields[0] == "error") throw new ProviderException(Failure(fields));
+        if (fields[0] == "required") throw new ProviderException("authentication_failed");
+    }
+
     internal sealed class Login
     {
         public string? Username { get; set; }
@@ -75,13 +86,14 @@ internal static class GuacamoleSession
         await stream.WriteAsync("6.select,3.rdp;"u8.ToArray(), ct);
         var reader = new StreamReader(stream, new UTF8Encoding(false, true), false, 16384, true);
         var args = await InstructionAsync(reader, ct);
+        CheckHandshake(args);
         if (args.Length < 3 || args[0] != "args" || !args[1].StartsWith("VERSION_", StringComparison.Ordinal) ||
             !new[] { "hostname", "port", "username", "password", "security", "cert-fingerprints" }.All(args.Contains))
             throw new InvalidDataException("Incompatible Guacamole RDP protocol.");
         return (reader, args[1..]);
     }
 
-    internal static async Task<StreamReader> ConnectAsync(Stream stream, int port, string pin, Login login, CancellationToken ct)
+    internal static async Task<StreamReader> ConnectAsync(Stream stream, int port, string pin, Login login, CancellationToken ct, Action? submitting = null)
     {
         login.Validate();
         login.ApplyDisplaySettings();
@@ -111,13 +123,20 @@ internal static class GuacamoleSession
         };
         var data = Encoding.UTF8.GetBytes(Encode("size", width, height, "96") + Encode("audio") + Encode("video") +
             Encode("image", "image/png", "image/jpeg") + Encode(args.Skip(1).Select(Setting).Prepend(args[0]).Prepend("connect")));
-        try { await stream.WriteAsync(data, ct); }
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            submitting?.Invoke();
+            await stream.WriteAsync(data, ct);
+        }
         finally
         {
             CryptographicOperations.ZeroMemory(data);
             login.Password = login.Username = login.Domain = null;
         }
-        if ((await InstructionAsync(reader, ct))[0] != "ready") throw new IOException("RDP provider refused the connection.");
+        var response = await InstructionAsync(reader, ct);
+        CheckHandshake(response);
+        if (response[0] != "ready") throw new ProviderException("provider_failure");
         return reader;
     }
 
@@ -132,7 +151,7 @@ internal static class GuacamoleSession
                 case "error": return Failure(fields);
                 case "disconnect": return "disconnected";
                 case "required": return "authentication_failed";
-                case "argv": case "file": case "pipe": case "clipboard": case "audio": case "video":
+                case "nr-state": case "argv": case "file": case "pipe": case "clipboard": case "audio": case "video":
                     return "gateway_unavailable";
                 case "img" or "png" or "jpeg" or "rect" when !displayed && IsDesktopUpdate(fields):
                     await connected();

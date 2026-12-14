@@ -122,6 +122,7 @@ export async function open(root, path, library, saved, onState, session, attachB
             if (!drawn) {
                 drawn = true;
                 fit();
+                set("firstDisplay", Math.round(performance.now() - started) + " ms");
                 state("connected");
                 root.focus();
             }
@@ -130,6 +131,14 @@ export async function open(root, path, library, saved, onState, session, attachB
     tunnel.disconnect = () => socket?.close();
     display.onresize = fit;
     parser.oninstruction = (op, args) => {
+        if (op === "nr-state") {
+            if (args[0] === "retrying") {
+                set("retries", "1");
+                state("retrying");
+            } else if (args[0] === "tunnel_ready") state("connecting");
+            else if (args[0] === "provider_attached") set("provider", "Attached");
+            return;
+        }
         if ((op === "img" && args[2] === "0") ||
             (["png", "jpeg", "cfill"].includes(op) && args[1] === "0") ||
             (op === "copy" && args[6] === "0") || (op === "rect" && args[0] === "0")) dirty = true;
@@ -148,6 +157,7 @@ export async function open(root, path, library, saved, onState, session, attachB
                 form.reset();
             }
             socket.send(JSON.stringify(fields));
+            set("attempts", "1");
             tunnel.setState(Guacamole.Tunnel.State.OPEN);
             started = previous = performance.now();
             timer = setInterval(report, 1000);
@@ -160,7 +170,8 @@ export async function open(root, path, library, saved, onState, session, attachB
             try { parser.receive(event.data); }
             catch { finish("display_error"); }
         };
-        socket.onclose = event => finish(event.reason || (drawn ? "transport_interrupted" : "viewer_unavailable"));
+        socket.onclose = event => finish(/^[a-z_]{1,40}$/.test(event.reason) ? event.reason :
+            (drawn ? "transport_interrupted" : "viewer_unavailable"));
     };
     root.append(screen);
     observer.observe(root);

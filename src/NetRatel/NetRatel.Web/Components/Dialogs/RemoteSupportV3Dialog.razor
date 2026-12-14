@@ -5,6 +5,7 @@
 @using NetRatel.Web.Services.RemoteSupport
 @using NetRatel.Web.Services.Authentication
 @implements IAsyncDisposable
+@inject IDialogService Dialogs
 @inject RemoteSupportV3ApiService Api
 @inject IAccessAdministrationApiService AccessApi
 @inject IJSRuntime Browser
@@ -15,11 +16,11 @@
     <DialogContent>
         @if (_session is null)
         {
-            <section class="support-viewer" aria-label="Remote Support">
+            <section class="support-viewer support-launcher" aria-label="Remote Support">
                 <header class="support-header">
                     <MudIcon Icon="@Icons.Material.Outlined.DesktopWindows" />
                     <div class="support-identity">
-                        <h2>@HostLabel</h2>
+                        <h2 tabindex="-1" @ref="_heading">@HostLabel</h2>
                         @if (TargetSummary.Length > 0)
                         {
                             <span>@TargetSummary</span>
@@ -70,13 +71,14 @@
                         _inventory.UnavailableModes.Any(mode => mode.Reason == RemoteSupportV3Readiness.ManagedStepUpRequired))
                     {
                         <div class="support-verify">
-                            <strong>Verify your NetRatel identity</strong>
-                            <span>Managed access requires a recent sign-in. You’ll return to @HostLabel. Your Windows account is a separate step.</span>
+                            <div><strong>Verify your NetRatel identity</strong><br />
+                            <span>Managed access requires a recent NetRatel sign-in. Windows sign-in is separate.</span>
                             @if (ResumeManagedDesktop)
                             {
                                 <span role="alert">Verification is still required. Complete the sign-in and any required MFA, then retry.</span>
                             }
-                            <MudButton Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.VerifiedUser" Href="@StepUpHref">@(_inventory.LocalReauthentication ? "Sign in again" : "Reauthenticate with MFA")</MudButton>
+                            </div>
+                            @VerifyButton
                         </div>
                     }
                     @if (_loading)
@@ -86,16 +88,16 @@
                     else if (IsWindows)
                     {
                         <div class="support-request-field">
-                            <fieldset class="support-mode-picker" disabled="@_busy">
-                                <legend>Windows sign-in account</legend>
+                            <fieldset class="support-mode-picker account-method" disabled="@_busy">
+                                <legend>Windows account</legend>
                                 <label class="support-mode-option">
-                                    <input type="radio" name="windows-method" value="manual" checked="@(!_saved)"
+                                    <input type="radio" name="windows-method" value="manual" aria-label="Enter Windows credentials manually" checked="@(!_saved)"
                                            disabled="@_inventory!.WindowsSavedCredentialRequired" @onchange="UseManual" />
-                                    Enter Windows credentials manually
+                                    Manual sign-in
                                 </label>
                                 <label class="support-mode-option">
-                                    <input type="radio" name="windows-method" value="keystore" checked="@_saved" @onchange="() => _saved = true" />
-                                    Use KeyStore credential
+                                    <input type="radio" name="windows-method" value="keystore" aria-label="Use KeyStore credential" checked="@_saved" @onchange="() => _saved = true" />
+                                    KeyStore credential
                                 </label>
                             </fieldset>
                             @if (_inventory.WindowsSavedCredentialRequired)
@@ -111,11 +113,11 @@
                                     <span role="alert">The saved profile changed or is no longer available. Select a current profile.</span>
                                 }
                             }
-                            <label class="quality-choice">Streaming quality
-                                <DesktopQualitySelector ReconnectRequired="true" @bind-Value="_quality" Disabled="_busy" />
-                            </label>
-                            <MudTextField T="string" Label="Reason for access" Immediate="true" @bind-Value="_reason" MaxLength="256" Margin="Margin.Dense" />
-                            <MudText Typo="Typo.caption">Windows sign-in can lock the physical display. Disconnect leaves Windows signed in. To sign out, use Start inside Windows.</MudText>
+                            <MudTextField T="string" Label="Reason for access" Placeholder="Enter access reason" Required="true"
+                                Variant="Variant.Outlined" Immediate="true" @bind-Value="_reason" MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength"
+                                Disabled="_busy" Margin="Margin.Dense" aria-describedby="support-connect-hint" />
+                            <small id="support-connect-hint" role="status">@ConnectHint</small>
+                            <small class="account-note">Windows sign-in can lock the physical display. Disconnect leaves Windows signed in. To sign out, use Start inside Windows.</small>
                         </div>
                     }
                     else if (CanChooseTarget)
@@ -168,7 +170,7 @@
                             else if (_inventory?.CanRequestManagedStepUp == true &&
                                 ModeBlocker(RemoteSupportV3AccessMode.ManagedDesktop) != RemoteSupportV3Readiness.ManagedStepUpRequired)
                             {
-                                <MudButton Variant="Variant.Text" Href="@StepUpHref">Reauthenticate to manage enrollment</MudButton>
+                                <div class="support-verify"><span>Verify your identity to manage enrollment.</span>@VerifyButton</div>
                             }
                         }
                     }
@@ -232,7 +234,7 @@
                 <div class="support-connection-buttons">
                     @if (IsWindows)
                     {
-                        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync" Disabled="@(!CanRequest)">Connect</MudButton>
+                        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="RequestAsync" aria-describedby="support-connect-hint" Disabled="@(!CanRequest)">Connect</MudButton>
                     }
                     else if (CanChooseTarget)
                     {
@@ -318,6 +320,11 @@
     }
     private WindowsCredentialOption? SelectedCredential =>
         _saved && _selection is not null && _inventory?.WindowsCredentials.Contains(_selection) == true ? _selection : null;
+    private string ConnectHint => _busy ? "Connecting…" :
+        _saved && SelectedCredential is null ? "Choose an eligible credential to enable Connect." :
+        string.IsNullOrWhiteSpace(_reason) ? "Enter a reason to enable Connect." :
+        !RemoteSupportV3Protocol.ValidText(_reason.Trim(), RemoteSupportV3Protocol.MaximumReasonLength) ?
+            "Enter a valid reason without control characters." : "Ready to connect.";
     private bool CanRequest => !_busy && !_loading && (IsWindows ? _inventory?.CanSignInToWindows == true &&
         (_saved ? SelectedCredential is not null : !_inventory.WindowsSavedCredentialRequired) :
         AvailableTargets.Any(target => target.WindowsSessionId == _selectedSession)) &&
@@ -382,7 +389,8 @@
         get
         {
             if (IsWindows && _session is { } windows)
-                return IsTerminal(windows.State) ? "Disconnected" : windows.State == "Viewing" ? "Connected" :
+                return IsTerminal(windows.State) ? (_error is null or "disconnected" ? "Disconnected" : "Failed") :
+                    windows.State == "Viewing" ? "Connected" : _viewerState == "retrying" ? "Retrying" :
                     _viewerState == "credentials" ? "Waiting for Windows sign-in" : "Connecting";
             if (_session is { } session && !IsTerminal(session.State))
             {
@@ -501,13 +509,52 @@
 
     private bool CanDiscoverMode(RemoteSupportV3AccessMode mode) => CanSelectMode(mode) || ModeBlocker(mode) is not null;
 
+    private ElementReference _heading;
+    private bool _focusAfterVerification;
+    private string VerificationLabel => _inventory?.LocalReauthentication == true
+        ? "Verify NetRatel identity" : "Verify with your identity provider";
+    private RenderFragment VerifyButton => @<MudTooltip Text="@VerificationLabel">
+        @if (_inventory?.LocalReauthentication == true)
+        {
+            <MudIconButton Color="Color.Primary" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Lock"
+                           aria-label="@VerificationLabel" OnClick="VerifyLocalAsync" Disabled="@_loading" />
+        }
+        else
+        {
+            <MudIconButton Color="Color.Primary" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Lock"
+                           aria-label="@VerificationLabel" Href="@StepUpHref" />
+        }
+    </MudTooltip>;
+
+    private async Task VerifyLocalAsync()
+    {
+        var dialog = await Dialogs.ShowAsync<LocalStepUpDialog>("Verify your NetRatel identity",
+            new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true, CloseOnEscapeKey = true });
+        if (await dialog.Result is not { Canceled: false } || _closing.IsCancellationRequested) return;
+        var selected = _selectedSession;
+        _loading = true;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        try { _ = await AccessApi.GetSelfAsync(deadline.Token); }
+        catch (Exception error) when (IsRequestFailure(error))
+        {
+            _inventory = null;
+            _error = Code(error);
+            _loading = false;
+            return;
+        }
+        await RefreshAsync();
+        if (AvailableTargets.Any(target => target.WindowsSessionId == selected)) _selectedSession = selected;
+        if (SelectedCredential is null) _selection = null;
+        _focusAfterVerification = true;
+    }
+
     private string StepUpHref
     {
         get
         {
             var path = Uri.EscapeDataString($"/clients?tenantId={TenantId}&clientId={AgentId:D}&managedDesktop=true");
-            return _inventory?.LocalReauthentication == true
-                ? $"login?localReauth=true&ReturnUrl={path}" : $"auth/oidc?stepUp=true&returnUrl={path}";
+            return $"auth/oidc?stepUp=true&returnUrl={path}";
         }
     }
 
@@ -583,6 +630,11 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_focusAfterVerification && !_disposed)
+        {
+            _focusAfterVerification = false;
+            await _heading.FocusAsync();
+        }
         if (_disposed || _stopped || _viewerInitialized || _session is not { } session || IsTerminal(session.State)) return;
         if (_viewer is null) return;
         _canvas = _viewer.Surface;
@@ -733,9 +785,11 @@
     public Task WindowsStateAsync(Guid id, string state) => InvokeAsync(async () =>
     {
         if (_disposed || _stopped || !IsWindows || _session?.Id != id || IsTerminal(_session.State)) return;
+        if (state is not ("connected" or "connecting" or "retrying"))
+            state = WindowsAccessFailure.FromCode(state)?.Code ?? "provider_failure";
         _viewerState = state;
         if (state == "connected") _session = _session with { State = "Viewing" };
-        else if (state != "connecting")
+        else if (state is not ("connecting" or "retrying"))
         {
             _busy = true;
             _session = _session with { State = "Ended", ReasonCode = state };
@@ -747,12 +801,21 @@
             try
             {
                 var status = await Api.GetSessionAsync(TenantId, AgentId, id, budget.Token);
-                if (IsTerminal(status.State) && status.ReasonCode is { } reason && reason != "disconnected")
+                // A close can arrive before the fenced terminal transaction commits.
+                // Do not race that transaction with Stop or discard a specific provider error.
+                for (var attempt = 0; attempt < 4 && !IsTerminal(status.State); attempt++)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), budget.Token);
+                    status = await Api.GetSessionAsync(TenantId, AgentId, id, budget.Token);
+                }
+                if (IsTerminal(status.State) && WindowsAccessFailure.IsSecondary(state)
+                    && WindowsAccessFailure.FromCode(status.ReasonCode) is { } failure && failure.Code != "disconnected")
                 {
                     _session = status;
-                    _error = reason;
+                    _error = failure.Code;
                 }
-                else if (!IsTerminal(status.State))
+                else if (!IsTerminal(status.State) && state is "reservation_expired" or "viewer_unavailable"
+                    && status.RouteEpoch == 0)
                     await Api.StopAsync(TenantId, AgentId, id, budget.Token);
             }
             catch (Exception error) when (IsRequestFailure(error))
@@ -955,31 +1018,7 @@
         RemoteSupportV3Readiness.ManagedSignInProviderUnavailable => "The API browser gateway is unavailable. Check that the API image includes Guacamole and the browser gateway is enabled.",
         "windows_provider_disabled" => "The API browser gateway is switched off. Enable RemoteSupport__ManagedWindowsSignIn__BrowserEnabled on the API and restart it.",
         "windows_readiness_unavailable" => "Could not check Windows sign-in. Refresh to try again. Remote Assistance is checked separately.",
-        "authentication_failed" => "Windows rejected sign-in. Check your credentials and Remote Desktop permission.",
-        "gateway_unavailable" => "The browser gateway could not start the connection. Check API gateway readiness.",
-        "invalid_credentials" => "Windows rejected the credentials. Verify the account and password before retrying.",
-        "windows_access_denied" => "Windows denied access. Check account status and Remote Desktop sign-in rights.",
-        "nla_negotiation_failed" => "Windows security negotiation failed. Check the RDP listener’s NLA settings.",
-        "listener_tls_failed" => "Listener TLS failed. Check the certificate binding and refresh the Client’s reported fingerprint.",
-        "rdp_unavailable" => "The provider could not connect to the Windows listener. Check listener availability.",
-        "windows_timeout" => "Windows ended the session at its time limit.",
-        "windows_session_conflict" => "Another connection took over the Windows session.",
-        "windows_disconnected" => "Windows ended the remote session.",
-        "provider_input_timeout" => "The gateway timed out waiting for viewer traffic. Reconnect and check transport health.",
-        "provider_failure" => "The RDP provider stopped unexpectedly. Check API diagnostics using the session ID.",
-        "tunnel_unavailable" => "The Client tunnel is unavailable. Check Client connectivity and gateway routing.",
-        "transport_interrupted" => "The transport was interrupted. Check connectivity and reconnect.",
-        "lease_lost" => "The session lease could not be renewed. Check session history and reconnect.",
-        "session_expired" or "expired" => "The access period expired. Verify your identity again if prompted.",
-        "reservation_expired" => "The sign-in window expired. Reconnect to request a new session.",
-        "startup_timeout" => "Connection setup timed out. Check gateway and Client availability.",
-        "viewer_unavailable" => "The viewer could not attach. Check access and reconnect.",
-        "viewer_backpressure" => "The browser could not send input fast enough. Check connectivity and reconnect.",
-        "display_error" => "The browser could not process a display update. Reconnect to start a fresh viewer.",
-        "profile_unavailable" => "The saved profile changed or is unavailable. Refresh and select an authorized account.",
-        "administrator_stop" => "An administrator ended access.",
-        "authorization_revoked" => "Access expired or was revoked.",
-        "disconnected" => "Connection closed. Reconnect with the same account to request your Windows session.",
+        _ when WindowsAccessFailure.FromCode(code) is { } failure => failure.Message,
         RemoteSupportV3Readiness.MissingHelper => "The installed Client executable is missing. Reinstall it using the supported Windows installer.",
         RemoteSupportV3Readiness.UnsafeInstall => "The Client executable is outside the protected installation layout or its permissions allow modification. Repair the Client with the Windows installer.",
         RemoteSupportV3Readiness.IntegrityFailed => "The Client executable could not be verified against its release manifest. Reinstall from the verified Windows release and restart the service.",

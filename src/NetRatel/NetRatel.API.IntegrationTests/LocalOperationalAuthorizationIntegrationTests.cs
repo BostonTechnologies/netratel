@@ -15,6 +15,29 @@ using Xunit;
 public sealed class LocalOperationalAuthorizationIntegrationTests
 {
     [Fact]
+    public async Task VerificationBindsTheCurrentLocalAccountAndRotatesOnlyOnSuccess()
+    {
+        var factory = await CreateInitializedFactoryAsync();
+        await using var factoryOwner = (IAsyncDisposable)factory;
+        using var client = await factory.CreateLocalAdministratorClientAsync(TimeSpan.FromSeconds(30));
+        var ct = TestContext.Current.CancellationToken;
+        const string path = "/api/v2/local-auth/reauthenticate";
+        var account = await client.GetFromJsonAsync<JsonElement>("/api/v2/local-auth/me", ct);
+        var request = new { ExpectedUserId = account.GetProperty("userId").GetString(), Password = ApiFactory.LocalAdministratorPassword };
+        using var noHeader = await client.PostAsJsonAsync(path, request, ct);
+        noHeader.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        client.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        using var changed = await client.PostAsJsonAsync(path, request with { ExpectedUserId = "another" }, ct);
+        changed.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        using var wrong = await client.PostAsJsonAsync(path, request with { Password = "wrong" }, ct);
+        wrong.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        wrong.Headers.Contains("Set-Cookie").Should().BeFalse();
+        using var verified = await client.PostAsJsonAsync(path, request, ct);
+        verified.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        verified.Headers.Contains("Set-Cookie").Should().BeTrue();
+    }
+
+    [Fact]
     public async Task OperationalHealthRoutesAllowThePersistedLocalAdministratorAndDenyOtherCallers()
     {
         var factory = await CreateInitializedFactoryAsync();
