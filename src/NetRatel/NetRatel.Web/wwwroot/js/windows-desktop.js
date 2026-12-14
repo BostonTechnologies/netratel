@@ -121,6 +121,7 @@ export async function open(root, path, library, saved, onState, session, attachB
             updates++;
             if (!drawn) {
                 drawn = true;
+                clearTimeout(expiry);
                 fit();
                 set("firstDisplay", Math.round(performance.now() - started) + " ms");
                 state("connected");
@@ -145,10 +146,14 @@ export async function open(root, path, library, saved, onState, session, attachB
         tunnel.oninstruction(op, args);
     };
     tunnel.connect = () => {
+        clearTimeout(expiry);
+        expiry = setTimeout(() => finish("viewer_unavailable"), 15000);
         socket = new WebSocket(url, "netratel.windows.v1");
         socket.onopen = () => {
             if (signal.aborted) return;
             clearTimeout(expiry);
+            // Allow the server's 30-second setup deadline and close reason to arrive first.
+            expiry = setTimeout(() => finish("first_display_timeout"), 40000);
             const fields = { Width: root.clientWidth, Height: root.clientHeight };
             if (quality !== 0) fields.Quality = quality;
             if (!saved) {

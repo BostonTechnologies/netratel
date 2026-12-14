@@ -153,7 +153,7 @@ internal static class GuacamoleSession
                 case "required": return "authentication_failed";
                 case "nr-state": case "argv": case "file": case "pipe": case "clipboard": case "audio": case "video":
                     return "gateway_unavailable";
-                case "img" or "png" or "jpeg" or "rect" when !displayed && IsDesktopUpdate(fields):
+                case "img" or "png" or "jpeg" or "rect" or "copy" or "cfill" when !displayed && IsDesktopUpdate(fields):
                     await connected();
                     displayed = true;
                     break;
@@ -165,7 +165,8 @@ internal static class GuacamoleSession
     // A cursor image on a negative buffer may precede the actual desktop.
     // A solid desktop can be represented entirely by filled rectangles.
     internal static bool IsDesktopUpdate(string[] fields) => fields is
-        ["img", _, _, "0", ..] or ["png" or "jpeg", _, "0", ..] or ["rect", "0", ..];
+        ["img", _, _, "0", ..] or ["png" or "jpeg" or "cfill", _, "0", ..] or
+        ["copy", _, _, _, _, _, _, "0", ..] or ["rect", "0", ..];
 
     // Guacamole maps several FreeRDP failures to the same status. Only
     // disambiguate known provider strings. Never forward arbitrary error text.

@@ -32,6 +32,8 @@ public sealed record WindowsAccessFailure(string Code, string Stage, string Mess
             "The Client is online but its Remote Support connection is missing. Refresh after it reconnects. If this persists, check control gateway logs and API replica routing."),
         "lease_lost" => new(code, "gateway",
             "The session lease could not be renewed. Check session history and reconnect."),
+        "first_display_timeout" => new(code, "viewer",
+            "No desktop appeared before setup timed out. Windows sign-in status is unknown. Check session history before reconnecting."),
         "startup_timeout" => new(code, "gateway",
             "Connection setup timed out. Check gateway and Client availability."),
         "tunnel_unavailable" => new(code, "tunnel",
