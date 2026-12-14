@@ -123,3 +123,90 @@ Missing buckets indicate gaps. Null means unavailable. Metrics use the same
 observer-local 15, 60 or 1440 minute history as the chart, chosen by start
 time. Review the oldest retained time and source limits before comparing.
 Never sum database bytes or shared counts across replicas.
+
+## Two-node gateway acceptance for the next beta
+
+Run this exercise in a disposable two-API cluster with a shared PostgreSQL
+database. Use a private test ingress and synthetic tenants A and B. Keep a
+separate administration path to restore connectivity. Never inject faults
+into a production instance. Start with the [gateway deployment checks](../client/GATEWAY_CONNECTIVITY_HARDENING.md)
+and the [Client retry contract](../client/CLIENT_OUTAGE_RESILIENCE.md#retry-contract).
+
+Record the candidate commit, image digests, Client versions, platform, UTC
+timestamps and restart counts. Use Windows x64, glibc Linux x64 and Alpine
+musl x64 with the [supported prerequisites](../deployment/SUPPORTED_PLATFORMS.md).
+Keep one previous-beta Client during the rolling upgrade. Repeat the healthy
+case with an upgraded Client on the previous API in a separate fixture.
+Keep TLS, token validation, enrollment and tenant permissions enabled.
+
+1. **Establish a baseline.** Wait for two reachable Up members and two ready
+   APIs. On each Client, observe an acknowledged heartbeat and at least two
+   new telemetry samples. Start a CPU rule for a test device. Record its
+   evidence stream, connection epoch and cursor before and after each step.
+   Confirm tenant B cannot read A's logs, evidence or devices. Use a benign
+   test task with a known terminal result for reconciliation.
+2. **Exercise the database dependency.** Use the lab database proxy to
+   delay only API A's connections beyond the three-second heartbeat budget,
+   then interrupt A's database path across two reconciliation cycles. Leave
+   B and the database running. Separate connection waits from server lock
+   waits using pool metrics, database activity and the Cluster view. Look
+   for a bounded unavailable response and a deferred reconciliation signal.
+   Readiness may drop. The process must survive without overlapping retries.
+   Restore the path. Check recovery and a single terminal projection of the
+   pending result. A cycle has a 20-second deadline and waits 30, 60, then
+   120 seconds plus 0–10 seconds of jitter after successive failures.
+3. **Lose a replica.** With a Client connected to A, stop A without draining
+   it. Keep B, ingress and PostgreSQL available. Measure from the last ACK
+   through detection, backoff and first acknowledged heartbeat on B. Verify
+   exactly one effective owner with a higher epoch. Bring A back and release
+   any delayed old traffic. The prior heartbeat or close must neither revive
+   the old owner nor clear the new one. Repeat with the nodes reversed and
+   then with an orderly rolling restart. Record membership convergence and
+   any time neither node can serve the request.
+4. **Interrupt only Telemetry V2.** In the test proxy, isolate the telemetry
+   RPC from presence. Delay a registration response for six seconds, then
+   drop a snapshot response after the server commits. Restore traffic and
+   allow the Client to reconnect automatically. Verify presence heartbeats
+   continue under the same owner, the replacement registration can advance
+   the durable cursor and a late close cannot retire it. Check a valid sample
+   after losing the serving replica as well. If the proxy cannot target a
+   single response, mark that case unverified.
+5. **Check diagnostics.** In Fleet live logs and history, filter Gateway
+   and SoftwareInventory by Error. A standalone capability interruption must
+   remain visible with its correlation, epoch, last heartbeat ACK age and
+   retry state. Repeat the interruption within 30 seconds and inspect the
+   suppressed count. A planned stop must not produce one error per child.
+   Check that a successful heartbeat reports presence recovery and each
+   affected capability reports recovery only after its own admission or
+   receipt. Check two normal renewals. Record unexpected cancellations
+   separately. Never retain raw headers, tokens, passwords or payloads.
+
+### Reading the results
+
+Compare the `akka_presence_stage_duration` histogram in milliseconds for
+region lookup failures, route duration, queue age and persistence completion.
+These timings overlap. They cannot be added to obtain end-to-end latency.
+Correlate gateway failure logs with membership counts and database pressure.
+A connection timeout alone cannot identify pool exhaustion or SQLSTATE 53300.
+
+Use a sequenced synthetic sample source or a test recorder on the two ends.
+For each epoch report sent, confirmed, persisted, missing, duplicate and
+replayed sequences, including the final in-flight sample. Compare the
+committed cursor and state revision before attributing loss. A missing ACK
+can mean the write committed. Telemetry uses one outstanding frame shared
+with service inventory. It consumes a sequence before sending, never replays
+a frame after an ambiguous failure and can leave gaps. A fresh presence
+epoch starts a new sequence. Report unavailable evidence as unknown.
+The separate software inventory outbox retains its existing acknowledgement
+and replay rules.
+
+Telemetry waits up to 30 seconds for a response, then retries independently
+with 20 percent jitter on exponential delays starting at one second and
+capped at 30 seconds. A normal first presence retry waits one to two seconds
+after failure, with up to 30 seconds for each authentication and admission
+attempt by default. Include the negotiated heartbeat watchdog, cleanup and
+any longer outage or Retry-After window when evaluating elapsed time.
+A database outage, missing quorum, unavailable identity provider or broken
+ingress can prevent recovery. Restore each fault before the next step.
+Record pass, fail or unverified per platform and step. Stop on any isolation
+failure, conflicting ownership, repeated side effect or unexpected restart.
