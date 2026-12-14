@@ -1,4 +1,3 @@
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Application.Commands;
 using NetRatel.Application.Operations;
@@ -98,33 +97,41 @@ public sealed class McpOperatorTaskReconciliationHostedService(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), timeProvider);
         long cursor = 0;
+        var failures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            deadline.CancelAfter(TimeSpan.FromSeconds(20));
+            string? failure = null;
+            using var cycle = new CancellationTokenSource(TimeSpan.FromSeconds(20), timeProvider);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, cycle.Token);
             try
             {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var result = await scope.ServiceProvider.GetRequiredService<McpOperatorTaskReconciliationService>()
-                    .ReconcileAsync(timeProvider.GetUtcNow(), cursor, deadline.Token).ConfigureAwait(false);
+                McpOperatorTaskReconciliationBatch result;
+                await using (var scope = scopeFactory.CreateAsyncScope())
+                    result = await scope.ServiceProvider.GetRequiredService<McpOperatorTaskReconciliationService>()
+                        .ReconcileAsync(timeProvider.GetUtcNow(), cursor, deadline.Token).ConfigureAwait(false);
                 cursor = result.NextAfterTaskId;
+                if (failures != 0)
+                    logger.LogInformation("MCP task reconciliation recovered after {Failures} failed cycles. Repaired {Count} projections.",
+                        failures, result.Reconciled);
+                failures = 0;
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+            catch (OperationCanceledException) when (cycle.IsCancellationRequested) { failure = "cycle_deadline"; }
+            catch (Exception error) when (DatabaseExceptionClassifier.IsTransientDatabaseFailure(error))
             {
-                return;
+                if (stoppingToken.IsCancellationRequested) return;
+                failure = cycle.IsCancellationRequested ? "cycle_deadline" : "database_unavailable";
             }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-            {
-                logger.LogWarning("The bounded MCP task reconciliation cycle timed out.");
-            }
-            catch (Exception exception) when (exception is DbException or DbUpdateException)
-            {
-                logger.LogWarning(exception, "The MCP task reconciliation database operation failed.");
-            }
-            if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-                return;
+
+            // Start the delay after disposal. No missed timer tick can launch a catch-up
+            // cycle while the database is under pressure. Retry the same cursor on failure.
+            if (failure is not null) failures++;
+            var delay = failures == 0 ? 30 : (30 << Math.Min(failures - 1, 2)) + Random.Shared.Next(0, 11);
+            if (failures == 1 || failures > 0 && failures % 5 == 0)
+                logger.LogWarning("MCP task reconciliation deferred. Reason={Reason} Failures={Failures} RetrySeconds={RetrySeconds}",
+                    failure, failures, delay);
+            await Task.Delay(TimeSpan.FromSeconds(delay), timeProvider, stoppingToken).ConfigureAwait(false);
         }
     }
 }

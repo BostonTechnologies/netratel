@@ -6,6 +6,18 @@ namespace NetRatel.Infrastructure.Persistence;
 
 public static class DatabaseExceptionClassifier
 {
+    // Background loops need evidence of a provider failure. A timeout from an
+    // unrelated dependency or a programming error must still reach the host.
+    public static bool IsTransientDatabaseFailure(Exception exception) => exception switch
+    {
+        System.Data.Common.DbException provider => provider.IsTransient || IsAvailabilityFailure(provider),
+        DbUpdateException or InvalidOperationException when exception.InnerException is { } inner =>
+            IsTransientDatabaseFailure(inner),
+        AggregateException aggregate => aggregate.InnerExceptions.Count > 0 &&
+            aggregate.InnerExceptions.All(IsTransientDatabaseFailure),
+        _ => false
+    };
+
     public static bool IsAvailabilityFailure(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
