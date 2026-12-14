@@ -92,6 +92,7 @@ Tenant grants, restricted resource assignments and discovery alone cannot
 authorize these reads. Existing catalog synchronization does not add this
 permission. No credential gains interactive dashboard, execution or desktop access.
 
+See the [exact discovery schema](../evidence/cluster/netratel_cluster.json) captured from a fresh STDIO session.
 Call `netratel_cluster` with `operation` and a closed `request` object. Use
 `{}` for overview. All other requests wrap the fields below in `data`.
 For example, call `{"operation":"nodes","request":{"data":{"limit":4}}}`.

@@ -74,6 +74,22 @@ public sealed partial class IntegrationSetupTransactionTests
             var target = McpOperationTargetCatalog.Find(operation.ToolName, operation.OperationName);
             Assert.NotNull(target);
             var scope = scopes.FirstOrDefault(s => s.Value.Any(op => op.ToolName == operation.ToolName && op.OperationName == operation.OperationName));
+            if (operation.ToolName == "netratel_cluster")
+            {
+                // Reconciliation must never add instance topology to a legacy preset.
+                Assert.Equal(McpOperationTargetModel.NoBusinessTarget, target.Model);
+                Assert.Equal(NetRatelPermissions.McpClusterRead,
+                    McpLocalOperationAuthorizationCatalog.RequiredPermission(operation.ToolName, operation.OperationName));
+                Assert.DoesNotContain(NetRatelPermissions.McpClusterRead, all);
+                Assert.Null(scope.Value);
+                Assert.DoesNotContain(policies, policy => policy.Operations?.Contains(key) == true);
+                var explicitGrant = new[] { NetRatelPermissions.McpClusterRead };
+                Assert.Contains(McpIntegrationPolicyCatalog.Supported(0, explicitGrant), op =>
+                    op.ToolName == operation.ToolName && op.OperationName == operation.OperationName);
+                Assert.DoesNotContain(McpIntegrationPolicyCatalog.Supported(701, explicitGrant), op =>
+                    op.ToolName == operation.ToolName);
+                continue;
+            }
             if (key is "netratel_flows/connector_impact" or "netratel_flows/verify_incident_connector")
             {
                 Assert.Equal(NetRatelPermissions.IntegrationManagement,
