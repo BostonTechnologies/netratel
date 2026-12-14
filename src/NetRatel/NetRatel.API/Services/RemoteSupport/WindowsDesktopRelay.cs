@@ -236,7 +236,14 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
     internal static string SelectOutcome(Task<string> output, bool relayFirst, WebSocketState state, bool displayed)
     {
         if (output.IsCompletedSuccessfully && output.Result != "disconnected")
-            return !displayed && output.Result == "transport_interrupted" ? "handshake_interrupted" : output.Result;
+            return output.Result switch
+            {
+                // guacd can report upstream unavailability both at startup and when
+                // an established RDP stream is lost. A desktop proves setup succeeded.
+                "rdp_unavailable" when displayed => "transport_interrupted",
+                "transport_interrupted" when !displayed => "handshake_interrupted",
+                _ => output.Result
+            };
         if (state == WebSocketState.CloseReceived) return "disconnected";
         if (output.IsCompletedSuccessfully && displayed) return "disconnected";
         if (displayed) return "transport_interrupted";

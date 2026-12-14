@@ -47,6 +47,18 @@ public sealed class WindowsProviderTests
     }
 
     [Theory]
+    [InlineData("519")]
+    [InlineData("520")]
+    public void Upstream_loss_after_first_display_is_an_established_interruption(string status)
+    {
+        var upstream = Task.FromResult(GuacamoleSession.Failure(["error", "unavailable", status]));
+        Assert.Equal("rdp_unavailable", WindowsDesktopRelay.SelectOutcome(upstream, true, System.Net.WebSockets.WebSocketState.Open, false));
+        var established = WindowsDesktopRelay.SelectOutcome(upstream, true, System.Net.WebSockets.WebSocketState.Open, true);
+        Assert.Equal("transport_interrupted", established);
+        Assert.False(WindowsAccessFailure.FromCode(established)!.Retryable);
+    }
+
+    [Theory]
     [InlineData("769", "authentication_failed")]
     [InlineData("771", "windows_access_denied")]
     [InlineData("561", "provider_failure")]
