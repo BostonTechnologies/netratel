@@ -9,6 +9,10 @@ namespace NetRatel.Mcp.Core;
 
 public sealed partial class NetRatelMcpOperationalTools
 {
+    [McpServerTool(UseStructuredContent = true), Description("Read instance cluster observations, bounded history and transitions. Requires explicit mcp.cluster.read and Observability policy.")]
+    public Task<NetRatelToolResponse> netratel_cluster(string operation, JsonElement? request = null, CancellationToken cancellationToken = default) =>
+        ManagedOperationAsync("netratel_cluster", operation, request ?? JsonSerializer.SerializeToElement(new { }), false, cancellationToken);
+
     [McpServerTool(UseStructuredContent = true), Description("Read tenant-scoped provider connection metadata, secret locators, field names, versions and credential profile references. Use the exact tenantId and saved connectionId. Follow the returned cursor with the same folder, search and limit. The tool returns metadata and references only.")]
     public Task<NetRatelToolResponse> netratel_secrets(string operation, JsonElement? request = null, CancellationToken cancellationToken = default) =>
         ManagedOperationAsync("netratel_secrets", operation, request, false, cancellationToken);

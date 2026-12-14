@@ -114,6 +114,8 @@ public static class NetRatelPermissionCatalog
             PermissionCategory.IdentityAndAccess, PermissionAction.Administer, PermissionSensitivity.Privileged),
         new(NetRatelPermissions.McpDiscoveryRead, "Discover MCP capabilities", "List the MCP operations permitted by this credential.",
             PermissionCategory.Integrations, PermissionAction.Read),
+        new(NetRatelPermissions.McpClusterRead, "Observe cluster", "Read instance topology, PostgreSQL, aggregate workloads and observer-local metrics through MCP.",
+            PermissionCategory.Integrations, PermissionAction.Read, PermissionSensitivity.Privileged, Scopes: PermissionScope.Instance),
         new(NetRatelPermissions.McpConnectivityRead, "Inspect MCP connectivity", "Inspect redacted server-owned connectivity configuration and prepare a probe preview without sending it.",
             PermissionCategory.Integrations, PermissionAction.Read),
         new(NetRatelPermissions.McpConnectivityTest, "Test MCP connectivity", "Confirm one bounded probe to the server-owned destination; also requires connectivity inspection and the reviewed control-plane policy.",

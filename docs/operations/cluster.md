@@ -80,3 +80,45 @@ Use the same actor system name and deployment mode within a cluster. The
 logical ID is hashed. Changing the advertised Akka address changes this ID.
 An explicitly supplied version or digest is deployment metadata. Independently
 verify the deployed image against the published digest before upgrade.
+
+## Read from an agent
+
+Use **Server-level access** to grant `mcp.cluster.read` to an instance role
+and explicitly to the account's integration credential. Approve an **Observability**
+policy for the required operations on **Server / instance**. HTTP MCP requires
+`netratel.mcp.observe` and Operator, or its mapped equivalent. Use the normal
+[HTTP MCP setup](../mcp-http/setup.md) or [CLI and stdio setup](../integrations/README.md).
+Tenant grants, restricted resource assignments and discovery alone cannot
+authorize these reads. Existing catalog synchronization does not add this
+permission. No credential gains interactive dashboard, execution or desktop access.
+
+Call `netratel_cluster` with `operation` and a closed `request` object. Use
+`{}` for overview. All other requests wrap the fields below in `data`.
+For example, call `{"operation":"nodes","request":{"data":{"limit":4}}}`.
+The direct API adapter is `POST /api/v2/mcp/operator/application/netratel_cluster/{operation}`
+with body `{"request":{...}}`. The CLI equivalent is `netratel cluster nodes --body '{"limit":4}'`.
+Use hyphens in CLI subcommands. Obtain the exact JSON Schema from
+`netratel_capabilities/schema` with tool and operation after reconnecting.
+
+| Operation | Request fields and result |
+| --- | --- |
+| `overview` | No fields. Desired, observed, fresh, healthy, unreachable, version drift and database availability |
+| `nodes` | Page of process, version, readiness and network samples |
+| `node` | Required `nodeId` from nodes. One full replica observation |
+| `akka` | Page of members, reachability, roles, leadership and available local region counts |
+| `database` | Page of process pools plus one shared database observation. Check standby and replication separately from failover |
+| `workloads` | Page of local jobs, leases, relay and support counters plus shared running jobs, flows and live edges |
+| `inventory` | Page of workers, throughput, retries and capacity plus shared queue age, depth and bytes |
+| `events` | Page of newest transitions. Optional `attention`, `fromUtc` inclusive and `toExclusiveUtc` exclusive |
+| `metrics_query` | Page of sample means per node. Required `fromUtc`, `toExclusiveUtc` (up to 24 hours) and `metrics` (distinct subset of cpu, memory, latency, databaseMs, agents, databaseBytes, networkRx). Optional `bucketSeconds` 1–86400, default 1 |
+| `stream_window` | Required `observer`, `incarnation` and `afterSequence` from the last response. Optional `seconds` 1–10, default 10. Waits for at most one update, returns a summary, and rechecks access before delivery |
+
+Page operations accept optional `nodeId`, `skip` (0–12000) and `limit`
+(1–8, default 8). Follow `nextSkip` with fixed filters. Each call reads
+the latest dashboard observation. Check observer, incarnation and sequence
+across pages. Restart the range on observer change or `resync`. A timed-out
+unchanged window has `changed: false`. Cancel the call to release a subscriber.
+Missing buckets indicate gaps. Null means unavailable. Metrics use the same
+observer-local 15, 60 or 1440 minute history as the chart, chosen by start
+time. Review the oldest retained time and source limits before comparing.
+Never sum database bytes or shared counts across replicas.

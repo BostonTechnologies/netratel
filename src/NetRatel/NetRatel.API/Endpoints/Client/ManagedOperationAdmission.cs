@@ -44,6 +44,9 @@ internal sealed partial class ManagedOperationAdmission(
         var actor = await ResolveActorAsync(descriptor, scopeTenant, agentId, instance, http, cancellationToken).ConfigureAwait(false);
         if (actor is null)
             return Denied("delegated_identity_invalid");
+        if (descriptor.Tool == "netratel_cluster" &&
+            await access.HasRestrictedGrantsAsync(actor.User, cancellationToken).ConfigureAwait(false))
+            return Denied("permission_denied");
         if (!await access.AuthorizeAsync(actor.User, descriptor.Permission, scopeTenant, cancellationToken).ConfigureAwait(false) &&
             !await AllowsScopedReadAsync(actor.User, descriptor, scopeTenant, request, cancellationToken).ConfigureAwait(false))
             return Denied("permission_denied");

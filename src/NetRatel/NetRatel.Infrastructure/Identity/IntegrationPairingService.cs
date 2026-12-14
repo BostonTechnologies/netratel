@@ -362,7 +362,7 @@ public sealed partial class IntegrationPairingService(NetRatelIdentityDbContext 
         return grants.Select(grant => new IntegrationPairingGrant(grant.TenantId, grant.Permission)
         {
             TenantName = names.GetValueOrDefault(grant.TenantId),
-            PermissionLabel = IntegrationPermissionCatalog.Delegable.FirstOrDefault(x => x.Id == grant.Permission)?.Label
+            PermissionLabel = IntegrationPermissionCatalog.InstanceDelegable.FirstOrDefault(x => x.Id == grant.Permission)?.Label
         }).ToArray();
     }
 
