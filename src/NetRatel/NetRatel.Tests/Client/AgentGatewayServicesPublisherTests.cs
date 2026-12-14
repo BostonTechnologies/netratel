@@ -215,6 +215,47 @@ public sealed class AgentGatewayServicesPublisherTests
         finally { await StopAsync(stopping, run); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Between_samples_only_a_peer_cancellation_reports_a_telemetry_outage(bool peerCancelled)
+    {
+        var clock = new GatewayPresenceTestClock();
+        var betweenSamples = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        clock.TimerCreated += delay =>
+        {
+            if (delay == TimeSpan.FromSeconds(60)) betweenSamples.TrySetResult();
+        };
+        var gateway = new RecordingTelemetryGateway(negotiateServices: false)
+        {
+            CancelAfterAcknowledgement = peerCancelled ? betweenSamples.Task : null
+        };
+        using var host = await BuildHostAsync(gateway);
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var logs = new ConcurrentQueue<string>();
+        var outage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = Publisher(host, new RecordingCollector(), logs: logs, timeProvider: clock, onLog: line =>
+            {
+                if (line.Contains("failed", StringComparison.OrdinalIgnoreCase)) outage.TrySetResult(line);
+            })
+            .RunForPresenceSessionAsync(Session(), "test-token", stopping.Token);
+        try
+        {
+            await betweenSamples.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (peerCancelled)
+            {
+                var report = await outage.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Contains("RpcException/Cancelled", report);
+                Assert.DoesNotContain("private", report);
+            }
+            Assert.False(run.IsCompleted);
+        }
+        finally { await StopAsync(stopping, run); }
+        Assert.Equal(1UL, Assert.Single(gateway.Frames, item => item.Frame.Snapshot is not null).Frame.Sequence);
+        Assert.Equal(peerCancelled ? 1 : 0, logs.Count(line => line.Contains("failed", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
     [Fact]
     public async Task Presence_cancellation_cancels_in_progress_service_query_and_joins_reader()
     {
@@ -459,6 +500,7 @@ public sealed class AgentGatewayServicesPublisherTests
         public IReadOnlyList<ServiceWatchPolicy> ServicePoliciesBeforeFirstAcknowledgement { get; init; } = [];
         public bool RefreshAfterFirstInventory { get; init; }
         public Task AdmissionGate { get; init; } = Task.CompletedTask;
+        public Task? CancelAfterAcknowledgement { get; init; }
         public TaskCompletionSource SecondMetric { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CompleteInventory { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondCompleteInventory { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -533,6 +575,11 @@ public sealed class AgentGatewayServicesPublisherTests
                         SnapshotAccepted = new TelemetrySnapshotAccepted { AcceptedSequence = ack, AvailableCredits = 1 }
                     });
                     AcknowledgedSequences.Enqueue((connection, ack));
+                    if (CancelAfterAcknowledgement is { } cancel)
+                    {
+                        await cancel.WaitAsync(context.CancellationToken);
+                        throw new RpcException(new Status(StatusCode.Cancelled, "private"));
+                    }
                     if (inventoryCommitted)
                     {
                         CompleteInventory.TrySetResult();

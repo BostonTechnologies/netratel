@@ -121,6 +121,7 @@ public sealed class AgentGatewayTelemetryPublisher(
             AllowSynchronousContinuations = false
         });
         TaskCompletionSource<ulong>? pendingAcknowledgement = null;
+        Exception? readerFailure = null;
         var reader = Task.Run(async () =>
         {
             try
@@ -163,13 +164,15 @@ public sealed class AgentGatewayTelemetryPublisher(
                 accepted.TrySetException(new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed before admission.")));
                 lock (ackGate) pendingAcknowledgement?.TrySetException(new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed before acknowledgement.")));
             }
-            catch (OperationCanceledException) when (streamToken.IsCancellationRequested)
+            catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, streamToken))
             {
                 accepted.TrySetCanceled(streamToken);
                 lock (ackGate) pendingAcknowledgement?.TrySetCanceled(streamToken);
             }
             catch (Exception exception)
             {
+                // Between samples there is no pending ACK to carry the actual RPC failure.
+                Volatile.Write(ref readerFailure, exception);
                 accepted.TrySetException(exception);
                 lock (ackGate) pendingAcknowledgement?.TrySetException(exception);
             }
@@ -276,13 +279,19 @@ public sealed class AgentGatewayTelemetryPublisher(
                     ? new Task[] { wait, policySignal, servicePolicySignal }
                     : new Task[] { wait, policySignal, servicePolicySignal, collectionSignal };
                 var completed = await Task.WhenAny(signals).ConfigureAwait(false);
+                // Stop the losing waits even if the reader has already failed.
+                selectionCancellation.Cancel();
+                if (Volatile.Read(ref readerFailure) is { } failure)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+                // Only the stream can cancel our private timer and policy waits before
+                // a winner is selected. Propagate its token, not the nested wait token.
+                if (completed != collectionSignal) streamToken.ThrowIfCancellationRequested();
                 if (completed == policySignal)
                 {
                     if (!await policySignal.ConfigureAwait(false))
                     {
                         throw new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed its policy stream."));
                     }
-                    selectionCancellation.Cancel();
                     await ObserveSelectionCancellationAsync(wait).ConfigureAwait(false);
                     await ObserveSelectionCancellationAsync(servicePolicySignal).ConfigureAwait(false);
                     continue;
@@ -291,7 +300,6 @@ public sealed class AgentGatewayTelemetryPublisher(
                 {
                     if (completed == servicePolicySignal && !await servicePolicySignal.ConfigureAwait(false))
                         throw new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed its service policy stream."));
-                    selectionCancellation.Cancel();
                     await ObserveSelectionCancellationAsync(wait).ConfigureAwait(false);
                     await ObserveSelectionCancellationAsync(policySignal).ConfigureAwait(false);
                     await ObserveSelectionCancellationAsync(servicePolicySignal).ConfigureAwait(false);
@@ -299,7 +307,6 @@ public sealed class AgentGatewayTelemetryPublisher(
                 }
 
                 await wait.ConfigureAwait(false);
-                selectionCancellation.Cancel();
                 await ObserveSelectionCancellationAsync(policySignal).ConfigureAwait(false);
                 await ObserveSelectionCancellationAsync(servicePolicySignal).ConfigureAwait(false);
             }
