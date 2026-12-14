@@ -3,6 +3,8 @@ using Grpc.Core;
 using Microsoft.AspNetCore.Authorization;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Akka.Configuration;
+using NetRatel.Akka.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Akka.Observability;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Events;
@@ -64,6 +66,17 @@ public sealed class AgentGatewayService(
         UpdateActivationConfirmation? activationConfirmation = null;
         var presenceObservationNotified = false;
         var disconnectReason = "stream_closed";
+        var failed = false;
+
+        void ReportFailure(string operation, Exception error)
+        {
+            var system = options.Cluster.IsClustered
+                ? context.GetHttpContext().RequestServices.GetService<global::Akka.Actor.ActorSystem>() : null;
+            var members = system is null ? null : global::Akka.Cluster.Cluster.Get(system).State;
+            logger.LogWarning("Gateway presence {Operation} failed. Kind={Kind} Connection={Connection} Epoch={Epoch} Members={Members} Unreachable={Unreachable}",
+                operation, error.GetType().Name, connectionId, session?.ConnectionEpoch ?? 0,
+                members?.Members.Count ?? 1, members?.Unreachable.Count ?? 0);
+        }
 
         async Task RunPresenceAsync(CancellationToken cancellationToken)
         {
@@ -404,10 +417,20 @@ public sealed class AgentGatewayService(
         {
             disconnectReason = "stream_cancelled";
         }
+        catch (Exception error) when (error is global::Akka.Actor.AskTimeoutException or TimeoutException or
+            InvalidOperationException { Message: PresenceActor.OwnershipUnavailable } ||
+            DatabaseExceptionClassifier.IsTransientDatabaseFailure(error))
+        {
+            failed = true;
+            disconnectReason = "authority_unavailable";
+            NetRatelAkkaTelemetry.RecordAuthorityFailure("presence", operationalAuthority, environmentName);
+            ReportFailure(session is null ? "admission" : "heartbeat", error);
+            throw new RpcException(new Status(StatusCode.Unavailable, "Gateway presence authority is temporarily unavailable."));
+        }
         catch
         {
-            NetRatelAkkaTelemetry.RecordAuthorityFailure(
-                "presence", operationalAuthority, environmentName);
+            failed = true;
+            NetRatelAkkaTelemetry.RecordAuthorityFailure("presence", operationalAuthority, environmentName);
             throw;
         }
         finally
@@ -432,16 +455,10 @@ public sealed class AgentGatewayService(
                 {
                     NetRatelAkkaTelemetry.RecordAuthorityFailure(
                         "presence", operationalAuthority, environmentName);
-                    logger.LogWarning(
-                        exception,
-                        "Failed to close gateway presence session without fallback. tenantId={TenantId}, agentId={AgentId}, epoch={Epoch}, authority={Authority}",
-                        client.TenantId,
-                        client.AgentId,
-                        session?.ConnectionEpoch ?? 0,
-                        responseAuthority);
-                    context.Status = new Status(
-                        StatusCode.Unavailable,
-                        "The gateway presence session could not be closed cleanly; no fallback was used.");
+                    ReportFailure("close", exception);
+                    // A cleanup failure cannot replace an authentication denial or the original RPC status.
+                    if (!failed && context.Status.StatusCode == StatusCode.OK)
+                        context.Status = new Status(StatusCode.Unavailable, "Gateway presence cleanup is temporarily unavailable.");
                 }
             }
         }

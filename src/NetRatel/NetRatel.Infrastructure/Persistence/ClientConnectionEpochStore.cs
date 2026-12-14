@@ -1,4 +1,3 @@
-// Draft committed-owner integration. Compile/provider/physical acceptance remains pending.
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -240,18 +239,20 @@ public sealed class ClientConnectionEpochStore(
                 if (authUntil <= current.AuthenticationExpiresAtUtc || authUntil <= now)
                     return new WriteResult(OwnershipDisposition.InvalidRenewal, current);
             }
-            var changed = await ExecuteAsync(connection, tx, """
+            await using var update = Command(connection, tx, """
                 UPDATE "ClientConnectionOwners" SET "LastHeartbeatSequence"=@sequence,"LastReceivedAtUtc"=@received,
                   "PresenceExpiresAtUtc"=@presence,"AuthenticationExpiresAtUtc"=@authentication,"OwnerRevision"="OwnerRevision"+1
                 WHERE "TenantId"=@tenant AND "AgentId"=@agent AND "ConnectionId"=@connection AND "ConnectionEpoch"=@epoch
                   AND "Active"=TRUE AND "AuthenticationExpiresAtUtc">GREATEST(@now,clock_timestamp())
                   AND "PresenceExpiresAtUtc">GREATEST(@now,clock_timestamp()) AND @presence>GREATEST(@now,clock_timestamp())
                   AND "OwnerRevision"=@revision AND "LastHeartbeatSequence"<@sequence
-                """, token, OwnerParameters(request.Owner).Concat([
+                RETURNING "ConnectionEpoch","ConnectionId","Active","LastHeartbeatSequence","LastReceivedAtUtc","PresenceExpiresAtUtc",
+                  "AuthenticationExpiresAtUtc","OwnerRevision","StartOperationId","AdmissionPayloadHash","MetadataJson","AcceptanceGuardAtUtc"
+                """, OwnerParameters(request.Owner).Concat([
                     ("sequence", (object)(decimal)request.Sequence), ("received", received), ("presence", presenceUntil),
                     ("authentication", authUntil), ("now", now), ("revision", current.Revision)]).ToArray());
-            if (changed != 1) return new WriteResult(OwnershipDisposition.NoActiveSession, current);
-            var accepted = await ReadOwnerAsync(connection, tx, request.Owner.Client, false, token);
+            var accepted = await ReadSnapshotAsync(update, request.Owner.Client, token);
+            if (accepted is null) return new WriteResult(OwnershipDisposition.NoActiveSession, current);
             await tx.CommitAsync(token);
             return new WriteResult(OwnershipDisposition.Accepted, accepted);
         }, ct);
@@ -360,12 +361,18 @@ public sealed class ClientConnectionEpochStore(
         RequireClient(client);
         return OperationAsync(async (connection, token) =>
         {
-            var current = await ReadOwnerAsync(connection, null, client, false, token);
-            return current is null ? null : current with
-            {
-                Active = !await IsDeletedAgentAsync(connection, null, client, token) &&
-                    current.IsEffective(await EffectiveNowAsync(connection, null, clock, token))
-            };
+            // Check the deletion fence, owner and database clock in one snapshot. The
+            // actor still confirms ownership after commit, including on a different replica.
+            await using var query = Command(connection, null, """
+                SELECT "ConnectionEpoch","ConnectionId",
+                  "Active" AND "PresenceExpiresAtUtc" > clock_timestamp() AND "AuthenticationExpiresAtUtc" > clock_timestamp()
+                    AND NOT EXISTS (SELECT 1 FROM "Agents" WHERE "TenantId"=@tenant AND "Id"=@agent AND "DeletedAtUtc" IS NOT NULL),
+                  "LastHeartbeatSequence","LastReceivedAtUtc","PresenceExpiresAtUtc","AuthenticationExpiresAtUtc",
+                  "OwnerRevision","StartOperationId","AdmissionPayloadHash","MetadataJson","AcceptanceGuardAtUtc"
+                FROM "ClientConnectionOwners" WHERE "TenantId"=@tenant AND "AgentId"=@agent
+                """, ("tenant", client.TenantId), ("agent", client.AgentId));
+            var current = await ReadSnapshotAsync(query, client, token);
+            return current is null ? null : current with { Active = current.IsEffective(Normalize(clock.GetUtcNow())) };
         }, ct);
     }
 
@@ -499,6 +506,11 @@ public sealed class ClientConnectionEpochStore(
               "AuthenticationExpiresAtUtc","OwnerRevision","StartOperationId","AdmissionPayloadHash","MetadataJson","AcceptanceGuardAtUtc"
             FROM "ClientConnectionOwners" WHERE "TenantId"=@tenant AND "AgentId"=@agent
             """ + suffix, ("tenant",key.TenantId),("agent",key.AgentId));
+        return await ReadSnapshotAsync(cmd, key, ct);
+    }
+
+    private static async Task<OwnerSnapshot?> ReadSnapshotAsync(NpgsqlCommand cmd, ClientKey key, CancellationToken ct)
+    {
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct) || r.GetInt64(0)==0) return null;
         return new(new(key,r.GetGuid(1),r.GetInt64(0)),r.GetBoolean(2),checked((ulong)r.GetDecimal(3)),

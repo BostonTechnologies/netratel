@@ -5,8 +5,6 @@ using NetRatel.Application.Presence;
 
 namespace NetRatel.Akka.Presence;
 
-// Work-only candidate. No compiler or runtime receipt. The SQL store and real
-// model must be integrated against refreshed #148 before these files are used.
 public sealed partial class PresenceActor
 {
     private readonly IClientConnectionEpochStore? _ownership;
@@ -31,7 +29,7 @@ public sealed partial class PresenceActor
         StartGatewayPresenceSession? Start = null, RecordGatewayHeartbeat? Heartbeat = null,
         EndGatewayPresenceSession? End = null, Reservation? Reservation = null,
         RetirementReason? Reason = null, DateTimeOffset? ExpectedDeadline = null,
-        bool ReplySent = false, bool Invalidated = false);
+        bool ReplySent = false, bool Invalidated = false, long Started = 0);
     private sealed record OwnedCompleted(Guid Incarnation, Guid OperationId, object? Result, Exception? Error);
     private sealed record OwnedTimedOut(Guid Incarnation, Guid OperationId);
     private static string OwnedTimerKey(Guid operation) => "gateway-owner-operation/" + operation.ToString("N");
@@ -252,12 +250,24 @@ public sealed partial class PresenceActor
         EndGatewayPresenceSession? end = null, Reservation? reservation = null, RetirementReason? reason = null, DateTimeOffset? expectedDeadline = null)
     {
         var now = _timeProvider.GetUtcNow();
-        var budget = absoluteDeadline is { } deadline ? deadline - now : _options.AskTimeout;
-        if (budget > _options.AskTimeout) budget = _options.AskTimeout;
-        if (budget <= TimeSpan.Zero) budget = TimeSpan.FromTicks(1);
+        var budget = _options.AskTimeout;
+        if (!reply.IsNobody())
+        {
+            // Preserve reply time inside the caller's existing Ask. A queued heartbeat
+            // must not start another full database budget after its caller gave up.
+            var received = heartbeat?.ReceivedAtUtc ?? end?.ReceivedAtUtc ?? start?.ReceivedAtUtc ?? now;
+            var queued = now > received ? now - received : TimeSpan.Zero;
+            NetRatelAkkaTelemetry.RecordPresenceStage(kind.ToString(), "queue", queued, "received");
+            budget -= TimeSpan.FromMilliseconds(Math.Min(250, budget.TotalMilliseconds / 10));
+            if (heartbeat is not null) budget -= queued;
+        }
+        if (absoluteDeadline is { } deadline && deadline - now < budget) budget = deadline - now;
+        var expired = budget <= TimeSpan.Zero;
+        if (expired) budget = TimeSpan.FromTicks(1);
         var id = Guid.NewGuid();
         var operation = new OwnedOperation(id, _incarnation, generation, kind, connectionId, owner, reply,
-            new CancellationTokenSource(budget, _timeProvider), now + budget, start, heartbeat, end, reservation, reason, expectedDeadline);
+            new CancellationTokenSource(budget, _timeProvider), expired ? now : now + budget, start, heartbeat, end, reservation, reason, expectedDeadline,
+            Started: _timeProvider.GetTimestamp());
         _ownedOperations.Add(id, operation);
         Timers.StartSingleTimer(OwnedTimerKey(id), new OwnedTimedOut(_incarnation, id), budget);
         return operation;
@@ -265,6 +275,11 @@ public sealed partial class PresenceActor
 
     private void Dispatch<T>(OwnedOperation operation, Func<CancellationToken, Task<T>> action)
     {
+        if (operation.DeadlineUtc <= _timeProvider.GetUtcNow())
+        {
+            Self.Tell(new OwnedCompleted(operation.Incarnation, operation.Id, null, new TimeoutException()), Self);
+            return;
+        }
         Task<T> task;
         try { task = action(operation.Cancellation.Token); }
         catch (Exception error) { task = Task.FromException<T>(error); }
@@ -295,6 +310,9 @@ public sealed partial class PresenceActor
         // operation's original budget just because its timer is behind it.
         var deadlineElapsed = operation.Cancellation.IsCancellationRequested ||
             operation.DeadlineUtc <= _timeProvider.GetUtcNow();
+        NetRatelAkkaTelemetry.RecordPresenceStage(operation.Kind.ToString(), "persistence",
+            _timeProvider.GetElapsedTime(operation.Started),
+            deadlineElapsed ? "deadline" : operation.Invalidated ? "cancelled" : message.Error is null ? "completed" : "failed");
         operation.Cancellation.Dispose();
         if (_ownerHeartbeatOperation == operation.Id) _ownerHeartbeatOperation = null;
         if (operation.Invalidated || deadlineElapsed || message.Error is not null)
@@ -575,7 +593,8 @@ public sealed partial class PresenceActor
         a.AgentVersion == b.AgentVersion && a.Capabilities.SequenceEqual(b.Capabilities, StringComparer.Ordinal) &&
         a.LegacySpacetimeIdentity == b.LegacySpacetimeIdentity && a.ReceivedAtUtc == b.ReceivedAtUtc &&
         a.AuthenticationExpiresAtUtc == b.AuthenticationExpiresAtUtc && a.AdmissionExpiresAtUtc == b.AdmissionExpiresAtUtc && a.ProvisionalAdmission == b.ProvisionalAdmission;
-    private static void ReplyUnavailable(IActorRef reply) => reply.Tell(new Status.Failure(new InvalidOperationException("gateway-ownership-operation-unavailable")));
+    public const string OwnershipUnavailable = "gateway-ownership-operation-unavailable";
+    private static void ReplyUnavailable(IActorRef reply) => reply.Tell(new Status.Failure(new InvalidOperationException(OwnershipUnavailable)));
     private static PresenceMessageDisposition MapOwnership(OwnershipDisposition disposition) => disposition switch
     {
         OwnershipDisposition.Accepted => PresenceMessageDisposition.Accepted,
