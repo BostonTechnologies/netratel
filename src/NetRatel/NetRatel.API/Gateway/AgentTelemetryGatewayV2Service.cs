@@ -12,6 +12,7 @@ using NetRatel.Application.Services;
 using NetRatel.API.Services;
 using NetRatel.Shared.Contracts.Services;
 using NetRatel.Application.Monitoring;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Application.Metrics;
 
 namespace NetRatel.API.Gateway;
@@ -53,12 +54,16 @@ public sealed class AgentTelemetryGatewayV2Service(
         {
             await ConnectCoreAsync(requestStream, responseStream, context).ConfigureAwait(false);
         }
-        catch (Exception error) when (!context.CancellationToken.IsCancellationRequested &&
-            GatewayDuplexSession.IsTemporaryFailure(error))
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning("Telemetry stream interrupted by {FailureType}. No pending input was acknowledged.",
-                error.GetType().Name);
-            throw new RpcException(new Status(StatusCode.Unavailable, "Telemetry authority temporarily unavailable."));
+            throw EvidenceFailure(StatusCode.Cancelled, "cancelled");
+        }
+        catch (Exception error) when (!context.CancellationToken.IsCancellationRequested &&
+            (GatewayDuplexSession.IsTemporaryFailure(error) || DatabaseExceptionClassifier.IsTransientDatabaseFailure(error)))
+        {
+            var reason = error is global::Akka.Actor.AskTimeoutException ? "actor_timeout" :
+                error is OperationCanceledException ? "dependency_cancelled" : "persistence_unavailable";
+            throw EvidenceFailure(StatusCode.Unavailable, reason);
         }
     }
 
@@ -103,7 +108,7 @@ public sealed class AgentTelemetryGatewayV2Service(
         var evidenceFence = monitoring is null ? null : await monitoring.ReserveEvidenceRegistrationAsync(client, connectionId,
             checked((long)hello.ConnectionEpoch), registrationId, authority.Token).ConfigureAwait(false);
         if (monitoring is not null && evidenceFence is null)
-            throw new RpcException(new Status(StatusCode.Aborted, "Telemetry registration could not be reserved."));
+            throw EvidenceFailure(StatusCode.ResourceExhausted, "registration_capacity");
         AgentTelemetryGatewaySessionRegistration registration;
         try
         {
@@ -133,7 +138,7 @@ public sealed class AgentTelemetryGatewayV2Service(
                 if (monitoring is not null)
                 {
                     // Begin COMMIT is the evidence replacement decision; local predecessor I/O still lives until this succeeds.
-                    RequireMonitoringAccepted(await monitoring.BeginEvidenceStreamAsync(evidenceFence, admissionCancellation.Token).ConfigureAwait(false));
+                    RequireMonitoringAccepted(await monitoring.BeginEvidenceStreamAsync(evidenceFence, admissionCancellation.Token).ConfigureAwait(false), 0);
                     if (!registration.IsCurrent) throw new RpcException(new Status(StatusCode.Aborted, "Telemetry registration has been replaced."));
                 }
                 if (!registration.TryActivate())
@@ -184,14 +189,14 @@ public sealed class AgentTelemetryGatewayV2Service(
                         if ((!isServices && envelope.PayloadCase != AgentTelemetryFrame.PayloadOneofCase.Snapshot) ||
                             !MatchesSession(envelope, client) || envelope.ConnectionEpoch != hello.ConnectionEpoch ||
                             !string.Equals(envelope.ConnectionId, hello.ConnectionId, StringComparison.OrdinalIgnoreCase) || envelope.Sequence == 0 || envelope.Sequence <= lastSequence)
-                            throw new RpcException(new Status(StatusCode.InvalidArgument, "The telemetry envelope is invalid or stale."));
+                            throw EvidenceFailure(StatusCode.InvalidArgument, "invalid_input");
                         if (isServices && !registration.SupportsServices)
                             throw new RpcException(new Status(StatusCode.FailedPrecondition, "Services capability was not negotiated."));
                         if (!isServices && (
                             envelope.Snapshot.Sequence != envelope.Sequence || envelope.Snapshot.ConnectionEpoch != envelope.ConnectionEpoch ||
                             !string.Equals(envelope.Snapshot.ConnectionId, envelope.ConnectionId, StringComparison.OrdinalIgnoreCase)))
                         {
-                            throw new RpcException(new Status(StatusCode.InvalidArgument, "The telemetry snapshot envelope is invalid or stale."));
+                            throw EvidenceFailure(StatusCode.InvalidArgument, "invalid_input");
                         }
 
                         if (!isServices) AgentTelemetryGatewayMapper.ThrowIfInvalid(AgentTelemetryProtocolValidator.Validate(
@@ -219,7 +224,7 @@ public sealed class AgentTelemetryGatewayV2Service(
                                 if (servicesResult.State is not { } acceptedState || acceptedState.Client != client ||
                                     acceptedState.ConnectionEpoch != evidenceFence.ConnectionEpoch || acceptedState.LastAcceptedSequence != envelope.Sequence)
                                     throw new RpcException(new Status(StatusCode.Unavailable, "The accepted services evidence is unavailable."));
-                                RequireMonitoringAccepted(await monitoring.RecordServicesAsync(new(evidenceFence, acceptedState), cancellationToken).ConfigureAwait(false));
+                                RequireMonitoringAccepted(await monitoring.RecordServicesAsync(new(evidenceFence, acceptedState), cancellationToken).ConfigureAwait(false), envelope.Sequence);
                             }
                             if (!registration.TryPublish(() =>
                             {
@@ -237,8 +242,13 @@ public sealed class AgentTelemetryGatewayV2Service(
                                 checked((long)envelope.ConnectionEpoch),
                                 timeProvider.GetUtcNow());
                             var result = await telemetryRouter.RecordAsync(new RecordTelemetrySnapshot(snapshot), cancellationToken).ConfigureAwait(false);
-                            if (result.Disposition == TelemetryMessageDisposition.Accepted && monitoring is not null)
-                                RequireMonitoringAccepted(await monitoring.RecordTelemetryAsync(new(evidenceFence, snapshot), cancellationToken).ConfigureAwait(false));
+                            // An in-memory projection can outlive a failed durable write. Its
+                            // duplicate cursor alone cannot supply monitoring ACK credit.
+                            if (result.Disposition != TelemetryMessageDisposition.Accepted ||
+                                result.LastAcceptedSequence != envelope.Sequence || result.Client != client)
+                                throw EvidenceFailure(StatusCode.Aborted, "stale_sequence");
+                            if (monitoring is not null)
+                                RequireMonitoringAccepted(await monitoring.RecordTelemetryAsync(new(evidenceFence, snapshot), cancellationToken).ConfigureAwait(false), envelope.Sequence);
                             if (!registration.TryPublish(() =>
                             {
                                 if (result.Disposition == TelemetryMessageDisposition.Accepted)
@@ -288,22 +298,42 @@ public sealed class AgentTelemetryGatewayV2Service(
                 if (monitoring is not null)
                 {
                     using var closeCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    try { await monitoring!.EndEvidenceStreamAsync(evidenceFence, closeCancellation.Token).ConfigureAwait(false); }
-                    catch (Exception exception) { logger.LogWarning(exception, "Monitoring evidence stream closure could not be persisted."); }
+                    try
+                    {
+                        var ended = await monitoring.EndEvidenceStreamAsync(evidenceFence, closeCancellation.Token).ConfigureAwait(false);
+                        if (ended.Disposition is not (MonitoringInputDisposition.Accepted or MonitoringInputDisposition.StaleEvidence))
+                            logger.LogWarning("Monitoring evidence closure incomplete. Reason={Reason}", ended.Disposition);
+                    }
+                    catch (Exception closeError)
+                    {
+                        logger.LogWarning("Monitoring evidence closure incomplete. Reason={Reason}",
+                            closeCancellation.IsCancellationRequested ? "close_deadline" : closeError.GetType().Name);
+                    }
                 }
             }
         }
     }
 
-    private static void RequireMonitoringAccepted(MonitoringInputResult result)
+    private void RequireMonitoringAccepted(MonitoringInputResult result, ulong sequence)
     {
-        if (result.Disposition == MonitoringInputDisposition.Accepted) return;
-        throw new RpcException(new Status(result.Disposition switch
+        if (result.Disposition == MonitoringInputDisposition.Accepted && result.LastAcceptedSequence == sequence) return;
+        throw result.Disposition switch
         {
-            MonitoringInputDisposition.PersistenceUnavailable => StatusCode.Unavailable,
-            MonitoringInputDisposition.CapacityExceeded => StatusCode.ResourceExhausted,
-            _ => StatusCode.Aborted
-        }, "The monitoring input was rejected by its durable evidence fence."));
+            MonitoringInputDisposition.PersistenceUnavailable => EvidenceFailure(StatusCode.Unavailable, "persistence_unavailable"),
+            MonitoringInputDisposition.CapacityExceeded => EvidenceFailure(StatusCode.ResourceExhausted, "capacity"),
+            MonitoringInputDisposition.Duplicate => EvidenceFailure(StatusCode.Aborted, "stale_sequence"),
+            MonitoringInputDisposition.StaleEvidence => EvidenceFailure(StatusCode.Aborted, "stale_registration"),
+            _ => EvidenceFailure(StatusCode.DataLoss, "mismatched_receipt")
+        };
+    }
+
+    private RpcException EvidenceFailure(StatusCode status, string reason)
+    {
+        if (status == StatusCode.Cancelled) logger.LogDebug("Telemetry evidence cancelled by caller.");
+        else logger.LogWarning("Telemetry evidence rejected. Reason={Reason} Status={Status}", reason, status);
+        // Keep legacy gRPC status handling. Upgraded peers read only allowlisted reason codes.
+        return new RpcException(new Status(status, "The monitoring input was rejected by its durable evidence fence."),
+            new Metadata { { "netratel-evidence-reason", reason } });
     }
 
     private bool MatchesSession(AgentTelemetryFrame frame, ClientKey client) =>
@@ -318,7 +348,7 @@ public sealed class AgentTelemetryGatewayV2Service(
         if (presence.Status != ClientPresenceStatus.Online || !Guid.TryParse(connectionId, out var id) ||
             presence.ConnectionId != id || presence.ConnectionEpoch != checked((long)connectionEpoch))
         {
-            throw new RpcException(new Status(StatusCode.Aborted, "Telemetry session is fenced by the active presence connection."));
+            throw EvidenceFailure(StatusCode.Aborted, "stale_owner");
         }
     }
 }

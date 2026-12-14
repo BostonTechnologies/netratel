@@ -12,8 +12,23 @@ internal sealed class AkkaMonitoringRuntime(IRequiredActor<ClientMonitoringRegio
 {
     private async Task<T> Ask<T>(IMonitoringClientMessage message, CancellationToken ct)
     {
-        var actor = await region.GetAsync(ct).ConfigureAwait(false);
-        return await actor.Ask<T>(message, ReplyTimeout(message, timeout), ct).ConfigureAwait(false);
+        var budget = ReplyTimeout(message, timeout);
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lookup.CancelAfter(budget);
+        IActorRef actor;
+        try
+        {
+            actor = await region.GetAsync(lookup.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (lookup.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new AskTimeoutException("Monitoring region did not become ready.");
+        }
+        ct.ThrowIfCancellationRequested();
+        var remaining = budget - System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        if (remaining <= TimeSpan.Zero) throw new AskTimeoutException("Monitoring routing budget exhausted.");
+        return await actor.Ask<T>(message, remaining, ct).ConfigureAwait(false);
     }
 
     // Allow the actor to finish one durable operation before an Ask timeout forces
@@ -25,8 +40,25 @@ internal sealed class AkkaMonitoringRuntime(IRequiredActor<ClientMonitoringRegio
 
     public Task<MonitoringEvidenceFence?> ReserveEvidenceRegistrationAsync(ClientKey client, Guid connectionId, long connectionEpoch,
         Guid registrationId, CancellationToken ct) => store.ReserveEvidenceRegistrationAsync(client, connectionId, connectionEpoch, registrationId, ct);
-    public Task<MonitoringInputResult> BeginEvidenceStreamAsync(MonitoringEvidenceFence fence, CancellationToken ct) => Ask<MonitoringInputResult>(new BeginMonitoringStream(fence), ct);
-    public Task<MonitoringInputResult> EndEvidenceStreamAsync(MonitoringEvidenceFence fence, CancellationToken ct) => Ask<MonitoringInputResult>(new EndMonitoringStream(fence), ct);
+    public async Task<MonitoringInputResult> BeginEvidenceStreamAsync(MonitoringEvidenceFence fence, CancellationToken ct)
+    {
+        // A reservation can expire behind an unrelated in-flight evaluation. Commit
+        // its exact owner and ordinal at ingress, then wait for the actor's reset.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(ClientMonitoringActor.WorkTimeout);
+        if (!await store.BeginEvidenceStreamAsync(fence, deadline.Token).ConfigureAwait(false))
+            return new(MonitoringInputDisposition.StaleEvidence, 0, 0);
+        return await Ask<MonitoringInputResult>(new BeginMonitoringStream(fence) { Committed = true }, ct).ConfigureAwait(false);
+    }
+
+    public async Task<MonitoringInputResult> EndEvidenceStreamAsync(MonitoringEvidenceFence fence, CancellationToken ct)
+    {
+        // Retire the exact registration before waiting for any projection work.
+        // A late close must never interrupt continuity of a newer registration.
+        if (!await store.EndEvidenceStreamAsync(fence, ct).ConfigureAwait(false))
+            return new(MonitoringInputDisposition.StaleEvidence, 0, 0);
+        return await Ask<MonitoringInputResult>(new EndMonitoringStream(fence) { Committed = true }, ct).ConfigureAwait(false);
+    }
     public Task<MonitoringInputResult> RecordTelemetryAsync(MonitoringTelemetryInput input, CancellationToken ct) => Ask<MonitoringInputResult>(new RecordMonitoringTelemetry(input), ct);
     public Task<MonitoringInputResult> RecordServicesAsync(MonitoringServicesInput input, CancellationToken ct) => Ask<MonitoringInputResult>(new RecordMonitoringServices(input), ct);
     public async Task<ImmutableArray<MonitoringSeriesState>> GetClientAsync(ClientKey client, CancellationToken ct) =>

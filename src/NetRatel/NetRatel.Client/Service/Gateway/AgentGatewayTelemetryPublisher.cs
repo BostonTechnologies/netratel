@@ -61,23 +61,38 @@ public sealed class AgentGatewayTelemetryPublisher(
             {
                 break;
             }
-            catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException or TimeoutException)
+            catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException or TimeoutException or OperationCanceledException)
             {
                 if (stoppingToken.IsCancellationRequested) break;
                 var delay = retry.FailureDelay();
-                var reason = exception switch
+                var reason = EvidenceFailureReason(exception) ?? exception switch
                 {
                     RpcException { StatusCode: StatusCode.DataLoss, Status.Detail: "Telemetry gateway returned an invalid acknowledgement." } =>
                         "invalid acknowledgement",
                     RpcException { Status.Detail: "The monitoring input was rejected by its durable evidence fence." } => "monitoring evidence rejected",
                     RpcException { Status.Detail: "The services chunk was rejected by its projection fence." } => "service projection rejected",
                     TimeoutException => "response timeout",
+                    OperationCanceledException => "independent cancellation",
                     _ => "stream interrupted"
                 };
-                log($"Telemetry V2 stream failed: {reason}, {GatewayFailure.Describe(exception)}. Retrying in {delay.TotalSeconds:0.###}s.");
-                await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+                var unconfirmed = sequenceCursor.AbandonUnconfirmed();
+                log($"Telemetry V2 stream failed: {reason}, {GatewayFailure.Describe(exception)}. Unconfirmed frames={unconfirmed}, replayed=0. Retrying in {delay.TotalSeconds:0.###}s.");
+                await Task.Delay(delay, _timeProvider, stoppingToken).ConfigureAwait(false);
             }
         }
+    }
+
+    internal static string? EvidenceFailureReason(Exception error)
+    {
+        if (error is not RpcException rpc) return null;
+        var value = rpc.Trailers.FirstOrDefault(entry => entry.Key == "netratel-evidence-reason" && !entry.IsBinary)?.Value;
+        return value switch
+        {
+            "stale_owner" or "stale_registration" or "stale_sequence" or "registration_capacity" or "capacity" or
+                "cancelled" or "dependency_cancelled" or "actor_timeout" or "persistence_unavailable" or
+                "invalid_input" or "mismatched_receipt" => $"monitoring evidence rejected ({value})",
+            _ => null
+        };
     }
 
     private async Task RunV2StreamAsync(Uri endpoint, GatewayPresenceSession session, string accessToken, GatewayTelemetrySnapshotCollector collector, ServiceCollectionCoordinator services, PresenceTelemetrySequenceCursor sequenceCursor, GatewayReconnectPolicy retry, CancellationToken stoppingToken)
@@ -197,6 +212,7 @@ public sealed class AgentGatewayTelemetryPublisher(
                 await call.RequestStream.WriteAsync(frame).ConfigureAwait(false);
                 if (await acknowledgement.Task.WaitAsync(ResponseTimeout, _timeProvider, streamToken).ConfigureAwait(false) != frame.Sequence)
                     throw new RpcException(new Status(StatusCode.DataLoss, "Telemetry gateway returned an invalid acknowledgement."));
+                sequenceCursor.Confirm();
                 retry.Acknowledged();
                 lock (ackGate) pendingAcknowledgement = null;
             }
@@ -305,7 +321,19 @@ public sealed class AgentGatewayTelemetryPublisher(
     {
         private ulong _sequence;
         // Reserve before writing. An ambiguous write/ACK can consume a number but never reuse it on retry.
-        public ulong Next() => checked(++_sequence);
+        private bool _pending;
+        public ulong Next()
+        {
+            _pending = true;
+            return checked(++_sequence);
+        }
+        public void Confirm() => _pending = false;
+        public int AbandonUnconfirmed()
+        {
+            if (!_pending) return 0;
+            _pending = false;
+            return 1;
+        }
     }
     internal static bool TryConvertServicePolicy(ServiceWatchPolicy policy, out ClientServiceWatchPolicyDto? converted)
     {

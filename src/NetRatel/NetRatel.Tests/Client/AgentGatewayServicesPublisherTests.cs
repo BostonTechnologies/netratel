@@ -101,11 +101,13 @@ public sealed class AgentGatewayServicesPublisherTests
         // timer can still be registered while its continuation writes the first
         // metric. Force admission to arm first, then await the distinct ACK timer.
         var budget = TimeSpan.FromSeconds(30);
+        var backoff = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
         var admissionTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var responseTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         time.TimerCreated += delay =>
         {
             if (delay == budget && !admissionTimer.TrySetResult()) responseTimer.TrySetResult();
+            if (delay.TotalSeconds is >= 0.8 and <= 1.2) backoff.TrySetResult(delay);
         };
         var gateway = new RecordingTelemetryGateway(holdFirstAcknowledgement: true)
         {
@@ -122,8 +124,10 @@ public sealed class AgentGatewayServicesPublisherTests
             await gateway.ReadBeforeAcknowledgement.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await responseTimer.Task.WaitAsync(TimeSpan.FromSeconds(5));
             time.Advance(budget);
+            time.Advance(await backoff.Task.WaitAsync(TimeSpan.FromSeconds(5)));
             await gateway.CompleteInventory.Task.WaitAsync(TimeSpan.FromSeconds(8));
-            Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal));
+            Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal) &&
+                line.Contains("Unconfirmed frames=1, replayed=0", StringComparison.Ordinal));
             var metrics = gateway.Frames.Where(record => record.Frame.Snapshot is not null).ToArray();
             Assert.Equal(2, gateway.ConnectionCount);
             Assert.Equal(new ulong[] { 1, 2 }, metrics.Select(record => record.Frame.Sequence));
