@@ -300,6 +300,7 @@ if (AuthenticationModeConfiguration.Resolve(builder.Configuration) is "Oidc" or 
 
     options.Events = new OpenIdConnectEvents
     {
+        OnTicketReceived = ManagedOidcVerification.TicketReceivedAsync,
         OnRedirectToIdentityProvider = ctx => Task.CompletedTask
     };
     });

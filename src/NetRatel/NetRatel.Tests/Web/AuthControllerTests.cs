@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http;
@@ -27,7 +28,11 @@ public sealed class AuthControllerTests
     [Fact]
     public void Managed_step_up_requests_a_fresh_provider_authentication()
     {
-        var result = Assert.IsType<ChallengeResult>(CreateController().OidcLogin("/clients?tenantId=7", stepUp: true));
+        var controller = CreateController();
+        Assert.IsType<UnauthorizedResult>(controller.OidcLogin("/clients?tenantId=7", stepUp: true));
+        controller.HttpContext.User = new(new ClaimsIdentity(
+            [new Claim("sub", "operator", ClaimValueTypes.String, "https://issuer.example.invalid")], "Oidc"));
+        var result = Assert.IsType<ChallengeResult>(controller.OidcLogin("/clients?tenantId=7", stepUp: true));
         var properties = Assert.IsType<OpenIdConnectChallengeProperties>(result.Properties);
 
         Assert.Equal("login", properties.Prompt);

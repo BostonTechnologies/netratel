@@ -42,6 +42,7 @@ public class AuthController(
         };
         if (stepUp)
         {
+            if (!ManagedOidcVerification.Bind(props, User, DateTimeOffset.UtcNow)) return Unauthorized();
             props.Prompt = "login";
             props.MaxAge = TimeSpan.Zero;
         }
