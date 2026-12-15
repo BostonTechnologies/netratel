@@ -45,13 +45,14 @@ public sealed class AgentControlGatewayClient(
                 await RunStreamAsync(endpoint, session, accessToken, stoppingToken).ConfigureAwait(false);
                 retryDelay = InitialRetryDelay;
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, stoppingToken))
             {
                 break;
             }
             catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException)
             {
-                log($"Control gateway session failed: {exception.GetType().Name}: {exception.Message}. Retrying in {retryDelay.TotalSeconds:0}s.");
+                session.Diagnostics.Failed(session, "control", exception, stoppingToken.IsCancellationRequested ? null : retryDelay, log);
+                if (stoppingToken.IsCancellationRequested) break;
                 await Task.Delay(retryDelay, stoppingToken).ConfigureAwait(false);
                 retryDelay = TimeSpan.FromSeconds(Math.Min(retryDelay.TotalSeconds * 2, MaximumRetryDelay.TotalSeconds));
             }
@@ -111,6 +112,7 @@ public sealed class AgentControlGatewayClient(
             }
 
             ValidateAccepted(call.ResponseStream.Current, session);
+            session.Diagnostics.Recovered(session, "control", log);
             log($"Control gateway admitted. authority={call.ResponseStream.Current.Accepted.ControlAuthority}.");
 
             ulong lastInboundSequence = 0;
@@ -163,6 +165,10 @@ public sealed class AgentControlGatewayClient(
             }
 
             throw new RpcException(new Status(StatusCode.Unavailable, "Control gateway closed the session."));
+        }
+        catch (Exception error) when (stoppingToken.IsCancellationRequested && GatewayFailure.IsOwnerCancellation(error, streamLifetime.Token))
+        {
+            throw new OperationCanceledException(stoppingToken);
         }
         catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested && streamLifetime.IsCancellationRequested)
         {

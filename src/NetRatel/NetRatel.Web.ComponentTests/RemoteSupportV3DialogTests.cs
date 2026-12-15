@@ -86,7 +86,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             .InvokeAsync(RemoteSupportAccessMode.AllDevicesViewOnly));
         await editor.Find("button[aria-label='Save Remote Support settings']").ClickAsync(new MouseEventArgs());
 
-        Assert.Contains("An instance administrator can manage Remote Support settings.", editor.Find("[role='status']").TextContent);
+        Assert.Contains("A current instance administrator session is required.", editor.Find("[role='status']").TextContent);
         Assert.Null(_clients.Update);
         Assert.Equal(RemoteSupportAccessMode.AllDevicesViewOnly, editor.FindComponent<MudSelect<RemoteSupportAccessMode>>().Instance.Value);
         Assert.False(editor.Find("button[aria-label='Save Remote Support settings']").HasAttribute("disabled"));

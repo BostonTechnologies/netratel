@@ -200,15 +200,17 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             relay = tunnel.RelayAsync(rdp, rdp, lifetime.Token);
             input = GuacamoleSession.InputAsync(socket, stream, lifetime.Token);
             stage("desktop_negotiation");
-            var first = await Task.WhenAny(input, output, relay);
+            var first = await WaitForStreamEndAsync(input, output, relay, displayed.Task, startup);
+            var timedOut = first is null && !ct.IsCancellationRequested;
             // Termination can surface on any of the three streams first. Allow a bounded
             // drain for a trailing provider status before cancelling the other readers.
-            if (!output.IsCompleted && !ct.IsCancellationRequested)
+            if (!timedOut && !output.IsCompleted && !ct.IsCancellationRequested)
             {
                 if (first == relay) client.Close();
                 await Task.WhenAny(output, Task.Delay(TimeSpan.FromSeconds(1), ct));
             }
-            var result = SelectOutcome(output, first == relay, socket.State, displayed.Task.IsCompleted);
+            var result = timedOut && !output.IsCompleted ? "first_display_timeout" :
+                SelectOutcome(output, first == relay, socket.State, displayed.Task.IsCompleted);
             // Cancelling the pending input read aborts the socket, so send the reason first.
             if (socket.State == WebSocketState.Open)
             {
@@ -231,6 +233,20 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             catch (Exception error) { log.LogDebug("RDP streams stopped ({FailureType}).", error.GetType().Name); }
             if (accept.IsCompletedSuccessfully) (await accept).Dispose();
         }
+    }
+
+    // Keep the existing setup budget through the first desktop update. Once it arrives,
+    // only stream termination or the session lifetime should end the desktop.
+    internal static async Task<Task?> WaitForStreamEndAsync(Task input, Task output, Task relay, Task displayed,
+        CancellationToken startup)
+    {
+        var ended = Task.WhenAny(input, output, relay);
+        try { await Task.WhenAny(ended, displayed).WaitAsync(startup); }
+        catch (OperationCanceledException) when (startup.IsCancellationRequested)
+        {
+            if (!ended.IsCompleted && !displayed.IsCompleted) return null;
+        }
+        return await ended;
     }
 
     internal static string SelectOutcome(Task<string> output, bool relayFirst, WebSocketState state, bool displayed)

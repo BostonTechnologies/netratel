@@ -88,7 +88,10 @@ public sealed class AgentTelemetryGatewayServiceTests
         if (persistenceFailure)
         {
             Func<Task> read = async () => await acknowledgement.WaitAsync(TimeSpan.FromSeconds(5));
-            (await read.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.Unavailable);
+            var failure = (await read.Should().ThrowAsync<RpcException>()).Which;
+            Assert.Equal(StatusCode.Unavailable, failure.StatusCode);
+            Assert.Equal(timeout ? "actor_timeout" : "persistence_unavailable",
+                failure.Trailers.Single(t => t.Key == "netratel-evidence-reason").Value);
             compatibility.GetSnapshot(key.AgentId.ToString("D")).Should().BeNull();
         }
         else
@@ -97,6 +100,45 @@ public sealed class AgentTelemetryGatewayServiceTests
             call.ResponseStream.Current.SnapshotAccepted.AcceptedSequence.Should().Be(1);
             if (!serviceInput) compatibility.GetSnapshot(key.AgentId.ToString("D")).Should().NotBeNull();
         }
+    }
+
+    [Fact]
+    public async Task A_projection_without_a_matching_durable_receipt_cannot_ack_a_duplicate_on_reconnect()
+    {
+        var key = new ClientKey(94, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var monitoring = new RecordingMonitoringRuntime();
+        using var host = await BuildHostAsync(key.TenantId, key.AgentId, new CurrentPresenceRouter(key.TenantId, key.AgentId, connection, 5),
+            new RecordingTelemetryRouter(), monitoring: monitoring);
+        using var channel = GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions { HttpHandler = host.GetTestServer().CreateHandler() });
+        var client = new global::NetRatel.AgentGateway.Contracts.V1.AgentTelemetryGatewayV2.AgentTelemetryGatewayV2Client(channel);
+        var ct = TestContext.Current.CancellationToken;
+        monitoring.Release.SetResult(new(MonitoringInputDisposition.Accepted, 1, 2));
+        foreach (var sequence in new ulong[] { 1, 1, 2 })
+        {
+            using var call = client.Connect(cancellationToken: ct);
+            await call.RequestStream.WriteAsync(TelemetryHello(key, connection, 5));
+            Assert.True(await call.ResponseStream.MoveNext(ct));
+            await call.RequestStream.WriteAsync(new AgentTelemetryFrame
+            {
+                ProtocolVersion = "1.0", TenantId = key.TenantId, ClientId = key.AgentId.ToString("D"),
+                ConnectionId = connection.ToString("D"), ConnectionEpoch = 5, Sequence = sequence,
+                Snapshot = CreateFrame(key.TenantId, key.AgentId, connection, 5, sequence, 90)
+            });
+            if (sequence == 1)
+            {
+                var failure = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(ct));
+                Assert.Equal(monitoring.Begun.Count == 1 ? StatusCode.DataLoss : StatusCode.Aborted, failure.StatusCode);
+                Assert.Equal(monitoring.Begun.Count == 1 ? "mismatched_receipt" : "stale_sequence",
+                    failure.Trailers.Single(entry => entry.Key == "netratel-evidence-reason").Value);
+            }
+            else
+            {
+                Assert.True(await call.ResponseStream.MoveNext(ct));
+                Assert.Equal(sequence, call.ResponseStream.Current.SnapshotAccepted.AcceptedSequence);
+            }
+        }
+        Assert.Equal(3, monitoring.Begun.Select(fence => fence.RegistrationOrdinal).Distinct().Count());
     }
 
     [Fact]

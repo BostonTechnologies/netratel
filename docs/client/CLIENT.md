@@ -453,6 +453,13 @@ after manifest validation and bypasses GitHub publication verification and the
 saved automation policy. Use GitHub import when those checks and the
 instance-wide automation controls are required.
 
+If the GitHub list times out with no cached page, the workspace requests
+the official release tag matching the installed server. This limited view
+retains local releases. Normal import, verification and approval still
+apply. If both requests time out, check outbound HTTPS and DNS from the
+API to <https://api.github.com>. A timeout cannot establish that a release
+was removed.
+
 Automation is instance-wide and starts **off**. Choose 12-hour or 24-hour UTC
 checks, then opt in to stable downloads. Prerelease downloads, automatic
 publication, and automatic prerelease deployment each require separate choices.

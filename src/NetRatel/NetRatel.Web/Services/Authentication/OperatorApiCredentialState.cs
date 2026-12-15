@@ -19,6 +19,7 @@ public sealed record OperatorApiCredential(
     string? CookieName = null)
 {
     internal static readonly HttpRequestOptionsKey<OperatorApiCredential> RequestOptionsKey = new("NetRatel.OperatorApiCredential");
+    internal string? ManagedPolicyProof { get; init; }
     internal bool IsOidcBrowserSession { get; init; }
 }
 

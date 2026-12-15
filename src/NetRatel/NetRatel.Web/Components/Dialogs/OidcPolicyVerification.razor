@@ -1,0 +1,29 @@
+@using NetRatel.Web.Services.Authentication
+@inject BrowserSessionRenewal Renewal
+@implements IDisposable
+
+<div>
+    <strong>Verify with your identity provider</strong>
+    <p>Use the lock to sign in with the same account in a new tab. Return here and choose Save.</p>
+</div>
+<MudIconButton Color="Color.Primary" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Lock"
+               aria-label="Verify with your identity provider" Disabled="Disabled"
+               Href="@Challenge" Target="_blank" rel="noopener noreferrer" />
+
+@code {
+    private const string Challenge = "auth/oidc?stepUp=true&returnUrl=%2Fmanaged-policy-return.html";
+    [Parameter] public bool Disabled { get; set; }
+    private readonly CancellationTokenSource _closing = new();
+
+    internal async Task<bool> BindAsync()
+    {
+        try { return await Renewal.BindPolicyVerificationAsync(_closing.Token); }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { return false; }
+    }
+
+    public void Dispose()
+    {
+        _closing.Cancel();
+        _closing.Dispose();
+    }
+}

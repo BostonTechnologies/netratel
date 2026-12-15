@@ -1,4 +1,9 @@
 using AwesomeAssertions;
+using System.Threading.Channels;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using NetRatel.Tests.Client;
+using Npgsql;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -16,6 +21,81 @@ namespace NetRatel.Tests.API;
 public sealed class McpOperatorTaskReconciliationServiceTests
 {
     private static readonly DateTimeOffset Now = new(2026, 9, 6, 8, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Reconciliation_does_not_hide_unrelated_errors_or_cancellation()
+    {
+        Assert.False(DatabaseExceptionClassifier.IsTransientDatabaseFailure(new InvalidOperationException("broken state")));
+        Assert.False(DatabaseExceptionClassifier.IsTransientDatabaseFailure(new InvalidOperationException("other", new TimeoutException())));
+        Assert.False(DatabaseExceptionClassifier.IsTransientDatabaseFailure(new OperationCanceledException()));
+        Assert.False(DatabaseExceptionClassifier.IsTransientDatabaseFailure(new DbUpdateException("bad input",
+            new PostgresException("invalid", "ERROR", "ERROR", "23505"))));
+    }
+
+    [Fact]
+    public async Task Hosted_reconciliation_survives_wrapped_connect_timeouts_then_repairs_once_in_fresh_scopes()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        var clock = new GatewayPresenceTestClock();
+        clock.AdjustUtc(Now - clock.GetUtcNow());
+        var database = Guid.NewGuid().ToString("N");
+        var pending = NewTask(1);
+        await using var db = CreateDb(database);
+        db.McpOperatorTasks.Add(pending);
+        db.JobTaskActivities.Add(NewActivity(pending, TaskOutputPolicy.Create([])));
+        await db.SaveChangesAsync(ct);
+        var delays = Channel.CreateUnbounded<TimeSpan>();
+        var attempts = 0;
+        var contexts = new List<OrchestratorDbContext>();
+        clock.TimerCreated += delay =>
+        {
+            if (delay >= TimeSpan.FromSeconds(30) && attempts > 0) delays.Writer.TryWrite(delay);
+        };
+        var replay = new ReplayStore(_ =>
+        {
+            if (++attempts <= 2)
+                throw new InvalidOperationException("simulated EF wrapper",
+                    new NpgsqlException("synthetic connect", new TimeoutException("synthetic timeout")));
+            return new(History(pending, CommandLifecycleStatus.Completed), true);
+        });
+        using var host = new HostBuilder().ConfigureServices(services =>
+        {
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddScoped(_ =>
+            {
+                var context = CreateDb(database);
+                contexts.Add(context);
+                return context;
+            });
+            services.AddScoped(sp => Service(sp.GetRequiredService<OrchestratorDbContext>(), replay));
+            services.AddSingleton<McpOperatorTaskReconciliationHostedService>();
+            services.AddHostedService(sp => sp.GetRequiredService<McpOperatorTaskReconciliationHostedService>());
+        }).Build();
+        var worker = host.Services.GetRequiredService<McpOperatorTaskReconciliationHostedService>();
+        await host.StartAsync(ct);
+        try
+        {
+            for (var cycle = 1; cycle <= 4; cycle++)
+            {
+                var scheduled = delays.Reader.ReadAsync(ct).AsTask();
+                var execution = worker.ExecuteTask!;
+                if (await Task.WhenAny(scheduled, execution) == execution) await execution;
+                var delay = await scheduled;
+                Assert.InRange(delay.TotalSeconds, 30, 180);
+                Assert.False(host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
+                Assert.Equal(cycle, contexts.Count);
+                Assert.Throws<ObjectDisposedException>(() => contexts[^1].Set<McpOperatorTaskRecord>());
+                var row = await db.McpOperatorTasks.AsNoTracking().SingleAsync(ct);
+                Assert.Equal(cycle < 3 ? 1 : 2, row.Version);
+                Assert.Equal(cycle < 3 ? "CancelRequested" : "Completed", row.State);
+                if (cycle < 4) clock.Advance(delay);
+            }
+            Assert.Equal(3, replay.Calls);
+        }
+        finally { await host.StopAsync(ct); }
+    }
 
     [Theory]
     [InlineData(CommandLifecycleStatus.Completed)]

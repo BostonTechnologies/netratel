@@ -14,6 +14,8 @@ public sealed record RemoteSupportSettings(
     RemoteSupportAccessMode TenantMode, bool HttpsConfigured, bool TopologySupported,
     IReadOnlyList<RemoteSupportDeviceSettings> Devices)
 {
+    public bool ManagedVerificationRequired { get; init; }
+    public bool LocalReauthentication { get; init; }
     public ManagedAccessPolicy ManagedAccess { get; init; } = new();
     public Dictionary<Guid, string> AvailableGroups { get; init; } = [];
     public long TenantVersion { get; init; }

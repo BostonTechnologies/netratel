@@ -117,11 +117,16 @@ public sealed class ClientReleaseWorkspaceService(OrchestratorDbContext db, ICli
             page = 0;
             remote = await upstream.DiscoverAsync(0, pageSize, null, true, ct);
         }
-        if (remote.CheckedAtUtc == default && !remote.Complete)
-            return ReadLocalPage(requestedPage, false, remote.Warning ?? warning);
-
         ClientReleaseWorkspaceRow RemoteRow(GitHubClientRelease source) =>
             WithSource(localRows.GetValueOrDefault(source.Version) ?? CreateLocalRow(source.Version), source);
+
+        if (remote.CheckedAtUtc == default && !remote.Complete)
+        {
+            if (remote.MatchingRelease is { } match)
+                localMatches = localMatches.Where(row => row.Version != match.Version)
+                    .Prepend(RemoteRow(match)).Where(Matches).ToArray();
+            return ReadLocalPage(requestedPage, false, remote.Warning ?? warning);
+        }
 
         var offset = page * pageSize;
         var retainedOnly = remote.Complete

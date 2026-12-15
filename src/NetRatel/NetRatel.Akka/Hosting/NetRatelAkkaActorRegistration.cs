@@ -1,4 +1,5 @@
 using NetRatel.Akka.Monitoring;
+using NetRatel.Akka.Observability;
 using NetRatel.Application.Monitoring;
 using Akka.Actor;
 using Akka.Cluster.Hosting;
@@ -408,8 +409,7 @@ internal sealed class AkkaClientPresenceRouter : IClientPresenceRouter
     {
         try
         {
-            var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-            return await region.Ask<PresenceMessageResult>(message, _askTimeout, cancellationToken).ConfigureAwait(false);
+            return await RouteAsync(message, "Heartbeat", cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -422,13 +422,42 @@ internal sealed class AkkaClientPresenceRouter : IClientPresenceRouter
     {
         try
         {
-            var region = await _region.GetAsync(cancellationToken).ConfigureAwait(false);
-            return await region.Ask<PresenceMessageResult>(message, _askTimeout, cancellationToken).ConfigureAwait(false);
+            return await RouteAsync(message, "Close", cancellationToken).ConfigureAwait(false);
         }
         catch
         {
             ObserveExactCancellation(message.Client, message.ConnectionId, message.ConnectionEpoch > 0 ? message.ConnectionEpoch : null);
             throw;
+        }
+    }
+
+    private async Task<PresenceMessageResult> RouteAsync(IClientPresenceMessage message, string operation, CancellationToken ct)
+    {
+        var start = _clock.GetTimestamp();
+        var stage = "region";
+        var outcome = "failed";
+        try
+        {
+            using var deadline = new CancellationTokenSource(_askTimeout, _clock);
+            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+            var region = await _region.GetAsync(bounded.Token).ConfigureAwait(false);
+            stage = "route";
+            var remaining = _askTimeout - _clock.GetElapsedTime(start);
+            if (remaining <= TimeSpan.Zero) throw new TimeoutException("Presence region deadline elapsed.");
+            var result = await region.Ask<PresenceMessageResult>(message, remaining, ct).ConfigureAwait(false);
+            outcome = result.Disposition.ToString();
+            return result;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            outcome = "deadline";
+            throw new TimeoutException("Presence region deadline elapsed.");
+        }
+        catch (AskTimeoutException) { outcome = "deadline"; throw; }
+        finally
+        {
+            NetRatelAkkaTelemetry.RecordPresenceStage(operation, stage, _clock.GetElapsedTime(start),
+                ct.IsCancellationRequested ? "cancelled" : outcome);
         }
     }
 

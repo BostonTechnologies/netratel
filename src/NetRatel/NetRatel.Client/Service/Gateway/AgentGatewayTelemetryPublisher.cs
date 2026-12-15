@@ -57,27 +57,41 @@ public sealed class AgentGatewayTelemetryPublisher(
                 retry.BeginAttempt();
                 await RunV2StreamAsync(endpoint, session, accessToken, collector, services, sequenceCursor, retry, stoppingToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException or TimeoutException or OperationCanceledException)
             {
-                break;
-            }
-            catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException or TimeoutException)
-            {
-                if (stoppingToken.IsCancellationRequested) break;
+                if (GatewayFailure.IsOwnerCancellation(exception, stoppingToken)) break;
                 var delay = retry.FailureDelay();
-                var reason = exception switch
-                {
-                    RpcException { StatusCode: StatusCode.DataLoss, Status.Detail: "Telemetry gateway returned an invalid acknowledgement." } =>
-                        "invalid acknowledgement",
-                    RpcException { Status.Detail: "The monitoring input was rejected by its durable evidence fence." } => "monitoring evidence rejected",
-                    RpcException { Status.Detail: "The services chunk was rejected by its projection fence." } => "service projection rejected",
-                    TimeoutException => "response timeout",
-                    _ => "stream interrupted"
-                };
-                log($"Telemetry V2 stream failed: {reason}, {GatewayFailure.Describe(exception)}. Retrying in {delay.TotalSeconds:0.###}s.");
-                await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+                var unconfirmed = sequenceCursor.AbandonUnconfirmed();
+                session.Diagnostics.Failed(session, "telemetry", exception, stoppingToken.IsCancellationRequested ? null : delay, log, unconfirmed);
+                if (stoppingToken.IsCancellationRequested) break;
+                await Task.Delay(delay, _timeProvider, stoppingToken).ConfigureAwait(false);
             }
         }
+    }
+
+    internal static string FailureReason(Exception exception) =>
+        EvidenceFailureReason(exception) ?? exception switch
+        {
+            RpcException { StatusCode: StatusCode.DataLoss, Status.Detail: "Telemetry gateway returned an invalid acknowledgement." } =>
+                "invalid acknowledgement",
+            RpcException { Status.Detail: "The monitoring input was rejected by its durable evidence fence." } => "monitoring evidence rejected",
+            RpcException { Status.Detail: "The services chunk was rejected by its projection fence." } => "service projection rejected",
+            TimeoutException => "response timeout",
+            OperationCanceledException => "independent cancellation",
+            _ => "stream interrupted"
+        };
+
+    internal static string? EvidenceFailureReason(Exception error)
+    {
+        if (error is not RpcException rpc) return null;
+        var value = rpc.Trailers.FirstOrDefault(entry => entry.Key == "netratel-evidence-reason" && !entry.IsBinary)?.Value;
+        return value switch
+        {
+            "stale_owner" or "stale_registration" or "stale_sequence" or "registration_capacity" or "capacity" or
+                "cancelled" or "dependency_cancelled" or "actor_timeout" or "persistence_unavailable" or
+                "invalid_input" or "mismatched_receipt" => $"monitoring evidence rejected ({value})",
+            _ => null
+        };
     }
 
     private async Task RunV2StreamAsync(Uri endpoint, GatewayPresenceSession session, string accessToken, GatewayTelemetrySnapshotCollector collector, ServiceCollectionCoordinator services, PresenceTelemetrySequenceCursor sequenceCursor, GatewayReconnectPolicy retry, CancellationToken stoppingToken)
@@ -107,6 +121,7 @@ public sealed class AgentGatewayTelemetryPublisher(
             AllowSynchronousContinuations = false
         });
         TaskCompletionSource<ulong>? pendingAcknowledgement = null;
+        Exception? readerFailure = null;
         var reader = Task.Run(async () =>
         {
             try
@@ -149,13 +164,15 @@ public sealed class AgentGatewayTelemetryPublisher(
                 accepted.TrySetException(new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed before admission.")));
                 lock (ackGate) pendingAcknowledgement?.TrySetException(new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed before acknowledgement.")));
             }
-            catch (OperationCanceledException) when (streamToken.IsCancellationRequested)
+            catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, streamToken))
             {
                 accepted.TrySetCanceled(streamToken);
                 lock (ackGate) pendingAcknowledgement?.TrySetCanceled(streamToken);
             }
             catch (Exception exception)
             {
+                // Between samples there is no pending ACK to carry the actual RPC failure.
+                Volatile.Write(ref readerFailure, exception);
                 accepted.TrySetException(exception);
                 lock (ackGate) pendingAcknowledgement?.TrySetException(exception);
             }
@@ -197,6 +214,8 @@ public sealed class AgentGatewayTelemetryPublisher(
                 await call.RequestStream.WriteAsync(frame).ConfigureAwait(false);
                 if (await acknowledgement.Task.WaitAsync(ResponseTimeout, _timeProvider, streamToken).ConfigureAwait(false) != frame.Sequence)
                     throw new RpcException(new Status(StatusCode.DataLoss, "Telemetry gateway returned an invalid acknowledgement."));
+                sequenceCursor.Confirm();
+                session.Diagnostics.Recovered(session, "telemetry", log);
                 retry.Acknowledged();
                 lock (ackGate) pendingAcknowledgement = null;
             }
@@ -260,13 +279,19 @@ public sealed class AgentGatewayTelemetryPublisher(
                     ? new Task[] { wait, policySignal, servicePolicySignal }
                     : new Task[] { wait, policySignal, servicePolicySignal, collectionSignal };
                 var completed = await Task.WhenAny(signals).ConfigureAwait(false);
+                // Stop the losing waits even if the reader has already failed.
+                selectionCancellation.Cancel();
+                if (Volatile.Read(ref readerFailure) is { } failure)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+                // Only the stream can cancel our private timer and policy waits before
+                // a winner is selected. Propagate its token, not the nested wait token.
+                if (completed != collectionSignal) streamToken.ThrowIfCancellationRequested();
                 if (completed == policySignal)
                 {
                     if (!await policySignal.ConfigureAwait(false))
                     {
                         throw new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed its policy stream."));
                     }
-                    selectionCancellation.Cancel();
                     await ObserveSelectionCancellationAsync(wait).ConfigureAwait(false);
                     await ObserveSelectionCancellationAsync(servicePolicySignal).ConfigureAwait(false);
                     continue;
@@ -275,7 +300,6 @@ public sealed class AgentGatewayTelemetryPublisher(
                 {
                     if (completed == servicePolicySignal && !await servicePolicySignal.ConfigureAwait(false))
                         throw new RpcException(new Status(StatusCode.Unavailable, "Telemetry gateway closed its service policy stream."));
-                    selectionCancellation.Cancel();
                     await ObserveSelectionCancellationAsync(wait).ConfigureAwait(false);
                     await ObserveSelectionCancellationAsync(policySignal).ConfigureAwait(false);
                     await ObserveSelectionCancellationAsync(servicePolicySignal).ConfigureAwait(false);
@@ -283,10 +307,13 @@ public sealed class AgentGatewayTelemetryPublisher(
                 }
 
                 await wait.ConfigureAwait(false);
-                selectionCancellation.Cancel();
                 await ObserveSelectionCancellationAsync(policySignal).ConfigureAwait(false);
                 await ObserveSelectionCancellationAsync(servicePolicySignal).ConfigureAwait(false);
             }
+        }
+        catch (Exception error) when (stoppingToken.IsCancellationRequested && GatewayFailure.IsOwnerCancellation(error, streamToken))
+        {
+            throw new OperationCanceledException(stoppingToken);
         }
         finally
         {
@@ -305,7 +332,19 @@ public sealed class AgentGatewayTelemetryPublisher(
     {
         private ulong _sequence;
         // Reserve before writing. An ambiguous write/ACK can consume a number but never reuse it on retry.
-        public ulong Next() => checked(++_sequence);
+        private bool _pending;
+        public ulong Next()
+        {
+            _pending = true;
+            return checked(++_sequence);
+        }
+        public void Confirm() => _pending = false;
+        public int AbandonUnconfirmed()
+        {
+            if (!_pending) return 0;
+            _pending = false;
+            return 1;
+        }
     }
     internal static bool TryConvertServicePolicy(ServiceWatchPolicy policy, out ClientServiceWatchPolicyDto? converted)
     {

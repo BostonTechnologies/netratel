@@ -4,6 +4,8 @@ using System.Data.Common;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Akka.Actor;
+using Akka.Hosting;
+using NetRatel.Akka.Hosting;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -216,6 +218,73 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
         state!.Occurrence!.OccurrenceId.Should().Be(firing.Occurrence!.OccurrenceId);
         state.Occurrence.FlowOutcome.Should().Be(outcome);
         (await store.ClaimOutboxAsync(new(rig.Client.TenantId, Guid.NewGuid(), 10, TimeSpan.FromMinutes(1)), default)).Should().BeEmpty();
+    }
+
+    private sealed class DelayedMonitoringRegion(IActorRef actor) : IRequiredActor<ClientMonitoringRegion>
+    {
+        public IActorRef ActorRef => actor;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<IActorRef> GetAsync(CancellationToken cancellationToken = default)
+        {
+            Entered.TrySetResult();
+            await Resume.Task.WaitAsync(cancellationToken);
+            return actor;
+        }
+    }
+
+    [Fact]
+    public async Task Registration_commits_before_actor_delay_and_survives_lost_ack_and_late_close()
+    {
+        await using var rig = await CreateRigAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var system = ActorSystem.Create("evidence-reconnect");
+        var region = new DelayedMonitoringRegion(system.ActorOf(ClientMonitoringRouterActor.Props(rig.Store,
+            rig.Provider.GetRequiredService<IMonitoringConfigurationStore>(), rig.Directory, rig.Time)));
+        var runtime = new AkkaMonitoringRuntime(region, rig.Store, TimeSpan.FromSeconds(3));
+        try
+        {
+            var next = (await runtime.ReserveEvidenceRegistrationAsync(rig.Client, rig.Fence.ConnectionId,
+                rig.Fence.ConnectionEpoch, Guid.NewGuid(), ct))!;
+            rig.Directory.Current = next;
+            var begin = runtime.BeginEvidenceStreamAsync(next, ct);
+            await region.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.False(begin.IsCompleted);
+            rig.Time.Advance(TimeSpan.FromSeconds(6));
+            region.Resume.SetResult();
+            Assert.Equal(MonitoringInputDisposition.Accepted, (await begin).Disposition);
+            Assert.Equal(MonitoringInputDisposition.StaleEvidence, (await runtime.EndEvidenceStreamAsync(rig.Fence, ct)).Disposition);
+            var sample = rig.Telemetry(1) with { Fence = next };
+            Assert.Equal(MonitoringInputDisposition.Accepted, (await runtime.RecordTelemetryAsync(sample, ct)).Disposition);
+            var committed = Assert.Single(await rig.Store.LoadClientAsync(rig.Client, ct));
+            Assert.Equal(MonitoringInputDisposition.Duplicate, (await runtime.RecordTelemetryAsync(sample, ct)).Disposition);
+            Assert.Equal(committed.StateRevision, Assert.Single(await rig.Store.LoadClientAsync(rig.Client, ct)).StateRevision);
+            // One missing sequence is a gap. No old frame is replayed to fill it.
+            rig.Time.Advance(TimeSpan.FromSeconds(1));
+            var last = await runtime.RecordTelemetryAsync(rig.Telemetry(3) with { Fence = next }, ct);
+            Assert.Equal(MonitoringInputDisposition.Accepted, last.Disposition);
+            Assert.Equal(3UL, Assert.Single(await rig.Store.LoadClientAsync(rig.Client, ct)).Cursor!.Sequence);
+
+            // Loss without a close. A surviving API has its own actors and uses the
+            // shared database to admit a new epoch, whose sequence starts at one.
+            await system.Terminate();
+            await rig.ReconnectCommittedOwnerAsync(beginStream: false);
+            var survivor = ActorSystem.Create("evidence-survivor");
+            try
+            {
+                var ready = new DelayedMonitoringRegion(survivor.ActorOf(ClientMonitoringRouterActor.Props(rig.Store,
+                    rig.Provider.GetRequiredService<IMonitoringConfigurationStore>(), rig.Directory, rig.Time)));
+                ready.Resume.SetResult();
+                var replacement = new AkkaMonitoringRuntime(ready, rig.Store, TimeSpan.FromSeconds(3));
+                Assert.Equal(MonitoringInputDisposition.Accepted, (await replacement.BeginEvidenceStreamAsync(rig.Fence, ct)).Disposition);
+                Assert.Equal(MonitoringInputDisposition.StaleEvidence, (await replacement.EndEvidenceStreamAsync(next, ct)).Disposition);
+                Assert.Equal(MonitoringInputDisposition.StaleEvidence, (await replacement.RecordTelemetryAsync(sample, ct)).Disposition);
+                Assert.Equal(MonitoringInputDisposition.Accepted, (await replacement.RecordTelemetryAsync(rig.Telemetry(1), ct)).Disposition);
+                Assert.Equal(rig.Observation(1).Cursor, Assert.Single(await rig.Store.LoadClientAsync(rig.Client, ct)).Cursor);
+            }
+            finally { await survivor.Terminate(); }
+        }
+        finally { region.Resume.TrySetResult(); await system.Terminate(); }
     }
 
     [Fact]
@@ -1127,7 +1196,7 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
     {
         public MonitoringEvidenceFence Fence { get; private set; } = InitialFence;
         public MonitoringSeriesEvaluator Evaluator { get; } = new(Time);
-        public async Task ReconnectCommittedOwnerAsync()
+        public async Task ReconnectCommittedOwnerAsync(bool beginStream = true)
         {
             var store = Provider.GetRequiredService<IClientConnectionEpochStore>(); var now = Time.GetUtcNow();
             var reservation = (await store.ReserveAsync(new(Client, Guid.NewGuid(), Guid.NewGuid(), 0, now,
@@ -1136,7 +1205,7 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
             Fence = (await Store.ReserveEvidenceRegistrationAsync(Client, reservation.Owner.ConnectionId, reservation.Owner.Epoch,
                 Guid.NewGuid(), default))!;
             Directory.Current = Fence;
-            (await Store.BeginEvidenceStreamAsync(Fence, default)).Should().BeTrue();
+            if (beginStream) (await Store.BeginEvidenceStreamAsync(Fence, default)).Should().BeTrue();
         }
         public MonitoringSeriesKey Key => new(Client.TenantId, Rule.RuleId, Client.AgentId, "cpu");
         public MonitoringObservationDto Observation(ulong sequence) => new(Key, new(Fence.ConnectionEpoch, sequence), Fence.EvidenceStreamId, Time.GetUtcNow(), Time.GetUtcNow(), true, true, 95);

@@ -73,8 +73,11 @@ public sealed class SoftwareInventoryWorkerTests
                 firstStop.Cancel();
                 throw new HttpRequestException("Acknowledgement was lost after upload.");
             })) { BaseAddress = new Uri("https://api.example") };
-            var first = new SoftwareInventoryWorker(firstHttp, directory, _ => { }, collector, TimeSpan.Zero);
+            var logs = new List<string>();
+            var first = new SoftwareInventoryWorker(firstHttp, directory, logs.Add, collector, TimeSpan.Zero);
             try { await first.RunAsync(session, "test-token", firstStop.Token); } catch (OperationCanceledException) { }
+            Assert.Contains(logs, line => line.Contains("software-inventory", StringComparison.Ordinal) && line.Contains("HttpRequestException", StringComparison.Ordinal));
+            Assert.DoesNotContain(logs, line => line.Contains("Acknowledgement was lost", StringComparison.Ordinal));
             var pending = Path.Combine(directory, "software-inventory", "7-" + session.AgentId.ToString("N"), "pending.json");
             File.Exists(pending).Should().BeTrue();
             collector.Calls.Should().Be(1);

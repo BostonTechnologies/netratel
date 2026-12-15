@@ -1,5 +1,6 @@
-// Work-only regression draft. Intended for NetRatel.Tests/Infrastructure after
-// the refreshed #148 migration/model are integrated. NOT run or compiled.
+using Akka.Actor;
+using NetRatel.Akka.Configuration;
+using NetRatel.Akka.Presence;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -35,6 +36,54 @@ public sealed class ClientConnectionOwnershipPostgresTests(PostgreSqlPersistence
         var after = (await second.ReserveAsync(Request(client,clock),default)).Reservation!;
         after.Owner.Epoch.Should().BeGreaterThan(candidate.Owner.Epoch);
         (await first.GetCurrentAsync(client,default))!.Owner.Should().Be(current.Owner);
+    }
+
+    [Fact]
+    public async Task Queued_heartbeat_loses_its_budget_then_surviving_replica_replaces_the_owner()
+    {
+        var connection = await PrepareAsync();
+        var clock = new AdvancingClock();
+        await using var a = Provider(connection, clock);
+        await using var b = Provider(connection, clock);
+        var key = new ClientKey(32, Guid.NewGuid());
+        var first = ActorSystem.Create("presence-a");
+        var second = ActorSystem.Create("presence-b");
+        try
+        {
+            var options = new NetRatelAkkaOptions();
+            var before = first.ActorOf(PresenceActor.Props(key, options, first.ActorOf(PresenceReadModelActor.Props()), clock, Store(a)));
+            var after = second.ActorOf(PresenceActor.Props(key, options, second.ActorOf(PresenceReadModelActor.Props()), clock, Store(b)));
+            async Task<RecordGatewayHeartbeat> AdmitAsync(IActorRef actor)
+            {
+                var now = clock.GetUtcNow();
+                var hello = await actor.Ask<GatewayPresenceSessionStarted>(new StartGatewayPresenceSession(key,
+                    Guid.NewGuid(), Guid.NewGuid(), "1.0", "fixture", [], null, now, now.AddMinutes(10), now.AddSeconds(30), true),
+                    TimeSpan.FromSeconds(5));
+                var heartbeat = new RecordGatewayHeartbeat(key, hello.ConnectionId, hello.ConnectionEpoch, Guid.NewGuid(), 1, now);
+                Assert.Equal(PresenceMessageDisposition.Accepted,
+                    (await actor.Ask<PresenceMessageResult>(heartbeat, TimeSpan.FromSeconds(5))).Disposition);
+                return heartbeat;
+            }
+            var old = await AdmitAsync(before);
+            clock.Advance(options.AskTimeout + TimeSpan.FromSeconds(1));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => before.Ask<PresenceMessageResult>(
+                old with { Sequence = 2, OperationId = Guid.NewGuid() }, TimeSpan.FromSeconds(5)));
+            Assert.Equal(1UL, (await Store(b).GetCurrentAsync(key, default))!.Sequence);
+            await first.Terminate();
+            var fresh = await AdmitAsync(after);
+            Assert.True(fresh.ConnectionEpoch > old.ConnectionEpoch);
+            await after.Ask<PresenceMessageResult>(new EndGatewayPresenceSession(key, old.ConnectionId,
+                old.ConnectionEpoch, "late_close", clock.GetUtcNow(), true), TimeSpan.FromSeconds(5));
+            var live = await after.Ask<PresenceMessageResult>(fresh with { Sequence = 2,
+                OperationId = Guid.NewGuid(), ReceivedAtUtc = clock.GetUtcNow() }, TimeSpan.FromSeconds(5));
+            Assert.Equal(PresenceMessageDisposition.Accepted, live.Disposition);
+            var owner = (await Store(b).GetCurrentAsync(key, default))!;
+            Assert.True(owner.Active);
+            Assert.Equal(fresh.ConnectionId, owner.Owner.ConnectionId);
+            Assert.Equal(2UL, owner.Sequence);
+            Assert.Null(await Store(b).GetCurrentAsync(new(key.TenantId + 1, key.AgentId), default));
+        }
+        finally { await Task.WhenAll(first.Terminate(), second.Terminate()); }
     }
 
     [Fact]

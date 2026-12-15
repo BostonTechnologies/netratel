@@ -27,7 +27,7 @@ internal sealed class GatewaySessionDiagnostics(string endpoint, TimeProvider? t
 {
     private readonly long _started = Stopwatch.GetTimestamp();
     private readonly string _origin = SanitizedOrigin(endpoint);
-    private long? _lastAcknowledgedHeartbeat;
+    private long _lastAcknowledgedHeartbeat = long.MinValue;
     private long? _failed;
     private HttpResponseMessage? _response;
     private Guid? _serverConnectionId;
@@ -51,8 +51,23 @@ internal sealed class GatewaySessionDiagnostics(string endpoint, TimeProvider? t
         if (delay > TimeSpan.Zero) RetryAfter = delay;
     }
     internal void Admitted(Guid serverConnectionId) => _serverConnectionId = serverConnectionId;
-    internal void AcknowledgeHeartbeat() => _lastAcknowledgedHeartbeat = Stopwatch.GetTimestamp();
-    internal void SessionFailed() => _failed ??= Stopwatch.GetTimestamp();
+    internal void AcknowledgeHeartbeat() => Interlocked.Exchange(ref _lastAcknowledgedHeartbeat, (timeProvider ?? TimeProvider.System).GetTimestamp());
+    internal string HeartbeatAge
+    {
+        get
+        {
+            var last = Interlocked.Read(ref _lastAcknowledgedHeartbeat);
+            return last == long.MinValue ? "unknown" :
+                (timeProvider ?? TimeProvider.System).GetElapsedTime(last).TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture) + "s";
+        }
+    }
+    internal bool PlannedRenewal { get; set; }
+    private string? _ackAgeAtFailure;
+    internal void SessionFailed()
+    {
+        _failed ??= Stopwatch.GetTimestamp();
+        _ackAgeAtFailure ??= HeartbeatAge;
+    }
     internal void ProtocolFailure(string reason) => _protocolFailure = reason;
     internal void FailureReason(string reason) => _failureReason = reason;
     internal void Renewal(string phase, DateTimeOffset cacheExpiry, DateTimeOffset authorityExpiry, DateTimeOffset? serverExpiry = null)
@@ -86,9 +101,7 @@ internal sealed class GatewaySessionDiagnostics(string endpoint, TimeProvider? t
         var grpcStatus = rpc?.StatusCode.ToString() ?? "unknown";
         var transport = TransportCode(exception);
         var observedAt = _failed ?? Stopwatch.GetTimestamp();
-        var lastAckAge = _lastAcknowledgedHeartbeat is { } acknowledged
-            ? Stopwatch.GetElapsedTime(acknowledged, observedAt).TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture) + "s"
-            : "unknown";
+        var lastAckAge = _ackAgeAtFailure ?? HeartbeatAge;
         var reason = _protocolFailure ?? _failureReason;
         var failureOrigin = _protocolFailure is not null ? "local-validation" : _failureReason is not null ? "local-budget" :
             rpc is not null ? "remote-rpc" : "transport";

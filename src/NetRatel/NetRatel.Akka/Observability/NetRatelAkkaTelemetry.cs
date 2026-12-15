@@ -15,6 +15,12 @@ public static class NetRatelAkkaTelemetry
     private static readonly Meter Meter = new(MeterName, "1.0.0");
     private static readonly ActivitySource ActivitySource = new(ActivitySourceName, "1.0.0");
 
+    private static readonly Histogram<double> PresenceTiming = Meter.CreateHistogram<double>("akka_presence_stage_duration", "ms");
+
+    public static void RecordPresenceStage(string operation, string stage, TimeSpan elapsed, string outcome) =>
+        PresenceTiming.Record(Math.Clamp(elapsed.TotalMilliseconds, 0, 120000),
+            new("operation", operation), new("stage", stage), new("outcome", outcome));
+
     private static readonly Counter<long> PresenceConnected = Counter("akka_presence_connected_total");
     private static readonly Counter<long> PresenceDisconnected = Counter("akka_presence_disconnected_total");
     private static readonly Counter<long> PresenceHeartbeatExpired = Counter("akka_presence_heartbeat_expired_total");

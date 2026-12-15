@@ -15,6 +15,17 @@
     gap: 0.7rem;
 }
 
+.policy-verification {
+    background: var(--mud-palette-action-default-hover);
+    padding: 0.65rem 0.8rem;
+    border-inline-start: 3px solid var(--mud-palette-primary);
+    border-radius: 0.5rem;
+}
+
+.policy-verification > div {
+    flex: 1 1 10rem;
+}
+
 .support-settings-header h3 {
     margin: 0;
     font-size: 1.12rem;

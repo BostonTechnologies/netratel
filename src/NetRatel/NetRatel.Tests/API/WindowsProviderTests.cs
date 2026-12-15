@@ -38,6 +38,22 @@ public sealed class WindowsProviderTests
     }
 
     [Fact]
+    public async Task Setup_deadline_stops_a_silent_provider_but_preserves_a_live_desktop()
+    {
+        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var setup = new CancellationTokenSource();
+        var silent = WindowsDesktopRelay.WaitForStreamEndAsync(idle.Task, idle.Task, idle.Task, idle.Task, setup.Token);
+        var drawn = WindowsDesktopRelay.WaitForStreamEndAsync(idle.Task, idle.Task, idle.Task, Task.CompletedTask, setup.Token);
+        setup.Cancel();
+        Assert.Null(await silent.WaitAsync(TestContext.Current.CancellationToken));
+        Assert.False(drawn.IsCompleted);
+        idle.SetResult();
+        Assert.Same(idle.Task, await drawn);
+        Assert.True(GuacamoleSession.IsDesktopUpdate(["copy", "-1", "0", "0", "10", "10", "12", "0", "0", "0"]));
+        Assert.False(GuacamoleSession.IsDesktopUpdate(["copy", "0", "0", "0", "10", "10", "12", "-1", "0", "0"]));
+    }
+
+    [Fact]
     public void Transport_loss_before_display_never_claims_an_authentication_result()
     {
         var closed = Task.FromResult("transport_interrupted");

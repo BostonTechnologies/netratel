@@ -5,8 +5,16 @@ using NetRatel.Application.Presence;
 namespace NetRatel.Akka.Monitoring;
 
 public interface IMonitoringClientMessage { ClientKey Client { get; } }
-public sealed record BeginMonitoringStream(MonitoringEvidenceFence Fence) : IMonitoringClientMessage { public ClientKey Client => Fence.Client; }
-public sealed record EndMonitoringStream(MonitoringEvidenceFence Fence) : IMonitoringClientMessage { public ClientKey Client => Fence.Client; }
+public sealed record BeginMonitoringStream(MonitoringEvidenceFence Fence) : IMonitoringClientMessage
+{
+    public ClientKey Client => Fence.Client;
+    internal bool Committed { get; init; }
+}
+public sealed record EndMonitoringStream(MonitoringEvidenceFence Fence) : IMonitoringClientMessage
+{
+    public ClientKey Client => Fence.Client;
+    internal bool Committed { get; init; }
+}
 public sealed record RecordMonitoringTelemetry(MonitoringTelemetryInput Input) : IMonitoringClientMessage { public ClientKey Client => Input.Fence.Client; }
 public sealed record RecordMonitoringServices(MonitoringServicesInput Input) : IMonitoringClientMessage { public ClientKey Client => Input.Fence.Client; }
 public sealed record GetClientMonitoring(ClientKey Client) : IMonitoringClientMessage;

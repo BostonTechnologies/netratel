@@ -101,11 +101,13 @@ public sealed class AgentGatewayServicesPublisherTests
         // timer can still be registered while its continuation writes the first
         // metric. Force admission to arm first, then await the distinct ACK timer.
         var budget = TimeSpan.FromSeconds(30);
+        var backoff = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
         var admissionTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var responseTimer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         time.TimerCreated += delay =>
         {
             if (delay == budget && !admissionTimer.TrySetResult()) responseTimer.TrySetResult();
+            if (delay.TotalSeconds is >= 0.8 and <= 1.2) backoff.TrySetResult(delay);
         };
         var gateway = new RecordingTelemetryGateway(holdFirstAcknowledgement: true)
         {
@@ -122,8 +124,11 @@ public sealed class AgentGatewayServicesPublisherTests
             await gateway.ReadBeforeAcknowledgement.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await responseTimer.Task.WaitAsync(TimeSpan.FromSeconds(5));
             time.Advance(budget);
+            time.Advance(await backoff.Task.WaitAsync(TimeSpan.FromSeconds(5)));
             await gateway.CompleteInventory.Task.WaitAsync(TimeSpan.FromSeconds(8));
-            Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal));
+            Assert.Contains(logs, line => line.Contains("response timeout", StringComparison.Ordinal) &&
+                line.Contains("Unconfirmed frames=1, replayed=0", StringComparison.Ordinal));
+            Assert.Single(logs, line => line.Contains("capability recovered. capability=telemetry", StringComparison.Ordinal));
             var metrics = gateway.Frames.Where(record => record.Frame.Snapshot is not null).ToArray();
             Assert.Equal(2, gateway.ConnectionCount);
             Assert.Equal(new ulong[] { 1, 2 }, metrics.Select(record => record.Frame.Sequence));
@@ -208,6 +213,47 @@ public sealed class AgentGatewayServicesPublisherTests
             Assert.False(run.IsCompleted);
         }
         finally { await StopAsync(stopping, run); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Between_samples_only_a_peer_cancellation_reports_a_telemetry_outage(bool peerCancelled)
+    {
+        var clock = new GatewayPresenceTestClock();
+        var betweenSamples = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        clock.TimerCreated += delay =>
+        {
+            if (delay == TimeSpan.FromSeconds(60)) betweenSamples.TrySetResult();
+        };
+        var gateway = new RecordingTelemetryGateway(negotiateServices: false)
+        {
+            CancelAfterAcknowledgement = peerCancelled ? betweenSamples.Task : null
+        };
+        using var host = await BuildHostAsync(gateway);
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var logs = new ConcurrentQueue<string>();
+        var outage = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = Publisher(host, new RecordingCollector(), logs: logs, timeProvider: clock, onLog: line =>
+            {
+                if (line.Contains("failed", StringComparison.OrdinalIgnoreCase)) outage.TrySetResult(line);
+            })
+            .RunForPresenceSessionAsync(Session(), "test-token", stopping.Token);
+        try
+        {
+            await betweenSamples.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (peerCancelled)
+            {
+                var report = await outage.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Contains("RpcException/Cancelled", report);
+                Assert.DoesNotContain("private", report);
+            }
+            Assert.False(run.IsCompleted);
+        }
+        finally { await StopAsync(stopping, run); }
+        Assert.Equal(1UL, Assert.Single(gateway.Frames, item => item.Frame.Snapshot is not null).Frame.Sequence);
+        Assert.Equal(peerCancelled ? 1 : 0, logs.Count(line => line.Contains("failed", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal(0, clock.ActiveTimerCount);
     }
 
     [Fact]
@@ -454,6 +500,7 @@ public sealed class AgentGatewayServicesPublisherTests
         public IReadOnlyList<ServiceWatchPolicy> ServicePoliciesBeforeFirstAcknowledgement { get; init; } = [];
         public bool RefreshAfterFirstInventory { get; init; }
         public Task AdmissionGate { get; init; } = Task.CompletedTask;
+        public Task? CancelAfterAcknowledgement { get; init; }
         public TaskCompletionSource SecondMetric { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CompleteInventory { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondCompleteInventory { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -528,6 +575,11 @@ public sealed class AgentGatewayServicesPublisherTests
                         SnapshotAccepted = new TelemetrySnapshotAccepted { AcceptedSequence = ack, AvailableCredits = 1 }
                     });
                     AcknowledgedSequences.Enqueue((connection, ack));
+                    if (CancelAfterAcknowledgement is { } cancel)
+                    {
+                        await cancel.WaitAsync(context.CancellationToken);
+                        throw new RpcException(new Status(StatusCode.Cancelled, "private"));
+                    }
                     if (inventoryCommitted)
                     {
                         CompleteInventory.TrySetResult();

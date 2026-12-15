@@ -16,7 +16,9 @@ internal static class GatewayFailure
 
     public static bool IsOwnerCancellation(Exception failure, CancellationToken owner) =>
         owner.IsCancellationRequested && AllLeaves(failure,
-            leaf => leaf is OperationCanceledException cancelled && cancelled.CancellationToken == owner);
+            leaf => leaf is OperationCanceledException cancelled && cancelled.CancellationToken == owner ||
+                leaf is RpcException { StatusCode: StatusCode.Cancelled, Status.DebugException: OperationCanceledException rpcCancellation }
+                    && rpcCancellation.CancellationToken == owner);
 
     public static string Describe(Exception failure)
     {

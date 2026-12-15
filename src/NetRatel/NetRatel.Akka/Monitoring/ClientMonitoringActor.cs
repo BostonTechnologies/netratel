@@ -65,14 +65,26 @@ public sealed class ClientMonitoringActor : ReceiveActor, IWithTimers
     private async Task<object> ExecuteAsync(IMonitoringClientMessage message, CancellationToken ct)
     {
         if (message.Client != _client) throw new ArgumentException("wrong_monitoring_client");
+        if (message is BeginMonitoringStream begin)
+        {
+            if (begin.Committed
+                ? await _directory.GetCurrentEvidenceAsync(_client, ct) != begin.Fence
+                : !await _store.BeginEvidenceStreamAsync(begin.Fence, ct))
+                return Input(MonitoringInputDisposition.StaleEvidence);
+            // A stream reset already breaks continuity. Avoid a second unfenced
+            // per-series restart write before processing the new registration.
+            var result = await ResetStreamAsync(begin.Fence, ct);
+            if (result.Disposition == MonitoringInputDisposition.Accepted) _loaded = true;
+            return result;
+        }
+        if (message is EndMonitoringStream { Committed: true } closed &&
+            await _directory.GetCurrentEvidenceAsync(_client, ct) is { } current && current != closed.Fence)
+            return Input(MonitoringInputDisposition.StaleEvidence);
         await EnsureLoadedAsync(ct);
         switch (message)
         {
-            case BeginMonitoringStream begin:
-                if (!await _store.BeginEvidenceStreamAsync(begin.Fence, ct)) return Input(MonitoringInputDisposition.StaleEvidence);
-                return await ResetStreamAsync(begin.Fence, ct);
             case EndMonitoringStream end:
-                if (!await _store.EndEvidenceStreamAsync(end.Fence, ct)) return Input(MonitoringInputDisposition.StaleEvidence);
+                if (!end.Committed && !await _store.EndEvidenceStreamAsync(end.Fence, ct)) return Input(MonitoringInputDisposition.StaleEvidence);
                 await RefreshAsync(ct); return Input(MonitoringInputDisposition.Accepted);
             case RecordMonitoringTelemetry telemetry: return await RecordAsync(telemetry.Input, null, ct);
             case RecordMonitoringServices services: return await RecordAsync(null, services.Input, ct);
@@ -108,6 +120,8 @@ public sealed class ClientMonitoringActor : ReceiveActor, IWithTimers
             if (write.Disposition != MonitoringStoreWriteDisposition.Stored) return Input(write.Disposition == MonitoringStoreWriteDisposition.StaleEvidence ? MonitoringInputDisposition.StaleEvidence : MonitoringInputDisposition.PersistenceUnavailable);
             count++;
         }
+        if (await _directory.GetCurrentEvidenceAsync(_client, ct) != fence)
+            return Input(MonitoringInputDisposition.StaleEvidence);
         return new(MonitoringInputDisposition.Accepted, count, 0);
     }
 

@@ -40,13 +40,14 @@ public sealed class AgentCommandGatewayClient(
                 await RunStreamAsync(endpoint, session, accessToken, stoppingToken).ConfigureAwait(false);
                 retryDelay = InitialRetryDelay;
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, stoppingToken))
             {
                 break;
             }
             catch (Exception exception) when (exception is RpcException or HttpRequestException or IOException)
             {
-                log($"Command gateway session failed: {exception.GetType().Name}: {exception.Message}. Retrying in {retryDelay.TotalSeconds:0}s.");
+                session.Diagnostics.Failed(session, "command", exception, stoppingToken.IsCancellationRequested ? null : retryDelay, log);
+                if (stoppingToken.IsCancellationRequested) break;
                 await Task.Delay(retryDelay, stoppingToken).ConfigureAwait(false);
                 retryDelay = TimeSpan.FromSeconds(Math.Min(retryDelay.TotalSeconds * 2, MaximumRetryDelay.TotalSeconds));
             }
@@ -72,6 +73,7 @@ public sealed class AgentCommandGatewayClient(
             }
 
             writer.ValidateAccepted(call.ResponseStream.Current);
+            session.Diagnostics.Recovered(session, "command", log);
             log($"Command gateway admitted. authority={call.ResponseStream.Current.Accepted.CommandAuthority}.");
             ulong lastServerSequence = 0;
             while (await call.ResponseStream.MoveNext(stoppingToken).ConfigureAwait(false))

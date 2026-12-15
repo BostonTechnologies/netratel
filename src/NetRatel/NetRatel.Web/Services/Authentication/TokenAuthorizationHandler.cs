@@ -19,6 +19,7 @@ public sealed class TokenAuthorizationHandler(ILogger<TokenAuthorizationHandler>
                 throw new ReauthRequiredException("No caller credential is available for this API request.");
             }
 
+            request.Headers.Remove(ManagedPolicyProof.Header);
             if (credential.Kind == OperatorApiCredentialKind.LocalSessionCookie)
             {
                 if (string.IsNullOrWhiteSpace(credential.Value))
@@ -46,6 +47,11 @@ public sealed class TokenAuthorizationHandler(ILogger<TokenAuthorizationHandler>
                     ? fileBrowserCredential.Wrap(credential.Value)
                     : credential.Value;
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                if (credential.IsOidcBrowserSession && credential.ManagedPolicyProof is { } proof &&
+                    request.RequestUri?.AbsolutePath is { } path &&
+                    path.StartsWith("/api/v2/tenants/", StringComparison.OrdinalIgnoreCase) &&
+                    path.EndsWith("/remote-support/settings", StringComparison.OrdinalIgnoreCase))
+                    request.Headers.Add(ManagedPolicyProof.Header, proof);
             }
             else
             {

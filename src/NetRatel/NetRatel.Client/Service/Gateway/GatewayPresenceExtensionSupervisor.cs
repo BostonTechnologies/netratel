@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,7 +38,7 @@ internal sealed class GatewayPresenceExtensionSupervisor(Action<string> log, Tim
         catch (OperationCanceledException) when (presenceStoppingToken.IsCancellationRequested)
         {
             // The owner has moved to a new immutable presence fence or is stopping.
-            log($"Gateway presence extension owner was cancelled. {OwnerSummary(session)}");
+            log($"Gateway presence owner stopping. {OwnerSummary(session)}");
         }
         finally
         {
@@ -58,21 +59,20 @@ internal sealed class GatewayPresenceExtensionSupervisor(Action<string> log, Tim
             {
                 await extension.RunAsync(session, session.GetAccessToken(accessToken), presenceStoppingToken).ConfigureAwait(false);
                 if (!presenceStoppingToken.IsCancellationRequested)
-                    log($"Gateway extension '{extension.Name}' ended unexpectedly; the admitted presence session remains active and this capability is unavailable. {OwnerSummary(session)}");
+                    session.Diagnostics.Failed(session, extension.Name, new EndOfStreamException(), null, log);
                 return;
             }
             catch (Exception exception) when (GatewayFailure.IsOwnerCancellation(exception, presenceStoppingToken))
             {
-                log($"Gateway extension '{extension.Name}' stopped with its presence owner. {OwnerSummary(session)}");
                 return;
             }
             catch (Exception exception) when (GatewayReconnectPolicy.IsRecoverable(exception))
             {
                 // Child clients normally own transport recovery. This covers a
                 // classified fault escaping their loop, under the same parent fence.
-                if (presenceStoppingToken.IsCancellationRequested) return;
                 var delay = retry.FailureDelay();
-                log($"Gateway extension '{extension.Name}' transport failed without ending presence: {GatewayFailure.Describe(exception)}; retrying in {delay.TotalSeconds:0.###}s. {OwnerSummary(session)}");
+                session.Diagnostics.Failed(session, extension.Name, exception, presenceStoppingToken.IsCancellationRequested ? null : delay, log);
+                if (presenceStoppingToken.IsCancellationRequested) return;
                 try { await Task.Delay(delay, _timeProvider, presenceStoppingToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (presenceStoppingToken.IsCancellationRequested) { return; }
             }
@@ -80,7 +80,7 @@ internal sealed class GatewayPresenceExtensionSupervisor(Action<string> log, Tim
             {
                 // Programming and unsafe-cleanup faults remain visible rather
                 // than being retried against potentially unfinished operations.
-                log($"Gateway extension '{extension.Name}' failed without ending presence: {GatewayFailure.Describe(exception)}; this capability is unavailable. {OwnerSummary(session)}");
+                session.Diagnostics.Failed(session, extension.Name, exception, null, log);
                 return;
             }
         }

@@ -358,6 +358,54 @@ public sealed class AgentGatewayServiceTests(ITestOutputHelper output)
         (await call.ResponseStream.MoveNext(CancellationToken.None)).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task Heartbeat_and_cleanup_timeout_yield_one_retryable_rpc_without_an_ack_then_reconnect()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var agent = Guid.NewGuid();
+        var router = new RecordingPresenceRouter { Outage = true };
+        using var host = await BuildHostAsync(74, agent, router);
+        using var channel = GrpcChannel.ForAddress("http://localhost",
+            new GrpcChannelOptions { HttpHandler = host.GetTestServer().CreateHandler() });
+        var gateway = new global::NetRatel.AgentGateway.Contracts.V1.AgentGateway.AgentGatewayClient(channel);
+        string? retired = null;
+        foreach (var fail in new[] { true, false })
+        {
+            router.Outage = fail;
+            using var call = gateway.Connect(cancellationToken: ct);
+            await call.RequestStream.WriteAsync(new AgentFrame
+            {
+                ProtocolVersion = "1.0", TenantId = 74, ClientId = agent.ToString("D"),
+                ConnectionId = Guid.NewGuid().ToString("D"), OperationId = Guid.NewGuid().ToString("D"),
+                Hello = new ConnectHello { AgentVersion = "legacy" }
+            });
+            Assert.True(await call.ResponseStream.MoveNext(ct));
+            var hello = call.ResponseStream.Current;
+            Assert.NotEqual(retired, hello.ConnectionId);
+            await call.RequestStream.WriteAsync(new AgentFrame
+            {
+                ProtocolVersion = "1.0", TenantId = 74, ClientId = agent.ToString("D"),
+                ConnectionId = hello.ConnectionId, ConnectionEpoch = hello.ConnectionEpoch,
+                OperationId = Guid.NewGuid().ToString("D"), Sequence = 1, Heartbeat = new PresenceHeartbeat()
+            });
+            if (fail)
+            {
+                var error = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(ct));
+                Assert.Equal(StatusCode.Unavailable, error.StatusCode);
+                Assert.DoesNotContain("synthetic", error.Status.Detail);
+                Assert.Equal("authority_unavailable", router.Ended!.Reason);
+                retired = hello.ConnectionId;
+            }
+            else
+            {
+                Assert.True(await call.ResponseStream.MoveNext(ct));
+                Assert.NotNull(call.ResponseStream.Current.HeartbeatAccepted);
+                await call.RequestStream.CompleteAsync();
+                Assert.False(await call.ResponseStream.MoveNext(ct));
+            }
+        }
+    }
+
     private static async Task<IHost> BuildHostAsync(
         int tenantId,
         Guid agentId,
@@ -479,6 +527,7 @@ public sealed class AgentGatewayServiceTests(ITestOutputHelper output)
 
     private sealed class RecordingPresenceRouter : IClientPresenceRouter
     {
+        public bool Outage { get; set; }
         public StartGatewayPresenceSession? Started { get; private set; }
 
         public RecordGatewayHeartbeat? Heartbeat { get; private set; }
@@ -503,6 +552,7 @@ public sealed class AgentGatewayServiceTests(ITestOutputHelper output)
             CancellationToken cancellationToken)
         {
             Heartbeat = message;
+            if (Outage) throw new global::Akka.Actor.AskTimeoutException("synthetic timeout");
             return Task.FromResult(new PresenceMessageResult(
                 message.Client,
                 message.ConnectionEpoch,
@@ -515,6 +565,7 @@ public sealed class AgentGatewayServiceTests(ITestOutputHelper output)
             CancellationToken cancellationToken)
         {
             Ended = message;
+            if (Outage) throw new global::Akka.Actor.AskTimeoutException("synthetic timeout");
             return Task.FromResult(new PresenceMessageResult(
                 message.Client,
                 message.ConnectionEpoch,
