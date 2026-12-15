@@ -46,7 +46,10 @@ def prepare():
             'Durable real execution/result history was not verified')
     require(bool(str(business.get('executionId', ''))), 'An actual execution identity is missing')
     traceability = os.environ.get('PAIRING_AUTOMATION_TRACEABILITY') == '1'
-    if os.environ.get('PAIRING_AUTHORED_REPORTS') == '1':
+    sensors = 2 if os.environ.get('PAIRING_AUTHORED_REPORTS') == '1' else 0
+    if sensors:
+        for stage in ['scheduledSensorBreach', 'scheduledSensorRecovery', 'scheduledSensorRecurrence']:
+            require(business['stages'].get(stage) == 'passed', 'Missing scheduled evidence for ' + stage)
         require(business['stages'].get('ticketPresentation') == 'passed' and
                 any(row.get('stage') == 'ticketPresentation' and row.get('mode') == 'netratel'
                     for row in business['results']), 'Authored disk delivery and receipt proof missing')
@@ -56,7 +59,7 @@ def prepare():
                 'The actual v2 source/report/relation/search/rendered acceptance is incomplete')
         require(business['stages'].get('ticketPresentation') == 'passed',
                 'The monitoring preview and committed ticket presentation were not verified')
-    require(business.get('incidentCount') == (3 if traceability else 2) and business.get('receiptCount') == (2 if traceability else 1),
+    require(business.get('incidentCount') == sensors + (3 if traceability else 2) and business.get('receiptCount') == sensors + (2 if traceability else 1),
             'The original receiver receipt and its incident plus one self-service failure incident must be retained')
     from native_pair import source_identity
     private_state = read(fixture / 'private-state.json')
@@ -136,6 +139,8 @@ def prepare():
         data['result']['automationTraceability'] = business['automationTraceability']
         data['stages']['ticketPresentation'] = 'passed'
         data['result']['ticketPresentation'] = next(row for row in business['results'] if row['stage'] == 'ticketPresentation')
+    if sensors:
+        data['result']['scheduledSensor'] = [row for row in business['results'] if row['stage'].startswith('scheduledSensor')]
     write(root / 'pending-receipt.json', data)
 
 def finalize():
