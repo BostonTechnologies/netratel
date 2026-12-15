@@ -394,6 +394,12 @@
             <MudNumericField T="int" Label="Max uses" Min="1" @bind-Value="_scriptMaxUses" />
             <MudCheckBox T="bool" Label="Install as Service" @bind-Value="_scriptInstallAsService" />
             <MudCheckBox T="bool" Label="Silent install" @bind-Value="_scriptSilentInstall" />
+            @if (_scriptRuntimeId == "linux-musl-x64")
+            {
+                <MudText Typo="Typo.caption">@(_scriptInstallAsService
+                    ? "Run as root on Alpine x86_64 with OpenRC running. The installer adds missing packages with apk and enables netratel-client at boot."
+                    : "Run on Alpine x86_64 with Bash, Python 3, curl and the client libraries installed. Console mode leaves packages and services unchanged.")</MudText>
+            }
             @if (_endpointPreviewLoading) { <MudText Typo="Typo.caption" role="status">Resolving public endpoints…</MudText> }
             @if (_endpointPreview is not null) { <ClientEndpointSummary Endpoints="_endpointPreview" Label="Endpoint preview" /> }
             @if (!string.IsNullOrWhiteSpace(_endpointPreviewError)) { <MudAlert Severity="Severity.Error">@_endpointPreviewError</MudAlert> }

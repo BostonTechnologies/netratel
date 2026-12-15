@@ -5,6 +5,26 @@ namespace NetRatel.Tests.Client;
 
 public sealed class LinuxUpdaterServiceLauncherTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task OpenRcHandoverOnlyInvokesTheDetachedUpdaterAndFencesAmbiguousFailure(int status)
+    {
+        var calls = new List<string[]>();
+        var start = LinuxUpdaterServiceLauncher.StartOpenRcAsync(TestContext.Current.CancellationToken, (arguments, _) =>
+        {
+            calls.Add(arguments);
+            return Task.FromResult((status, string.Empty));
+        });
+        if (status == 0) await start;
+        else
+        {
+            var error = await Assert.ThrowsAsync<NativeUpdaterLaunchException>(() => start);
+            Assert.False(error.RetrySafe);
+        }
+        Assert.Equal(new[] { "netratel-update", "apply" }, Assert.Single(calls));
+    }
+
     [Fact]
     public async Task SuccessfulHandoverWaitsForJobAcknowledgementWithoutWaitingForTheUpdater()
     {

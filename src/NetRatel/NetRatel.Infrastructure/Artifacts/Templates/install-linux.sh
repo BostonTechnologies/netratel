@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!@@LINUX_SHELL@@
+set -eu
 umask 077
 
 # The renderer supplies complete shell literals, or explicit seed environment inputs.
@@ -16,13 +16,53 @@ SILENT=@@SILENT_INSTALL@@
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 phase() { printf 'Phase: %s\n' "$*"; }
+# Keep the Alpine bootstrap compatible with BusyBox ash. Check the actual
+# host before touching packages, service registration or the client layout.
+OPENRC=false
+case "$(uname -s)/$(uname -m)/$RUNTIME" in
+  Linux/x86_64/linux-musl-x64)
+    [ -f /etc/alpine-release ] && [ -x /lib/ld-musl-x86_64.so.1 ] && [ -x /sbin/apk ] ||
+      fail 'linux-musl-x64 requires Alpine x86_64 with musl. For glibc Linux select linux-x64.'
+    if [ "$SERVICE_MODE" = true ]; then
+      [ "$(id -u)" = 0 ] || fail 'Run the Alpine OpenRC service installer as root.'
+      [ -s /run/openrc/softlevel ] && [ ! -d /run/systemd/system ] && rc-status -r >/dev/null ||
+        fail 'Start Alpine with OpenRC before installing the service, or request a non-service installer.'
+      for command_name in openrc-run rc-service rc-update supervise-daemon start-stop-daemon; do
+        [ -x "/sbin/$command_name" ] || fail "The Alpine openrc package must provide $command_name."
+      done
+      OPENRC=true
+    fi
+    missing=''
+    for package in bash python3 curl coreutils ca-certificates icu-data-full icu-libs krb5 libgcc libssl3 libstdc++ tzdata; do
+      /sbin/apk info -e "$package" >/dev/null || missing="$missing $package"
+    done
+    if [ -n "$missing" ]; then
+      [ "$OPENRC" = true ] || fail "Ask an Alpine administrator to run apk add --no-cache$missing"
+      phase "installing missing Alpine packages:$missing"
+      # Only fixed names from the list above are passed to apk.
+      /sbin/apk add --no-cache $missing
+    fi
+    if [ -z "${BASH_VERSION:-}" ]; then
+      [ -f "$0" ] || fail 'Save the complete Alpine installer to a private file and run it with sh.'
+      exec /bin/bash "$0"
+    fi
+    ;;
+  Linux/x86_64/linux-x64|Linux/aarch64/linux-arm64)
+    case "$(getconf GNU_LIBC_VERSION 2>/dev/null || true)" in
+      glibc\ *) ;;
+      *) fail 'This Linux installer requires glibc. On Alpine x86_64 select linux-musl-x64.' ;;
+    esac
+    ;;
+  *) fail "The selected runtime $RUNTIME does not match this host. Select the correct Linux architecture." ;;
+esac
+set -o pipefail
 if [ "$SERVICE_MODE" = true ] && [ "$EUID" -ne 0 ] && [ "${NetRatel_TEST_ALLOW_NONROOT:-false}" != true ]; then
-  fail 'Run the systemd installer as root, or request a non-service installer.'
+  fail 'Run the Linux service installer as root, or request a non-service installer.'
 fi
 for command_name in curl python3 flock mktemp; do
   command -v "$command_name" >/dev/null || fail "Required command is unavailable: $command_name"
 done
-if [ "$SERVICE_MODE" = true ]; then
+if [ "$SERVICE_MODE" = true ] && [ "$OPENRC" != true ]; then
   for command_name in systemctl timeout journalctl; do
     command -v "$command_name" >/dev/null || fail "Required command is unavailable: $command_name"
   done
@@ -42,6 +82,10 @@ ENABLEMENT_CHANGED=false
 SUCCESS=false
 
 journal_tail() {
+  if [ "$OPENRC" = true ]; then
+    printf '%s\n' 'Check rc-service netratel-client status and the protected logs under /var/lib/netratel/logs.' >&2
+    return
+  fi
   printf '%s\n' 'Recent netratel-client journal (credential lines redacted):' >&2
   journalctl -u netratel-client.service -n 60 --no-pager 2>/dev/null | python3 -c '
 import re, sys
@@ -51,6 +95,19 @@ for line in sys.stdin:
 ' >&2 || true
 }
 owned_service_has_no_process() {
+  if [ "$OPENRC" = true ]; then
+    if [ -e "$CLIENT_UNIT" ]; then
+      local status=0
+      timeout --foreground 10s rc-service netratel-client status >/dev/null 2>&1 || status=$?
+      case "$status" in
+        3) ;;
+        0|32|64) return 1 ;;
+        *) return 2 ;;
+      esac
+    fi
+    [ ! -e /run/netratel-client.pid ] && [ ! -e /run/openrc/options/netratel-client/child_pid ] || return 2
+    return 0
+  fi
   python3 - "$CLIENT_UNIT" <<'PY'
 import os, subprocess, sys
 properties = ('Id', 'LoadState', 'ActiveState', 'SubState', 'MainPID', 'ControlPID', 'ControlGroup', 'FragmentPath')
@@ -96,6 +153,22 @@ if no_process and values['ControlGroup']:
 raise SystemExit(0 if no_process else 1)
 PY
 }
+stop_service() {
+  if [ "$OPENRC" = true ]; then
+    timeout --foreground 60s rc-service netratel-client stop 9>&-
+  else
+    timeout --foreground 60s systemctl stop netratel-client.service
+  fi
+}
+start_service() {
+  if [ "$OPENRC" = true ]; then
+    timeout --foreground 60s rc-service netratel-client start 9>&- &&
+      timeout --foreground 10s rc-service netratel-client status
+  else
+    timeout --foreground 60s systemctl start netratel-client.service &&
+      systemctl is-active --quiet netratel-client.service
+  fi
+}
 restore_file() {
   local destination="$1" name="$2"
   if [ -f "$TXN_DIR/$name" ]; then
@@ -117,7 +190,7 @@ finish() {
         exit "$status"
       fi
       if [ "$process_state" -ne 0 ]; then
-        if ! timeout --foreground 60s systemctl stop netratel-client.service; then
+        if ! stop_service; then
           printf '%s\n' 'Rollback stop returned a failure; checking the owned process state separately.' >&2
         fi
         if ! owned_service_has_no_process; then
@@ -126,7 +199,13 @@ finish() {
         fi
       fi
       # Remove enablement created by this attempt while its unit still exists.
-      if [ "$ENABLEMENT_CHANGED" = true ]; then systemctl disable netratel-client.service || rollback_failed=true; fi
+      if [ "$ENABLEMENT_CHANGED" = true ]; then
+        if [ "$OPENRC" = true ]; then
+          rc-update del netratel-client default || rollback_failed=true
+        else
+          systemctl disable netratel-client.service || rollback_failed=true
+        fi
+      fi
     fi
     if [ "$TARGET_INSTALLED" = true ]; then mv -T -- "$TARGET_DIR" "$TXN_DIR/candidate-package" || rollback_failed=true; fi
     if [ "$TARGET_BACKED_UP" = true ]; then mv -T -- "$TXN_DIR/package" "$TARGET_DIR" || rollback_failed=true; fi
@@ -140,12 +219,12 @@ finish() {
       restore_file "$UPDATE_UNIT" update.service || rollback_failed=true
       restore_file "$LAUNCHER" launcher.sh || rollback_failed=true
       restore_file "$UPDATER" updater.sh || rollback_failed=true
-      systemctl daemon-reload || rollback_failed=true
+      if [ "$OPENRC" != true ]; then systemctl daemon-reload || rollback_failed=true; fi
     fi
     restored=true
   fi
   if [ "$SUCCESS" != true ] && [ "$rollback_failed" = false ] && [ "$SERVICE_STOPPED" = true ] && [ "$SERVICE_WAS_ACTIVE" = true ]; then
-    if ! timeout --foreground 60s systemctl start netratel-client.service || ! systemctl is-active --quiet netratel-client.service; then
+    if ! start_service; then
       rollback_failed=true
       printf '%s\n' 'The previous client service could not be restarted.' >&2
       journal_tail
@@ -334,13 +413,14 @@ def effective_unit(unit, filename):
     return environment, settings, lines, overridden
 
 service = os.environ['SERVICE_MODE'] == 'true'
+openrc = service and os.environ['RUNTIME'] == 'linux-musl-x64'
 for name in ('API_BASE', 'GATEWAY_ENDPOINT', 'TENANT_ID', 'ENROLLMENT_CODE', 'RUNTIME', 'VERSION', 'EXPECTED_SHA', 'VALID_TO'):
     if any(c in os.environ[name] for c in '\r\n\x00'):
         reject('Installer input contains a control character: ' + name)
 semver = r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?'
 if not re.fullmatch(r'[1-9][0-9]*', os.environ['TENANT_ID']) or int(os.environ['TENANT_ID']) > 2147483647:
     reject('Tenant ID is invalid.')
-if os.environ['RUNTIME'] not in ('linux-x64', 'linux-arm64') or (os.environ['VERSION'] != 'latest' and not re.fullmatch(semver, os.environ['VERSION'])):
+if os.environ['RUNTIME'] not in ('linux-x64', 'linux-arm64', 'linux-musl-x64') or (os.environ['VERSION'] != 'latest' and not re.fullmatch(semver, os.environ['VERSION'])):
     reject('The requested Linux runtime or version is invalid.')
 if not os.environ['ENROLLMENT_CODE'].strip() or (os.environ['EXPECTED_SHA'] and not re.fullmatch(r'[0-9a-fA-F]{64}', os.environ['EXPECTED_SHA'])):
     reject('Enrollment input or expected SHA-256 is invalid.')
@@ -361,7 +441,19 @@ state = path(os.environ.get('NetRatel_STATE') or ('/var/lib/netratel/update' if 
 unit_dir = path(os.environ.get('NetRatel_SYSTEMD_UNIT_DIR') or '/etc/systemd/system', 'Systemd unit directory')
 environment, settings, lines = {}, {}, []
 update_environment, update_lines, overrides = {}, [], {}
-if service:
+if openrc:
+    unit_dir = '/etc/init.d'
+    if root != '/opt/netratel/client':
+        reject('OpenRC requires the standard /opt/netratel/client installation root.')
+    for name in ('netratel-client', 'netratel-update'):
+        trusted(unit_dir + '/' + name)
+        if os.path.lexists('/etc/conf.d/' + name):
+            reject('Reconcile existing OpenRC overrides in /etc/conf.d/' + name + ' before installation.')
+    trusted('/etc/runlevels/default', directory=True)
+    trusted('/var/lib/netratel/logs', directory=True)
+    for log in ('service.log', 'updater.log'):
+        trusted('/var/lib/netratel/logs/' + log)
+elif service:
     for name in ('netratel-client.service', 'netratel-update.service'):
         fragment = query(name, 'FragmentPath')
         expected = os.path.join(unit_dir, name)
@@ -390,6 +482,8 @@ if service:
     if update_settings and shlex.split(update_settings.get('ExecStart', '')) != [root + '/updater/netratel-update.sh']:
         reject('The existing updater ExecStart is outside the owned layout.')
 else:
+    if root == '/opt/netratel/client' and os.path.lexists('/etc/init.d/netratel-client'):
+        reject('This package is owned by OpenRC. Request a service repair installer.')
     unit = os.path.join(unit_dir, 'netratel-client.service')
     if os.path.isfile(unit):
         with open(unit, encoding='utf-8') as stream:
@@ -416,6 +510,8 @@ if previous:
     trusted(previous, directory=True)
     for name in ('NetRatel.Client', 'netratel-client-manifest.json', 'clientsettings.json'):
         trusted(previous + '/' + name)
+    if openrc:
+        trusted(previous + '/netratel.enroll.json')
     try:
         with open(previous + '/netratel-client-manifest.json', encoding='utf-8-sig') as stream:
             manifest = json.load(stream)
@@ -446,6 +542,8 @@ request = path(environment.get('NetRatelCLIENT__Client__AutoUpdate__RequestPath'
 if update_environment.get('NetRatel_UPDATE_REQUEST', request) != request:
     reject('The client and updater request paths conflict.')
 ready = path(environment.get('NetRatelCLIENT__Client__AutoUpdate__ReadyPath') or auto_update.get('readypath') or state + '/ready.json', 'Update ready path')
+if openrc and (state != '/var/lib/netratel/update' or request != state + '/request.json' or ready != state + '/ready.json'):
+    reject('OpenRC requires the standard state, request and readiness files under /var/lib/netratel/update.')
 if service and auto_update.get('mode'):
     environment.setdefault('NetRatelCLIENT__Client__AutoUpdate__Mode', auto_update['mode'])
 if request == ready or root == '/' or state == '/' or unit_dir == '/':
@@ -460,7 +558,13 @@ credential = '/var/lib/netratel/agent.dat'
 if not service and not os.access('/var/lib/netratel' if os.path.isdir('/var/lib/netratel') else '/var/lib', os.W_OK):
     credential = home + '/.local/share/netratel/agent.dat'
 trusted(credential)
-if service and os.path.isfile(os.path.join(unit_dir, 'netratel-client.service')):
+if openrc:
+    enabled_path = '/etc/runlevels/default/netratel-client'
+    enabled = os.path.lexists(enabled_path)
+    if enabled and (not os.path.islink(enabled_path) or os.path.realpath(enabled_path) != unit_dir + '/netratel-client'):
+        reject('The OpenRC default runlevel has a conflicting netratel-client entry.')
+    active = False
+elif service and os.path.isfile(os.path.join(unit_dir, 'netratel-client.service')):
     result = subprocess.run(['systemctl', 'is-active', '--quiet', 'netratel-client.service'])
     if result.returncode not in (0, 3):
         reject('The service state could not be verified; no installed files were changed.')
@@ -479,16 +583,20 @@ PY
 read_config() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; print(str(v).lower() if isinstance(v,bool) else v)' "$TMP_DIR/config.json" "$1"; }
 ROOT_DIR=$(read_config root)
 STATE_DIR=$(read_config state)
-SYSTEMD_UNIT_DIR=$(read_config unit_dir)
+UNIT_DIR=$(read_config unit_dir)
 PREVIOUS_LINK=$(read_config link)
 SERVICE_WAS_ACTIVE=$(read_config active)
 SERVICE_WAS_ENABLED=$(read_config enabled)
-CLIENT_UNIT="$SYSTEMD_UNIT_DIR/netratel-client.service"
-UPDATE_UNIT="$SYSTEMD_UNIT_DIR/netratel-update.service"
+CLIENT_UNIT="$UNIT_DIR/netratel-client.service"
+UPDATE_UNIT="$UNIT_DIR/netratel-update.service"
+if [ "$OPENRC" = true ]; then
+  CLIENT_UNIT="$UNIT_DIR/netratel-client"
+  UPDATE_UNIT="$UNIT_DIR/netratel-update"
+fi
 LAUNCHER="$ROOT_DIR/netratel-client-start.sh"
 UPDATER="$ROOT_DIR/updater/netratel-update.sh"
 mkdir -p -- "$ROOT_DIR/versions" "$ROOT_DIR/staging" "$ROOT_DIR/updater" "$STATE_DIR"
-if [ "$SERVICE_MODE" = true ]; then mkdir -p -- "$SYSTEMD_UNIT_DIR"; fi
+if [ "$SERVICE_MODE" = true ]; then mkdir -p -- "$UNIT_DIR"; fi
 exec 9>"$STATE_DIR/update.lock"
 flock -n 9 || { printf '%s\n' 'Another NetRatel installer or updater is running.' >&2; exit 75; }
 python3 - "$TMP_DIR/config.json" <<'PY'
@@ -592,6 +700,8 @@ for name in ('NetRatel.Client',) + (('updater/netratel-update.sh',) if os.enviro
     if not os.path.isfile(filename):
         reject('Artifact is missing the required executable: ' + name)
     os.chmod(filename, 0o755)
+if os.path.isfile(stage + '/netratel-run-as'):
+    os.chmod(stage + '/netratel-run-as', 0o755)
 target = config['root'] + '/versions/' + version
 if os.path.lexists(target):
     if os.path.islink(target) or not os.path.isdir(target) or os.stat(target).st_uid != os.geteuid() or os.stat(target).st_mode & 0o022:
@@ -661,7 +771,19 @@ if effective_gateway:
     set_value(gateway, 'Endpoint', effective_gateway)
 with open(stage + '/clientsettings.json', 'w', encoding='utf-8') as stream:
     json.dump(settings, stream, indent=2)
-if os.environ['SERVICE_MODE'] == 'true' and not os.path.exists(config['credential']):
+needs_enrollment = not os.path.exists(config['credential'])
+if os.environ['SERVICE_MODE'] == 'true' and os.environ['RUNTIME'] == 'linux-musl-x64' and config['previous']:
+    pending = config['previous'] + '/netratel.enroll.json'
+    if os.path.isfile(pending):
+        # Creating the device key can precede the first successful enrollment.
+        # A repair can supply a fresh grant for that same tenant and issuer.
+        with open(pending, encoding='utf-8-sig') as stream:
+            prior = json.load(stream)
+        if (prior.get('schema') != 'netratel.enroll.v1' or prior.get('tenantId') != int(os.environ['TENANT_ID'])
+                or origin(prior.get('issuer')) != origin(os.environ['API_BASE'])):
+            reject('Pending enrollment belongs to another tenant or API. Verify the original deployment.')
+        needs_enrollment = True
+if os.environ['SERVICE_MODE'] == 'true' and needs_enrollment:
     with open(stage + '/netratel.enroll.json', 'w', encoding='utf-8') as stream:
         import datetime
         json.dump(dict(schema='netratel.enroll.v1', tenantId=int(os.environ['TENANT_ID']), enrollmentCode=os.environ['ENROLLMENT_CODE'], issuer=os.environ['API_BASE'], createdAtUtc=datetime.datetime.now(datetime.timezone.utc).isoformat(), validToUtc=os.environ['VALID_TO']), stream)
@@ -670,7 +792,17 @@ elif os.path.exists(stage + '/netratel.enroll.json'):
     os.remove(stage + '/netratel.enroll.json')
 def quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%') + '"'
-if os.environ['SERVICE_MODE'] == 'true':
+if os.environ['SERVICE_MODE'] == 'true' and os.environ['RUNTIME'] == 'linux-musl-x64':
+    # OpenRC evaluates command arguments. Keep dynamic endpoint values in a
+    # quoted launcher and saved settings, never in the init script itself.
+    with open(temporary + '/launcher.sh', 'w', encoding='utf-8') as stream:
+        stream.write('#!/bin/sh\nset -eu\numask 077\n')
+        stream.write('export NetRatel_CLIENT_LOG_DIR=/var/lib/netratel/logs\n')
+        stream.write('export NetRatelCLIENT__Client__ApiBaseUrl=' + shlex.quote(os.environ['API_BASE']) + '\n')
+        if effective_gateway:
+            stream.write('export NetRatelCLIENT__Gateway__Endpoint=' + shlex.quote(effective_gateway) + '\n')
+        stream.write('exec /opt/netratel/client/current/NetRatel.Client --service\n')
+elif os.environ['SERVICE_MODE'] == 'true':
     root = config['root']
     environment = config['environment']
     environment.update({'NetRatelCLIENT__Client__ApiBaseUrl': os.environ['API_BASE'],
@@ -731,7 +863,71 @@ print('Client logs (configured): ' + config['environment'].get('NetRatel_CLIENT_
 PY
 RESOLVED_VERSION=$(cat "$TMP_DIR/version")
 TARGET_DIR="$ROOT_DIR/versions/$RESOLVED_VERSION"
-if [ "$SERVICE_MODE" = true ] && command -v systemd-analyze >/dev/null; then
+if [ "$RUNTIME" = linux-musl-x64 ]; then
+  # Verified release binaries support an offline version probe. Detect a
+  # broken loader or ABI before stopping an existing service.
+  candidate=$(env -u ENROLLMENT_CODE timeout --foreground 60s "$STAGE_DIR/NetRatel.Client" --version 9>&-) ||
+    fail 'The verified Alpine client could not run. Check the musl loader and installed libraries.'
+  case "$candidate" in
+    "$RESOLVED_VERSION"|"$RESOLVED_VERSION"+*) ;;
+    *) fail 'The Alpine executable version does not match the verified release.' ;;
+  esac
+fi
+if [ "$OPENRC" = true ]; then
+  cat > "$TMP_DIR/client.service" <<'OPENRC_CLIENT'
+#!/sbin/openrc-run
+description="NetRatel Client"
+supervisor=supervise-daemon
+command=/opt/netratel/client/netratel-client-start.sh
+directory=/opt/netratel/client/current
+pidfile=/run/netratel-client.pid
+output_log=/var/lib/netratel/logs/service.log
+error_log=/var/lib/netratel/logs/service.log
+umask=0077
+respawn_delay=30
+respawn_max=5
+respawn_period=180
+depend() {
+    after net
+}
+OPENRC_CLIENT
+  cat > "$TMP_DIR/update.service" <<'OPENRC_UPDATE'
+#!/sbin/openrc-run
+description="NetRatel update handover"
+extra_commands="apply"
+command=/opt/netratel/client/updater/netratel-update.sh
+start() {
+    eerror "Only a managed update can launch this helper."
+    return 1
+}
+apply() {
+    # Run independently of the supervised client and release OpenRC's command
+    # lock immediately. The updater takes the same exclusive lock as repairs.
+    start-stop-daemon --start --background --make-pidfile --pidfile /run/netratel-update.pid \
+        --umask 0077 --stdout /var/lib/netratel/logs/updater.log \
+        --stderr /var/lib/netratel/logs/updater.log --exec "$command"
+}
+OPENRC_UPDATE
+  for entry in "$CLIENT_UNIT:client.service" "$UPDATE_UNIT:update.service"; do
+    staged="$TMP_DIR/${entry##*:}"
+    destination=${entry%:*}
+    sh -n "$staged"
+    if [ -e "$destination" ] && ! cmp -s "$destination" "$staged"; then
+      fail "Reconcile the existing OpenRC service $destination before installation. It is not the generated service."
+    fi
+  done
+  sh -n "$TMP_DIR/launcher.sh"
+  if [ -f "$CLIENT_UNIT" ]; then
+    status=0
+    timeout --foreground 10s rc-service netratel-client status >/dev/null 2>&1 || status=$?
+    case "$status" in
+      0) SERVICE_WAS_ACTIVE=true ;;
+      3) ;;
+      *) fail 'Cannot verify the running OpenRC service. Reconcile its state before repair.' ;;
+    esac
+  fi
+  mkdir -p /var/lib/netratel/logs
+elif [ "$SERVICE_MODE" = true ] && command -v systemd-analyze >/dev/null; then
   phase 'validating staged systemd units before stopping the service'
   python3 - "$TMP_DIR" <<'PY'
 import json, os, shutil, subprocess, sys
@@ -788,7 +984,7 @@ if [ "$SERVICE_MODE" = true ]; then
   fi
   if [ "$owned_process_state" -ne 0 ]; then
     SERVICE_STOPPED=true
-    timeout --foreground 60s systemctl stop netratel-client.service || { journal_tail; fail 'The client service did not stop; no installed files were changed.'; }
+    stop_service || { journal_tail; fail 'The client service did not stop; no installed files were changed.'; }
     owned_service_has_no_process || { journal_tail; fail 'The client service could not be verified stopped; no installed files were changed.'; }
   fi
 fi
@@ -806,17 +1002,25 @@ if [ "$SERVICE_MODE" = true ]; then
   chmod 0755 "$LAUNCHER" "$UPDATER"
   cp -- "$TMP_DIR/client.service" "$CLIENT_UNIT"
   cp -- "$TMP_DIR/update.service" "$UPDATE_UNIT"
-  chmod 0644 "$CLIENT_UNIT" "$UPDATE_UNIT"
-  systemctl daemon-reload
+  unset ENROLLMENT_CODE
+  if [ "$OPENRC" = true ]; then
+    chmod 0755 "$CLIENT_UNIT" "$UPDATE_UNIT"
+  else
+    chmod 0644 "$CLIENT_UNIT" "$UPDATE_UNIT"
+    systemctl daemon-reload
+  fi
   if [ "$SERVICE_WAS_ENABLED" != true ]; then
     ENABLEMENT_CHANGED=true
-    systemctl enable netratel-client.service
+    if [ "$OPENRC" = true ]; then
+      rc-update add netratel-client default
+    else
+      systemctl enable netratel-client.service
+    fi
   fi
   # This installer is an explicit owned repair/start transaction. Runtime retry
   # never clears an exhausted service-manager limit.
-  systemctl reset-failed netratel-client.service
-  timeout --foreground 60s systemctl start netratel-client.service
-  systemctl is-active --quiet netratel-client.service || fail 'The installed client service is not active.'
+  if [ "$OPENRC" != true ]; then systemctl reset-failed netratel-client.service; fi
+  start_service
   printf 'Service: root, active. Executable: %s/current/NetRatel.Client\n' "$ROOT_DIR"
   printf '%s\n' 'Installation and local service startup completed. Enrollment and online gateway state remain unverified.'
 else

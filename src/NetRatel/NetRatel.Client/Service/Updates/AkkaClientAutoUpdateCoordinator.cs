@@ -111,7 +111,10 @@ public sealed partial class AkkaClientAutoUpdateCoordinator : IAgentGatewayUpdat
 
     public bool IsEnabled => _enabled ?? (
         string.Equals(_options.AutoUpdate.Mode, "Service", StringComparison.OrdinalIgnoreCase) &&
-        _runtimeId != ClientUpdateVersioning.AlpineRuntimeId &&
+        (_runtimeId != ClientUpdateVersioning.AlpineRuntimeId ||
+            (System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == ClientUpdateVersioning.AlpineRuntimeId &&
+             NativeServiceRecoveryPolicy.IsOwnedService && _stateDirectory == "/var/lib/netratel/update" &&
+             _requestPath == "/var/lib/netratel/update/request.json" && _readyPath == "/var/lib/netratel/update/ready.json")) &&
         (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) &&
         !string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase) &&
         !File.Exists("/.dockerenv"));
@@ -742,8 +745,11 @@ public sealed partial class AkkaClientAutoUpdateCoordinator : IAgentGatewayUpdat
         }
         var attemptId = ReadJson(_requestPath, CoordinatorStateJsonContext.Default.UpdateRequest)?.AttemptId
             ?? throw new InvalidOperationException("The Linux updater request is unavailable.");
-        await LinuxUpdaterServiceLauncher.StartAsync(_options.AutoUpdate.LinuxServiceName, _stateDirectory, attemptId,
-            cancellationToken).ConfigureAwait(false);
+        if (_runtimeId == ClientUpdateVersioning.AlpineRuntimeId)
+            await LinuxUpdaterServiceLauncher.StartOpenRcAsync(cancellationToken).ConfigureAwait(false);
+        else
+            await LinuxUpdaterServiceLauncher.StartAsync(_options.AutoUpdate.LinuxServiceName, _stateDirectory, attemptId,
+                cancellationToken).ConfigureAwait(false);
     }
 
     internal static ProcessStartInfo CreateWindowsUpdaterStartInfo(

@@ -10,7 +10,8 @@ from a completed [GitHub release](https://github.com/BostonTechnologies/netratel
 | CLI | Linux x64 | Archive help/version, local .NET tool installation and scoped API read. | .NET 10; the archive and tool are framework-dependent. |
 | stdio MCP and HTTP bridge | Linux x64 | Packaged protocol initialization, tool listing, configuration failure and scoped API read. | .NET 10; run as a local MCP host process with an explicit profile. |
 | stdio MCP and HTTP bridge | Windows x64 | Packaged protocol and protected Windows launcher checks, including encrypted profile migration. | .NET 10; the protected launcher requires PowerShell 7.4 or later. |
-| Native Client | Linux x64 | Matching-runner build and archive/manifest/sidecar integrity checks. | Self-contained; includes the Linux native PTY helper. |
+| Native Client | Linux x64 (glibc) | Matching-runner build and archive/manifest/sidecar integrity checks. | Self-contained with the Linux native PTY helper. Service installations use systemd. |
+| Native Client | Alpine Linux x64 (musl) | Alpine build and archive, manifest, version and native PTY checks. | Self-contained. See [OpenRC installation and prerequisites](../client/CLIENT.md#fleet-installation-on-alpine-x86-64). |
 | Native Client | Windows x64 | Matching-runner build and archive/manifest/sidecar integrity checks. | Self-contained; use the approved Windows installer or archive. |
 | Native Client | macOS arm64 | Matching-runner build and archive/manifest/sidecar integrity checks. | Self-contained; use the approved macOS installer or archive. |
 

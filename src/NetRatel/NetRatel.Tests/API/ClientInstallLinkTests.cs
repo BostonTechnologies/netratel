@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -160,18 +161,34 @@ public sealed class ClientInstallLinkTests(PostgreSqlPersistenceFixture postgres
         Assert.Equal(created.Script, replay.Script);
     }
 
-    [Fact]
-    public async Task ProtectedGrantFetchDoesNotSpendUsesAndIdempotencyReturnsTheSameCapability()
+    [Theory]
+    [InlineData("linux-x64", false)]
+    [InlineData("linux-musl-x64", true)]
+    public async Task ProtectedGrantFetchDoesNotSpendUsesAndIdempotencyReturnsTheSameCapability(string runtime, bool service)
     {
-        await using var services = BuildServices(Keys);
+        await using var services = BuildServices(Keys, runtime: runtime);
         await using var scope = services.CreateAsyncScope();
         var links = scope.ServiceProvider.GetRequiredService<ClientInstallLinkService>();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-        var request = Request();
+        var request = Request() with { RuntimeId = runtime, InstallAsService = service };
 
         var created = await links.CreateAsync(request, "fixture-admin", TestContext.Current.CancellationToken);
         var replay = await links.CreateAsync(request, "fixture-admin", TestContext.Current.CancellationToken);
         Assert.True(replay.Replay);
+        Assert.Equal(runtime, created.RuntimeId);
+        Assert.Equal(service, created.InstallAsService);
+        Assert.True(created.SilentInstall);
+        Assert.Equal(request.TenantId, created.TenantId);
+        Assert.Equal(request.MaxUses, created.RemainingUses);
+        Assert.Contains($"RUNTIME='{runtime}'", created.Script);
+        Assert.Contains($"EXPECTED_SHA='{created.ArtifactSha256}'", created.Script);
+        Assert.Contains(created.PublicUrl, created.InstallCommand);
+        if (runtime == "linux-musl-x64")
+        {
+            Assert.StartsWith("#!/bin/sh", created.Script);
+            Assert.Contains("wget", created.InstallCommand);
+            Assert.DoesNotContain("bash", created.InstallCommand);
+        }
         Assert.StartsWith("https://netratel.example/clients/install/", created.PublicUrl);
         Assert.Contains("API_BASE='https://netratel.example'", created.Script);
         Assert.Contains("GATEWAY_ENDPOINT='https://netratel.example'", created.Script);
@@ -334,7 +351,7 @@ public sealed class ClientInstallLinkTests(PostgreSqlPersistenceFixture postgres
         builder.Services.AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(_connectionString));
         builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
         builder.Services.AddSingleton<ITenantLookupService>(new FixtureTenantLookup());
-        builder.Services.AddSingleton<IClientArtifactsService>(new FixtureArtifacts(MakeArchive()));
+        builder.Services.AddSingleton<IClientArtifactsService>(new FixtureArtifacts(MakeArchive("linux-x64"), "linux-x64"));
         builder.Services.AddSingleton<IScriptTemplateService, ScriptTemplateService>();
         builder.Services.AddSingleton<IDeploymentBrandingService>(new FixtureBranding("https://netratel.example"));
         builder.Services.AddOptions<ClientInstallationEndpointOptions>().Bind(builder.Configuration.GetSection("ClientArtifacts"));
@@ -444,10 +461,11 @@ public sealed class ClientInstallLinkTests(PostgreSqlPersistenceFixture postgres
         string? siteUrl = "https://netratel.example",
         string? publicApiBase = null,
         string? publicGatewayBase = null,
-        string? brandingGateway = null)
+        string? brandingGateway = null,
+        string runtime = "linux-x64")
     {
-        var archive = MakeArchive();
-        var artifacts = new FixtureArtifacts(archive);
+        var archive = MakeArchive(runtime);
+        var artifacts = new FixtureArtifacts(archive, runtime);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["DataProtection:KeysDirectory"] = keys,
@@ -504,14 +522,15 @@ public sealed class ClientInstallLinkTests(PostgreSqlPersistenceFixture postgres
             throw new NotSupportedException();
     }
 
-    private static byte[] MakeArchive()
+    private static byte[] MakeArchive(string runtime)
     {
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
             var manifest = zip.CreateEntry("netratel-client-manifest.json");
             using (var writer = new StreamWriter(manifest.Open()))
-                writer.Write("{\"schema\":\"netratel.client.manifest.v1\",\"product\":\"NetRatel.Client\",\"version\":\"1.2.3\",\"runtimeId\":\"linux-x64\",\"commitSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"executable\":\"NetRatel.Client\"}");
+                writer.Write(JsonSerializer.Serialize(new { schema = "netratel.client.manifest.v1", product = "NetRatel.Client",
+                    version = "1.2.3", runtimeId = runtime, commitSha = new string('a', 40), executable = "NetRatel.Client" }));
             var executable = zip.CreateEntry("NetRatel.Client");
             using var content = new StreamWriter(executable.Open());
             content.Write("fixture executable");
@@ -565,11 +584,11 @@ public sealed class ClientInstallLinkTests(PostgreSqlPersistenceFixture postgres
         }
     }
 
-    private sealed class FixtureArtifacts(byte[] archive) : IClientArtifactsService
+    private sealed class FixtureArtifacts(byte[] archive, string runtime) : IClientArtifactsService
     {
         private readonly ClientArtifactSummaryDto _summary = new()
         {
-            Rid = "linux-x64", Version = "1.2.3", FileName = "fixture.zip",
+            Rid = runtime, Version = "1.2.3", FileName = "fixture.zip",
             Size = archive.Length,
             Sha256 = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant()
         };

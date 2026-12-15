@@ -43,7 +43,7 @@ public sealed class ScriptTemplateService : IScriptTemplateService
 
     private static void ValidateRuntime(string runtimeId)
     {
-        if (runtimeId is not ("win-x64" or "win-arm64" or "linux-x64" or "osx-x64" or "osx-arm64"))
+        if (runtimeId is not ("win-x64" or "win-arm64" or "linux-x64" or "linux-musl-x64" or "osx-x64" or "osx-arm64"))
             throw new ArgumentException("Unsupported client runtime ID.", nameof(runtimeId));
     }
 
@@ -87,6 +87,7 @@ public sealed class ScriptTemplateService : IScriptTemplateService
                 : Literal(request.ValidToUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)),
             ["INSTALL_AS_SERVICE"] = windows ? request.InstallAsService ? "$true" : "$false" : request.InstallAsService ? "true" : "false",
             ["SILENT_INSTALL"] = windows ? request.SilentInstall ? "$true" : "$false" : request.SilentInstall ? "true" : "false",
+            ["LINUX_SHELL"] = request.RuntimeId == "linux-musl-x64" ? "/bin/sh" : "/usr/bin/env bash",
             ["SEED_INITIALIZE"] = "",
             ["SEED_BEFORE_MUTATION"] = request.IsUpdateSeed && windows ? "Start-NetRatelSeedHandoff" : "",
             ["SEED_SUCCESS"] = request.IsUpdateSeed && windows ? "Set-NetRatelSeedHandoffResult -State 'installed_started'" : "",
