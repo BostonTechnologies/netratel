@@ -1,0 +1,288 @@
+@using NetRatel.Shared.Contracts.RatelDesk
+@using System.Xml.Linq
+@inject IHttpClientFactory ClientFactory
+@inject IJSRuntime JS
+@inject ILogger<IncidentReportDesigner> Logger
+
+<dialog @ref="_dialog" class="report-designer" aria-label="Incident report designer" data-testid="report-designer"
+        data-dismiss-disabled="@(Dirty || _busy ? "true" : null)" @onkeydown:stopPropagation
+        @onkeydown="@(async e => { if (e.Key == "Escape" && Dirty) await RequestCloseAsync(); })">
+    <header class="command">
+        <div class="identity" tabindex="-1" data-flow-dialog-title>
+            <span class="logo"><MudIcon Icon="@Icons.Material.Outlined.Article" Size="Size.Medium" /></span>
+            <div>
+                <h2>Incident report</h2>
+                <span class="muted">@SourceLabel</span>
+            </div>
+        </div>
+        <div class="name">
+            <input aria-label="Report name" value="@_draft.Name" @oninput="e => Edit(_draft with { Name = e.Value?.ToString() ?? string.Empty })"
+                   maxlength="120" disabled="@(ReadOnly || _failedLoad)" />
+            <span class="version">@(_inspect > 0 ? $"Revision {_inspect}" : _summary?.Retired == true ? "Retired" :
+                Dirty ? "Unsaved" : "Draft")</span>
+        </div>
+        <div class="tools">
+            <button type="button" title="Undo" aria-label="Undo" disabled="@(ReadOnly || _undo.Count == 0)" @onclick="() => Travel(_undo, _redo)"><MudIcon Icon="@Icons.Material.Outlined.Undo" /></button>
+            <button type="button" title="Redo" aria-label="Redo" disabled="@(ReadOnly || _redo.Count == 0)" @onclick="() => Travel(_redo, _undo)"><MudIcon Icon="@Icons.Material.Outlined.Redo" /></button>
+            <button type="button" disabled="@(_busy || _failedLoad)" @onclick="() => RunAsync(ValidateAsync)">Validate</button>
+            <button type="button" class="outlined" disabled="@(!CanWrite || !Dirty || _failedLoad)" @onclick="() => SaveAsync(false)">Save draft</button>
+            <button type="button" class="primary" disabled="@(!CanWrite || _failedLoad)" @onclick="() => SaveAsync(true)">Publish</button>
+            <button type="button" title="Close" aria-label="Close designer" disabled="@_busy" @onclick="RequestCloseAsync"><MudIcon Icon="@Icons.Material.Outlined.Close" /></button>
+        </div>
+    </header>
+    <div class="notices">
+        @if (_error is not null || _validation is not null)
+        {
+            <div role="alert" class="issue">@(_error ?? _validation)
+                @if (_failedLoad) { <button type="button" class="outlined" @onclick="() => LoadAsync(0)">Reload</button> }
+            </div>
+        }
+        @if (_discard)
+        {
+            <div class="confirm" role="alert"><strong>Discard unsaved changes?</strong>
+                <button type="button" class="outlined" @onclick="() => _discard = false">Keep editing</button>
+                <button type="button" class="danger" @onclick="CloseAsync">Discard changes</button>
+            </div>
+        }
+        @if (_dependencies is not null)
+        {
+            <div class="confirm" role="alert">
+                <span>Retire this report? Existing Flow pins remain valid.
+                    @if (_dependencies.Length > 0) { <strong>@string.Join(", ", _dependencies)</strong> }
+                    else { <strong>No published Flows use this report.</strong> }
+                </span>
+                <button type="button" class="outlined" @onclick="() => _dependencies = null">Cancel</button>
+                <button type="button" class="danger" disabled="@_busy" @onclick="RetireAsync">Confirm retirement</button>
+            </div>
+        }
+    </div>
+    @if (!_failedLoad)
+    {
+        <div class="workspace" aria-busy="@_busy">
+            <aside class="source" aria-label="Source data">
+                <div class="panel-title">
+                    <h3><MudIcon Icon="@Icons.Material.Outlined.Storage" />Source data</h3>
+                    <span class="muted">@_fields.Count fields</span>
+                </div>
+                <div class="search">
+                    <input type="search" aria-label="Search source fields" placeholder="Search names or paths" @bind="_search" @bind:event="oninput" />
+                    <div class="row">
+                        <label for="report-field-format">Insert format</label>
+                        <select id="report-field-format" @bind="_format">
+                            <option value="">Default</option>
+                            @foreach (var format in AllowedFields.SelectMany(f => f.Formats).Distinct())
+                            {
+                                <option value="@format">@format</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+                <div class="tree">
+                    @if (!Groups.Any()) { <p class="muted">No fields match. Search by path, unit or display name.</p> }
+                    @foreach (var group in Groups)
+                    {
+                        <details open @key="group.Key">
+                            <summary>@group.Key</summary>
+                            @foreach (var field in group)
+                            {
+                                var restricted = field.StaffOnly && (!_staff || _titleTarget);
+                                var unavailable = restricted || ReadOnly;
+                                <button type="button" class="field" data-path="@field.Path" disabled="@unavailable"
+                                        aria-label="@($"Insert {field.Name}")" draggable="@(!unavailable ? "true" : "false")"
+                                        @ondragstart="() => BeginDrag(path: field.Path)" @ondragend="() => BeginDrag()"
+                                        @onclick="() => InsertFieldAsync(field.Path)" title="@(restricted ? "Switch to the staff report to use this field" : "Insert into the selected text or drag to a block")">
+                                    <span class="field-label">
+                                        <strong>@field.Name</strong>
+                                        <small>@field.DataType @field.Unit</small>
+                                    </span>
+                                    <code>@field.Path</code>
+                                    <span class="field-sample">
+                                        <span class="audience @(field.StaffOnly ? "private" : null)">@(field.StaffOnly ? "Staff only" : "Customer")</span>
+                                        <span>@(field.Sample ?? "No sample value")</span>
+                                    </span>
+                                </button>
+                            }
+                        </details>
+                    }
+                </div>
+                <div class="hint">Insert into @(_titleTarget ? "the incident title" : _code ? "HTML at the cursor" : "the selected block") or drag a field. Unsupported formats use the default.</div>
+            </aside>
+            <section class="design" aria-label="Document canvas">
+                <div class="panel-title">
+                    <h3><MudIcon Icon="@Icons.Material.Outlined.Edit" />Report design</h3>
+                    <div class="segmented">
+                        <button type="button" aria-pressed="@(!_code ? "true" : "false")" disabled="@(_parseError is not null)" @onclick="() => _code = false">Visual</button>
+                        <button type="button" aria-pressed="@(_code ? "true" : "false")" @onclick="() => { _code = true; _titleTarget = false; }">HTML</button>
+                    </div>
+                </div>
+                <div class="audience-tabs">
+                    <button type="button" aria-pressed="@(!_staff ? "true" : "false")" @onclick="() => ChooseAudience(false)">Customer message</button>
+                    <button type="button" aria-pressed="@(_staff ? "true" : "false")" @onclick="() => ChooseAudience(true)"><MudIcon Icon="@Icons.Material.Outlined.Lock" />Staff report</button>
+                </div>
+                <label class="subject">Incident title <span>Customer visible</span>
+                    <input value="@Definition.Subject" disabled="@ReadOnly" maxlength="512" @oninput="e => SetSubject(e.Value?.ToString() ?? string.Empty)"
+                           @onfocus="() => _titleTarget = true" data-testid="report-subject" />
+                </label>
+                @if (_code)
+                {
+                    <div class="editor" @onfocusin="() => _titleTarget = false" @ondragover:preventDefault @ondrop:preventDefault @ondrop="() => DropAsync(_index)">
+                        <MonacoTextEditor Value="@Body" ValueChanged="SetBody" Language="html" ReadOnly="@ReadOnly" ShowToolbar="false" Theme="@(_dark ? "vs-dark" : "vs")" />
+                    </div>
+                    <div class="hint">
+                        Type two opening braces for field suggestions. Close tags and use <code>data-if</code> for optional fields.
+                        Switching views preserves HTML. Visual edits normalize XML quoting and spacing.
+                    </div>
+                }
+                else
+                {
+                    <div class="palette" role="group" aria-label="Add a block">
+                        @foreach (var kind in Palette)
+                        {
+                            var reason = Reason(kind);
+                            <button type="button" @key="kind" class="add" data-add="@kind" disabled="@(ReadOnly || reason is not null)"
+                                    title="@(reason ?? $"Insert {kind.ToLowerInvariant()}")"
+                                    draggable="@(!ReadOnly && reason is null ? "true" : "false")"
+                                    @ondragstart="() => BeginDrag(kind: kind)" @ondragend="() => BeginDrag()" @onclick="() => InsertBlock(kind)">
+                                <MudIcon Icon="@Icons.Material.Outlined.Add" />@kind
+                            </button>
+                        }
+                    </div>
+                    <div class="blocks">
+                        @if (_blocks.Length == 0) { <p>Choose a block above to begin.</p> }
+                        @foreach (var (index, block) in _blocks.Index())
+                        {
+                            var active = _index == index && !_titleTarget;
+                            <article class="block @(active ? "selected" : null)" data-block="@index"
+                                     @ondragover:preventDefault @ondrop:preventDefault @ondrop="() => DropAsync(index)">
+                                <div class="block-header">
+                                    <button type="button" class="pick" draggable="@(!ReadOnly ? "true" : "false")" @ondragstart="() => BeginDrag(index)"
+                                            @ondragend="() => BeginDrag()" @onclick="() => SelectBlock(index)" aria-expanded="@(active ? "true" : "false")">
+                                        <MudIcon Icon="@Icons.Material.Outlined.DragIndicator" />
+                                        <span><small>@Label(block)</small><span>@BlockTitle(block)</span></span>
+                                    </button>
+                                    @if (active)
+                                    {
+                                        <div class="tools">
+                                            <button type="button" aria-label="Move up" title="Move up" disabled="@(ReadOnly || index == 0)" @onclick="() => Move(index, index - 1)"><MudIcon Icon="@Icons.Material.Outlined.KeyboardArrowUp" /></button>
+                                            <button type="button" aria-label="Move down" title="Move down" disabled="@(ReadOnly || index == _blocks.Length - 1)" @onclick="() => Move(index, index + 1)"><MudIcon Icon="@Icons.Material.Outlined.KeyboardArrowDown" /></button>
+                                            <button type="button" aria-label="Duplicate block" title="Duplicate block" disabled="@(ReadOnly || block.Attribute("data-history") is not null)" @onclick="() => Insert(new XElement(block))"><MudIcon Icon="@Icons.Material.Outlined.ContentCopy" /></button>
+                                            <button type="button" aria-label="Delete block" title="Delete block" disabled="@ReadOnly" @onclick="() => CommitBlocks(_blocks.Where((_, i) => i != index))"><MudIcon Icon="@Icons.Material.Outlined.DeleteOutline" /></button>
+                                        </div>
+                                    }
+                                </div>
+                                @if (active)
+                                {
+                                    <div class="properties">
+                                        @if (block.Attribute("data-history") is { } rows)
+                                        {
+                                            <label class="row">Maximum readings
+                                                <select disabled="@ReadOnly" value="@rows.Value" @onchange='e => UpdateBlock(b => b.SetAttributeValue("data-history", e.Value))'>
+                                                    @foreach (var size in Enumerable.Range(1, 10)) { <option value="@size">@size</option> }
+                                                </select>
+                                            </label>
+                                        }
+                                        else if (block.Name != "hr")
+                                        {
+                                            <div class="row">
+                                                <div class="tools">
+                                                    <button type="button" aria-label="Bold text" title="Toggle bold" @onclick='() => ToggleStyle("strong")' disabled="@ReadOnly"><MudIcon Icon="@Icons.Material.Outlined.FormatBold" /></button>
+                                                    <button type="button" aria-label="Italic text" title="Toggle italic" @onclick='() => ToggleStyle("em")' disabled="@ReadOnly"><MudIcon Icon="@Icons.Material.Outlined.FormatItalic" /></button>
+                                                </div>
+                                                @if (block.Name == "table" && block.Element("thead") is null)
+                                                {
+                                                    <button type="button" class="outlined" disabled="@ReadOnly" @onclick='() => UpdateBlock(b => (b.Element("tbody") ?? b).Add(Row("Label", "Value")))'>Add row</button>
+                                                }
+                                                else if (block.Name != "table")
+                                                {
+                                                    <select aria-label="Block style" value="@block.Name.LocalName" disabled="@ReadOnly" @onchange="ChangeStyle">
+                                                        <option value="p">Paragraph</option><option value="h2">Heading</option><option value="h3">Subheading</option>
+                                                    </select>
+                                                }
+                                            </div>
+                                            @foreach (var (i, node) in Texts(block).Index())
+                                            {
+                                                var cell = node.Parent?.Name.LocalName;
+                                                <div class="row text-row">
+                                                    <input aria-label="@($"Block text {i + 1}")" data-text="@i" value="@node.Value" disabled="@ReadOnly"
+                                                           @onfocus="() => _textIndex = i" @oninput="e => EditText(i, e.Value?.ToString() ?? string.Empty)" />
+                                                    @if (cell is "td" or "th")
+                                                    {
+                                                        <select aria-label="@($"Column span {i + 1}")" disabled="@ReadOnly" value="@(node.Parent?.Attribute("colspan")?.Value ?? "1")" @onchange='e => SetSpan(i, e.Value?.ToString() ?? "1")'>
+                                                            @foreach (var span in Enumerable.Range(1, 4)) { <option value="@span">@span col</option> }
+                                                        </select>
+                                                    }
+                                                </div>
+                                            }
+                                        }
+                                        <label class="row">Show when
+                                            <select aria-label="Show when field is available" disabled="@ReadOnly" value="@block.Attribute("data-if")?.Value" @onchange="Condition">
+                                                <option value="">Always</option>
+                                                @foreach (var f in AllowedFields) { <option value="@f.Path">@f.Name is available</option> }
+                                            </select>
+                                        </label>
+                                    </div>
+                                }
+                            </article>
+                        }
+                    </div>
+                }
+            </section>
+            <aside class="preview" aria-label="Live preview">
+                <div class="panel-title">
+                    <h3><span class="live"></span>Live preview</h3>
+                    <div class="tools">
+                        <button type="button" class="outlined" aria-label="Toggle plain text" @onclick="() => _plain = !_plain">@(_plain ? "Rendered" : "Plain text")</button>
+                        <button type="button" aria-label="Toggle preview theme" title="Switch light and dark" @onclick="() => _dark = !_dark"><MudIcon Icon="@(_dark ? Icons.Material.Outlined.LightMode : Icons.Material.Outlined.DarkMode)" /></button>
+                    </div>
+                </div>
+                <label class="row sample">Synthetic sample
+                    <select @bind="_sample" @bind:after="Refresh">
+                        @foreach (var sample in IncidentReportRenderer.Samples(SourceKind)) { <option>@sample</option> }
+                    </select>
+                </label>
+                @if (_preview is { } preview)
+                {
+                    <div class="receipt">
+                        <span class="audience @(_staff ? "private" : null)">@(_staff ? "Staff only" : "Customer visible")</span>
+                        <span class="muted">@(QueueName ?? "Main queue")</span>
+                        <h4>@preview.Subject</h4>
+                    </div>
+                    @if (_plain)
+                    {
+                        <pre tabindex="0" class="@(_dark ? "dark" : null)">@(_staff ? preview.StaffText : preview.PrimaryText)</pre>
+                    }
+                    else
+                    {
+                        <iframe sandbox="" title="Incident report sample" referrerpolicy="no-referrer"
+                                srcdoc="@Frame(_staff ? preview.StaffHtml : preview.PrimaryHtml, _dark)"></iframe>
+                    }
+                    @if (preview.Diagnostics.Count > 0)
+                    {
+                        <div class="hint" role="status">@string.Join(" ", preview.Diagnostics)</div>
+                    }
+                }
+                else { <div class="hint">Resolve the validation error to restore the preview.</div> }
+                <div class="hint">Sample evidence only · Schema @Definition.SchemaVersion · No incident sent</div>
+            </aside>
+        </div>
+    }
+    <footer class="library">
+        <div class="tools">
+            @if (_summary is { } summary)
+            {
+                <select aria-label="Inspect report revision" disabled="@(_busy || Dirty)" value="@_inspect" @onchange="InspectAsync">
+                    <option value="0">Current draft</option>
+                    @for (var i = summary.PublishedRevision; i > 0; i--) { <option value="@i">Revision @i</option> }
+                </select>
+                <button type="button" class="danger" disabled="@(ReadOnly || Dirty)" @onclick="ReviewRetirementAsync">Retire</button>
+            }
+            <button type="button" class="outlined" disabled="@(_busy || _failedLoad)" @onclick="Duplicate">Duplicate</button>
+            <button type="button" disabled="@(ReadOnly || _failedLoad)" @onclick="RestoreStarter">Use starter</button>
+        </div>
+        <span class="muted" role="status">@(_busy ? "Working…" : _status ?? (_inspect > 0 ? "Read-only revision. Duplicate to edit." : "Drafts do not change published Flows."))</span>
+        @if (_summary is { Published: not null, Retired: false } published && _inspect == 0)
+        {
+            <button type="button" class="primary" disabled="@(_busy || Dirty)" @onclick="SelectAsync">Use revision @published.PublishedRevision</button>
+        }
+    </footer>
+</dialog>
