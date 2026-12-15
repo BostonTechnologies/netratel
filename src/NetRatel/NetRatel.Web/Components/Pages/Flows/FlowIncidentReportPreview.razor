@@ -59,7 +59,8 @@
             <p>Delivered incidents can link to the authorized source occurrence or execution. This sample has no live source.</p>
         }
         <h3>Additional staff-only report</h3>
-        <iframe @ref="_frame" class="report-frame" title="Read-only internal incident report preview" sandbox="" tabindex="-1" srcdoc="@report.Html"></iframe>
+        <iframe @key="report" @ref="_frame" class="report-frame" title="Read-only internal incident report preview"
+                sandbox="" tabindex="-1" srcdoc="@_fallbackHtml"></iframe>
         <details class="report-text">
             <summary>Staff report plain text</summary>
             <pre tabindex="0">@report.PlainText</pre>
@@ -80,6 +81,7 @@
     private readonly CancellationTokenSource _lifetime = new();
     private bool _loading, _disposed;
     private IncidentTemplatePreview? _report, _bound;
+    private string? _fallbackHtml;
     private ElementReference _frame;
     private IJSObjectReference? _module, _binding;
     private string? _scenario;
@@ -103,6 +105,7 @@
     {
         _loading = true;
         _report = null;
+        _fallbackHtml = null;
         var ct = _lifetime.Token;
         try
         {
@@ -127,20 +130,36 @@
     {
         if (_disposed || _report is not { } report || ReferenceEquals(_bound, report)) return;
         _bound = report;
+        bool IsCurrent() => !_disposed && ReferenceEquals(_report, report);
         try
         {
             _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/automationPreview.js");
-            if (_disposed || _module is null) return;
-            await DisposeBindingAsync(_binding);
-            _binding = null;
-            var binding = await _module.InvokeAsync<IJSObjectReference>("bindReport", _frame, report.Html);
-            if (_disposed) await DisposeBindingAsync(binding);
-            else _binding = binding;
+            if (_module is not null)
+            {
+                if (!IsCurrent()) return;
+                var previous = _binding;
+                _binding = null;
+                await DisposeBindingAsync(previous);
+                if (!IsCurrent()) return;
+                var binding = await _module.InvokeAsync<IJSObjectReference>("bindReport", _frame, report.Html);
+                if (binding is not null)
+                {
+                    if (IsCurrent()) _binding = binding;
+                    else await DisposeBindingAsync(binding);
+                    return;
+                }
+            }
         }
         catch (JSException error)
         {
             Logger.LogDebug(error, "Report theme binding unavailable; using the script-disabled report document.");
         }
+
+        // Two competing srcdoc navigations can leave Chromium displaying the unstyled document.
+        // Only navigate to the original HTML when the themed document could not be installed.
+        if (!IsCurrent()) return;
+        _fallbackHtml = report.Html;
+        StateHasChanged();
     }
 
     private static async ValueTask DisposeBindingAsync(IJSObjectReference? binding)
