@@ -681,8 +681,10 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         using (var reader = new StreamReader(downloaded, Encoding.UTF8))
             Assert.Equal(fetchedScript, await reader.ReadToEndAsync());
         Assert.Equal(1, downloads);
-        await page.GetByRole(AriaRole.Button, new() { Name = "Copy URL" }).ClickAsync();
-        var copyStatus = page.GetByRole(AriaRole.Status).Last;
+        var deploymentDialog = page.GetByLabel("Generate deployment script", new() { Exact = true });
+        await deploymentDialog.GetByRole(AriaRole.Button, new() { Name = "Copy URL", Exact = true }).ClickAsync();
+        // Upload notifications can still be visible while the clipboard callback runs.
+        var copyStatus = deploymentDialog.GetByRole(AriaRole.Status).Filter(new() { HasText = "clipboard" });
         await copyStatus.WaitForAsync();
         Assert.Contains(await copyStatus.InnerTextAsync(), new[]
         {
@@ -694,8 +696,7 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         await page.GetByText("This link has been revoked.", new() { Exact = false }).WaitForAsync();
         Assert.Equal(404, (await anonymous.APIRequest.GetAsync(routedUrl)).Status);
         Assert.Equal(1, downloads);
-        await page.GetByLabel("Generate deployment script")
-            .GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+        await deploymentDialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
     }
 
     private static string InstallLinkPublicOrigin() =>
