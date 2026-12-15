@@ -129,7 +129,7 @@ public sealed partial class ManagedOperationAdmissionTests
                     Assert.NotNull(line); return JsonDocument.Parse(line);
                 }
                 var token = new JwtSecurityToken("https://auth.dev.example", "https://mcp.dev.example/mcp",
-                    [new Claim("sub","owner-1"), new Claim("scope","mcp:read netratel.mcp.write"), new Claim("groups","netratel-operators")],
+                    [new Claim("sub","owner-1"), new Claim("scope","mcp:read netratel.mcp.observe netratel.mcp.write"), new Claim("groups","netratel-operators")],
                     DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow.AddMinutes(5), new SigningCredentials(signing, SecurityAlgorithms.HmacSha256));
                 using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp") { Content = new StringContent(json, Encoding.UTF8, "application/json") };
                 request.Headers.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(token));
@@ -181,12 +181,16 @@ public sealed partial class ManagedOperationAdmissionTests
             Assert.DoesNotContain("Receiver markup", rendered.GetRawText());
             async Task<JsonElement> NativeCall(int id, string operation, object request, bool confirm = false)
             {
-                using var response = await Call(id, "tools/call", new
-                {
-                    name = "netratel_flows", arguments = new { operation, request, confirm }
-                });
+                var mutation = operation is "save_report" or "publish_report";
+                object arguments = mutation ? new { operation, request, confirm } : new { operation, request };
+                using var response = await Call(id, "tools/call", new { name = "netratel_flows", arguments });
                 var payload = response.RootElement.GetProperty("result").GetProperty("structuredContent");
-                Assert.True(payload.GetProperty("success").GetBoolean(), payload.GetRawText());
+                if (mutation && !confirm)
+                {
+                    Assert.False(payload.GetProperty("success").GetBoolean());
+                    Assert.Equal("confirmation_required", payload.GetProperty("status").GetString());
+                }
+                else Assert.True(payload.GetProperty("success").GetBoolean(), payload.GetRawText());
                 return payload.GetProperty("data").Clone();
             }
             var fieldSet = await NativeCall(8, "report_fields", new { tenantId = 7, data = new { sourceKind = "sensor" } });
