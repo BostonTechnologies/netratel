@@ -19,6 +19,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.Tokens;
 using NetRatel.API.Endpoints.Client;
 using NetRatel.Tests.Flows;
+using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Tests.Infrastructure;
 using NetRatel.AgentClient;
 using NetRatel.Mcp.Core;
@@ -41,6 +42,12 @@ public sealed partial class ManagedOperationAdmissionTests
         static void Reports(IServiceCollection services) => RatelDeskConnectorReadinessTests.AddAlertReports(services, 7);
         await using var catalogue = await Scenario.CreateAsync("netratel_flows", "incident_templates", configure: Reports);
         await using var report = await Scenario.CreateAsync("netratel_flows", "preview_incident_template", configure: Reports);
+        var library = new IncidentReportLibrary(scenario.Db, TimeProvider.System);
+        void Native(IServiceCollection services) => services.AddSingleton(library);
+        await using var fields = await Scenario.CreateAsync("netratel_flows", "report_fields", configure: Native);
+        await using var render = await Scenario.CreateAsync("netratel_flows", "preview_report", configure: Native);
+        await using var save = await Scenario.CreateAsync("netratel_flows", "save_report", configure: Native);
+        await using var publish = await Scenario.CreateAsync("netratel_flows", "publish_report", configure: Native);
         var flowId = Guid.NewGuid();
         scenario.Db.FlowDefinitions.Add(new() { Id = flowId, TenantId = 7, Name = "Synthetic protocol flow", Revision = 4,
             Enabled = true, DraftJson = "{\"schemaVersion\":2,\"protectedGraph\":true}" });
@@ -56,6 +63,7 @@ public sealed partial class ManagedOperationAdmissionTests
             var owner = operation switch
             {
                 "alert_template" => starter, "incident_templates" => catalogue, "preview_incident_template" => report,
+                "report_fields" => fields, "preview_report" => render, "save_report" => save, "publish_report" => publish,
                 _ => scenario
             };
             http.User = owner.Http.User; http.RequestServices = owner.Http.RequestServices;
@@ -171,6 +179,32 @@ public sealed partial class ManagedOperationAdmissionTests
             Assert.Equal("HTTP 503", rendered.GetProperty("data").GetProperty("plainText").GetString());
             Assert.False(rendered.GetProperty("data").GetProperty("sendsIncident").GetBoolean());
             Assert.DoesNotContain("Receiver markup", rendered.GetRawText());
+            async Task<JsonElement> NativeCall(int id, string operation, object request, bool confirm = false)
+            {
+                using var response = await Call(id, "tools/call", new
+                {
+                    name = "netratel_flows", arguments = new { operation, request, confirm }
+                });
+                var payload = response.RootElement.GetProperty("result").GetProperty("structuredContent");
+                Assert.True(payload.GetProperty("success").GetBoolean(), payload.GetRawText());
+                return payload.GetProperty("data").Clone();
+            }
+            var fieldSet = await NativeCall(8, "report_fields", new { tenantId = 7, data = new { sourceKind = "sensor" } });
+            var definition = fieldSet.GetProperty("starter");
+            var example = await NativeCall(9, "preview_report", new { tenantId = 7, data = new { definition, sample = "HTTP 503" } });
+            Assert.Contains("503", example.GetProperty("primaryText").GetString());
+            var create = new { tenantId = 7, data = new { id = (Guid?)null, name = "Storefront", expectedVersion = 0, definition } };
+            var reviewed = await NativeCall(10, "save_report", create);
+            Assert.True(reviewed.GetProperty("requiresConfirm").GetBoolean());
+            Assert.Empty(await library.ListAsync(7, default));
+            var saved = (await NativeCall(11, "save_report", create, true)).GetProperty("summary");
+            var frozen = await NativeCall(12, "publish_report", new
+            {
+                tenantId = 7, reportId = saved.GetProperty("id").GetGuid(),
+                data = new { expectedVersion = saved.GetProperty("version").GetInt64() }
+            }, true);
+            Assert.Equal("netratel", frozen.GetProperty("summary").GetProperty("published").GetProperty("mode").GetString());
+            Assert.Empty(scenario.Db.FlowActions);
             var target = new { tenantId = 7, flowId, data = new { expectedRevision = 4 } };
             using var preview = await Call(3,"tools/call",new { name = "netratel_flows", arguments = new { operation = "delete", request = target, confirm = false } });
             Assert.True(preview.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("data").GetProperty("requiresConfirm").GetBoolean());

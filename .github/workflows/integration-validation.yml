@@ -295,6 +295,18 @@ jobs:
                   raise SystemExit(f"Missing passed protocol environment case: {environment}/{instance}")
           print("Both Development/dev and Production/prod protocol cases executed and passed.")
           PY
+      - name: Exercise sensor authorization and Flow report contracts on HTTP and stdio
+        if: inputs.suite == 'mcp-campaign'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj \
+            --configuration Release --no-build --no-restore --max-parallel-test-modules 1 \
+            --filter-method NetRatel.Tests.Mcp.ReviewedMcpAccessProtocolTests.Native_sensors_keep_polling_after_disconnect_and_expose_revocation \
+              NetRatel.Tests.API.ManagedOperationAdmissionTests.Real_stdio_and_http_protocol_delete_preview_and_confirmation_reach_the_shared_backend \
+            --minimum-expected-tests 4 --results-directory TestResults/mcp-campaign \
+            --report-trx --report-trx-filename sensors-and-reports.trx
+          python3 tools/ci/verify-mtp-trx.py TestResults/mcp-campaign/sensors-and-reports.trx --expected-executed 4
       - name: Run supported bridge streaming and recovery contract
         if: inputs.suite == 'mcp-campaign'
         shell: bash
@@ -808,6 +820,16 @@ jobs:
           python3 tools/ci/probe-windows-stdio-archive.py --artifacts artifacts --source . \
             --work-root "$RUNNER_TEMP/windows-stdio-protocol" --evidence TestResults/windows-mcp-protocol \
             --version "$VERSION" --source-revision "$PublicSourceRevision"
+      - name: Check Windows computer-use contracts without an enrolled interactive session
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test --project src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj \
+            --filter-class NetRatel.Tests.Client.ComputerUseProviderTests NetRatel.Tests.Client.AgentComputerUseDispatcherTests \
+              NetRatel.Tests.API.ComputerUseOperatorEndpointTests NetRatel.Tests.API.AgentComputerUseGatewayTests \
+              NetRatel.Tests.Mcp.ComputerUseMcpTests --minimum-expected-tests 5 \
+            --results-directory TestResults --report-trx --report-trx-filename windows-computer-use-contracts.trx
+          python3 tools/ci/verify-mtp-trx.py TestResults/windows-computer-use-contracts.trx
       - name: Retain sanitized Windows branch receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -815,6 +837,7 @@ jobs:
           name: windows-mcp-branch-smoke
           path: |
             TestResults/windows-mcp-smoke.json
+            TestResults/windows-computer-use-contracts.trx
             TestResults/windows-mcp-protocol
           if-no-files-found: warn
           retention-days: 14
