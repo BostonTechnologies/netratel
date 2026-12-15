@@ -58,12 +58,12 @@ public sealed class SensorMcpPolicyTests
         using var host = new HostBuilder().UseEnvironment(Environments.Production).Build();
         var clock = new ScheduleClock();
         var directory = new DirectoryOptions();
-        var gateway = new McpOperatorDelegationOptions { Enabled = true, ServicePrincipal = Service };
+        var delegationOptions = new McpOperatorDelegationOptions { Enabled = true, ServicePrincipal = Service };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
         configuration["Integration:HttpMcp:PublicResourceUri"] = Resource;
         var sensorPolicy = new SensorMcpPolicy(policies, new IntegrationCredentialService(identities),
             new ApplicationPrincipalResolver(identities), host.Services.GetRequiredService<IHostEnvironment>(),
-            new McpRecurringOAuthAuthority(db, clock), directory, clock, gateway, configuration);
+            new McpRecurringOAuthAuthority(db, clock), directory, clock, delegationOptions, configuration);
         var identity = new McpOperatorDelegationIdentity(Subject, Client, Client, [Group], ["Operator"], ["netratel.mcp.write"])
         {
             ExternalIssuer = Issuer, ExternalIssuedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1),
@@ -98,9 +98,9 @@ public sealed class SensorMcpPolicyTests
         clock.Now = clock.Now.AddMinutes(10);
         await sensorPolicy.RequireCurrentAsync(saved, 11, ct);
         await DeniedAsync("sensor_delegated_schedule_policy_required", 12);
-        gateway.Enabled = false;
+        delegationOptions.Enabled = false;
         await DeniedAsync("sensor_delegated_schedule_policy_required");
-        gateway.Enabled = true;
+        delegationOptions.Enabled = true;
         configuration["Integration:HttpMcp:PublicResourceUri"] = "https://other.example.test/mcp";
         await DeniedAsync("sensor_delegated_schedule_policy_required");
         configuration["Integration:HttpMcp:PublicResourceUri"] = Resource;

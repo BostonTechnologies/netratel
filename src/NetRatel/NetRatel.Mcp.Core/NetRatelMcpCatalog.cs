@@ -590,7 +590,7 @@ public static class NetRatelMcpCatalog
 
     private static NetRatelMcpToolDescriptor RemoteSupport() => new(
         "netratel_remote_support_v2",
-        "Read authorized Client presence by tenantId and agentId. The retired V2 capabilities, inventory and refresh_inventory operations return upgrade required on current APIs. For independently authorized Windows Computer Use, use netratel_computer_use discover.",
+        "Read authorized Client presence by tenantId and agentId. The retired V2 capabilities, inventory and refresh_inventory operations return upgrade required on current APIs. For independently authorized Windows Computer Use, use netratel_computer_use discover. The legacy refresh_inventory mutation requires confirm: true. Available over HTTP and stdio. Set operation and supply only the matching closed request schema.",
         NetRatelMcpOperationSafety.OperatorMutation, true,
         new[] { "presence", "capabilities", "inventory", "refresh_inventory" }.Select(operation =>
             new NetRatelMcpOperationDescriptor(operation,

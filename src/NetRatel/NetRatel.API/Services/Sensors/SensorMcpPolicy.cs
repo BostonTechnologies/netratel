@@ -16,7 +16,7 @@ namespace NetRatel.API.Services.Sensors;
 public sealed class SensorMcpPolicy(IMcpOperatorAuthorization policies, IIntegrationCredentialCurrentVerifier credentials,
     IApplicationPrincipalResolver principals, IHostEnvironment environment, McpRecurringOAuthAuthority ingress,
     IOptionsMonitor<SensorRuntimeOptions> options, TimeProvider clock,
-    McpOperatorDelegationOptions gateway, IConfiguration configuration)
+    McpOperatorDelegationOptions delegationOptions, IConfiguration configuration)
 {
     private const string Tool = "netratel_sensors";
     private sealed record Binding(McpOperatorEnvironment Environment, int TenantId, string Subject, string? ClientId,
@@ -136,7 +136,7 @@ public sealed class SensorMcpPolicy(IMcpOperatorAuthorization policies, IIntegra
             string.IsNullOrWhiteSpace(binding.ServicePrincipal) || binding.TenantId != tenantId || binding.PolicyId == Guid.Empty || binding.PolicyVersion <= 0 ||
             !McpOperatorRuntimeEnvironment.TryResolve(environment, out var runtime, out var instance) ||
             binding.Environment != runtime || binding.Instance != instance ||
-            (!binding.Direct && (!gateway.Enabled || gateway.ServicePrincipal != binding.ServicePrincipal ||
+            (!binding.Direct && (!delegationOptions.Enabled || delegationOptions.ServicePrincipal != binding.ServicePrincipal ||
                 !McpResourceUri.TryNormalize(binding.Resource, out _) ||
                 configuration["Integration:HttpMcp:PublicResourceUri"] is { Length: > 0 } resource &&
                     !McpResourceUri.Equivalent(resource, binding.Resource))) ||
