@@ -10,3 +10,4 @@ Evidence files retain the measurements and publication checks they record. They 
 - [Monitoring workspace acceptance](monitoring-workspace-acceptance.md)
 - [API reference verification](api-reference-taxonomy/README.md)
 - [System connection and job run browser evidence](operator-workspaces/README.md)
+- [Incident report designer and rendered examples](incident-reports/README.md)
