@@ -38,7 +38,9 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
 
         var transferred = await store.RebindAsync(11, sensor.SensorId, resumed.Revision, editor, false, ct);
         var (_, owner, flow) = await store.GetBindingsAsync(11, sensor.SensorId, ct);
-        Assert.Equal(editor, owner);
+        Assert.Equal((editor.PrincipalId, editor.IntegrationCredentialId), (owner.PrincipalId, owner.IntegrationCredentialId));
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(editor.DelegatedPolicyJson!),
+            JsonSerializer.Deserialize<JsonElement>(owner.DelegatedPolicyJson!)));
         Assert.Equal(Operator, flow);
         var replay = await Assert.ThrowsAsync<SensorStoreException>(() =>
             store.RebindAsync(11, sensor.SensorId, resumed.Revision, editor, true, ct));
