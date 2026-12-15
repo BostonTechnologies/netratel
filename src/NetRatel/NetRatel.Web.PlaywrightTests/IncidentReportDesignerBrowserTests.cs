@@ -43,7 +43,8 @@ public sealed class IncidentReportDesignerBrowserTests(ClientsManagementBrowserF
 
         try
         {
-            await page.GotoAsync($"{fixture.BaseAddress}/flows?tenantId=17&draftId={original.Id:D}&nodeId={action.Id:D}");
+            var url = $"{fixture.BaseAddress}/flows?tenantId=17&draftId={original.Id:D}&nodeId={action.Id:D}";
+            await page.GotoAsync(url);
             await page.GetByLabel("Report format").SelectOptionAsync("netratel");
             await page.GetByTestId("native-report-create").ClickAsync();
             await Assertions.Expect(preview).ToContainTextAsync("4 GiB");
@@ -117,6 +118,34 @@ public sealed class IncidentReportDesignerBrowserTests(ClientsManagementBrowserF
             await Button("Use revision 1").ClickAsync();
             await Assertions.Expect(designer).ToBeHiddenAsync();
             await Assertions.Expect(page.GetByText("Storefront availability · revision 1")).ToBeVisibleAsync();
+            // Start another editor session in dark mode and reuse the saved report from the library.
+            Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
+            await page.CloseAsync();
+            page = await context.NewPageAsync();
+            page.PageError += (_, error) => errors.Add(error);
+            designer = page.GetByTestId("report-designer");
+            preview = designer.FrameLocator("iframe").Locator("body");
+            await page.SetViewportSizeAsync(1366, 900);
+            await page.AddInitScriptAsync("if (window === window.top) localStorage.setItem('netratel.theme.preference', 'dark');");
+            await page.GotoAsync(url);
+            await page.Locator("html[data-netratel-theme='dark']").WaitForAsync();
+            await page.GetByLabel("Report format").SelectOptionAsync("netratel");
+            await page.GetByLabel("Alert source", new() { Exact = true }).SelectOptionAsync("sensor");
+            await page.GetByTestId("native-report-manage").ClickAsync();
+            await page.GetByTestId("native-report-library").GetByText("Storefront availability").ClickAsync();
+            await Assertions.Expect(preview).ToContainTextAsync("Follow the response checklist.");
+            await Button("Toggle preview theme").ClickAsync();
+            await Button("Paragraph").ClickAsync();
+            await designer.GetByLabel("Search source fields").FillAsync("Poll interval");
+            await Button("Insert Poll interval").DragToAsync(designer.Locator("article.selected"));
+            await Assertions.Expect(preview.Locator("p").Filter(new() { HasTextRegex = new("^60$") })).ToHaveCountAsync(1);
+            await designer.GetByLabel("Search source fields").ClearAsync();
+            await Button("Staff report").ClickAsync();
+            await Assertions.Expect(preview).ToContainTextAsync("UnexpectedStatus");
+            await Capture("dark");
+            await Button("Close designer").ClickAsync();
+            await Button("Discard changes").ClickAsync();
+            await Assertions.Expect(designer).ToBeHiddenAsync();
             Assert.Equal(0, fixture.FlowsData.PublishCalls);
             Assert.Equal(0, fixture.FlowsData.DryRunCalls);
             Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
