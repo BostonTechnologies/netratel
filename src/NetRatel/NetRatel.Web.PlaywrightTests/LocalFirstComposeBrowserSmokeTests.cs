@@ -1428,8 +1428,15 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         const string changedPassword = "browser tenant administrator changed passphrase";
 
         await page.GotoAsync(new Uri(webUrl, "admin/access").ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
-        await page.GetByTestId("create-local-user").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.GetByTestId("access-administration-client-ready").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Attached });
+        // Create the pending membership in the tenant that will own the assignment.
+        await page.GetByRole(AriaRole.Combobox, new() { Name = "Manage tenant", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Browser smoke tenant", Exact = true }).ClickAsync();
+        await page.Locator("[data-testid='access-administration-client-ready'][data-scope-name='Browser smoke tenant']")
+            .WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Attached });
+        var createUser = page.GetByTestId("access-users-tabs").GetByRole(AriaRole.Tab, new() { Name = "Create user", Exact = true });
+        await createUser.ClickAsync();
+        await page.GetByTestId("create-local-user").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.GetByTestId("local-user-display-name").FillAsync("Browser local tenant administrator");
         await page.GetByTestId("local-user-display-name").PressAsync("Tab");
         await page.GetByTestId("local-user-email").FillAsync(tenantAdministratorEmail);
@@ -1441,25 +1448,27 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         var tenantAdministratorActivationToken = await page.GetByTestId("local-user-activation-token").InputValueAsync();
         Assert.False(string.IsNullOrWhiteSpace(tenantAdministratorActivationToken));
 
-        await page.GetByRole(AriaRole.Combobox, new PageGetByRoleOptions { Name = "Manage tenant", Exact = true }).ClickAsync();
-        await page.GetByRole(AriaRole.Option, new PageGetByRoleOptions { Name = "Browser smoke tenant", Exact = true }).ClickAsync();
-        // MudSelect can finish the browser click before its server callback
-        // clears the old selection. Wait for the server-applied scope before
-        // clicking a user, or that callback can clear the new selection.
-        await page.Locator("[data-testid='access-administration-client-ready'][data-scope-name='Browser smoke tenant']")
-            .WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Attached });
-        var localTenantAdministrator = page.GetByText("Browser local tenant administrator", new PageGetByTextOptions { Exact = true });
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Assignments", Exact = true }).ClickAsync();
+        var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
+        await assignments.GetByRole(AriaRole.Tab, new() { Name = "Local accounts", Exact = true }).ClickAsync();
+        var localTenantAdministrator = assignments.GetByTestId("assignment-directory")
+            .GetByText("Browser local tenant administrator", new() { Exact = true });
         await localTenantAdministrator.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await localTenantAdministrator.ClickAsync();
         await page.GetByTestId("access-assignment-scope").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         Assert.Equal("Browser smoke tenant", await page.GetByTestId("access-assignment-scope").InnerTextAsync());
-        await page.GetByRole(AriaRole.Combobox, new PageGetByRoleOptions { Name = "Role", Exact = true }).ClickAsync();
+        await assignments.GetByLabel("Find a role", new() { Exact = true }).FillAsync("TenantAdministrator");
         await page.GetByRole(AriaRole.Option, new PageGetByRoleOptions { Name = "TenantAdministrator", Exact = true }).ClickAsync();
         await page.GetByTestId("access-add-assignment").ClickAsync();
+        var review = page.GetByRole(AriaRole.Dialog);
+        await Assertions.Expect(review.GetByText("TenantAdministrator", new() { Exact = true })).ToBeVisibleAsync();
+        await review.GetByRole(AriaRole.Button, new() { Name = "Assign role", Exact = true }).ClickAsync();
         var assignmentScope = page.Locator("[data-testid^='access-assignment-scope-assignment-']");
         await assignmentScope.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         Assert.Equal("Browser smoke tenant", await assignmentScope.InnerTextAsync());
 
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Users", Exact = true }).ClickAsync();
+        await createUser.ClickAsync();
         await page.GetByTestId("local-user-display-name").FillAsync("Browser local user without a role");
         await page.GetByTestId("local-user-display-name").PressAsync("Tab");
         await page.GetByTestId("local-user-email").FillAsync(unprivilegedEmail);
