@@ -5,6 +5,24 @@ using NetRatel.Shared.Sensors;
 
 namespace NetRatel.API.Services.Sensors;
 
+/// <summary>Operator-controlled directory projection. No token or secret is stored on a sensor.</summary>
+public sealed class SensorOidcEntitlement
+{
+    public int TenantId { get; init; }
+    public string Issuer { get; init; } = "";
+    public string Subject { get; init; } = "";
+    public string? ClientId { get; init; }
+    public string? AuthorizedParty { get; init; }
+    public string Resource { get; init; } = "";
+    public string Instance { get; init; } = "";
+    public string ServicePrincipal { get; init; } = "";
+    public string[] Groups { get; init; } = [];
+    public string[] Roles { get; init; } = [];
+    public string[] Scopes { get; init; } = [];
+    public DateTimeOffset IssuedAtUtc { get; init; }
+    public DateTimeOffset ExpiresAtUtc { get; init; }
+}
+
 public sealed class SensorRuntimeOptions
 {
     public const string SectionName = "Sensors";
@@ -17,6 +35,7 @@ public sealed class SensorRuntimeOptions
     public string[] ProtectedNetworks { get; init; } = [];
     public bool EnablePublicDnsResolverPresets { get; init; } = true;
     public string[] PrivateDnsSuffixes { get; init; } = [];
+    public SensorOidcEntitlement[] OidcEntitlements { get; init; } = [];
     public Dictionary<int, int> TenantRetentionDays { get; init; } = [];
 
     internal static string NormalizeDnsSuffix(string suffix) =>

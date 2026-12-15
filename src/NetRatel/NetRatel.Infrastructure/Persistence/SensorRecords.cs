@@ -18,6 +18,8 @@ public sealed class SensorDefinitionRecord
     public string SettingsJson { get; set; } = "";
     public string PrincipalId { get; set; } = "";
     public string? IntegrationCredentialId { get; set; }
+    public string? FlowPrincipalId { get; set; }
+    public string? FlowCredentialId { get; set; }
     public string? DelegatedPolicyJson { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }

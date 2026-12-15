@@ -4,17 +4,23 @@ namespace NetRatel.Shared.Sensors;
 
 public static class SensorResultValidation
 {
+    public static SensorFailure? MonitoringFault(SensorProbeResult? result) =>
+        result is { Outcome: SensorOutcome.Unknown, Failure: SensorFailure.ExecutorUnavailable or SensorFailure.Unsupported or
+            SensorFailure.PolicyDenied or SensorFailure.CredentialUnavailable or SensorFailure.ExecutorPermissionDenied or
+            SensorFailure.ExecutionIdentityUnavailable or SensorFailure.ExecutionPermissionDenied or SensorFailure.DelegatedPolicyDenied or
+            SensorFailure.ExecutionCredentialUnavailable or SensorFailure.DestinationDenied } ? result.Failure : null;
+
     public static bool Valid(SensorKind kind, SensorProbeResult result)
     {
         if (result?.Measurements is not { } values || !Enum.IsDefined(result.Outcome) || !Enum.IsDefined(result.Failure))
             return false;
         if (result.Outcome == SensorOutcome.Unknown)
             return result.Failure is >= SensorFailure.ExecutorUnavailable and <= SensorFailure.Overloaded or
-                SensorFailure.Cancelled or SensorFailure.ExecutorPermissionDenied &&
+                SensorFailure.Cancelled or >= SensorFailure.ExecutorPermissionDenied &&
                 values == new SensorMeasurements();
         if ((result.Outcome == SensorOutcome.Up) != (result.Failure == SensorFailure.None) ||
             result.Outcome == SensorOutcome.Down && result.Failure is < SensorFailure.NameNotFound or
-                SensorFailure.Cancelled or SensorFailure.ExecutorPermissionDenied)
+                SensorFailure.Cancelled or >= SensorFailure.ExecutorPermissionDenied)
             return false;
         return ValidDuration(values.TotalMilliseconds) &&
             OnlyHttp(kind, values) &&

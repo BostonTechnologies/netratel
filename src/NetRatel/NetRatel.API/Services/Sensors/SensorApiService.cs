@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Claims;
 using NetRatel.Application.Monitoring;
+using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Sensors;
@@ -91,14 +92,25 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
     {
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
         var validated = await admission.AuthorizeDefinitionAsync(actor, tenantId, settings, ct).ConfigureAwait(false);
-        return await store.CreateAsync(tenantId, validated, admission.Identity(actor), ct).ConfigureAwait(false);
+        var owner = admission.Identity(actor);
+        if (validated.Enabled)
+            await admission.PreflightAsync(owner, owner, tenantId, validated, ct).ConfigureAwait(false);
+        return await store.CreateAsync(tenantId, validated, owner, ct).ConfigureAwait(false);
     }
 
     public async Task<SensorDefinition> UpdateAsync(int tenantId, Guid sensorId, SensorWrite write, ClaimsPrincipal actor, CancellationToken ct)
     {
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
         var validated = await admission.AuthorizeDefinitionAsync(actor, tenantId, write.Settings, ct).ConfigureAwait(false);
-        return await store.UpdateAsync(tenantId, sensorId, write with { Settings = validated }, admission.Identity(actor), ct)
+        var (definition, execution, flow) = await store.GetBindingsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        RequireRevision(definition, write.ExpectedRevision);
+        var editor = admission.Identity(actor);
+        // Editing another operator's check must not repurpose their execution grant.
+        if (!SameProbe(definition.Settings, validated) && !SensorMcpPolicy.SameExecutionIdentity(execution, editor))
+            throw new SensorAdmissionException("sensor_probe_change_requires_rebind");
+        if (validated.Enabled)
+            await admission.PreflightAsync(execution, flow, tenantId, validated, ct).ConfigureAwait(false);
+        return await store.UpdateAsync(tenantId, sensorId, write with { Settings = validated }, editor, ct)
             .ConfigureAwait(false);
     }
 
@@ -108,10 +120,68 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
         if (enabled)
         {
-            var definition = await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
-            await admission.AuthorizeDefinitionAsync(actor, tenantId, definition.Settings with { Enabled = true }, ct).ConfigureAwait(false);
+            var (definition, execution, flow) = await store.GetBindingsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+            RequireRevision(definition, revision);
+            var settings = await admission.AuthorizeDefinitionAsync(actor, tenantId, definition.Settings with { Enabled = true }, ct)
+                .ConfigureAwait(false);
+            await admission.PreflightAsync(execution, flow, tenantId, settings, ct).ConfigureAwait(false);
         }
         return await store.SetEnabledAsync(tenantId, sensorId, revision, enabled, admission.Identity(actor), ct).ConfigureAwait(false);
+    }
+
+    private static void RequireRevision(SensorDefinition definition, long revision)
+    {
+        if (definition.Revision != revision)
+            throw new SensorStoreException(SensorStoreFailure.Conflict, "sensor_revision_conflict");
+    }
+
+    private static bool SameAccount(SensorAuthority first, SensorAuthority second) =>
+        first.PrincipalId == second.PrincipalId && first.IntegrationCredentialId == second.IntegrationCredentialId;
+
+    private static bool SameProbe(SensorSettings original, SensorSettings proposed)
+    {
+        if (original.Source != proposed.Source) return false;
+        if (original.Target is HttpSensorTarget left && proposed.Target is HttpSensorTarget right)
+            return left with { Headers = [], MinimumStatus = right.MinimumStatus, MaximumStatus = right.MaximumStatus,
+                Assertion = right.Assertion } == right with { Headers = [] } && left.Headers.SequenceEqual(right.Headers);
+        if (original.Target is DnsSensorTarget dns && proposed.Target is DnsSensorTarget updated)
+            return dns with { ExpectedValue = updated.ExpectedValue } == updated;
+        return original.Target == proposed.Target;
+    }
+
+    public async Task<SensorAuthorityStatus> InspectAuthorityAsync(int tenantId, Guid sensorId, ClaimsPrincipal actor,
+        CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        await admission.RequireSensorReadAsync(actor, tenantId, NetRatelPermissions.SensorRead, sensorId, ct).ConfigureAwait(false);
+        var (definition, execution, flow) = await store.GetBindingsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        string? reason = null;
+        try
+        {
+            await admission.InspectAsync(execution, flow, tenantId, definition.Settings, ct).ConfigureAwait(false);
+        }
+        catch (SensorAdmissionException error) { reason = error.Code; }
+        catch (SensorValidationException error) { reason = error.Code; }
+        catch (SecretProviderException) { reason = "sensor_credential_unavailable"; }
+        return new(sensorId, definition.Revision, definition.Settings.Enabled, execution.DelegatedPolicyJson is not null,
+            execution.IntegrationCredentialId is not null, SameAccount(execution, admission.Identity(actor)),
+            !SameAccount(execution, flow), reason is null, reason);
+    }
+
+    public async Task<SensorDefinition> RebindAuthorityAsync(int tenantId, Guid sensorId, SensorRebindRequest request,
+        ClaimsPrincipal actor, CancellationToken ct)
+    {
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRead, ct).ConfigureAwait(false);
+        await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
+        var (definition, _, flow) = await store.GetBindingsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        RequireRevision(definition, request.ExpectedRevision);
+        var validated = await admission.AuthorizeDefinitionAsync(actor, tenantId, definition.Settings, ct).ConfigureAwait(false);
+        var owner = admission.Identity(actor);
+        await admission.PreflightAsync(owner, request.TransferFlowAuthority ? owner : flow, tenantId, validated, ct)
+            .ConfigureAwait(false);
+        return await store.RebindAsync(tenantId, sensorId, request.ExpectedRevision, owner, request.TransferFlowAuthority, ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<SensorDefinition> CloneAsync(int tenantId, Guid sensorId, long revision, ClaimsPrincipal actor, CancellationToken ct)
@@ -163,7 +233,9 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
     public async Task<bool> RunAsync(int tenantId, Guid sensorId, long revision, ClaimsPrincipal actor, CancellationToken ct)
     {
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
-        var definition = await store.GetAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        var (definition, execution, _) = await store.GetBindingsAsync(tenantId, sensorId, ct).ConfigureAwait(false);
+        RequireRevision(definition, revision);
+        await admission.RequireExecutionAsync(execution, tenantId, ct).ConfigureAwait(false);
         await admission.RequireClientAsync(tenantId, definition.Settings.Source, ct).ConfigureAwait(false);
         await admission.RequireApprovalAsync(tenantId, definition.Settings, ct).ConfigureAwait(false);
         if (definition.Settings.Target is HttpSensorTarget { Authentication: not null })

@@ -47,7 +47,7 @@ public sealed partial class NetRatelMcpOperationalTools
         bool confirm = false, CancellationToken cancellationToken = default) =>
         ManagedOperationAsync("netratel_monitoring", operation, request, confirm, cancellationToken);
 
-    [McpServerTool(UseStructuredContent = true), Description("Read or manage synthetic sensors. Use the exact tenant and sensor, typed probe settings, and current revision. Mutations require confirmation.")]
+    [McpServerTool(UseStructuredContent = true), Description("Read or manage synthetic sensors. Use the exact tenant and sensor, typed probe settings, and current revision. Inspect execution_authority before a repair. Confirm rebind_authority with expectedRevision to bind to your own account. Set transferFlowAuthority only when separately approved. MCP clones require rebind before enabling. Mutations require confirmation.")]
     public Task<NetRatelToolResponse> netratel_sensors(string operation, JsonElement? request = null,
         bool confirm = false, CancellationToken cancellationToken = default) =>
         ManagedOperationAsync("netratel_sensors", operation, request, confirm, cancellationToken);

@@ -17,6 +17,96 @@ using Xunit;
 public sealed class SensorAuthorityHttpTests(ApiFactory factory)
 {
     [Fact]
+    public async Task Api_backed_MCP_preserves_the_owner_across_edit_and_resume_and_explicitly_repairs_revocation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        string[] grants = [NetRatelPermissions.SensorRead, NetRatelPermissions.SensorManage, NetRatelPermissions.SensorRun];
+        await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory, grants, grants, ct: ct);
+        using var credential = authority.CredentialClient();
+        using var administrator = await authority.Host.CreateLocalAdministratorClientAsync();
+        var tenant = authority.TenantId;
+        var route = $"/api/v2/tenants/{tenant}/sensors";
+        const string host = "health.example.test";
+        var source = new SensorSource(SensorSourceKind.Server);
+        var settings = new SensorSettings("Synthetic check", source, new HttpSensorTarget($"https://{host}/status"))
+            { Conditions = [] };
+        using var approved = await administrator.PutAsJsonAsync($"{route}/target-policies/{Guid.NewGuid():D}",
+            new SensorTargetPolicyWrite(0, new(source, SensorProtocol.Https, host, 443)), ct);
+        approved.EnsureSuccessStatusCode();
+        await using (var scope = authority.Host.Services.CreateAsyncScope())
+        {
+            var policies = scope.ServiceProvider.GetRequiredService<IMcpOperatorPolicyAdministration>();
+            foreach (var name in new[] { "create", "update", "rebind_authority", "execution_authority" })
+            {
+                var family = McpOperatorOperationCatalog.Find("netratel_sensors", name)!.OperationFamily;
+                await policies.CreateAsync(new($"Synthetic sensor {name}", McpOperatorEnvironment.Production,
+                    McpOperatorPolicyEffect.Allow, 0, new(McpOperatorPrincipalSelectorKind.OAuthClientId, authority.CredentialId),
+                    new(McpOperatorTargetSelectorKind.Tenant, tenant), null, family, $"netratel_sensors/{name}",
+                    new McpOperatorConstraints(), DateTimeOffset.UtcNow.AddHours(1), null), "fixture-reviewer", ct);
+            }
+        }
+        Task<HttpResponseMessage> Managed(string operation, object request, bool confirm = true) =>
+            credential.PostAsJsonAsync($"/api/v2/mcp/operator/application/netratel_sensors/{operation}",
+                new { request, confirm }, ct);
+        async Task<SensorDefinition> Definition(HttpResponseMessage response)
+        {
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(ct));
+            return Assert.IsType<SensorDefinition>(await response.Content.ReadFromJsonAsync<SensorDefinition>(ct));
+        }
+        using var web = await administrator.PostAsJsonAsync(route, settings with { Name = "Web check" }, ct);
+        var browser = await Definition(web);
+        using var remoteEdit = await Managed("update", new { tenantId = tenant, sensorId = browser.SensorId,
+            data = new SensorWrite(browser.Revision, browser.Settings with { Name = "Reviewed by MCP" }) });
+        var retained = await Definition(remoteEdit);
+        var browserItem = $"{route}/{retained.SensorId:D}";
+        var webStatus = await administrator.GetFromJsonAsync<SensorAuthorityStatus>(browserItem + "/execution-authority", ct);
+        Assert.True(webStatus is { Delegated: false, Ready: true, CredentialBound: false, CurrentAccount: true });
+        using var pausedBrowser = await administrator.PostAsJsonAsync(browserItem + "/pause", new SensorRevision(retained.Revision), ct);
+        pausedBrowser.EnsureSuccessStatusCode();
+        using var created = await Managed("create", new { tenantId = tenant, data = settings });
+        var sensor = await Definition(created);
+        var sensorId = sensor.SensorId;
+        var item = $"{route}/{sensorId:D}";
+        var check = item + "/execution-authority";
+        async Task<SensorAuthorityStatus> Inspect() =>
+            Assert.IsType<SensorAuthorityStatus>(await administrator.GetFromJsonAsync<SensorAuthorityStatus>(check, ct));
+        using var inspection = await Managed("execution_authority", new { tenantId = tenant, sensorId }, false);
+        inspection.EnsureSuccessStatusCode();
+        Assert.DoesNotContain(authority.CredentialId, await inspection.Content.ReadAsStringAsync(ct));
+        Assert.True((await Inspect()) is { Delegated: true, Ready: true, CredentialBound: true, CurrentAccount: false });
+        using var redirect = await administrator.PutAsJsonAsync(item, new SensorWrite(sensor.Revision, settings with
+            { Target = new HttpSensorTarget($"https://{host}/alternate") }), ct);
+        Assert.Equal(HttpStatusCode.Forbidden, redirect.StatusCode);
+        using var edited = await administrator.PutAsJsonAsync(item, new SensorWrite(sensor.Revision,
+            settings with { Name = "Renamed", PollIntervalSeconds = 120 }), ct);
+        var updated = await Definition(edited);
+        Assert.True((await Inspect()) is { Delegated: true, Ready: true, CredentialBound: true, CurrentAccount: false });
+        using var paused = await administrator.PostAsJsonAsync(item + "/pause", new SensorRevision(updated.Revision), ct);
+        var draft = await Definition(paused);
+        using var resumed = await administrator.PostAsJsonAsync(item + "/resume", new SensorRevision(draft.Revision), ct);
+        var running = await Definition(resumed);
+        Assert.True((await Inspect()) is { Delegated: true, Ready: true, CredentialBound: true, CurrentAccount: false });
+
+        await authority.ChangeCurrentAuthorityAsync("grant", NetRatelPermissions.SensorRun, ct);
+        Assert.Equal("sensor_tenant_permission_required", (await Inspect()).Reason);
+        using var denied = await administrator.PutAsJsonAsync(item, new SensorWrite(running.Revision, running.Settings), ct);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var forbidden = await Managed("rebind_authority", new { tenantId = tenant, sensorId,
+            data = new SensorRebindRequest(running.Revision) });
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        await authority.ChangeCurrentAuthorityAsync("revoked", "", ct);
+        Assert.Equal("sensor_delegated_credential_unavailable", (await Inspect()).Reason);
+        using var repaired = await administrator.PostAsJsonAsync(check + "/rebind", new SensorRebindRequest(running.Revision), ct);
+        var current = await Definition(repaired);
+        Assert.True((await Inspect()) is { Delegated: false, Ready: true, CredentialBound: false, CurrentAccount: true });
+        using var stale = await administrator.PostAsJsonAsync(check + "/rebind", new SensorRebindRequest(running.Revision), ct);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal(current.Revision, (await Inspect()).Revision);
+        using var stop = await administrator.PostAsJsonAsync(item + "/pause", new SensorRevision(current.Revision), ct);
+        stop.EnsureSuccessStatusCode();
+    }
+
+    [Fact]
     public async Task Alert_references_follow_the_pinned_occurrence_and_both_read_permissions()
     {
         string[] grants = [NetRatelPermissions.SensorRead, NetRatelPermissions.MonitoringRead, NetRatelPermissions.FlowRead];

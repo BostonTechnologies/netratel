@@ -69,9 +69,9 @@ public sealed class AgentSensorGatewayService(SensorStore store, SensorExecutor 
             }
             return await store.BindClientPolicyAsync(lease, prepared.Policy, ct).ConfigureAwait(false) ? offer : empty;
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException error)
         {
-            await RecordUnknownAsync(lease, SensorFailure.PolicyDenied, ct).ConfigureAwait(false);
+            await RecordUnknownAsync(lease, SensorAdmissionException.Classify(error), ct).ConfigureAwait(false);
             return empty;
         }
         catch (SecretProviderException)

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Shared.Sensors;
@@ -17,7 +18,8 @@ public sealed class SensorStoreException(SensorStoreFailure failure, string code
 
 public sealed record SensorAuthority(string PrincipalId, string? IntegrationCredentialId, string? DelegatedPolicyJson = null);
 
-public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider timeProvider, MonitoringStore? monitoring = null)
+public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider timeProvider,
+    MonitoringStore? monitoring = null, ILogger<SensorStore>? logger = null)
 {
     private const int TenantMutationLock = 0x53454e53;
 
@@ -46,7 +48,8 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
             throw new SensorStoreException(SensorStoreFailure.Capacity, "sensor_capacity_exceeded");
         var now = await ScheduleTimeAsync(ct).ConfigureAwait(false);
         var row = new SensorDefinitionRecord { TenantId = tenantId, SensorId = Guid.NewGuid(), CreatedAtUtc = now };
-        ApplySettings(row, settings, authority, now);
+        ApplySettings(row, settings, now);
+        Bind(row, authority);
         db.Sensors.Add(row);
         Audit(tenantId, row.SensorId, row.Revision, "sensor.create", authority, now, row.Enabled);
         await SaveAsync(ct).ConfigureAwait(false);
@@ -63,9 +66,9 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
         RequireRevision(row.Revision, write.ExpectedRevision);
         var now = await ScheduleTimeAsync(ct).ConfigureAwait(false);
         if (monitoring is not null)
-            await monitoring.StageSensorSuspensionAsync(db, row, MonitoringClosureDisposition.ConfigurationChanged,
-                "sensor configuration changed", ct).ConfigureAwait(false);
-        ApplySettings(row, settings, authority, now);
+            await monitoring.StageSensorChangeAsync(db, row, MonitoringClosureDisposition.ConfigurationChanged,
+                "sensor configuration changed", ct, settings).ConfigureAwait(false);
+        ApplySettings(row, settings, now);
         Audit(tenantId, sensorId, row.Revision, "sensor.update", authority, now, row.Enabled);
         await SaveAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
@@ -82,11 +85,53 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
         var now = await ScheduleTimeAsync(ct).ConfigureAwait(false);
         var settings = Settings(row) with { Enabled = enabled };
         if (!enabled && monitoring is not null)
-            await monitoring.StageSensorSuspensionAsync(db, row, MonitoringClosureDisposition.RuleDisabled, "sensor paused", ct)
+            await monitoring.StageSensorChangeAsync(db, row, MonitoringClosureDisposition.RuleDisabled, "sensor paused", ct)
                 .ConfigureAwait(false);
-        var configuringAuthority = enabled ? authority : new SensorAuthority(row.PrincipalId, row.IntegrationCredentialId, row.DelegatedPolicyJson);
-        ApplySettings(row, settings, configuringAuthority, now);
+        ApplySettings(row, settings, now);
         Audit(tenantId, sensorId, row.Revision, enabled ? "sensor.resume" : "sensor.pause", authority, now, row.Enabled);
+        await SaveAsync(ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        return Definition(row);
+    }
+
+    // Original definitions used one owner for both purposes. Null Flow columns retain
+    // that contract until a reviewed probe transfer requires independent owners.
+    internal static SensorAuthority FlowOwner(SensorDefinitionRecord row) => row.FlowPrincipalId is { } principal
+        ? new(principal, row.FlowCredentialId) : new(row.PrincipalId, row.IntegrationCredentialId);
+
+    public async Task<(SensorDefinition Definition, SensorAuthority Execution, SensorAuthority Flow)> GetBindingsAsync(
+        int tenantId, Guid sensorId, CancellationToken ct)
+    {
+        var row = await GetRecordAsync(tenantId, sensorId, false, ct).ConfigureAwait(false);
+        return (Definition(row), new(row.PrincipalId, row.IntegrationCredentialId, row.DelegatedPolicyJson), FlowOwner(row));
+    }
+
+    public async Task<SensorDefinition> RebindAsync(int tenantId, Guid sensorId, long expectedRevision,
+        SensorAuthority authority, bool transferFlow, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var row = await GetRecordAsync(tenantId, sensorId, true, ct).ConfigureAwait(false);
+        RequireRevision(row.Revision, expectedRevision);
+        var now = await ScheduleTimeAsync(ct).ConfigureAwait(false);
+        var settings = Settings(row);
+        if (monitoring is not null)
+            await monitoring.StageSensorChangeAsync(db, row, MonitoringClosureDisposition.ConfigurationChanged,
+                "sensor execution authority changed", ct, settings).ConfigureAwait(false);
+        var flow = FlowOwner(row);
+        ApplySettings(row, settings, now);
+        Bind(row, authority);
+        if (transferFlow)
+        {
+            row.FlowPrincipalId = null;
+            row.FlowCredentialId = null;
+        }
+        else if (settings.Conditions.Any(condition => condition.PublishedFlowVersionId is not null))
+        {
+            row.FlowPrincipalId = flow.PrincipalId;
+            row.FlowCredentialId = flow.IntegrationCredentialId;
+        }
+        Audit(tenantId, sensorId, row.Revision, transferFlow ? "sensor.rebind_with_flow" : "sensor.rebind",
+            authority, now, row.Enabled);
         await SaveAsync(ct).ConfigureAwait(false);
         await transaction.CommitAsync(ct).ConfigureAwait(false);
         return Definition(row);
@@ -100,7 +145,7 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
         RequireRevision(row.Revision, expectedRevision);
         var now = timeProvider.GetUtcNow();
         if (monitoring is not null)
-            await monitoring.StageSensorSuspensionAsync(db, row, MonitoringClosureDisposition.TargetRemoved, "sensor retired", ct)
+            await monitoring.StageSensorChangeAsync(db, row, MonitoringClosureDisposition.TargetRemoved, "sensor retired", ct)
                 .ConfigureAwait(false);
         row.Revision = checked(row.Revision + 1);
         row.RetiredAtUtc = row.UpdatedAtUtc = now;
@@ -140,8 +185,7 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
             ?? throw new InvalidDataException("sensor_definition_empty");
     }
 
-    private static void ApplySettings(SensorDefinitionRecord row, SensorSettings settings, SensorAuthority authority,
-        DateTimeOffset now)
+    private static void ApplySettings(SensorDefinitionRecord row, SensorSettings settings, DateTimeOffset now)
     {
         var endpoint = SensorValidation.Endpoint(settings.Target);
         row.Revision = checked(row.Revision + 1);
@@ -157,6 +201,10 @@ public sealed partial class SensorStore(OrchestratorDbContext db, TimeProvider t
         row.Tags = settings.Tags.ToArray();
         row.SettingsJson = JsonSerializer.Serialize(settings, SensorJsonContext.Default.SensorSettings);
         row.UpdatedAtUtc = now;
+    }
+
+    private static void Bind(SensorDefinitionRecord row, SensorAuthority authority)
+    {
         row.PrincipalId = authority.PrincipalId;
         row.IntegrationCredentialId = authority.IntegrationCredentialId;
         row.DelegatedPolicyJson = authority.DelegatedPolicyJson;

@@ -102,6 +102,8 @@ netratel_sensors	availability	sensor.read		False	False	False	sensorId	Observe
 netratel_sensors	review_target	sensor.manage		False	False	False		Write
 netratel_sensors	create	sensor.manage		True	False	False		Write
 netratel_sensors	update	sensor.manage		True	False	False	sensorId	Write
+netratel_sensors	execution_authority	sensor.manage		False	False	False	sensorId	Write
+netratel_sensors	rebind_authority	sensor.manage	sensor.read, sensor.run	True	False	False	sensorId	Write
 netratel_sensors	test	sensor.run		True	False	False		Execute
 netratel_sensors	run	sensor.run		True	False	False	sensorId	Execute
 netratel_sensors	pause	sensor.manage		True	False	False	sensorId	Write

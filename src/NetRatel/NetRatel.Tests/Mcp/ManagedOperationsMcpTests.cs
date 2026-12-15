@@ -90,6 +90,32 @@ public sealed partial class ManagedOperationsMcpTests
     [Theory]
     [InlineData(NetRatelMcpTransport.Stdio)]
     [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    public async Task Sensor_authority_inspection_is_read_only_and_transfer_requires_explicit_confirmation(NetRatelMcpTransport transport)
+    {
+        var client = new RecordingClient();
+        var tools = Tools(client, transport);
+        var sensorId = Guid.NewGuid();
+        var read = JsonSerializer.SerializeToElement(new { tenantId = 17, sensorId });
+        Assert.True((await tools.netratel_sensors("execution_authority", read)).Success);
+        var request = JsonSerializer.SerializeToElement(new { tenantId = 17, sensorId,
+            data = new { expectedRevision = 4, transferFlowAuthority = true } });
+        Assert.True((await tools.netratel_sensors("rebind_authority", request)).RequiresConfirmation);
+        Assert.True((await tools.netratel_sensors("rebind_authority", request, true)).Success);
+        Assert.Equal(3, client.Calls.Count);
+        var sent = client.Calls[2];
+        Assert.EndsWith("/netratel_sensors/rebind_authority", sent.Path);
+        Assert.True(sent.Body!["confirm"]!.GetValue<bool>());
+        Assert.Equal(sensorId.ToString("D"), sent.Body["request"]!["sensorId"]!.GetValue<string>());
+        Assert.True(sent.Body["request"]!["data"]!["transferFlowAuthority"]!.GetValue<bool>());
+        var spoof = JsonSerializer.SerializeToElement(new { tenantId = 17, sensorId,
+            data = new { expectedRevision = 4, principalId = "other" } });
+        Assert.False((await tools.netratel_sensors("rebind_authority", spoof, true)).Success);
+        Assert.Equal(3, client.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
     public async Task Sensor_retirement_preserves_tenant_identity_and_expected_revision(NetRatelMcpTransport transport)
     {
         var client = new RecordingClient();

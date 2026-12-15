@@ -50,20 +50,60 @@ public sealed partial class SensorStore
             .ToArrayAsync(ct).ConfigureAwait(false);
         var ids = rows.Select(row => row.SensorId).ToArray();
         if (historySensors is not null) ids = ids.Intersect(historySensors).ToArray();
-        var after = timeProvider.GetUtcNow().AddHours(-24);
-        var availability = await db.SensorPolls.AsNoTracking().Where(row => row.TenantId == tenantId && ids.Contains(row.SensorId) &&
-            row.Trigger == SensorTrigger.Scheduled && row.SlotUtc >= after && (row.Outcome == SensorOutcome.Up || row.Outcome == SensorOutcome.Down))
-            .GroupBy(row => row.SensorId).Select(group => new { Id = group.Key, Up = group.Count(row => row.Outcome == SensorOutcome.Up),
-                Known = group.Count() }).ToDictionaryAsync(row => row.Id, row => (double?)row.Up * 100 / row.Known, ct).ConfigureAwait(false);
+        var coverage = await CoverageAsync(tenantId, ids, timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
         var agents = rows.Select(row => row.AgentId).OfType<Guid>().Distinct().ToArray();
         if (authorizedClients is not null) agents = agents.Intersect(authorizedClients).ToArray();
         var names = await db.Agents.AsNoTracking().Where(row => row.TenantId == tenantId && agents.Contains(row.Id))
             .ToDictionaryAsync(row => row.Id, row => row.FriendlyName ?? row.Name, ct).ConfigureAwait(false);
-        var items = rows.Select(row => new SensorListItem(row.SensorId, row.Revision, row.Name, row.Kind,
-            new(row.SourceKind, row.AgentId is { } sourceId && agents.Contains(sourceId) ? sourceId : null), row.TargetLabel, row.State, row.Tags.ToImmutableArray(), row.LastPollUtc,
-            ReadResult(row.ResultJson), row.NextSlotUtc, row.LastKnownOutcome, row.LastKnownAtUtc,
-            row.AgentId is { } agent ? names.GetValueOrDefault(agent) : null, availability.GetValueOrDefault(row.SensorId))).ToArray();
+        var items = rows.Select(row =>
+        {
+            var samples = coverage.GetValueOrDefault(row.SensorId);
+            return new SensorListItem(row.SensorId, row.Revision, row.Name, row.Kind,
+                new(row.SourceKind, row.AgentId is { } sourceId && agents.Contains(sourceId) ? sourceId : null),
+                row.TargetLabel, row.State, row.Tags.ToImmutableArray(), row.LastPollUtc,
+                ReadResult(row.ResultJson), row.NextSlotUtc, row.LastKnownOutcome, row.LastKnownAtUtc,
+                row.AgentId is { } agent ? names.GetValueOrDefault(agent) : null,
+                samples is { Known: > 0 } ? samples.Up * 100d / samples.Known : null)
+            {
+                Coverage24Hours = samples is { Expected: > 0 } ? samples.Known * 100d / samples.Expected : null,
+                MonitoringFault = samples?.Revision == row.Revision && row.State != SensorState.Paused
+                    ? SensorResultValidation.MonitoringFault(ReadResult(samples.ResultJson)) : null
+            };
+        }).ToArray();
         return new(items, total, request.Offset, request.PageSize);
+    }
+
+    private sealed record ScheduleCoverage(Guid SensorId, long Up, long Known, long Expected, long? Revision, string? ResultJson);
+
+    // Match AvailabilityAsync's half-open window. A manual poll must not hide a blocked schedule.
+    private Task<Dictionary<Guid, ScheduleCoverage>> CoverageAsync(int tenantId, Guid[] ids, DateTimeOffset until, CancellationToken ct)
+    {
+        var from = until.AddHours(-24);
+        return db.Database.SqlQuery<ScheduleCoverage>($"""
+            SELECT selected.id AS "SensorId", observed.up AS "Up", observed.known AS "Known",
+                observed.total + gaps.skipped AS "Expected", latest."DefinitionRevision" AS "Revision", latest."ResultJson"
+            FROM unnest({ids}) selected(id)
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS total, count(*) FILTER (WHERE "Outcome" = 1) AS up,
+                    count(*) FILTER (WHERE "Outcome" IN (1, 2)) AS known
+                FROM "SensorPolls"
+                WHERE "TenantId" = {tenantId} AND "SensorId" = selected.id AND "Trigger" = 0
+                    AND "SlotUtc" >= {from} AND "SlotUtc" < {until} AND "CompletedAtUtc" IS NOT NULL
+            ) AS observed
+            CROSS JOIN LATERAL (
+                SELECT coalesce(sum(greatest(0,
+                    floor(extract(epoch FROM (least("LastSlotUtc", {until} - interval '1 microsecond') - "FirstSlotUtc")) / "IntervalSeconds")
+                    - ceil(extract(epoch FROM (greatest("FirstSlotUtc", {from}) - "FirstSlotUtc")) / "IntervalSeconds") + 1)), 0)::bigint AS skipped
+                FROM "SensorScheduleGaps" WHERE "TenantId" = {tenantId} AND "SensorId" = selected.id
+                    AND "LastSlotUtc" >= {from} AND "FirstSlotUtc" < {until}
+            ) AS gaps
+            LEFT JOIN LATERAL (
+                SELECT "DefinitionRevision", "ResultJson" FROM "SensorPolls"
+                WHERE "TenantId" = {tenantId} AND "SensorId" = selected.id AND "Trigger" = 0
+                    AND "SlotUtc" >= {from} AND "SlotUtc" < {until} AND "CompletedAtUtc" IS NOT NULL
+                ORDER BY "SlotUtc" DESC, "Ordinal" DESC LIMIT 1
+            ) AS latest ON true
+            """).ToDictionaryAsync(row => row.SensorId, ct);
     }
 
     public async Task<SensorStateCount[]> CountStatesAsync(int tenantId, CancellationToken ct, Guid[]? authorizedSensors = null)

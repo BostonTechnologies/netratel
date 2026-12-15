@@ -114,6 +114,14 @@ public static class SensorEndpoints
             HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.DeletePolicyAsync(tenantId, policyId, body.ExpectedRevision, http.User, ct))), Policy, "Revoke a sensor target",
             "Revokes the specified revision and prevents future probe admission to that target under this policy.");
+        Document<SensorAuthorityStatus>(group.MapGet("/{sensorId:guid}/execution-authority", (int tenantId, Guid sensorId,
+            HttpContext http, SensorApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.InspectAuthorityAsync(tenantId, sensorId, http.User, ct))),
+            Manage, "Inspect sensor execution authority", "Checks current scheduling and Flow authority without running the probe. Requires sensor read access and returns no identity or credential values.");
+        Document<SensorDefinition>(group.MapPost("/{sensorId:guid}/execution-authority/rebind", (int tenantId, Guid sensorId,
+            SensorRebindRequest body, HttpContext http, SensorApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.RebindAuthorityAsync(tenantId, sensorId, body, http.User, ct))),
+            Manage, "Rebind sensor execution authority", "Transfers the specified sensor revision to the authenticated caller after checking read, manage and run authority. Flow authority is preserved unless transferFlowAuthority is true.");
     }
 
     private static void Document<T>(RouteHandlerBuilder route, string permission, string summary, string description) =>

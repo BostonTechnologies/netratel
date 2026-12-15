@@ -124,7 +124,7 @@
         {
             <table class="sensor-table">
                 <thead><tr><th scope="col">Sensor</th><th scope="col">State</th><th scope="col">Location</th><th scope="col">Latest</th>
-                    <th scope="col">24h uptime</th><th scope="col">Last poll</th><th scope="col">Actions</th></tr></thead>
+                    <th scope="col">24h availability</th><th scope="col">Last poll</th><th scope="col">Actions</th></tr></thead>
                 <tbody>
                 @foreach (var item in page.Items)
                 {
@@ -134,10 +134,14 @@
                         <td data-label="State"><span class="sensor-state" data-state="@item.State">@item.State</span>
                             @if (item.State == SensorState.Unknown && item.LastKnownOutcome is { } last)
                             { <small>Last known @last</small> }
+                            @if (item.MonitoringFault is { } fault)
+                            { <small role="status">Monitoring blocked · @SensorHistory.FailureText(fault)</small> }
                         </td>
                         <td data-label="Location">@(item.Source.Kind == SensorSourceKind.Server ? "Server" : item.ClientName ?? "Client")</td>
                         <td data-label="Latest">@SensorHistory.Measurement(item.Latest)</td>
-                        <td data-label="24h uptime">@(item.Availability24Hours is { } value ? $"{value:0.#}%" : "—")</td>
+                        <td data-label="24h availability">@(item.Availability24Hours is { } value ? $"{value:0.#}%" : "—")
+                            <small>Coverage @(item.Coverage24Hours is { } coverage ? $"{coverage:0.#}%" : "—")</small>
+                        </td>
                         <td data-label="Last poll">@DisplayTime(item.LastPollUtc)</td>
                         <td data-label="Actions">
                             <div class="sensor-actions">

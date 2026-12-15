@@ -22,7 +22,9 @@ public enum SensorFailure
     None, ExecutorUnavailable, Unsupported, PolicyDenied, CredentialUnavailable, MissedDeadline,
     Overloaded, NameNotFound, DnsServerFailure, ConnectionRefused, TimedOut, NetworkUnreachable,
     TlsUntrusted, TlsNameMismatch, CertificateExpired, UnexpectedStatus, AssertionFailed,
-    ResponseLimitExceeded, RedirectDenied, ProtocolError, Cancelled, ExecutorPermissionDenied
+    ResponseLimitExceeded, RedirectDenied, ProtocolError, Cancelled, ExecutorPermissionDenied,
+    ExecutionIdentityUnavailable, ExecutionPermissionDenied, DelegatedPolicyDenied, ExecutionCredentialUnavailable,
+    DestinationDenied
 }
 
 public enum SensorChannel
@@ -93,6 +95,9 @@ public sealed record SensorDefinition(int TenantId, Guid SensorId, long Revision
 
 public sealed record SensorWrite(long ExpectedRevision, SensorSettings Settings);
 public sealed record SensorRevision(long ExpectedRevision);
+public sealed record SensorRebindRequest(long ExpectedRevision, bool TransferFlowAuthority = false);
+public sealed record SensorAuthorityStatus(Guid SensorId, long Revision, bool Enabled, bool Delegated,
+    bool CredentialBound, bool CurrentAccount, bool SeparateFlowOwner, bool Ready, string? Reason);
 public sealed record SensorRangeQuery(DateTimeOffset FromUtc, DateTimeOffset ToExclusiveUtc, long? BeforeOrdinal = null,
     int Limit = 50, int Points = 24);
 public sealed record SensorTenant(int TenantId, string Name);
@@ -114,7 +119,11 @@ public sealed record SensorListQuery(string? Search = null, SensorKind? Kind = n
 public sealed record SensorListItem(Guid SensorId, long Revision, string Name, SensorKind Kind, SensorSource Source,
     string TargetLabel, SensorState State, ImmutableArray<string> Tags, DateTimeOffset? LastPollUtc,
     SensorProbeResult? Latest, DateTimeOffset? NextPollUtc, SensorOutcome? LastKnownOutcome, DateTimeOffset? LastKnownAtUtc,
-    string? ClientName = null, double? Availability24Hours = null);
+    string? ClientName = null, double? Availability24Hours = null)
+{
+    public double? Coverage24Hours { get; init; }
+    public SensorFailure? MonitoringFault { get; init; }
+}
 
 public sealed record SensorListPage(IReadOnlyList<SensorListItem> Items, int TotalCount, int Offset, int PageSize);
 public sealed record SensorStateCount(SensorState State, int Count);

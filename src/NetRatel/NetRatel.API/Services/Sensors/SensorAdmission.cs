@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Monitoring;
 using NetRatel.Application.Secrets;
 using NetRatel.Infrastructure.Identity.Authorization;
@@ -52,7 +51,7 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
     public async Task RequireAsync(ClaimsPrincipal actor, int tenantId, string permission, CancellationToken ct)
     {
         if (tenantId <= 0 || !await access.AuthorizeAsync(actor, permission, tenantId, ct).ConfigureAwait(false) ||
-            !await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId, ct).ConfigureAwait(false))
+            !await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId && row.DeletedAtUtc == null, ct).ConfigureAwait(false))
             throw new SensorAdmissionException("sensor_tenant_permission_required");
     }
 
@@ -63,13 +62,52 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
         return new(principalId, actor.FindFirstValue("netratel_integration_credential_id"), delegatedPolicy.Captured);
     }
 
-    public static ClaimsPrincipal Principal(SensorAuthority authority) =>
-        JobScheduleAuthority.CreateSavedPrincipal(authority.PrincipalId, authority.IntegrationCredentialId);
-
-    public async Task RequireExecutionAsync(SensorAuthority authority, int tenantId, CancellationToken ct)
+    public static ClaimsPrincipal Principal(SensorAuthority authority)
     {
-        await RequireAsync(Principal(authority), tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
-        await delegatedPolicy.RequireCurrentAsync(authority, tenantId, ct).ConfigureAwait(false);
+        // Use current tenant assignments, never an operator role cached from a browser session.
+        var identity = new ClaimsIdentity("SensorExecutionAuthority");
+        identity.AddClaim(new("netratel_principal_id", authority.PrincipalId));
+        if (authority.IntegrationCredentialId is { } id)
+            identity.AddClaim(new("netratel_integration_credential_id", id));
+        return new(identity);
+    }
+
+    public async Task RequireExecutionAsync(SensorAuthority authority, int tenantId, CancellationToken ct, bool test = false)
+    {
+        if (string.IsNullOrWhiteSpace(authority.PrincipalId))
+            throw new SensorAdmissionException("sensor_stable_identity_required");
+        await delegatedPolicy.RequireCurrentAsync(authority, tenantId, ct, test).ConfigureAwait(false);
+        var saved = Principal(authority);
+        await RequireAsync(saved, tenantId, NetRatelPermissions.SensorRun, ct).ConfigureAwait(false);
+        if (!test && authority.DelegatedPolicyJson is not null)
+            await RequireAsync(saved, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
+    }
+
+    internal async Task PreflightAsync(SensorAuthority execution, SensorAuthority flow, int tenantId, SensorSettings settings,
+        CancellationToken ct)
+    {
+        await RequireExecutionAsync(execution, tenantId, ct).ConfigureAwait(false);
+        if (settings.Target is HttpSensorTarget { Authentication: not null } &&
+            !await AllowsAsync(Principal(execution), tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false))
+            throw new SensorAdmissionException("sensor_execution_secret_permission_required");
+        foreach (var version in settings.Conditions.Select(condition => condition.PublishedFlowVersionId).OfType<Guid>().Distinct())
+        {
+            if (!await publishedFlows.CanExecuteAsync(tenantId, version, flow.PrincipalId, flow.IntegrationCredentialId,
+                    sensor: true, ct).ConfigureAwait(false))
+                throw new SensorAdmissionException("sensor_flow_authority_unavailable");
+        }
+    }
+
+    internal async Task InspectAsync(SensorAuthority execution, SensorAuthority flow, int tenantId, SensorSettings settings,
+        CancellationToken ct)
+    {
+        await PreflightAsync(execution, flow, tenantId, settings, ct).ConfigureAwait(false);
+        var problem = await ExecutorProblemAsync(tenantId, settings.Source, SensorValidation.Endpoint(settings.Target), ct)
+            .ConfigureAwait(false);
+        if (problem is not null) throw new SensorAdmissionException(problem);
+        await RequireApprovalAsync(tenantId, settings, ct).ConfigureAwait(false);
+        if (settings.Target is HttpSensorTarget { Authentication: { } authentication })
+            await vault.BindReferenceAsync(tenantId, authentication.Secret, ct).ConfigureAwait(false);
     }
 
     public async Task<SensorSettings> AuthorizeDefinitionAsync(ClaimsPrincipal actor, int tenantId,
@@ -296,6 +334,22 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
 internal sealed class SensorAdmissionException(string code) : UnauthorizedAccessException(code)
 {
     public string Code { get; } = code;
+
+    internal static SensorFailure Classify(UnauthorizedAccessException error) =>
+        error is SensorAdmissionException denied ? denied.Code switch
+        {
+            "sensor_stable_identity_required" or "sensor_delegated_identity_unavailable" or "sensor_oauth_authority_unavailable"
+                => SensorFailure.ExecutionIdentityUnavailable,
+            "sensor_tenant_permission_required" or "sensor_execution_secret_permission_required"
+                => SensorFailure.ExecutionPermissionDenied,
+            "sensor_delegated_schedule_policy_required" or "sensor_delegated_schedule_policy_changed"
+                => SensorFailure.DelegatedPolicyDenied,
+            "sensor_delegated_credential_unavailable" => SensorFailure.ExecutionCredentialUnavailable,
+            "sensor_target_policy_required" or "sensor_destination_prohibited" or "sensor_dns_resolver_required" or
+                "sensor_private_network_approval_required" => SensorFailure.DestinationDenied,
+            "sensor_client_unavailable" => SensorFailure.ExecutorUnavailable,
+            _ => SensorFailure.PolicyDenied
+        } : SensorFailure.PolicyDenied;
 }
 
 public sealed record SensorEgressRestrictions(string[] Hosts, string[] Networks, SensorEndpoint? PublicSite = null)

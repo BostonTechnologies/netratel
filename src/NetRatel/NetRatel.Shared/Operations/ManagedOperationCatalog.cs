@@ -67,6 +67,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         ("netratel_monitoring", "flow_binding") => ["flow.read"],
         ("netratel_monitoring", "follow_active") => ["flow.read", "flow.execute"],
         ("netratel_secrets", "profiles") => ["secret.use", "execution.run-as"],
+        ("netratel_sensors", "rebind_authority") => ["sensor.read", "sensor.run"],
         ("netratel_jobs", "definition_link_script") => ["script.execute"],
         _ => []
     };
@@ -203,6 +204,8 @@ public static class ManagedOperationCatalog
         new("netratel_sensors", "review_target", "sensor.manage", false, false, typeof(SensorTargetReviewRequest)),
         new("netratel_sensors", "create", "sensor.manage", true, false, typeof(SensorSettings)),
         new("netratel_sensors", "update", "sensor.manage", true, false, typeof(SensorWrite), "sensorId"),
+        new("netratel_sensors", "execution_authority", "sensor.manage", false, false, IdProperty: "sensorId"),
+        new("netratel_sensors", "rebind_authority", "sensor.manage", true, false, typeof(SensorRebindRequest), "sensorId"),
         new("netratel_sensors", "test", "sensor.run", true, false, typeof(SensorSettings)),
         new("netratel_sensors", "run", "sensor.run", true, false, typeof(SensorRevision), "sensorId"),
         new("netratel_sensors", "pause", "sensor.manage", true, false, typeof(SensorRevision), "sensorId"),

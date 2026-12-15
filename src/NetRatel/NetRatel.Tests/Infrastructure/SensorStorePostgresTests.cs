@@ -21,6 +21,36 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
     private static readonly SensorPollBudget Budget = new(8, 4, 2, 4, 8);
 
     [Fact]
+    public async Task Editor_is_audited_but_cannot_replace_the_scheduled_principal_on_edit_or_resume()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var db = new OrchestratorDbContext(await DatabaseAsync());
+        var store = new SensorStore(db, new FixtureClock());
+        var editor = new SensorAuthority("editor", "different-credential", """{"TenantId":11}""");
+        var sensor = await store.CreateAsync(11, Settings, Operator, ct);
+        var edited = await store.UpdateAsync(11, sensor.SensorId, new(sensor.Revision,
+            Settings with { PollIntervalSeconds = 90, Conditions = [new(Guid.NewGuid(), "Availability", PublishedFlowVersionId: Guid.NewGuid())] }), editor, ct);
+        Assert.Equal(Operator, await store.GetAuthorityAsync(11, sensor.SensorId, edited.Revision, ct));
+        var paused = await store.SetEnabledAsync(11, sensor.SensorId, edited.Revision, false, editor, ct);
+        var resumed = await store.SetEnabledAsync(11, sensor.SensorId, paused.Revision, true, editor, ct);
+        Assert.Equal(Operator, await store.GetAuthorityAsync(11, sensor.SensorId, resumed.Revision, ct));
+        Assert.Equal(3, await db.SensorAudits.CountAsync(row => row.ResourceId == sensor.SensorId && row.PrincipalId == editor.PrincipalId, ct));
+
+        var transferred = await store.RebindAsync(11, sensor.SensorId, resumed.Revision, editor, false, ct);
+        var (_, owner, flow) = await store.GetBindingsAsync(11, sensor.SensorId, ct);
+        Assert.Equal(editor, owner);
+        Assert.Equal(Operator, flow);
+        var replay = await Assert.ThrowsAsync<SensorStoreException>(() =>
+            store.RebindAsync(11, sensor.SensorId, resumed.Revision, editor, true, ct));
+        Assert.Equal(SensorStoreFailure.Conflict, replay.Failure);
+        await store.RebindAsync(11, sensor.SensorId, transferred.Revision, editor, true, ct);
+        var reviewed = await store.GetBindingsAsync(11, sensor.SensorId, ct);
+        Assert.Equal(editor with { DelegatedPolicyJson = null }, reviewed.Flow);
+        Assert.True(await db.SensorAudits.AnyAsync(row => row.ResourceId == sensor.SensorId && row.Operation == "sensor.rebind_with_flow"
+            && row.PrincipalId == editor.PrincipalId && row.Revision == reviewed.Definition.Revision, ct));
+    }
+
+    [Fact]
     public async Task Definitions_and_approvals_are_tenant_scoped_and_retirement_is_revision_fenced()
     {
         var dbOptions = await DatabaseAsync();
@@ -106,6 +136,9 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         Assert.Equal(0, point.DurationSampleCount);
         Assert.Null(point.AvailabilityPercent);
         Assert.Equal(0d, point.CoveragePercent);
+        var overview = Assert.Single((await restarted.ListAsync(11, new(), default)).Items);
+        Assert.Null(overview.Availability24Hours);
+        Assert.Equal(0d, overview.Coverage24Hours);
     }
 
     [Fact]
@@ -159,6 +192,13 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         Assert.Equal(7, summary.Up);
         Assert.Equal(1, summary.Down);
         Assert.Equal(1, summary.Unknown);
+        var overview = Assert.Single((await store.ListAsync(11, new(), default)).Items);
+        Assert.Equal(8 * 100d / 9, overview.Availability24Hours);
+        Assert.Equal(90d, overview.Coverage24Hours);
+        var restricted = Assert.Single((await store.ListAsync(11, new(), default, historySensors: [])).Items);
+        Assert.Null(restricted.Availability24Hours);
+        Assert.Null(restricted.Coverage24Hours);
+        Assert.Null(restricted.MonitoringFault);
 
         var page = await store.HistoryAsync(11, sensor.SensorId, from, to, null, 5, default);
         Assert.NotNull(page.BeforeOrdinal);
@@ -224,6 +264,7 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         Assert.Equal(definition.SensorId, state.SensorId);
         Assert.Equal(SensorState.Unknown, state.State);
         Assert.Equal(SensorFailure.ExecutorUnavailable, state.Latest?.Failure);
+        Assert.Equal(SensorFailure.ExecutorUnavailable, state.MonitoringFault);
         Assert.Equal(SensorOutcome.Up, state.LastKnownOutcome);
     }
 
@@ -284,6 +325,18 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         Assert.Equal(flowRun, linked.FlowRunId);
         Assert.Equal(receipt.TrackingNumber, linked.TrackingNumber);
         Assert.Equal(receipt.IncidentUrl, linked.IncidentUrl);
+        var replacement = Guid.NewGuid();
+        var edited = await starter.UpdateAsync(11, definition.SensorId, new(definition.Revision, settings with
+        {
+            Conditions = [settings.Conditions.Single() with { PublishedFlowVersionId = replacement }]
+        }), new("fixture-editor", null), default);
+        var repaired = await starter.RebindAsync(11, definition.SensorId, edited.Revision, new("other-probe-owner", null), false, default);
+        clock.Now = Assert.Single((await starter.ListAsync(11, new(), default)).Items).NextPollUtc!.Value;
+        await Poll(failed);
+        var retained = Assert.Single(await starter.ActiveAlertsAsync(11, repaired.SensorId, includeFlow: true, default));
+        Assert.Equal(raised.OccurrenceId, retained.OccurrenceId);
+        Assert.Equal(receipt.TrackingNumber, retained.TrackingNumber);
+        Assert.Single(await setup.MonitoringFlowOutbox.ToArrayAsync());
         await Poll(succeeded);
         await Poll(SensorProbeRunner.Unknown(SensorFailure.ExecutorUnavailable));
         await Poll(succeeded);
@@ -296,6 +349,9 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         await Poll(failed);
         var later = Assert.Single(await starter.ActiveAlertsAsync(11, definition.SensorId, includeFlow: true, default));
         Assert.NotEqual(raised.OccurrenceId, later.OccurrenceId);
+        var newRule = (await monitoring.LoadSeriesAsync(key, default))!.Occurrence!.PinnedRule;
+        Assert.Equal(replacement, newRule.PublishedFlowVersionId);
+        Assert.Equal(Operator.PrincipalId, newRule.ExecutionPrincipalId);
         Assert.Null(later.TrackingNumber);
         Assert.Null(later.IncidentUrl);
         Assert.Equal(2, await setup.MonitoringFlowOutbox.CountAsync());

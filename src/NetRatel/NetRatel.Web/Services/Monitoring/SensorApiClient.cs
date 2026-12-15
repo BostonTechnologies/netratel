@@ -101,6 +101,13 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
             var code = problem?.Code ?? problem?.Title;
             var message = code switch
             {
+                "sensor_delegated_schedule_policy_changed" or "sensor_delegated_schedule_policy_required" =>
+                    "Check execution_authority and review the MCP policy before rebinding the sensor.",
+                "sensor_probe_change_requires_rebind" => "Rebind execution authority before changing another account's probe or location.",
+                "sensor_stable_identity_required" or "sensor_delegated_identity_unavailable" or "sensor_oauth_authority_unavailable" =>
+                    "Verify the saved execution identity and its current directory grant.",
+                "sensor_delegated_credential_unavailable" => "Review the integration credential and rebind the sensor if needed.",
+                "sensor_execution_secret_permission_required" => "The execution account needs access to the selected secret.",
                 "sensor_target_policy_required" => "The selected location needs a current approval for this exact target. Check approval again.",
                 "sensor_destination_prohibited" => "The deployment's network policy blocks this destination.",
                 "sensor_instance_approval_permission_required" => "Approving this public instance check requires instance administrator access.",

@@ -87,7 +87,7 @@ public sealed class SensorClientTestTransport(OrchestratorDbContext db, IDataPro
         }
         try
         {
-            var prepared = await executor.PrepareAsync(tenantId, input.Settings, input.Authority, ct).ConfigureAwait(false);
+            var prepared = await executor.PrepareAsync(tenantId, input.Settings, input.Authority, ct, test: true).ConfigureAwait(false);
             if (prepared.Secret is not null && !transportEncrypted)
             {
                 await SaveResultAsync(row, SensorProbeRunner.Unknown(SensorFailure.PolicyDenied), ct).ConfigureAwait(false);
@@ -104,9 +104,9 @@ public sealed class SensorClientTestTransport(OrchestratorDbContext db, IDataPro
             await SaveResultAsync(row, SensorProbeRunner.Unknown(SensorFailure.CredentialUnavailable), ct).ConfigureAwait(false);
             return null;
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException error)
         {
-            await SaveResultAsync(row, SensorProbeRunner.Unknown(SensorFailure.PolicyDenied), ct).ConfigureAwait(false);
+            await SaveResultAsync(row, SensorProbeRunner.Unknown(SensorAdmissionException.Classify(error)), ct).ConfigureAwait(false);
             return null;
         }
     }
@@ -122,7 +122,7 @@ public sealed class SensorClientTestTransport(OrchestratorDbContext db, IDataPro
         var input = ReadInput(target);
         try
         {
-            await admission.RequireExecutionAsync(input.Authority, tenantId, ct).ConfigureAwait(false);
+            await admission.RequireExecutionAsync(input.Authority, tenantId, ct, test: true).ConfigureAwait(false);
             var restrictions = await admission.RestrictionsAsync(ct).ConfigureAwait(false);
             var policy = await admission.RequireApprovalAsync(tenantId, input.Settings, ct, restrictions).ConfigureAwait(false);
             if (restrictions.Fingerprint != scopeFingerprint || policy.PolicyId != target.PolicyId || policy.Revision != target.PolicyRevision)
@@ -131,9 +131,9 @@ public sealed class SensorClientTestTransport(OrchestratorDbContext db, IDataPro
                 await admission.RequireAsync(SensorAdmission.Principal(input.Authority), tenantId,
                     NetRatel.Infrastructure.Identity.Authorization.NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException error)
         {
-            await SaveResultAsync(target, SensorProbeRunner.Unknown(SensorFailure.PolicyDenied), ct).ConfigureAwait(false);
+            await SaveResultAsync(target, SensorProbeRunner.Unknown(SensorAdmissionException.Classify(error)), ct).ConfigureAwait(false);
             return false;
         }
         if (result is null) return true;

@@ -158,7 +158,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
     }
 
     private static async Task<WebApplication> StartCredentialProtocolApiAsync(string connection, string resource,
-        McpOperatorDelegationOptions options, CancellationToken ct)
+        McpOperatorDelegationOptions options, CancellationToken ct, Action<IServiceCollection>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
         builder.WebHost.UseTestServer();
@@ -186,7 +186,10 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         builder.Services.Configure<DeploymentBrandingOptions>(branding => branding.SiteUrl = "https://mcp.example.test");
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddScoped<HttpHostSetupService>();
-        builder.Services.AddScoped(services => new ManagedOperationAdmission(services.GetRequiredService<IEffectiveAccessService>(), null!,
+        builder.Services.AddScoped<IApplicationPrincipalResolver, ApplicationPrincipalResolver>();
+        configure?.Invoke(builder.Services);
+        builder.Services.AddScoped(services => new ManagedOperationAdmission(services.GetRequiredService<IEffectiveAccessService>(),
+            services.GetRequiredService<IApplicationPrincipalResolver>(),
             services.GetRequiredService<IMcpOperatorAuthorization>(), null!, services.GetRequiredService<OrchestratorDbContext>(), null!,
             services.GetRequiredService<IHostEnvironment>()));
         builder.Services.AddAuthentication("ReviewedTest").AddScheme<AuthenticationSchemeOptions, GatewayAuthentication>("ReviewedTest", _ => { })
