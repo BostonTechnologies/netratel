@@ -622,6 +622,12 @@ public sealed class LocalFirstComposeBrowserSmokeTests
             Assert.Fail($"Disposable artifact upload failed: {await uploadError.InnerTextAsync()}");
         await uploadDialog.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Hidden });
 
+        // Upstream releases occupy the first pages. A local-only upload is
+        // discoverable immediately through the local inventory filter.
+        var filters = page.GetByTestId("github-release-catalogue").Locator(".release-filters");
+        await filters.GetByRole(AriaRole.Combobox, new() { Name = "Local state", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Stored locally", Exact = true }).ClickAsync();
+        await Assertions.Expect(filters.GetByText("Stored locally", new() { Exact = true })).ToBeVisibleAsync();
         var artifactRow = page.GetByTestId("github-release-table").GetByRole(AriaRole.Row).Filter(new() { HasText = version });
         await artifactRow.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await artifactRow.GetByRole(AriaRole.Button, new() { Name = "Generate install script", Exact = true }).ClickAsync();
