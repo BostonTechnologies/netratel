@@ -128,7 +128,7 @@ def create_state():
             state['products'][product]['proxyPort'] = free_port()
             state['products'][product]['proxyApiOrigin'] = f"http://127.0.0.1:{state['products'][product]['proxyPort']}"
     prepare_gateway(state)
-    if os.environ.get('PAIRING_AUTOMATION_TRACEABILITY') == '1':
+    if os.environ.get('PAIRING_AUTOMATION_TRACEABILITY') == '1' or os.environ.get('PAIRING_AUTHORED_REPORTS') == '1':
         for entry in state['products'].values():
             entry['publicWebOrigin'] = f"https://127.0.0.1:{free_port()}"
     private_json(STATE, state)

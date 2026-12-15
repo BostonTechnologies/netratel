@@ -137,6 +137,7 @@ def prepare():
     if traceability:
         data['stages']['automationTraceability'] = 'passed'
         data['result']['automationTraceability'] = business['automationTraceability']
+    if sensors or traceability:
         data['stages']['ticketPresentation'] = 'passed'
         data['result']['ticketPresentation'] = next(row for row in business['results'] if row['stage'] == 'ticketPresentation')
     if sensors:

@@ -49,8 +49,27 @@ public sealed class PairingLifecycleTests
         Assert.Equal(await GitIdentityAsync(companion), sources.GetProperty("rateldeskSha").GetString());
         var result = receipt.RootElement.GetProperty("result");
         var traceability = Environment.GetEnvironmentVariable("PAIRING_AUTOMATION_TRACEABILITY") == "1";
-        Assert.Equal(traceability ? 3 : 2, result.GetProperty("incidentCount").GetInt32());
-        Assert.Equal(traceability ? 2 : 1, result.GetProperty("receiptCount").GetInt32());
+        var authored = Environment.GetEnvironmentVariable("PAIRING_AUTHORED_REPORTS") == "1";
+        var scheduled = authored ? 2 : 0;
+        Assert.Equal(scheduled + (traceability ? 3 : 2), result.GetProperty("incidentCount").GetInt32());
+        Assert.Equal(scheduled + (traceability ? 2 : 1), result.GetProperty("receiptCount").GetInt32());
+        if (authored)
+        {
+            Assert.Equal("netratel", result.GetProperty("ticketPresentation").GetProperty("mode").GetString());
+            var journey = result.GetProperty("scheduledSensor").EnumerateArray().ToArray();
+            Assert.Equal(new[] { "scheduledSensorEnabled", "scheduledSensorBreach", "scheduledSensorRecovery",
+                "scheduledSensorRecurrence" }, journey.Select(row => row.GetProperty("stage").GetString()));
+            Assert.All(journey, row => Assert.Equal("passed", row.GetProperty("status").GetString()));
+            Assert.Equal(200, journey[2].GetProperty("httpStatus").GetInt32());
+            foreach (var key in new[] { "incidentId", "occurrenceId", "runId" })
+            {
+                var first = journey[1].GetProperty(key).GetString();
+                var next = journey[3].GetProperty(key).GetString();
+                Assert.False(string.IsNullOrWhiteSpace(first));
+                Assert.False(string.IsNullOrWhiteSpace(next));
+                Assert.NotEqual(first, next);
+            }
+        }
         if (traceability)
         {
             Assert.Equal("passed", stages.GetProperty("automationTraceability").GetString());
