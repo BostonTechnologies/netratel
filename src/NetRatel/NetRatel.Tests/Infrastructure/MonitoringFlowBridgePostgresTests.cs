@@ -474,19 +474,18 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             var sensors = new SensorStore(db, rig.Clock, rig.Provider.GetRequiredService<MonitoringStore>());
             definition = await sensors.CreateAsync(rig.Client.TenantId, settings,
                 new(rig.Authority.PrincipalId, rig.Authority.IntegrationCredentialId), default);
-            var next = Assert.Single((await sensors.ListAsync(definition.TenantId, new(), default)).Items).NextPollUtc!.Value;
-            rig.Clock.Advance(next - rig.Clock.GetUtcNow());
         }
         async Task ScheduledAsync(bool up)
         {
             await using var scope = rig.Provider.CreateAsyncScope();
             var sensors = new SensorStore(scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(), rig.Clock,
                 rig.Provider.GetRequiredService<MonitoringStore>());
+            var next = Assert.Single((await sensors.ListAsync(definition.TenantId, new(), default)).Items).NextPollUtc!.Value;
+            rig.Clock.Advance(next - rig.Clock.GetUtcNow());
             var due = Assert.Single(await sensors.AdmitDueAsync(budget, default));
             Assert.True(await sensors.CompleteAsync(due, up
                 ? new(SensorOutcome.Up, SensorFailure.None, new(TotalMilliseconds: 10, HttpStatus: 200))
                 : new(SensorOutcome.Down, SensorFailure.UnexpectedStatus, new(TotalMilliseconds: 12, HttpStatus: 503)), rig.Clock.GetUtcNow(), default));
-            rig.Clock.Advance(TimeSpan.FromMinutes(1));
         }
         for (var observation = 0; observation < 4; observation++) await ScheduledAsync(false);
         await DeliverOnceAsync();

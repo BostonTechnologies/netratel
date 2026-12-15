@@ -5,6 +5,7 @@ using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.RatelDesk;
+using NetRatel.Shared.Operations;
 using NetRatel.Shared.Security;
 using NetRatel.Shared.SystemPairing;
 
@@ -17,7 +18,7 @@ public static partial class FlowEndpoints
     {
         var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowRead, http, access, db, ct);
         if (denied is not null) return denied;
-        return Results.Ok(FlowOverhaulTemplates.CreateDraft(request.TemplateId));
+        return Results.Json(FlowOverhaulTemplates.CreateDraft(request.TemplateId), ManagedOperationCatalog.JsonOptions);
     }
 
     // The managed operation only exposes synthetic text and immutable selections. Peer addresses,
