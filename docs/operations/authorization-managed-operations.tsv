@@ -136,6 +136,16 @@ netratel_monitoring	acknowledge	monitoring.ack		True	True	False	ruleId	Write
 netratel_monitoring	clear	monitoring.clear		True	True	False	ruleId	Write
 netratel_monitoring	acknowledge_offline	monitoring.ack		True	False	False	ruleId	Write
 netratel_monitoring	clear_offline	monitoring.clear		True	False	False	ruleId	Write
+netratel_flows	reports	flow.read		False	False	False		Observe
+netratel_flows	report	flow.read		False	False	False	reportId	Observe
+netratel_flows	report_revision	flow.read		False	False	False	reportId	Observe
+netratel_flows	report_dependencies	flow.read		False	False	False	reportId	Observe
+netratel_flows	report_fields	flow.read		False	False	False		Observe
+netratel_flows	validate_report	flow.read		False	False	False		Observe
+netratel_flows	preview_report	flow.read		False	False	False		Observe
+netratel_flows	save_report	flow.edit		True	False	False		Write
+netratel_flows	publish_report	flow.publish		True	False	False	reportId	Write
+netratel_flows	retire_report	flow.publish		True	False	False	reportId	Write
 netratel_flows	list	flow.read		False	False	False		Observe
 netratel_flows	get	flow.read		False	False	False	flowId	Observe
 netratel_flows	template	flow.read		False	False	False		Observe

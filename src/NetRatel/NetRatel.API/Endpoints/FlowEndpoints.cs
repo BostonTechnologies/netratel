@@ -14,6 +14,7 @@ public static partial class FlowEndpoints
 {
     public static IEndpointRouteBuilder MapFlowEndpoints(this IEndpointRouteBuilder app)
     {
+        MapIncidentReports(app);
         app.MapGet("/api/v1/flows/tenants", TenantsAsync).RequireAuthorization().WithTags("Flows");
         var group = app.MapGroup("/api/v1/tenants/{tenantId:int}/flows").RequireAuthorization().WithTags("Flows");
         group.MapGet("/summary", QueryAsync);

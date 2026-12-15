@@ -213,6 +213,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         SensorPersistenceModel.Configure(modelBuilder);
         MetricPersistenceModel.Configure(modelBuilder);
         FlowPersistenceModel.Configure(modelBuilder);
+        IncidentReportRecord.Configure(modelBuilder);
         FlowReceiverEvidenceModel.Configure(modelBuilder);
         modelBuilder.Entity<NotificationConnectorRecord>(entity =>
         {

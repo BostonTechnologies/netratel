@@ -242,6 +242,16 @@ public static partial class ManagedOperationEndpoints
         }
         return await (operation switch
         {
+            "reports" => FlowEndpoints.ReportsAsync(tenant, http, access, db, ct),
+            "report" => FlowEndpoints.ReportAsync(tenant, Id(request, "reportId"), http, access, db, ct),
+            "report_revision" => FlowEndpoints.ReportRevisionAsync(tenant, Id(request, "reportId"), Data<IncidentReportRevisionQuery>(request).Revision, http, access, db, ct),
+            "report_dependencies" => FlowEndpoints.ReportDependenciesAsync(tenant, Id(request, "reportId"), http, access, db, ct),
+            "report_fields" => FlowEndpoints.ReportFieldsAsync(tenant, Data<IncidentReportFieldQuery>(request).SourceKind, http, access, db, ct),
+            "validate_report" => FlowEndpoints.ValidateReportAsync(tenant, Data<IncidentReportPreview>(request), http, access, db, ct),
+            "preview_report" => FlowEndpoints.PreviewReportAsync(tenant, Data<IncidentReportPreview>(request), http, access, db, ct),
+            "save_report" => FlowEndpoints.SaveReportAsync(tenant, Data<SaveIncidentReport>(request), http, access, db, ct),
+            "publish_report" => FlowEndpoints.PublishReportAsync(tenant, Id(request, "reportId"), Data<IncidentReportChange>(request), http, access, db, ct),
+            "retire_report" => FlowEndpoints.RetireReportAsync(tenant, Id(request, "reportId"), Data<IncidentReportChange>(request), http, access, db, ct),
             "list" => FlowEndpoints.ListAsync(tenant, http, access, db, flows, ct),
             "get" => FlowEndpoints.GetAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
             "template" => FlowEndpoints.TemplateAsync(tenant, http, access, db, ct),
