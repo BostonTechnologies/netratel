@@ -172,6 +172,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             {
                 var rights = await SensorCallAsync<SensorPermissions>(mcp, "permissions", new { tenantId = tenant }, ct);
                 Assert.True(rights.CanRun && rights.CanApproveTargets);
+                Assert.Empty(await SensorCallAsync<SensorClientOption[]>(mcp, "clients", new { tenantId = tenant }, ct));
                 var flows = await SensorCallAsync<MonitoringPublishedFlowDto[]>(mcp, "published_flows", new { tenantId = tenant }, ct);
                 Assert.Contains(flows, flow => flow.PublishedFlowVersionId == initial);
                 Assert.Contains(flows, flow => flow.PublishedFlowVersionId == replacement);
@@ -207,6 +208,10 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             await worker.StopAsync(ct);
             await policies.ReplaceAsync(schedulePolicy.PolicyId, schedulePolicy.Version, draftPolicy with
                 { Name = "Reviewed synthetic monitoring" }, owner, ct);
+            using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
+            await using (var mcp = http is null ? await ConnectStdioSensorAsync(api, bearer, ct) : await ConnectAsync(http, ct))
+                await ExerciseStoredSensorAsync(mcp, definition, now.AddMinutes(-1), ct);
+
             var renewalExpiry = DateTime.UtcNow.AddSeconds(25);
             if (groupPolicy) bearer = AccessToken(DateTimeOffset.UtcNow, renewalExpiry);
             using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
@@ -230,7 +235,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             var blocked = (await WaitForAsync(definition.Revision, 4))[0];
             Assert.Equal(SensorOutcome.Unknown, blocked.Result.Outcome);
             Assert.Equal(groupPolicy ? SensorFailure.DelegatedPolicyDenied : SensorFailure.ExecutionCredentialUnavailable, blocked.Result.Failure);
-            var list = Assert.Single((await store.ListAsync(tenant, new(), ct)).Items);
+            var list = Assert.Single((await store.ListAsync(tenant, new(), ct)).Items, item => item.SensorId == definition.SensorId);
             Assert.Equal(blocked.Result.Failure, list.MonitoringFault);
             Assert.Equal(100d, list.Availability24Hours);
             Assert.True(list.Coverage24Hours is > 0 and < 100);
@@ -240,6 +245,35 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             await successor.StopAsync(CancellationToken.None);
             await worker.StopAsync(CancellationToken.None);
         }
+    }
+
+    private static async Task ExerciseStoredSensorAsync(McpClient mcp, SensorDefinition original, DateTimeOffset from,
+        CancellationToken ct)
+    {
+        var tenantId = original.TenantId;
+        var sensorId = original.SensorId;
+        var saved = await SensorCallAsync<SensorDefinition>(mcp, "get", new { tenantId, sensorId }, ct);
+        Assert.Equal(original.Revision, saved.Revision);
+        var range = new { tenantId, sensorId, data = new SensorRangeQuery(from, DateTimeOffset.UtcNow) };
+        var history = await SensorCallAsync<SensorHistoryPage>(mcp, "history", range, ct);
+        Assert.True(history.Items.Count >= 3);
+        Assert.All(history.Items, sample => Assert.Equal(SensorTrigger.Scheduled, sample.Trigger));
+        var availability = await SensorCallAsync<SensorAvailabilityPoint[]>(mcp, "availability", range, ct);
+        Assert.True(availability.Sum(point => point.Up) >= 3);
+
+        // Exercise the paused draft separately while the worker is stopped. The
+        // original's poll history and owner must survive these confirmed actions.
+        object Revision(SensorDefinition sensor) => new { tenantId, sensorId = sensor.SensorId, data = new SensorRevision(sensor.Revision) };
+        var draft = await SensorCallAsync<SensorDefinition>(mcp, "clone", Revision(saved), ct);
+        Assert.False(draft.Settings.Enabled);
+        Assert.Null(Assert.Single(draft.Settings.Conditions).PublishedFlowVersionId);
+        var rebound = await SensorCallAsync<SensorDefinition>(mcp, "rebind_authority",
+            new { tenantId, sensorId = draft.SensorId, data = new SensorRebindRequest(draft.Revision) }, ct);
+        var resumed = await SensorCallAsync<SensorDefinition>(mcp, "resume", Revision(rebound), ct);
+        Assert.True(resumed.Settings.Enabled);
+        Assert.True(await SensorCallAsync<bool>(mcp, "run", Revision(resumed), ct));
+        var paused = await SensorCallAsync<SensorDefinition>(mcp, "pause", Revision(resumed), ct);
+        Assert.False(paused.Settings.Enabled);
     }
 
     private static Task<McpClient> ConnectStdioSensorAsync(WebApplication api, string credential, CancellationToken ct)

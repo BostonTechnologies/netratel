@@ -165,6 +165,23 @@ Back up PostgreSQL and keep the last verified distribution bundle. Apply the inc
 
 For rollback, pause active sensors and account for outstanding incident deliveries. Restore the verified API, Web, and tooling bundle and confirm the prior version against a backup in a disposable environment. Keep the sensor tables and their evidence intact unless restoring PostgreSQL from the pre-upgrade backup. Resume the old schedule manually only after checking the active incident and delivery state.
 
+## Verify scheduled MCP authority in a disposable tenant
+
+Run the native protocol regression from the repository root with a disposable Docker daemon and the pinned .NET SDK.
+
+```sh
+dotnet test --project src/NetRatel/NetRatel.Tests --filter-method NetRatel.Tests.Mcp.ReviewedMcpAccessProtocolTests.Native_sensors_keep_polling_after_disconnect_and_expose_revocation
+```
+
+The three cases exercise HTTP MCP with a signed OIDC group grant, HTTP MCP with an HTTP MCP credential, and a stdio subprocess with an API credential. They use isolated PostgreSQL databases and an HTTP fixture on a private interface. The HTTP transport uses an in-process test server. The stdio host calls a loopback development API. They replace the scheduler worker, keep the API process and database running, and check scheduled results independently of the MCP session. The synthetic connector verifies publication and authority only. Confirm actual delivery separately using the steps below.
+
+For installed acceptance, record the MCP host OS and version, transport, credential type, executor OS and version, probe, target policy revision and Flow pin separately. Repeat on supported Windows, macOS and Linux hosts. Use a controlled HTTPS endpoint with a trusted certificate and repeat for Server and each supported enrolled Client. Record unsupported capabilities explicitly.
+
+1. Obtain the operations and available executors through MCP. Review the exact target, then separately approve it with an authorized account. Test once and confirm no retained sample. Create the enabled sensor with the intended published Flow and thresholds.
+2. Disconnect MCP. Collect at least three **Scheduled** successes from history. Renew the login, change only the linked Flow version and verify that the saved execution authority still passes inspection.
+3. Disconnect again, restart the API and make a reviewed administrative change to the same policy that keeps its rights intact. Verify three more scheduled successes on the new revision. Keep poll IDs and UTC times for both revisions.
+4. Withdraw one permission, group or credential on this disposable account. Check that a scheduled poll reports the corresponding **Unknown** reason, coverage falls and no application outage is inferred. Verify the repair audit and a new successful scheduled poll after restoring reviewed authority.
+
 ## Owner acceptance in a disposable tenant
 
 For a first-use retest, start with zero matching target policies. Create one sensor each for HTTP, HTTPS, TCP, DNS, ICMP, and TLS using controlled fixtures. Repeat for **Server** and one enrolled **Client** that supports these probes. Use a 60-second interval and leave **Alerts** empty. For a public DNS fixture, begin with a blank resolver and select an eligible preset on **Review**. For an internal fixture, enter the custom resolver and its scope. Confirm the exact destination before using **Approve and test**. Look for HTTP status, TCP connect time, DNS answer count, ICMP round-trip time, and TLS certificate days remaining. Save and wait for scheduled DNS and ICMP samples in **Poll diagnostics**. Reopen the sensors and save a name change. Repeat the DNS check for the configured public site through the approved resolver.
