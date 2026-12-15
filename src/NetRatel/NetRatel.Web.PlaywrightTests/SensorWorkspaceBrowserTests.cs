@@ -354,15 +354,18 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await Assertions.Expect(dialog).ToContainTextAsync("Active v4");
         await Assertions.Expect(dialog).Not.ToContainTextAsync(pin.ToString());
         await dialog.GetByRole(AriaRole.Combobox, new() { Name = "Published flow", Exact = true }).ClickAsync();
-        await Assertions.Expect(page.GetByText("Service desk · pinned v3", new() { Exact = true }).Last).ToBeVisibleAsync();
-        var wrong = page.GetByText("Infrastructure monitoring report revision 2 cannot handle sensor alerts");
+        var options = page.Locator(".mud-popover-open");
+        await Assertions.Expect(options.GetByText("Service desk · pinned v3", new() { Exact = true })).ToBeVisibleAsync();
+        var wrong = options.Locator(".mud-list-item")
+            .Filter(new() { HasText = "Infrastructure monitoring report revision 2 cannot handle sensor alerts" });
         await Assertions.Expect(wrong).ToBeVisibleAsync();
-        await Assertions.Expect(wrong.Locator("xpath=ancestor::*[contains(@class,'mud-list-item')][1]")).ToHaveClassAsync(new System.Text.RegularExpressions.Regex("disabled"));
-        await page.GetByText("Notify operations · v2", new() { Exact = true }).Last.ClickAsync();
+        await Assertions.Expect(wrong).ToHaveClassAsync(new System.Text.RegularExpressions.Regex("disabled"));
+        await options.GetByText("Notify operations · v2", new() { Exact = true }).ClickAsync();
         await next.ClickAsync();
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Save sensor", Exact = true }).ClickAsync();
         await Assertions.Expect(dialog).ToContainTextAsync("revision 2 only supports infrastructure alerts");
-        await Assertions.Expect(dialog.GetByText("Published flow", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Combobox, new() { Name = "Published flow", Exact = true }))
+            .ToMatchAriaSnapshotAsync("""- combobox "Published flow": Notify operations · v2""");
         Assert.Equal(pin, Assert.Single(sensors.Created!.Settings.Conditions).PublishedFlowVersionId);
     }
 
@@ -702,7 +705,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 else if (path.EndsWith("/published-flows", StringComparison.Ordinal))
                 {
                     var options = new List<MonitoringPublishedFlowDto> { new(FlowId, "Notify operations", 2) };
-                    if (QueryHelpers.ParseQuery(uri.Query)["pins"].Contains(HistoricalFlow.ToString()))
+                    if (QueryHelpers.ParseQuery(uri.Query).TryGetValue("pins", out var pins) && pins.Contains(HistoricalFlow.ToString()))
                     {
                         options.Add(new(HistoricalFlow, "Service desk", 3) { ActiveVersion = 4 });
                         options.Add(new(Guid.NewGuid(), "Service desk", 4)
