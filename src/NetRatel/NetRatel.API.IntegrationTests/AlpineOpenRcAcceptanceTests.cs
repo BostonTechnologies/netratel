@@ -118,6 +118,7 @@ public sealed class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
                 {
                     using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     budget.CancelAfter(TimeSpan.FromSeconds(70));
+                    using var interval = new PeriodicTimer(TimeSpan.FromSeconds(1));
                     while (true)
                     {
                         var id = await db.Agents.Where(a => a.TenantId == tenant.Id).Select(a => a.Id)
@@ -128,7 +129,7 @@ public sealed class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
                             if (snapshot is { Status: ClientPresenceStatus.Online, IsAuthoritative: true, LastAcceptedSequence: > 0 }
                                 && snapshot.ConnectionEpoch > epoch) return snapshot;
                         }
-                        await Task.Delay(TimeSpan.FromSeconds(1), budget.Token);
+                        await interval.WaitForNextTickAsync(budget.Token);
                     }
                 }
                 var first = await ConnectedAfter(0);
