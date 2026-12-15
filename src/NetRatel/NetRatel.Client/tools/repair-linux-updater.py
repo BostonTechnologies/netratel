@@ -39,7 +39,14 @@ def repair(archive_path, expected_sha256, updater_path, lock_path):
     if digest.hexdigest() != expected_sha256.lower():
         raise ValueError("Client archive SHA-256 does not match the approved checksum")
 
-    prefix = "netratel-client-linux-x64/"
+    if os.uname().machine != "x86_64":
+        raise ValueError("Linux installer repair requires x86_64")
+    runtime = "linux-x64"
+    if Path("/etc/alpine-release").is_file():
+        if not os.access("/lib/ld-musl-x86_64.so.1", os.X_OK):
+            raise ValueError("Alpine updater repair requires the musl x86_64 loader")
+        runtime = "linux-musl-x64"
+    prefix = f"netratel-client-{runtime}/"
     with tarfile.open(archive_path, "r:gz") as archive:
         with archive_member(archive, prefix + "netratel-client-manifest.json", 1024 * 1024) as source:
             manifest = json.load(source)
@@ -49,13 +56,13 @@ def repair(archive_path, expected_sha256, updater_path, lock_path):
         commit = manifest.get("commitSha")
         if (manifest.get("schema") != "netratel.client.manifest.v1" or
                 manifest.get("product") != "NetRatel.Client" or
-                manifest.get("runtimeId") != "linux-x64" or
+                manifest.get("runtimeId") != runtime or
                 manifest.get("executable") != "NetRatel.Client" or
                 not isinstance(commit, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit) or
                 not isinstance(version, str) or
                 not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                                  r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version)):
-            raise ValueError("Client archive manifest is not a Linux x64 release manifest")
+            raise ValueError(f"Client archive manifest does not match {runtime}")
         with archive_member(archive, prefix + "updater/netratel-update.sh", 256 * 1024) as source:
             replacement = source.read()
     if not replacement.startswith(b"#!/usr/bin/env bash\n"):

@@ -450,17 +450,28 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         await WaitForApiReadyAsync(webContainer, httpPort: 9111, attempts: 60);
 
         await using var restoredContext = await browser.NewContextAsync(new BrowserNewContextOptions { IgnoreHTTPSErrors = IgnoreSyntheticHttpsErrors });
-        var restoredPage = await restoredContext.NewPageAsync();
-        restoredPage.SetDefaultTimeout(20_000);
-        await restoredPage.GotoAsync(new Uri(webUrl, "login").ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
-        var anonymousStatus = await restoredPage.EvaluateAsync<int>(
+        var anonymousPage = await restoredContext.NewPageAsync();
+        anonymousPage.SetDefaultTimeout(20_000);
+        await anonymousPage.GotoAsync(new Uri(webUrl, "login").ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
+        var anonymousStatus = await anonymousPage.EvaluateAsync<int>(
             "async () => (await fetch('/api/v2/local-auth/me', { credentials: 'same-origin', cache: 'no-store' })).status");
         Assert.Equal(401, anonymousStatus);
+        // Login can finish initializing after the cookie changes and redirect
+        // to / while Playwright is opening the protected page. End the
+        // anonymous circuit before restoring the original ticket.
+        await anonymousPage.CloseAsync();
         await restoredContext.AddCookiesAsync(cookies.Select(cookie => new Cookie
         {
             Name = cookie.Name, Value = cookie.Value, Domain = cookie.Domain, Path = cookie.Path,
             Expires = cookie.Expires, HttpOnly = cookie.HttpOnly, Secure = cookie.Secure, SameSite = cookie.SameSite
         }));
+        var restoredTicket = await restoredContext.APIRequest.GetAsync(new Uri(webUrl, "api/v2/local-auth/me").ToString());
+        Assert.Equal(200, restoredTicket.Status);
+        using var restoredIdentity = JsonDocument.Parse(await restoredTicket.TextAsync());
+        Assert.Equal(principalId, restoredIdentity.RootElement.GetProperty("principalId").GetString());
+        var restoredPage = await restoredContext.NewPageAsync();
+        restoredPage.SetDefaultTimeout(20_000);
+        await restoredPage.GotoAsync(webUrl.ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
         var after = await restoredPage.EvaluateAsync<JsonElement>("""
             async () => {
                 const response = await fetch('/api/v2/local-auth/me', { credentials: 'same-origin', cache: 'no-store' });
@@ -469,7 +480,6 @@ public sealed class LocalFirstComposeBrowserSmokeTests
             """);
         Assert.Equal(200, after.GetProperty("status").GetInt32());
         Assert.Equal(principalId, after.GetProperty("identity").GetProperty("principalId").GetString());
-        await restoredPage.GotoAsync(webUrl.ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
         await Assertions.Expect(restoredPage.Locator(".netratel-app-bar")).ToBeVisibleAsync(new() { Timeout = 20_000 });
         await AssertLocalTenantScopeAsync(restoredPage, webUrl, "Browser smoke tenant");
         Assert.False(await restoredPage.GetByTestId("local-login-submit").IsVisibleAsync());
@@ -622,6 +632,12 @@ public sealed class LocalFirstComposeBrowserSmokeTests
             Assert.Fail($"Disposable artifact upload failed: {await uploadError.InnerTextAsync()}");
         await uploadDialog.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Hidden });
 
+        // Upstream releases occupy the first pages. A local-only upload is
+        // discoverable immediately through the local inventory filter.
+        var filters = page.GetByTestId("github-release-catalogue").Locator(".release-filters");
+        await filters.GetByRole(AriaRole.Combobox, new() { Name = "Local state", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Stored locally", Exact = true }).ClickAsync();
+        await Assertions.Expect(filters.GetByText("Stored locally", new() { Exact = true })).ToBeVisibleAsync();
         var artifactRow = page.GetByTestId("github-release-table").GetByRole(AriaRole.Row).Filter(new() { HasText = version });
         await artifactRow.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await artifactRow.GetByRole(AriaRole.Button, new() { Name = "Generate install script", Exact = true }).ClickAsync();
@@ -665,8 +681,10 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         using (var reader = new StreamReader(downloaded, Encoding.UTF8))
             Assert.Equal(fetchedScript, await reader.ReadToEndAsync());
         Assert.Equal(1, downloads);
-        await page.GetByRole(AriaRole.Button, new() { Name = "Copy URL" }).ClickAsync();
-        var copyStatus = page.GetByRole(AriaRole.Status).Last;
+        var deploymentDialog = page.GetByLabel("Generate deployment script", new() { Exact = true });
+        await deploymentDialog.GetByRole(AriaRole.Button, new() { Name = "Copy URL", Exact = true }).ClickAsync();
+        // Upload notifications can still be visible while the clipboard callback runs.
+        var copyStatus = deploymentDialog.GetByRole(AriaRole.Status).Filter(new() { HasText = "clipboard" });
         await copyStatus.WaitForAsync();
         Assert.Contains(await copyStatus.InnerTextAsync(), new[]
         {
@@ -678,8 +696,7 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         await page.GetByText("This link has been revoked.", new() { Exact = false }).WaitForAsync();
         Assert.Equal(404, (await anonymous.APIRequest.GetAsync(routedUrl)).Status);
         Assert.Equal(1, downloads);
-        await page.GetByLabel("Generate deployment script")
-            .GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
+        await deploymentDialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
     }
 
     private static string InstallLinkPublicOrigin() =>
@@ -1411,8 +1428,15 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         const string changedPassword = "browser tenant administrator changed passphrase";
 
         await page.GotoAsync(new Uri(webUrl, "admin/access").ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
-        await page.GetByTestId("create-local-user").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.GetByTestId("access-administration-client-ready").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Attached });
+        // Create the pending membership in the tenant that will own the assignment.
+        await page.GetByRole(AriaRole.Combobox, new() { Name = "Manage tenant", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Option, new() { Name = "Browser smoke tenant", Exact = true }).ClickAsync();
+        await page.Locator("[data-testid='access-administration-client-ready'][data-scope-name='Browser smoke tenant']")
+            .WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Attached });
+        var createUser = page.GetByTestId("access-users-tabs").GetByRole(AriaRole.Tab, new() { Name = "Create user", Exact = true });
+        await createUser.ClickAsync();
+        await page.GetByTestId("create-local-user").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.GetByTestId("local-user-display-name").FillAsync("Browser local tenant administrator");
         await page.GetByTestId("local-user-display-name").PressAsync("Tab");
         await page.GetByTestId("local-user-email").FillAsync(tenantAdministratorEmail);
@@ -1424,25 +1448,27 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         var tenantAdministratorActivationToken = await page.GetByTestId("local-user-activation-token").InputValueAsync();
         Assert.False(string.IsNullOrWhiteSpace(tenantAdministratorActivationToken));
 
-        await page.GetByRole(AriaRole.Combobox, new PageGetByRoleOptions { Name = "Manage tenant", Exact = true }).ClickAsync();
-        await page.GetByRole(AriaRole.Option, new PageGetByRoleOptions { Name = "Browser smoke tenant", Exact = true }).ClickAsync();
-        // MudSelect can finish the browser click before its server callback
-        // clears the old selection. Wait for the server-applied scope before
-        // clicking a user, or that callback can clear the new selection.
-        await page.Locator("[data-testid='access-administration-client-ready'][data-scope-name='Browser smoke tenant']")
-            .WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Attached });
-        var localTenantAdministrator = page.GetByText("Browser local tenant administrator", new PageGetByTextOptions { Exact = true });
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Assignments", Exact = true }).ClickAsync();
+        var assignments = page.GetByRole(AriaRole.Tabpanel, new() { Name = "Assignments", Exact = true });
+        await assignments.GetByRole(AriaRole.Tab, new() { Name = "Local accounts", Exact = true }).ClickAsync();
+        var localTenantAdministrator = assignments.GetByTestId("assignment-directory")
+            .GetByText("Browser local tenant administrator", new() { Exact = true });
         await localTenantAdministrator.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await localTenantAdministrator.ClickAsync();
         await page.GetByTestId("access-assignment-scope").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         Assert.Equal("Browser smoke tenant", await page.GetByTestId("access-assignment-scope").InnerTextAsync());
-        await page.GetByRole(AriaRole.Combobox, new PageGetByRoleOptions { Name = "Role", Exact = true }).ClickAsync();
+        await assignments.GetByLabel("Find a role", new() { Exact = true }).FillAsync("TenantAdministrator");
         await page.GetByRole(AriaRole.Option, new PageGetByRoleOptions { Name = "TenantAdministrator", Exact = true }).ClickAsync();
         await page.GetByTestId("access-add-assignment").ClickAsync();
+        var review = page.GetByRole(AriaRole.Dialog);
+        await Assertions.Expect(review.GetByText("TenantAdministrator", new() { Exact = true })).ToBeVisibleAsync();
+        await review.GetByRole(AriaRole.Button, new() { Name = "Assign role", Exact = true }).ClickAsync();
         var assignmentScope = page.Locator("[data-testid^='access-assignment-scope-assignment-']");
         await assignmentScope.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         Assert.Equal("Browser smoke tenant", await assignmentScope.InnerTextAsync());
 
+        await page.GetByRole(AriaRole.Tab, new() { Name = "Users", Exact = true }).ClickAsync();
+        await createUser.ClickAsync();
         await page.GetByTestId("local-user-display-name").FillAsync("Browser local user without a role");
         await page.GetByTestId("local-user-display-name").PressAsync("Tab");
         await page.GetByTestId("local-user-email").FillAsync(unprivilegedEmail);

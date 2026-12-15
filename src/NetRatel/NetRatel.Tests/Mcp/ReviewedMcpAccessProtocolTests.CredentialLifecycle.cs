@@ -158,10 +158,13 @@ public sealed partial class ReviewedMcpAccessProtocolTests
     }
 
     private static async Task<WebApplication> StartCredentialProtocolApiAsync(string connection, string resource,
-        McpOperatorDelegationOptions options, CancellationToken ct)
+        McpOperatorDelegationOptions options, CancellationToken ct, Action<IServiceCollection>? configure = null,
+        bool directStdio = false)
     {
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
-        builder.WebHost.UseTestServer();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            { EnvironmentName = directStdio ? Environments.Development : Environments.Production });
+        if (directStdio) builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
+        else builder.WebHost.UseTestServer();
         builder.Configuration["Integration:HttpMcp:PublicResourceUri"] = resource;
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(db => db.UseNpgsql(connection));
         builder.Services.AddDbContext<OrchestratorDbContext>(db => db.UseNpgsql(connection));
@@ -186,10 +189,14 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         builder.Services.Configure<DeploymentBrandingOptions>(branding => branding.SiteUrl = "https://mcp.example.test");
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddScoped<HttpHostSetupService>();
-        builder.Services.AddScoped(services => new ManagedOperationAdmission(services.GetRequiredService<IEffectiveAccessService>(), null!,
+        builder.Services.AddScoped<IApplicationPrincipalResolver, ApplicationPrincipalResolver>();
+        configure?.Invoke(builder.Services);
+        builder.Services.AddScoped(services => new ManagedOperationAdmission(services.GetRequiredService<IEffectiveAccessService>(),
+            services.GetRequiredService<IApplicationPrincipalResolver>(),
             services.GetRequiredService<IMcpOperatorAuthorization>(), null!, services.GetRequiredService<OrchestratorDbContext>(), null!,
             services.GetRequiredService<IHostEnvironment>()));
-        builder.Services.AddAuthentication("ReviewedTest").AddScheme<AuthenticationSchemeOptions, GatewayAuthentication>("ReviewedTest", _ => { })
+        builder.Services.AddAuthentication(directStdio ? IntegrationCredentialAuthenticationHandler.SchemeName : "ReviewedTest")
+            .AddScheme<AuthenticationSchemeOptions, GatewayAuthentication>("ReviewedTest", _ => { })
             .AddScheme<AuthenticationSchemeOptions, IntegrationCredentialAuthenticationHandler>(IntegrationCredentialAuthenticationHandler.SchemeName, _ => { });
         builder.Services.AddAuthorization(auth =>
         {

@@ -246,7 +246,12 @@ async function visiblePair(page, consumer, generatorPage, generator, mappingName
   const finalDialog = page.getByRole('dialog').filter({ has: final });
   await expect(finalDialog).toHaveCount(1);
   await expect(finalDialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(1);
-  await expect(final.getByRole('checkbox')).toHaveCount(3);
+  await expect(final.getByRole('checkbox')).toHaveCount(4);
+  const authored = final.getByRole('checkbox', { name: consumer.name === 'netratel'
+    ? /^Allow NetRatel-authored customer and staff incident reports/
+    : /^Allow NetRatel to supply customer messages and staff reports/ });
+  await expect(authored).not.toBeChecked();
+  await expect(authored).toBeDisabled();
   await expect(final.getByRole('checkbox', { name: /^Browse and preview internal incident templates/ })).not.toBeChecked();
   await expect(final.getByRole('checkbox', { name: /^Run automation/ })).not.toBeChecked();
   await visualMatrix(page, consumer.name + '-paired-finalization');
@@ -280,6 +285,8 @@ async function visiblePair(page, consumer, generatorPage, generator, mappingName
     else await expect(page.getByTestId(ids.rdCustomer)).toHaveCount(0);
     await expect(nameInput).toHaveValue(mappingName);
     await expect(incidentBox).toBeChecked({ checked: capabilities.incidents });
+    await expect(authored).toBeEnabled({ enabled: capabilities.incidents });
+    await expect(authored).not.toBeChecked();
     await expect(automationBox).toBeChecked({ checked: capabilities.automation });
   };
   try {

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
@@ -12,11 +13,11 @@ public sealed partial class NetRatelMcpOperationalTools
 {
     private const string ComputerUseTool = "netratel_computer_use";
     private static readonly string[] ComputerUseToolOperations =
-    ["capabilities", "list_windows", "open_view", "close_view", "preview_open", "open", "get", "observe", "preview_act", "act", "pause", "resume", "close"];
+    ["discover", "capabilities", "list_windows", "open_view", "close_view", "preview_open", "open", "get", "observe", "preview_act", "act", "pause", "resume", "close"];
     private static readonly string[] ComputerUseKeys =
     ["Enter", "Tab", "Escape", "Backspace", "Delete", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"];
 
-    [McpServerTool(UseStructuredContent = true), Description("Bounded, provider-neutral computer use through an exact tenant/client Windows session. Discover a window, explicitly open a read-only or control lease, observe, perform one confirmed action and inspect read-back. Screenshots are MCP image content. Unsupported, stale, refused and unverified outcomes retain their structured status.")]
+    [McpServerTool(UseStructuredContent = true), Description("Bounded, provider-neutral computer use through an exact tenant/client Windows session. Start with discover for an opaque current logon reference, use list_windows, explicitly open a read-only or control lease, observe, perform one confirmed action and inspect read-back. Screenshots are MCP image content. Unsupported, stale, refused and unverified outcomes retain their structured status.")]
     public async Task<CallToolResult> netratel_computer_use(string operation, JsonElement? request = null,
         bool confirm = false, CancellationToken cancellationToken = default)
     {
@@ -40,7 +41,14 @@ public sealed partial class NetRatelMcpOperationalTools
         var method = HttpMethod.Post;
         var expectExecutionResult = true;
 
-        if (operation is "capabilities" or "list_windows" or "preview_open" or "open" or "open_view")
+        if (operation == "discover")
+        {
+            if (!ContainsOnly(payload, "tenantId", "agentId"))
+                return Task.FromResult(Invalid("Discovery accepts only tenantId and agentId."));
+            path = $"{root}/inventory";
+            method = HttpMethod.Get;
+        }
+        else if (operation is "capabilities" or "list_windows" or "preview_open" or "open" or "open_view")
         {
             var opensLease = operation is "preview_open" or "open" or "open_view";
             string[] allowed = operation switch
@@ -152,6 +160,10 @@ public sealed partial class NetRatelMcpOperationalTools
                 Error = new NetRatelToolError("cua_response_invalid", false) };
 
         var succeeded = status is ComputerUseStatuses.Completed or ComputerUseStatuses.Observed or ComputerUseStatuses.Verified;
+        if (succeeded && operation == "observe" && body["includeScreenshot"]?.GetValue<bool>() == true &&
+            (result["observation"] is not JsonObject observed || observed["screenshot"] is not JsonObject))
+            return response with { Success = false, Status = "failed", Summary = "The requested screenshot was unavailable.",
+                Error = new NetRatelToolError("cua_screenshot_missing", false) };
         // An input delivery receipt cannot establish an application's requested effect.
         if (operation == "act" && status != ComputerUseStatuses.Verified)
             succeeded = false;
@@ -174,9 +186,9 @@ public sealed partial class NetRatelMcpOperationalTools
     {
         target = null;
         if (payload["target"] is not JsonObject value ||
-            !ContainsOnly(value, windowRequired ? ["windowsSessionId", "userSidHash", "processId", "windowId"] : ["windowsSessionId", "userSidHash"]) ||
+            !ContainsOnly(value, windowRequired ? ["windowsSessionId", "logonReference", "processId", "windowId"] : ["windowsSessionId", "logonReference"]) ||
             !TryRequiredInt(value, "windowsSessionId", 1, int.MaxValue, out _) ||
-            !TryRequiredString(value, "userSidHash", 128, out var sid) || sid.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+            !TryRequiredString(value, "logonReference", 69, out var logon) || !ComputerUseLogon.IsValid(logon))
             return false;
         if (windowRequired && (!TryRequiredInt(value, "processId", 1, int.MaxValue, out _) ||
             !TryRequiredString(value, "windowId", 256, out var window) || window.Any(char.IsControl)))
@@ -215,16 +227,26 @@ public sealed partial class NetRatelMcpOperationalTools
     {
         ImageContentBlock? image = null;
         if (response.Data is JsonObject envelope && envelope["result"] is JsonObject result &&
-            result["observation"] is JsonObject observation && observation["screenshot"] is JsonObject screenshot &&
-            screenshot["base64"] is JsonValue encoded && encoded.TryGetValue<string>(out var base64))
+            result["observation"] is JsonObject observation && observation["screenshot"] is JsonObject screenshot)
         {
             try
             {
-                if (base64.Length > ComputerUseContract.MaximumResponseBytes ||
+                if (screenshot["base64"] is not JsonValue encoded || !encoded.TryGetValue<string>(out var base64) ||
+                    base64.Length > ComputerUseContract.MaximumResponseBytes ||
                     screenshot["mimeType"] is not JsonValue mimeNode || !mimeNode.TryGetValue<string>(out var mime) ||
-                    mime is not ("image/png" or "image/jpeg"))
+                    mime != "image/png" || !TryRequiredInt(screenshot, "width", 1, 1280, out var width) ||
+                    !TryRequiredInt(screenshot, "height", 1, 1280, out var height))
                     throw new FormatException("Unsupported screenshot encoding.");
-                image = ImageContentBlock.FromBytes(Convert.FromBase64String(base64), mime);
+                var bytes = Convert.FromBase64String(base64);
+                // Both providers return PNG. Verify the IHDR dimensions before
+                // attaching image bytes or advertising pixel coordinates.
+                ReadOnlySpan<byte> header = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
+                if (bytes.Length < 45 || !bytes.AsSpan().StartsWith(header) ||
+                    BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16)) != width ||
+                    BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20)) != height ||
+                    !bytes.AsSpan(bytes.Length - 8, 4).SequenceEqual("IEND"u8))
+                    throw new FormatException("Invalid screenshot dimensions or header.");
+                image = ImageContentBlock.FromBytes(bytes, mime);
                 screenshot.Remove("base64");
                 screenshot["contentBlockIndex"] = 1;
             }

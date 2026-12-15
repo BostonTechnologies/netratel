@@ -151,6 +151,23 @@ public static class FlowValueEvaluation
         {
             value = path switch
             {
+                FlowAlertRoutes.SourcePath => FlowPureEvaluation.ValidEventData(alert)
+                    ? FlowAlertRoutes.Source(alert.Sensor is not null) : null,
+                "alert.sensorId" => alert.Sensor?.Origin.SensorId.ToString("D"),
+                "alert.sensorType" => alert.Sensor?.Type.ToString(),
+                "alert.sensorLocation" => alert.Sensor?.Location,
+                "alert.sensorCondition" => alert.Sensor?.Condition,
+                "alert.sensorStatus" => alert.Sensor?.Evidence.Outcome.ToString(),
+                "alert.sensorFailure" => alert.Sensor?.Evidence.Failure.ToString(),
+                "alert.sensorConsecutiveCount" => alert.Sensor?.Evidence.ConsecutiveCount,
+                "alert.sensorLatency" => alert.Sensor?.Evidence.Measurements.TotalMilliseconds,
+                "alert.sensorHttpStatus" => alert.Sensor?.Evidence.Measurements.HttpStatus,
+                "alert.sensorHeadersMilliseconds" => alert.Sensor?.Evidence.Measurements.HeadersMilliseconds,
+                "alert.sensorConnectMilliseconds" => alert.Sensor?.Evidence.Measurements.ConnectMilliseconds,
+                "alert.sensorDnsAnswers" => alert.Sensor?.Evidence.Measurements.DnsAnswers,
+                "alert.sensorRoundTripMilliseconds" => alert.Sensor?.Evidence.Measurements.RoundTripMilliseconds,
+                "alert.sensorCertificateExpiresAtUtc" => alert.Sensor?.Evidence.Measurements.CertificateExpiresAtUtc?.ToString("O", CultureInfo.InvariantCulture),
+                "alert.sensorCertificateDaysRemaining" => alert.Sensor?.Evidence.Measurements.CertificateDaysRemaining,
                 "alert.ruleName" => alert.RuleName,
                 "alert.clientName" => alert.ClientName,
                 "alert.resource" => alert.Resource,

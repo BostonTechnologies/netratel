@@ -242,6 +242,16 @@ public static partial class ManagedOperationEndpoints
         }
         return await (operation switch
         {
+            "reports" => FlowEndpoints.ReportsAsync(tenant, http, access, db, ct),
+            "report" => FlowEndpoints.ReportAsync(tenant, Id(request, "reportId"), http, access, db, ct),
+            "report_revision" => FlowEndpoints.ReportRevisionAsync(tenant, Id(request, "reportId"), Data<IncidentReportRevisionQuery>(request).Revision, http, access, db, ct),
+            "report_dependencies" => FlowEndpoints.ReportDependenciesAsync(tenant, Id(request, "reportId"), http, access, db, ct),
+            "report_fields" => FlowEndpoints.ReportFieldsAsync(tenant, Data<IncidentReportFieldQuery>(request).SourceKind, http, access, db, ct),
+            "validate_report" => FlowEndpoints.ValidateReportAsync(tenant, Data<IncidentReportPreview>(request), http, access, db, ct),
+            "preview_report" => FlowEndpoints.PreviewReportAsync(tenant, Data<IncidentReportPreview>(request), http, access, db, ct),
+            "save_report" => FlowEndpoints.SaveReportAsync(tenant, Data<SaveIncidentReport>(request), http, access, db, ct),
+            "publish_report" => FlowEndpoints.PublishReportAsync(tenant, Id(request, "reportId"), Data<IncidentReportChange>(request), http, access, db, ct),
+            "retire_report" => FlowEndpoints.RetireReportAsync(tenant, Id(request, "reportId"), Data<IncidentReportChange>(request), http, access, db, ct),
             "list" => FlowEndpoints.ListAsync(tenant, http, access, db, flows, ct),
             "get" => FlowEndpoints.GetAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
             "template" => FlowEndpoints.TemplateAsync(tenant, http, access, db, ct),
@@ -259,6 +269,11 @@ public static partial class ManagedOperationEndpoints
             "set_incident_connector" => FlowEndpoints.SetIncidentConnectorAsync(tenant, Id(request, "flowId"), Data<FlowIncidentConnectorRequest>(request), http, access, db, flows, ct),
             "validate_draft_routes" => FlowEndpoints.ValidateDraftRoutesAsync(tenant, Id(request, "flowId"), http, access, db, flows, ct),
             "preview_draft_routes" => FlowEndpoints.PreviewDraftRoutesAsync(tenant, Id(request, "flowId"), Data<FlowDraftRoutePreviewRequest>(request), http, access, db, flows, ct),
+            "alert_template" => FlowEndpoints.AlertTemplateAsync(tenant, Data<FlowAlertTemplateRequest>(request), http, access, db, ct),
+            "incident_templates" => FlowEndpoints.IncidentTemplatesAsync(tenant, Id(request, "connectorId"), null,
+                request.TryGetProperty("skip", out var offset) ? offset.GetInt32() : 0, http, access, db, ct),
+            "preview_incident_template" => FlowEndpoints.IncidentTemplatesAsync(tenant, Id(request, "connectorId"),
+                Data<RatelDeskIncidentPreviewRequest>(request), 0, http, access, db, ct),
             "support_groups" => SearchSupportGroupsAsync(tenant, Id(request, "connectorId"), Data<RatelDeskSupportGroupQuery>(request), http, access, db, ct),
             "test_incident_connector" => FlowEndpoints.ProbeIncidentConnectorAsync(tenant, Id(request, "connectorId"), http, access, db, ct),
             "connector_readiness" => FlowEndpoints.IncidentConnectorReadinessAsync(tenant, Id(request, "connectorId"), http, access, db, ct),

@@ -82,7 +82,8 @@ public sealed partial class IncidentDeliveryQueries
                     { FlowName = active?.Name, ActiveVersionId = active?.PublishedVersionId, ActiveVersionNumber = active?.PublishedVersionNumber });
                 continue;
             }
-            foreach (var action in FlowGraphValidator.ActionTargets(graph).Where(action => action.Kind == FlowActionKind.RatelDeskIncident))
+            foreach (var (_, action) in FlowAlertRoutes.ReachableActions(graph, sensor: false)
+                .Where(route => route.Action.Kind == FlowActionKind.RatelDeskIncident))
             {
                 var connectorId = action.ConnectorId ?? Guid.Empty;
                 var authority = new FlowExecutionAuthorityDto(rule.ExecutionPrincipalId ?? "", rule.ExecutionCredentialId);

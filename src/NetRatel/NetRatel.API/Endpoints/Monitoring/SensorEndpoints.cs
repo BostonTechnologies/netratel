@@ -46,9 +46,10 @@ public static class SensorEndpoints
         Document<SensorPermissions>(group.MapGet("/permissions", (int tenantId, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.PermissionsAsync(tenantId, http.User, ct))), Read, "Read sensor permissions",
             "Returns the caller's sensor manage, run and target approval permissions for this tenant.");
-        Document<MonitoringPublishedFlowDto[]>(group.MapGet("/published-flows", (int tenantId, HttpContext http, SensorApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.PublishedFlowsAsync(tenantId, http.User, ct))), Manage, "List flows available to sensors",
-            "Returns up to 100 published flow versions available under both flow read and execute authority.");
+        Document<MonitoringPublishedFlowDto[]>(group.MapGet("/published-flows", (int tenantId, Guid[]? pins, bool? includeIncompatible,
+            HttpContext http, SensorApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.PublishedFlowsAsync(tenantId, http.User, ct, pins, includeIncompatible == true))), Manage, "List flows available to sensors",
+            "Requires sensor management and Flow read and execute permissions in this tenant. Returns active sensor-compatible versions. Repeat pins for up to eight saved version IDs to resolve historical names and active versions. Set includeIncompatible to inspect unavailable choices and their source diagnostics.");
         Document<SensorListPage>(group.MapGet("", (int tenantId, [AsParameters] SensorListQuery query, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.ListAsync(tenantId, query, http.User, ct))), Read, "List sensors",
             "Returns a sortable and filtered tenant page of up to 100 sensor summaries.");
@@ -113,6 +114,14 @@ public static class SensorEndpoints
             HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.DeletePolicyAsync(tenantId, policyId, body.ExpectedRevision, http.User, ct))), Policy, "Revoke a sensor target",
             "Revokes the specified revision and prevents future probe admission to that target under this policy.");
+        Document<SensorAuthorityStatus>(group.MapGet("/{sensorId:guid}/execution-authority", (int tenantId, Guid sensorId,
+            HttpContext http, SensorApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.InspectAuthorityAsync(tenantId, sensorId, http.User, ct))),
+            Manage, "Inspect sensor execution authority", "Checks current scheduling and Flow authority without running the probe. Requires sensor read access and returns no identity or credential values.");
+        Document<SensorDefinition>(group.MapPost("/{sensorId:guid}/execution-authority/rebind", (int tenantId, Guid sensorId,
+            SensorRebindRequest body, HttpContext http, SensorApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.RebindAuthorityAsync(tenantId, sensorId, body, http.User, ct))),
+            Manage, "Rebind sensor execution authority", "Transfers the specified sensor revision to the authenticated caller after checking read, manage and run authority. Flow authority is preserved unless transferFlowAuthority is true.");
     }
 
     private static void Document<T>(RouteHandlerBuilder route, string permission, string summary, string description) =>
@@ -122,14 +131,20 @@ public static class SensorEndpoints
     internal static async Task<IResult> ExecuteAsync<T>(Func<Task<T>> execute)
     {
         try { return Results.Ok(await execute().ConfigureAwait(false)); }
-        catch (SensorValidationException error) { return Results.Problem(statusCode: 400, title: error.Code); }
+        catch (SensorValidationException error)
+        {
+            var details = new Dictionary<string, object?> { ["code"] = error.Code };
+            if (error.FlowIssue is not null) details["issue"] = error.FlowIssue;
+            return Results.Problem(statusCode: 400, title: error.Code, extensions: details);
+        }
         catch (SensorAdmissionException error)
         {
             return Results.Problem(statusCode: 403, title: "sensor_authority_or_policy_denied",
                 extensions: new Dictionary<string, object?> { ["code"] = error.Code });
         }
         catch (UnauthorizedAccessException) { return Results.Problem(statusCode: 403, title: "sensor_authority_or_policy_denied"); }
-        catch (SecretProviderException) { return Results.Problem(statusCode: 422, title: "sensor_credential_unavailable"); }
+        catch (SecretProviderException) { return Results.Problem(statusCode: 422, title: "sensor_credential_unavailable",
+            extensions: new Dictionary<string, object?> { ["code"] = "sensor_credential_unavailable" }); }
         catch (SensorStoreException error)
         {
             return Results.Problem(statusCode: error.Failure switch

@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using NetRatel.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
+using NetRatel.API.Services.Monitoring;
 using NetRatel.Application.Flows;
 using NetRatel.Application.Jobs;
 using NetRatel.Infrastructure.Flows;
@@ -14,6 +15,41 @@ namespace NetRatel.Tests.Flows;
 
 public sealed class FlowGraphV2RuntimeTests
 {
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task Unified_alert_routes_freeze_one_destination_and_correlate_only_the_executed_path(bool sensor, bool shared)
+    {
+        var graph = FlowAlertRouteTests.Reviewed(shared: shared);
+        var input = FlowAlertRouteTests.Alert(sensor);
+        var lease = WithGraph(FlowNodeTestData.Lease(), graph);
+        lease = lease with { Event = lease.Event with { Data = input } };
+        var store = new Checkpoints();
+        using var services = Services(new Executions());
+        var runtime = new FlowGraphV2Runtime(store, new VeloxFlowRuntimeAdapter(),
+            services.GetRequiredService<IServiceScopeFactory>(), new FixedClock(lease.CreatedAtUtc.AddSeconds(1)));
+        var drafts = new List<FlowIncidentActionDraft>();
+        var result = await runtime.ExecuteAsync(lease, (draft, _) =>
+        {
+            drafts.Add(draft);
+            return Task.FromResult(new FlowIncidentActionResult(FlowIncidentActionResultKind.Succeeded, "incident-created", new("synthetic")));
+        });
+        result.Status.Should().Be(FlowRunStatus.Succeeded);
+        var action = drafts.Should().ContainSingle().Which;
+        action.IncidentPresentation.Should().Be(FlowAlertRouteTests.Report(sensor));
+        action.SupportGroup!.Id.Should().Be(shared || !sensor ? "ops" : "apps");
+        var detail = new FlowRunDetailDto(new(lease.RunId, lease.Version.FlowId, lease.Version.Id, lease.Event.EventId,
+            lease.Event.OccurrenceId, result.Status, lease.CreatedAtUtc, lease.CreatedAtUtc.AddSeconds(1)), input, [])
+            { Trace = store.Current!.Trace };
+        var correlated = MonitoringFlowOutboxProcessor.ReceiptTargets(lease.Version, detail);
+        correlated.Should().ContainSingle().Which.Id.Should().Be(action.ActionNodeId);
+        MonitoringFlowOutboxProcessor.ReceiptTargets(lease.Version, detail with { Trace = null }).Should().BeNull();
+        MonitoringFlowOutboxProcessor.ReceiptTargets(lease.Version,
+            detail with { Input = FlowAlertRouteTests.Alert(!sensor) }).Should().BeNull();
+    }
+
     [Fact]
     public async Task An_exclusive_condition_executes_only_the_chosen_branch_and_convergence_once()
     {

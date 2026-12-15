@@ -71,16 +71,49 @@ public sealed class OperationsDashboardTests : AsyncBunitContext
         Assert.Equal(0, api.JobsCalls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Leaving_during_tenant_load_prevents_dashboard_and_jobs_reads(bool honorsCancellation)
+    {
+        var pending = new TaskCompletionSource<IReadOnlyList<MonitoringTenantDto>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new DashboardApi();
+        api.Tenants = _ => throw new HttpRequestException();
+        Services.AddSingleton<IOperationsDashboardApiService>(api);
+        var page = Render<Home>();
+        api.Tenants = token =>
+        {
+            started.SetResult(token);
+            return pending.Task;
+        };
+        var retry = page.Find(".mud-alert button").ClickAsync();
+        var request = await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await page.InvokeAsync(DisposeComponentsAsync);
+        // A response already in flight can still complete successfully after cancellation.
+        if (honorsCancellation) pending.SetCanceled(request);
+        else pending.SetResult([new(1, "Tenant one")]);
+        await retry;
+        Assert.Equal(0, api.JobsCalls);
+        Assert.Equal(0, api.SummaryCalls);
+        Assert.True(request.IsCancellationRequested);
+    }
+
     private sealed class DashboardApi(bool blocked = false, bool onlyClients = false) : IOperationsDashboardApiService
     {
         public static readonly Guid AgentId = Guid.Parse("11111111-1111-1111-1111-111111111111");
         public static readonly Guid FlowId = Guid.Parse("22222222-2222-4222-8222-222222222222");
         public int JobsCalls { get; private set; }
-        public Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
+        public int SummaryCalls { get; private set; }
+        public Func<CancellationToken, Task<IReadOnlyList<MonitoringTenantDto>>> Tenants { get; set; } = _ =>
             Task.FromResult<IReadOnlyList<MonitoringTenantDto>>([new(1, "Tenant one"), new(2, "Tenant two")]);
+        public Task<IReadOnlyList<MonitoringTenantDto>> GetTenantsAsync(CancellationToken cancellationToken = default) =>
+            Tenants(cancellationToken);
 
-        public Task<OperationsDashboardDto> GetAsync(int tenantId, int page = 0, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new OperationsDashboardDto(tenantId, 1, 1, 1, 1, 0, 0, 0, 1,
+        public Task<OperationsDashboardDto> GetAsync(int tenantId, int page = 0, CancellationToken cancellationToken = default)
+        {
+            SummaryCalls++;
+            return Task.FromResult(new OperationsDashboardDto(tenantId, 1, 1, 1, 1, 0, 0, 0, 1,
                 [new(AgentId, new(AgentId, "Sample workstation", "SAMPLE-WS01", "192.0.2.12"), MonitoringSeverity.Warning, 1, 0, 1, 0, 0)],
                 page, 25, DateTimeOffset.UtcNow)
             {
@@ -90,6 +123,7 @@ public sealed class OperationsDashboardTests : AsyncBunitContext
                 IncidentRouteHealth = blocked ? new(1, [new(AgentId, "Sustained CPU", FlowId, AgentId, 2, AgentId,
                     "connector-revision-unavailable") { ActiveVersionNumber = 3 }]) : null
             });
+        }
 
         public Task<IReadOnlyList<OperationsRecentJobDto>> GetJobsAsync(int tenantId, CancellationToken cancellationToken = default)
         {

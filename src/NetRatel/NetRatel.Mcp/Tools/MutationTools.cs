@@ -10,7 +10,7 @@ namespace NetRatel.Mcp.Tools;
 [McpServerToolType]
 public sealed class MutationTools(INetRatelAgentClient client)
 {
-    [McpServerTool(UseStructuredContent = true), Description("Inspect the current V2 gateway presence and Remote Support V2 capability/inventory projections. presence supports optional tenantId, search, and online filters. capabilities and inventory require tenantId and agentId. refresh_inventory requests a new client-side V2 projection and requires confirm: true. Lifecycle/media mutations are deliberately not exposed by this diagnostic tool.")]
+    [McpServerTool(UseStructuredContent = true), Description("Read gateway presence with optional tenantId, search and online filters. V2 capabilities, inventory and refresh_inventory are compatibility operations for older APIs. Current APIs return upgrade required. Windows Computer Use discovery requires the independently authorized HTTP MCP tool.")]
     public async Task<NetRatelToolResponse> netratel_remote_support_v2(string operation, JsonElement? request = null, bool confirm = false, CancellationToken cancellationToken = default)
     {
         var payload = ToObject(request);
@@ -41,7 +41,7 @@ public sealed class MutationTools(INetRatelAgentClient client)
             return Invalid(operation, "Supported operations are presence, capabilities, inventory, and refresh_inventory.");
 
         var affected = new[] { $"{tenant}/{agent:D}" };
-        var confirmation = Confirm(operation, confirm, affected, $"This operation would request a fresh Remote Support V2 capability and target inventory projection for agent {agent:D}.");
+        var confirmation = Confirm(operation, confirm, affected, $"This compatibility request targets retired V2 inventory on agent {agent:D}. Current APIs return upgrade required.");
         if (confirmation is not null) return confirmation;
         try
         {

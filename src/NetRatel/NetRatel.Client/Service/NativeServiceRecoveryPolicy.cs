@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NetRatel.Client.Service.Logging;
+using NetRatel.Client.Service.Updates;
 using NetRatel.Shared.Client;
 
 namespace NetRatel.Client.Service;
@@ -33,6 +34,19 @@ public static class NativeServiceRecoveryPolicy
         if (args.Any(a => a.StartsWith("--", StringComparison.Ordinal) && a != "--service") ||
             string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase) ||
             File.Exists("/.dockerenv")) return;
+        if (OperatingSystem.IsLinux() && RuntimeInformation.RuntimeIdentifier == ClientUpdateVersioning.AlpineRuntimeId)
+        {
+            if (args is ["--service"])
+            {
+                // OpenRC owns its own restart policy. Do not retrofit a systemd
+                // unit or infer ownership from --service and a configured RID.
+                IsOwnedService = IsSupervisedOpenRcClient();
+                Status = (IsOwnedService ? ServicePolicyStatus.AlreadyManaged :
+                    ServicePolicyStatus.PermissionOrVerificationFailure).ToString();
+                LogManager.WriteLog($"[ServicePolicy] OpenRC recoveryPolicy={Status}.");
+            }
+            return;
+        }
         INativeRecoveryPolicyAdapter? adapter = OperatingSystem.IsWindows() &&
             NetRatelWindowsServiceHost.ShouldRunAsService(args) ? new WindowsRecoveryPolicyAdapter() :
             OperatingSystem.IsLinux() && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("INVOCATION_ID"))
@@ -41,6 +55,32 @@ public static class NativeServiceRecoveryPolicy
         var status = await ApplyOwnedAsync(adapter, stopping, () => IsOwnedService = true).ConfigureAwait(false);
         Status = status.ToString();
         LogManager.WriteLog($"[ServicePolicy] recoveryPolicy={status}; use the existing service repair installer for overrides or permission failures.");
+    }
+
+    private static bool IsSupervisedOpenRcClient()
+    {
+        const string root = "/opt/netratel/client";
+        const string registration = "/run/openrc/options/netratel-client/";
+        try
+        {
+            var current = Directory.ResolveLinkTarget(root + "/current", returnFinalTarget: true);
+            if (current is null || Path.GetDirectoryName(current.FullName) != root + "/versions" ||
+                Environment.ProcessPath != current.FullName + "/NetRatel.Client") return false;
+            foreach (var path in new[]
+            {
+                root + "/netratel-client-start.sh", root + "/updater/netratel-update.sh",
+                current.FullName + "/NetRatel.Client", "/etc/init.d/netratel-client", "/etc/init.d/netratel-update",
+                registration + "child_pid", registration + "exec"
+            })
+                if (!ProtectedUpdateState.IsProtectedFile(path)) return false;
+            return File.ReadAllText(registration + "exec").Trim() == root + "/netratel-client-start.sh" &&
+                int.TryParse(File.ReadAllText(registration + "child_pid"), out var childPid) &&
+                childPid == Environment.ProcessId;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or EntryPointNotFoundException)
+        {
+            return false;
+        }
     }
 
     internal static async Task<ServicePolicyStatus> ApplyOwnedAsync(INativeRecoveryPolicyAdapter adapter, CancellationToken stopping, Action? onOwned = null)

@@ -89,8 +89,11 @@ public sealed class MonitoringFlowOutboxProcessor(IMonitoringStore store, IFlowE
         if (version is null || version.TenantId != intent.Series.TenantId || version.Id != intent.PublishedFlowVersionId ||
             version.FlowId != run.FlowId || !PublishedMonitoringFlowProvider.HasValidImmutableGraph(version)) return null;
         var detail = await flows.GetRunByIdAsync(intent.Series.TenantId, run.Id, cancellationToken).ConfigureAwait(false);
-        var targets = FlowGraphValidator.ActionTargets(version.Graph).ToDictionary(target => target.Id);
-        if (detail is null || detail.Run != run || detail.Input != canonical.Data || detail.Actions.Count > targets.Count ||
+        if (detail is null || detail.Run != run || detail.Input != canonical.Data) return null;
+        var selected = ReceiptTargets(version, detail);
+        if (selected is null) return null;
+        var targets = selected.ToDictionary(target => target.Id);
+        if (detail.Actions.Count > targets.Count ||
             detail.Actions.Select(action => action.NodeId).Distinct().Count() != detail.Actions.Count ||
             detail.Actions.Any(action => !targets.TryGetValue(action.NodeId, out var target) || target.Kind != action.Kind ||
                 !Enum.IsDefined(action.Status) || action.Status is FlowActionStatus.Pending or FlowActionStatus.Dispatching or FlowActionStatus.RetryWaiting or FlowActionStatus.WaitingForAi or FlowActionStatus.AwaitingApproval ||
@@ -133,6 +136,40 @@ public sealed class MonitoringFlowOutboxProcessor(IMonitoringStore store, IFlowE
             run.Status != FlowRunStatus.Skipped
             ? new MonitoringFlowActionCountsDto(targets.Count, successful.Length, targets.Count - successful.Length - unknown, unknown) : null;
         return new(run.Id, kind, clock.GetUtcNow(), code, receipt) { ActionResults = counts };
+    }
+
+    // Schema two checkpoints carry a single durable path. Counting inactive branches would leave
+    // real successful receipts pending forever. Never infer a path from whichever actions returned.
+    internal static IReadOnlyList<FlowActionTargetDto>? ReceiptTargets(FlowVersionDto version, FlowRunDetailDto detail)
+    {
+        var graph = version.Graph;
+        if (graph.SchemaVersion == FlowLimits.SchemaVersion) return FlowGraphValidator.ActionTargets(graph);
+        var success = detail.Run.Status is FlowRunStatus.Succeeded or FlowRunStatus.PartiallySucceeded;
+        if (detail.Trace is not { Provenance: FlowTraceProvenance.Actual, GraphSchemaVersion: FlowGraphV2Limits.SchemaVersion,
+                Steps.Count: > 0 } trace || trace.ConfigurationHash != version.ConfigurationHash)
+            return !success && detail.Actions.Count == 0 ? [] : null;
+
+        var nodes = graph.Nodes.ToDictionary(node => node.Id);
+        var expected = graph.Nodes.Single(node => node.Kind == FlowNodeKind.AlertRaised).Id;
+        var visited = new HashSet<Guid>();
+        foreach (var step in trace.Steps)
+        {
+            if (step.Provenance != FlowTraceProvenance.Actual || step.NodeId != expected || !visited.Add(expected) ||
+                !nodes.TryGetValue(expected, out var node)) return null;
+            if (step.NextNodeId is not { } next)
+            {
+                if (success && !FlowNodeCatalogue.IsTerminal(node.Kind)) return null;
+                expected = Guid.Empty;
+                continue;
+            }
+            if (!graph.Edges.Any(edge => edge.Id == step.EdgeId && edge.SourceNodeId == node.Id &&
+                edge.SourcePort == step.SelectedPort && edge.TargetNodeId == next)) return null;
+            if (FlowAlertRoutes.SourceDecision(node, detail.Input?.Sensor is not null) is { } condition &&
+                step.SelectedPort != (condition ? FlowNodeCatalogue.True : FlowNodeCatalogue.False)) return null;
+            expected = next;
+        }
+        return expected != Guid.Empty ? null :
+            FlowGraphValidator.ActionTargets(graph with { Nodes = graph.Nodes.Where(node => visited.Contains(node.Id)).ToArray() });
     }
 
     private Task<bool> CompleteRejectedAsync(MonitoringOutboxLease lease, string code, CancellationToken cancellationToken)

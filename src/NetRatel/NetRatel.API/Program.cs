@@ -211,6 +211,7 @@ builder.Services.AddScoped<McpOperatorClientObservabilityService>();
 builder.Services.Configure<NetRatel.API.Services.ComputerUse.ComputerUseOptions>(
     builder.Configuration.GetSection(NetRatel.API.Services.ComputerUse.ComputerUseOptions.SectionName));
 builder.Services.AddScoped<NetRatel.API.Endpoints.Client.ComputerUseOperatorService>();
+builder.Services.AddSingleton<NetRatel.API.Services.ComputerUse.IComputerUseSessionInventory, NetRatel.API.Services.ComputerUse.ComputerUseSessionInventory>();
 builder.Services.AddSingleton<NetRatel.API.Services.ComputerUse.IComputerUseGateway, NetRatel.API.Services.ComputerUse.ComputerUseGateway>();
 builder.Services.AddScoped<NetRatel.API.Services.Operations.McpDevelopmentScriptAdapter>();
 builder.Services.AddScoped<McpOperatorTaskReconciliationService>();

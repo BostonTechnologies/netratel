@@ -54,6 +54,7 @@ public sealed class ClientOffboardingCoordinator
         Action<string> log, CancellationToken cancellationToken)
     {
         if (!NativeServiceRecoveryPolicy.IsOwnedService || !OffboardingState.HasNativePrivileges ||
+            System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier == ClientUpdateVersioning.AlpineRuntimeId ||
             string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase) ||
             File.Exists("/.dockerenv") || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("NetRatel_CREDENTIAL_MACHINE_ID"))) return null;
         try

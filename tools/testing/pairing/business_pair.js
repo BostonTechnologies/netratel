@@ -26,7 +26,13 @@ for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VE
 function dockerCall(args, options = {}) {
   return child.execFileSync('docker', docker.concat(args), { env: dockerEnv, encoding: 'utf8', timeout: 60000, maxBuffer: 2 * 1024 * 1024, ...options });
 }
-function requireProof(condition, message) { if (!condition) throw new Error(message); }
+function requireProof(condition, message) {
+  if (condition) return;
+  const error = new Error(message);
+  // Retain just the calling line through safeFailure. Never include the body or message.
+  Error.captureStackTrace(error, requireProof);
+  throw error;
+}
 function safeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2), { mode: 0o600 }); }
 function sql(product, query) {
   // No state mutation, owner grant seeding, secret unprotection or credential printing.
@@ -175,7 +181,8 @@ async function runProxy(productName = 'rateldesk') {
       }
       const reply = await upstream(incoming.method, incoming.url, incoming.headers, body, productName);
       if (armed && !lost && productName === 'rateldesk' && incoming.method === 'POST' &&
-          incoming.url === '/api/v1/integrations/netratel/incident-templates/preview' && reply.status === 200) {
+          ['/api/v1/integrations/netratel/incident-templates/preview',
+            '/api/v1/integrations/netratel/authored-preview'].includes(incoming.url) && reply.status === 200) {
         const request = JSON.parse(body.toString('utf8'));
         if (request.context.alertSource) alertPreview = { context: request.context, report: JSON.parse(reply.body.toString('utf8')) };
       }
@@ -194,7 +201,8 @@ async function runProxy(productName = 'rateldesk') {
         if (value.status === 'succeeded') callback = { method: incoming.method, route: incoming.url, headers: { ...incoming.headers }, body };
       }
       if (productName === 'rateldesk' && incoming.method === 'POST' &&
-          ['/api/v1/incidents/', '/api/v1/integrations/netratel/incidents'].includes(incoming.url) && incoming.headers['idempotency-key']) {
+          ['/api/v1/incidents/', '/api/v1/integrations/netratel/incidents',
+            '/api/v1/integrations/netratel/authored-incidents'].includes(incoming.url) && incoming.headers['idempotency-key']) {
         const key = incoming.headers['idempotency-key'];
         observations.push({ method: 'POST', status: reply.status, key, bodySha256: crypto.createHash('sha256').update(body).digest('hex') });
         if (armed && !lost && reply.status === 201) {
@@ -327,18 +335,40 @@ function record(stage, details = {}) {
   receipt.results.push({ stage, status: 'passed', ...details }); receipt.stages[stage] = 'passed';
   safeJson(path.join(evidence, 'receipt.json'), receipt); console.log(stage + ': passed');
 }
+async function publishReport(nrApi, tenant, kind) {
+  const base = `/api/v2/tenants/${tenant}/incident-reports`;
+  const { starter } = await apiJson(nrApi, base + '/fields/' + kind);
+  const before = counts();
+  const draft = await apiJson(nrApi, base, {
+    name: 'Paired ' + kind + ' evidence', expectedVersion: 0,
+    definition: { ...starter, subject: 'Paired report · ' + starter.subject }
+  }, 'POST');
+  const reopened = await apiJson(nrApi, base + '/' + draft.summary.id);
+  const rendered = await apiJson(nrApi, base + '/preview', { definition: reopened.definition }, 'POST');
+  requireProof(rendered.subject.startsWith('Paired report · ') && rendered.staffHtml.includes(kind === 'sensor' ? 'Probe evidence' : 'Monitoring evidence'),
+    'The persisted draft and its source-specific preview must agree');
+  const published = await apiJson(nrApi, base + '/' + draft.summary.id + '/publish',
+    { expectedVersion: reopened.summary.version }, 'POST');
+  const pin = published.summary.published;
+  requireProof(pin.mode === 'netratel' && pin.revision === '1' && pin.templateId === kind + ':' + draft.summary.id,
+    'An immutable tenant report revision must be selected');
+  requireProof(JSON.stringify(before) === JSON.stringify(counts()), 'Report preview and publication must have no ticket or execution effects');
+  return pin;
+}
 async function actualIncident(nrApi, rdApi, mapping, sample) {
   const tenant = Number(mapping.mapping.netRatelTenantId);
   const flowBase = `/api/v1/tenants/${tenant}/flows`;
   const typed = process.env.PAIRING_AUTOMATION_TRACEABILITY === '1';
-  if (typed)
+  const authored = process.env.PAIRING_AUTHORED_REPORTS === '1';
+  if (typed || authored)
     await apiJson(rdApi, `/api/v1/admin/system-connections/${mapping.pairId}/mappings/${mapping.mapping.id}`,
-      { ...mapping.mapping, useIncidentTemplates: true }, 'PUT');
+      { ...mapping.mapping, useIncidentTemplates: true, ...(authored ? { useAuthoredReports: true } : {}) }, 'PUT');
   const connector = await until('Usable current Flow connector', async () =>
     (await apiJson(nrApi, flowBase + '/connectors')).find(c => c.id.toLowerCase() === mapping.mapping.id.toLowerCase() && c.canExecute));
   requireProof(connector?.canExecute, 'Final pairing Save must provision its usable tenant-owned Flow connector automatically');
   let presentation;
-  if (typed) {
+  if (authored) presentation = await publishReport(nrApi, tenant, 'monitoring');
+  else if (typed) {
     const catalogue = await apiJson(nrApi, `/api/v2/tenants/${tenant}/connectors/rateldesk/${connector.id}/incident-templates`);
     presentation = catalogue.templates.find(item => item.id === 'system-monitoring-report' && item.presentation.revision === '2')?.presentation;
     requireProof(presentation, 'The approved mapping must expose the actionable monitoring report revision');
@@ -350,11 +380,6 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
     if (presentation) node.incidentPresentation = presentation;
   }
   const validation = await apiJson(nrApi, flowBase + '/validate', graph, 'POST'); requireProof(validation.valid, 'Actual owner Flow graph must validate');
-  let flow = await apiJson(nrApi, flowBase, { name: 'Actual source-pair disk incident' }, 'POST');
-  flow = await apiJson(nrApi, flowBase + '/' + flow.id + '/draft', { expectedRevision: flow.revision, name: flow.name, graph }, 'PUT');
-  const version = await apiJson(nrApi, flowBase + '/' + flow.id + '/publish', { expectedRevision: flow.revision }, 'POST');
-  flow = await apiJson(nrApi, flowBase + '/' + flow.id);
-  if (!flow.enabled) flow = await apiJson(nrApi, flowBase + '/' + flow.id + '/enabled', { expectedRevision: flow.revision, enabled: true }, 'PUT');
   const before = counts();
   const tested = await apiJson(nrApi, `/api/v1/admin/system-connections/${mapping.pairId}/mappings/${mapping.mapping.id}/test`, null, 'POST');
   requireProof(tested.success, 'Actual authenticated named mapping test must succeed');
@@ -362,6 +387,32 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   requireProof(dryRun.valid && !dryRun.skipped && dryRun.incident, 'Actual dry-run must render the intended incident without effects');
   requireProof(JSON.stringify(counts()) === JSON.stringify(before), 'Optional Test and Flow validation/dry-run must not create an incident, task, Flow action or job');
   record('sideEffectFreeTest');
+  // Retain the schema-one dry run above. With both v4 pins selected, the two
+  // real sources below must take opposite paths in one published schema-two Flow.
+  let sensorPin, flow, publishedGraph = graph;
+  if (authored) {
+    sensorPin = await publishReport(nrApi, tenant, 'sensor');
+    flow = await apiJson(nrApi, flowBase + '/from-template',
+      { name: 'Actual source-pair unified incident', templateId: 'unified-alert-incident' }, 'POST');
+    publishedGraph = flow.draft;
+    const actions = publishedGraph.nodes.filter(node => node.kind === 4);
+    requireProof(actions.length === 2 && actions.some(node => node.name === 'Create sensor incident') &&
+      actions.some(node => node.name === 'Create infrastructure incident'), 'Expected distinct sensor and infrastructure actions');
+    for (const action of actions) {
+      action.connectorId = connector.id;
+      action.connectorRevision = connector.revision;
+      action.incidentPresentation = action.name === 'Create sensor incident' ? sensorPin : presentation;
+    }
+    requireProof((await apiJson(nrApi, flowBase + '/validate', publishedGraph, 'POST')).valid,
+      'The two independently pinned branches must validate together');
+  } else {
+    flow = await apiJson(nrApi, flowBase, { name: 'Actual source-pair disk incident' }, 'POST');
+  }
+  flow = await apiJson(nrApi, flowBase + '/' + flow.id + '/draft', { expectedRevision: flow.revision, name: flow.name, graph: publishedGraph }, 'PUT');
+  const version = await apiJson(nrApi, flowBase + '/' + flow.id + '/publish', { expectedRevision: flow.revision }, 'POST');
+  flow = await apiJson(nrApi, flowBase + '/' + flow.id);
+  if (!flow.enabled) flow = await apiJson(nrApi, flowBase + '/' + flow.id + '/enabled', { expectedRevision: flow.revision, enabled: true }, 'PUT');
+  requireProof(JSON.stringify(counts()) === JSON.stringify(before), 'Publication must have no delivery effects');
   await control('arm');
   const monitoring = `/api/v2/tenants/${tenant}/monitoring`;
   const current = await apiJson(nrApi, monitoring + '/configuration');
@@ -393,6 +444,19 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   const accepted = JSON.parse(original.accepted).integrationReceipt;
   requireProof(accepted?.key === original.key && accepted.fingerprint === original.fingerprint && accepted.sourceNamespaceId === mapping.mapping.id && accepted.incidentId === original.incidentId,
     'The durable original accepted response must preserve its exact mapping namespace, action key, fingerprint and incident identity');
+  if (authored) {
+    // A monitoring occurrence has no RatelDesk service request. The typed alert
+    // source and staff links must point to the original NetRatel run and client.
+    requireProof(accepted.contractVersion === 'rateldesk.incident-create.v4' && !accepted.assignedSupportGroupId &&
+      accepted.originRelation?.status === 'not-applicable' && !accepted.originRelation.relationId &&
+      !accepted.originRelation.sourceRequestId && accepted.flowRunId === run.run.id,
+      'The disk incident must retain the v4 contract and default queue without inventing a service request');
+    const relation = sql('rateldesk', `SELECT json_build_object('count',count(*)) FROM "AutomationIncidentReports" p
+      JOIN "Tickets" t ON t."Id"=p."IncidentId" WHERE p."IncidentId"=${literal(original.incidentId)}
+      AND p."FlowRunId"=${literal(accepted.flowRunId)} AND p."ActionId"=${literal(accepted.actionId)}
+      AND p."SourceRequestId" IS NULL AND t."AssignedSupportGroupId" IS NULL`);
+    requireProof(relation.count === 1, 'Exactly one report must retain the accepted run, action and Main Queue');
+  }
   const observations = await control('observations');
   requireProof(observations.lost && observations.observations.filter(r => r.committedBeforeLoss && r.key === original.key).length === 1,
     'This exact original action HTTP 201 must be dropped only after independent durable receipt and incident commit');
@@ -403,6 +467,8 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   const after = counts(); requireProof(after.rateldesk.incidents === before.rateldesk.incidents + 1 && after.rateldesk.receipts === before.rateldesk.receipts + 1, 'Identical replay must remain exactly one incident and one receipt');
   receipt.incidentCount = 1; receipt.receiptCount = 1; receipt.incidentId = original.incidentId; receipt.receiptId = original.id; receipt.flowRunId = run.run.id;
   record('incidentReceiptReplay', { incidentId: original.incidentId, receiptId: original.id, key: original.key, fingerprint: original.fingerprint, mappingId: mapping.mapping.id, committedBeforeLoss: true });
+  if (authored) await require('./sensor_pair')({ nrApi, rdApi, tenant, flowBase, flow, version, sensorPin,
+    apiJson, until, sql, literal, record, requireProof, counts, mapping: mapping.mapping });
 }
 
 async function verifyTicketPresentation(rdApi, mapping, runId, incidentId, presentation) {
@@ -419,16 +485,32 @@ async function verifyTicketPresentation(rdApi, mapping, runId, incidentId, prese
     stored.context.alertSource.occurrenceId && stored.context.links.length === 3,
     'The captured alert must retain disk measurements, occurrence and all three approved links');
   requireProof(stored.organization === mapping.mapping.ratelDeskOrganizationId &&
-    stored.title === preview.subject && stored.title.includes('Disk') && stored.description === preview.summary &&
-    stored.description.includes('Breach threshold') && stored.description.includes('Disk capacity') &&
+    stored.title === preview.subject && stored.description === preview.summary &&
     stored.text === preview.summary && stored.html === preview.primaryHtml,
     'The selected preview and committed ticket title, description and primary message must agree');
+  if (presentation.mode === 'netratel') {
+    const source = stored.context.alertSource;
+    requireProof(source.occurrenceId === sql('netratel', `SELECT to_json("OccurrenceId") FROM "FlowRuns" WHERE "Id"=${literal(runId)}::uuid`) &&
+      stored.context.links.some(link => link.kind === 'monitoring-occurrence' && link.url.includes(source.occurrenceId)) &&
+      stored.context.links.some(link => link.kind === 'monitoring-client' && link.url.includes(source.clientId)) &&
+      stored.context.links.some(link => link.kind === 'flow-run' && link.url.includes(runId)),
+      'Alert source links must match the persisted occurrence, client and Flow run');
+    const report = sql('netratel', `SELECT "PreparedJson"->'authoredReport' FROM "FlowActions" WHERE "RunId"=${literal(runId)}::uuid`);
+    requireProof(stored.title.startsWith('Paired report · Actual source-pair disk threshold') &&
+      stored.title === report.subject && stored.text === report.primaryText &&
+      stored.text.includes('Free space') && stored.text.includes('Capacity') &&
+      preview.html.includes('Monitoring evidence') && preview.plainText.startsWith(report.staffText) &&
+      !stored.html.includes('Monitoring evidence'), 'Native subject, disk facts and separated staff evidence must survive delivery');
+  } else {
+    requireProof(stored.title.includes('Disk') && stored.description.includes('Breach threshold') &&
+      stored.description.includes('Disk capacity'), 'The pinned RatelDesk report must preserve disk and threshold details');
+  }
   const peek = await apiJson(rdApi, `/api/v1/incidents/${incidentId}/peek`);
   const staff = await apiJson(rdApi, `/api/v1/tickets/${incidentId}/automation-reports`);
   requireProof(peek.subject === stored.title && peek.text === stored.text && staff.length === 1 && staff[0].html === preview.html &&
     preview.staffLinks.every(link => staff[0].html.includes(link.label) && !peek.html.includes(link.url)),
     'Authorized staff source links must remain in the staff report and outside the primary ticket message');
-  record('ticketPresentation', { runId, incidentId, templateRevision: presentation.revision, staffLinks: preview.staffLinks.length });
+  record('ticketPresentation', { runId, incidentId, mode: presentation.mode, templateRevision: presentation.revision, staffLinks: preview.staffLinks.length });
 }
 async function actualAutomation(nrApi, rdApi, connection, sample, mode = 'legacy') {
   const mapping = connection.mapping, name = 'Actual source-pair native command ' + mode;
@@ -549,18 +631,19 @@ async function runBusiness() {
     await nrApi.dispose(); await rdApi.dispose(); nrApi = await owner(product('netratel')); rdApi = await owner(product('rateldesk'));
     const preserved = await apiJson(rdApi, '/api/v1/request-tasks/' + receipt.taskId);
     requireProof(preserved.orchestratorExecutionId === receipt.executionId && preserved.lastAutomationStatus === 'succeeded', 'Restart must preserve actual task execution/result history');
-    const durable = counts(); requireProof(durable.rateldesk.receipts === 1 && durable.rateldesk.incidents === 2 && durable.netratel.jobs === 13, 'Restart must preserve the original receiver incident/receipt, one correlated self-service failure incident and all native runs');
+    const sensorCount = process.env.PAIRING_AUTHORED_REPORTS === '1' ? 2 : 0;
+    const durable = counts(); requireProof(durable.rateldesk.receipts === 1 + sensorCount && durable.rateldesk.incidents === 2 + sensorCount && durable.netratel.jobs === 13, 'Restart must preserve the original receiver incident/receipt, one correlated self-service failure incident and all native runs');
     const originalIncident = sql('rateldesk', `SELECT json_build_object('count',count(*)) FROM "Tickets" WHERE "Discriminator"='Incident' AND "Id"=${literal(receipt.incidentId)}`);
     requireProof(originalIncident.count === 1, 'The original managed receiver incident remains unique and retained');
-    receipt.incidentCount = durable.rateldesk.incidents;
+    receipt.incidentCount = durable.rateldesk.incidents; receipt.receiptCount = durable.rateldesk.receipts;
     receipt.historyPreserved = true; record('historyPreserved');
     if (process.env.PAIRING_AUTOMATION_TRACEABILITY === '1') {
       receipt.automationTraceability = await require('./automation_traceability_pair')({ runtimeRoot, fixture, state, nrApi, rdApi,
         connection: incident, sample, apiJson, sql, literal, until, requireProof, control, dockerCall, record, evidence, counts });
       const extended = counts();
-      requireProof(extended.rateldesk.incidents === 3 && extended.rateldesk.receipts === 2 && extended.rateldesk.tasks === 9 &&
+      requireProof(extended.rateldesk.incidents === 3 + sensorCount && extended.rateldesk.receipts === 2 + sensorCount && extended.rateldesk.tasks === 9 &&
         extended.netratel.jobs === 15, 'Extended proof must preserve original histories and add exactly one parent/child execution and incident/report/receipt');
-      receipt.incidentCount = 3; receipt.receiptCount = 2;
+      receipt.incidentCount = 3 + sensorCount; receipt.receiptCount = 2 + sensorCount;
       safeJson(path.join(evidence, 'receipt.json'), receipt);
     }
   } catch (error) {

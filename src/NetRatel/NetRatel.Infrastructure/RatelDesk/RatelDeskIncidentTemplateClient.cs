@@ -7,7 +7,7 @@ using NetRatel.Shared.Contracts.RatelDesk;
 namespace NetRatel.Infrastructure.RatelDesk;
 
 /// <summary>Only the saved connector's bounded machine authority is used; browser clients never receive credentials.</summary>
-public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore connectors, IRatelDeskConnectorBindingStore bindings,
+public sealed partial class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore connectors, IRatelDeskConnectorBindingStore bindings,
     IRatelDeskConnectorAuthorization authorization, IRatelDeskOutboundBindingResolver credentials,
     IRatelDeskReceiverTransport receiver, IFlowSourceIdentityResolver identity, RatelDeskReceiverHttpPipeline http)
 {
@@ -37,9 +37,16 @@ public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore con
         RatelDeskReceiverReadException.RequireJsonSuccess(response, "template-catalogue");
         using var parsed = ReceiverWireValidation.Parse(response.Body);
         var items = parsed.Deserialize<IncidentTemplateCatalogueItem[]>(AutomationTraceValidation.Json) ?? [];
-        if (items.Length > 261 || items.Any(x => x.Purpose != "netratel-internal-incident" || x.Retired || x.Revoked ||
+        // The receiver serves up to 250 tenant revisions, six defaults, three typed reports
+        // and two additional revisions for each of its monitoring and sensor reports.
+        const int maximumCatalogueSize = 250 + 6 + 3 + 2 * 2;
+        if (items.Length > maximumCatalogueSize || items.Any(x => x is null ||
+                x.Purpose != "netratel-internal-incident" || x.Retired || x.Revoked ||
                 x.OrganizationId is not null && x.OrganizationId != peer.OrganizationId || !AutomationTraceValidation.Presentation(x.Presentation) ||
-                !AutomationTraceValidation.Text(x.Name, 256) || x.SourceKinds is not { Count: > 0 and <= 6 }))
+                x.Id != x.Presentation.TemplateId || !AutomationTraceValidation.Text(x.Name, 256) ||
+                x.SourceKinds is not { Count: > 0 and <= 6 } || x.SourceKinds.Any(source =>
+                    source is not ("job" or "request" or "script" or "alert" or "monitoring" or "generic" or "sensor"))) ||
+            items.DistinctBy(item => (item.Id, item.Presentation.Revision)).Count() != items.Length)
             throw new InvalidDataException("template-catalogue-unverified");
         return new(presentation, items);
     }

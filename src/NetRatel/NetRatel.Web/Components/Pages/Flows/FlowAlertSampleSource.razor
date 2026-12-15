@@ -1,0 +1,19 @@
+@using NetRatel.Shared.Contracts.Flows
+
+<label>Alert source
+    <select value="@Source" @onchange="Select" data-testid="flow-sample-alert-source">
+        <option value="@FlowAlertRoutes.Infrastructure">Infrastructure monitoring</option>
+        <option value="@FlowAlertRoutes.Sensors">Synthetic sensor · Server HTTP 503</option>
+    </select>
+</label>
+@if (Source == FlowAlertRoutes.Sensors)
+{
+    <p class="flow-help">Sample API availability is down after three unexpected responses. The last check took 125 ms.</p>
+}
+
+@code {
+    [Parameter] public string Source { get; set; } = FlowAlertRoutes.Infrastructure;
+    [Parameter] public EventCallback<string> SourceChanged { get; set; }
+    private Task Select(ChangeEventArgs args) => SourceChanged.InvokeAsync(
+        args.Value as string == FlowAlertRoutes.Sensors ? FlowAlertRoutes.Sensors : FlowAlertRoutes.Infrastructure);
+}

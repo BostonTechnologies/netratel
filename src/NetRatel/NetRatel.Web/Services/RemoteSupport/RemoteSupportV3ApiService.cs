@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
+using NetRatel.Shared.Contracts.ComputerUse;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.Web.Services.RemoteSupport;
@@ -12,6 +13,24 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly HttpClient _http = factory.CreateClient("OrchestratorApi");
     private readonly HttpClient _stream = factory.CreateClient("OrchestratorApiStreaming");
+
+    public async Task<ComputerUseOperatorStatus> GetAutomationAsync(int tenant, Guid agent, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync(AutomationPath(tenant, agent), ct);
+        return await ReadAsync<ComputerUseOperatorStatus>(response, ct);
+    }
+
+    public async Task<bool> StopAutomationAsync(int tenant, Guid agent, Guid session, bool terminate, CancellationToken ct)
+    {
+        var path = $"{AutomationPath(tenant, agent)}/{session:D}/{(terminate ? "terminate" : "pause")}";
+        using var response = await _http.PostAsJsonAsync(path, new { idempotencyKey = Guid.NewGuid().ToString("N") }, ct);
+        var reply = await ReadAsync<AutomationReply>(response, ct);
+        return reply.Result?.SessionId == session && reply.Result.Status == ComputerUseStatuses.Completed;
+    }
+
+    private sealed record AutomationReply(ComputerUseResult? Result);
+    private static string AutomationPath(int tenant, Guid agent) =>
+        $"/api/v2/agents/{tenant}/{agent:D}/computer-use/session";
 
     public async Task<RemoteSupportV3InventoryResponse> GetInventoryAsync(int tenant, Guid agent, CancellationToken ct)
     {

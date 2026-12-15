@@ -75,7 +75,7 @@ it retains the full snapshot on the occurrence/outbox and sends a labelled
 client-details omission. Raw metric values, resource identity, event keys and
 the transport limit remain intact; retries derive the identical projection.
 
-The RatelDesk payload remains plain text: its existing HTML removal/control
+The original summary uses plain text. Its existing HTML removal/control
 validation runs before JSON serialization. Slack uses literal text with markup,
 mentions and link unfurl disabled; Discord escapes Markdown in the new plain
 presentation and disables mentions. Rendered titles/descriptions keep the existing
@@ -133,3 +133,30 @@ unavailable. Deletion preserves existing receipts and Flow history.
 Business execution keeps its tenant/resource policies, durable action identity,
 receiver fingerprint and committed receipt checks. A successful pairing or
 OAuth exchange alone does not establish incident readiness.
+
+## NetRatel custom reports
+
+Upgrade RatelDesk first. In the paired System Connection, enable incident creation and **Allow NetRatel-authored customer and staff incident reports** for the intended organization and customer. Review and approve the resulting mapping on both products. Verify connector readiness, then select an authorized support group. The dedicated grant allows the customer-facing message to be authored by NetRatel. Grant it only to trusted publishers.
+
+In **Signals → Flows**, open **Create incident** or a RatelDesk action. In **Report format** choose **Standard report**, **RatelDesk published template** or **NetRatel custom report**. Existing unformatted summaries retain their original behavior. In custom mode choose the alert source, then **New report**. Insert fields with the keyboard or drag them into blocks. Preview the customer and staff fragments with a synthetic sample. Review plain text and missing values. Save a draft, publish the report and select its revision. Save and validate the Flow, then publish the Flow explicitly. Editing the report alone never changes an active action.
+
+The library allows up to 128 reports per tenant and 128 immutable revisions per report. Use **Manage library** to inspect revisions and dependencies before retirement. A retained revision continues serving existing published actions. To change a pinned report select another published revision and review a new Flow publication.
+
+### Automation
+
+All paths below use `/api/v2/tenants/{tenantId}/incident-reports`. The CLI `flows` commands replace underscores with hyphens. HTTP and stdio MCP expose the same operations on `netratel_flows`. Supply the tenant, the exact report ID where applicable and the typed data object. Use `confirm:true` or CLI `--confirm` for mutations.
+
+| REST | Operation | Tenant permission |
+| --- | --- | --- |
+| GET /fields/{sourceKind} | report_fields with sensor or monitoring | flow.read |
+| GET / | reports | flow.read |
+| GET /{reportId} | report | flow.read |
+| GET /{reportId}/revisions/{revision} | report_revision | flow.read |
+| GET /{reportId}/dependencies | report_dependencies | flow.read |
+| POST /validate and /preview | validate_report and preview_report | flow.read |
+| POST / | save_report with expectedVersion zero for new drafts | flow.edit |
+| POST /{reportId}/publish and /{reportId}/retire | publish_report and retire_report with expectedVersion | flow.publish |
+
+Copy the complete returned `summary.published` object into the incident action's `incidentPresentation`. Resolve a version conflict by reading the current draft and reviewing the change. For an unsupported receiver, upgrade RatelDesk and verify the approved pairing scopes. For a blocked source, review the branch condition and report source. Never substitute a new idempotency key for an uncertain delivery.
+
+See the [publication decision and rollout](../adr/0011-incident-report-publication.md) and [v4 conformance fixture](../contracts/rateldesk-incident-create.v4.fixtures.json).

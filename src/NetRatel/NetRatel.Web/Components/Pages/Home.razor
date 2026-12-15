@@ -154,6 +154,7 @@
     private string? _dashboardError;
     private string? _jobsError;
     private bool _jobsDenied;
+    private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _request;
     private IJSObjectReference? _timeModule;
     private TimeZoneInfo _timeZone = TimeZoneInfo.Utc;
@@ -181,16 +182,21 @@
 
     private async Task LoadTenantsAsync()
     {
+        if (_lifetime.IsCancellationRequested) return;
+        var token = _lifetime.Token;
         _loading = true;
         _tenantError = null;
         try
         {
-            _tenants = await DashboardApi.GetTenantsAsync();
+            var tenants = await DashboardApi.GetTenantsAsync(token);
+            if (token.IsCancellationRequested) return;
+            _tenants = tenants;
             var selected = _tenants.FirstOrDefault(tenant => tenant.TenantId == (_tenantId > 0 ? _tenantId : InitialTenantId)) ?? _tenants.FirstOrDefault();
             if (selected is not null) await ChangeTenantAsync(selected.TenantId);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (HttpRequestException) { _tenantError = "Tenant access could not be loaded. Retry to refresh the dashboard."; }
-        finally { _loading = false; }
+        finally { if (!token.IsCancellationRequested) _loading = false; }
     }
 
     private async Task ChangeTenantAsync(int tenantId)
@@ -207,7 +213,7 @@
 
     private async Task RefreshAsync()
     {
-        if (_tenantId == 0) return;
+        if (_tenantId == 0 || _lifetime.IsCancellationRequested) return;
         _request?.Cancel();
         _request?.Dispose();
         var request = _request = new CancellationTokenSource();
@@ -293,6 +299,8 @@
     private string FormatTime(DateTimeOffset value) => TimeZoneInfo.ConvertTime(value, _timeZone).ToString("yyyy-MM-dd HH:mm:ss zzz") + $" ({_timeZoneName})";
     public async ValueTask DisposeAsync()
     {
+        if (_lifetime.IsCancellationRequested) return;
+        _lifetime.Cancel();
         _request?.Cancel();
         try
         {
@@ -303,6 +311,7 @@
         {
             _request?.Dispose();
             _request = null;
+            _lifetime.Dispose();
             _timeModule = null;
         }
     }

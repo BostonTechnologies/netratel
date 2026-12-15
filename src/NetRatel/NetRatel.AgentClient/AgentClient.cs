@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using NetRatel.Shared.Contracts.Flows;
 
 namespace NetRatel.AgentClient;
 
@@ -14,11 +15,36 @@ public sealed class AgentClientRemoteException(string code, string message, int 
     public NetRatel.Shared.Contracts.Monitoring.MonitoringValidationIssue? Validation { get; } = statusCode == 400 ? AgentClientRemoteError.ExtractMonitoringValidation(responseBody) : null;
     public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; } = statusCode == 400
         ? AgentClientRemoteError.ExtractDefinitionValidation(responseBody, remoteCode) : null;
+    public FlowValidationIssueDto? FlowIssue { get; init; } = AgentClientRemoteError.ExtractFlowIssue(responseBody);
     public string? CorrelationId { get; init; } = AgentClientRemoteError.ExtractSafeCorrelationId(responseBody);
 }
 
 internal static class AgentClientRemoteError
 {
+    internal static FlowValidationIssueDto? ExtractFlowIssue(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body) || body.Length > 4096) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || SafeCode(root) != "incident_template_source_incompatible" ||
+                !root.TryGetProperty("issue", out var value) || value.ValueKind != JsonValueKind.Object ||
+                value.Deserialize<FlowValidationIssueDto>(JsonSerializerOptions.Web) is not
+                    { Code: "incident_template_source_incompatible", NodeId: { } node, ActionId: { } action,
+                      AlertSource: FlowAlertRoutes.Infrastructure or FlowAlertRoutes.Sensors,
+                      Report: "Infrastructure monitoring report" or "Synthetic sensor report" or "NetRatel custom report" } issue ||
+                node == Guid.Empty || action == Guid.Empty) return null;
+            return new(issue.Code, node)
+            {
+                ActionId = action, AlertSource = issue.AlertSource, Report = issue.Report,
+                ReportRevision = issue.ReportRevision is { Length: > 0 and <= 10 } revision && revision.All(char.IsAsciiDigit)
+                    ? revision : null
+            };
+        }
+        catch (JsonException) { return null; }
+    }
+
     internal static NetRatel.Shared.Contracts.Monitoring.MonitoringValidationIssue? ExtractMonitoringValidation(string? body)
     {
         if (string.IsNullOrWhiteSpace(body) || body.Length > 4096) return null;

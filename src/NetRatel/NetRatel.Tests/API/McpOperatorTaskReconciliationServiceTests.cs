@@ -6,6 +6,8 @@ using NetRatel.Tests.Client;
 using Npgsql;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using NetRatel.Tests.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetRatel.API.Services.Operations;
 using NetRatel.Application.Commands;
@@ -97,6 +99,80 @@ public sealed class McpOperatorTaskReconciliationServiceTests
         finally { await host.StopAsync(ct); }
     }
 
+    [Fact]
+    [Trait("category", "manual-integration")]
+    public async Task Hosted_reconciliation_survives_two_real_pool_timeouts_then_commits_one_repair()
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        budget.CancelAfter(TimeSpan.FromMinutes(2));
+        var ct = budget.Token;
+        await using var postgres = new PostgreSqlPersistenceFixture();
+        await postgres.InitializeAsync();
+        var connection = await postgres.CreateOrchestratorDatabaseAsync(ct);
+        await using var observer = new OrchestratorDbContext(new DbContextOptionsBuilder<OrchestratorDbContext>()
+            .UseNpgsql(connection).Options);
+        var task = await McpOperatorTaskStoreTests.CreatePendingPostgresTaskAsync(observer, ct);
+        var replay = new ReplayStore(_ => new(History(task, CommandLifecycleStatus.Completed), true));
+
+        // Hold the only physical connection in the worker's private pool. The
+        // independent observer must stay usable throughout both acquisition failures.
+        var constrained = new NpgsqlConnectionStringBuilder(connection)
+            { Pooling = true, MaxPoolSize = 1, Timeout = 2 };
+        await using var source = NpgsqlDataSource.Create(constrained.ConnectionString);
+        await using var held = await source.OpenConnectionAsync(ct);
+        var failures = new PoolFailureObserver();
+        var clock = new GatewayPresenceTestClock();
+        clock.Advance(TimeSpan.FromMinutes(2));
+        var retries = Channel.CreateUnbounded<TimeSpan>();
+        clock.TimerCreated += delay =>
+        {
+            if (delay >= TimeSpan.FromSeconds(30)) retries.Writer.TryWrite(delay);
+        };
+        using var host = new HostBuilder().ConfigureServices(services =>
+        {
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddDbContext<OrchestratorDbContext>(builder => builder.UseNpgsql(source).AddInterceptors(failures));
+            services.AddScoped(sp => Service(sp.GetRequiredService<OrchestratorDbContext>(), replay));
+            services.AddSingleton<McpOperatorTaskReconciliationHostedService>();
+            services.AddHostedService(sp => sp.GetRequiredService<McpOperatorTaskReconciliationHostedService>());
+        }).Build();
+        await host.StartAsync(ct);
+        try
+        {
+            var execution = host.Services.GetRequiredService<McpOperatorTaskReconciliationHostedService>().ExecuteTask!;
+            for (var cycle = 1; cycle <= 4; cycle++)
+            {
+                var scheduled = retries.Reader.ReadAsync(ct).AsTask();
+                if (await Task.WhenAny(scheduled, execution) == execution) await execution;
+                var delay = await scheduled;
+                Assert.False(execution.IsCompleted);
+                Assert.False(host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
+                var row = await observer.McpOperatorTasks.AsNoTracking().SingleAsync(ct);
+                Assert.Equal(cycle <= 2 ? 1 : 2, row.Version);
+                Assert.Equal(cycle <= 2 ? "Pending" : "Completed", row.State);
+                Assert.Equal(Math.Min(2, cycle), failures.Timeouts);
+                Assert.Equal(cycle <= 2 ? 0 : 1, replay.Calls);
+                if (cycle <= 2) Assert.InRange(delay.TotalSeconds, cycle * 30, cycle * 30 + 10);
+                else Assert.Equal(TimeSpan.FromSeconds(30), delay);
+                if (cycle == 2) await held.CloseAsync();
+                if (cycle < 4) clock.Advance(delay);
+            }
+            Assert.Equal("Completed", (await observer.JobTaskActivities.AsNoTracking().SingleAsync(ct)).Status);
+        }
+        finally { await host.StopAsync(ct); }
+    }
+
+    private sealed class PoolFailureObserver : DbConnectionInterceptor
+    {
+        public int Timeouts { get; private set; }
+        public override Task ConnectionFailedAsync(System.Data.Common.DbConnection connection,
+            ConnectionErrorEventData eventData, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Exception is NpgsqlException { InnerException: TimeoutException }) Timeouts++;
+            return Task.CompletedTask;
+        }
+    }
+
     [Theory]
     [InlineData(CommandLifecycleStatus.Completed)]
     [InlineData(CommandLifecycleStatus.Failed)]
@@ -124,7 +200,65 @@ public sealed class McpOperatorTaskReconciliationServiceTests
         saved.ResultSummary.Should().Be(McpOperatorTaskReconciliationService.ResultUnavailable);
         saved.CancellationRequested.Should().BeTrue();
         saved.Subject.Should().Be(task.Subject);
+        var activity = await db.JobTaskActivities.AsNoTracking().SingleAsync();
+        Assert.Equal(terminal.ToString(), activity.Status);
+        Assert.Equal(history[^1].StatusTimestamp, activity.CompletedAtUtc);
+        Assert.Null(activity.ResultJson);
+        Assert.Null(activity.ExitCode);
         (await db.McpOperatorTaskAudits.CountAsync()).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("TimedOut")]
+    [InlineData("Unknown")]
+    [InlineData("Skipped")]
+    [InlineData("different-command")]
+    [InlineData("different-client")]
+    [InlineData("different-tenant")]
+    [InlineData("job")]
+    public async Task Recovery_preserves_terminal_or_unrelated_activity(string variation)
+    {
+        await using var db = CreateDb();
+        var task = NewTask(1);
+        var activity = NewActivity(task, TaskOutputPolicy.Create([]));
+        activity.ResultJson = "gateway";
+        switch (variation)
+        {
+            case "different-command": activity.RequestId = Guid.NewGuid().ToString("N"); break;
+            case "different-client": activity.AgentId = Guid.NewGuid(); break;
+            case "different-tenant": activity.TenantId++; break;
+            case "job": activity.JobRunId = 2; break;
+            default: activity.Status = variation; break;
+        }
+        var original = activity.Status;
+        db.AddRange(task, activity);
+        await db.SaveChangesAsync();
+        var replay = new ReplayStore(_ => new(History(task, CommandLifecycleStatus.Completed), true));
+        Assert.Equal(1, (await Service(db, replay).ReconcileAsync(Now)).Reconciled);
+        var stored = await db.JobTaskActivities.AsNoTracking().SingleAsync();
+        Assert.Equal(original, stored.Status);
+        Assert.Equal("gateway", stored.ResultJson);
+        Assert.Null(stored.CompletedAtUtc);
+    }
+
+    [Fact]
+    public async Task Specific_terminal_outcomes_do_not_consume_the_recovery_page()
+    {
+        await using var db = CreateDb();
+        for (var index = 1; index <= McpOperatorTaskReconciliationService.MaximumCandidates; index++)
+        {
+            var terminal = NewTask(index);
+            terminal.State = index % 2 == 0 ? "TimedOut" : "Unknown";
+            db.Add(terminal);
+        }
+        var pending = NewTask(100);
+        db.Add(pending);
+        await db.SaveChangesAsync();
+        var replay = new ReplayStore(_ => new(History(pending, CommandLifecycleStatus.Completed), true));
+        var result = await Service(db, replay).ReconcileAsync(Now);
+        Assert.Equal(1, result.Scanned);
+        Assert.Equal(1, result.Reconciled);
+        Assert.Equal(1, replay.Calls);
     }
 
     [Theory]

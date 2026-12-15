@@ -40,13 +40,17 @@ public static partial class ManagedOperationEndpoints
             }),
             "create" => SensorEndpoints.ExecuteAsync(() => Capture(() => sensors.CreateAsync(tenant, Data<SensorSettings>(request), actor, ct))),
             "update" => SensorEndpoints.ExecuteAsync(() => Capture(() => sensors.UpdateAsync(tenant, id, Data<SensorWrite>(request), actor, ct))),
-            "test" => SensorEndpoints.ExecuteAsync(() => sensors.TestAsync(tenant, Data<SensorSettings>(request), actor, ct)),
+            "execution_authority" => SensorEndpoints.ExecuteAsync(() => sensors.InspectAuthorityAsync(tenant, id, actor, ct)),
+            "rebind_authority" => SensorEndpoints.ExecuteAsync(() => Capture(() =>
+                sensors.RebindAuthorityAsync(tenant, id, Data<SensorRebindRequest>(request), actor, ct))),
+            "test" => SensorEndpoints.ExecuteAsync(() => Capture(() => sensors.TestAsync(tenant, Data<SensorSettings>(request), actor, ct))),
             "run" => SensorEndpoints.ExecuteAsync(() => sensors.RunAsync(tenant, id, Data<SensorRevision>(request).ExpectedRevision, actor, ct)),
             "pause" => SensorEndpoints.ExecuteAsync(() => sensors.SetEnabledAsync(tenant, id,
                 Data<SensorRevision>(request).ExpectedRevision, false, actor, ct)),
-            "resume" => SensorEndpoints.ExecuteAsync(() => Capture(() => sensors.SetEnabledAsync(tenant, id,
-                Data<SensorRevision>(request).ExpectedRevision, true, actor, ct))),
-            "clone" => SensorEndpoints.ExecuteAsync(() => sensors.CloneAsync(tenant, id, Data<SensorRevision>(request).ExpectedRevision, actor, ct)),
+            "resume" => SensorEndpoints.ExecuteAsync(() => sensors.SetEnabledAsync(tenant, id,
+                Data<SensorRevision>(request).ExpectedRevision, true, actor, ct)),
+            "clone" => SensorEndpoints.ExecuteAsync(() => Capture(() =>
+                sensors.CloneAsync(tenant, id, Data<SensorRevision>(request).ExpectedRevision, actor, ct))),
             "delete" => SensorEndpoints.ExecuteAsync(() => sensors.DeleteAsync(tenant, id, Data<SensorRevision>(request).ExpectedRevision, actor, ct)),
             "target_policies" => SensorEndpoints.ExecuteAsync(() => sensors.ListPoliciesAsync(tenant,
                 request.TryGetProperty("skip", out var offset) ? offset.GetInt32() : 0, 25, actor, ct)),
@@ -57,7 +61,7 @@ public static partial class ManagedOperationEndpoints
             _ => throw new InvalidOperationException("Unmapped sensor operation.")
         };
 
-        Task<SensorDefinition> Capture(Func<Task<SensorDefinition>> mutation)
+        Task<T> Capture<T>(Func<Task<T>> mutation)
         {
             http.RequestServices.GetRequiredService<SensorMcpPolicy>().Capture(http, admitted?.Decision, admitted?.ServicePrincipal);
             return mutation();

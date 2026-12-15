@@ -53,6 +53,7 @@ public static class ClientUpdateTelemetry
     {
         "win-x64" => "win-x64",
         "linux-x64" => "linux-x64",
+        "linux-musl-x64" => "linux-musl-x64",
         _ => "other"
     };
 

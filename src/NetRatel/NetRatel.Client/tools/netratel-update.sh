@@ -10,6 +10,32 @@ VERSIONS_DIR="${ROOT_DIR}/versions"
 STAGING_DIR="${ROOT_DIR}/staging"
 FAILED_DIR="${ROOT_DIR}/failed"
 CURRENT_LINK="${ROOT_DIR}/current"
+OPENRC=false
+
+stop_client() {
+  if [ "$OPENRC" = true ]; then
+    timeout --foreground 60s rc-service netratel-client stop 9>&-
+  else
+    systemctl stop "$SERVICE_NAME"
+  fi
+}
+client_stopped() {
+  if [ "$OPENRC" = true ]; then
+    local status=0
+    timeout --foreground 10s rc-service netratel-client status >/dev/null 2>&1 || status=$?
+    [ "$status" = 3 ] && [ ! -e /run/netratel-client.pid ] && [ ! -e /run/openrc/options/netratel-client/child_pid ]
+  else
+    ! systemctl is-active --quiet "$SERVICE_NAME"
+  fi
+}
+start_client() {
+  if [ "$OPENRC" = true ]; then
+    timeout --foreground 60s rc-service netratel-client start 9>&- &&
+      timeout --foreground 10s rc-service netratel-client status
+  else
+    systemctl start "$SERVICE_NAME"
+  fi
+}
 
 log() {
   local line
@@ -84,14 +110,24 @@ PY
 }
 ready_matches() {
   python3 - "$READY_PATH" "$ATTEMPT_ID" "$RELEASE_ID" "$VERSION" <<'PY'
-import json, os, sys
+import json, sys, uuid
 try:
     with open(sys.argv[1], encoding="utf-8-sig") as f: data=json.load(f)
     ok=(data.get("schema")=="netratel.update.ready.v2" and data.get("attemptId")==sys.argv[2]
         and data.get("releaseId")==sys.argv[3] and data.get("version")==sys.argv[4]
-        and bool(data.get("confirmationId")))
+        and uuid.UUID(data["confirmationId"]).int != 0)
     raise SystemExit(0 if ok else 1)
-except Exception:
+except (OSError, AttributeError, KeyError, TypeError, ValueError):
+    raise SystemExit(1)
+PY
+}
+previous_version_checked_in() {
+  python3 - "$PRESENCE_PATH" "$CURRENT_VERSION" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8-sig") as f:
+        raise SystemExit(0 if json.load(f).get("version") == sys.argv[2] else 1)
+except (OSError, AttributeError, ValueError):
     raise SystemExit(1)
 PY
 }
@@ -108,7 +144,7 @@ on_error() {
 }
 trap on_error ERR
 
-mkdir -p "$STATE_DIR" "$VERSIONS_DIR" "$STAGING_DIR" "$FAILED_DIR"
+mkdir -p "$STATE_DIR"
 exec 9>"$LOCK_PATH"
 if ! flock -n 9; then
   log "Another NetRatel update is already running."
@@ -141,6 +177,21 @@ if [ -z "$VERSION" ] || [ -z "$PACKAGE_PATH" ] || [ -z "$SHA256" ] || [ -z "$ATT
   log "Update request is missing version, packagePath, or sha256."
   write_result "FailedPreActivation" "Update request is missing version, packagePath, or sha256."
   exit 1
+fi
+if [ "$RUNTIME_ID" = linux-musl-x64 ] || [ -f /etc/alpine-release ]; then
+  if [ "$RUNTIME_ID" != linux-musl-x64 ] || [ "$(uname -m)" != x86_64 ] || [ ! -x /lib/ld-musl-x86_64.so.1 ] ||
+     [ ! -f /etc/alpine-release ] || [ ! -s /run/openrc/softlevel ] || [ "$ROOT_DIR" != /opt/netratel/client ] ||
+     [ "$STATE_DIR" != /var/lib/netratel/update ] || [ "$REQUEST_PATH" != "$STATE_DIR/request.json" ] ||
+     [ "$READY_PATH" != "$STATE_DIR/ready.json" ] || [ "$PRESENCE_PATH" != "$STATE_DIR/presence.json" ] ||
+     [ "$RESULT_PATH" != "$STATE_DIR/result.json" ] ||
+     [ "$(rc-service -r netratel-client)" != /etc/init.d/netratel-client ]; then
+    RESULT_PATH="$STATE_DIR/result.json"
+    write_result "FailedPreActivation" "The managed Alpine update requires the matching musl x64 client and OpenRC installation." "unsupported_runtime"
+    exit 1
+  fi
+  OPENRC=true
+  SERVICE_NAME=netratel-client
+  umask 077
 fi
 if ! python3 - "$VERSION" "$CURRENT_VERSION" <<'PY'
 import re, sys
@@ -192,7 +243,9 @@ fi
 
 STATE_PATH="${STATE_DIR}/state.json"
 ZIP_PATH="$PACKAGE_PATH"
+mkdir -p "$VERSIONS_DIR" "$STAGING_DIR" "$FAILED_DIR"
 EXTRACT_DIR="$(mktemp -d "${STAGING_DIR}/.${VERSION}.XXXXXX")"
+trap 'if [ -d "$EXTRACT_DIR" ]; then rm -rf -- "$EXTRACT_DIR"; fi' EXIT
 TARGET_DIR="${VERSIONS_DIR}/${VERSION}"
 PREVIOUS_TARGET=""
 if [ -L "$CURRENT_LINK" ]; then
@@ -200,13 +253,17 @@ if [ -L "$CURRENT_LINK" ]; then
 fi
 export PREVIOUS_TARGET
 CUTOVER_STARTED=false
+if [ "$OPENRC" = true ] && { [ "$PREVIOUS_TARGET" != "$VERSIONS_DIR/$CURRENT_VERSION" ] || [ ! -x "$PREVIOUS_TARGET/NetRatel.Client" ]; }; then
+  write_result "FailedPreActivation" "The OpenRC installation changed after the update was requested." "active_version_mismatch"
+  exit 1
+fi
 
 rollback_update() {
   local reason="$1"
   CUTOVER_STARTED=false
   log "Rolling back NetRatel client update $VERSION. reason=$reason"
-  systemctl stop "$SERVICE_NAME" || true
-  if systemctl is-active --quiet "$SERVICE_NAME"; then
+  stop_client || log "Rollback stop was not acknowledged. Verifying process state."
+  if ! client_stopped; then
     log "Rollback could not stop $SERVICE_NAME; leaving the current target untouched."
     write_result "RollbackUnverified" "Rollback could not quiesce the client service." "rollback_stop_failed"
     return
@@ -222,15 +279,14 @@ rollback_update() {
   ACTIVE_TARGET="$(readlink -f "$CURRENT_LINK" || true)"
   export ACTIVE_TARGET
   rm -f "$PRESENCE_PATH"
-  systemctl start "$SERVICE_NAME"
-  if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+  if ! start_client || { [ "$OPENRC" != true ] && ! systemctl is-active --quiet "$SERVICE_NAME"; }; then
     write_result "RollbackUnverified" "Rollback restored the link but the client service did not become active." "rollback_start_failed"
     return
   fi
   local rollback_deadline=$((SECONDS + ${NetRatel_UPDATE_ROLLBACK_CHECKIN_TIMEOUT:-120}))
   local rollback_verified=false
   while [ "$SECONDS" -lt "$rollback_deadline" ]; do
-    if [ -s "$PRESENCE_PATH" ] && grep -q "\"version\"[[:space:]]*:[[:space:]]*\"$CURRENT_VERSION\"" "$PRESENCE_PATH"; then
+    if [ -s "$PRESENCE_PATH" ] && previous_version_checked_in; then
       rollback_verified=true
       break
     fi
@@ -266,28 +322,43 @@ fi
 log "Checksum verified for NetRatel client update $VERSION."
 
 python3 - "$ZIP_PATH" "$EXTRACT_DIR" <<'PY'
-import sys, zipfile
+import stat, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
+    seen = set()
+    for entry in archive.infolist():
+        name = entry.filename.rstrip('/')
+        kind = stat.S_IFMT(entry.external_attr >> 16)
+        if ('\\' in name or ':' in name or any(component in ('', '.', '..') for component in name.split('/'))
+                or name.casefold() in seen or kind not in (0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG)):
+            raise SystemExit('The update contains an unsafe, duplicate or special entry.')
+        seen.add(name.casefold())
     archive.extractall(sys.argv[2])
 PY
-python3 - "$EXTRACT_DIR/netratel-client-manifest.json" "$VERSION" "$RUNTIME_ID" <<'PY'
-import json, os, sys
+python3 - "$EXTRACT_DIR/netratel-client-manifest.json" "$VERSION" "$RUNTIME_ID" "$PREVIOUS_TARGET" <<'PY'
+import json, os, re, shutil, stat, sys
 with open(sys.argv[1], encoding="utf-8-sig") as f: manifest=json.load(f)
-assert manifest.get("schema")=="netratel.client.manifest.v1"
-assert manifest.get("product")=="NetRatel.Client"
-assert manifest.get("version")==sys.argv[2]
-assert manifest.get("runtimeId")==sys.argv[3]
-commit=manifest.get("commitSha", "")
-assert len(commit)==40 and all(ch in "0123456789abcdefABCDEF" for ch in commit)
-assert os.path.isfile(os.path.join(os.path.dirname(sys.argv[1]), manifest.get("executable", "")))
+if (manifest.get("schema") != "netratel.client.manifest.v1" or manifest.get("product") != "NetRatel.Client"
+    or manifest.get("version") != sys.argv[2] or manifest.get("runtimeId") != sys.argv[3]
+    or manifest.get("executable") != "NetRatel.Client" or not re.fullmatch('[0-9a-fA-F]{40}', manifest.get("commitSha", ""))):
+    raise SystemExit('Update manifest does not identify the exact requested package.')
+stage = os.path.dirname(sys.argv[1])
+if sys.argv[3] == "linux-musl-x64":
+    # The enrollment store and update state live outside the version tree.
+    # Carry the same operator settings forward without changing the fallback.
+    source = os.path.join(sys.argv[4], "clientsettings.json")
+    info = os.lstat(source)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+            or os.path.exists(os.path.join(stage, 'netratel.enroll.json'))):
+        raise SystemExit('OpenRC update contains unsafe settings or an unexpected enrollment.')
+    shutil.copyfile(source, os.path.join(stage, "clientsettings.json"))
+    os.chmod(os.path.join(stage, "clientsettings.json"), 0o600)
+if os.path.isfile(os.path.join(stage, "netratel-run-as")):
+    os.chmod(os.path.join(stage, "netratel-run-as"), 0o755)
 PY
 # mktemp creates the staging directory as 0700. The service account must be
 # able to traverse the verified public package after the root updater moves it.
 chmod 0755 "$EXTRACT_DIR"
 CLIENT_EXE="${EXTRACT_DIR}/NetRatel.Client"
-if [ ! -f "$CLIENT_EXE" ]; then
-  CLIENT_EXE="${EXTRACT_DIR}/NetRatel.Client"
-fi
 if [ ! -f "$CLIENT_EXE" ]; then
   log "Client executable was not found in staged artifact."
   write_result "FailedPreActivation" "Client executable was not found in staged artifact."
@@ -304,8 +375,8 @@ fi
 write_state "applying" "$VERSION"
 log "Stopping $SERVICE_NAME for NetRatel client update $VERSION."
 CUTOVER_STARTED=true
-systemctl stop "$SERVICE_NAME"
-if systemctl is-active --quiet "$SERVICE_NAME"; then
+stop_client
+if ! client_stopped; then
   log "$SERVICE_NAME remained active after stop."
   write_result "FailedPreActivation" "Client service did not stop before activation." "service_stop_failed"
   exit 1
@@ -315,7 +386,7 @@ ln -sfn "$TARGET_DIR" "${CURRENT_LINK}.next"
 mv -Tf "${CURRENT_LINK}.next" "$CURRENT_LINK"
 ACTIVE_TARGET="$(readlink -f "$CURRENT_LINK" || true)"
 export ACTIVE_TARGET
-systemctl start "$SERVICE_NAME"
+start_client
 log "Started $SERVICE_NAME with NetRatel client update $VERSION; waiting for readiness marker."
 
 write_state "verifying" "$VERSION"
@@ -324,9 +395,29 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   if [ -s "$READY_PATH" ] && ready_matches; then
     CUTOVER_STARTED=false
     write_state "accepted" "$VERSION"
-    find "$VERSIONS_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | awk 'NR>3 {print $2}' | xargs -r rm -rf
     log "NetRatel client update $VERSION accepted."
     write_result "Accepted" "NetRatel client update $VERSION accepted."
+    # Keep the active and fallback versions even if a repair changed mtimes.
+    # Never split a path into words or delete unrelated directories.
+    python3 - "$VERSIONS_DIR" "$ACTIVE_TARGET" "$PREVIOUS_TARGET" <<'PY' || log "Older version cleanup failed after acceptance."
+import json, os, shutil, sys
+root, active, previous = sys.argv[1:]
+retained = {path for path in (active, previous) if path}
+versions = (v for v in os.scandir(root) if v.is_dir(follow_symlinks=False) and v.path not in retained)
+for version in sorted(versions, key=lambda v: v.stat().st_mtime_ns, reverse=True):
+    try:
+        with open(os.path.join(version.path, "netratel-client-manifest.json"), encoding="utf-8-sig") as stream:
+            manifest = json.load(stream)
+    except (OSError, ValueError):
+        continue
+    if (not isinstance(manifest, dict) or manifest.get("schema") != "netratel.client.manifest.v1"
+            or manifest.get("product") != "NetRatel.Client" or manifest.get("version") != version.name):
+        continue
+    if len(retained) < 3:
+        retained.add(version.path)
+    else:
+        shutil.rmtree(version.path)
+PY
     exit 0
   fi
   sleep 5

@@ -342,3 +342,49 @@ export function closeConfigurationDialog(dialog) {
     dialog?.close();
     state?.restoreFocus();
 }
+
+// Only offer report bindings to the HTML editor hosted by this dialog. Never install
+// tenant- or sample-specific values into the shared Monaco language service.
+const reportFields = new WeakMap();
+function reportEditor(dialog) {
+    return window.monaco?.editor?.getEditors?.().find(editor => dialog.contains(editor.getDomNode()));
+}
+
+export function bindReportFields(dialog, paths) {
+    reportFields.get(dialog)?.dispose();
+    if (!paths || !dialog?.isConnected || !window.monaco?.languages) return;
+    const provider = monaco.languages.registerCompletionItemProvider('html', {
+        triggerCharacters: ['{', '.'],
+        provideCompletionItems(model, position) {
+            if (model !== reportEditor(dialog)?.getModel()) return { suggestions: [] };
+            const prefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+            const partial = /\{\{[\w.]*$/.exec(prefix)?.[0];
+            const end = model.getLineContent(position.lineNumber).slice(position.column - 1).match(/^\}+/)?.[0].length ?? 0;
+            const range = new monaco.Range(position.lineNumber, position.column - (partial?.length ?? 0),
+                position.lineNumber, position.column + Math.min(end, 2));
+            return { suggestions: paths.map(path => ({
+                label: path, kind: monaco.languages.CompletionItemKind.Field,
+                insertText: '{{' + path + '}}', filterText: (partial ? '{{' : '') + path, range
+            })) };
+        }
+    });
+    const observer = new MutationObserver(() => {
+        if (!dialog.isConnected) reportFields.get(dialog)?.dispose();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    reportFields.set(dialog, { dispose() {
+        observer.disconnect();
+        provider.dispose();
+        reportFields.delete(dialog);
+    }});
+}
+
+export function insertReportField(dialog, token) {
+    const editor = reportEditor(dialog);
+    if (!editor || !editor.getSelection()) return false;
+    editor.focus();
+    editor.pushUndoStop();
+    const inserted = editor.executeEdits('report-field', [{ range: editor.getSelection(), text: token, forceMoveMarkers: true }]);
+    editor.pushUndoStop();
+    return inserted;
+}

@@ -143,7 +143,7 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         if (graph.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
             return await PublishSchemaTwoAsync(db, provider, row, graph, sourceDraftIdentity, authority, transaction, ct).ConfigureAwait(false);
         var validation = FlowGraphValidator.ValidateComplete(graph);
-        if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code);
+        if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code) { Issue = validation.Issues[0] };
         await LockIncidentRoutesAsync(db, tenantId, graph, ct);
         var draft = graph;
         var routes = await PrepareConnectorRoutesAsync(db, provider, row, graph, authority, ct);
@@ -184,10 +184,18 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         if (action.IncidentPresentation is null) return null;
         try
         {
-            await services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient>()
-                .ValidateSelectionAsync(tenantId, action.ConnectorId!.Value, action.IncidentPresentation, sources, ct);
+            var client = services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient>();
+            if (action.IncidentPresentation.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode)
+                await client.ValidateAuthoredAsync(tenantId, action.ConnectorId!.Value, action.IncidentPresentation, sources,
+                    services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.IncidentReportLibrary>(), ct);
+            else
+                await client.ValidateSelectionAsync(tenantId, action.ConnectorId!.Value, action.IncidentPresentation, sources, ct);
             return null;
         }
+        catch (InvalidOperationException error) when (error.Message is "incident-presentation-upgrade-rateldesk-v4" or "incident-presentation-source-incompatible")
+        { return error.Message; }
+        catch (KeyNotFoundException) when (action.IncidentPresentation.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode)
+        { return "template-revision-conflict"; }
         catch (InvalidOperationException error) when (error.Message is "incident-presentation-selection-stale" or "standard-presentation-revision-changed")
         { return "template-revision-conflict"; }
         catch (UnauthorizedAccessException) { return "connector-current-authority-denied"; }
@@ -269,6 +277,8 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         var graph = Parse<FlowGraphDto>(version.GraphJson);
         if (!ValidRuntimeGraph(graph) || !graph.Nodes.Any(node => node.Kind == FlowNodeKind.AlertRaised))
             return new(FlowIngressDisposition.Invalid, Code: "flow-version");
+        if (FlowAlertRoutes.SourceIssue(graph, input.Data!.Sensor is not null) is { } sourceIssue)
+            return new(FlowIngressDisposition.Invalid, Code: sourceIssue.Code);
         var enabled = await db.FlowDefinitions.AnyAsync(row => row.TenantId == input.TenantId && row.Id == version.FlowId && row.DeletedAtUtc == null && row.Enabled, ct).ConfigureAwait(false);
         var active = new[] { FlowRunStatus.Queued, FlowRunStatus.Running, FlowRunStatus.RetryWaiting, FlowRunStatus.WaitingForAi, FlowRunStatus.AwaitingApproval, FlowRunStatus.WaitingForExecution };
         if (await db.FlowRuns.CountAsync(row => row.TenantId == input.TenantId, ct).ConfigureAwait(false) >= FlowLimits.MaximumRunsPerTenant ||

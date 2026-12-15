@@ -55,7 +55,9 @@ async function main() {
     await login(nrPage, nr); await login(rdPage, rd);
     const baseline = counts();
     const traceability = process.env.PAIRING_AUTOMATION_TRACEABILITY === '1';
-    expect(baseline.incidentCount).toBe(traceability ? 3 : 2); expect(baseline.receiptCount).toBe(traceability ? 2 : 1);
+    const sensors = process.env.PAIRING_AUTHORED_REPORTS === '1' ? 2 : 0;
+    expect(baseline.incidentCount).toBe(sensors + (traceability ? 3 : 2));
+    expect(baseline.receiptCount).toBe(sensors + (traceability ? 2 : 1));
     // Existing three paths plus four rendered self-service parent/child pairs
     // and the timeout scenario's dependent manual task remain in history.
     expect(baseline.jobRunCount).toBe(traceability ? 15 : 13); expect(baseline.taskCount).toBe(traceability ? 9 : 8);

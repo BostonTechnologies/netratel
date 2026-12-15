@@ -153,6 +153,7 @@
                     {
                         <MudAlert Severity="Severity.Info" Dense="true" aria-live="polite" data-readiness="@unavailable">@Explain(unavailable)</MudAlert>
                     }
+                    <ComputerUseTakeover TenantId="TenantId" AgentId="AgentId" />
                     @if (_canManageSettings || _showSettings)
                     {
                         <div>

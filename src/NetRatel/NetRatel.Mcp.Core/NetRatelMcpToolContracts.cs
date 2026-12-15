@@ -37,6 +37,9 @@ public record NetRatelToolFailure(
     internal static NetRatelToolFailure From(string status, NetRatelToolError? error, string? tool = null, string? operation = null)
     {
         var code = error?.Code ?? status;
+        if (tool == "netratel_sensors" && SensorFailure(code) is { } sensor)
+            return new(code, sensor.Layer, false, [], "not_available", null,
+                "The sensor request was rejected.", sensor.Remediation);
         if (tool == "netratel_jobs" && ScheduleFailure(code) is { } schedule)
             return new(code, schedule.Layer, false, [], "not_available", null,
                 "The schedule request was rejected.", schedule.Remediation) { Field = schedule.Field };
@@ -52,6 +55,25 @@ public record NetRatelToolFailure(
             review is not null ? "The reviewed access request did not complete. Inspect the safe review reason and retained receipt." : SafeDetailsFor(code),
             review?.Remediation ?? delegation?.Remediation ?? RemediationFor(code));
     }
+
+    private static (string Layer, string Remediation)? SensorFailure(string code) => code switch
+    {
+        "sensor_delegated_identity_unavailable" or "sensor_oauth_authority_unavailable" or "sensor_stable_identity_required" =>
+            ("identity", "Check the saved account and the current directory grant for this client, tenant and resource."),
+        "sensor_delegated_schedule_policy_required" or "sensor_delegated_schedule_policy_changed" =>
+            ("policy", "Inspect execution_authority. Review the tenant policy before confirming rebind_authority."),
+        "sensor_tenant_permission_required" or "sensor_execution_secret_permission_required" =>
+            ("application_permission", "Check current permissions on the caller, saved account and integration credential."),
+        "sensor_delegated_credential_unavailable" =>
+            ("credential", "Review credential status and resource. Rebind to a current credential if approved."),
+        "sensor_target_policy_required" or "sensor_destination_prohibited" or "sensor_private_network_approval_required" =>
+            ("target", "Use review_target for the exact destination and executor. Check the deployment's address restrictions."),
+        "sensor_probe_change_requires_rebind" =>
+            ("review", "Review the current probe and confirm rebind_authority before changing its executor or request."),
+        "sensor_flow_authority_unavailable" =>
+            ("policy", "Check the selected published version and its Flow execution account."),
+        _ => null
+    };
 
     private static (string Layer, string Field, string Remediation)? ScheduleFailure(string code) => code switch
     {

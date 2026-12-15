@@ -115,7 +115,7 @@ public static class McpOperatorOperationCatalog
         .. Register(McpOperatorOperationFamily.ClientAdministration, McpOperatorConfirmationClass.PolicyAdministration, "netratel_config", "set", "unset"),
         .. Register(McpOperatorOperationFamily.Connectivity, McpOperatorConfirmationClass.None, "netratel_remote_support_v2", "presence", "capabilities", "inventory"),
         .. Register(McpOperatorOperationFamily.Connectivity, McpOperatorConfirmationClass.RemoteExecution, "netratel_remote_support_v2", "refresh_inventory"),
-        .. Register(McpOperatorOperationFamily.ComputerUseView, McpOperatorConfirmationClass.None, "netratel_computer_use", "capabilities", "list_windows", "get", "observe"),
+        .. Register(McpOperatorOperationFamily.ComputerUseView, McpOperatorConfirmationClass.None, "netratel_computer_use", "discover", "capabilities", "list_windows", "get", "observe"),
         .. Register(McpOperatorOperationFamily.ComputerUseView, McpOperatorConfirmationClass.None, true, "netratel_computer_use", "open_view", "close_view"),
         .. Register(McpOperatorOperationFamily.ComputerUseControl, McpOperatorConfirmationClass.None, "netratel_computer_use", "preview_open", "preview_act"),
         .. Register(McpOperatorOperationFamily.ComputerUseControl, McpOperatorConfirmationClass.RemoteExecution, "netratel_computer_use", "open", "act"),
@@ -134,7 +134,7 @@ public static class McpOperatorOperationCatalog
         {
             ("netratel_client_releases", "confirm_delete" or "retention_apply") => McpOperatorConfirmationClass.Destructive,
             ("netratel_jobs", "schedule_update" or "schedule_activate") => McpOperatorConfirmationClass.RemoteExecution,
-            ("netratel_sensors", "run" or "test" or "resume") => McpOperatorConfirmationClass.RemoteExecution,
+            ("netratel_sensors", "run" or "test" or "resume" or "rebind_authority") => McpOperatorConfirmationClass.RemoteExecution,
             ("netratel_sensors", "delete" or "delete_target_policy") => McpOperatorConfirmationClass.Destructive,
             ("netratel_services", "control") or ("netratel_ai", "send" or "respond" or "reconcile") =>
                 McpOperatorConfirmationClass.RemoteExecution,

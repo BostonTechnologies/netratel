@@ -41,6 +41,9 @@ else
         }
         else
         {
+            <FlowAlertSampleSource @bind-Source="_alertSource" />
+            @if (_alertSource == FlowAlertRoutes.Infrastructure)
+            {
             <label>Rule name<input @bind="_rule" maxlength="512" /></label>
             <label>Client name<input @bind="_client" maxlength="512" /></label>
             <label>Resource<input @bind="_resource" maxlength="512" /></label>
@@ -48,6 +51,7 @@ else
             <label>Severity<select @bind="_severity"><option>warning</option><option>critical</option><option>info</option></select></label>
             <label>Numeric value<input @bind="_number" inputmode="decimal" data-testid="flow-sample-value" /></label>
             <label>Service state<input @bind="_service" maxlength="512" /></label>
+            }
         }
         <label>Event time (UTC or explicit offset)<input @bind="_occurredAt" data-testid="flow-sample-time" /></label>
         @if (_fixtures.Count > 0)
@@ -96,6 +100,7 @@ else
     private string _rawStatus = "", _definitionName = "", _definitionId = "", _definitionRevision = "sample-1", _definitionHash = "";
     private string _executionId = "9223372036854775806", _attemptId = "sample-attempt-1", _agentId = "", _targetName = "Sample endpoint", _targetHost = "sample.invalid";
     private string _requestKind = "Script", _reason = "Synthetic failure evidence", _exitCode = "", _occurredAt = "2026-01-01T12:00:00Z";
+    private string _alertSource = FlowAlertRoutes.Infrastructure;
     private string _rule = "Sample rule", _client = "Sample client", _resource = "Sample resource", _metric = "cpu", _severity = "warning", _number = "95", _service = "";
     private string? _error;
     private List<FixtureInput> _fixtures = [];
@@ -126,6 +131,7 @@ else
         _requestKind = _trigger?.ExecutionTrigger?.RequestKinds?.FirstOrDefault() ?? "Script";
         _reason = "Synthetic failure evidence"; _targetName = "Sample endpoint"; _targetHost = "sample.invalid";
         _occurredAt = "2026-01-01T12:00:00Z";
+        _alertSource = FlowAlertRoutes.Infrastructure;
         _rule = "Sample rule"; _client = "Sample client"; _resource = "Sample resource"; _metric = "cpu"; _severity = "warning"; _number = "95"; _service = "";
         SourceChanged(); OutcomeChanged();
     }
@@ -189,6 +195,10 @@ else
             };
             var validation = FlowExecutionEventValidator.Validate(execution);
             if (!validation.Valid) { _error = "Check the sample event: " + string.Join(", ", validation.Issues); return; }
+        }
+        else if (_alertSource == FlowAlertRoutes.Sensors)
+        {
+            alert = FlowAlertSample.Sensor(occurredAt);
         }
         else
         {

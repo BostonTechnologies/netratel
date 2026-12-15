@@ -20,7 +20,8 @@ internal interface IComputerUseDesktop
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsComputerUseDesktop : IComputerUseDesktop
+internal sealed class WindowsComputerUseDesktop(string? logonReference = null,
+    Func<SafeAccessTokenHandle, bool>? sameLogon = null) : IComputerUseDesktop
 {
     public uint LastInputTick
     {
@@ -38,9 +39,15 @@ internal sealed class WindowsComputerUseDesktop : IComputerUseDesktop
         using var identity = WindowsIdentity.GetCurrent();
         var sid = identity.User?.Value;
         var hash = sid is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sid.ToLowerInvariant()))).ToLowerInvariant();
-        if (process.SessionId <= 0 || process.SessionId != target.WindowsSessionId ||
-            !string.Equals(hash, target.UserSidHash, StringComparison.Ordinal))
+        var exactUser = logonReference is null
+            ? target.LogonReference is null && hash is not null && hash == target.UserSidHash
+            : target.IsExactLogon && target.LogonReference == logonReference && sameLogon?.Invoke(identity.AccessToken) == true;
+        if (identity.IsSystem || process.SessionId <= 0 || process.SessionId != target.WindowsSessionId || !exactUser)
             throw new ComputerUseRefusalException("wrong_windows_session", "The requested Windows session and user do not match this helper.");
+
+        if (logonReference is not null &&
+            (!GetTokenInformation(identity.AccessToken, 20, out var helperElevation, sizeof(int), out _) || helperElevation != 0))
+            throw new ComputerUseRefusalException("elevated_helper_unsupported", "Computer Use requires a non-elevated interactive user.");
 
         if (!WTSQuerySessionInformation(IntPtr.Zero, process.SessionId, 8, out var sessionBuffer, out var sessionBytes))
             throw new ComputerUseRefusalException("session_state_unavailable", "Cannot determine whether the selected session is connected.");
@@ -72,6 +79,9 @@ internal sealed class WindowsComputerUseDesktop : IComputerUseDesktop
         try
         {
             using var targetProcess = Process.GetProcessById(checked((int)pid));
+            if (targetProcess.Id == Environment.ProcessId ||
+                string.Equals(targetProcess.ProcessName, "NetRatel.Client", StringComparison.OrdinalIgnoreCase))
+                throw new ComputerUseRefusalException("protected_target", "NetRatel helpers cannot be automation targets.");
             if (targetProcess.SessionId != target.WindowsSessionId)
                 throw new ComputerUseRefusalException("wrong_windows_session", "The target process belongs to another Windows session.");
             using var handle = OpenProcess(0x1000, false, pid);
@@ -80,7 +90,8 @@ internal sealed class WindowsComputerUseDesktop : IComputerUseDesktop
             using (targetToken)
             {
                 using var targetIdentity = new WindowsIdentity(targetToken.DangerousGetHandle());
-                if (!string.Equals(targetIdentity.User?.Value, sid, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(targetIdentity.User?.Value, sid, StringComparison.OrdinalIgnoreCase) ||
+                    sameLogon is not null && !sameLogon(targetToken))
                     throw new ComputerUseRefusalException("wrong_target_user", "The target process belongs to another Windows identity.");
                 if (!GetTokenInformation(targetToken, 20, out var elevated, sizeof(int), out _) || elevated != 0)
                     throw new ComputerUseRefusalException("elevated_target_unsupported", "Elevated applications are outside this provider's authority.");

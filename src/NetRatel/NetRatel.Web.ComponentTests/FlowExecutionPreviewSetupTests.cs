@@ -120,6 +120,25 @@ public sealed class FlowExecutionPreviewSetupTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Alert_sample_can_switch_between_infrastructure_and_server_sensor_without_changing_the_graph()
+    {
+        var sent = new List<FlowExecutionDryRunRequest>();
+        var graph = FlowOverhaulTemplates.CreateDraft(FlowOverhaulTemplates.UnifiedAlertIncident);
+        var cut = Render<FlowExecutionPreviewSetup>(p => p.Add(c => c.Graph, graph).Add(c => c.TenantId, 17)
+            .Add(c => c.ContextKey, "unified").Add(c => c.Preview, request => sent.Add(request)));
+        await Submit(cut);
+        await Change(cut, "flow-sample-alert-source", FlowAlertRoutes.Sensors);
+        await Submit(cut);
+        await Change(cut, "flow-sample-alert-source", FlowAlertRoutes.Infrastructure);
+        await Submit(cut);
+        sent[0].Alert!.Sensor.Should().BeNull();
+        sent[1].Alert!.Sensor!.Evidence.Measurements.HttpStatus.Should().Be(503);
+        sent[1].Alert!.AgentId.Should().Be(Guid.Empty);
+        sent[2].Alert.Should().Be(sent[0].Alert);
+        sent.Should().OnlyContain(request => request.Graph == graph);
+    }
+
+    [Fact]
     public async Task Tenant_change_discards_previous_sample_fixtures_and_identity()
     {
         var sent = new List<FlowExecutionDryRunRequest>();

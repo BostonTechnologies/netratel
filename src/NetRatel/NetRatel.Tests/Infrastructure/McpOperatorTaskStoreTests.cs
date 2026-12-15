@@ -431,6 +431,15 @@ public sealed class McpOperatorTaskStoreTests(PostgreSqlPersistenceFixture postg
     private static McpOperatorTaskCancelRequest CancelRequest(Fixture fixture, long taskId) =>
         new(taskId, fixture.Decision, fixture.Audit, fixture.Now.AddMinutes(1));
 
+    internal static async Task<McpOperatorTaskRecord> CreatePendingPostgresTaskAsync(OrchestratorDbContext db, CancellationToken ct)
+    {
+        var fixture = CreateFixture();
+        var request = CreateRequest(fixture, Guid.NewGuid());
+        await SeedPostgresAsync(db, fixture, [request]);
+        await new McpOperatorTaskStore(db).CreateOrGetAsync(request, ct);
+        return await db.McpOperatorTasks.AsNoTracking().SingleAsync(ct);
+    }
+
     private static async Task SeedPostgresAsync(OrchestratorDbContext db, Fixture fixture, McpOperatorTaskCreateRequest[] requests)
     {
         var policyId = fixture.Decision.MatchingPolicyIds.Single();

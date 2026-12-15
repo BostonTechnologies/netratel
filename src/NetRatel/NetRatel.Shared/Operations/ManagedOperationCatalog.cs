@@ -61,12 +61,13 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         ("netratel_ai", "create" or "archive") => ["telemetry.read"],
         ("netratel_ai", "send" or "respond" or "reconcile") => ["telemetry.read", "secret.use"],
         ("netratel_flows", "support_groups" or "incident_deliveries_resolve") => ["secret.use"],
-        ("netratel_flows", "test_incident_connector" or "connector_readiness") => ["flow.execute", "secret.use"],
+        ("netratel_flows", "incident_templates" or "preview_incident_template" or "test_incident_connector" or "connector_readiness") => ["flow.execute", "secret.use"],
         ("netratel_flows", "set_support_group" or "set_incident_connector") => ["flow.read", "secret.use"],
         ("netratel_flows", "connector_impact") => ["flow.read"],
         ("netratel_monitoring", "flow_binding") => ["flow.read"],
         ("netratel_monitoring", "follow_active") => ["flow.read", "flow.execute"],
         ("netratel_secrets", "profiles") => ["secret.use", "execution.run-as"],
+        ("netratel_sensors", "rebind_authority") => ["sensor.read", "sensor.run"],
         ("netratel_jobs", "definition_link_script") => ["script.execute"],
         _ => []
     };
@@ -203,6 +204,8 @@ public static class ManagedOperationCatalog
         new("netratel_sensors", "review_target", "sensor.manage", false, false, typeof(SensorTargetReviewRequest)),
         new("netratel_sensors", "create", "sensor.manage", true, false, typeof(SensorSettings)),
         new("netratel_sensors", "update", "sensor.manage", true, false, typeof(SensorWrite), "sensorId"),
+        new("netratel_sensors", "execution_authority", "sensor.manage", false, false, IdProperty: "sensorId"),
+        new("netratel_sensors", "rebind_authority", "sensor.manage", true, false, typeof(SensorRebindRequest), "sensorId"),
         new("netratel_sensors", "test", "sensor.run", true, false, typeof(SensorSettings)),
         new("netratel_sensors", "run", "sensor.run", true, false, typeof(SensorRevision), "sensorId"),
         new("netratel_sensors", "pause", "sensor.manage", true, false, typeof(SensorRevision), "sensorId"),
@@ -237,10 +240,23 @@ public static class ManagedOperationCatalog
         new("netratel_monitoring", "clear", "monitoring.clear", true, true, typeof(MonitoringOperatorActionDto), "ruleId", ResourceKey: true),
         new("netratel_monitoring", "acknowledge_offline", "monitoring.ack", true, false, typeof(MonitoringOperatorActionDto), "ruleId"),
         new("netratel_monitoring", "clear_offline", "monitoring.clear", true, false, typeof(MonitoringOperatorActionDto), "ruleId"),
+        new("netratel_flows", "reports", "flow.read", false, false),
+        new("netratel_flows", "report", "flow.read", false, false, IdProperty: "reportId"),
+        new("netratel_flows", "report_revision", "flow.read", false, false, typeof(IncidentReportRevisionQuery), "reportId"),
+        new("netratel_flows", "report_dependencies", "flow.read", false, false, IdProperty: "reportId"),
+        new("netratel_flows", "report_fields", "flow.read", false, false, typeof(IncidentReportFieldQuery)),
+        new("netratel_flows", "validate_report", "flow.read", false, false, typeof(IncidentReportPreview)),
+        new("netratel_flows", "preview_report", "flow.read", false, false, typeof(IncidentReportPreview)),
+        new("netratel_flows", "save_report", "flow.edit", true, false, typeof(SaveIncidentReport)),
+        new("netratel_flows", "publish_report", "flow.publish", true, false, typeof(IncidentReportChange), "reportId"),
+        new("netratel_flows", "retire_report", "flow.publish", true, false, typeof(IncidentReportChange), "reportId"),
         new("netratel_flows", "list", "flow.read", false, false),
         new("netratel_flows", "get", "flow.read", false, false, IdProperty: "flowId"),
         new("netratel_flows", "template", "flow.read", false, false),
         new("netratel_flows", "connectors", "flow.read", false, false),
+        new("netratel_flows", "alert_template", "flow.read", false, false, typeof(FlowAlertTemplateRequest)),
+        new("netratel_flows", "incident_templates", "flow.read", false, false, IdProperty: "connectorId", OffsetPaged: true),
+        new("netratel_flows", "preview_incident_template", "flow.read", false, false, typeof(RatelDeskIncidentPreviewRequest), "connectorId"),
         new("netratel_flows", "support_groups", "flow.read", false, false, typeof(RatelDeskSupportGroupQuery), "connectorId"),
         new("netratel_flows", "test_incident_connector", "flow.read", false, false, IdProperty: "connectorId"),
         new("netratel_flows", "connector_readiness", "flow.read", false, false, IdProperty: "connectorId"),
@@ -343,6 +359,20 @@ public static class ManagedOperationCatalog
                     return Invalid("data must contain the typed request body.", out error);
                 if (body is IClusterQuery query && !query.IsValid())
                     return Invalid("Invalid cluster filter, time range, metric, page or observation window.", out error);
+                if (body is FlowAlertTemplateRequest starter && starter.TemplateId is not
+                    (FlowOverhaulTemplates.UnifiedAlertIncident or FlowOverhaulTemplates.SensorIncident or FlowOverhaulTemplates.InfrastructureIncident))
+                    return Invalid("Select unified-alert-incident, sensor-incident or infrastructure-incident.", out error);
+                if (body is RatelDeskIncidentPreviewRequest preview &&
+                    (preview.Presentation is null || !FlowGraphValidator.ValidIncidentPresentation(preview.Presentation) ||
+                     preview.Presentation.Mode is not ("template" or "standard") ||
+                     preview.SourceKind is not ("monitoring" or "sensor" or "job" or "request" or "script") ||
+                     preview.Scenario is not null && !(preview.SourceKind switch
+                     {
+                         "monitoring" => preview.Scenario is "disk" or "cpu" or "service" or "availability",
+                         "sensor" => preview.Scenario is "HTTP" or "TCP" or "DNS" or "ICMP" or "TLS",
+                         _ => false
+                     })))
+                    return Invalid("Use an exact catalogue presentation and a supported synthetic source and scenario.", out error);
                 if (body is FlowDeleteRequest { ExpectedRevision: <= 0 })
                     return Invalid("expectedRevision must be positive.", out error);
                 var flowGraph = body switch

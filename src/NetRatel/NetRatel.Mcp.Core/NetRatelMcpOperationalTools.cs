@@ -3888,6 +3888,19 @@ public sealed partial class NetRatelMcpOperationalTools
         }
         catch (NetRatelMcpApiException exception)
         {
+            if (tool is "netratel_sensors" or "netratel_flows" or "netratel_monitoring" &&
+                exception.RemoteCode == "incident_template_source_incompatible")
+            {
+                const string code = "incident_template_source_incompatible";
+                const string remedy = "Choose a published report compatible with this source or split the route by Alert source.";
+                return new NetRatelToolResponse(false, "invalid_request", remedy,
+                    Data: JsonSerializer.SerializeToNode(exception.FlowIssue, JsonSerializerOptions.Web),
+                    Error: new NetRatelToolError(code, false, exception.StatusCode))
+                {
+                    FailureContext = new(code, "input", false, [], "not_available", null,
+                        "A reachable incident action cannot accept this alert source.", remedy)
+                }.WithFailureContext(tool, operation, correlationId: exception.CorrelationId);
+            }
             if (tool == "netratel_monitoring" && exception.StatusCode == 400 && exception.Validation is { } validation &&
                 NetRatel.Shared.Contracts.Monitoring.MonitoringValidationErrors.FromWire(validation.Code, validation.Field) is { } safe)
             {

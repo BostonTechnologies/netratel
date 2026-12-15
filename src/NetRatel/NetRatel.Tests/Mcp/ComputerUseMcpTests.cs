@@ -13,6 +13,8 @@ public sealed class ComputerUseMcpTests
 {
     [Theory]
     [InlineData("netratel.mcp.execute", "act", false)]
+    [InlineData("netratel.mcp.cua.view", "discover", true)]
+    [InlineData("netratel.mcp.observe", "discover", false)]
     [InlineData("netratel.mcp.observe", "observe", false)]
     [InlineData("netratel.mcp.cua.view", "act", false)]
     [InlineData("netratel.mcp.cua.view", "observe", true)]
@@ -43,6 +45,29 @@ public sealed class ComputerUseMcpTests
         var result = new NetRatelMcpHttpOptionsValidator().Validate(null, options);
         Assert.True(result.Failed);
         Assert.Contains(result.Failures, failure => failure.Contains("distinct", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Discover_starts_from_tenant_and_agent_and_retired_hash_cannot_select_an_interactive_desktop()
+    {
+        var request = SessionRequest();
+        request.Remove("sessionId");
+        var validator = new NetRatelMcpInputValidator(NetRatelMcpToolDefinitions.CreateForHttp(Host()));
+        Assert.Null(validator.Validate("netratel_computer_use", Arguments("discover", request)));
+        var api = new RecordingApi();
+        var handler = new NetRatelMcpOperationalTools(api, Host());
+        var result = await handler.netratel_computer_use("discover", Element(request));
+        Assert.False(result.IsError);
+        var call = Assert.Single(api.Calls);
+        Assert.Equal($"/api/v2/mcp/operator/agents/17/{request["agentId"]}/computer-use/inventory", call.Path);
+        Assert.Null(call.Body);
+
+        var legacy = TargetRequest();
+        legacy["target"]!.AsObject().Remove("logonReference");
+        legacy["target"]!["userSidHash"] = new string('a', 64);
+        Assert.NotNull(validator.Validate("netratel_computer_use", Arguments("list_windows", legacy)));
+        Assert.True((await handler.netratel_computer_use("list_windows", Element(legacy))).IsError);
+        Assert.Single(api.Calls);
     }
 
     [Fact]
@@ -116,6 +141,27 @@ public sealed class ComputerUseMcpTests
         Assert.Equal(status, result.StructuredContent.Value.GetProperty("data").GetProperty("result").GetProperty("status").GetString());
     }
 
+    [Theory]
+    [InlineData("image/jpeg", 1)]
+    [InlineData("image/png", 2)]
+    [InlineData("image/png", 0)]
+    public async Task Wrong_screenshot_type_or_dimensions_never_become_an_image_block(string mime, int width)
+    {
+        const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA1cAAAAASUVORK5CYII=";
+        var response = Result("observed");
+        response["result"]!["observation"] = new JsonObject
+        {
+            ["screenshot"] = new JsonObject { ["mimeType"] = mime, ["base64"] = png, ["width"] = width, ["height"] = 1 }
+        };
+        var request = SessionRequest();
+        request["includeScreenshot"] = true;
+        var result = await new NetRatelMcpOperationalTools(new RecordingApi { Response = response }, Host())
+            .netratel_computer_use("observe", Element(request));
+        Assert.True(result.IsError);
+        Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+        Assert.DoesNotContain(png, result.StructuredContent!.Value.GetRawText());
+    }
+
     [Fact]
     public async Task Screenshot_is_mcp_image_content_without_duplicate_base64_text()
     {
@@ -146,7 +192,7 @@ public sealed class ComputerUseMcpTests
 
     private static JsonObject TargetRequest(bool window = false)
     {
-        var target = new JsonObject { ["windowsSessionId"] = 2, ["userSidHash"] = new string('a', 64) };
+        var target = new JsonObject { ["windowsSessionId"] = 2, ["logonReference"] = "cua2_" + new string('A', 64) };
         if (window) { target["processId"] = 812; target["windowId"] = "window_1"; }
         return new JsonObject { ["tenantId"] = 17, ["agentId"] = Guid.NewGuid().ToString("D"), ["target"] = target, ["provider"] = "cua_driver" };
     }

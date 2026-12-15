@@ -13,7 +13,7 @@ using NetRatel.AgentGateway.Contracts.V1;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
-internal static class WindowsSupportUi
+internal static partial class WindowsSupportUi
 {
     private const int PrimaryAction = 100;
     private const int CancelAction = 2;
@@ -92,7 +92,7 @@ internal static class WindowsSupportUi
 
     private static int RunDialog(short width, short height, IReadOnlyList<DialogItem> controls,
         string countdownLabel, long started, int seconds, TaskCompletionSource? shown, CancellationToken ct, string title = "NetRatel Remote Support",
-        WindowsSupportControlIndicator? control = null)
+        WindowsSupportControlIndicator? control = null, bool automation = false)
     {
         const uint inputMessage = 0x8002; // WM_APP + 2
         var outcome = 0;
@@ -147,7 +147,7 @@ internal static class WindowsSupportUi
                 return false;
             }
             _ = SetDlgItemText(window, Countdown, $"{countdownLabel} {remaining / 60:00}:{remaining % 60:00}");
-            if (control is not null)
+            if (control is not null && !automation)
             {
                 var state = control.State;
                 _ = SetDlgItemText(window, AccessMode, state switch
@@ -180,6 +180,7 @@ internal static class WindowsSupportUi
             }
             _ = ShowWindow(window, shown is null ? 5 : 4); // SW_SHOW / SW_SHOWNOACTIVATE
             if (shown is null) _ = SetForegroundWindow(window);
+            else if (automation && control is { LocalPriorityReady: false }) return CancelAction;
             else if (IsWindowVisible(window)) shown.TrySetResult();
             int status;
             while ((status = GetMessage(out var message, 0, 0, 0)) > 0)

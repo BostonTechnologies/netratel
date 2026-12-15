@@ -36,12 +36,12 @@ public static class ReceiverPreparedBinding
             (queue is null ? evidence.QueueCapability is not null :
                 !RatelDeskSupportGroup.ValidId(queue) || !ReceiverWireValidation.ValidQueueCapability(evidence.QueueCapability, evidence.Peer)) ||
             evidence.PresentationContract != presentation?.ContractVersion ||
-            presentation is not null && (!AutomationTrace.AutomationTraceValidation.Create(presentation) ||
+            presentation is not null && (!ReceiverWireValidation.ValidPresentation(presentation, action.AuthoredReport) ||
                 !ReceiverWireValidation.ValidPresentationCapability(evidence.Capability.AutomationPresentation, evidence.Peer) ||
                 draft.IncidentPresentation is null && presentation.Presentation != evidence.Capability.AutomationPresentation!.Standard) ||
-            evidence.ExactCreateBodyJson != ReceiverPreparationBuilder.ExactBody(body, presentation, queue) ||
+            evidence.ExactCreateBodyJson != ReceiverPreparationBuilder.ExactBody(body, presentation, queue, action.AuthoredReport) ||
             Encoding.UTF8.GetByteCount(evidence.ExactCreateBodyJson) > (presentation is null ? RatelDeskConnectorLimits.MaximumRequestBytes : 131_072) ||
-            evidence.ReceiverFingerprint != ReceiverPreparationBuilder.ReceiverFingerprint(body, presentation, queue, receiverHash))
+            evidence.ReceiverFingerprint != ReceiverPreparationBuilder.ReceiverFingerprint(body, presentation, queue, receiverHash, action.AuthoredReport))
             return false;
         string expectedKey;
         try { expectedKey = RatelDeskReceiverKey.Prepare(draft, null); }

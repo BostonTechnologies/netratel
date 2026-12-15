@@ -1,50 +1,23 @@
 # Windows computer-use setup and acceptance
 
-**Current availability.** Computer Use execution is unavailable following
-Remote Support V2 retirement. Computer Use depended on the legacy verified
-interactive helper and its Windows session inventory. The Computer Use API
-retains its separate authorization and historical session status, pause and
-termination operations. Attended Remote Support grants access to its human
-operator. A future Computer Use provider needs its own authenticated helper
-and exact-target inventory. [Tracking issue](https://github.com/BostonTechnologies/netratel/issues/417)
+**Opt-in Windows canary. Installed desktop acceptance remains pending under [#1136](https://github.com/BostonTechnologies/netratel/issues/1136) and [#417](https://github.com/BostonTechnologies/netratel/issues/417).** Use only a disposable, independently enrolled endpoint the owner has approved. Enable the API and Client separately. Keep both disabled elsewhere.
 
-<details>
-<summary>Historical prototype setup for the v0.1.3-beta.1 release</summary>
+## Independent authorization and helper lifetime
 
+The installed LocalSystem service stays in Session 0. It advertises `computer-use-v1` and `computer-use-logon-v2` together only when enabled on supported Windows and the installed image passes the package and protected-path checks. The gateway requires both. An older Client, a command-line run or a missing installation receipt cannot silently enter an older automation path.
 
-> **Release status (0.1.3-beta.1): disabled by default.** The Windows remote-desktop,
-> interactive helper and computer-use bridge share an unfinished proof-of-concept
-> transport. Production Client installations do not start the desktop gateway,
-> register a helper, create remote-support firewall rules or advertise desktop
-> support. Terminal, telemetry, commands, jobs, file/log transfer and updates
-> remain available. Setting `ComputerUse:Enabled` alone does not enable desktop
-> support.
+The [HTTP MCP workflow](../mcp-http/computer-use.md) begins with `discover`. The service enumerates active interactive Windows logons. A private, per-control-stream key binds each opaque reference to its session number, user SID and logon SID. No human support grant, managed desktop enrollment or browser session authorizes Computer Use. The service opens a fresh matching Windows token at dispatch and again before sending work. A reconnect or another login invalidates prior selections.
 
-For a disposable development canary only, set the Windows **NetRatel.Client
-service process environment** variable `NETRATEL_REMOTE_DESKTOP_POC_ENABLED=true`
-and restart the service. The `ComputerUse:Enabled` setting remains a *separate*
-opt-in for actual CUA execution. Remove the environment override and restart
-to restore the default-off behavior.
+For each capabilities check, window list or new lease, the service starts its verified image as the selected user in a new, job-owned process. The pipe permits LocalSystem and the exact logon. The service verifies the child process, session and image. The child verifies the pipe server against the installed service and verifies its own logon. The helper is short-lived and has no scheduled task, Run entry or network listener. Remote Support V2 and the retired proof-of-concept switches remain disabled.
 
-On first startup with the desktop POC disabled, the client retires its exact
-`NetRatel.RemoteDesktop.UserHelper` Task Scheduler task and HKLM Run entry,
-removes only its two launcher files, and stops older resident helpers only when
-their command line contains `--remote-desktop-user-helper` **and** their executable
-is under `Program Files\NetRatel\Client\versions`. It never terminates the
-NetRatel service, terminal, or other Client processes. This bounded, idempotent
-cleanup is logged under `[RemoteDesktop]` in the Client log. For canary
-acceptance, confirm the Client service remains running, inspect the two
-autostarts, check that no resident desktop helpers remain, and compare CPU
-samples before and after upgrade.
-
-Computer Use Automation (CUA) is an opt-in Windows Client capability for observing and operating one explicitly selected interactive application. The Windows service remains in Session 0 and delegates execution through the existing authenticated Remote Support helper in the selected logged-in user session. The model/planner is separate from the execution provider.
+The Windows user must approve each request on the unlocked desktop. The prompt identifies the requester, tenant, provider or selected application, requested access and deadline. Deny or let the prompt expire to refuse. A visible **Stop automation** control remains available while the provider runs. Control requires local input priority. Local intervention, lock, loss of the gateway, manual support attachment, expiry or shutdown can end the helper and its optional driver. A later command cannot recreate the helper under the old approval. Use a fresh selection and approval for a new lease.
 
 The provider-neutral `IComputerUseProvider` contract has two implementations:
 
 | Provider | Implemented surface | Limits |
 | --- | --- | --- |
 | `cua_driver` | Pinned Cua Driver over local stdio MCP: window discovery, accessibility state, screenshots and bounded semantic/pixel actions | Windows x64; exact selected window, background delivery and current session identity; each advertised capability must be checked at runtime. |
-| `native_windows` | Native .NET/Win32 fallback: standard `Button` invoke, non-password `Edit` value writes, bounded `Static`/`Edit`/`Button` state and optional application-rendered window screenshots | No pixel, key or scroll input. Screenshot rendering depends on the application's `WM_PRINT` support; custom controls, WPF, WinUI and browser accessibility require another provider. It is not a claim of general UIA coverage. |
+| `native_windows` | Native .NET/Win32 provider with standard `Button` invoke, non-password `Edit` value writes, bounded `Static`/`Edit`/`Button` state and optional application-rendered window screenshots | No pixel, key or scroll input. Screenshot rendering depends on the application's `WM_PRINT` support; custom controls, WPF, WinUI and browser accessibility require another provider. It is not a claim of general UIA coverage. |
 
 There is no automatic switch between providers after an error. Select a provider deliberately, inspect its capability result and reobserve after a refusal or uncertain action. macOS and Linux desktop providers are not implemented by this change.
 
@@ -136,16 +109,17 @@ The repository includes a disposable [Win32 fixture](../../tools/testing/compute
 powershell.exe -NoProfile -STA -File .\tools\testing\computer-use-fixture.ps1
 ```
 
-If using downloaded scripts instead of a checkout, obtain `tools/testing/computer-use-fixture.ps1` from the same reviewed commit using the `Invoke-WebRequest` pattern above, and run that local path. The fixture prints its process ID and window title. Select those exact values through `list_windows`; do not guess its opaque provider window ID. Windows 11 Notepad may use WinUI and is not proof that the standard Win32 fallback works.
+If using downloaded scripts instead of a checkout, obtain `tools/testing/computer-use-fixture.ps1` from the same reviewed commit using the `Invoke-WebRequest` pattern above, and run that local path. The fixture prints its process ID and window title. Select those exact values through `list_windows`; do not guess its opaque provider window ID. Windows 11 Notepad may use WinUI and is not proof that the standard Win32 provider works.
 
 ### Exercise the complete flow
 
-1. Record the exact NetRatel source/build identity, installed service path, tenant/agent IDs, Windows build, logged-in session and user hash, driver receipt/hash, reported provider version and negotiated MCP revision.
-2. With a view-only identity, list windows, open a view lease, observe the fixture and close the lease. Confirm control operations are refused with durable audit evidence.
-3. With a reviewed view/control identity, preview and confirm a control lease for the same fixture. Observe its Edit element, preview/confirm typing a disposable marker such as `canary-417`, and inspect read-back. Use a new observation to invoke **Apply**, then observe **Applied: canary-417**. Record the status and `mayHaveApplied` returned for each action; a button delivery alone may correctly be `applied_unverified` until the application state is checked.
+1. Record the exact NetRatel source/build identity, installed service path, tenant/agent IDs, Windows build, approved interactive session, discovery expiry, effective grants, driver receipt/hash if applicable, reported provider version and negotiated MCP revision.
+2. With a view-only identity, use `discover` and select the approved interactive session. Stop if its identity is unclear. Check `native_windows` capabilities, list windows, open a view lease, observe the fixture with a screenshot and close the lease. Approve the separate local prompts and verify the indicator. Confirm control operations are refused with durable audit evidence.
+3. With a reviewed view/control identity, discover and list again. Preview and confirm a control lease for the same fixture. Observe its Edit element, preview/confirm typing a disposable marker such as `canary-417`, and inspect read-back. Use a new observation to invoke **Apply**, then observe **Applied: canary-417**. Record the status and `mayHaveApplied` returned for each action; a button delivery alone may correctly be `applied_unverified` until the application state is checked.
 4. Repeat the semantic flow separately with `native_windows` and `cua_driver`, using each provider's own window/element identifiers. Request a native screenshot and visually check the fixture's bounds and rendered contents. For Cua Driver, capture an image, explicitly select a window-relative pixel click where semantic input is unsuitable, and verify the state afterward. A native pixel request must return unsupported capability even after a successful screenshot.
-5. Exercise pause, manual operator takeover and terminate in the existing Remote Support workflow. Reobserve after resume. Confirm terminal/jobs and manual support remain usable and no duplicate interactive helper unexpectedly appears.
-6. Close every lease. Check that the driver process, helper lease state and temporary manifests are gone. Then run the cleanup and upgrade cases below.
+5. Exercise automation pause, resume and fresh observation. In Fleet, open Remote Support and choose **Check automation**. Test human pause and verify that automation cannot resume it. Terminate the lease. Separately use local Stop and start a manual support session during automation. Confirm the helper ends and no new input arrives. Confirm terminal/jobs and manual support remain usable and no duplicate interactive helper unexpectedly appears.
+6. Direct a discovery request to a non-owner API replica in an isolated test. Confirm `computer_use_gateway_owner_unavailable`, a refusal audit and no dispatch. Reconnect on the owner and verify old references fail. Keep HA unaccepted.
+7. Close every lease. Check that the driver process, helper lease state and temporary manifests are gone. Then run the cleanup and upgrade cases below.
 
 | Scenario | Required evidence | Execution |
 | --- | --- | --- |
@@ -162,7 +136,7 @@ If using downloaded scripts instead of a checkout, obtain `tools/testing/compute
 | Pinned installation, tampered sidecar, upgrade | Valid digest accepted; mismatched bytes refused; settings and exact provider rechecked after upgrade | Pending owner run |
 | Feature disable and removal | Processes/temporary state removed, new operations disabled, optional sidecar removed explicitly | Pending owner run |
 
-Retain operation IDs, audit IDs, safe correlation IDs and the observed outcome. Keep typed text, screenshots and application data out of public issue comments and durable audit metadata. Mark only executed cases passed; a successful compile or contract test does not change this table's GUI status.
+Record PASS, FAIL or NOT RUN per case. Retain operation IDs, audit IDs, safe correlation IDs and the observed outcome. Keep tenant and device identities, credentials, session references and logs private. Keep typed text, screenshots and application data out of public issue comments and durable audit metadata. Mark only executed cases passed; a successful compile or contract test does not change this table's GUI status.
 
 ## Disable and remove
 
@@ -175,5 +149,3 @@ For a stable sidecar installed outside versioned Client directories, run its exp
 ```
 
 The script removes its managed executable/receipt only. An externally configured stable sidecar is not assumed to be deleted by the normal Client uninstaller; include this removal when decommissioning the canary. Removing a sidecar does not remove Client enrollment or durable NetRatel audit records.
-
-</details>

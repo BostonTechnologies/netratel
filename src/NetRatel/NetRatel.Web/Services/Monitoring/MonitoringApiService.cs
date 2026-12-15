@@ -268,7 +268,8 @@ public sealed class MonitoringApiService(IHttpClientFactory clients) : IMonitori
                 "monitoring_rule_revision_conflict" or "monitoring_configuration_conflict" => "The rule or configuration changed. Refresh and review it; your edits are retained.",
                 "active_flow_version_conflict" => "The active flow changed. Refresh and inspect the new version before confirming.",
                 "monitoring_route_migration_unavailable" => "The rule cannot follow this publication. Review the destination organization and saved execution authority.",
-                "incident_template_source_incompatible" => "The published incident template does not support this alert source.",
+                "published_flow_disabled" => "This Flow is disabled. Enable it or choose another published Flow.",
+                "incident_template_source_incompatible" => "An incident action uses a sensor report. Choose an infrastructure report or a unified Flow with separate source branches.",
                 _ => message
             };
         }

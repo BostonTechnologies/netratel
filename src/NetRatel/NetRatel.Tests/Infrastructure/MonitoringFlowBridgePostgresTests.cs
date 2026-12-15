@@ -1,6 +1,10 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Akka.Actor;
+using AutomationTrace.Contracts;
+using NetRatel.Application.Jobs;
+using NetRatel.Infrastructure.RatelDesk;
+using NetRatel.Infrastructure.ServiceIdentity;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
@@ -426,10 +430,36 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         await rig.AssertOneEffectAsync();
     }
 
-    [Fact]
-    public async Task Sensor_occurrence_executes_published_flow_and_reconciles_its_existing_receipt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sensor_occurrence_executes_published_flow_and_reconciles_its_existing_receipt(bool unified)
     {
-        await using var rig = await Rig.CreateAsync(postgres);
+        await using var rig = await Rig.CreateAsync(postgres, unified: unified);
+
+        async Task DeliverOnceAsync()
+        {
+            var lease = await rig.ClaimAsync();
+            Assert.True(await rig.Bridge.ProcessLeaseAsync(lease, default));
+            var processor = rig.Provider.GetRequiredService<FlowRunProcessor>();
+            Assert.True(await processor.ProcessOneAsync());
+            rig.Clock.Advance(TimeSpan.FromSeconds(5));
+            var receipt = Assert.Single(await rig.Store.ListUnsettledFlowRunsAsync(rig.Client.TenantId, 4, default));
+            Assert.True(await rig.Bridge.ReconcileReceiptAsync(receipt, default));
+            Assert.Empty(await rig.Store.ListUnsettledFlowRunsAsync(rig.Client.TenantId, 4, default));
+            Assert.False(await processor.ProcessOneAsync());
+        }
+
+        if (unified)
+        {
+            await rig.FireAsync();
+            await DeliverOnceAsync();
+            await rig.AssertOneEffectAsync();
+            var cpu = rig.Dispatcher.LastRequest!.PresentationPayload!;
+            Assert.Equal(FlowAlertRouteTests.Report(false), cpu.Presentation);
+            Assert.Equal(95, cpu.Context.Monitoring!.MeasuredValue);
+            Assert.Null(cpu.Context.Sensor);
+        }
         var source = new SensorSource(SensorSourceKind.Server);
         var condition = new SensorCondition(Guid.NewGuid(), "Availability", PublishedFlowVersionId: rig.Version.Id);
         var settings = new SensorSettings("Synthetic health", source, new HttpSensorTarget("https://health.example.test/"))
@@ -444,31 +474,44 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             var sensors = new SensorStore(db, rig.Clock, rig.Provider.GetRequiredService<MonitoringStore>());
             definition = await sensors.CreateAsync(rig.Client.TenantId, settings,
                 new(rig.Authority.PrincipalId, rig.Authority.IntegrationCredentialId), default);
-            var next = Assert.Single((await sensors.ListAsync(definition.TenantId, new(), default)).Items).NextPollUtc!.Value;
-            rig.Clock.Advance(next - rig.Clock.GetUtcNow());
         }
-        for (var observation = 0; observation < 4; observation++)
+        async Task ScheduledAsync(bool up)
         {
             await using var scope = rig.Provider.CreateAsyncScope();
             var sensors = new SensorStore(scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(), rig.Clock,
                 rig.Provider.GetRequiredService<MonitoringStore>());
+            var next = Assert.Single((await sensors.ListAsync(definition.TenantId, new(), default)).Items).NextPollUtc!.Value;
+            rig.Clock.Advance(next - rig.Clock.GetUtcNow());
             var due = Assert.Single(await sensors.AdmitDueAsync(budget, default));
-            Assert.True(await sensors.CompleteAsync(due,
-                new(SensorOutcome.Down, SensorFailure.UnexpectedStatus, new(TotalMilliseconds: 12, HttpStatus: 503)), rig.Clock.GetUtcNow(), default));
-            rig.Clock.Advance(TimeSpan.FromMinutes(1));
+            Assert.True(await sensors.CompleteAsync(due, up
+                ? new(SensorOutcome.Up, SensorFailure.None, new(TotalMilliseconds: 10, HttpStatus: 200))
+                : new(SensorOutcome.Down, SensorFailure.UnexpectedStatus, new(TotalMilliseconds: 12, HttpStatus: 503)), rig.Clock.GetUtcNow(), default));
         }
-        var lease = await rig.ClaimAsync();
-        Assert.True(await rig.Bridge.ProcessLeaseAsync(lease, default));
-        Assert.True(await rig.Provider.GetRequiredService<FlowRunProcessor>().ProcessOneAsync());
-        rig.Clock.Advance(TimeSpan.FromSeconds(5));
-        var receipt = Assert.Single(await rig.Store.ListUnsettledFlowRunsAsync(definition.TenantId, 4, default));
-        Assert.True(await rig.Bridge.ReconcileReceiptAsync(receipt, default));
-        await rig.AssertOneEffectAsync();
+        for (var observation = 0; observation < 4; observation++) await ScheduledAsync(false);
+        await DeliverOnceAsync();
+        if (!unified) await rig.AssertOneEffectAsync();
         var key = SensorMonitoringRule.Key(definition.TenantId, new(definition.SensorId, condition.ConditionId, source));
         var occurrence = (await rig.Store.LoadSeriesAsync(key, default))!.Occurrence!;
         Assert.Equal("bridge-incident", occurrence.FlowOutcome?.Receipt?.IncidentId);
         Assert.Equal(definition.SensorId, rig.Dispatcher.LastRequest?.Event.Data?.Sensor?.Origin.SensorId);
         Assert.Null(rig.Dispatcher.LastRequest?.Event.Data?.Sensor?.Origin.Source.AgentId);
+        if (!unified) return;
+        var sensor = rig.Dispatcher.LastRequest!.PresentationPayload!;
+        Assert.Equal(FlowAlertRouteTests.Report(true), sensor.Presentation);
+        Assert.Equal(503, sensor.Context.Sensor!.HttpStatus);
+        Assert.Null(sensor.Context.Monitoring);
+        Assert.Contains(sensor.Context.Links, link => link.Kind == "sensor");
+        Assert.DoesNotContain("health.example.test", JsonSerializer.Serialize(sensor.Context));
+        Assert.Equal(2, rig.Dispatcher.Sends);
+        for (var observation = 0; observation < condition.RecoveryCount; observation++) await ScheduledAsync(true);
+        for (var observation = 0; observation < condition.BreachCount; observation++) await ScheduledAsync(false);
+        await DeliverOnceAsync();
+        Assert.Equal(3, rig.Dispatcher.Sends);
+        Assert.NotEqual(occurrence.OccurrenceId, rig.Dispatcher.LastRequest.Event.OccurrenceId);
+        await using var verification = rig.Provider.CreateAsyncScope();
+        var retained = verification.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        Assert.Equal(3, await retained.FlowActions.CountAsync(action => action.Status == FlowActionStatus.Succeeded));
+        Assert.Equal(3, await retained.FlowRuns.CountAsync());
     }
 
     [Theory]
@@ -1189,6 +1232,7 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
     {
         public required string Connection { get; init; }
         public bool WithAi { get; init; }
+        public bool Unified { get; init; }
         public AutomatedInvestigationTestDaemon Daemon { get; } = new();
         public Guid DefaultPromptId { get; private set; }
         public Guid OptionalPromptId { get; private set; }
@@ -1210,10 +1254,11 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         public MonitoringFlowOutboxProcessor Bridge => Provider.GetRequiredService<MonitoringFlowOutboxProcessor>();
         public MonitoringSeriesKey Key => new(Client.TenantId, Rule.RuleId, Client.AgentId, "cpu");
 
-        public static async Task<Rig> CreateAsync(PostgreSqlPersistenceFixture postgres, bool withAi = false)
+        public static async Task<Rig> CreateAsync(PostgreSqlPersistenceFixture postgres, bool withAi = false, bool unified = false)
         {
-            var rig = new Rig { Connection = await postgres.CreateOrchestratorDatabaseAsync(), WithAi = withAi };
+            var rig = new Rig { Connection = await postgres.CreateOrchestratorDatabaseAsync(), WithAi = withAi, Unified = unified };
             rig.Provider = rig.NewProvider();
+            if (unified) rig.Dispatcher.Scopes = rig.Provider.GetRequiredService<IServiceScopeFactory>();
             await using (var scope = rig.Provider.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -1250,6 +1295,11 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
                 await identity.SaveChangesAsync();
             }
             FlowGraphDto graph = FlowTestData.Graph();
+            if (unified)
+            {
+                var both = FlowAlertRouteTests.Reviewed(shared: true);
+                graph = both with { Nodes = both.Nodes.Select(node => node with { SupportGroup = null }).ToArray() };
+            }
             if (withAi)
             {
                 await using var scope = rig.Provider.CreateAsyncScope();
@@ -1279,8 +1329,6 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             var reservation = (await ownership.ReserveAsync(new(rig.Client, Guid.NewGuid(), Guid.NewGuid(), 0, now,
                 now.AddSeconds(30), now.AddMinutes(10), new("bridge-provider", ["presence"], null)), default)).Reservation!;
             (await ownership.CommitAsync(reservation, new(reservation.Owner, 1, rig.Clock.GetUtcNow()), default)).Disposition.Should().Be(OwnershipDisposition.Accepted);
-            rig.Evidence.Current = (await rig.Store.ReserveEvidenceRegistrationAsync(rig.Client, reservation.Owner.ConnectionId,
-                reservation.Owner.Epoch, Guid.NewGuid(), default))!;
             rig.Rule = new(rig.Client.TenantId, Guid.NewGuid(), 1, 1, "Bridge CPU threshold", true, MonitoringSeverity.Critical,
                 new(MonitoringTargetMode.Selected, [rig.Client.AgentId], []),
                 new(MonitoringMetricKind.CpuUsagePercent, MonitoringNumericUnit.Percent, 90, 75, null, null, []),
@@ -1290,6 +1338,9 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             rig.System = ActorSystem.Create("bridge-pg-" + Guid.NewGuid().ToString("N"));
             rig.Actor = rig.System.ActorOf(ClientMonitoringRouterActor.Props(rig.Store, rig.Configuration,
                 rig.Provider.GetRequiredService<IMonitoringClientDirectory>(), rig.Clock));
+            // The registration lease runs against PostgreSQL time. Set up the rule and actor before reserving it.
+            rig.Evidence.Current = (await rig.Store.ReserveEvidenceRegistrationAsync(rig.Client, reservation.Owner.ConnectionId,
+                reservation.Owner.Epoch, Guid.NewGuid(), default))!;
             (await rig.Actor.Ask<MonitoringInputResult>(new BeginMonitoringStream(rig.Evidence.Current))).Disposition.Should().Be(MonitoringInputDisposition.Accepted);
             return rig;
         }
@@ -1321,6 +1372,7 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
                 services.AddScoped<IFlowConnectorCatalog, AiCatalog>();
             }
             else services.AddSingleton<IFlowConnectorCatalog, Catalog>();
+            if (Unified) RatelDeskConnectorReadinessTests.AddAlertReports(services, Client.TenantId);
             services.AddSingleton<IFlowIncidentActionDispatcher>(Dispatcher);
             services.AddMonitoringFlowBridge();
             services.AddSingleton<CountingIngress>(provider => new(provider.GetRequiredService<FlowPersistenceService>()));
@@ -1403,8 +1455,15 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         public async Task<IReadOnlyList<FlowConnectorReferenceDto>> ListAsync(int tenantId, FlowExecutionAuthorityDto authority, CancellationToken ct = default) =>
             [.. await incident.ListAsync(tenantId, authority, ct), .. await ai.ListAsync(tenantId, authority, ct)];
     }
+    private sealed class SyntheticPublicSettings : IServicePublicSettingsResolver
+    {
+        public Task<ServicePublicSettingsEffective> ResolveAsync(CancellationToken ct = default) => Task.FromResult(
+            new ServicePublicSettingsEffective(new ServiceIdentityOptions { WebBaseUrl = "https://web.example.test" }, 1, []));
+    }
+
     private sealed class Dispatcher : IFlowIncidentActionDispatcher
     {
+        public IServiceScopeFactory? Scopes { get; set; }
         public int Preparations { get; private set; }
         public int Sends { get; private set; }
         public FlowIncidentActionRequest? LastRequest { get; private set; }
@@ -1413,7 +1472,19 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         {
             Preparations++;
             if (BeforePrepare is not null) await BeforePrepare();
-            return new(FlowIncidentPreparationStatus.Ready, FlowTestData.Prepared(draft));
+            var prepared = FlowTestData.Prepared(draft);
+            if (draft.IncidentPresentation is { } pin)
+            {
+                await using var scope = Scopes!.CreateAsyncScope();
+                var noJobs = System.Reflection.DispatchProxy.Create<IJobRunService, API.MonitoringFlowBridgeTests.InterfaceProxy>();
+                var builder = new AutomationIncidentContextBuilder(scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(),
+                    noJobs, scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>(), new SyntheticPublicSettings());
+                var context = await builder.BuildAsync(draft, cancellationToken);
+                prepared = prepared with { PresentationPayload = new(AutomationTraceContract.IncidentVersion,
+                    new(prepared.Target.OrganizationId, prepared.Target.CustomerId, null, [], 2), pin, context) };
+                prepared = prepared with { SemanticFingerprint = FlowContractValidation.Fingerprint(prepared) };
+            }
+            return new(FlowIncidentPreparationStatus.Ready, prepared);
         }
         public Task<FlowIncidentActionResult> DispatchAsync(FlowIncidentActionRequest action, CancellationToken cancellationToken = default)
         {

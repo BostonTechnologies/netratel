@@ -7,6 +7,36 @@ namespace NetRatel.Tests.Cli;
 
 public sealed partial class NetRatelCliTests
 {
+    [Theory]
+    [InlineData("incident-templates")]
+    [InlineData("preview-incident-template")]
+    [InlineData("alert-template")]
+    public async Task Discover_reports_and_starters_without_dispatch_or_confirmation(string command)
+    {
+        var id = Guid.NewGuid();
+        var selection = Tests.Flows.FlowAlertRouteTests.Report(true);
+        string[] options = command switch
+        {
+            "alert-template" => ["--body", """{"templateId":"unified-alert-incident"}"""],
+            "incident-templates" => ["--connector-id", id.ToString(), "--skip", "25"],
+            _ => ["--connector-id", id.ToString(), "--body", JsonSerializer.Serialize(new
+            { presentation = selection, sourceKind = "sensor", scenario = "HTTP" }, JsonSerializerOptions.Web)]
+        };
+        var code = await RunCliAsync(["flows", command, "--tenant-id", "7", ..options], async request =>
+        {
+            if (request.RequestUri!.Host == "auth.example") return Json(HttpStatusCode.OK, """{"access_token":"minted-token"}""");
+            Assert.EndsWith("/netratel_flows/" + command.Replace('-', '_'), request.RequestUri.AbsolutePath, StringComparison.Ordinal);
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var target = document.RootElement.GetProperty("request");
+            if (command != "alert-template") Assert.Equal(id, target.GetProperty("connectorId").GetGuid());
+            if (command == "incident-templates") Assert.Equal(25, target.GetProperty("skip").GetInt32());
+            if (command == "preview-incident-template") Assert.Equal(selection.ContentDigest,
+                target.GetProperty("data").GetProperty("presentation").GetProperty("contentDigest").GetString());
+            return Json(HttpStatusCode.OK, "{}");
+        });
+        Assert.Equal(CliExitCodes.Success, code);
+    }
+
     [Fact]
     public async Task Support_group_search_sends_the_exact_connector_revision_and_bounds()
     {

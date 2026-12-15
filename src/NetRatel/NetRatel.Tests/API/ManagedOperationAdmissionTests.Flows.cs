@@ -27,6 +27,10 @@ public sealed partial class ManagedOperationAdmissionTests
         (string Tool, string Operation, string Permission, object? Data)[] cases =
         [
             ("netratel_flows", "connector_readiness", "secret.use", null),
+            ("netratel_flows", "incident_templates", "secret.use", null),
+            ("netratel_flows", "preview_incident_template", "flow.execute",
+                new RatelDeskIncidentPreviewRequest(FlowAlertRouteTests.Report(true), "sensor") { Scenario = "HTTP" }),
+            ("netratel_flows", "alert_template", "flow.read", new FlowAlertTemplateRequest(FlowOverhaulTemplates.UnifiedAlertIncident)),
             ("netratel_flows", "connector_impact", "integration.manage", null),
             ("netratel_flows", "incident_delivery_health", "flow.read", null),
             ("netratel_flows", "verify_incident_connector", "integration.manage", new RatelDeskReadinessVerificationRequest(3)),

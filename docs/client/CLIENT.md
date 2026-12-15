@@ -21,6 +21,108 @@ them between machines or use an operator OIDC credential in their place. A
 Client that has not enrolled exits rather than starting an unauthenticated
 service.
 
+## Fleet installation on Alpine x86-64
+
+Use `linux-musl-x64` on Alpine x86_64 with musl and a running OpenRC
+installation. Use `linux-x64` on glibc x86_64 with systemd. The release
+archive checks run on Alpine 3.24. The OpenRC integration fixture uses
+Alpine 3.22. Verify the runlevel, outbound HTTPS, DNS, clock, trusted CA
+certificates and access to signed Alpine package repositories before starting.
+
+1. In **Fleet → Installation → GitHub releases**, import and approve the
+   required release. Select its `linux-musl-x64` package.
+2. Choose **Generate deployment script**, select the tenant and verify
+   the API and gateway shown in the preview. Choose a short validity period
+   and the required enrollment count. Leave **Install as Service** and
+   **Silent install** enabled for unattended setup.
+3. Select **Generate link** and run the entire command as root on that
+   machine. Keep the URL, command and downloaded script private. The command
+   uses BusyBox `sh`, `mktemp` and TLS-capable `wget` to fetch the complete
+   script into a temporary file. A private CA must be trusted before the
+   first download.
+4. Verify the service and default runlevel below, then check **Online**,
+   version and agent identity in Fleet. A running supervisor alone cannot
+   confirm successful enrollment.
+
+The service installer checks architecture, libc and OpenRC before adding
+missing dependencies with `apk`. The `openrc` package must already provide
+`openrc-run`, `rc-status`, `rc-service`, `rc-update`, `supervise-daemon` and
+`start-stop-daemon`. To provision dependencies ahead of time or run a
+console installation, an administrator can install the same package set.
+
+```sh
+apk add --no-cache bash python3 curl coreutils ca-certificates \
+  icu-data-full icu-libs krb5 libgcc libssl3 libstdc++ tzdata
+```
+
+Console installation leaves system packages and services unchanged and
+requires external supervision and updates. In service mode OpenRC starts
+`netratel-client` at the default runlevel and supervises it with bounded
+restarts. Use these commands as root as needed.
+
+```sh
+rc-update show default | grep netratel-client
+rc-service netratel-client status
+rc-service netratel-client stop
+rc-service netratel-client start
+rc-service netratel-client restart
+tail -n 60 /var/lib/netratel/logs/service.log
+tail -n 60 /var/lib/netratel/logs/updater.log
+```
+
+### Alpine upgrades and recovery
+
+Keep `/var/lib/netratel/agent.dat`, its protection material, and the
+`/var/lib/netratel/update` state on the same host. The generated launcher
+uses `/opt/netratel/client/current` and the installed API and gateway
+settings. The managed updater validates the candidate, carries forward
+`clientsettings.json`, and keeps the previous version for rollback.
+Choose the same runtime in Fleet and approve the update under the usual
+client policy. The `netratel-update` helper runs only for an update request.
+Its log appears after the first attempt. Keep logs and state files private.
+
+* **Accepted** requires a matching readiness receipt from the gateway.
+  Verify authenticated presence under the original tenant and agent.
+* **RolledBack** means the previous version reported back. Check the failure
+  reason and correct the candidate or connectivity before resuming updates.
+* For **RollbackUnverified**, check the current symlink, service status,
+  client logs, gateway reachability and update result before intervening.
+  Avoid deleting state or forcing the updater past its exclusive lock.
+
+Clients packaged before OpenRC update support require a one-time service
+installation of an OpenRC-capable release. For repair, generate a fresh
+service command for the same tenant and endpoints. Reconcile a custom init
+script or `/etc/conf.d` override first. The installer refuses to replace
+unrecognized services. Keep the original identity and verify it after a
+restart. Docker image deployments continue to use their image lifecycle.
+
+### Optional OpenRC enrollment check
+
+Run this check on a disposable Linux x86_64 Docker host with a local
+default bridge, an available HTTPS port 443 on its gateway, access to
+Alpine package repositories and a host CA bundle at
+`/etc/ssl/certs/ca-certificates.crt`. The test starts a temporary PostgreSQL
+database and API, issues a private test certificate, and installs the
+approved client in a fresh Alpine container. Use the version, source commit
+and archive digest from the same verified publication record.
+
+```sh
+export NETRATEL_ALPINE_ARCHIVE='/absolute/path/to/verified-client.tar.gz'
+export NETRATEL_ALPINE_VERSION='<version>'
+export NETRATEL_ALPINE_SOURCE='<40-character source commit>'
+export NETRATEL_ALPINE_SHA256='<lowercase archive SHA-256>'
+dotnet test --project src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj \
+  --filter-class AlpineOpenRcAcceptanceTests --minimum-expected-tests 1
+```
+
+The test verifies a single enrollment and fresh authenticated heartbeats
+for the same agent after a service restart and after restarting the container
+with a fresh `/run` and entering the default runlevel. Verify actual guest
+boot and managed updates on a disposable native OpenRC installation. Reboot
+the guest, confirm the same Fleet identity, then exercise an approved upgrade
+and a controlled candidate that fails readiness. Check the rollback result
+and confirm the same agent reconnects on the prior version.
+
 ## Alpine x86-64 client archive
 
 Download the release's `netratel-client-<version>-linux-musl-x64.tar.gz` and
@@ -53,8 +155,8 @@ export NetRatel_CLIENT_LOG_DIR="$PWD/logs"
 Enroll the client with the command above using `./NetRatel.Client`, then start it
 in the foreground with `./NetRatel.Client`. The archive includes .NET and uses
 Alpine's native musl loader. Bash is required for the forced-native PTY check.
-Install and update this archive manually. OpenRC installation and service-managed
-updates remain follow-up work.
+For this manual archive installation, install and update the files manually.
+For OpenRC supervision use [Fleet installation](#fleet-installation-on-alpine-x86-64).
 
 ## Installation identity
 
@@ -643,11 +745,11 @@ attestation; this entry point does not claim an Authenticode signature.
 
 ### Single-file extraction cache after an update
 
-Native Windows and systemd Linux clients reconcile the .NET extraction cache after the updater records acceptance and the client has a matching gateway readiness receipt. The running executable and the previous executable recorded by the updater identify which bundle directories to retain. The client resolves the cache from the running apphost, including an absolute custom `DOTNET_BUNDLE_EXTRACT_BASE_DIR`.
+Managed Windows, systemd Linux and Alpine OpenRC clients reconcile the .NET extraction cache after the updater records acceptance and the client has a matching gateway readiness receipt. The running executable and the previous executable recorded by the updater identify which bundle directories to retain. The client resolves the cache from the running apphost, including an absolute custom `DOTNET_BUNDLE_EXTRACT_BASE_DIR`.
 
 Cleanup touches complete `NetRatel.Client` extraction directories on a protected local filesystem. Active file claims, unrecognized cache identities, linked paths and inaccessible files defer reclamation. Logs report removed directories and allocated bytes. An interrupted cleanup can resume from its accepted receipt. A failed upgrade leaves the cache available for recovery.
 
-Linux musl, macOS, console and container installations use their existing external upgrade lifecycle. Cache reconciliation through native update acceptance applies only to the managed Linux and Windows services.
+macOS, manual archive, console and container installations use their existing external upgrade lifecycle. Cache reconciliation through native update acceptance applies only to the managed Linux and Windows services.
 
 ### Repair an older installed Linux updater
 

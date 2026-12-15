@@ -27,6 +27,8 @@ internal static class SensorPersistenceModel
             entity.Property(row => row.TargetLabel).HasMaxLength(288);
             entity.Property(row => row.PrincipalId).HasMaxLength(256);
             entity.Property(row => row.IntegrationCredentialId).HasMaxLength(128);
+            entity.Property(row => row.FlowPrincipalId).HasMaxLength(256);
+            entity.Property(row => row.FlowCredentialId).HasMaxLength(128);
             entity.HasIndex(row => new { row.TenantId, row.Name, row.SensorId }).HasFilter(""" "RetiredAtUtc" IS NULL """);
             entity.HasIndex(row => row.RetiredAtUtc).HasFilter(""" "RetiredAtUtc" IS NOT NULL """);
             entity.HasIndex(row => new { row.NextSlotUtc, row.TenantId, row.SensorId })

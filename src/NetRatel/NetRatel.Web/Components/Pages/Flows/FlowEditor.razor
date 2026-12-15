@@ -89,24 +89,28 @@
                 {
                     <div role="status" data-testid="flow-preview">@(_preview.Skipped ? "Sample event did not continue through this graph" : _preview.Valid ? "Preview only — no action sent" : "Preview could not validate the graph")
                         @if (_preview.Incident is { } fields) { <p><strong>@fields.Title</strong></p><p>@fields.Description</p><p>Priority @(fields.Priority?.ToString() ?? "Connector default")</p> }
-                        @foreach (var route in _preview.IncidentDestinations ?? []) { <p>Support group <strong>@route.Group.Name</strong></p> }
+                        @foreach (var route in _preview.IncidentDestinations ?? []) { <p data-testid="flow-preview-destination">@DestinationLabel(route)</p> }
                     </div>
                 }
             }
             else
             {
             <fieldset class="flow-dry-run" disabled="@_busy" data-testid="flow-dry-run-form"><legend>Sample alert</legend>
+                <FlowAlertSampleSource @bind-Source="_sampleSource" />
+                @if (_sampleSource == FlowAlertRoutes.Infrastructure)
+                {
                 <label>Rule name<input @bind="_sampleRule" /></label><label>Client name<input @bind="_sampleClient" /></label>
                 <label>Resource<input @bind="_sampleResource" /></label><label>Metric<input @bind="_sampleMetric" /></label>
                 <label>Severity<select @bind="_sampleSeverity"><option>warning</option><option>critical</option><option>info</option></select></label>
                 <label>Numeric value<input type="number" step="any" @bind="_sampleValue" /></label>
                 <label>Service state<input @bind="_sampleService" /></label>
+                }
                 <button type="button" @onclick="DryRunAsync" data-testid="flow-dry-run">Preview sample</button>
                 @if (_preview is not null)
                 {
                     <div role="status" data-testid="flow-preview">@(_preview.Skipped ? "Skipped by condition" : _preview.Valid ? "Preview only — no action sent" : "Preview could not validate the graph")
                         @if (_preview.Incident is { } fields) { <p><strong>@fields.Title</strong></p><p>@fields.Description</p><p>Priority @(fields.Priority?.ToString() ?? "Connector default")</p> }
-                        @foreach (var route in _preview.IncidentDestinations ?? []) { <p>Support group <strong>@route.Group.Name</strong></p> }
+                        @foreach (var route in _preview.IncidentDestinations ?? []) { <p data-testid="flow-preview-destination">@DestinationLabel(route)</p> }
                     </div>
                 }
             </fieldset>
@@ -394,6 +398,7 @@
     private int _generation;
     private MudIconButton? _closeButton;
     private MudDialog? _leaveDialog, _deleteDialog;
+    private string _sampleSource = FlowAlertRoutes.Infrastructure;
     private string _sampleRule = "Disk capacity", _sampleClient = "Sample client", _sampleResource = "/", _sampleMetric = "disk.used.percent", _sampleSeverity = "warning", _sampleService = "";
     private double? _sampleValue = 95;
     private readonly Guid _sampleAgentId = Guid.NewGuid(), _sampleRuleId = Guid.NewGuid();
@@ -737,7 +742,8 @@
     private Task DryRunAsync() => CommandAsync("preview", async (tenant, id, token) =>
     {
         var generation = _generation;
-        var input = new FlowEventDataDto(_sampleAgentId, _sampleRuleId, _sampleRule, _sampleClient, _sampleResource, _sampleMetric, _sampleSeverity, _sampleValue, string.IsNullOrWhiteSpace(_sampleService) ? null : _sampleService, DateTimeOffset.UtcNow);
+        var input = _sampleSource == FlowAlertRoutes.Sensors ? FlowAlertSample.Sensor(DateTimeOffset.UtcNow)
+            : new FlowEventDataDto(_sampleAgentId, _sampleRuleId, _sampleRule, _sampleClient, _sampleResource, _sampleMetric, _sampleSeverity, _sampleValue, string.IsNullOrWhiteSpace(_sampleService) ? null : _sampleService, DateTimeOffset.UtcNow);
         var graph = await CaptureAsync(); var reviewed = Fingerprint(_name, graph);
         var result = await Api.DryRunAsync(tenant, new(graph, input), token);
         if (!Current(generation, tenant, id)) return;
@@ -1098,8 +1104,18 @@
             IncidentPresentation = node.ConnectorId == reference?.Id ? node.IncidentPresentation : null,
             SupportGroup = node.ConnectorId == reference?.Id ? node.SupportGroup : null });
     }
-    private IReadOnlyList<string> IncidentSourceKinds => _adapter?.Capture().Nodes.Where(node => node.ExecutionTrigger is not null)
-        .SelectMany(node => node.ExecutionTrigger!.Sources).Select(source => source.ToString().ToLowerInvariant()).Distinct().ToArray() is { Length: > 0 } kinds ? kinds : ["monitoring"];
+    private IReadOnlyList<string> IncidentSourceKinds
+    {
+        get
+        {
+            if (_adapter?.Capture() is not { } graph) return ["monitoring"];
+            var execution = graph.Nodes.Where(node => node.ExecutionTrigger is not null)
+                .SelectMany(node => node.ExecutionTrigger!.Sources).Select(source => source.ToString().ToLowerInvariant()).Distinct().ToArray();
+            if (execution.Length > 0) return execution;
+            return _selected is { } nodeId && FlowAlertRoutes.ReachableNodes(graph, sensor: true).Contains(nodeId) &&
+                !FlowAlertRoutes.ReachableNodes(graph, sensor: false).Contains(nodeId) ? ["sensor"] : ["monitoring"];
+        }
+    }
     private void UpdateAiDeadline(FlowNodeDto node, ChangeEventArgs args)
     {
         if (!int.TryParse(args.Value?.ToString(), out var minutes) || minutes is < 1 or > 60) { _error = "Choose an investigation deadline between 1 and 60 minutes."; return; }
@@ -1116,8 +1132,19 @@
     private FlowConnectorReferenceDto? SelectedConnector(FlowNodeDto node) => AvailableConnectors.FirstOrDefault(c => c.Id == node.ConnectorId && c.TenantId == Definition.TenantId && c.Kind == TargetKind(node));
     private string NodeLabel(Guid? id) => id is null ? "" : _adapter?.Metadata.Values.FirstOrDefault(n => n.Id == id)?.Name ?? "Unknown node";
     private static string Number(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
+    private string DestinationLabel(FlowIncidentDestination route)
+    {
+        var connector = AvailableConnectors.FirstOrDefault(item => item.Id == route.ConnectorId)?.Name ?? "RatelDesk";
+        var report = route.IncidentPresentation is { } pin ? $"{pin.TemplateId} revision {pin.Revision}" : "Standard presentation";
+        return $"{connector} · Support group {route.Group?.Name ?? "receiver default"} · {report}";
+    }
+
     private string IssueText(FlowValidationIssueDto issue)
     {
+        if (issue.Code == "incident_template_source_incompatible")
+            return $"{issue.Report} revision {issue.ReportRevision} cannot handle {issue.AlertSource} alerts. Choose a compatible report for this action or split the paths by Alert source.";
+        if (issue.Code == "incident_template_required") return $"Select a published report or an explicit standard presentation for {issue.AlertSource} alerts.";
+        if (issue.Code == "alert-source-condition") return "Choose Infrastructure or Sensors for the alert source condition.";
         if (FlowApiException.KnownMessage(issue.Code) is { } message) return message;
         if (_adapter?.SchemaVersion != FlowGraphV2Limits.SchemaVersion) return LegacyIssueText(issue);
         if (issue.Code.StartsWith("outcome-path-", StringComparison.Ordinal))

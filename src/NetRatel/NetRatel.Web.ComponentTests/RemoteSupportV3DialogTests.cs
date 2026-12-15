@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using MudBlazor.Extensions;
 using MudBlazor.Services;
+using NetRatel.Shared.Contracts.ComputerUse;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Web.Components.Dialogs;
@@ -27,6 +28,35 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Services.AddSingleton<IHttpClientFactory>(_clients);
         Services.AddScoped<IAccessAdministrationApiService, AccessAdministrationApiService>();
         Services.AddScoped<RemoteSupportV3ApiService>();
+    }
+
+    [Fact]
+    public async Task Automation_takeover_requires_separate_grants_and_checks_the_named_lease_acknowledgement()
+    {
+        _clients.TargetId = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        _clients.Automation = new(true, new(session, new(3, ProcessId: 42, WindowId: "7",
+            LogonReference: "cua2_" + new string('B', 64)), "native_windows", "active", true, now, now.AddMinutes(1), now.AddMinutes(3), 2));
+        var takeover = Render<ComputerUseTakeover>(parameters => parameters
+            .Add(component => component.TenantId, 7).Add(component => component.AgentId, _clients.TargetId));
+        Task ClickAsync(string label) => takeover.FindAll("button").Single(button => button.TextContent.Contains(label, StringComparison.Ordinal))
+            .ClickAsync(new MouseEventArgs());
+        await ClickAsync("Check automation");
+        Assert.Contains("native_windows", takeover.Markup);
+        Assert.DoesNotContain("cua2_", takeover.Markup);
+        Assert.DoesNotContain("Pause automation", takeover.Markup);
+        Assert.DoesNotContain("Terminate automation", takeover.Markup);
+
+        _clients.Automation = _clients.Automation with { CanControl = true };
+        await ClickAsync("Check automation");
+        await ClickAsync("Pause automation");
+        Assert.Contains("did not confirm", takeover.Markup);
+        await ClickAsync("Terminate automation");
+        Assert.Contains("No active Computer Use lease", takeover.Markup);
+        Assert.Equal(2, _clients.AutomationRequests.Count);
+        Assert.Null(_clients.Open);
+        Assert.False(_clients.Stopped);
     }
 
     [Fact]
@@ -354,6 +384,8 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     private sealed class InventoryClientFactory : IHttpClientFactory
     {
         public Guid TargetId { get; set; }
+        public ComputerUseOperatorStatus? Automation { get; set; }
+        public HashSet<Guid> AutomationRequests { get; } = [];
         public bool IsAdministrator { get; set; }
         public bool ForbidSave { get; set; }
         public Guid ProfileId { get; } = Guid.NewGuid();
@@ -372,6 +404,19 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 var uri = request.RequestUri!;
+                var automation = $"/api/v2/agents/7/{state.TargetId:D}/computer-use/session";
+                if (uri.AbsolutePath == automation && request.Method == HttpMethod.Get) return Json(state.Automation);
+                if (state.Automation?.Session is { } lease && request.Method == HttpMethod.Post &&
+                    uri.AbsolutePath.StartsWith(automation + "/", StringComparison.Ordinal))
+                {
+                    var payload = await request.Content!.ReadFromJsonAsync<Dictionary<string, string>>(cancellationToken);
+                    var key = Guid.ParseExact(payload!["idempotencyKey"], "N");
+                    Assert.True(state.AutomationRequests.Add(key));
+                    var first = state.AutomationRequests.Count == 1;
+                    Assert.Equal($"{automation}/{lease.SessionId:D}/{(first ? "pause" : "terminate")}", uri.AbsolutePath);
+                    if (!first) state.Automation = state.Automation with { Session = null };
+                    return Json(new { result = new ComputerUseResult(1, key, lease.SessionId, first ? "unknown" : "completed") });
+                }
                 if (uri.AbsolutePath.EndsWith("/sessions", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
                 {
                     state.Open = await request.Content!.ReadFromJsonAsync<RemoteSupportV3OpenRequest>(cancellationToken);

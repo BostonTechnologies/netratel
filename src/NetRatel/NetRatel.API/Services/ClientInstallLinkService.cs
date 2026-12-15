@@ -57,7 +57,7 @@ public sealed class ClientInstallLinkService(
             InstallAsService = request.InstallAsService, SilentInstall = request.SilentInstall
         }, OperatingSystem.IsWindows());
         var runtimeId = validated.normalizedRid;
-        if (runtimeId is not ("win-x64" or "win-arm64" or "linux-x64" or "osx-x64" or "osx-arm64"))
+        if (runtimeId is not ("win-x64" or "win-arm64" or "linux-x64" or "linux-musl-x64" or "osx-x64" or "osx-arm64"))
             throw new RequestValidationException("runtimeId", "The selected runtime is unsupported.");
         var requestKey = Hash($"{createdBy}|{requestId:N}");
         var fingerprint = Hash(JsonSerializer.Serialize(new
@@ -223,9 +223,14 @@ public sealed class ClientInstallLinkService(
         string extension, bool replay)
     {
         var url = $"{grant.PublicWebBaseUrl}/clients/install/{token}.{extension}";
-        var command = extension == "sh"
-            ? $"bash -o pipefail -c \"curl -fsSL '{url}' | bash\""
-            : $"Invoke-WebRequest -UseBasicParsing -ErrorAction Stop '{url}' | Invoke-Expression";
+        var command = grant.RuntimeId switch
+        {
+            // Alpine's base system has BusyBox sh and wget. Never execute a partial download.
+            "linux-musl-x64" => "sh -ec 'umask 077; f=$(mktemp /tmp/netratel.XXXXXXXXXX); trap \"rm -f -- $f\" EXIT; " +
+                                $"wget -q -T 60 -O \"$f\" \"$1\"; sh \"$f\"' sh '{url}'",
+            _ when extension == "sh" => $"bash -o pipefail -c \"curl -fsSL '{url}' | bash\"",
+            _ => $"Invoke-WebRequest -UseBasicParsing -ErrorAction Stop '{url}' | Invoke-Expression"
+        };
         return new ClientInstallLinkResult(grant.Id, grant.TenantId, grant.RuntimeId,
             grant.ArtifactVersion, grant.ArtifactSha256, grant.ExpiresAtUtc,
             grant.MaxUses, Math.Max(0, grant.MaxUses - (grant.EnrollmentCode?.Uses ?? 0)),

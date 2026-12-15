@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.Sensors;
 
 namespace NetRatel.Application.Flows;
 
@@ -12,6 +13,8 @@ public static class FlowPureEvaluation
     {
         var validation = FlowGraphValidator.ValidateComplete(request.Graph);
         if (!validation.Valid || !ValidEventData(request.Input)) return new(false, false, "invalid-draft", null, [], validation.Issues);
+        if (FlowAlertRoutes.SourceIssue(request.Graph, request.Input.Sensor is not null) is { } issue)
+            return new(false, false, issue.Code, null, [], [issue]);
         var nodes = request.Graph.Nodes.ToDictionary(node => node.Id);
         var edges = request.Graph.Edges.ToDictionary(edge => edge.SourceNodeId);
         var current = request.Graph.Nodes.Single(node => node.Kind == FlowNodeKind.AlertRaised);
@@ -68,7 +71,7 @@ public static class FlowPureEvaluation
     }
     public static bool ValidEventData(FlowEventDataDto? data) => data is not null && data.RuleId != Guid.Empty &&
         (data.AgentId != Guid.Empty || ValidOfflineSummary(data) || data.Sensor is not null) &&
-        (data.Sensor is null || ValidSensor(data, data.Sensor)) &&
+        (data.Sensor is null ? data.Metric != nameof(MonitoringMetricKind.SyntheticSensor) : ValidSensor(data, data.Sensor)) &&
         (data.OfflineSummary is null || ValidOfflineSummary(data)) &&
         (data.Presentation is null || MonitoringPresentationSnapshot.IsValid(data.Presentation) && data.Presentation.AgentId == data.AgentId && data.Presentation.RuleId == data.RuleId) &&
         new[] { data.RuleName, data.ClientName, data.Resource, data.Metric, data.Severity }.All(value => FlowGraphValidator.IsBoundedText(value, FlowLimits.MaximumEventTextLength)) &&
@@ -79,8 +82,11 @@ public static class FlowPureEvaluation
         data.Metric == "ClientOffline" && MonitoringOfflinePresentation.IsValid(data.OfflineSummary);
 
     private static bool ValidSensor(FlowEventDataDto data, FlowSensorEventDto sensor) =>
+        sensor is { Origin.Source: not null, Evidence.Measurements: not null } &&
         data.OfflineSummary is null && data.Metric == nameof(MonitoringMetricKind.SyntheticSensor) &&
         sensor.Origin.SensorId == data.RuleId && sensor.Origin.ConditionId != Guid.Empty && sensor.Evidence.PollId != Guid.Empty &&
+        (sensor.Origin.Source is { Kind: SensorSourceKind.Server, AgentId: null } ||
+            sensor.Origin.Source is { Kind: SensorSourceKind.Client, AgentId: { } agent } && agent != Guid.Empty) &&
         (sensor.Origin.Source.AgentId ?? Guid.Empty) == data.AgentId &&
         data.Resource == Monitoring.SensorMonitoringRule.ResourcePrefix + sensor.Origin.ConditionId.ToString("N") &&
         FlowGraphValidator.IsBoundedText(sensor.Target, 288) && FlowGraphValidator.IsBoundedText(sensor.Condition, 128) &&
@@ -101,7 +107,7 @@ public static class FlowPureEvaluation
         var text = condition.Field switch { FlowValueField.Severity => input.Severity, FlowValueField.Metric => input.Metric,
             FlowValueField.Resource => input.Resource, FlowValueField.RuleName => input.RuleName, FlowValueField.ClientName => input.ClientName,
             FlowValueField.ServiceState => input.ServiceState,
-            FlowValueField.Source => input.Sensor is null ? "Infrastructure" : "Sensors",
+            FlowValueField.Source => FlowAlertRoutes.Source(input.Sensor is not null),
             FlowValueField.SensorType => input.Sensor?.Type.ToString(), FlowValueField.SensorCondition => input.Sensor?.Condition,
             FlowValueField.SensorLocation => input.Sensor?.Location, FlowValueField.SensorStatus => input.Sensor?.Evidence.Outcome.ToString(),
             FlowValueField.SensorFailure => input.Sensor?.Evidence.Failure.ToString(), _ => null };
@@ -193,7 +199,7 @@ public static class FlowPureEvaluation
                 "offlineSummary" => input.OfflineSummary?.Summary ?? "", "offlineCount" => input.OfflineSummary is { } offline
                     ? (offline.OfflineCount - offline.SuppressedCount).ToString(CultureInfo.InvariantCulture) : "0",
                 "offlineClients" => input.OfflineSummary?.ClientNames ?? "",
-                "source" => input.Sensor is null ? "Infrastructure" : "Sensors",
+                "source" => FlowAlertRoutes.Source(input.Sensor is not null),
                 "sensorId" => input.Sensor?.Origin.SensorId.ToString("D") ?? "", "sensorType" => input.Sensor?.Type.ToString() ?? "",
                 "sensorCondition" => input.Sensor?.Condition ?? "", "sensorTarget" => input.Sensor?.Target ?? "",
                 "sensorLocation" => input.Sensor?.Location ?? "", "sensorStatus" => input.Sensor?.Evidence.Outcome.ToString() ?? "",

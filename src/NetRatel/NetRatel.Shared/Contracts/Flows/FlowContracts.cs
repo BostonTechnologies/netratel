@@ -80,6 +80,14 @@ public sealed record FlowValidationIssueDto(string Code, Guid? NodeId = null)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? EdgeId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ActionId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AlertSource { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Report { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReportRevision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? ExpectedRevision { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? CurrentRevision { get; init; }
@@ -115,7 +123,11 @@ public sealed record FlowIncidentFieldsDto(string Title, string Description, int
     public AutomationTrace.Contracts.IncidentPresentationSupplement? PresentationSupplement { get; init; }
 }
 public sealed record FlowDryRunRequest(FlowGraphDto Graph, FlowEventDataDto Input);
-public sealed record FlowIncidentDestination(Guid ActionId, Guid ConnectorId, long? ConnectorRevision, RatelDeskSupportGroup Group);
+public sealed record FlowIncidentDestination(Guid ActionId, Guid ConnectorId, long? ConnectorRevision, RatelDeskSupportGroup? Group)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutomationTrace.Contracts.IncidentPresentationReference? IncidentPresentation { get; init; }
+}
 public sealed record FlowDryRunResultDto(bool Valid, bool Skipped, string Code, FlowIncidentFieldsDto? Incident,
     IReadOnlyList<Guid> VisitedNodeIds, IReadOnlyList<FlowValidationIssueDto> Issues)
 {

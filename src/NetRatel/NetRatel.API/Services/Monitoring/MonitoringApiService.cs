@@ -169,7 +169,8 @@ public sealed partial class MonitoringApiService(IMonitoringResourceAuthorizer a
         await RequireReadOrManageAsync(user, tenantId, cancellationToken).ConfigureAwait(false);
         if (!await access.AuthorizeAsync(user, NetRatelPermissions.FlowRead, tenantId, cancellationToken).ConfigureAwait(false) ||
             !await access.AuthorizeAsync(user, NetRatelPermissions.FlowExecute, tenantId, cancellationToken).ConfigureAwait(false)) return [];
-        return Bounded(await flows.ListPublishedAsync(tenantId, MonitoringLimits.MaximumRowsPerRead, cancellationToken).ConfigureAwait(false));
+        var published = await flows.ListPublishedAsync(tenantId, MonitoringLimits.MaximumRowsPerRead, cancellationToken).ConfigureAwait(false);
+        return Bounded(published.Where(flow => flow.InfrastructureIssue is null && !flow.FiltersInfrastructure).ToImmutableArray());
     }
 
     public async Task<MonitoringClientPageDto> GetClientsAsync(int tenantId, int maximumCount, string? cursor, ClaimsPrincipal user,
@@ -422,6 +423,8 @@ public sealed partial class MonitoringApiService(IMonitoringResourceAuthorizer a
                 throw new MonitoringApiException(409, "active_flow_version_conflict");
             if (version is null || !await flows.IsPublishedAsync(tenantId, version.Value, cancellationToken).ConfigureAwait(false))
                 throw new MonitoringApiException(400, "published_flow_unavailable");
+            if (await flows.ReadVersionAsync(tenantId, version.Value, cancellationToken).ConfigureAwait(false) is { Disabled: true })
+                throw new MonitoringApiException(422, "published_flow_disabled");
             if (!await flows.IsSourceCompatibleAsync(tenantId, version.Value, sensor: false, cancellationToken).ConfigureAwait(false))
                 throw new MonitoringApiException(422, "incident_template_source_incompatible");
             if (existing?.PublishedFlowVersionId is { } pinned && rule.FollowActiveFlowId is not null &&

@@ -16,6 +16,7 @@ public sealed class ScriptTemplateServiceTests
     [InlineData("win-x64", "ps1")]
     [InlineData("win-arm64", "ps1")]
     [InlineData("linux-x64", "sh")]
+    [InlineData("linux-musl-x64", "sh")]
     [InlineData("osx-x64", "sh")]
     [InlineData("osx-arm64", "sh")]
     public void Build_RendersSupportedPlatformWithoutUnresolvedInputs(string runtimeId, string extension)
@@ -40,6 +41,8 @@ public sealed class ScriptTemplateServiceTests
     [Theory]
     [InlineData("linux-x64", true)]
     [InlineData("linux-x64", false)]
+    [InlineData("linux-musl-x64", true)]
+    [InlineData("linux-musl-x64", false)]
     [InlineData("osx-x64", true)]
     [InlineData("osx-x64", false)]
     [InlineData("osx-arm64", true)]
@@ -54,6 +57,7 @@ public sealed class ScriptTemplateServiceTests
 
     [Theory]
     [InlineData("linux-x64")]
+    [InlineData("linux-musl-x64")]
     [InlineData("osx-arm64")]
     public async Task Build_UnixEnrollmentInputRemainsLiteralWithoutShellExecution(string runtimeId)
     {
@@ -69,6 +73,19 @@ public sealed class ScriptTemplateServiceTests
     }
 
     [Fact]
+    public async Task AlpineLinkOnGlibcRejectsTheHostBeforeDownloadingOrChangingPackages()
+    {
+        if (!OperatingSystem.IsLinux() || File.Exists("/etc/alpine-release"))
+            Assert.Skip("This test exercises the non-Alpine Linux host guard.");
+
+        var script = new ScriptTemplateService().Build(Request("linux-musl-x64"));
+        var result = await RunBashAsync(script);
+        result.ExitCode.Should().NotBe(0);
+        result.Error.Should().Contain("linux-musl-x64");
+        result.Output.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Build_WindowsEnrollmentInputUsesAnInertPowerShellLiteral()
     {
         const string input = "ENR-@@ARTIFACT_VERSION@@'\";$(Write-Output SHOULD-NOT-RUN)`value\\path";
@@ -79,6 +96,7 @@ public sealed class ScriptTemplateServiceTests
     [Theory]
     [InlineData("win-x64")]
     [InlineData("linux-x64")]
+    [InlineData("linux-musl-x64")]
     [InlineData("osx-arm64")]
     public void Build_NormalizesApiAndPreservesOnlyExplicitGatewayInput(string runtimeId)
     {

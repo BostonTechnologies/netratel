@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Shared.Sensors;
 
@@ -238,6 +239,10 @@ public sealed partial class SensorStore
             db.SensorLatest.Add(latest);
         }
         var settings = Settings(sensor);
+        if (poll.Trigger == SensorTrigger.Scheduled && SensorResultValidation.MonitoringFault(result) is { } fault &&
+            (latest.DefinitionRevision != sensor.Revision || SensorResultValidation.MonitoringFault(ReadResult(latest.ResultJson)) != fault))
+            logger?.LogWarning("Scheduled sensor {SensorId} in tenant {TenantId}, revision {Revision}, blocked by {Failure}",
+                sensor.SensorId, sensor.TenantId, sensor.Revision, fault);
         if (latest.DefinitionRevision != sensor.Revision)
         {
             latest.LastKnownOutcome = null;

@@ -102,6 +102,8 @@ netratel_sensors	availability	sensor.read		False	False	False	sensorId	Observe
 netratel_sensors	review_target	sensor.manage		False	False	False		Write
 netratel_sensors	create	sensor.manage		True	False	False		Write
 netratel_sensors	update	sensor.manage		True	False	False	sensorId	Write
+netratel_sensors	execution_authority	sensor.manage		False	False	False	sensorId	Write
+netratel_sensors	rebind_authority	sensor.manage	sensor.read, sensor.run	True	False	False	sensorId	Write
 netratel_sensors	test	sensor.run		True	False	False		Execute
 netratel_sensors	run	sensor.run		True	False	False	sensorId	Execute
 netratel_sensors	pause	sensor.manage		True	False	False	sensorId	Write
@@ -136,10 +138,23 @@ netratel_monitoring	acknowledge	monitoring.ack		True	True	False	ruleId	Write
 netratel_monitoring	clear	monitoring.clear		True	True	False	ruleId	Write
 netratel_monitoring	acknowledge_offline	monitoring.ack		True	False	False	ruleId	Write
 netratel_monitoring	clear_offline	monitoring.clear		True	False	False	ruleId	Write
+netratel_flows	reports	flow.read		False	False	False		Observe
+netratel_flows	report	flow.read		False	False	False	reportId	Observe
+netratel_flows	report_revision	flow.read		False	False	False	reportId	Observe
+netratel_flows	report_dependencies	flow.read		False	False	False	reportId	Observe
+netratel_flows	report_fields	flow.read		False	False	False		Observe
+netratel_flows	validate_report	flow.read		False	False	False		Observe
+netratel_flows	preview_report	flow.read		False	False	False		Observe
+netratel_flows	save_report	flow.edit		True	False	False		Write
+netratel_flows	publish_report	flow.publish		True	False	False	reportId	Write
+netratel_flows	retire_report	flow.publish		True	False	False	reportId	Write
 netratel_flows	list	flow.read		False	False	False		Observe
 netratel_flows	get	flow.read		False	False	False	flowId	Observe
 netratel_flows	template	flow.read		False	False	False		Observe
 netratel_flows	connectors	flow.read		False	False	False		Observe
+netratel_flows	alert_template	flow.read		False	False	False		Observe
+netratel_flows	incident_templates	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
+netratel_flows	preview_incident_template	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
 netratel_flows	support_groups	flow.read	secret.use	False	False	False	connectorId	Observe
 netratel_flows	test_incident_connector	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
 netratel_flows	connector_readiness	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe

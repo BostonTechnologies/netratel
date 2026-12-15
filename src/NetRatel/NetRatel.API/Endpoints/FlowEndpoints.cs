@@ -14,6 +14,7 @@ public static partial class FlowEndpoints
 {
     public static IEndpointRouteBuilder MapFlowEndpoints(this IEndpointRouteBuilder app)
     {
+        MapIncidentReports(app);
         app.MapGet("/api/v1/flows/tenants", TenantsAsync).RequireAuthorization().WithTags("Flows");
         var group = app.MapGroup("/api/v1/tenants/{tenantId:int}/flows").RequireAuthorization().WithTags("Flows");
         group.MapGet("/summary", QueryAsync);
@@ -225,7 +226,7 @@ public static partial class FlowEndpoints
         if (FlowGraphValidator.ValidateComplete(request.Graph).Valid && !await PromptReferencesAvailableAsync(tenantId, request.Graph, http, ct).ConfigureAwait(false))
             return Results.BadRequest(new { code = "ai-prompt-unavailable" });
         if (FlowGraphValidator.ValidateComplete(request.Graph).Valid &&
-            await ValidateSupportGroupsAsync(tenantId, request.Graph, http, ct) is { Count: > 0 } issues)
+            await ValidateSupportGroupsAsync(tenantId, request.Graph, http, ct, request.Input?.Sensor is not null) is { Count: > 0 } issues)
             return Results.Ok(new FlowDryRunResultDto(false, false, "incident-support-group-unavailable", null, [], issues));
         try { return Results.Ok(WithIncidentDestinations(request.Graph, FlowPureEvaluation.DryRun(request))); } catch (InvalidOperationException) { return Results.BadRequest(new { code = "mapping-output-limit" }); }
     }

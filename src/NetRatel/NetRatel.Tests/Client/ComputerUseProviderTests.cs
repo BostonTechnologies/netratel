@@ -1,6 +1,8 @@
 using System.Text.Json;
 using AwesomeAssertions;
+using Microsoft.Extensions.Configuration;
 using ModelContextProtocol.Protocol;
+using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Client.Service.ComputerUse;
 using NetRatel.Shared.Contracts.ComputerUse;
 using Xunit;
@@ -11,6 +13,79 @@ public sealed class ComputerUseProviderTests
 {
     private static readonly ComputerUseTarget Target = new(2, new string('a', 64), 123, "456");
     private static readonly ComputerUseOptions Options = new() { Enabled = true };
+
+    [Fact]
+    public void Non_service_or_partial_binding_never_advertises_execution()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["ComputerUse:Enabled"] = "true" }).Build();
+        var binding = ComputerUseHost.Bind(configuration, false, 7);
+        Assert.Null(binding.Execute);
+        Assert.Null(binding.Revoke);
+        var hello = new AgentControlHello();
+        binding.Advertise(hello);
+        var incomplete = new ComputerUseBinding((_, _) => throw new InvalidOperationException(), null);
+        incomplete.Advertise(hello);
+        Assert.DoesNotContain(ComputerUseContract.Capability, hello.Capabilities);
+        Assert.DoesNotContain(ComputerUseContract.LogonCapability, hello.Capabilities);
+    }
+
+    [Fact]
+    public void Manual_support_preempts_automation_and_fences_reentry_until_all_manual_users_release()
+    {
+        var desktop = new DesktopPriority();
+        IDisposable? automation = null;
+        var stopped = 0;
+        automation = desktop.TryBeginAutomation(() => { stopped++; automation!.Dispose(); });
+        Assert.NotNull(automation);
+        Assert.Null(desktop.TryBeginAutomation(() => { }));
+        using var first = desktop.BeginManual();
+        using var second = desktop.BeginManual();
+        Assert.Equal(1, stopped);
+        first.Dispose();
+        Assert.Null(desktop.TryBeginAutomation(() => { }));
+        second.Dispose();
+        using var next = desktop.TryBeginAutomation(() => { });
+        Assert.NotNull(next);
+    }
+
+    [Fact]
+    public async Task Helper_frames_preserve_exact_logon_and_reject_truncated_or_oversize_payloads()
+    {
+        var command = Command() with
+        {
+            Target = Target with { UserSidHash = null, LogonReference = "cua2_" + new string('A', 64) },
+            Consent = new(7, "operator", DateTimeOffset.UtcNow.AddMinutes(1))
+        };
+        var request = new ComputerUsePipeRequest(command, Options, "synthetic-logon");
+        using var frame = new MemoryStream();
+        await ComputerUsePipe.WriteAsync(frame, request, ComputerUseContract.MaximumRequestBytes, default);
+        frame.Position = 0;
+        Assert.Equal(request, await ComputerUsePipe.ReadAsync<ComputerUsePipeRequest>(frame, ComputerUseContract.MaximumRequestBytes, default));
+        frame.Position = 0;
+        await Assert.ThrowsAsync<IOException>(() => ComputerUsePipe.ReadAsync<ComputerUsePipeRequest>(frame, 16, default));
+        frame.Position = 0;
+        frame.SetLength(frame.Length - 1);
+        await Assert.ThrowsAsync<EndOfStreamException>(() => ComputerUsePipe.ReadAsync<ComputerUsePipeRequest>(frame, ComputerUseContract.MaximumRequestBytes, default));
+        await Assert.ThrowsAsync<IOException>(() => ComputerUsePipe.WriteAsync(frame, request, 16, default));
+    }
+
+    [Fact]
+    public void Discovery_rejects_injected_authority_and_malformed_or_unrelated_receipts()
+    {
+        var command = new ComputerUseCommand(1, Guid.NewGuid(), Guid.Empty, "discover", new(null), string.Empty, false,
+            DateTimeOffset.UtcNow.AddSeconds(10));
+        Assert.Null(ComputerUseValidation.ValidateCommand(command));
+        Assert.Equal("invalid_discovery", ComputerUseValidation.ValidateCommand(command with { Target = Target }));
+        Assert.Equal("invalid_discovery", ComputerUseValidation.ValidateCommand(command with { ControlAllowed = true }));
+        var logon = new ComputerUseLogon(1, "cua2_" + new string('F', 64));
+        var result = new ComputerUseResult(1, command.OperationId, Guid.Empty, "observed", Logons: [logon]);
+        Assert.True(ComputerUseValidation.IsMatchingResult(command, result));
+        Assert.False(ComputerUseValidation.IsMatchingResult(command, result with { Logons = [logon, logon] }));
+        Assert.False(ComputerUseValidation.IsMatchingResult(command, result with { Logons = [new(1, "legacy")] }));
+        Assert.False(ComputerUseValidation.IsMatchingResult(command, result with { Windows = [new(42, "1", "private")] }));
+        Assert.False(ComputerUseValidation.IsMatchingResult(command, result with { Status = "refused" }));
+    }
 
     [Fact]
     public async Task UntrustedPipeAndDisabledEndpointNeverCreateProvider()

@@ -99,7 +99,9 @@ internal static partial class NetRatelCli
         Option<int?>? skip = null;
         if (descriptor.OffsetPaged)
         {
-            skip = new Option<int?>("--skip") { Description = "Number of investigation rows to skip, from 0 through 100000. Pages scan 100 rows before policy filtering." };
+            skip = new Option<int?>("--skip") { Description = descriptor.Operation == "incident_templates"
+                ? "Start at the catalogue offset returned as nextSkip."
+                : "Number of investigation rows to skip, from 0 through 100000. Pages scan 100 rows before policy filtering." };
             command.AddOption(skip);
         }
         Option<long?>? after = null;
@@ -303,10 +305,23 @@ internal static partial class NetRatelCli
             ("netratel_monitoring", "clear") => "Clear the exact alert occurrence using occurrenceId and a reason; a continuing breach must satisfy a new breach window.",
             ("netratel_monitoring", "acknowledge_offline") => "Acknowledge the tenant rule's aggregate clients:offline occurrence. Use its ruleId and occurrenceId; no agent ID or resource override is accepted.",
             ("netratel_monitoring", "clear_offline") => "Clear the tenant rule's aggregate clients:offline occurrence. Use its ruleId and occurrenceId; requires a tenant-level operation policy.",
+            ("netratel_flows", "reports") => "List up to 128 report summaries including current pins and retirement state.",
+            ("netratel_flows", "report") => "Read the current editable definition, publication and concurrency version.",
+            ("netratel_flows", "report_revision") => "Read an exact positive revision with its original source and digests.",
+            ("netratel_flows", "report_dependencies") => "List current published Flow names referencing this tenant report.",
+            ("netratel_flows", "report_fields") => "Read the typed fields, formats, samples and starter for sensor or monitoring alerts.",
+            ("netratel_flows", "validate_report") => "Check a definition against source, audience, HTML and output limits without delivery.",
+            ("netratel_flows", "preview_report") => "Render the supplied draft using a synthetic sample without creating a ticket.",
+            ("netratel_flows", "save_report") => "Omit the ID and use expectedVersion zero to create a draft. Editing requires the current version.",
+            ("netratel_flows", "publish_report") => "Supply the current expectedVersion to freeze a new revision. Existing Flow pins are unchanged.",
+            ("netratel_flows", "retire_report") => "Use the current expectedVersion to prevent new publications without deleting historical revisions.",
             ("netratel_flows", "list") => "List tenant flow drafts and their publication state.",
             ("netratel_flows", "get") => "Read one flow draft, graph and current revision.",
             ("netratel_flows", "template") => "Read a valid starting graph for a new monitoring flow.",
             ("netratel_flows", "connectors") => "List configured action connectors and their execution availability.",
+            ("netratel_flows", "alert_template") => "Read a schema-two draft graph using templateId unified-alert-incident, sensor-incident or infrastructure-incident.",
+            ("netratel_flows", "incident_templates") => "Browse 25 authorized RatelDesk report revisions and exact digests. Use --skip to continue.",
+            ("netratel_flows", "preview_incident_template") => "Preview an exact presentation with sourceKind and an optional synthetic scenario. Creates no incident.",
             ("netratel_flows", "support_groups") => "Search approved RatelDesk groups through the paired tenant connector.",
             ("netratel_flows", "test_incident_connector") => "Verify the current paired connector and its mapped targets without saving readiness.",
             ("netratel_flows", "connector_readiness") => "Read persisted readiness, last success and the next check for an incident connector.",

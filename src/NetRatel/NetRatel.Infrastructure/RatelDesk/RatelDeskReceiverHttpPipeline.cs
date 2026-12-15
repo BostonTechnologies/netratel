@@ -47,9 +47,11 @@ public sealed class RatelDeskReceiverHttpPipeline(IHttpClientFactory clients,
         }
         var isQueueCreate = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.QueueCreatePath);
         var isQueueReceipt = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.QueueReceiptPath);
-        var isCreate = isQueueCreate || endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.CreatePath) ||
+        var authoredCreate = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.AuthoredCreatePath);
+        var authoredPreview = endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.AuthoredPreviewPath);
+        var isCreate = isQueueCreate || authoredCreate || endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.CreatePath) ||
             endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.PresentationCreatePath);
-        var expectedMethod = isCreate ||
+        var expectedMethod = isCreate || authoredPreview ||
             endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.TargetsPath) ||
             endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.TemplatePreviewPath)
             ? HttpMethod.Post : HttpMethod.Get;
@@ -66,7 +68,7 @@ public sealed class RatelDeskReceiverHttpPipeline(IHttpClientFactory clients,
         if (idempotencyKey is not null) request.Headers.Add("Idempotency-Key", idempotencyKey);
         if (body is not null)
         {
-            var maximum = isQueueCreate ? ReceiverWireValidation.MaximumQueuedRequestBytes :
+            var maximum = isQueueCreate || authoredCreate || authoredPreview ? ReceiverWireValidation.MaximumQueuedRequestBytes :
                 endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.PresentationCreatePath) ||
                 endpoint == ReceiverWireValidation.Endpoint(canonicalApiBase, ReceiverWireValidation.TemplatePreviewPath) ? 131_072 : RatelDeskConnectorLimits.MaximumRequestBytes;
             if (body.Length > maximum) throw new InvalidDataException("receiver-request-too-large");

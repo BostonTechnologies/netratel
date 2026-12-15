@@ -100,6 +100,9 @@ public sealed class RatelDeskReceiverNetworkPolicy(IOptionsMonitor<RatelDeskRece
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.PresentationCreatePath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TemplateCataloguePath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.TemplatePreviewPath) ||
+              endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.AuthoredCapabilitiesPath) ||
+              endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.AuthoredPreviewPath) ||
+              endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.AuthoredCreatePath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.QueueCapabilitiesPath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.QueueCreatePath) ||
               endpoint == ReceiverWireValidation.Endpoint(api, ReceiverWireValidation.QueueReceiptPath) ||

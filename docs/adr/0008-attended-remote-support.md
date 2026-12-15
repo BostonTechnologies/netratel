@@ -51,8 +51,11 @@ configuration, and Client WebRTC and FFmpeg runtime packages are retired. The
 historical projection and audit records remain readable through the lifecycle
 store. Browser upgrade responses and Client capability negotiation direct
 operators to attended V3. Computer Use keeps its separate permissions and
-existing session-management operations. New Computer Use execution needs an
-independent verified inventory of the exact logged-on user and application.
+existing session-management operations. The [Windows Computer Use canary](../client/computer-use.md)
+uses its own per-stream logon references, caller-bound application inventory,
+local approval and short-lived process. V3 shares Windows token, verified
+package, process and dialog primitives. Human sessions take priority.
+Computer Use never inherits a human authorization or V3 relay route.
 [Deployment migration](../deployment/CONFIGURATION.md#upgrade-from-remote-support-v2)
 
 ## Historical source inventory

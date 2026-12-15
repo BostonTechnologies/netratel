@@ -90,7 +90,7 @@ internal static class RemoteSupportV3Host
     }
 
     [SupportedOSPlatform("windows")]
-    private static string? GetWindowsInstallationBlocker(out bool workstation)
+    internal static string? GetWindowsInstallationBlocker(out bool workstation)
     {
         workstation = false;
         try

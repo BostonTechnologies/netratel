@@ -162,6 +162,9 @@ public sealed record MonitoringOutboxIntent(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MonitoringEvidenceAdmission? EvidenceAdmission { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RatelDesk.IncidentReportEvidence? ReportEvidence { get; init; }
 }
 
 /// <summary>The source registration and accepted cursor at the transactional outbox write.</summary>

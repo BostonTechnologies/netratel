@@ -246,17 +246,35 @@
                                                          Required="true" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" HideSpinButtons="true" />
                                     }
                                     <MudSelect T="Guid?" @bind-Value="condition.Flow" @bind-Value:after="MarkDirty" Label="Published flow"
-                                               Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                               ToStringFunc="FlowLabel" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
                                         <MudSelectItem T="Guid?" Value="@((Guid?)null)">No flow</MudSelectItem>
-                                        @foreach (var flow in _flows)
+                                        @foreach (var flow in _flows.Where(item => item.ActiveVersion is null || item.PublishedFlowVersionId == condition.Flow))
                                         {
-                                            <MudSelectItem T="Guid?" Value="@flow.PublishedFlowVersionId">@($"{flow.Name} · v{flow.Version}")</MudSelectItem>
+                                            <MudSelectItem T="Guid?" Value="@flow.PublishedFlowVersionId" Disabled="@(flow.Disabled || flow.FiltersSensors || flow.SensorIssue is not null)">
+                                                @FlowLabel(flow.PublishedFlowVersionId)
+                                                @if (flow.FiltersSensors) { <small> · Sensor alerts finish without an action</small> }
+                                                @if (flow.SensorIssue is { } issue)
+                                                {
+                                                    <small> · @issue.Report revision @issue.ReportRevision cannot handle sensor alerts</small>
+                                                }
+                                            </MudSelectItem>
                                         }
                                         @if (condition.Flow is { } pinned && _flows.All(flow => flow.PublishedFlowVersionId != pinned))
                                         {
-                                            <MudSelectItem T="Guid?" Value="@pinned">Current pinned version</MudSelectItem>
+                                            <MudSelectItem T="Guid?" Value="@pinned" Disabled="true">Pinned version unavailable</MudSelectItem>
                                         }
                                     </MudSelect>
+                                    @if (_flows.FirstOrDefault(flow => flow.PublishedFlowVersionId == condition.Flow) is { } chosen)
+                                    {
+                                        @if (chosen.ActiveVersion is { } active)
+                                        {
+                                            <small>Active v@(active). This condition keeps its pinned version until you select and save another.</small>
+                                        }
+                                        @if (chosen.SensorIssue is { } issue)
+                                        {
+                                            <small role="alert">@issue.Report revision @issue.ReportRevision cannot handle synthetic sensor alerts. Choose a sensor-compatible action or a unified Flow.</small>
+                                        }
+                                    }
                                     <MudButton Size="Size.Small" Color="Color.Error" OnClick="@(() => RemoveCondition(condition))">Remove condition</MudButton>
                                 </fieldset>
                             }
@@ -541,13 +559,18 @@
         }
     }
 
+    private string FlowLabel(Guid? id) => id is null ? "No flow" :
+        _flows.FirstOrDefault(flow => flow.PublishedFlowVersionId == id) is { } choice
+            ? $"{choice.Name} · {(choice.ActiveVersion is null ? "" : "pinned ")}v{choice.Version}{(choice.Disabled ? " · disabled" : "")}"
+            : "Pinned version unavailable";
+
     private async Task ReadFlows()
     {
         if (_flowsLoaded) return;
         var ct = _work.Token;
         try
         {
-            _flows = await Api.PublishedFlowsAsync(TenantId, ct);
+            _flows = await Api.PublishedFlowsAsync(TenantId, ct, _conditions.Select(condition => condition.Flow).OfType<Guid>());
             _flowsLoaded = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
@@ -688,6 +711,13 @@
         {
             if (!IsCurrent(revision, ct)) return;
             if (error is SensorApiException { Code: "sensor_target_policy_required" or "sensor_destination_prohibited" }) _review = null;
+            if (error is SensorApiException { Code: "incident_template_source_incompatible" or "sensor_flow_authority_unavailable" or "sensor_published_flow_disabled" or "sensor_published_flow_unavailable" })
+            {
+                _step = 3;
+                _focusStep = true;
+                _flowsLoaded = false;
+                await ReadFlows();
+            }
             _error = error.Message;
         }
         finally { _busy = false; }

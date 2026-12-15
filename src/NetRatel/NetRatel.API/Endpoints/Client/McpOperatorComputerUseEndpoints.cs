@@ -46,6 +46,8 @@ public static class McpOperatorComputerUseEndpoints
             group.MapPost($"/sessions/{{sessionId:guid}}/{route}", (int tenantId, Guid agentId, Guid sessionId, ComputerUseControlRequest request,
                 HttpContext http, ComputerUseOperatorService service, CancellationToken ct) => service.ControlAsync(tenantId, agentId, sessionId, operation, request, http, ct));
         }
+        group.MapGet("/inventory", (int tenantId, Guid agentId, HttpContext http,
+            ComputerUseOperatorService service, CancellationToken ct) => service.DiscoverAsync(tenantId, agentId, http, ct));
         return app;
     }
 }
@@ -78,21 +80,44 @@ public sealed class ComputerUseOperatorService(
 {
     private const string Tool = "netratel_computer_use";
 
+    public async Task<IResult> DiscoverAsync(int tenantId, Guid agentId, HttpContext http, CancellationToken ct)
+    {
+        var resolved = await ContextAsync(tenantId, agentId, ComputerUseOperations.Discover, http, ct);
+        if (resolved.Failure is not null) return resolved.Failure;
+        var context = resolved.Context!;
+        if (inventory is null) return await RefuseAsync("computer_use_provider_unavailable", context, null, ct);
+        var audit = await AcceptAsync(context, ct);
+        if (audit.Failure is not null) return audit.Failure;
+        var command = new ComputerUseCommand(ComputerUseContract.Version, Guid.NewGuid(), Guid.Empty,
+            ComputerUseOperations.Discover, new(null), string.Empty, false, time.GetUtcNow().AddSeconds(10));
+        await sessions.RecordAuditAsync(Audit(context, null, command.OperationId, "admitted", null, audit.Id, null), ct);
+        var result = await gateway.ExecuteAsync(context.Scope.Client, context.ConnectionId, context.ConnectionEpoch, command, ct);
+        if (!ComputerUseValidation.IsMatchingResult(command, result))
+            result = ComputerUseResult.Refused(command, "computer_use_inventory_invalid");
+        await sessions.RecordAuditAsync(Audit(context, null, command.OperationId, result.Status, result.Code, audit.Id, null), CancellationToken.None);
+        DateTimeOffset? expiresAtUtc = result.Logons is { } logons ? inventory.RecordLogons(context.Scope, logons) : null;
+        http.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new { result, expiresAtUtc, context.ConnectionId, context.ConnectionEpoch, context.CorrelationId, auditId = audit.Id });
+    }
+
     public async Task<IResult> ReadTargetAsync(int tenantId, Guid agentId, string operation, ComputerUseTargetRequest request,
         HttpContext http, CancellationToken ct)
     {
         var resolved = await ContextAsync(tenantId, agentId, operation, http, ct);
         if (resolved.Failure is not null) return resolved.Failure;
         var context = resolved.Context!;
-        if (ValidateTarget(request.Target, request.Provider, tenantId, agentId, false) is { } targetFailure)
+        if (ValidateTarget(request.Target, request.Provider, context, false) is { } targetFailure)
             return await RefuseAsync(targetFailure, context, null, ct);
         var audit = await AcceptAsync(context, ct);
         if (audit.Failure is not null) return audit.Failure;
         var command = new ComputerUseCommand(ComputerUseContract.Version, Guid.NewGuid(), Guid.Empty,
-            operation, request.Target, request.Provider, false, time.GetUtcNow().AddSeconds(30));
+            operation, request.Target, request.Provider, false, time.GetUtcNow().AddSeconds(30),
+            Consent: new(context.TenantId, context.Owner.Subject, time.GetUtcNow().AddSeconds(30)));
         await sessions.RecordAuditAsync(Audit(context, null, command.OperationId, "admitted", null, audit.Id, Hash(request)), ct);
-        var result = await gateway.ExecuteAsync(new(tenantId, agentId), context.ConnectionId, context.ConnectionEpoch, command, ct);
+        var result = await gateway.ExecuteAsync(context.Scope.Client, context.ConnectionId, context.ConnectionEpoch, command, ct);
         await sessions.RecordAuditAsync(Audit(context, null, command.OperationId, result.Status, result.Code, audit.Id, Hash(request)), CancellationToken.None);
+        if (operation == ComputerUseOperations.ListWindows && result.Status == ComputerUseStatuses.Observed && result.Windows is { } windows)
+            inventory!.RecordWindows(context.Scope, request.Target, request.Provider, windows);
         return Result(result, null, context.CorrelationId, audit.Id);
     }
 
@@ -101,7 +126,7 @@ public sealed class ComputerUseOperatorService(
         var resolved = await ContextAsync(tenantId, agentId, "open", http, ct, "preview_open");
         if (resolved.Failure is not null) return resolved.Failure;
         var context = resolved.Context!;
-        if (ValidateOpen(request, tenantId, agentId) is { } failure) return await RefuseAsync(failure, context, null, ct);
+        if (ValidateOpen(request, context) is { } failure) return await RefuseAsync(failure, context, null, ct);
         var plan = await confirmations.CreatePlanAsync(new(context.Decision, OpenHash(request)), ct);
         return Results.Ok(new { plan.PlanToken, plan.IdempotencyKey, plan.ExpiresAtUtc, plan.ConfirmationClass,
             request.Target, request.Provider, request.LifetimeSeconds, request.IdleTimeoutSeconds, context.CorrelationId });
@@ -112,7 +137,7 @@ public sealed class ComputerUseOperatorService(
         var resolved = await ContextAsync(tenantId, agentId, "open", http, ct);
         if (resolved.Failure is not null) return resolved.Failure;
         var context = resolved.Context!;
-        if (ValidateOpen(request, tenantId, agentId) is { } failure) return await RefuseAsync(failure, context, null, ct);
+        if (ValidateOpen(request, context) is { } failure) return await RefuseAsync(failure, context, null, ct);
         if (!Opaque(request.PlanToken) || !Opaque(request.IdempotencyKey)) return await RefuseAsync("confirmation_plan_invalid", context, null, ct);
         var confirmed = await confirmations.ConfirmAsync(new(request.PlanToken, request.IdempotencyKey, OpenHash(request), context.Decision), ct);
         if (confirmed.FailureCode is { } code) return await RefuseAsync(code, context, null, ct);
@@ -126,7 +151,7 @@ public sealed class ComputerUseOperatorService(
         var resolved = await ContextAsync(tenantId, agentId, "open_view", http, ct);
         if (resolved.Failure is not null) return resolved.Failure;
         var context = resolved.Context!;
-        if (ValidateOpen(request, tenantId, agentId) is { } failure) return await RefuseAsync(failure, context, null, ct);
+        if (ValidateOpen(request, context) is { } failure) return await RefuseAsync(failure, context, null, ct);
         if (!Opaque(request.IdempotencyKey)) return await RefuseAsync("idempotency_key_invalid", context, null, ct);
         return await OpenCoreAsync(context, request, OperationId(context, Guid.Empty, request.IdempotencyKey), false, false, ct);
     }
@@ -146,7 +171,7 @@ public sealed class ComputerUseOperatorService(
         var resolved = await ContextAsync(tenantId, agentId, "get", http, ct, requireOnline: false);
         if (resolved.Failure is not null) return resolved.Failure;
         var context = resolved.Context!;
-        var lease = await sessions.GetOwnedAsync(sessionId, tenantId, agentId, context.Owner, ct);
+        var lease = await sessions.GetOwnedAsync(sessionId, context.TenantId, context.AgentId, context.Owner, ct);
         if (lease is null) return await RefuseAsync("computer_use_session_not_found", context, sessionId, ct);
         var audit = await AcceptAsync(context, ct);
         if (audit.Failure is not null) return audit.Failure;
@@ -165,7 +190,7 @@ public sealed class ComputerUseOperatorService(
         var resolved = await ContextAsync(tenantId, agentId, "act", http, ct, "preview_act");
         if (resolved.Failure is not null) return resolved.Failure;
         var context = resolved.Context!;
-        var lease = await sessions.GetOwnedAsync(sessionId, tenantId, agentId, context.Owner, ct);
+        var lease = await sessions.GetOwnedAsync(sessionId, context.TenantId, context.AgentId, context.Owner, ct);
         if (ValidateAct(lease, request, context) is { } failure) return await RefuseAsync(failure, context, sessionId, ct);
         var plan = await confirmations.CreatePlanAsync(new(context.Decision, ActHash(sessionId, request)), ct);
         return Results.Ok(new { plan.PlanToken, plan.IdempotencyKey, plan.ExpiresAtUtc, plan.ConfirmationClass, sessionId,
@@ -177,7 +202,7 @@ public sealed class ComputerUseOperatorService(
         var resolved = await ContextAsync(tenantId, agentId, "act", http, ct);
         if (resolved.Failure is not null) return resolved.Failure;
         var context = resolved.Context!;
-        var lease = await sessions.GetOwnedAsync(sessionId, tenantId, agentId, context.Owner, ct);
+        var lease = await sessions.GetOwnedAsync(sessionId, context.TenantId, context.AgentId, context.Owner, ct);
         if (ValidateAct(lease, request, context) is { } failure) return await RefuseAsync(failure, context, sessionId, ct);
         if (!Opaque(request.PlanToken) || !Opaque(request.IdempotencyKey)) return await RefuseAsync("confirmation_plan_invalid", context, sessionId, ct);
         var confirmed = await confirmations.ConfirmAsync(new(request.PlanToken, request.IdempotencyKey, ActHash(sessionId, request), context.Decision), ct);
@@ -209,7 +234,7 @@ public sealed class ComputerUseOperatorService(
             (lease.ConnectionId != context.ConnectionId || lease.ConnectionEpoch != context.ConnectionEpoch))
             return await RefuseAsync("computer_use_presence_changed", context, sessionId, ct);
         if (context.Operation is "observe" or "act" or "resume" &&
-            ValidateTarget(lease.Target, lease.Provider, context.TenantId, context.AgentId, true) is { } targetFailure)
+            ValidateTarget(lease.Target, lease.Provider, context, true, activeLease: true) is { } targetFailure)
             return await RefuseAsync(targetFailure, context, sessionId, ct);
         var audit = await AcceptAsync(context, ct);
         if (audit.Failure is not null) return audit.Failure;
@@ -257,10 +282,14 @@ public sealed class ComputerUseOperatorService(
                 "refused", "delegated_identity_required", http.TraceIdentifier, null, null, time.GetUtcNow()), ct);
             return (null, Failure("delegated_identity_required", http.TraceIdentifier, operation));
         }
+        // Only the verified delegation supplies the target. Route values are
+        // consistency checks and never select the presence or dispatch scope.
         var access = McpOperationAccessCatalog.Find(Tool, operation);
         if (!McpOperatorRuntimeEnvironment.TryResolve(environment, out var targetEnvironment, out var instance) ||
-            tenantId <= 0 || agentId == Guid.Empty || delegated.Instance != instance || delegated.Tool != Tool ||
-            delegated.Operation != (delegatedOperation ?? operation) || delegated.TenantId != tenantId || delegated.AgentId != agentId ||
+            delegated.TenantId is not int boundTenant || boundTenant <= 0 ||
+            delegated.AgentId is not Guid boundAgent || boundAgent == Guid.Empty ||
+            delegated.Instance != instance || delegated.Tool != Tool ||
+            delegated.Operation != (delegatedOperation ?? operation) || boundTenant != tenantId || boundAgent != agentId ||
             access is null || string.IsNullOrWhiteSpace(delegated.Resource) || string.IsNullOrWhiteSpace(delegated.CorrelationId))
         {
             await sessions.RecordAuditAsync(new(Guid.NewGuid(), tenantId, agentId, null, null,
@@ -273,23 +302,31 @@ public sealed class ComputerUseOperatorService(
         var identity = delegated.Identity;
         var owner = new ComputerUseOwner(identity.Subject, identity.ClientId ?? identity.AuthorizedParty ?? identity.Subject,
             delegated.ServicePrincipal, delegated.Resource, delegated.Instance);
-        var client = new ClientKey(tenantId, agentId);
+        var client = new ClientKey(boundTenant, boundAgent);
         var snapshot = await presence.GetSnapshotAsync(client, ct);
         var available = controls.GetAvailability(client);
+        var unavailable = ComputerUseGateway.HasAuthority(snapshot, client, time.GetUtcNow())
+            ? AvailabilityFailure(available, snapshot) : "target_offline";
         var request = new McpOperatorRouteAccessRequest(targetEnvironment,
             new(identity.Subject, identity.ClientId, identity.AuthorizedParty, identity.Groups.ToHashSet(StringComparer.Ordinal),
                 identity.Roles.ToHashSet(StringComparer.Ordinal), identity.Scopes.ToHashSet(StringComparer.Ordinal), delegated.ServicePrincipal),
-            delegated.ServicePrincipal, delegated.Resource, delegated.Instance, Tool, operation, tenantId, agentId,
+            delegated.ServicePrincipal, delegated.Resource, delegated.Instance, Tool, operation, boundTenant, boundAgent,
             new HashSet<string>([McpOperationAccessScopeNames.Canonical(access.RequiredScope)], StringComparer.Ordinal),
             delegated.CorrelationId, delegated.RequestId,
             TargetOnline: !requireOnline || snapshot.Status == ClientPresenceStatus.Online,
-            CapabilityAvailable: !requireOnline || available is not null && available.ConnectionId == snapshot.ConnectionId &&
-                available.ConnectionEpoch == (ulong?)snapshot.ConnectionEpoch && available.Capabilities.Contains(ComputerUseContract.Capability, StringComparer.Ordinal));
+            CapabilityAvailable: !requireOnline || unavailable is null);
         var evaluated = await admission.EvaluateAsync(request, ct);
         var context = new Context(request, evaluated.Decision, owner, snapshot.ConnectionId ?? Guid.Empty,
-            snapshot.ConnectionEpoch > 0 ? checked((ulong)snapshot.ConnectionEpoch.Value) : 0);
+            snapshot.ConnectionEpoch > 0 ? checked((ulong)snapshot.ConnectionEpoch.Value) : 0, available?.RegistrationId ?? Guid.Empty);
         if (!evaluated.Decision.IsAllowed)
-            return (null, await RefuseAsync(evaluated.Decision.FailureCode ?? "target_policy_missing", context, null, ct));
+        {
+            var failure = evaluated.Decision.FailureCode;
+            if (failure == "capability_unavailable" && unavailable is not null)
+                failure = options.CurrentValue.Enabled ? unavailable : "computer_use_disabled";
+            return (null, await RefuseAsync(failure ?? "target_policy_missing", context, null, ct));
+        }
+        if (requireOnline && unavailable is not null)
+            return (null, await RefuseAsync(unavailable, context, null, ct));
         if (!options.CurrentValue.Enabled && operation is not ("get" or "pause" or "close" or "close_view"))
             return (null, await RefuseAsync("computer_use_disabled", context, null, ct));
         return (context, null);
@@ -303,21 +340,30 @@ public sealed class ComputerUseOperatorService(
         catch (McpOperatorAdmissionRejectedException rejection) { return (null, await RefuseAsync(rejection.FailureCode, context, null, ct)); }
     }
 
-    private string? ValidateOpen(ComputerUseOpenRequest request, int tenantId, Guid agentId) =>
-        request.LifetimeSeconds is < 30 or > 300 || request.IdleTimeoutSeconds is < 15 or > 120 || request.IdleTimeoutSeconds > request.LifetimeSeconds
-            ? "computer_use_lease_limits_invalid" : ValidateTarget(request.Target, request.Provider, tenantId, agentId, true);
-
-    private string? ValidateTarget(ComputerUseTarget? target, string provider, int tenantId, Guid agentId, bool window)
+    private static string? AvailabilityFailure(AgentControlAvailability? available, ClientPresenceSnapshot snapshot)
     {
-        if (target is null || !target.IsSessionTarget || window && !target.IsWindowTarget || !ComputerUseProviders.IsKnown(provider))
+        if (available is null || available.ConnectionId != snapshot.ConnectionId ||
+            snapshot.ConnectionEpoch is not > 0 || available.ConnectionEpoch != (ulong)snapshot.ConnectionEpoch.Value)
+            return "computer_use_gateway_owner_unavailable";
+        var capabilities = available.Capabilities;
+        if (capabilities.Contains(ComputerUseContract.Disabled)) return "computer_use_client_disabled";
+        if (capabilities.Contains(ComputerUseContract.Unsupported)) return "computer_use_unsupported_platform";
+        if (capabilities.Contains(ComputerUseContract.HelperUnavailable)) return "computer_use_helper_unavailable";
+        return capabilities.Contains(ComputerUseContract.Capability) && capabilities.Contains(ComputerUseContract.LogonCapability)
+            ? null : "computer_use_upgrade_required";
+    }
+
+    private string? ValidateOpen(ComputerUseOpenRequest request, Context context) =>
+        request.LifetimeSeconds is < 30 or > 300 || request.IdleTimeoutSeconds is < 15 or > 120 || request.IdleTimeoutSeconds > request.LifetimeSeconds
+            ? "computer_use_lease_limits_invalid" : ValidateTarget(request.Target, request.Provider, context, true);
+
+    private string? ValidateTarget(ComputerUseTarget? target, string provider, Context context, bool window, bool activeLease = false)
+    {
+        if (target is null || !target.IsSessionTarget || window && !target.IsWindowTarget ||
+            !window && (target.ProcessId is not null || target.WindowId is not null) || !ComputerUseProviders.IsKnown(provider))
             return "computer_use_target_invalid";
-        return inventory?.Check(new(tenantId, agentId), target.WindowsSessionId, target.UserSidHash, time.GetUtcNow()) switch
-        {
-            ComputerUseSessionAvailability.Available => null,
-            ComputerUseSessionAvailability.InventoryStale => "computer_use_inventory_stale",
-            ComputerUseSessionAvailability.SessionUnavailable => "computer_use_session_unavailable",
-            _ => "computer_use_provider_unavailable"
-        };
+        if (inventory is null) return "computer_use_provider_unavailable";
+        return inventory.Check(context.Scope, target, provider, activeLease);
     }
 
     private string? ValidateAct(ComputerUseSessionLease? lease, ComputerUseActRequest request, Context context)
@@ -328,7 +374,7 @@ public sealed class ComputerUseOperatorService(
         if (lease.IdleExpiresAtUtc <= time.GetUtcNow() || lease.ExpiresAtUtc <= time.GetUtcNow()) return "computer_use_lease_expired";
         if (lease.ConnectionId != context.ConnectionId || lease.ConnectionEpoch != context.ConnectionEpoch) return "computer_use_presence_changed";
         if (string.IsNullOrWhiteSpace(request.ObservationId) || request.ObservationId.Length > 256) return "observation_required";
-        return ComputerUseValidation.ValidateAction(request.Action) ?? ValidateTarget(lease.Target, lease.Provider, lease.TenantId, lease.AgentId, true);
+        return ComputerUseValidation.ValidateAction(request.Action) ?? ValidateTarget(lease.Target, lease.Provider, context, true, activeLease: true);
     }
 
     private async Task<IResult> RefuseAsync(string code, Context context, Guid? sessionId, CancellationToken ct)
@@ -342,10 +388,15 @@ public sealed class ComputerUseOperatorService(
             context.Operation, outcome, code, context.CorrelationId, acceptedId, hash, time.GetUtcNow());
 
     internal static ComputerUseCommand Command(ComputerUseSessionLease lease, Guid id, string operation,
-        string? observationId = null, ComputerUseAction? action = null, bool screenshot = false) =>
-        new(ComputerUseContract.Version, id, lease.SessionId, operation, lease.Target, lease.Provider,
-            lease.ControlAllowed, lease.IdleExpiresAtUtc < lease.ExpiresAtUtc ? lease.IdleExpiresAtUtc : lease.ExpiresAtUtc,
-            observationId, action, screenshot, lease.Revision);
+        string? observationId = null, ComputerUseAction? action = null, bool screenshot = false)
+    {
+        // PostgreSQL timestamps lose sub-microsecond ticks after the initial open.
+        // Normalize the immutable approval deadline before comparing it in the helper.
+        var end = DateTimeOffset.FromUnixTimeMilliseconds(lease.ExpiresAtUtc.ToUnixTimeMilliseconds());
+        return new(ComputerUseContract.Version, id, lease.SessionId, operation, lease.Target, lease.Provider,
+            lease.ControlAllowed, lease.IdleExpiresAtUtc < end ? lease.IdleExpiresAtUtc : end,
+            observationId, action, screenshot, lease.Revision, new(lease.TenantId, lease.Owner.Subject, end));
+    }
 
     internal static object PublicSession(ComputerUseSessionLease lease) => new
     {
@@ -362,7 +413,9 @@ public sealed class ComputerUseOperatorService(
             "computer_use_target_invalid" or "computer_use_lease_limits_invalid" or "idempotency_key_invalid" or "observation_required" or
                 "unsupported_action" or "action_out_of_bounds" or "unsupported_key" or "invalid_action" or "element_required" or
                 "coordinates_required" or "text_required" or "scroll_axis_required" => 400,
-            "target_offline" or "capability_unavailable" or "computer_use_disabled" or "computer_use_provider_unavailable" => 503,
+            "target_offline" or "capability_unavailable" or "computer_use_disabled" or "computer_use_provider_unavailable" or
+                "computer_use_client_disabled" or "computer_use_unsupported_platform" or "computer_use_upgrade_required" or
+                "computer_use_gateway_owner_unavailable" or "computer_use_helper_unavailable" => 503,
             var value when value.StartsWith("computer_use_", StringComparison.Ordinal) || value.StartsWith("confirmation_", StringComparison.Ordinal) || value.StartsWith("idempotency_", StringComparison.Ordinal) => 409,
             _ => 403
         }, title: "Computer use operation was refused.", extensions: new Dictionary<string, object?>
@@ -378,8 +431,9 @@ public sealed class ComputerUseOperatorService(
     private static string ActHash(Guid sessionId, ComputerUseActRequest request) => Hash(new { sessionId, request.ObservationId, request.Action });
     private static Guid OperationId(Context context, Guid sessionId, string key) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { context.Owner, context.TenantId, context.AgentId, context.Operation, sessionId, key }, ComputerUseContract.JsonOptions))).AsSpan(0, 16));
-    private sealed record Context(McpOperatorRouteAccessRequest Request, McpOperatorDecision Decision, ComputerUseOwner Owner, Guid ConnectionId, ulong ConnectionEpoch)
+    private sealed record Context(McpOperatorRouteAccessRequest Request, McpOperatorDecision Decision, ComputerUseOwner Owner, Guid ConnectionId, ulong ConnectionEpoch, Guid RegistrationId)
     {
+        public ComputerUseInventoryScope Scope => new(new(TenantId, AgentId), ConnectionId, ConnectionEpoch, RegistrationId, Owner);
         public int TenantId => Request.TenantId;
         public Guid AgentId => Request.AgentId;
         public string Operation => Request.Operation;

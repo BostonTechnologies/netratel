@@ -49,6 +49,7 @@ netratel_computer_use	act	ComputerUseControl	netratel.mcp.cua.control	Operator	R
 netratel_computer_use	capabilities	ComputerUseView	netratel.mcp.cua.view	Operator	None	False
 netratel_computer_use	close	ComputerUseControl	netratel.mcp.cua.control	Operator	None	True
 netratel_computer_use	close_view	ComputerUseView	netratel.mcp.cua.view	Operator	None	True
+netratel_computer_use	discover	ComputerUseView	netratel.mcp.cua.view	Operator	None	False
 netratel_computer_use	get	ComputerUseView	netratel.mcp.cua.view	Operator	None	False
 netratel_computer_use	list_windows	ComputerUseView	netratel.mcp.cua.view	Operator	None	False
 netratel_computer_use	observe	ComputerUseView	netratel.mcp.cua.view	Operator	None	False

@@ -1,0 +1,124 @@
+@using AutomationTrace.Contracts
+@using NetRatel.Shared.Contracts.RatelDesk
+@inject IHttpClientFactory Factory
+@implements IDisposable
+
+@if (_busy)
+{
+    <MudProgressLinear Indeterminate="true" aria-label="Loading report library" />
+}
+else if (_error)
+{
+    <MudAlert Severity="Severity.Error" Dense="true">Cannot read the report library. Check Flow read access.</MudAlert>
+    <MudButton OnClick="ReloadAsync" Size="Size.Small">Retry</MudButton>
+}
+else
+{
+    <FlowConfiguration TValue="IncidentPresentationReference" Value="Presentation" Changed="Changed"
+                       ContextKey="@((TenantId, SourceKind))" ReadOnly="Disabled" Label="Select report"
+                       Title="Published NetRatel reports" Summary="@Summary" CanApply="CanSelect"
+                       LauncherId="native-report-picker">
+        <ChildContent Context="draft">
+            <FlowIncidentTemplateSelection Items="Items" Value="draft.Value" ValueChanged="draft.Stage" Disabled="Disabled" />
+        </ChildContent>
+    </FlowConfiguration>
+    @if (string.IsNullOrEmpty(Presentation.TemplateId))
+    {
+        <p role="status">Select a published revision or start with a built-in report.</p>
+    }
+    <div>
+        <MudButton OnClick="@(() => Open(null))" Disabled="Disabled" StartIcon="@Icons.Material.Outlined.Add"
+                   Size="Size.Small" Variant="Variant.Outlined" data-testid="native-report-create">New report</MudButton>
+        @if (_reports.Length > 0)
+        {
+            <MudButton OnClick="@(() => _library = true)" Disabled="Disabled" Size="Size.Small"
+                       data-testid="native-report-manage">Manage library</MudButton>
+        }
+    </div>
+    <small>Requires approval for NetRatel-authored reports on both sides of the System Connection.</small>
+}
+@if (_library)
+{
+    <FlowConfigurationDialog Title="Report library" Description="Open a draft or inspect a published revision."
+                             Closed="@(() => _library = false)" TestId="native-report-library">
+        <MudTextField T="string" Label="Find a report" @bind-Value="_search" Immediate="true" MaxLength="120"
+                      Variant="Variant.Outlined" Margin="Margin.Dense" />
+        <div class="flow-dialog-options">
+            @foreach (var report in _reports.Where(r => r.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)))
+            {
+                <button class="flow-dialog-option" type="button" @onclick="() => Open(report.Id)" disabled="@Disabled">
+                    <strong>@report.Name</strong>
+                    <small>@(report.Retired ? "Retired" : report.Published is null ? "Draft" : $"Revision {report.PublishedRevision}")</small>
+                </button>
+            }
+        </div>
+    </FlowConfigurationDialog>
+}
+@if (_designer)
+{
+    <IncidentReportDesigner TenantId="TenantId" SourceKind="@SourceKind" ReportId="_reportId" QueueName="@(QueueName ?? "Main Queue")"
+                            Selected="SelectAsync" Closed="CloseAsync" />
+}
+
+@code {
+    [Parameter] public int TenantId { get; set; }
+    [Parameter, EditorRequired] public string SourceKind { get; set; } = "";
+    [Parameter] public string? QueueName { get; set; }
+    [Parameter, EditorRequired] public IncidentPresentationReference Presentation { get; set; } = default!;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<IncidentPresentationReference?> Changed { get; set; }
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _busy, _error, _designer, _library;
+    private Guid? _reportId;
+    private string _search = "";
+    private IncidentReportSummary[] _reports = [];
+    private IncidentTemplateCatalogueItem[] Items => _reports.Where(r => !r.Retired && r.Published is not null)
+        .Select(r => new IncidentTemplateCatalogueItem(r.Id.ToString("D"), r.Name, null, "netratel", [SourceKind], r.Published!, false, false)).ToArray();
+    private string Summary => string.IsNullOrEmpty(Presentation.TemplateId) ? "Choose a published report" :
+        (_reports.FirstOrDefault(r => $"{SourceKind}:{r.Id:D}" == Presentation.TemplateId)?.Name ?? "Unavailable report") +
+        $" · revision {Presentation.Revision}";
+    private bool CanSelect(IncidentPresentationReference pin) => !Disabled && Items.Any(x => x.Presentation == pin);
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+    private async Task ReloadAsync()
+    {
+        if (_lifetime.IsCancellationRequested) return;
+        _busy = true;
+        _error = false;
+        try
+        {
+            using var client = Factory.CreateClient("FlowsApi");
+            var rows = await client.GetFromJsonAsync<IncidentReportSummary[]>($"api/v2/tenants/{TenantId}/incident-reports", _lifetime.Token);
+            _reports = (rows ?? []).Where(r => r.SourceKind == SourceKind).ToArray();
+        }
+        catch (Exception e) when (e is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        { _error = true; }
+        finally { _busy = false; }
+    }
+
+    private void Open(Guid? id)
+    {
+        if (Disabled) return;
+        _library = false;
+        _reportId = id;
+        _designer = true;
+    }
+
+    private async Task SelectAsync(IncidentPresentationReference pin)
+    {
+        if (!Disabled && !_lifetime.IsCancellationRequested && pin.TemplateId.StartsWith(SourceKind + ":", StringComparison.Ordinal))
+            await Changed.InvokeAsync(pin);
+    }
+
+    private async Task CloseAsync()
+    {
+        _designer = false;
+        await ReloadAsync();
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

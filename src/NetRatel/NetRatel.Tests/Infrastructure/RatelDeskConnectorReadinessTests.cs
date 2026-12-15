@@ -1,4 +1,8 @@
+using System.Net;
 using System.Security.Claims;
+using AutomationTrace;
+using AutomationTrace.Contracts;
+using NetRatel.Tests.Flows;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -355,6 +359,63 @@ public sealed class RatelDeskConnectorReadinessTests
         fixture.Continuity.Calls.Should().Be(1);
         fixture.Bindings.CaptureCalls.Should().Be(1);
         fixture.Transport.Calls.Should().Be(0);
+    }
+
+    // Exercise the saved connector, capability, bearer, wire validation and preview code paths.
+    // The disposable peer accepts only catalogue reads and synthetic previews.
+    internal static void AddAlertReports(IServiceCollection services, int tenantId)
+    {
+        var fixture = new Fixture();
+        var store = fixture.Store;
+        var peer = store.Current.Readiness!.Peer with { LocalTenantId = tenantId, ConnectorId = FlowTestData.ConnectorId };
+        store.Current = store.Current with { TenantId = tenantId, Id = peer.ConnectorId };
+        fixture.Bindings.OnCapture = (_, _) => Task.FromResult(peer);
+        fixture.Bindings.Bearer = "synthetic-report-read";
+        fixture.Transport.OnCapabilities = _ => RatelDeskQueueProtocolTests.Prepare().Evidence.Capability;
+        var network = new RatelDeskReceiverNetworkPolicy(new Options<RatelDeskReceiverOptions>(new()));
+        var http = new RatelDeskReceiverHttpPipeline(new ReportHttp(), network, TimeProvider.System, new());
+        var authorization = new Authority();
+        services.AddSingleton<IRatelDeskConnectorAuthorization>(authorization);
+        services.AddSingleton(new RatelDeskIncidentTemplateClient(store, store, authorization, fixture.Bindings,
+            fixture.Transport, new Source(), http));
+    }
+
+    private sealed class ReportHttp : HttpMessageHandler, IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("synthetic-report-read", request.Headers.Authorization?.Parameter);
+            Assert.False(request.Headers.Contains("Idempotency-Key"));
+            object payload;
+            if (request.Method == HttpMethod.Get)
+            {
+                Assert.EndsWith(ReceiverWireValidation.TemplateCataloguePath, request.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+                payload = new[] { false, true }.Select(sensor =>
+                {
+                    var pin = FlowAlertRouteTests.Report(sensor);
+                    return new IncidentTemplateCatalogueItem(pin.TemplateId, sensor ? "Sensor report" : "Monitoring report", null,
+                        "netratel-internal-incident", [sensor ? "sensor" : "monitoring"], pin, false, false);
+                }).ToArray();
+            }
+            else
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.EndsWith(ReceiverWireValidation.TemplatePreviewPath, request.RequestUri!.AbsolutePath, StringComparison.Ordinal);
+                var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+                var input = JsonSerializer.Deserialize<IncidentTemplatePreviewRequest>(body, AutomationTraceValidation.Json)!;
+                var sensor = input.Context.SourceKind == "sensor";
+                Assert.Equal(FlowAlertRouteTests.Report(sensor), input.Presentation);
+                var summary = sensor ? "HTTP 503" : "CPU";
+                payload = new IncidentTemplatePreview("Synthetic sample", summary, "<p>Receiver markup</p>", summary, input.Presentation);
+            }
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload, AutomationTraceValidation.Json), Encoding.UTF8, "application/json")
+            };
+            response.Headers.CacheControl = new() { NoStore = true };
+            return response;
+        }
     }
 
     private sealed class Fixture

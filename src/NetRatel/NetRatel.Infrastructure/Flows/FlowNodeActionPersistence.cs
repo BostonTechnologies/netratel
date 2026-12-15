@@ -14,6 +14,10 @@ public sealed partial class FlowPersistenceService
             draft.IdempotencyKey != FlowActionKeys.Create(lease, draft.ActionNodeId) || !FlowJsonCanonical.Equal(draft.Event, lease.Event))
             return null;
         var target = FlowGraphValidator.ActionTargets(lease.Version.Graph).SingleOrDefault(action => action.Id == draft.ActionNodeId);
+        if (lease.Event.Data is { } alert &&
+            (!FlowAlertRoutes.Compatible(draft.IncidentPresentation, alert.Sensor is not null) ||
+             !FlowAlertRoutes.ReachableActions(lease.Version.Graph, alert.Sensor is not null).Any(route => route.Action.Id == draft.ActionNodeId)))
+            return null;
         if (target is null || target.Kind != draft.Kind || target.ConnectorId != draft.ConnectorId ||
             target.ConnectorRevision.GetValueOrDefault() != draft.ConnectorRevision ||
             target.SupportGroup != draft.SupportGroup || target.IncidentPresentation != draft.IncidentPresentation) return null;

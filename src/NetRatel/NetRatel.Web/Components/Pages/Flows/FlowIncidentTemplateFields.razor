@@ -13,25 +13,48 @@
     }
     @if (catalogue is { } available)
     {
-        <MudCheckBox T="bool" Value="@(Presentation is not null)" ValueChanged="ToggleHumanAsync" Disabled="Disabled"
-                     Label="Use human summary and source relations" Dense="true" Size="Size.Small" Class="presentation-toggle" />
+        @if (IsAlert)
+        {
+            <label class="report-mode">Report format
+                <select value="@(Presentation?.Mode ?? "legacy")" @onchange="ChangeModeAsync" disabled="@Disabled">
+                    <option value="legacy">Original incident summary</option>
+                    <option value="standard">Standard report</option>
+                    <option value="template" disabled="@(available.CatalogueState != "available")">RatelDesk published template</option>
+                    <option value="netratel">NetRatel custom report</option>
+                </select>
+            </label>
+        }
+        else
+        {
+            <MudCheckBox T="bool" Value="@(Presentation is not null)" ValueChanged="ToggleHumanAsync" Disabled="Disabled"
+                         Label="Use human summary and source relations" Dense="true" Size="Size.Small" Class="presentation-toggle" />
+        }
         @if (Presentation is not null)
         {
-            <MudCheckBox T="bool" Value="custom" ValueChanged="ToggleCustomAsync" Disabled="@(Disabled || available.CatalogueState != "available")"
-                         Label="Use RatelDesk incident template" Dense="true" Size="Size.Small" Class="presentation-toggle" />
-            @if (available.CatalogueState != "available")
-            { <p class="presentation-help" role="status">Enable “Browse and preview internal incident templates” on the saved connection to use a custom report.</p> }
+            @if (!IsAlert)
+            {
+                <MudCheckBox T="bool" Value="custom" ValueChanged="ToggleCustomAsync" Disabled="@(Disabled || available.CatalogueState != "available")"
+                             Label="Use RatelDesk incident template" Dense="true" Size="Size.Small" Class="presentation-toggle" />
+            }
+            @if (available.CatalogueState != "available" && !Native)
+            { <p class="presentation-help" role="status">Enable “Browse and preview internal incident templates” on the saved connection to use a RatelDesk template.</p> }
+            @if ((custom || Native) && SourceKinds is ["monitoring"])
+            {
+                <label class="report-mode">Alert source
+                    <select value="@alertSource" @onchange="ChangeSourceAsync" disabled="@Disabled" aria-label="Alert source">
+                        <option value="monitoring">Infrastructure monitoring</option>
+                        <option value="sensor">Synthetic sensor</option>
+                    </select>
+                </label>
+            }
+            @if (Native)
+            {
+                <FlowNativeReportFields @key="(TenantId, ConnectorId, ConfigurationScope, TemplateSourceKinds[0])"
+                    TenantId="TenantId" SourceKind="@TemplateSourceKinds[0]" QueueName="@SupportGroup?.Name"
+                    Presentation="Presentation" Disabled="Disabled" Changed="Changed" />
+            }
             @if (custom)
             {
-                @if (SourceKinds is ["monitoring"] && available.Templates.Any(item => item.SourceKinds.Contains("sensor")))
-                {
-                    <label>Alert source
-                        <select @bind="alertSource" disabled="@Disabled" aria-label="Alert source">
-                            <option value="monitoring">Infrastructure monitoring</option>
-                            <option value="sensor">Synthetic sensor</option>
-                        </select>
-                    </label>
-                }
                 <FlowConfiguration TValue="IncidentPresentationReference" Value="Presentation" Changed="ChangeTemplateAsync"
                                    ContextKey="@((TenantId, ConnectorId))" ReadOnly="Disabled" Label="Select template" Title="Published report templates"
                                    Description="Select a compatible published revision for this RatelDesk connector." Summary="@TemplateSummary"
@@ -49,11 +72,14 @@
                     <p class="presentation-help">Preview the revised ticket message and publish this draft to apply the template to future incidents.</p>
                 }
             }
+            @if (!Native)
+            {
             <div class="presentation-actions">
                 <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Visibility"
                            Class="presentation-preview-button" Disabled="@(string.IsNullOrEmpty(Presentation.TemplateId))"
                            OnClick="OpenPreview" data-testid="incident-report-preview">Preview report</MudButton>
             </div>
+            }
             <p class="presentation-help">Priority follows the connector. @(SupportGroup is null ? "Incidents use Main Queue." : $"Incidents are assigned to {SupportGroup.Name}.")</p>
         }
     }
@@ -79,6 +105,8 @@
     private CancellationTokenSource? lookup;
     private string? error, scope;
     private bool loading, custom;
+    private bool IsAlert => SourceKinds is ["sensor"] or ["monitoring"];
+    private bool Native => Presentation?.Mode == AuthoredIncidentContract.Mode;
     private string alertSource = "monitoring";
     private IncidentPresentationReference? previousPresentation;
     private IReadOnlyList<string> TemplateSourceKinds => SourceKinds is ["monitoring"] ? [alertSource] : SourceKinds;
@@ -102,7 +130,7 @@
     {
         if (preview != CurrentPreview) preview = null;
         if (previousPresentation != Presentation && Presentation is { TemplateId.Length: > 0 })
-            alertSource = Presentation.TemplateId == AutomationTraceContract.SensorReportTemplate ? "sensor" : "monitoring";
+            alertSource = Presentation.TemplateId == AutomationTraceContract.SensorReportTemplate || Presentation.TemplateId.StartsWith("sensor:", StringComparison.Ordinal) ? "sensor" : "monitoring";
         previousPresentation = Presentation;
         custom = Presentation?.Mode == "template";
         var next = $"{TenantId}:{ConnectorId}";
@@ -138,6 +166,25 @@
         {
             if (lookup == read) { lookup = null; loading = false; }
         }
+    }
+
+    private Task ChangeModeAsync(ChangeEventArgs args) => args.Value?.ToString() switch
+    {
+        "legacy" => ToggleHumanAsync(false),
+        "standard" => ToggleHumanAsync(true),
+        "template" => ToggleCustomAsync(true),
+        "netratel" => SelectNativeAsync(),
+        _ => Task.CompletedTask
+    };
+
+    private Task SelectNativeAsync() => Changed.InvokeAsync(new IncidentPresentationReference(
+        AuthoredIncidentContract.Mode, "", "", AutomationTraceContract.AlertContextVersion, "", ""));
+
+    private Task ChangeSourceAsync(ChangeEventArgs args)
+    {
+        if (Disabled || args.Value is not ("sensor" or "monitoring")) return Task.CompletedTask;
+        alertSource = (string)args.Value;
+        return Native ? SelectNativeAsync() : ToggleCustomAsync(true);
     }
 
     private Task ToggleHumanAsync(bool enabled) => Changed.InvokeAsync(enabled ? catalogue?.Capability.Standard : null);

@@ -17,6 +17,16 @@ internal sealed class NativeUpdaterLaunchException(string code, bool retrySafe) 
 
 internal static class LinuxUpdaterServiceLauncher
 {
+    internal static async Task StartOpenRcAsync(CancellationToken cancellationToken,
+        Func<string[], CancellationToken, Task<(int ExitCode, string Output)>>? run = null)
+    {
+        run ??= (arguments, token) => RunAsync(arguments, token, "/sbin/rc-service");
+        var start = await run(["netratel-update", "apply"], cancellationToken).ConfigureAwait(false);
+        // A failed response does not exclude a detached worker holding update.lock.
+        if (start.ExitCode != 0)
+            throw new NativeUpdaterLaunchException("openrc_updater_start_unconfirmed", retrySafe: false);
+    }
+
     internal static async Task StartAsync(string serviceName, string stateDirectory, Guid attemptId,
         CancellationToken cancellationToken = default,
         Func<string[], CancellationToken, Task<(int ExitCode, string Output)>>? run = null)
@@ -28,7 +38,7 @@ internal static class LinuxUpdaterServiceLauncher
 
         // Waiting for a oneshot updater to finish couples this child to the service
         // that the updater must stop. Wait only for systemd to acknowledge the job.
-        run ??= RunAsync;
+        run ??= (arguments, token) => RunAsync(arguments, token, "systemctl");
         var start = await run(["start", "--no-block", "--no-ask-password", serviceName], cancellationToken)
             .ConfigureAwait(false);
         if (start.ExitCode == 0) return;
@@ -66,10 +76,10 @@ internal static class LinuxUpdaterServiceLauncher
     }
 
     private static async Task<(int ExitCode, string Output)> RunAsync(string[] arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string executable)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var info = new ProcessStartInfo("systemctl")
+        var info = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
             CreateNoWindow = true,

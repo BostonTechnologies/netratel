@@ -1,5 +1,4 @@
 using System.Text.Json;
-using AutomationTrace.Contracts;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NetRatel.Application.Flows;
@@ -13,7 +12,7 @@ namespace NetRatel.Infrastructure.Flows;
 public static class MonitoringFlowRouteAuthorization
 {
     public static async Task<bool> CanExecutePublishedAsync(IServiceProvider services, FlowVersionDto version,
-        FlowExecutionAuthorityDto authority, CancellationToken ct)
+        FlowExecutionAuthorityDto authority, CancellationToken ct, bool sensor = false)
     {
         if (UsesPublishedAuthority(version.Graph))
         {
@@ -23,22 +22,20 @@ public static class MonitoringFlowRouteAuthorization
             if (pinned is null || JsonSerializer.Deserialize<FlowExecutionAuthorityDto>(pinned, FlowPersistenceService.Json) != authority)
                 return false;
         }
-        return await CanExecuteAsync(services, version.TenantId, version.Graph, authority, ct).ConfigureAwait(false);
+        return await CanExecuteAsync(services, version.TenantId, version.Graph, authority, ct, sensor).ConfigureAwait(false);
     }
 
     internal static bool UsesPublishedAuthority(FlowGraphDto graph) => graph.Nodes.Any(node =>
         node.Kind is FlowNodeKind.RunLibraryScript or FlowNodeKind.RunJob or FlowNodeKind.RerunOriginalExecution);
 
     public static bool SupportsAlertSource(FlowGraphDto graph, bool sensor) =>
-        FlowGraphValidator.ActionTargets(graph).All(action => action.IncidentPresentation is not
-            { SchemaVersion: AutomationTraceContract.AlertContextVersion } report ||
-            report.TemplateId == (sensor ? AutomationTraceContract.SensorReportTemplate : AutomationTraceContract.MonitoringReportTemplate));
+        graph.Nodes.Any(node => node.Kind == FlowNodeKind.AlertRaised) && FlowAlertRoutes.SourceIssue(graph, sensor) is null;
 
     public static async Task<bool> SameIncidentOrganizationsAsync(IServiceProvider services, int tenantId,
         FlowGraphDto previous, FlowGraphDto proposed, FlowExecutionAuthorityDto authority, CancellationToken ct)
     {
-        static HashSet<Guid> Connectors(FlowGraphDto graph) => FlowGraphValidator.ActionTargets(graph)
-            .Where(action => action.Kind == FlowActionKind.RatelDeskIncident).Select(action => action.ConnectorId!.Value).ToHashSet();
+        static HashSet<Guid> Connectors(FlowGraphDto graph) => FlowAlertRoutes.ReachableActions(graph, sensor: false)
+            .Select(route => route.Action).Where(action => action.Kind == FlowActionKind.RatelDeskIncident).Select(action => action.ConnectorId!.Value).ToHashSet();
 
         var before = Connectors(previous);
         var after = Connectors(proposed);
@@ -56,15 +53,15 @@ public static class MonitoringFlowRouteAuthorization
     }
 
     internal static async Task<bool> CanExecuteAsync(IServiceProvider services, int tenantId, FlowGraphDto graph,
-        FlowExecutionAuthorityDto authority, CancellationToken ct)
+        FlowExecutionAuthorityDto authority, CancellationToken ct, bool sensor = false)
     {
-        if (!graph.Nodes.Any(node => node.Kind == FlowNodeKind.AlertRaised) ||
+        if (!SupportsAlertSource(graph, sensor) ||
             !FlowContractValidation.ValidAuthority(authority) ||
             !await services.GetRequiredService<IFlowExecutionAuthorityVerifier>().AuthorizeAsync(tenantId, authority, ct).ConfigureAwait(false))
             return false;
 
         var catalog = services.GetRequiredService<IFlowConnectorCatalog>();
-        foreach (var action in FlowGraphValidator.ActionTargets(graph))
+        foreach (var (_, action) in FlowAlertRoutes.ReachableActions(graph, sensor))
         {
             var connector = await catalog.GetAsync(tenantId, action.ConnectorId!.Value, authority, ct).ConfigureAwait(false);
             if (connector is not { Enabled: true, CanExecute: true } || connector.TenantId != tenantId ||

@@ -20,7 +20,7 @@ public sealed record AgentControlPingResult(
 public sealed class AgentControlSessionUnavailableException(ClientKey client)
     : InvalidOperationException($"No active control session exists for tenant {client.TenantId}, agent {client.AgentId:D}.");
 
-public sealed record AgentControlAvailability(Guid ConnectionId, ulong ConnectionEpoch, IReadOnlyList<string> Capabilities);
+public sealed record AgentControlAvailability(Guid ConnectionId, ulong ConnectionEpoch, IReadOnlyList<string> Capabilities, Guid RegistrationId = default);
 
 public interface IAgentControlSessionRegistry
 {
@@ -129,7 +129,7 @@ public sealed partial class AgentControlSessionRegistry(TimeProvider timeProvide
 
     public AgentControlAvailability? GetAvailability(ClientKey client) =>
         _sessions.TryGetValue(client, out var session) && session.IsActive
-            ? new(session.ConnectionId, session.ConnectionEpoch, session.Capabilities) : null;
+            ? new(session.ConnectionId, session.ConnectionEpoch, session.Capabilities, session.RegistrationId) : null;
 
     public async Task<UninstallAcknowledgement> RequestUninstallAsync(ClientKey client, Guid connectionId, ulong connectionEpoch,
         UninstallRequest request, TimeSpan timeout, CancellationToken cancellationToken)

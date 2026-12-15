@@ -302,7 +302,12 @@
     {
         SensorFailure.None => "—",
         SensorFailure.ExecutorUnavailable => "Execution Client unavailable",
-        SensorFailure.PolicyDenied => "Target policy blocked the probe",
+        SensorFailure.PolicyDenied => "Review execution authority and destination approval",
+        SensorFailure.DestinationDenied => "Check destination approval and address restrictions",
+        SensorFailure.ExecutionIdentityUnavailable => "Check the saved identity and current directory grant",
+        SensorFailure.ExecutionPermissionDenied => "Check the saved account's sensor and secret permissions",
+        SensorFailure.DelegatedPolicyDenied => "Review the saved MCP policy and rebind if needed",
+        SensorFailure.ExecutionCredentialUnavailable => "Review the integration credential and rebind if needed",
         SensorFailure.CredentialUnavailable => "Credential unavailable",
         SensorFailure.Unsupported => "Probe type unavailable on this executor",
         SensorFailure.ExecutorPermissionDenied => "Executor lacks permission to send the probe",

@@ -12,6 +12,7 @@ using NetRatel.Infrastructure.ServiceIdentity;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Shared.Contracts.RatelDesk;
 
 namespace NetRatel.Infrastructure.RatelDesk;
 
@@ -26,7 +27,7 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
         {
             if (source is not null || draft.Event.Data is not { } data)
                 throw new InvalidOperationException("incident-presentation-source-incompatible");
-            return await BuildAlertAsync(draft, data, ct);
+            return (await BuildAlertAsync(draft, data, ct)).Context;
         }
         var origin = source?.OriginContext;
         var execution = source?.SourceKind == FlowExecutionSourceKind.Request ? source.ParentExecutionId : source?.ExecutionId;
@@ -125,7 +126,22 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
         return context;
     }
 
-    private async Task<AutomationIncidentContext> BuildAlertAsync(FlowIncidentActionDraft draft, FlowEventDataDto data, CancellationToken ct)
+    internal async Task<(AutomationIncidentContext Context, IncidentReportEvidence Evidence)> BuildAuthoredAsync(
+        FlowIncidentActionDraft draft, int priority, CancellationToken ct)
+    {
+        if (draft.Event.ExecutionEvent is not null || draft.Event.Data is not { } data)
+            throw new InvalidOperationException("incident-presentation-source-incompatible");
+        var (context, intent) = await BuildAlertAsync(draft, data, ct);
+        var evidence = intent?.ReportEvidence ?? new IncidentReportEvidence();
+        return (context with { Supplement = null }, evidence with
+        {
+            Severity = data.Severity, Priority = priority,
+            RaisedAtUtc = data.Presentation?.RaisedAtUtc ?? intent?.AtUtc ?? draft.Event.OccurredAtUtc
+        });
+    }
+
+    private async Task<(AutomationIncidentContext Context, MonitoringOutboxIntent? Intent)> BuildAlertAsync(
+        FlowIncidentActionDraft draft, FlowEventDataDto data, CancellationToken ct)
     {
         var snapshot = data.Presentation;
         var tenant = draft.TenantId.ToString(CultureInfo.InvariantCulture);
@@ -156,7 +172,8 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
             null, null, new((data.Sensor?.Origin.SensorId ?? data.RuleId).ToString("D"), Bound(data.RuleName, 256)), null, draft.RunId.ToString("D"),
             draft.ActionNodeId.ToString("D"), "Failed", null, null, null, [], 0, "available",
             links.Where(AutomationTraceValidation.SafeLink).ToArray());
-        if (draft.IncidentPresentation?.Revision == AutomationTraceContract.ActionableAlertRevision && occurrence != Guid.Empty)
+        if (occurrence != Guid.Empty && (draft.IncidentPresentation?.Revision is AutomationTraceContract.ActionableAlertRevision or "3" ||
+            draft.IncidentPresentation?.Mode == AuthoredIncidentContract.Mode))
             context = context with { AlertSource = new(occurrence.ToString("D"), clientId) };
         if (data.Sensor is { } probe)
         {
@@ -189,7 +206,7 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
                 Supplement = draft.Fields.PresentationSupplement is { } supplement ? supplement with { SourceDetails = null } : null };
         }
         if (!AutomationTraceValidation.Context(context)) throw new InvalidOperationException("incident-context-invalid");
-        return context;
+        return (context, intent);
     }
     public static IncidentTargetEvidence Evidence(JobRunDetails? detail, string id, string? name, string? hostname, string outcome)
     {

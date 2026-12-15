@@ -28,10 +28,10 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
     }
 
     public async Task<SensorExecution> PrepareAsync(int tenantId, SensorSettings settings, SensorAuthority authority,
-        CancellationToken ct)
+        CancellationToken ct, bool test = false)
     {
         var principal = SensorAdmission.Principal(authority);
-        await admission.RequireExecutionAsync(authority, tenantId, ct).ConfigureAwait(false);
+        await admission.RequireExecutionAsync(authority, tenantId, ct, test).ConfigureAwait(false);
         await admission.RequireClientAsync(tenantId, settings.Source, ct).ConfigureAwait(false);
         var restrictions = await admission.RestrictionsAsync(ct).ConfigureAwait(false);
         var policy = await admission.RequireApprovalAsync(tenantId, settings, ct, restrictions).ConfigureAwait(false);
@@ -68,7 +68,7 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
             }
             if (!await Current(token).ConfigureAwait(false)) result = SensorProbeRunner.Unknown(SensorFailure.PolicyDenied);
         }
-        catch (UnauthorizedAccessException) { result = SensorProbeRunner.Unknown(SensorFailure.PolicyDenied); }
+        catch (UnauthorizedAccessException error) { result = SensorProbeRunner.Unknown(SensorAdmissionException.Classify(error)); }
         catch (SecretProviderException) { result = SensorProbeRunner.Unknown(SensorFailure.CredentialUnavailable); }
         catch (SensorStoreException error) when (error.Failure == SensorStoreFailure.NotFound) { return; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || deadline.IsCancellationRequested) { return; }
@@ -84,12 +84,12 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
     {
         try
         {
-            var prepared = await PrepareAsync(tenantId, settings, authority, ct).ConfigureAwait(false);
+            var prepared = await PrepareAsync(tenantId, settings, authority, ct, test: true).ConfigureAwait(false);
             return await runner.RunAsync(settings, prepared.Policy.Approval,
                 prepared.Restrictions.AddressScope(prepared.Policy.Approval), prepared.Secret,
-                token => ApprovalIsCurrentAsync(tenantId, prepared, authority, token), ct).ConfigureAwait(false);
+                token => ApprovalIsCurrentAsync(tenantId, prepared, authority, token, admission, test: true), ct).ConfigureAwait(false);
         }
-        catch (UnauthorizedAccessException) { return SensorProbeRunner.Unknown(SensorFailure.PolicyDenied); }
+        catch (UnauthorizedAccessException error) { return SensorProbeRunner.Unknown(SensorAdmissionException.Classify(error)); }
         catch (SecretProviderException) { return SensorProbeRunner.Unknown(SensorFailure.CredentialUnavailable); }
     }
 
@@ -104,14 +104,13 @@ public sealed class SensorExecutor(SensorStore store, SensorAdmission admission,
             .ConfigureAwait(false);
     }
 
-    private async Task<bool> ApprovalIsCurrentAsync(int tenantId, SensorExecution prepared, SensorAuthority authority,
-        CancellationToken ct, SensorAdmission? currentAdmission = null)
+    private static async Task<bool> ApprovalIsCurrentAsync(int tenantId, SensorExecution prepared, SensorAuthority authority,
+        CancellationToken ct, SensorAdmission currentAdmission, bool test = false)
     {
-        currentAdmission ??= admission;
         try
         {
             var principal = SensorAdmission.Principal(authority);
-            await currentAdmission.RequireExecutionAsync(authority, tenantId, ct).ConfigureAwait(false);
+            await currentAdmission.RequireExecutionAsync(authority, tenantId, ct, test).ConfigureAwait(false);
             if (prepared.Settings.Target is HttpSensorTarget { Authentication: not null })
                 await currentAdmission.RequireAsync(principal, tenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
             var restrictions = await currentAdmission.RestrictionsAsync(ct).ConfigureAwait(false);

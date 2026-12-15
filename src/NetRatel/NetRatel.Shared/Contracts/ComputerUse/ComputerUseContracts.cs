@@ -8,6 +8,11 @@ public static class ComputerUseContract
 {
     public const int Version = 1;
     public const string Capability = "computer-use-v1";
+    public const string LogonCapability = "computer-use-logon-v2";
+    public const string Disabled = "computer-use-disabled";
+    public const string Unsupported = "computer-use-unsupported";
+    public const string HelperUnavailable = "computer-use-helper-unavailable";
+    public const int MaximumLogons = 32;
     public const int MaximumRequestBytes = 32 * 1024;
     public const int MaximumResponseBytes = 3 * 1024 * 1024;
     public const int MaximumTextLength = 4096;
@@ -17,6 +22,7 @@ public static class ComputerUseContract
 
 public static class ComputerUseOperations
 {
+    public const string Discover = "discover";
     public const string Capabilities = "capabilities";
     public const string ListWindows = "list_windows";
     public const string Open = "open";
@@ -27,7 +33,7 @@ public static class ComputerUseOperations
     public const string Close = "close";
 
     public static bool IsKnown(string? operation) => operation is
-        Capabilities or ListWindows or Open or Observe or Act or Pause or Resume or Close;
+        Discover or Capabilities or ListWindows or Open or Observe or Act or Pause or Resume or Close;
 }
 
 public static class ComputerUseProviders
@@ -59,15 +65,26 @@ public static class ComputerUseStatuses
     public const string Unknown = "unknown";
 }
 
-/// <summary>Windows session identity comes from Remote Support inventory. Window IDs are provider-specific opaque identifiers.</summary>
+/// <summary>Opaque WTS logon reference scoped to the current Computer Use control stream.</summary>
+public sealed record ComputerUseLogon(int WindowsSessionId, string LogonReference)
+{
+    public static bool IsValid(string? value) =>
+        value is { Length: 69 } && value.StartsWith("cua2_", StringComparison.Ordinal) &&
+        value.AsSpan(5).IndexOfAnyExcept("0123456789ABCDEF") < 0;
+}
+
+/// <summary>Legacy user hashes remain readable in historical leases. Discovery carries no desktop target.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ComputerUseTarget(
-    int WindowsSessionId,
-    string UserSidHash,
+    int? WindowsSessionId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserSidHash = null,
     int? ProcessId = null,
-    string? WindowId = null)
+    string? WindowId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LogonReference = null)
 {
-    public bool IsSessionTarget => WindowsSessionId > 0 &&
+    [JsonIgnore]
+    public bool IsExactLogon => WindowsSessionId > 0 && UserSidHash is null && ComputerUseLogon.IsValid(LogonReference);
+    public bool IsSessionTarget => IsExactLogon || WindowsSessionId > 0 && LogonReference is null &&
         !string.IsNullOrWhiteSpace(UserSidHash) && UserSidHash.Length <= 128 &&
         !UserSidHash.Any(character => char.IsControl(character) || char.IsWhiteSpace(character));
     public bool IsWindowTarget => IsSessionTarget && ProcessId is > 0 &&
@@ -100,7 +117,11 @@ public sealed record ComputerUseCommand(
     string? ObservationId = null,
     ComputerUseAction? Action = null,
     bool IncludeScreenshot = false,
-    long SessionRevision = 0);
+    long SessionRevision = 0,
+    ComputerUseConsentContext? Consent = null);
+
+/// <summary>Generated from authenticated server context, never accepted in an operator payload.</summary>
+public sealed record ComputerUseConsentContext(int TenantId, string Operator, DateTimeOffset EndsAtUtc);
 
 public sealed record ComputerUseWindow(int ProcessId, string WindowId, string Title, string? Application = null);
 public sealed record ComputerUseElement(string ElementId, string Role, string? Name = null, string? Value = null);
@@ -136,7 +157,8 @@ public sealed record ComputerUseResult(
     ComputerUseObservation? Observation = null,
     IReadOnlyList<ComputerUseWindow>? Windows = null,
     ComputerUseCapabilities? Capabilities = null,
-    bool MayHaveApplied = false)
+    bool MayHaveApplied = false,
+    IReadOnlyList<ComputerUseLogon>? Logons = null)
 {
     public static ComputerUseResult Refused(ComputerUseCommand command, string code, string? message = null) =>
         new(ComputerUseContract.Version, command.OperationId, command.SessionId,
