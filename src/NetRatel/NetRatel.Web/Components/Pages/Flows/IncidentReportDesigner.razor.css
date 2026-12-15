@@ -124,6 +124,7 @@
 .pick > span { display: grid; gap: .1rem; min-width: 0; }
 .pick > span > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pick small { font-weight: 450; }
+.pick .binding { display: inline-block; color: var(--accent); background: var(--selected); border-radius: 4px; font-size: .77rem; line-height: 1.6; padding-inline: .3rem; }
 .pick ::deep .mud-icon-root { cursor: grab; color: var(--muted); }
 .properties { display: grid; gap: .4rem; padding: .62rem .78rem .78rem; border-top: 1px solid var(--line); }
 .properties select { max-width: 67%; min-height: 1.8rem; font-size: .75rem; }

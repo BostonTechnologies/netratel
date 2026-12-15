@@ -158,7 +158,12 @@
                                     <button type="button" class="pick" draggable="@(!ReadOnly ? "true" : "false")" @ondragstart="() => BeginDrag(index)"
                                             @ondragend="() => BeginDrag()" @onclick="() => SelectBlock(index)" aria-expanded="@(active ? "true" : "false")">
                                         <MudIcon Icon="@Icons.Material.Outlined.DragIndicator" />
-                                        <span><small>@Label(block)</small><span>@BlockTitle(block)</span></span>
+                                        <span><small>@Label(block)</small><span>
+                                            @foreach (var part in Caption(block))
+                                            {
+                                                <span class="@(part.Field ? "binding" : null)">@part.Text</span>
+                                            }
+                                        </span></span>
                                     </button>
                                     @if (active)
                                     {

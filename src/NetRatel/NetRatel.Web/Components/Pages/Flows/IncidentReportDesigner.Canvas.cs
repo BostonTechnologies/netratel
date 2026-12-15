@@ -36,9 +36,14 @@ public partial class IncidentReportDesigner
         _parseError = null;
         try
         {
-            _blocks = string.IsNullOrWhiteSpace(Body) ? [] : IncidentReportRenderer.ParseFragment(Body).Elements().ToArray();
-            if (_blocks.Length == 0 && !string.IsNullOrWhiteSpace(Body))
+            var root = string.IsNullOrWhiteSpace(Body) ? new XElement("report") : IncidentReportRenderer.ParseFragment(Body);
+            if (root.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)))
                 _parseError = "Wrap text in a heading or paragraph before switching to visual editing.";
+            _blocks = root.Elements().ToArray();
+            // An empty input must remain editable after Backspace, including a cleared table cell.
+            foreach (var leaf in root.Descendants().Where(e => !e.Nodes().Any() &&
+                e.Name.LocalName is "p" or "h2" or "h3" or "th" or "td" or "strong" or "em").ToArray())
+                leaf.Add(new XText(""));
         }
         catch (ArgumentException error)
         {
@@ -210,15 +215,30 @@ public partial class IncidentReportDesigner
         _ => "Paragraph"
     };
 
-    private string BlockTitle(XElement block)
+    private IEnumerable<(string Text, bool Field)> Caption(XElement block)
+    {
+        var title = BlockTitle(block);
+        var position = 0;
+        while (position < title.Length)
+        {
+            var open = title.IndexOf("{{", position, StringComparison.Ordinal);
+            var close = open < 0 ? -1 : title.IndexOf("}}", open, StringComparison.Ordinal);
+            if (close < 0) { yield return (title[position..], false); yield break; }
+            if (open > position) yield return (title[position..open], false);
+            var token = title[(open + 2)..close].Split('|', 2);
+            var field = _fields.FirstOrDefault(f => f.Path == token[0]);
+            yield return (field?.Name ?? token[0], true);
+            position = close + 2;
+        }
+    }
+
+    private static string BlockTitle(XElement block)
     {
         if (block.Attribute("data-history") is { } rows) return $"Latest {rows.Value} captured checks";
         if (block.Name == "table") return $"{block.Descendants("tr").Count()} rows · " +
             string.Join(" · ", block.Descendants("th").Take(3).Select(e => e.Value));
         if (block.Name == "hr") return "Horizontal rule";
         var text = block.Value.Trim();
-        foreach (var field in _fields)
-            text = text.Replace("{{" + field.Path + "}}", field.Name, StringComparison.Ordinal);
         return text.Length == 0 ? "Empty text" : text;
     }
 
@@ -226,8 +246,8 @@ public partial class IncidentReportDesigner
     {
         // Only the validated fragment enters an opaque-origin frame. No scripts, links, storage,
         // form submissions, navigation permissions, document inheritance or remote content.
-        var theme = dark ? "color-scheme:dark;--ink:#ebeff6;--dim:#b5c3d5;--line:#37465a;--bg:#151f2d;--row:#1d2b3c;--accent:#86ded4"
-            : "color-scheme:light;--ink:#182435;--dim:#4e6176;--line:#dce3eb;--bg:#fff;--row:#f5f8fb;--accent:#08736e";
+        var theme = dark ? "color-scheme:dark;--ink:#ebeff6;--dim:#b5c3d5;--line:#37465a;--bg:#151f2d;--row:#1d2b3c;--accent:#ffbe93"
+            : "color-scheme:light;--ink:#182435;--dim:#4e6176;--line:#dce3eb;--bg:#fff;--row:#f5f8fb;--accent:#92400e";
         return """
             <!doctype html><html lang="en"><head><meta charset="utf-8">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
