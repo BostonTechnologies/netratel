@@ -48,8 +48,14 @@ public sealed partial class MonitoringStore
             if (evaluated.ExpectedStateRevision == evaluated.State.StateRevision) continue;
             if (!evaluated.Outbox.IsEmpty)
             {
-                var evidence = await CaptureReportEvidenceAsync(db, definition, condition, sample, ordinal, evaluated, ct);
-                evaluated = evaluated with { Outbox = evaluated.Outbox.Select(item => item with { ReportEvidence = evidence }).ToImmutableArray() };
+                var intents = evaluated.Outbox.ToBuilder();
+                for (var i = 0; i < intents.Count; i++)
+                {
+                    var item = intents[i];
+                    var evidence = await CaptureReportEvidenceAsync(db, definition, condition, item.PinnedEvidence, ct);
+                    intents[i] = item with { ReportEvidence = evidence };
+                }
+                evaluated = evaluated with { Outbox = intents.ToImmutable() };
             }
             evaluated = await AttributeClientIdentityAsync(db, scope.ServiceProvider, evaluated, row, ct).ConfigureAwait(false);
             await ApplyEvaluationAsync(db, evaluated, configRevision, ct).ConfigureAwait(false);
@@ -59,18 +65,25 @@ public sealed partial class MonitoringStore
     // Called only on alert admission, inside the transaction that owns the observation.
     // Never include targets, request headers, probe payloads or free-form diagnostics in this projection.
     private static async Task<IncidentReportEvidence> CaptureReportEvidenceAsync(OrchestratorDbContext db,
-        SensorDefinition definition, SensorCondition condition, SensorSample sample, ulong ordinal,
-        MonitoringEvaluationResult evaluation, CancellationToken ct)
+        SensorDefinition definition, SensorCondition condition, MonitoringEvidenceDto pinned, CancellationToken ct)
     {
+        // Suppression can lift on a later poll. The history window ends at the original breach.
+        if (pinned.Sensor is not { } sensor || pinned.Cursor.ConnectionEpoch != definition.Revision)
+            return new();
+        var ordinal = checked((long)pinned.Cursor.Sequence);
         var prior = await db.SensorPolls.AsNoTracking().Where(poll => poll.TenantId == definition.TenantId &&
             poll.SensorId == definition.SensorId && poll.DefinitionRevision == definition.Revision &&
-            poll.Ordinal < (long)ordinal && poll.CompletedAtUtc != null && poll.ObservedAtUtc != null && poll.ResultJson != null)
+            poll.Ordinal < ordinal && poll.CompletedAtUtc != null && poll.ObservedAtUtc != null && poll.ResultJson != null)
             .OrderByDescending(poll => poll.Ordinal).Take(9)
             .Select(poll => new { poll.ObservedAtUtc, poll.ResultJson }).ToArrayAsync(ct);
         static IncidentReportReading Reading(DateTimeOffset time, SensorProbeResult result) =>
             new(time.ToUniversalTime(), result.Outcome.ToString(), result.Measurements.HttpStatus,
                 result.Measurements.TotalMilliseconds ?? result.Measurements.RoundTripMilliseconds ?? result.Measurements.ConnectMilliseconds);
-        var readings = new List<IncidentReportReading> { Reading(sample.ObservedAtUtc, sample.Result) };
+        var readings = new List<IncidentReportReading>
+        {
+            new(pinned.ObservedAtUtc.ToUniversalTime(), sensor.Outcome.ToString(), sensor.Measurements.HttpStatus,
+                sensor.Measurements.TotalMilliseconds ?? sensor.Measurements.RoundTripMilliseconds ?? sensor.Measurements.ConnectMilliseconds)
+        };
         foreach (var record in prior)
             if (JsonSerializer.Deserialize(record.ResultJson!, SensorJsonContext.Default.SensorProbeResult) is { } result)
                 readings.Add(Reading(record.ObservedAtUtc!.Value, result));
@@ -79,10 +92,10 @@ public sealed partial class MonitoringStore
             : definition.Settings.Target is HttpSensorTarget http
                 ? FormattableString.Invariant($"HTTP {http.MinimumStatus}–{http.MaximumStatus}") : null;
         // A qualifying window may exceed the retained rows. Only name the actual first observed sample when available.
-        var count = evaluation.State.LatestEvidence?.Sensor?.ConsecutiveCount;
+        var count = sensor.ConsecutiveCount;
         var first = condition.Threshold is null && count is > 0 && count <= readings.Count &&
-            readings.Take(count.Value).All(r => r.Outcome == nameof(SensorOutcome.Down))
-            ? readings[count.Value - 1].ObservedAtUtc : (DateTimeOffset?)null;
+            readings.Take(count).All(r => r.Outcome == nameof(SensorOutcome.Down))
+            ? readings[count - 1].ObservedAtUtc : (DateTimeOffset?)null;
         return new(Readings: readings, Expected: expected, FirstFailureAtUtc: first,
             LastSuccessAtUtc: readings.Skip(1).FirstOrDefault(r => r.Outcome == nameof(SensorOutcome.Up))?.ObservedAtUtc);
     }
