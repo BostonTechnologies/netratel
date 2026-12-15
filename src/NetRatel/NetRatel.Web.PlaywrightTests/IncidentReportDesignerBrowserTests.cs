@@ -53,6 +53,7 @@ public sealed class IncidentReportDesignerBrowserTests(ClientsManagementBrowserF
             await Capture("monitoring");
             await Button("Close designer").ClickAsync();
             await Button("Discard changes").ClickAsync();
+            await Assertions.Expect(designer).ToHaveCountAsync(0);
             await page.GetByLabel("Alert source", new() { Exact = true }).SelectOptionAsync("sensor");
             await page.GetByTestId("native-report-create").ClickAsync();
             await Assertions.Expect(preview).ToContainTextAsync("503 Service Unavailable");
@@ -102,6 +103,7 @@ public sealed class IncidentReportDesignerBrowserTests(ClientsManagementBrowserF
             await Button("Save draft").ClickAsync();
             await Assertions.Expect(designer.GetByText("Draft saved.")).ToBeVisibleAsync();
             await Button("Close designer").ClickAsync();
+            await Assertions.Expect(designer).ToHaveCountAsync(0);
             await page.GetByTestId("native-report-manage").ClickAsync();
             await page.GetByTestId("native-report-library").GetByText("Storefront availability").ClickAsync();
             await Assertions.Expect(preview).ToContainTextAsync("Follow the response checklist.");

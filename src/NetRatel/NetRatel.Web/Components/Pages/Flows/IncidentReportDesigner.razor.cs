@@ -51,7 +51,7 @@ public partial class IncidentReportDesigner : IAsyncDisposable
         if (_scope.HasValue)
         {
             await _lifetime.CancelAsync();
-            await Closed.InvokeAsync();
+            if (!_disposed) await Closed.InvokeAsync();
             return;
         }
         _scope = scope;
@@ -234,7 +234,7 @@ public partial class IncidentReportDesigner : IAsyncDisposable
     private async Task SelectAsync()
     {
         if (_summary is not { Published: { } pin, Retired: false } || Dirty || _inspect > 0 || _busy) return;
-        if (_module is not null) await _module.InvokeVoidAsync("closeConfigurationDialog", _dialog);
+        if (!await CloseNativeAsync()) return;
         await Selected.InvokeAsync(pin);
         if (!_disposed) await Closed.InvokeAsync();
     }
@@ -249,8 +249,15 @@ public partial class IncidentReportDesigner : IAsyncDisposable
 
     private async Task CloseAsync()
     {
-        if (_module is not null) await _module.InvokeVoidAsync("closeConfigurationDialog", _dialog);
-        await Closed.InvokeAsync();
+        if (await CloseNativeAsync()) await Closed.InvokeAsync();
+    }
+
+    private async Task<bool> CloseNativeAsync()
+    {
+        if (!_disposed && _module is not null) await _module.InvokeVoidAsync("closeConfigurationDialog", _dialog);
+        // Native close restores focus immediately. A source change can dispose the old picker
+        // while its browser acknowledgment is still in flight.
+        return !_disposed;
     }
 
     [JSInvokable]
