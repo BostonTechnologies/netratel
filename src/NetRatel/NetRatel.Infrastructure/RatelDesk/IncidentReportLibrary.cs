@@ -56,7 +56,7 @@ public sealed class IncidentReportLibrary(OrchestratorDbContext db, TimeProvider
         var active = await (from flow in db.FlowDefinitions.AsNoTracking()
             join version in db.FlowVersions on flow.PublishedVersionId equals version.Id
             where flow.TenantId == tenant && version.TenantId == tenant && flow.DeletedAtUtc == null &&
-                version.FlowId == flow.Id && version.GraphJson.Contains(key)
+                version.FlowId == flow.Id
             orderby flow.Name select new { flow.Name, version.GraphJson }).Take(FlowLimits.MaximumFlowsPerTenant).ToArrayAsync(ct);
         return active.Where(row => FlowGraphValidator.ActionTargets(JsonSerializer.Deserialize<FlowGraphDto>(row.GraphJson,
             FlowPersistenceService.Json)!).Any(action => action.IncidentPresentation is { Mode: AuthoredIncidentContract.Mode } pin &&
