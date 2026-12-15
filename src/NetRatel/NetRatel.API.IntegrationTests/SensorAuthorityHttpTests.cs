@@ -17,6 +17,18 @@ using Xunit;
 public sealed class SensorAuthorityHttpTests(ApiFactory factory)
 {
     [Fact]
+    public async Task Instance_administrator_cannot_select_an_invalid_or_absent_sensor_tenant()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var administrator = await factory.CreateLocalAdministratorClientAsync();
+        foreach (var tenant in new[] { -1, 0, int.MaxValue })
+        {
+            using var result = await administrator.GetAsync($"/api/v2/tenants/{tenant}/sensors/target-policies", ct);
+            Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task Api_backed_MCP_preserves_the_owner_across_edit_and_resume_and_explicitly_repairs_revocation()
     {
         var ct = TestContext.Current.CancellationToken;

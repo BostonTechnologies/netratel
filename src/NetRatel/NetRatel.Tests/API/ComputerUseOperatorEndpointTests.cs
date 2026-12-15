@@ -60,6 +60,26 @@ public sealed class ComputerUseOperatorEndpointTests
         (await fixture.Db.ComputerUseAudits.Select(row => row.Code).ToArrayAsync()).Should().BeEquivalentTo("computer_use_disabled", "delegated_identity_invalid");
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(8)]
+    public async Task Inventory_requires_a_positive_matching_delegated_tenant(int requested)
+    {
+        await using var fixture = new Fixture();
+        var http = Context("discover", tenantId: requested == 8 ? 7 : requested);
+        Status(await fixture.Service.DiscoverAsync(requested, Agent, http, default)).Should().Be(401);
+        Assert.Empty(fixture.Gateway.Commands);
+    }
+
+    [Fact]
+    public async Task Inventory_refuses_a_route_for_another_agent_even_in_the_same_tenant()
+    {
+        await using var fixture = new Fixture();
+        Status(await fixture.Service.DiscoverAsync(7, Guid.NewGuid(), Context("discover"), default)).Should().Be(401);
+        Assert.Empty(fixture.Gateway.Commands);
+    }
+
     [Fact]
     public async Task Cross_tenant_policy_denial_and_terminal_only_scope_do_not_grant_desktop_access()
     {

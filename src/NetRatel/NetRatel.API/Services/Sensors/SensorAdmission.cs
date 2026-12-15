@@ -41,19 +41,25 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
     public async Task<Guid[]?> RequireSensorReadAsync(ClaimsPrincipal actor, int tenantId, string permission, Guid? sensorId, CancellationToken ct)
     {
         var ids = await ReadScopeAsync(actor, tenantId, permission, AccessResourceKind.Sensor, ct).ConfigureAwait(false);
-        if (tenantId <= 0 || sensorId == Guid.Empty || ids is { Length: 0 } ||
+        if (sensorId == Guid.Empty || ids is { Length: 0 } ||
             sensorId is { } id && ids is not null && !ids.Contains(id) ||
-            !await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId && row.DeletedAtUtc == null, ct).ConfigureAwait(false))
+            !await HasActiveTenantAsync(tenantId, ct).ConfigureAwait(false))
             throw new SensorAdmissionException("sensor_tenant_permission_required");
         return ids;
     }
 
     public async Task RequireAsync(ClaimsPrincipal actor, int tenantId, string permission, CancellationToken ct)
     {
-        if (tenantId <= 0 || !await access.AuthorizeAsync(actor, permission, tenantId, ct).ConfigureAwait(false) ||
-            !await db.Tenants.AsNoTracking().AnyAsync(row => row.Id == tenantId && row.DeletedAtUtc == null, ct).ConfigureAwait(false))
+        // Check the principal for every request. Even a global administrator
+        // must resolve to a live, positive tenant in this deployment.
+        var authorized = await access.AuthorizeAsync(actor, permission, tenantId, ct).ConfigureAwait(false);
+        if (!authorized ||
+            !await HasActiveTenantAsync(tenantId, ct).ConfigureAwait(false))
             throw new SensorAdmissionException("sensor_tenant_permission_required");
     }
+
+    private Task<bool> HasActiveTenantAsync(int tenantId, CancellationToken ct) =>
+        db.Tenants.AsNoTracking().AnyAsync(row => row.Id > 0 && row.Id == tenantId && row.DeletedAtUtc == null, ct);
 
     public SensorAuthority Identity(ClaimsPrincipal actor)
     {
