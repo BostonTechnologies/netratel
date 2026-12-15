@@ -24,7 +24,8 @@ public sealed class McpOperatorTaskReconciliationService(
         var cutoff = now - MinimumProjectionAge;
         var candidates = await db.McpOperatorTasks.AsNoTracking()
             .Where(task => task.TaskActivityId > afterTaskId && task.UpdatedAtUtc <= cutoff &&
-                task.State != "Completed" && task.State != "Failed" && task.State != "Cancelled")
+                task.State != "Completed" && task.State != "Failed" && task.State != "Cancelled" &&
+                task.State != "TimedOut" && task.State != "Unknown")
             .OrderBy(task => task.TaskActivityId).Take(MaximumCandidates)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         var reconciled = 0;
@@ -44,16 +45,45 @@ public sealed class McpOperatorTaskReconciliationService(
             // Output may be withheld by the immutable dispatch classification.
             // Only the store's committed write can establish that this call repaired
             // the projection; neither diagnostic text nor a concurrent writer can.
+            // The MCP owner and the gateway-compatible activity are two views
+            // of the same command. Never leave a recovered task pending in Fleet.
+            await using var recovery = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
             var updated = await tasks.TryRecordLifecycleAsync(task.CommandId, task.TenantId, task.AgentId,
                 terminal!.Status.ToString(), ResultUnavailable, terminal.StatusTimestamp, cancellationToken).ConfigureAwait(false);
             if (!updated)
                 continue;
+            await RepairActivityAsync(task, terminal, cancellationToken).ConfigureAwait(false);
+            if (recovery is not null) await recovery.CommitAsync(cancellationToken).ConfigureAwait(false);
             reconciled++;
             logger.LogInformation("Recovered MCP task {TaskId} from authoritative command lifecycle {State}.",
                 task.TaskActivityId, terminal.Status);
         }
         var next = candidates.Count == MaximumCandidates ? candidates[^1].TaskActivityId : 0;
         return new(candidates.Count, reconciled, next);
+    }
+
+    private async Task RepairActivityAsync(McpOperatorTaskRecord task, CommandLifecycleEvent terminal, CancellationToken ct)
+    {
+        // Match the original one-shot dispatch. A concurrent terminal result,
+        // including a more specific timeout or unknown outcome, always wins.
+        var pending = db.JobTaskActivities.Where(row => row.Id == task.TaskActivityId &&
+            row.RequestId == task.CommandId && row.AgentId == task.AgentId && row.TenantId == task.TenantId &&
+            row.JobRunId == null && row.JobStepId == null && row.CompletedAtUtc == null &&
+            row.Status != "Completed" && row.Status != "Failed" && row.Status != "Cancelled" &&
+            row.Status != "Skipped" && row.Status != "TimedOut" && row.Status != "Unknown");
+        var state = terminal.Status.ToString();
+        if (db.Database.IsRelational())
+        {
+            await pending.ExecuteUpdateAsync(set => set.SetProperty(row => row.Status, state)
+                .SetProperty(row => row.CompletedAtUtc, terminal.StatusTimestamp), ct).ConfigureAwait(false);
+        }
+        else if (await pending.SingleOrDefaultAsync(ct).ConfigureAwait(false) is { } activity)
+        {
+            activity.Status = state;
+            activity.CompletedAtUtc = terminal.StatusTimestamp;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
     }
 
     private static bool TryGetTerminal(McpOperatorTaskRecord task, CommandPersistenceReplayPage page,
