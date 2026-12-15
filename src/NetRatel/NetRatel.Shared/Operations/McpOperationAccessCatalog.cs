@@ -188,7 +188,7 @@ public static class McpOperationAccessCatalog
         .. Register(McpOperationAccessScope.Admin, "netratel_config", McpOperationMinimumRole.Administrator, "show", "get", "set", "unset"),
         .. Register(McpOperationAccessScope.Observe, "netratel_remote_support_v2", "presence", "capabilities", "inventory"),
         .. Register(McpOperationAccessScope.Execute, "netratel_remote_support_v2", "refresh_inventory"),
-        .. Register(McpOperationAccessScope.CuaView, "netratel_computer_use", "capabilities", "list_windows", "open_view", "close_view", "get", "observe"),
+        .. Register(McpOperationAccessScope.CuaView, "netratel_computer_use", "discover", "capabilities", "list_windows", "open_view", "close_view", "get", "observe"),
         .. Register(McpOperationAccessScope.CuaControl, "netratel_computer_use", "preview_open", "open", "preview_act", "act", "pause", "resume", "close")
     ];
 

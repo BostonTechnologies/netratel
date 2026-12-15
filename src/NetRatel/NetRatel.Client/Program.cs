@@ -6,6 +6,7 @@ using NetRatel.Client;
 using NetRatel.Client.Service;
 using NetRatel.Client.Service.Auth;
 using NetRatel.Client.Service.Gateway;
+using NetRatel.Client.Service.ComputerUse;
 using NetRatel.Client.Service.Logging;
 using NetRatel.Client.Service.Offboarding;
 using NetRatel.Client.Service.RemoteDesktop;
@@ -81,6 +82,12 @@ async Task RunClientAsync(CancellationToken nativeStopping)
             Console.Error.WriteLine("Usage: NetRatel.Client --managed-desktop-account <account name, SID, or --clear>");
             Environment.ExitCode = 2;
         }
+        return;
+    }
+    if (cliArgs.Contains(ComputerUseHost.HelperCommand, StringComparer.OrdinalIgnoreCase))
+    {
+        Environment.ExitCode = cliArgs is [ComputerUseHost.HelperCommand, var pipe]
+            ? await ComputerUseHost.RunHelperAsync(pipe, nativeStopping).ConfigureAwait(false) : 2;
         return;
     }
     if (cliArgs.Length == 2 && cliArgs[0] == RemoteSupportV3Host.HelperCommand)
@@ -397,7 +404,12 @@ async Task RunClientAsync(CancellationToken nativeStopping)
         rootProvider.GetRequiredService<IAgentDeviceKeyStore>(), updateCoordinator,
         message => LogManager.WriteLog($"[Offboarding] {message}"), applicationStopping.Token).ConfigureAwait(false);
     var controlGateway = new AgentControlGatewayClient(gatewayOptions,
-        message => LogManager.WriteLog($"[Gateway] {message}"), offboarding);
+        message => LogManager.WriteLog($"[Gateway] {message}"), offboarding)
+    {
+        // A separate instance and nonce per control stream prevents inheritance
+        // across reconnects, even under the same authenticated presence.
+        BindComputerUse = tenantId => ComputerUseHost.Bind(configuration, IsWindowsServiceMode(cliArgs), tenantId)
+    };
     var gatewayExtensionSupervisor = new GatewayPresenceExtensionSupervisor(
         message => LogManager.WriteLog($"[Gateway] {message}"));
     using var softwareHttp = rootProvider.GetRequiredService<IHttpClientFactory>().CreateClient("AgentAuthApi");
@@ -852,6 +864,7 @@ public sealed class NetRatelWindowsServiceHost : ServiceBase
         RemoteSupportV3Host.SignInHostProbeCommand,
         RemoteSupportV3Host.ManagedDesktopAccountCommand,
         RemoteSupportV3Host.HelperCommand,
+        ComputerUseHost.HelperCommand,
         ClientOffboardingHelper.Command,
         .. RemoteDesktopUserHelperConstants.RetiredCommands
     ];

@@ -4,18 +4,6 @@ using NetRatel.Shared.Contracts.ComputerUse;
 
 namespace NetRatel.API.Services.ComputerUse;
 
-public enum ComputerUseSessionAvailability
-{
-    InventoryStale,
-    SessionUnavailable,
-    Available
-}
-
-public interface IComputerUseSessionInventory
-{
-    ComputerUseSessionAvailability Check(ClientKey client, int windowsSessionId, string userSidHash, DateTimeOffset now);
-}
-
 public interface IComputerUseGateway
 {
     Task<ComputerUseResult> ExecuteAsync(ClientKey client, Guid connectionId, ulong connectionEpoch,
@@ -26,6 +14,11 @@ public interface IComputerUseGateway
 public sealed class ComputerUseGateway(IAgentControlSessionRegistry controls, IClientPresenceRouter presence,
     TimeProvider timeProvider) : IComputerUseGateway
 {
+    internal static bool HasAuthority(ClientPresenceSnapshot snapshot, ClientKey client, DateTimeOffset now) =>
+        snapshot.Client == client && snapshot.IsAuthoritative && snapshot.Status == ClientPresenceStatus.Online &&
+        snapshot.ConnectionEpoch is > 0 && snapshot.ConnectionId is { } id && id != Guid.Empty &&
+        snapshot.AuthenticationExpiresAtUtc > now;
+
     public async Task<ComputerUseResult> ExecuteAsync(ClientKey client, Guid connectionId, ulong connectionEpoch,
         ComputerUseCommand command, CancellationToken cancellationToken)
     {
@@ -34,10 +27,14 @@ public sealed class ComputerUseGateway(IAgentControlSessionRegistry controls, IC
         var now = timeProvider.GetUtcNow();
         if (command.ExpiresAtUtc <= now) return ComputerUseResult.Refused(command, "session_expired");
         var snapshot = await presence.GetSnapshotAsync(client, cancellationToken).ConfigureAwait(false);
-        if (snapshot.Status != ClientPresenceStatus.Online || snapshot.ConnectionId != connectionId ||
+        now = timeProvider.GetUtcNow();
+        if (!HasAuthority(snapshot, client, now) || snapshot.ConnectionId != connectionId ||
             snapshot.ConnectionEpoch != checked((long)connectionEpoch))
             return ComputerUseResult.Refused(command, "presence_changed");
-        var timeout = TimeSpan.FromSeconds(Math.Min(30, (command.ExpiresAtUtc - now).TotalSeconds));
+        if (command.ExpiresAtUtc <= now) return ComputerUseResult.Refused(command, "session_expired");
+        var deadline = command.ExpiresAtUtc < snapshot.AuthenticationExpiresAtUtc!.Value
+            ? command.ExpiresAtUtc : snapshot.AuthenticationExpiresAtUtc.Value;
+        var timeout = TimeSpan.FromSeconds(Math.Min(30, (deadline - now).TotalSeconds));
         try
         {
             return await controls.RequestComputerUseAsync(client, connectionId, connectionEpoch, command,

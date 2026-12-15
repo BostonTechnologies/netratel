@@ -136,7 +136,7 @@ internal sealed class NativeWindowsComputerUseProvider : IComputerUseProvider
     {
         if (bounds.Width > 4096 || bounds.Height > 4096)
             throw new ComputerUseRefusalException("capture_too_large", "The window exceeds the native capture size limit.");
-        using var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
+        using var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
         using (var graphics = Graphics.FromImage(bitmap))
         {
             var dc = graphics.GetHdc();

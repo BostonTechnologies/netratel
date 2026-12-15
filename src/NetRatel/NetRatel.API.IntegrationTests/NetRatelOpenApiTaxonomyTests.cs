@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NetRatel.Application.Operations;
+using NetRatel.API.Services.ComputerUse;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Operations;
 using Xunit;
@@ -45,6 +46,8 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
 
         AssertTaxonomy(document.RootElement, factory.Services);
         AssertAuthorizationInventory(factory.Services, includeDevelopment: false);
+        Assert.IsType<ComputerUseSessionInventory>(factory.Services.GetRequiredService<IComputerUseSessionInventory>());
+        Assert.IsType<ComputerUseGateway>(factory.Services.GetRequiredService<IComputerUseGateway>());
         AssertManagedOperationInventory();
         AssertMcpOperatorOperationInventory();
         var recordedPages = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "authorization-web-pages.tsv"))

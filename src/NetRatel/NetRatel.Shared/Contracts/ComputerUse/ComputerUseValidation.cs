@@ -9,6 +9,11 @@ public static class ComputerUseValidation
     {
         if (command.ContractVersion != ComputerUseContract.Version) return "unsupported_contract";
         if (command.OperationId == Guid.Empty || !ComputerUseOperations.IsKnown(command.Operation)) return "invalid_operation";
+        if (command.Operation == ComputerUseOperations.Discover)
+            return command.Target == new ComputerUseTarget(null) && command.Provider == string.Empty &&
+                command.SessionId == Guid.Empty && command.SessionRevision == 0 && !command.ControlAllowed &&
+                command.Action is null && command.ObservationId is null && !command.IncludeScreenshot && command.Consent is null
+                ? null : "invalid_discovery";
         if (!ComputerUseProviders.IsKnown(command.Provider)) return "unsupported_provider";
         if (command.Target is null || !command.Target.IsSessionTarget) return "invalid_target";
         if (command.Operation is ComputerUseOperations.Capabilities or ComputerUseOperations.ListWindows)
@@ -66,5 +71,23 @@ public static class ComputerUseValidation
         (result.Observation is null || result.Observation.State is { Length: <= ComputerUseContract.MaximumStateLength } &&
             result.Observation.ObservationId is { Length: > 0 and <= 128 } &&
             (result.Observation.Elements is null || result.Observation.Elements.Count <= 512)) &&
-        (result.Windows is null || result.Windows.Count <= 256);
+        (result.Windows is null || command.Operation == ComputerUseOperations.ListWindows &&
+            result.Windows.Count <= 256 && result.Windows.All(window => window is { ProcessId: > 0, WindowId.Length: > 0 and <= 256 } &&
+                !string.IsNullOrWhiteSpace(window.WindowId) && !window.WindowId.Any(char.IsControl))) &&
+        (command.Operation == ComputerUseOperations.Discover
+            ? ValidDiscovery(result)
+            : result.Logons is null);
+
+    private static bool ValidDiscovery(ComputerUseResult result)
+    {
+        if (result.Observation is not null || result.Capabilities is not null || result.Windows is not null || result.MayHaveApplied)
+            return false;
+        if (result.Status != ComputerUseStatuses.Observed)
+            return result.Logons is null && result.Status is ComputerUseStatuses.Refused or ComputerUseStatuses.Unknown
+                or ComputerUseStatuses.Failed or ComputerUseStatuses.Cancelled;
+        return result.Logons is { Count: > 0 and <= ComputerUseContract.MaximumLogons } logons &&
+            logons.All(item => item is { WindowsSessionId: > 0 } && ComputerUseLogon.IsValid(item.LogonReference)) &&
+            logons.DistinctBy(item => item.WindowsSessionId).Count() == logons.Count &&
+            logons.DistinctBy(item => item.LogonReference).Count() == logons.Count;
+    }
 }

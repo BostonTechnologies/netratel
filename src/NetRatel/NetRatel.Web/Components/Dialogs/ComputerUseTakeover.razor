@@ -1,0 +1,76 @@
+@using NetRatel.Shared.Contracts.ComputerUse
+@using NetRatel.Web.Services.RemoteSupport
+@inject RemoteSupportV3ApiService Api
+@implements IDisposable
+
+<div>
+    <MudButton Size="Size.Small" OnClick="CheckAsync" Disabled="@_busy"
+               StartIcon="@Icons.Material.Outlined.Visibility">Check automation</MudButton>
+    <div aria-live="polite">
+        @if (_notice is not null)
+        {
+            <MudText Typo="Typo.body2">@_notice</MudText>
+        }
+        @if (_status?.Session is { } lease)
+        {
+            <MudText Typo="Typo.body2">
+                Computer Use @(lease.ControlAllowed ? "control" : "view") · @lease.Provider · @lease.State
+                · Windows session @lease.Target.WindowsSessionId · PID @lease.Target.ProcessId
+            </MudText>
+            @if (_status.CanControl)
+            {
+                <MudButton Size="Size.Small" Disabled="@(_busy || lease.State != "active")"
+                           OnClick="() => UpdateAsync(lease.SessionId, false)">Pause automation</MudButton>
+                <MudButton Size="Size.Small" Disabled="@_busy" Color="Color.Error"
+                           OnClick="() => UpdateAsync(lease.SessionId, true)">Terminate automation</MudButton>
+            }
+        }
+        else if (_status is not null)
+        {
+            <MudText Typo="Typo.body2">@(_status.Enabled ? "No active Computer Use lease." : "Computer Use is disabled.")</MudText>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int TenantId { get; set; }
+    [Parameter, EditorRequired] public Guid AgentId { get; set; }
+    private readonly CancellationTokenSource _closing = new();
+    private ComputerUseOperatorStatus? _status;
+    private string? _notice;
+    private bool _busy;
+
+    private Task CheckAsync() => UpdateAsync(null, false);
+
+    private async Task UpdateAsync(Guid? session, bool terminate)
+    {
+        if (_busy) return;
+        _busy = true;
+        _notice = null;
+        _status = null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(35));
+        try
+        {
+            if (session is { } id && !await Api.StopAutomationAsync(TenantId, AgentId, id, terminate, deadline.Token))
+                _notice = "The Client did not confirm the request. Use Stop automation on the Windows desktop.";
+            _status = await Api.GetAutomationAsync(TenantId, AgentId, deadline.Token);
+        }
+        catch (RemoteSupportV3ApiException error) when (error.Code == "operator_unauthorized")
+        {
+            _notice = "This request requires separate Computer Use permission.";
+        }
+        catch (Exception error) when (error is HttpRequestException or RemoteSupportV3ApiException or
+            System.Text.Json.JsonException or OperationCanceledException)
+        {
+            _notice = "Automation status unavailable. Use Stop automation on the Windows desktop if needed.";
+        }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        _closing.Cancel();
+        _closing.Dispose();
+    }
+}

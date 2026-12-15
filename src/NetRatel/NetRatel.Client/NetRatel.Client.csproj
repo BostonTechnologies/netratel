@@ -56,10 +56,12 @@
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' == '' Or '$(RuntimeIdentifier)' == 'win-x64'">
     <Compile Remove="Service/RemoteSupport/V3/RemoteSupportV3Host.Unavailable.cs" />
+    <Compile Remove="Service/ComputerUse/ComputerUseHost.Unavailable.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' And '$(RuntimeIdentifier)' != 'win-x64'">
     <Compile Remove="Service/RemoteSupport/V3/**/*.cs" />
+    <Compile Remove="Service/ComputerUse/ComputerUseServiceBridge.cs;Service/ComputerUse/ComputerUseWindowsHelper.cs" />
     <Compile Include="Service/RemoteSupport/V3/RemoteSupportV3Host.Unavailable.cs" />
   </ItemGroup>
 

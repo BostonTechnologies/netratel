@@ -8,7 +8,7 @@ namespace NetRatel.Mcp.Core;
 
 public sealed partial class NetRatelMcpOperationalTools
 {
-    [McpServerTool(UseStructuredContent = true), Description("Inspect exact-target Remote Support V2 presence, capabilities and inventory. Refresh requires an unchanged preview/confirmation; inspect subsequent inventory freshness and sequence to verify completion.")]
+    [McpServerTool(UseStructuredContent = true), Description("Read authorized Client presence. V2 capabilities, inventory and refresh_inventory are retired. For Windows automation use netratel_computer_use discover with separate Computer Use permission.")]
     public Task<NetRatelToolResponse> netratel_remote_support_v2(string operation, JsonElement? request = null,
         bool confirm = false, CancellationToken cancellationToken = default)
     {

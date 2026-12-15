@@ -11,7 +11,7 @@ internal interface IComputerUseProvider : IAsyncDisposable
     Task<ComputerUseResult> ExecuteAsync(ComputerUseCommand command, CancellationToken cancellationToken = default);
 }
 
-internal sealed record ComputerUsePipeRequest(ComputerUseCommand Command, ComputerUseOptions Options);
+internal sealed record ComputerUsePipeRequest(ComputerUseCommand Command, ComputerUseOptions Options, string? LogonSid = null);
 internal static class ComputerUsePipeKinds
 {
     internal const string Request = "computer_use_request";

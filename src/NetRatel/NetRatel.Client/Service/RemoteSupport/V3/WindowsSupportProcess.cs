@@ -37,7 +37,7 @@ internal sealed class WindowsSupportProcess : IDisposable
             PipeOptions.Asynchronous, 4096, 4096, security);
     }
 
-    public static WindowsSupportProcess Launch(string executable, SafeAccessTokenHandle token, string pipeName)
+    public static WindowsSupportProcess Launch(string executable, SafeAccessTokenHandle token, string pipeName, bool computerUse = false)
     {
         var job = CreateJobObject(IntPtr.Zero, null);
         if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -51,7 +51,8 @@ internal sealed class WindowsSupportProcess : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
             var startup = new StartupInfo { Size = (uint)Marshal.SizeOf<StartupInfo>(), Desktop = @"winsta0\default" };
-            var command = new StringBuilder($"\"{executable}\" {RemoteSupportV3Host.HelperCommand} {pipeName}");
+            var entryPoint = computerUse ? ComputerUseHost.HelperCommand : RemoteSupportV3Host.HelperCommand;
+            var command = new StringBuilder($"\"{executable}\" {entryPoint} {pipeName}");
             if (!CreateEnvironmentBlock(out var environment, token, false))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             try

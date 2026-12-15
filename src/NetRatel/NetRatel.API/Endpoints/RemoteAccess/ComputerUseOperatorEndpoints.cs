@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Endpoints.Client;
+using NetRatel.API.Security;
 using NetRatel.API.Services.ComputerUse;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Identity.Authorization;
@@ -17,8 +18,9 @@ public static class ComputerUseOperatorEndpoints
     public static IEndpointRouteBuilder MapComputerUseOperatorEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v2/agents/{tenantId:int}/{agentId:guid}/computer-use")
-            .WithTags("Remote Support Computer Use").RequireAuthorization("RemoteSupportOperator")
+            .WithTags("Remote Support Computer Use").RequireAuthorization("RemoteSupportOperator", "InteractiveAccount")
             .WithMetadata(new RequestSizeLimitAttribute(ComputerUseContract.MaximumRequestBytes));
+        group.AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
         group.MapGet("/session", GetAsync);
         group.MapPost("/session/{sessionId:guid}/pause", (int tenantId, Guid agentId, Guid sessionId,
             ComputerUseControlRequest request, HttpContext http, IEffectiveAccessService access, IComputerUseSessionStore sessions,
@@ -35,6 +37,7 @@ public static class ComputerUseOperatorEndpoints
         IComputerUseSessionStore sessions, IOptionsMonitor<ComputerUseOptions> options, TimeProvider time, CancellationToken ct)
     {
         if (!await access.AuthorizeAsync(http.User, NetRatelPermissions.ComputerUseView, tenantId, ct)) return Results.Forbid();
+        http.Response.Headers.CacheControl = "no-store";
         var lease = await sessions.GetActiveAsync(tenantId, agentId, time.GetUtcNow(), ct);
         var canControl = await access.AuthorizeAsync(http.User, NetRatelPermissions.ComputerUseControl, tenantId, ct);
         return Results.Ok(new { enabled = options.CurrentValue.Enabled, session = lease is null ? null : ComputerUseOperatorService.PublicSession(lease), canControl });

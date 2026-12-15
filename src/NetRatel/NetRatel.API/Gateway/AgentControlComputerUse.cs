@@ -15,7 +15,9 @@ public sealed partial class AgentControlSessionRegistry
     {
         if (!_sessions.TryGetValue(client, out var session) || !session.IsActive ||
             session.ConnectionId != connectionId || session.ConnectionEpoch != connectionEpoch ||
-            !session.Capabilities.Contains(ComputerUseContract.Capability, StringComparer.Ordinal))
+            !session.Capabilities.Contains(ComputerUseContract.Capability, StringComparer.Ordinal) ||
+            ((command.Operation == ComputerUseOperations.Discover || command.Target.IsExactLogon) &&
+                !session.Capabilities.Contains(ComputerUseContract.LogonCapability, StringComparer.Ordinal)))
             throw new AgentControlSessionUnavailableException(client);
 
         var result = await session.RequestComputerUseAsync(command, timeout, cancellationToken).ConfigureAwait(false);

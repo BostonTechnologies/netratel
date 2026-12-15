@@ -51,10 +51,10 @@ internal sealed class ComputerUseInteractiveHost : IAsyncDisposable
         _expiryTask = ExpireLeasesAsync(_lifetime.Token);
     }
 
-    internal static ComputerUseInteractiveHost Create(bool trustedService, Func<bool> manualSupportActive)
+    internal static ComputerUseInteractiveHost Create(bool trustedService, Func<bool> manualSupportActive, IComputerUseDesktop? desktop = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        return new(trustedService, manualSupportActive, new WindowsComputerUseDesktop(), static (provider, options) => provider switch
+        return new(trustedService, manualSupportActive, desktop ?? new WindowsComputerUseDesktop(), static (provider, options) => provider switch
         {
             ComputerUseProviders.CuaDriver => new CuaDriverComputerUseProvider(options),
             ComputerUseProviders.NativeWindows when OperatingSystem.IsWindows() => new NativeWindowsComputerUseProvider(),

@@ -38,6 +38,7 @@ internal sealed partial class RemoteSupportV3Client
             if (!await call.ResponseStream.MoveNext(startup.Token).ConfigureAwait(false) || !call.ResponseStream.Current.Ready)
                 return;
 
+            using var desktop = ComputerUse.DesktopPriority.Installed.BeginManual();
             using var rdp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
             await rdp.ConnectAsync(IPAddress.Loopback, 3389, startup.Token).ConfigureAwait(false);
             await call.RequestStream.WriteAsync(new() { Ready = true }, startup.Token).ConfigureAwait(false);

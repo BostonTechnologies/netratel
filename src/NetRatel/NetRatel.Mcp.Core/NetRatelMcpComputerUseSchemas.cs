@@ -12,6 +12,7 @@ public static partial class NetRatelMcpToolDefinitions
             PositiveIntIdentifier("tenantId", "Exact authorized tenant identifier."),
             Uuid("agentId", "Exact enrolled V2 agent identifier.", true)
         };
+        if (operation == "discover") return RequiredRequest(fields);
         if (operation is "capabilities" or "list_windows" or "preview_open" or "open" or "open_view")
         {
             fields.Add(("target", ComputerUseTargetSchema(operation is "preview_open" or "open" or "open_view"), true));
@@ -44,8 +45,8 @@ public static partial class NetRatelMcpToolDefinitions
     {
         var fields = new List<(string Name, JsonObject Schema, bool Required)>
         {
-            ("windowsSessionId", Integer("windowsSessionId", "Exact positive interactive Windows session ID from current Remote Support inventory.", 1, int.MaxValue).Schema, true),
-            RequiredPatternString("userSidHash", "Exact user-session identity hash from the same current inventory.", "^[^\\u0000-\\u0020\\u007f]{1,128}$", 128)
+            ("windowsSessionId", Integer("windowsSessionId", "Exact positive interactive Windows session ID returned by discover.", 1, int.MaxValue).Schema, true),
+            RequiredPatternString("logonReference", "Exact opaque Computer Use logon reference from discover on this connection.", "^cua2_[A-F0-9]{64}$", 69)
         };
         if (requireWindow)
         {

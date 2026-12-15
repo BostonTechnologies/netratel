@@ -3,6 +3,7 @@ using Grpc.Core;
 using Grpc.Net.Client;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Client.Service.Offboarding;
+using NetRatel.Client.Service.ComputerUse;
 using NetRatel.Shared.Contracts.ComputerUse;
 using System;
 using System.IO;
@@ -23,6 +24,7 @@ public sealed class AgentControlGatewayClient(
     Func<ComputerUseCommand, CancellationToken, Task<ComputerUseResult>>? executeComputerUse = null,
     Func<CancellationToken, Task>? revokeComputerUse = null)
 {
+    internal Func<int, ComputerUseBinding>? BindComputerUse { get; init; }
     private static readonly TimeSpan InitialRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromSeconds(30);
 
@@ -87,13 +89,14 @@ public sealed class AgentControlGatewayClient(
             }
             finally { writerGate.Release(); }
         }
-        var computerUse = new AgentComputerUseDispatcher(executeComputerUse, revokeComputerUse,
+        var binding = BindComputerUse?.Invoke(session.TenantId) ?? new ComputerUseBinding(executeComputerUse, revokeComputerUse);
+        var computerUse = new AgentComputerUseDispatcher(binding.Execute, binding.Revoke,
             WriteResponseAsync, streamLifetime.Cancel, streamLifetime.Token, log);
         try
         {
             var hello = new AgentControlHello { Capabilities = { "ping" } };
             if (offboarding is not null) hello.Capabilities.Add(ClientOffboardingCoordinator.Capability);
-            if (executeComputerUse is not null) hello.Capabilities.Add(ComputerUseContract.Capability);
+            binding.Advertise(hello);
             await call.RequestStream.WriteAsync(new AgentControlFrame
             {
                 ProtocolVersion = options.ProtocolVersion,

@@ -179,6 +179,14 @@ public sealed class ComputerUseSessionStore(OrchestratorDbContext db) : ICompute
             {
                 if (completed) { session.State = "closed"; session.ActiveSlot = null; }
             }
+            else if (result.Code is "session_revoked" or "session_disconnected" or "logon_changed" &&
+                result.Status is ComputerUseStatuses.Refused or ComputerUseStatuses.Completed)
+            {
+                // The verified helper has ended. Never revive that approval or
+                // hold the controller slot until timeout after a local stop.
+                session.State = "closed";
+                session.ActiveSlot = null;
+            }
             else if (operation.Operation == "resume" && completed) session.State = "active";
             if (session.ExpiresAtUtc <= now || session.IdleExpiresAtUtc <= now)
             {

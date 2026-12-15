@@ -14,6 +14,22 @@ public sealed class ComputerUseSessionStoreTests
     private static readonly ComputerUseTarget Target = new(3, "fixture-sid-hash", 500, "window-10");
 
     [Fact]
+    public async Task Confirmed_local_revocation_releases_the_slot_and_preserves_the_terminal_receipt()
+    {
+        await using var db = Db();
+        var store = new ComputerUseSessionStore(db);
+        var request = Create();
+        await OpenAsync(store, request);
+        var observe = Start(request, "observe");
+        Assert.True((await store.BeginAsync(observe, default)).Dispatch);
+        await store.CompleteAsync(observe.OperationId, new(1, observe.OperationId, request.SessionId,
+            ComputerUseStatuses.Refused, "session_revoked"), request.Now.AddSeconds(2), default);
+        Assert.Null(await store.GetActiveAsync(request.TenantId, request.AgentId, request.Now.AddSeconds(3), default));
+        Assert.Equal("session_revoked", (await store.BeginAsync(observe, default)).PreviousResult?.Code);
+        Assert.False((await store.BeginAsync(Start(request, "act"), default)).Dispatch);
+    }
+
+    [Fact]
     public async Task Lease_conflict_and_ownership_are_durable_across_store_instances()
     {
         var options = new DbContextOptionsBuilder<OrchestratorDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;

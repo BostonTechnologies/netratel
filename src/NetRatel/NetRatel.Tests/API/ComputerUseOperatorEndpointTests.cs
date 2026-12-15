@@ -12,6 +12,8 @@ using NetRatel.API.Services.ComputerUse;
 using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Client.Service.Gateway;
+using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.ComputerUse;
@@ -25,18 +27,34 @@ public sealed class ComputerUseOperatorEndpointTests
 {
     private static readonly Guid Agent = Guid.Parse("67adb9f6-b12d-45cd-a3f9-7aa4a0e70442");
     private static readonly Guid Connection = Guid.Parse("23804a3b-9bdd-46e6-9eb9-e6bcb9785611");
-    private static readonly ComputerUseTarget Target = new(3, "fixture-user-hash", 100, "window-100");
+    private static readonly Guid Registration = Guid.NewGuid();
+    private static readonly ComputerUseTarget Desktop = new(3, LogonReference: "cua2_" + new string('A', 64));
+    private static readonly ComputerUseTarget Target = Desktop with { ProcessId = 100, WindowId = "window-100" };
+    private static readonly ComputerUseInventoryScope Scope = new(new(7, Agent), Connection, 2, Registration,
+        new("operator@example.test", "fixture-client", "fixture-mcp", "https://mcp.example.test/mcp", "dev"));
     private const string View = "netratel.mcp.cua.view";
     private const string Control = "netratel.mcp.cua.control";
+
+    [Fact]
+    public async Task Only_the_exact_authenticated_authoritative_presence_can_own_the_dispatch()
+    {
+        var snapshot = await new Presence().GetSnapshotAsync(Scope.Client, default);
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(ComputerUseGateway.HasAuthority(snapshot, Scope.Client, now));
+        Assert.False(ComputerUseGateway.HasAuthority(snapshot, new(8, Agent), now));
+        Assert.False(ComputerUseGateway.HasAuthority(snapshot with { IsAuthoritative = false }, Scope.Client, now));
+        Assert.False(ComputerUseGateway.HasAuthority(snapshot with { AuthenticationExpiresAtUtc = now }, Scope.Client, now));
+        Assert.False(ComputerUseGateway.HasAuthority(snapshot with { ConnectionId = null }, Scope.Client, now));
+    }
 
     [Fact]
     public async Task Default_disabled_and_mismatched_delegation_have_durable_refusals_without_dispatch()
     {
         await using var fixture = new Fixture(enabled: false);
-        var disabled = await fixture.Service.ReadTargetAsync(7, Agent, "capabilities", new(Target, "cua_driver"), Context("capabilities"), default);
+        var disabled = await fixture.Service.ReadTargetAsync(7, Agent, "capabilities", new(Desktop, "cua_driver"), Context("capabilities"), default);
         Status(disabled).Should().Be(503);
         var wrongTenant = Context("capabilities", tenantId: 8);
-        Status(await fixture.Service.ReadTargetAsync(7, Agent, "capabilities", new(Target, "cua_driver"), wrongTenant, default)).Should().Be(401);
+        Status(await fixture.Service.ReadTargetAsync(7, Agent, "capabilities", new(Desktop, "cua_driver"), wrongTenant, default)).Should().Be(401);
         fixture.Gateway.Commands.Should().BeEmpty();
         (await fixture.Db.ComputerUseAudits.Select(row => row.Code).ToArrayAsync()).Should().BeEquivalentTo("computer_use_disabled", "delegated_identity_invalid");
     }
@@ -45,7 +63,7 @@ public sealed class ComputerUseOperatorEndpointTests
     public async Task Cross_tenant_policy_denial_and_terminal_only_scope_do_not_grant_desktop_access()
     {
         await using var fixture = new Fixture();
-        var crossTenant = await fixture.Service.ReadTargetAsync(8, Agent, "capabilities", new(Target, "cua_driver"), Context("capabilities", tenantId: 8), default);
+        var crossTenant = await fixture.Service.ReadTargetAsync(8, Agent, "capabilities", new(Desktop, "cua_driver"), Context("capabilities", tenantId: 8), default);
         Status(crossTenant).Should().Be(403);
         var terminalScope = Context("open_view", scopes: ["netratel.mcp.execute"]);
         var open = await fixture.Service.OpenViewAsync(7, Agent, new(Target, "cua_driver", new string('k', 32)), terminalScope, default);
@@ -58,10 +76,10 @@ public sealed class ComputerUseOperatorEndpointTests
     public async Task Exact_interactive_identity_and_fresh_inventory_are_required_before_provider_dispatch()
     {
         await using var fixture = new Fixture();
-        var result = await fixture.Service.ReadTargetAsync(7, Agent, "list_windows", new(Target with { WindowsSessionId = 4 }, "cua_driver"), Context("list_windows"), default);
+        var result = await fixture.Service.ReadTargetAsync(7, Agent, "list_windows", new(Desktop with { WindowsSessionId = 4 }, "cua_driver"), Context("list_windows"), default);
         Status(result).Should().Be(409);
-        fixture.Preparation.Stale = true;
-        result = await fixture.Service.ReadTargetAsync(7, Agent, "list_windows", new(Target, "cua_driver"), Context("list_windows"), default);
+        fixture.Clock.Advance(TimeSpan.FromSeconds(90));
+        result = await fixture.Service.ReadTargetAsync(7, Agent, "list_windows", new(Desktop, "cua_driver"), Context("list_windows"), default);
         Status(result).Should().Be(409);
         fixture.Gateway.Commands.Should().BeEmpty();
         (await fixture.Db.ComputerUseAudits.Select(row => row.Code).ToArrayAsync()).Should().BeEquivalentTo("computer_use_session_unavailable", "computer_use_inventory_stale");
@@ -71,7 +89,7 @@ public sealed class ComputerUseOperatorEndpointTests
     public async Task Missing_independent_inventory_reports_provider_unavailable_without_dispatch()
     {
         await using var fixture = new Fixture(hasInventory: false);
-        var result = await fixture.Service.ReadTargetAsync(7, Agent, "list_windows", new(Target, "cua_driver"),
+        var result = await fixture.Service.ReadTargetAsync(7, Agent, "list_windows", new(Desktop, "cua_driver"),
             Context("list_windows"), default);
         Status(result).Should().Be(503);
         fixture.Gateway.Commands.Should().BeEmpty();
@@ -130,6 +148,87 @@ public sealed class ComputerUseOperatorEndpointTests
         fixture.Gateway.Commands.Should().ContainSingle();
     }
 
+    [Fact]
+    public async Task Discovery_requires_the_owner_stream_and_returns_only_logons_observed_on_that_registration()
+    {
+        await using var fixture = new Fixture();
+        var registry = new AgentControlSessionRegistry(TimeProvider.System);
+        var gateway = new ComputerUseGateway(registry, new Presence(), TimeProvider.System);
+        using var inventory = new ComputerUseSessionInventory(TimeProvider.System);
+        var service = new ComputerUseOperatorService(new Admission(), new Confirmations(), new ComputerUseSessionStore(fixture.Db),
+            gateway, new Presence(), registry, new Environment(), TimeProvider.System, new Options(true), inventory);
+
+        Status(await service.DiscoverAsync(7, Agent, Context("discover"), default)).Should().Be(503);
+        using var retired = registry.Register(Scope.Client, Connection, 2, provisional: true);
+        retired.SetCapabilities([ComputerUseContract.Capability]);
+        Assert.True(retired.Activate());
+        Status(await service.DiscoverAsync(7, Agent, Context("discover"), default)).Should().Be(503);
+        Assert.False(retired.Reader.TryRead(out _));
+        (await fixture.Db.ComputerUseAudits.Select(row => row.Code).ToArrayAsync()).Should().BeEquivalentTo(
+            "computer_use_gateway_owner_unavailable", "computer_use_upgrade_required");
+
+        using var admitted = registry.Register(Scope.Client, Connection, 2, provisional: true);
+        var hello = new AgentControlHello();
+        var binding = new NetRatel.Client.Service.ComputerUse.ComputerUseBinding((command, _) =>
+        {
+            Assert.Equal("discover", command.Operation);
+            Assert.Null(command.Target.WindowsSessionId);
+            Assert.False(command.ControlAllowed);
+            return Task.FromResult(new ComputerUseResult(1, command.OperationId, Guid.Empty,
+                ComputerUseStatuses.Observed, Logons: [new(3, Target.LogonReference!)]));
+        }, _ => Task.CompletedTask);
+        binding.Advertise(hello);
+        admitted.SetCapabilities(hello.Capabilities);
+        Assert.True(admitted.Activate());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var dispatcher = new AgentComputerUseDispatcher(binding.Execute, binding.Revoke,
+            (frame, _) =>
+            {
+                Assert.True(admitted.TryCompleteComputerUse(frame.ComputerUseCompletion));
+                return Task.CompletedTask;
+            }, deadline.Cancel, deadline.Token);
+        var refused = await service.DiscoverAsync(7, Agent, Context("discover", scopes: [Control]), deadline.Token);
+        Assert.Equal(403, Status(refused));
+        Assert.False(admitted.Reader.TryRead(out _));
+
+        await using var identity = new McpFileDelegationPermissionTests.Scenario();
+        await identity.GrantAsync(NetRatelPermissions.RemoteSupport, 7);
+        var missingView = await identity.InvokeAsync("discover", tool: "netratel_computer_use", agent: Agent, instance: "dev");
+        Assert.Equal(403, missingView.Status);
+        Assert.False(admitted.Reader.TryRead(out _));
+        var view = await identity.GrantAsync(NetRatelPermissions.ComputerUseView, 7);
+        IResult? discovery = null;
+        var pending = identity.InvokeAsync("discover", tool: "netratel_computer_use", agent: Agent, instance: "dev",
+            admitted: async http => { discovery = await service.DiscoverAsync(7, Agent, http, deadline.Token); });
+        dispatcher.Dispatch((await admitted.Reader.ReadAsync(deadline.Token)).ComputerUseDispatch);
+        Assert.True((await pending).Entered);
+        Assert.NotNull(discovery);
+        var response = Json(discovery);
+        identity.Db.PrincipalRoleAssignments.Remove(view);
+        await identity.Db.SaveChangesAsync();
+        var revoked = await identity.InvokeAsync("discover", tool: "netratel_computer_use", agent: Agent, instance: "dev");
+        Assert.Equal(403, revoked.Status);
+        Assert.False(admitted.Reader.TryRead(out _));
+        var session = response.GetProperty("result").GetProperty("logons")[0];
+        Assert.Equal(3, session.GetProperty("windowsSessionId").GetInt32());
+        Assert.Equal(Target.LogonReference, Text(session, "logonReference"));
+        Assert.False(session.TryGetProperty("userSidHash", out _));
+        var scope = Scope with
+        {
+            RegistrationId = admitted.RegistrationId,
+            Owner = new("external-operator", "oauth-client", "netratel-mcp-http", McpFileDelegationPermissionTests.Scenario.Resource, "dev")
+        };
+        Assert.Null(inventory.Check(scope, Desktop, "cua_driver", false));
+        Assert.Equal("computer_use_inventory_stale", inventory.Check(scope with { RegistrationId = Registration }, Desktop, "cua_driver", false));
+        Assert.Equal("computer_use_inventory_stale", inventory.Check(scope with { Owner = scope.Owner with { Subject = "another" } },
+            Desktop, "cua_driver", false));
+        Assert.Equal("computer_use_discovery_required", inventory.Check(scope, new(3, "legacy-user-hash"), "cua_driver", false));
+        Assert.Equal("computer_use_window_discovery_required", inventory.Check(scope, Target, "cua_driver", false));
+        inventory.RecordWindows(scope, Desktop, "native_windows", [new(100, "window-100", "Synthetic fixture")]);
+        Assert.Equal("computer_use_window_discovery_required", inventory.Check(scope, Target, "cua_driver", false));
+        Assert.Null(inventory.Check(scope, Target, "native_windows", false));
+    }
+
     private static HttpContext Context(string operation, int tenantId = 7, string subject = "operator@example.test", string[]? scopes = null)
     {
         var http = new DefaultHttpContext();
@@ -147,11 +246,23 @@ public sealed class ComputerUseOperatorEndpointTests
     {
         public OrchestratorDbContext Db { get; } = new(new DbContextOptionsBuilder<OrchestratorDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         public RecordingGateway Gateway { get; } = new();
-        public Preparation Preparation { get; } = new();
+        public TestTime Clock { get; } = new();
+        private ComputerUseSessionInventory? _inventory;
+        private ComputerUseSessionInventory Inventory()
+        {
+            _inventory = new(Clock);
+            _inventory.RecordLogons(Scope, [new(3, Target.LogonReference!)]);
+            _inventory.RecordWindows(Scope, Desktop, "cua_driver", [new(100, "window-100", "Synthetic fixture")]);
+            return _inventory;
+        }
         private ComputerUseOperatorService? _service;
         public ComputerUseOperatorService Service => _service ??= new(new Admission(), new Confirmations(), new ComputerUseSessionStore(Db), Gateway,
-            new Presence(), new Controls(), new Environment(), TimeProvider.System, new Options(enabled), hasInventory ? Preparation : null);
-        public ValueTask DisposeAsync() => Db.DisposeAsync();
+            new Presence(), new Controls(), new Environment(), Clock, new Options(enabled), hasInventory ? Inventory() : null);
+        public ValueTask DisposeAsync()
+        {
+            _inventory?.Dispose();
+            return Db.DisposeAsync();
+        }
     }
     private sealed class Options(bool enabled) : IOptionsMonitor<ComputerUseOptions>
     {
@@ -227,7 +338,7 @@ public sealed class ComputerUseOperatorEndpointTests
     }
     private sealed class Controls : IAgentControlSessionRegistry
     {
-        public AgentControlAvailability? GetAvailability(ClientKey client) => new(Connection, 2, [ComputerUseContract.Capability]);
+        public AgentControlAvailability? GetAvailability(ClientKey client) => new(Connection, 2, [ComputerUseContract.Capability, ComputerUseContract.LogonCapability], Registration);
         public bool IsAvailable(ClientKey client) => true;
         public bool TryGetLatestPing(ClientKey client, out AgentControlPingResult result) { result = null!; return false; }
         public AgentControlSessionRegistration Register(ClientKey client, Guid connectionId, ulong connectionEpoch, bool provisional = false) => throw new NotSupportedException();
@@ -235,21 +346,16 @@ public sealed class ComputerUseOperatorEndpointTests
     }
     private sealed class Presence : IClientPresenceRouter
     {
-        public Task<ClientPresenceSnapshot> GetSnapshotAsync(ClientKey client, CancellationToken ct) => Task.FromResult(new ClientPresenceSnapshot(client, ClientPresenceStatus.Online, 2, Connection, 1, DateTimeOffset.UtcNow, "fixture", [ComputerUseContract.Capability], null, "fixture", true));
+        public Task<ClientPresenceSnapshot> GetSnapshotAsync(ClientKey client, CancellationToken ct) => Task.FromResult(new ClientPresenceSnapshot(client, ClientPresenceStatus.Online, 2, Connection, 1, DateTimeOffset.UtcNow, "fixture", [ComputerUseContract.Capability], null, "fixture", true, AuthenticationExpiresAtUtc: DateTimeOffset.UtcNow.AddMinutes(10)));
         public Task<GatewayPresenceSessionStarted> StartSessionAsync(StartGatewayPresenceSession message, CancellationToken ct) => throw new NotSupportedException();
         public Task<PresenceMessageResult> RecordHeartbeatAsync(RecordGatewayHeartbeat message, CancellationToken ct) => throw new NotSupportedException();
         public Task<PresenceMessageResult> EndSessionAsync(EndGatewayPresenceSession message, CancellationToken ct) => throw new NotSupportedException();
         public Task<ClientPresenceRouteStatus> ProbeAsync(CancellationToken ct) => throw new NotSupportedException();
     }
-    private sealed class Preparation : IComputerUseSessionInventory
+    private sealed class TestTime : TimeProvider
     {
-        public bool Stale { get; set; }
-
-        public ComputerUseSessionAvailability Check(ClientKey client, int windowsSessionId, string userSidHash, DateTimeOffset now)
-        {
-            if (Stale) return ComputerUseSessionAvailability.InventoryStale;
-            return windowsSessionId == Target.WindowsSessionId && userSidHash == Target.UserSidHash
-                ? ComputerUseSessionAvailability.Available : ComputerUseSessionAvailability.SessionUnavailable;
-        }
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
     }
 }

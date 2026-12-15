@@ -305,6 +305,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
             request.ConsentTimeoutSeconds > request.LifetimeSeconds)
             return (RemoteSupportV3AgentStage.TargetUnavailable, new(RemoteSupportV3ViewEndReason.HelperUnavailable));
 
+        using var desktop = ComputerUse.DesktopPriority.Installed.BeginManual();
         var requestStarted = Stopwatch.GetTimestamp();
         view.SetDeadline(TimeSpan.FromSeconds(request.LifetimeSeconds));
         using var consent = CancellationTokenSource.CreateLinkedTokenSource(ct);

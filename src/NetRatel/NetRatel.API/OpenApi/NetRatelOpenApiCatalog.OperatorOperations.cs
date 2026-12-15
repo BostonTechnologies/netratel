@@ -148,6 +148,8 @@ public static partial class NetRatelOpenApiCatalog
         ]),
         new(Tag.OperatorRemoteOperations, "/api/v2/mcp/operator/agents/{tenantId:int}/{agentId:guid}/computer-use",
         [
+                new("GET", "/inventory", "Discover interactive Windows sessions through MCP",
+                    "Returns expiring Computer Use logon references for the exact tenant and enrolled Client on its gateway owner. Requires delegated Computer Use view and remote support access. No desktop content or input authority is returned."),
                 new("POST", "/capabilities", "Read computer use capabilities through MCP",
                     "Returns supported computer use capabilities under the delegated Client scope."),
                 new("POST", "/windows", "List computer use windows through MCP",

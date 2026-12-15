@@ -1,151 +1,298 @@
 using System;
-using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Runtime.Versioning;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using NetRatel.Client.Service.RemoteDesktop;
+using Microsoft.Win32.SafeHandles;
+using NetRatel.AgentGateway.Contracts.V1;
+using NetRatel.Client.Service.RemoteSupport.V3;
+using NetRatel.Client.Service.Updates;
 using NetRatel.Shared.Contracts.ComputerUse;
 
 namespace NetRatel.Client.Service.ComputerUse;
 
-/// <summary>Routes only to an existing, OS-verified interactive helper; never executes GUI work in Session 0.</summary>
-internal sealed class ComputerUseServiceBridge(
-    Func<RemoteDesktopUserHelperPipeHost?> getPipeHost,
-    ComputerUseOptions options) : IAsyncDisposable
+internal static partial class ComputerUseHost
 {
-    private readonly object _sync = new();
-    private readonly ConcurrentDictionary<Guid, PendingOperation> _pending = [];
-    private readonly ConcurrentDictionary<Guid, ConnectedUserHelper> _usedHelpers = [];
-    private readonly ConcurrentDictionary<Guid, (ConnectedUserHelper Helper, TaskCompletionSource<bool> Completion)> _revocations = [];
-    private RemoteDesktopUserHelperPipeHost? _host;
-    private bool _disposed;
-
-    internal async Task<ComputerUseResult> ExecuteAsync(ComputerUseCommand command, CancellationToken cancellationToken = default)
+    [SupportedOSPlatform("windows")]
+    private static ComputerUseBinding BindInstalled(ComputerUseOptions settings, int tenantId)
     {
-        if (_disposed) return ComputerUseResult.Refused(command, "client_stopping");
-        if (!options.Enabled) return ComputerUseResult.Refused(command, "feature_disabled");
-        if (!OperatingSystem.IsWindows()) return ComputerUseResult.Refused(command, "unsupported_platform");
-        if (ComputerUseValidation.ValidateCommand(command) is { } invalid) return ComputerUseResult.Refused(command, invalid);
-        if (command.ExpiresAtUtc <= DateTimeOffset.UtcNow) return ComputerUseResult.Refused(command, "lease_expired");
-        ConnectedUserHelper? helper;
-        lock (_sync)
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!identity.IsSystem || tenantId <= 0 || RemoteSupportV3Host.GetWindowsInstallationBlocker(out _) is not null)
+            return new(null, null, ComputerUseContract.Unsupported);
+        using var image = WindowsSupportPackage.OpenVerified(Environment.ProcessPath, out _);
+        if (image is null || !WindowsSupportPackage.AllowDesktopExecution(image))
+            return new(null, null, ComputerUseContract.HelperUnavailable);
+
+        var bridge = new ComputerUseServiceBridge(settings, tenantId);
+        return new(bridge.ExecuteAsync, bridge.RevokeAsync);
+    }
+
+    internal static Task<int> RunHelperAsync(string name, CancellationToken token) => OperatingSystem.IsWindows()
+        ? ComputerUseWindowsHelper.RunAsync(name, token) : Task.FromResult(2);
+}
+
+/// <summary>
+/// One bridge per admitted control stream, with a private inventory nonce.
+/// The service only validates the logon and supervises the user process.
+/// All desktop operations and consent occur in that interactive process.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class ComputerUseServiceBridge(ComputerUseOptions settings, int tenantId)
+{
+    private readonly WindowsSupportTarget _targets = new();
+    private readonly object _gate = new();
+    private ComputerUseCommand? _pending;
+    private CancellationTokenSource? _interrupt;
+    private volatile Helper? _active;
+    private volatile bool _closed;
+
+    internal Task<ComputerUseResult> ExecuteAsync(ComputerUseCommand command, CancellationToken token)
+    {
+        if (ComputerUseValidation.ValidateCommand(command) is { } failure)
+            return Task.FromResult(ComputerUseResult.Refused(command, failure));
+        lock (_gate)
         {
-            var host = getPipeHost();
-            if (host is null) return ComputerUseResult.Refused(command, "helper_unavailable");
-            if (!ReferenceEquals(host, _host))
+            if (_closed || !settings.Enabled)
+                return Task.FromResult(ComputerUseResult.Refused(command, "computer_use_disabled"));
+            if (command.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+                return Task.FromResult(ComputerUseResult.Refused(command, "lease_expired"));
+            if (_pending is { } current)
             {
-                if (_host is not null) { _host.HelperMessageReceived -= Receive; _host.HelperDisconnected -= Disconnected; }
-                _host = host;
-                _host.HelperMessageReceived += Receive;
-                _host.HelperDisconnected += Disconnected;
+                // Fence a pending launch as well as an in-flight provider call.
+                if (command.Operation is ComputerUseOperations.Close or ComputerUseOperations.Pause &&
+                    current.SessionId == command.SessionId && current.SessionRevision < command.SessionRevision &&
+                    current.Target == command.Target && current.Consent == command.Consent && current.Provider == command.Provider)
+                {
+                    _interrupt?.Cancel();
+                    if (_active is { } helper && helper.Matches(command)) helper.Dispose();
+                    return Task.FromResult(Closed(command));
+                }
+                return Task.FromResult(ComputerUseResult.Refused(command, "agent_busy"));
             }
-            helper = host.GetConnectedHelper(command.Target.WindowsSessionId);
+            _pending = command;
+            _interrupt = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var cancellation = _interrupt.Token;
+            // Keep synchronous package checks and WTS calls off the gateway receive loop.
+            return Task.Run(() => DispatchAsync(command, cancellation));
         }
-        if (helper is null) return ComputerUseResult.Refused(command, "helper_unavailable", "The exact user-session helper is not connected.");
-        if (!helper.ComputerUseAuthenticated) return ComputerUseResult.Refused(command, "helper_not_authenticated");
-        var payload = JsonSerializer.Serialize(new ComputerUsePipeRequest(command, options), ComputerUseContract.JsonOptions);
-        if (System.Text.Encoding.UTF8.GetByteCount(payload) > ComputerUseContract.MaximumRequestBytes)
-            return ComputerUseResult.Refused(command, "request_too_large");
-        var completion = new TaskCompletionSource<ComputerUseResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pending = new PendingOperation(helper, command, completion);
-        if (!_pending.TryAdd(command.OperationId, pending)) return ComputerUseResult.Refused(command, "operation_in_progress");
-        _usedHelpers[helper.RouteId] = helper;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(options.OperationTimeout + TimeSpan.FromSeconds(5));
+    }
+
+    internal Task RevokeAsync(CancellationToken token)
+    {
+        lock (_gate)
+        {
+            _closed = true;
+            _interrupt?.Cancel();
+            _active?.Dispose();
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task<ComputerUseResult> DispatchAsync(ComputerUseCommand command, CancellationToken token)
+    {
         try
         {
-            helper.Send(new RemoteDesktopPipeMessage(ComputerUsePipeKinds.Request, payload, command.OperationId.ToString("D")), ComputerUseContract.JsonOptions);
-            return await completion.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (_closed) return ComputerUseResult.Refused(command, "session_revoked");
+            if (command.Operation == ComputerUseOperations.Discover) return Discover(command);
+            if (!command.Target.IsExactLogon || command.Consent is not { } consent || consent.TenantId != tenantId)
+                return ComputerUseResult.Refused(command, "computer_use_discovery_required");
+            return await ExchangeAsync(command, token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
+            Win32Exception or System.Security.SecurityException or JsonException or TimeoutException)
         {
-            TrySend(helper, new RemoteDesktopPipeMessage(ComputerUsePipeKinds.Cancel, null, command.OperationId.ToString("D")));
-            return new(ComputerUseContract.Version, command.OperationId, command.SessionId, ComputerUseStatuses.Cancelled,
-                "helper_operation_cancelled", Provider: command.Provider, MayHaveApplied: command.Operation == ComputerUseOperations.Act);
-        }
-        catch (IOException)
-        {
+            ComputerUseDiagnostics.Record("computer_use_helper_unavailable", error);
             return new(ComputerUseContract.Version, command.OperationId, command.SessionId, ComputerUseStatuses.Unknown,
-                "helper_disconnected", Provider: command.Provider, MayHaveApplied: command.Operation == ComputerUseOperations.Act);
+                "computer_use_helper_unavailable", Provider: command.Provider, MayHaveApplied: command.Operation == ComputerUseOperations.Act);
         }
-        finally { _pending.TryRemove(command.OperationId, out _); }
+        finally
+        {
+            lock (_gate)
+            {
+                _pending = null;
+                _interrupt?.Dispose();
+                _interrupt = null;
+            }
+        }
     }
 
-    private void Receive(ConnectedUserHelper helper, RemoteDesktopPipeMessage message)
+    private ComputerUseResult Discover(ComputerUseCommand command)
     {
-        if (!Guid.TryParse(message.StreamId, out var operationId)) return;
-        if (message.Kind == ComputerUsePipeKinds.Revoked && _revocations.TryGetValue(operationId, out var revocation) && revocation.Helper.RouteId == helper.RouteId)
+        var logons = _targets.Enumerate().Take(ComputerUseContract.MaximumLogons)
+            .Select(item => new ComputerUseLogon(item.SessionId, "cua2_" + item.LogonFingerprint)).ToArray();
+        return logons.Length == 0 ? ComputerUseResult.Refused(command, "no_interactive_logon") :
+            new(ComputerUseContract.Version, command.OperationId, Guid.Empty, ComputerUseStatuses.Observed,
+                "logons_discovered", Logons: logons);
+    }
+
+    private async Task<ComputerUseResult> ExchangeAsync(ComputerUseCommand command, CancellationToken token)
+    {
+        var starting = command.Operation is ComputerUseOperations.Open or ComputerUseOperations.Capabilities or ComputerUseOperations.ListWindows;
+        var helper = _active;
+        if (helper is { Stopped: true }) helper = null;
+        if (helper is not null && (starting || !helper.Matches(command)))
+            return ComputerUseResult.Refused(command, "controller_conflict");
+        if (helper is null && !starting)
+            return command.Operation == ComputerUseOperations.Close ? Closed(command) :
+                ComputerUseResult.Refused(command, "session_revoked");
+
+        var target = new RemoteSupportV3WindowsTarget
         {
-            revocation.Completion.TrySetResult(true);
-            return;
-        }
-        if (message.Kind != ComputerUsePipeKinds.Result || !_pending.TryGetValue(operationId, out var pending) || pending.Helper.RouteId != helper.RouteId ||
-            string.IsNullOrEmpty(message.PayloadJson) || message.PayloadJson.Length > ComputerUseContract.MaximumResponseBytes)
-            return;
+            SessionId = command.Target.WindowsSessionId!.Value,
+            LogonFingerprint = command.Target.LogonReference![5..]
+        };
+        var keep = false;
         try
         {
-            var result = JsonSerializer.Deserialize<ComputerUseResult>(message.PayloadJson, ComputerUseContract.JsonOptions);
-            if (result is not null && ComputerUseValidation.IsMatchingResult(pending.Command, result)) pending.Completion.TrySetResult(result);
+            using var userToken = _targets.OpenMatchingToken(target, out var logonSid, out var changed);
+            if (userToken is null || logonSid is null)
+                return ComputerUseResult.Refused(command, changed ? "logon_changed" : "session_disconnected");
+
+            if (helper is null)
+            {
+                if (command.Provider == ComputerUseProviders.NativeWindows && !settings.EnableNativeProvider)
+                    return ComputerUseResult.Refused(command, "provider_disabled");
+                if (command.Provider == ComputerUseProviders.CuaDriver && CheckDriverPath(settings.CuaDriverPath) is { } driverError)
+                    return ComputerUseResult.Refused(command, driverError);
+                using var image = WindowsSupportPackage.OpenVerified(Environment.ProcessPath, out _);
+                if (image is null) return ComputerUseResult.Refused(command, "helper_integrity_failed");
+                helper = new Helper(command);
+                _active = helper;
+                token.ThrowIfCancellationRequested();
+                if (_closed || !helper.Start(image.Name, userToken, logonSid))
+                    return ComputerUseResult.Refused(command, "manual_support_active");
+                using var startup = CancellationTokenSource.CreateLinkedTokenSource(token);
+                startup.CancelAfter(TimeSpan.FromSeconds(8));
+                if (!await helper.AuthenticateAsync(target.SessionId, startup.Token).ConfigureAwait(false))
+                    return ComputerUseResult.Refused(command, "helper_not_authenticated");
+            }
+            token.ThrowIfCancellationRequested();
+            if (_closed || helper.Stopped) return ComputerUseResult.Refused(command, "session_revoked");
+            using var current = _targets.OpenMatchingToken(target, out var currentSid);
+            if (current is null || currentSid is null || !logonSid.Equals(currentSid)) return ComputerUseResult.Refused(command, "logon_changed");
+
+            var result = await helper.SendAsync(new(command, settings, logonSid.Value), token).ConfigureAwait(false);
+            if (!ComputerUseValidation.IsMatchingResult(command, result))
+                return new(ComputerUseContract.Version, command.OperationId, command.SessionId,
+                    ComputerUseStatuses.Unknown, "invalid_helper_result", Provider: command.Provider,
+                    MayHaveApplied: command.Operation == ComputerUseOperations.Act);
+
+            keep = command.SessionId != Guid.Empty && command.Operation != ComputerUseOperations.Close &&
+                result.Status is not (ComputerUseStatuses.Failed or ComputerUseStatuses.Cancelled or ComputerUseStatuses.Unknown) &&
+                (result.Status != ComputerUseStatuses.Refused || command.Operation == ComputerUseOperations.Act &&
+                    result.Code is "stale_observation" or "stale_element" or "unsupported_action" or "user_interference");
+            return result;
         }
-        catch (JsonException exception) { ComputerUseDiagnostics.Record("invalid_helper_result", exception); }
-    }
-
-    private void Disconnected(ConnectedUserHelper helper)
-    {
-        _usedHelpers.TryRemove(helper.RouteId, out _);
-        foreach (var item in _pending.Values)
-            if (item.Helper.RouteId == helper.RouteId)
-                item.Completion.TrySetResult(new(ComputerUseContract.Version, item.Command.OperationId, item.Command.SessionId,
-                    ComputerUseStatuses.Unknown, "helper_disconnected", Provider: item.Command.Provider,
-                    MayHaveApplied: item.Command.Operation == ComputerUseOperations.Act));
-        foreach (var item in _revocations.Values)
-            if (item.Helper.RouteId == helper.RouteId) item.Completion.TrySetResult(false);
-    }
-
-    internal async Task RevokeAllAsync(CancellationToken cancellationToken = default)
-    {
-        foreach (var helper in _usedHelpers.Values)
+        finally
         {
-            var id = Guid.NewGuid();
-            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _revocations[id] = (helper, completion);
+            if (!keep)
+            {
+                helper?.Dispose();
+                _active = null;
+            }
+        }
+    }
+
+    private static string? CheckDriverPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "driver_not_installed";
+        if (!Path.IsPathFullyQualified(path) || path.Length < 3 || path[1] != ':' ||
+            path.AsSpan(2).Contains(':') || !char.IsAsciiLetter(path[0]) ||
+            new DriveInfo(path[..3]).DriveType != DriveType.Fixed) return "driver_path_unsafe";
+        if (!File.Exists(path)) return "driver_not_installed";
+        // Check the ACL as SYSTEM. The user process pins the digest and holds
+        // the verified executable open without write or delete sharing.
+        return ProtectedUpdateState.IsProtectedFile(path, protectContainingDirectory: true) ? null : "driver_path_unsafe";
+    }
+
+    private static ComputerUseResult Closed(ComputerUseCommand command) =>
+        new(ComputerUseContract.Version, command.OperationId, command.SessionId, ComputerUseStatuses.Completed,
+            "session_revoked", Provider: command.Provider);
+
+    private sealed class Helper(ComputerUseCommand first) : IDisposable
+    {
+        private readonly object _gate = new();
+        private WindowsSupportProcess? _process;
+        private NamedPipeServerStream? _pipe;
+        private IDisposable? _reservation;
+        private volatile bool _stopped;
+        private bool _reading;
+        private bool _exited;
+        public bool Stopped => _stopped;
+
+        public bool Matches(ComputerUseCommand command) =>
+            command.SessionId == first.SessionId && command.Target == first.Target && command.Provider == first.Provider &&
+            command.ControlAllowed == first.ControlAllowed && command.Consent == first.Consent;
+
+        public bool Start(string executable, SafeAccessTokenHandle token, SecurityIdentifier logonSid)
+        {
+            lock (_gate)
+            {
+                if (_stopped) return false;
+                _reservation = DesktopPriority.Installed.TryBeginAutomation(Dispose);
+                if (_reservation is null) return false;
+                var name = ComputerUseWindowsHelper.PipePrefix + Guid.NewGuid().ToString("N");
+                _pipe = WindowsSupportProcess.CreatePipe(name, logonSid);
+                _process = WindowsSupportProcess.Launch(executable, token, name, computerUse: true);
+                _process.Process.Exited += (_, _) =>
+                {
+                    lock (_gate)
+                    {
+                        // A short-lived helper may have already written a final reply.
+                        _exited = true;
+                        if (!_reading) Dispose();
+                    }
+                };
+                _process.Process.EnableRaisingEvents = true;
+                return !_stopped;
+            }
+        }
+
+        public async Task<bool> AuthenticateAsync(int sessionId, CancellationToken ct)
+        {
+            var pipe = _pipe!;
+            await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+            lock (_gate) return !_stopped && _process!.IsExpectedPeer(pipe, sessionId);
+        }
+
+        public async Task<ComputerUseResult> SendAsync(ComputerUsePipeRequest request, CancellationToken ct)
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_stopped, this);
+                _reading = true;
+            }
             try
             {
-                TrySend(helper, new RemoteDesktopPipeMessage(ComputerUsePipeKinds.Revoke, null, id.ToString("D")));
-                await completion.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+                await ComputerUsePipe.WriteAsync(_pipe!, request, ComputerUseContract.MaximumRequestBytes, ct).ConfigureAwait(false);
+                return await ComputerUsePipe.ReadAsync<ComputerUseResult>(_pipe!, ComputerUseContract.MaximumResponseBytes, ct).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is TimeoutException or OperationCanceledException)
+            finally
             {
-                helper.Disconnect("computer_use_revoke_timeout");
+                lock (_gate)
+                {
+                    _reading = false;
+                    if (_exited) Dispose();
+                }
             }
-            finally { _revocations.TryRemove(id, out _); _usedHelpers.TryRemove(helper.RouteId, out _); }
         }
-    }
 
-    private static void TrySend(ConnectedUserHelper helper, RemoteDesktopPipeMessage message)
-    {
-        try { helper.Send(message, ComputerUseContract.JsonOptions); }
-        catch (Exception exception) when (exception is IOException or ObjectDisposedException)
+        public void Dispose()
         {
-            ComputerUseDiagnostics.Record("helper_control_send_failed", exception);
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        _disposed = true;
-        await RevokeAllAsync().ConfigureAwait(false);
-        lock (_sync)
-        {
-            if (_host is not null && OperatingSystem.IsWindows())
+            lock (_gate)
             {
-                _host.HelperMessageReceived -= Receive;
-                _host.HelperDisconnected -= Disconnected;
+                if (_stopped) return;
+                _stopped = true;
+                _process?.Dispose(); // kill-on-close also owns the optional driver
+                _pipe?.Dispose();
+                _reservation?.Dispose();
             }
-            _host = null;
         }
     }
-
-    private sealed record PendingOperation(ConnectedUserHelper Helper, ComputerUseCommand Command, TaskCompletionSource<ComputerUseResult> Completion);
 }

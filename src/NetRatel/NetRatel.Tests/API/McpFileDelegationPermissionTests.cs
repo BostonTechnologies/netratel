@@ -244,7 +244,7 @@ public sealed class McpFileDelegationPermissionTests
         response.Code.Should().Be("local_credential_permission_denied", because);
     }
 
-    private sealed class Scenario : IAsyncDisposable
+    internal sealed class Scenario : IAsyncDisposable
     {
         public const string Owner = "canonical-file-operator";
         public const string Resource = "https://mcp.example/mcp";
@@ -284,21 +284,22 @@ public sealed class McpFileDelegationPermissionTests
         }
 
         public async Task<(bool Entered, int Status, string? Code)> InvokeAsync(string operation, int tenant = 7, string? issuer = Issuer,
-            string? credential = null, string? ingress = null, string tool = "netratel_files")
+            string? credential = null, string? ingress = null, string tool = "netratel_files",
+            Guid? agent = null, string instance = "prod", RequestDelegate? admitted = null)
         {
             var tokens = new McpOperatorDelegationTokenService(_options);
             var assertion = tokens.Create(new McpOperatorDelegationIdentity(credential is null ? "external-operator" : Owner,
                 "oauth-client", null, [], ["Administrator", "AutomationOperator"],
                 [McpOperationAccessScopeNames.Canonical(McpOperationAccessCatalog.Find(tool, operation)!.RequiredScope)])
                 { ExternalIssuer = issuer },
-                new McpOperatorDelegationRequest(tool, operation, Guid.NewGuid().ToString("N"), Resource, "prod", tenant, AgentId, "test")
+                new McpOperatorDelegationRequest(tool, operation, Guid.NewGuid().ToString("N"), Resource, instance, tenant, agent ?? AgentId, "test")
                 { IngressCredentialId = credential, IngressPermission = ingress });
             var entered = false;
             var middleware = new McpOperatorDelegationMiddleware(context =>
             {
                 entered = true;
                 context.TryGetMcpOperatorDelegation(out _).Should().BeTrue();
-                return Task.CompletedTask;
+                return admitted?.Invoke(context) ?? Task.CompletedTask;
             }, _options, tokens);
             var http = new DefaultHttpContext { RequestServices = Services };
             using var body = new MemoryStream();
