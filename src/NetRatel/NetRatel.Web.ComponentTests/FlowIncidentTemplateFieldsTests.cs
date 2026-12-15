@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using AutomationTrace.Contracts;
 using Bunit;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.JSInterop;
 using MudBlazor.Services;
 using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Web.Components.Pages.Flows;
@@ -21,6 +22,8 @@ public sealed class FlowIncidentTemplateFieldsTests : AsyncBunitContext
     [Fact]
     public async Task Custom_selection_requires_a_revision_and_preview_only_calls_the_read_only_route()
     {
+        var theme = new PendingThemeImport(JSInterop.JSRuntime);
+        Services.AddSingleton<IJSRuntime>(theme);
         var standard = new IncidentPresentationReference("standard", "system-standard", "1", AutomationTraceContract.ContextVersion, new('a', 64), new('b', 64));
         var custom = standard with { Mode = "template", TemplateId = "published-demo", Revision = "3" };
         var capability = new RatelDeskIncidentPresentationCapability(AutomationTraceContract.IncidentVersion, AutomationTraceContract.ContextVersion,
@@ -45,11 +48,29 @@ public sealed class FlowIncidentTemplateFieldsTests : AsyncBunitContext
         Assert.Equal(custom, selected);
         cut.Render(p => p.Add(x => x.Presentation, selected));
         cut.Find("button[data-testid=incident-report-preview]").Click();
+        await cut.WaitForAssertionAsync(() => Assert.Single(cut.FindAll("iframe")));
+        Assert.Null(cut.Find("iframe").GetAttribute("srcdoc"));
+        theme.Pending.SetException(new JSException("Theme binding unavailable"));
         await cut.WaitForAssertionAsync(() => Assert.Equal("<p>Read-only preview</p>", cut.Find("iframe").GetAttribute("srcdoc")));
         Assert.True(cut.Find("[data-testid=incident-report-dialog] iframe").HasAttribute("sandbox"));
         Assert.Empty(cut.Find("iframe").GetAttribute("sandbox")!);
         Assert.Equal(new[] { "GET", "POST" }, handler.Requests.Select(x => x.Method));
         Assert.EndsWith("/incident-templates/preview", handler.Requests[1].Path);
+    }
+
+    private sealed class PendingThemeImport(IJSRuntime runtime) : IJSRuntime
+    {
+        public TaskCompletionSource<IJSObjectReference> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) =>
+            InvokeAsync<T>(identifier, CancellationToken.None, args);
+
+        public async ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        {
+            if (identifier == "import" && args is ["./js/automationPreview.js"])
+                return (T)(object)await Pending.Task;
+            return await runtime.InvokeAsync<T>(identifier, cancellationToken, args);
+        }
     }
 
     private sealed class Handler(RatelDeskIncidentPresentationCatalogue catalogue, IncidentPresentationReference selected) : HttpMessageHandler, IHttpClientFactory

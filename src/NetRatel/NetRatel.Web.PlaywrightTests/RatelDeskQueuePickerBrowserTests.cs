@@ -157,7 +157,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         var graph = flow.Draft with { Nodes = flow.Draft.Nodes.Select(node => node.Kind == FlowNodeKind.CreateIncident
             ? node with { Kind = FlowNodeKind.ActionGroup, Actions = [action] } : node).ToArray() };
         var groupNode = graph.Nodes.Single(node => node.Kind == FlowNodeKind.ActionGroup);
-        await fixture.FlowsData.SaveAsync(17, flow.Id, new(flow.Revision, flow.Name, graph));
+        var seeded = await fixture.FlowsData.SaveAsync(17, flow.Id, new(flow.Revision, flow.Name, graph));
 
         await using var context = await browserFixture.Browser.NewContextAsync();
         var page = await context.NewPageAsync();
@@ -181,6 +181,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         await applyGroup.ClickAsync();
         await page.GetByTestId("flow-save").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-result")).ToContainTextAsync("Draft saved");
+        await Assertions.Expect(page.GetByTestId("flow-dirty")).ToHaveAttributeAsync("title", $"Definition revision {seeded.Revision + 1}");
         var reviewed = fixture.FlowsData.SavedGraph!.Nodes.Single(node => node.Id == groupNode.Id).Actions!.Single();
         Assert.Equal(action.Id, reviewed.Id);
         Assert.Equal(4, reviewed.ConnectorRevision);
@@ -195,6 +196,7 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         await applyGroup.ClickAsync();
         await page.GetByTestId("flow-save").ClickAsync();
         await Assertions.Expect(page.GetByTestId("flow-result")).ToContainTextAsync("Draft saved");
+        await Assertions.Expect(page.GetByTestId("flow-dirty")).ToHaveAttributeAsync("title", $"Definition revision {seeded.Revision + 2}");
         var updated = fixture.FlowsData.SavedGraph!.Nodes.Single(node => node.Id == groupNode.Id).Actions!.Single();
         Assert.Equal(action.Id, updated.Id);
         Assert.Equal(replacement, updated.ConnectorId);
@@ -240,6 +242,8 @@ public sealed class RatelDeskQueuePickerBrowserTests(ClientsManagementBrowserFix
         await Assertions.Expect(report.GetByText("Synthetic capacity incident")).ToBeVisibleAsync();
         await Assertions.Expect(report.Locator("iframe")).ToHaveAttributeAsync("sandbox", "");
         await Assertions.Expect(report.FrameLocator("iframe").GetByText("Synthetic incident evidence")).ToBeVisibleAsync();
+        var dialogBackground = await report.EvaluateAsync<string>("dialog => getComputedStyle(dialog).backgroundColor");
+        await Assertions.Expect(report.FrameLocator("iframe").Locator("body")).ToHaveCSSAsync("background-color", dialogBackground);
         await Assertions.Expect(report.Locator("[data-flow-dialog-title]")).ToBeFocusedAsync();
         var directory = Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") ?? "TestResults/playwright";
         Directory.CreateDirectory(directory);
