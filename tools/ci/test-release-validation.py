@@ -40,6 +40,45 @@ ROOT = Path(__file__).resolve().parents[2]
 SCANNER = ROOT / "tools/ci/verify-product-version.py"
 
 
+class ValidationSourceTests(unittest.TestCase):
+    def test_candidate_ancestry_and_protected_cache_scope(self):
+        selector = module("select-validation-source")
+        with tempfile.TemporaryDirectory() as folder:
+            def git(*args):
+                return selector.git(folder, *args)
+
+            git("init", "-b", "main")
+            def commit():
+                git("-c", "user.name=Test", "-c", "user.email=tests@example.test",
+                    "commit", "--allow-empty", "-m", "test")
+                return git("rev-parse", "HEAD")
+
+            base = commit()
+            git("update-ref", "refs/remotes/origin/main", base)
+            git("tag", "v1.0", base)
+            candidate = commit()
+            git("update-ref", "refs/remotes/origin/candidate/test", candidate)
+            untrusted = commit()
+            self.assertEqual(base, selector.resolve(folder, "main", True))
+            self.assertEqual(base, selector.resolve(folder, "refs/tags/v1.0", True))
+            self.assertEqual(candidate, selector.resolve(folder, "candidate/test", False))
+            self.assertEqual(candidate, selector.resolve(folder, candidate, False))
+            for ref in (candidate, "candidate/test"):
+                with self.assertRaises(ValueError):
+                    selector.resolve(folder, ref, True)
+            for ref in (untrusted, "refs/pull/1/head", "main~1", "--help", "main\n"):
+                with self.assertRaises(ValueError):
+                    selector.resolve(folder, ref, False)
+
+    def test_pairing_resolves_both_sources_before_setup(self):
+        workflow = (ROOT / ".github/workflows/integration-validation.yml").read_text()
+        selected = workflow.split("\n  selected-suite:\n", 1)[1].split("\n  candidate-images:", 1)[0]
+        self.assertNotIn("ref: ${{ inputs.companion_ref }}", selected)
+        self.assertIn("repository: BostonTechnologies/rateldesk", selected)
+        self.assertIn("ref: ${{ github.workflow_sha }}", selected)
+        self.assertLess(selected.index("select-validation-source.py"), selected.index("actions/setup-dotnet"))
+
+
 class WindowsClientRecoveryPackagingTests(unittest.TestCase):
     def test_entrypoint_is_generated_from_validated_manifest_and_canonical_installer(self):
         generator = module("prepare-windows-client-repair")
@@ -4757,7 +4796,11 @@ class WindowsMcpReleaseContractTests(unittest.TestCase):
         optional = (ROOT / ".github/workflows/integration-validation.yml").read_text()
         windows = optional.split("\n  windows-mcp:\n", 1)[1].split("\n  client-measurement:", 1)[0]
         self.assertIn("if: inputs.suite == 'windows-mcp' || inputs.suite == 'mcp-campaign'", windows)
-        self.assertIn("ref: ${{ inputs.source_ref }}", windows)
+        self.assertIn("ref: ${{ github.workflow_sha }}", windows)
+        self.assertIn("SOURCE_REF: ${{ inputs.source_ref }}", windows)
+        self.assertIn("persist-credentials: false", windows)
+        self.assertIn("python -I tools/ci/select-validation-source.py", windows)
+        self.assertNotIn("ref: ${{ inputs.source_ref }}", windows)
         self.assertIn("runs-on: windows-latest", windows)
         self.assertIn("-SourceRevision $env:PublicSourceRevision", windows)
         self.assertIn("|| inputs.suite == 'stdio-assessment'", windows)

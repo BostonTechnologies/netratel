@@ -164,7 +164,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ (inputs.suite == 'release-images' || inputs.suite == 'upgrade-local' || inputs.suite == 'upgrade-oidc') && inputs.release_tag || inputs.source_ref }}
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
           fetch-depth: 0
       - name: Require explicit companion candidate
         if: inputs.suite == 'pairing'
@@ -177,10 +178,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: BostonTechnologies/rateldesk
-          ref: ${{ inputs.companion_ref }}
+          ref: main
           path: work/rateldesk
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify selected repository histories before building
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: python3 -I tools/ci/select-validation-source.py
       - name: Keep the companion outside the product source tree
         if: inputs.suite == 'pairing'
         shell: bash
@@ -304,9 +309,9 @@ jobs:
             --configuration Release --no-build --no-restore --max-parallel-test-modules 1 \
             --filter-method NetRatel.Tests.Mcp.ReviewedMcpAccessProtocolTests.Native_sensors_keep_polling_after_disconnect_and_expose_revocation \
               NetRatel.Tests.API.ManagedOperationAdmissionTests.Real_stdio_and_http_protocol_delete_preview_and_confirmation_reach_the_shared_backend \
-            --minimum-expected-tests 4 --results-directory TestResults/mcp-campaign \
+            --minimum-expected-tests 5 --results-directory TestResults/mcp-campaign \
             --report-trx --report-trx-filename sensors-and-reports.trx
-          python3 tools/ci/verify-mtp-trx.py TestResults/mcp-campaign/sensors-and-reports.trx --expected-executed 4
+          python3 tools/ci/verify-mtp-trx.py TestResults/mcp-campaign/sensors-and-reports.trx --expected-executed 5
       - name: Run supported bridge streaming and recovery contract
         if: inputs.suite == 'mcp-campaign'
         shell: bash
@@ -794,8 +799,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
           fetch-depth: 0
+      - name: Verify selected Windows source before building
+        env:
+          SUITE: ${{ inputs.suite }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: python -I tools/ci/select-validation-source.py
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           global-json-file: global.json
