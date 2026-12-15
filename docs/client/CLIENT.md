@@ -96,6 +96,33 @@ script or `/etc/conf.d` override first. The installer refuses to replace
 unrecognized services. Keep the original identity and verify it after a
 restart. Docker image deployments continue to use their image lifecycle.
 
+### Optional OpenRC enrollment check
+
+Run this check on a disposable Linux x86_64 Docker host with a local
+default bridge, an available HTTPS port 443 on its gateway, access to
+Alpine package repositories and a host CA bundle at
+`/etc/ssl/certs/ca-certificates.crt`. The test starts a temporary PostgreSQL
+database and API, issues a private test certificate, and installs the
+approved client in a fresh Alpine container. Use the version, source commit
+and archive digest from the same verified publication record.
+
+```sh
+export NETRATEL_ALPINE_ARCHIVE='/absolute/path/to/verified-client.tar.gz'
+export NETRATEL_ALPINE_VERSION='<version>'
+export NETRATEL_ALPINE_SOURCE='<40-character source commit>'
+export NETRATEL_ALPINE_SHA256='<lowercase archive SHA-256>'
+dotnet test --project src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj \
+  --filter-class AlpineOpenRcAcceptanceTests --minimum-expected-tests 1
+```
+
+The test verifies a single enrollment and fresh authenticated heartbeats
+for the same agent after a service restart and after restarting the container
+with a fresh `/run` and entering the default runlevel. Verify actual guest
+boot and managed updates on a disposable native OpenRC installation. Reboot
+the guest, confirm the same Fleet identity, then exercise an approved upgrade
+and a controlled candidate that fails readiness. Check the rollback result
+and confirm the same agent reconnects on the prior version.
+
 ## Alpine x86-64 client archive
 
 Download the release's `netratel-client-<version>-linux-musl-x64.tar.gz` and
