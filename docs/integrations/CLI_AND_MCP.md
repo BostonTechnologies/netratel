@@ -706,6 +706,26 @@ Send `schedule.enabled=false` to disable future occurrences. Read the result
 back and inspect `schedule_occurrences` for the linked aggregate run.
 
 
+## Alert Flow starters and incident report discovery
+
+Use the same `netratel_flows` operations over HTTP and stdio. The caller needs tenant `flow.read` to obtain a starter. Catalogue and preview also check `flow.execute`, `secret.use`, current connector authority, the exact operator policy and the saved receiver approval. Credentials and private peer endpoints stay at the connector. Select an authorized tenant and connector from the operator inventory.
+
+```sh
+netratel flows alert-template --tenant-id "$LAB_TENANT" --body '{"templateId":"unified-alert-incident"}'
+netratel flows incident-templates --tenant-id "$LAB_TENANT" --connector-id "$CONNECTOR"
+netratel flows preview-incident-template --tenant-id "$LAB_TENANT" --connector-id "$CONNECTOR" --body-file preview.json
+```
+
+| MCP operation | Request |
+| --- | --- |
+| `alert_template` | `tenantId` and `data.templateId` with `unified-alert-incident`, `sensor-incident` or `infrastructure-incident`. Returns a configurable schema-two graph. |
+| `incident_templates` | `tenantId`, `connectorId` and optional `skip`. Follow `nextSkip` with the same connector to read more than 25 revisions. |
+| `preview_incident_template` | `tenantId`, `connectorId` and `data` containing the same typed body as the CLI preview file. |
+
+For `preview.json`, copy the selected catalogue item's complete `presentation` object into the property named `presentation`. Include `sourceKind` and an optional `scenario`. For `monitoring`, choose `disk`, `cpu`, `service` or `availability`. For `sensor`, choose `HTTP`, `TCP`, `DNS`, `ICMP` or `TLS`. Execution templates accept `job`, `request` or `script` without a scenario. Check `sourceKinds` and the exact schema, revision and two digests. A legacy generic v1 sensor preview uses the monitoring context. An approval-required response requires reviewing the paired connection's template browsing permission. Preview returns a bounded, redacted sample without HTML or incident dispatch.
+
+Use `create` for a disabled draft. Supply the returned graph, name and current expected revision to `save_draft`, with reviewed connections, support groups and `incidentPresentation` on both actions. Re-read the draft after a connector change. It clears that action's old queue and selection. Run `validate_draft_routes` and `preview_draft_routes` with each sample alert. Then use `publish_v2` and `set_enabled_v2` with fresh revisions. Check `published_flows` under both `netratel_monitoring` and `netratel_sensors`. Use `save_rule` and sensor `create` or `update` with the exact version selected. Preview and confirm each write separately under the appropriate tenant grants. A conflicting revision or source-specific rejection requires a new review. Keep existing pins until a replacement succeeds.
+
 ## RatelDesk destinations and incident delivery recovery
 
 Install and configure the CLI in an operator terminal using the

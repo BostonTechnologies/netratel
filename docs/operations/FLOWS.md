@@ -35,12 +35,15 @@ Deleted definitions disappear from active lists, counts, selectors and new admis
 
 ## Create and configure a draft
 
-Open **Signals → Flows** and choose an authorized tenant. New flow retains the alert template and blank schema-one draft choices. When the server supports schema-two drafts, choose an execution template, give the flow a meaningful name, and configure its source, definitions, targets and destinations. Templates are disabled, unpublished drafts. Creation, editing, validation and preview perform no real actions. Publishing creates an immutable version; enabling admits matching future source transitions under that version's configuring authority.
+Open **Signals → Flows** and choose an authorized tenant. New flow retains the alert template and blank schema-one draft choices. When the server supports schema-two drafts, choose a monitoring, sensor or execution template, give the flow a meaningful name, and configure its source, definitions, targets and destinations. Templates are disabled, unpublished drafts. Creation, editing, validation and preview perform no real actions. Publishing creates an immutable version; enabling admits matching future source transitions under that version's configuring authority.
 
 The templates cover:
 
 | Template | Configure before publication |
 | --- | --- |
+| Unified alert to incident | Review both branches, select a connection and support group for each incident, then choose a compatible report revision for each. |
+| Infrastructure-only alert to incident | Configure the monitoring report and queue. Sensor alerts finish without delivery. |
+| Sensor-only alert to incident | Configure the synthetic sensor report and queue. Infrastructure alerts finish without delivery. |
 | Alert to incident | The existing alert mapping and RatelDesk destination; optional investigation remains available. |
 | Job or request failure to incident | Execution scope, failure filter, supported investigation connection and RatelDesk destination. |
 | Library script repair and linked rerun | Selected source scripts, a permitted pinned repair script and unresolved-incident destination. |
@@ -49,6 +52,20 @@ The templates cover:
 | Request timeout and unknown outcome | Request scope and incident destination; distinct messages without automatic reruns. |
 
 The server advertises draft editing and execution support separately. Publish explains when the selected schema is not executable. Unconfigured selections remain visible in a draft. Complete validation and publication reject missing required selections, inputs, outcome routes or connector references. Selected source definitions never silently become an all-tenant subscription. A clone is another disabled draft with independent node, edge and action identities.
+
+## Route infrastructure and sensors in one Flow
+
+1. In **New flow**, choose **Monitoring & sensors** and **Unified alert to incident**. The starter needs no AI connection. It uses the existing **Alert raised** trigger.
+2. Inspect **Infrastructure monitoring?**. The typed condition compares `alert.source` with `Infrastructure`. The true path maps the infrastructure evidence. The false path runs only for a validated sensor event. A missing or contradictory source stops evaluation. The server checks the sensor, condition and polling location, including Server probes without an agent.
+3. Open **Create infrastructure incident** and **Create sensor incident** separately. Select the same approved connector and vendor queue for both or choose independent destinations. Review and apply an exact compatible report revision on each action. An explicit standard presentation is also available when the receiver permits it. A new typed split requires a reviewed choice on each reachable incident action.
+4. In **Preview sample**, test both **Infrastructure monitoring** and **Synthetic sensor · Server HTTP 503**. Check the traversed path, mapped text, connector, group and selected report. Use the report preview on the incident node to inspect a synthetic rendering. Preview never sends an incident.
+5. Validate and publish the reviewed draft. Enable the version, then select it in the monitoring rule and the sensor alert condition. Check delivery health and the receipt after an authorized test occurrence. The [paired acceptance guide](monitoring-incident-acceptance.md) describes the disposable environment.
+
+Use **Alert source** in a Condition with the text value `Infrastructure` or `Sensors`. Equality and inequality against those values establish which edges a source can reach. A condition on CPU, a name, a response code or other runtime data keeps both edges in scope for compatibility validation. The check includes RatelDesk actions in action groups. A deliberate **Finish** may skip delivery. Sensor fields are unavailable for infrastructure alerts. Bind `alert.sensorType`, `alert.sensorCondition`, `alert.sensorStatus`, `alert.sensorFailure`, `alert.sensorLocation`, `alert.sensorLatency` and the optional protocol measurements only where applicable.
+
+The sensor wizard shows incompatible versions disabled with the offending report and revision. A previously selected pin retains its original name and version alongside the current active version. Changing the active version leaves that pin intact. Choose another version and save explicitly to move the binding. If the wizard returns to **Alerts**, resolve the displayed report, availability or authority error and retry without discarding other edits.
+
+Upgrade all API and worker replicas before publishing the new typed source condition. Existing single-report graphs, generic v1 references and pending deliveries keep their immutable references. Before reverting a server to an older build, move new bindings explicitly to compatible historical versions and drain pending work on a version that understands the graph. Verify current authorization and receiver readiness after each change.
 
 ## Editor and viewer
 
@@ -231,7 +248,7 @@ Focused verification uses `NetRatel.Tests.Flows.*` for canonical validation, act
 
 The Web inspector and existing CLI/HTTP-MCP/stdio managed Flow schemas accept optional `incidentPresentation` on a `CreateIncident` node and a RatelDesk target within `ActionGroup`. Omission retains the legacy contract. Use the saved connector's authenticated `GET /api/v2/tenants/{tenantId}/connectors/rateldesk/{connectorId}/incident-templates` to obtain its standard reference and compatible published catalogue, then `POST` to the same path plus `/preview` with `{ "presentation": <exact reference>, "sourceKind": "job" }` for synthetic read-only preview. Never invent digests or select mutable latest during delivery. Publish validation checks source compatibility and the exact revision through that connector. No browse, preview, validation or dry-run creates an incident or execution.
 
-Keep the complete returned immutable reference (`mode`, `templateId`, `revision`, `schemaVersion`, `contentDigest`, `layoutDigest`) in the graph. The headless graph uses the same server validators and preparation path as Web. The optional template scope is approved on the system connection, not by supplying a broader email credential. See [paired upgrade and activation](../integrations/rateldesk-pairing.md#automation-traceability-and-internal-reports).
+For headless access use [authenticated template discovery and preview](../integrations/CLI_AND_MCP.md#alert-flow-starters-and-incident-report-discovery). Keep the complete returned immutable reference (`mode`, `templateId`, `revision`, `schemaVersion`, `contentDigest`, `layoutDigest`) in the graph. The headless graph uses the same server validators and preparation path as Web. The optional template scope is approved on the system connection, not by supplying a broader email credential. See [paired upgrade and activation](../integrations/rateldesk-pairing.md#automation-traceability-and-internal-reports).
 
 ## Route an incident to a support group
 
