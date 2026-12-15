@@ -175,7 +175,8 @@ async function runProxy(productName = 'rateldesk') {
       }
       const reply = await upstream(incoming.method, incoming.url, incoming.headers, body, productName);
       if (armed && !lost && productName === 'rateldesk' && incoming.method === 'POST' &&
-          incoming.url === '/api/v1/integrations/netratel/incident-templates/preview' && reply.status === 200) {
+          ['/api/v1/integrations/netratel/incident-templates/preview',
+            '/api/v1/integrations/netratel/authored-preview'].includes(incoming.url) && reply.status === 200) {
         const request = JSON.parse(body.toString('utf8'));
         if (request.context.alertSource) alertPreview = { context: request.context, report: JSON.parse(reply.body.toString('utf8')) };
       }
@@ -194,7 +195,8 @@ async function runProxy(productName = 'rateldesk') {
         if (value.status === 'succeeded') callback = { method: incoming.method, route: incoming.url, headers: { ...incoming.headers }, body };
       }
       if (productName === 'rateldesk' && incoming.method === 'POST' &&
-          ['/api/v1/incidents/', '/api/v1/integrations/netratel/incidents'].includes(incoming.url) && incoming.headers['idempotency-key']) {
+          ['/api/v1/incidents/', '/api/v1/integrations/netratel/incidents',
+            '/api/v1/integrations/netratel/authored-incidents'].includes(incoming.url) && incoming.headers['idempotency-key']) {
         const key = incoming.headers['idempotency-key'];
         observations.push({ method: 'POST', status: reply.status, key, bodySha256: crypto.createHash('sha256').update(body).digest('hex') });
         if (armed && !lost && reply.status === 201) {
@@ -327,18 +329,40 @@ function record(stage, details = {}) {
   receipt.results.push({ stage, status: 'passed', ...details }); receipt.stages[stage] = 'passed';
   safeJson(path.join(evidence, 'receipt.json'), receipt); console.log(stage + ': passed');
 }
+async function publishMonitoringReport(nrApi, tenant) {
+  const base = `/api/v2/tenants/${tenant}/incident-reports`;
+  const { starter } = await apiJson(nrApi, base + '/fields/monitoring');
+  const before = counts();
+  const draft = await apiJson(nrApi, base, {
+    name: 'Paired monitoring evidence', expectedVersion: 0,
+    definition: { ...starter, subject: 'Paired report · ' + starter.subject }
+  }, 'POST');
+  const reopened = await apiJson(nrApi, base + '/' + draft.summary.id);
+  const rendered = await apiJson(nrApi, base + '/preview', { definition: reopened.definition }, 'POST');
+  requireProof(rendered.subject.startsWith('Paired report · ') && rendered.staffHtml.includes('Monitoring evidence'),
+    'The persisted draft and its source-specific preview must agree');
+  const published = await apiJson(nrApi, base + '/' + draft.summary.id + '/publish',
+    { expectedVersion: reopened.summary.version }, 'POST');
+  const pin = published.summary.published;
+  requireProof(pin.mode === 'netratel' && pin.revision === '1' && pin.templateId === 'monitoring:' + draft.summary.id,
+    'An immutable tenant report revision must be selected');
+  requireProof(JSON.stringify(before) === JSON.stringify(counts()), 'Report preview and publication must have no ticket or execution effects');
+  return pin;
+}
 async function actualIncident(nrApi, rdApi, mapping, sample) {
   const tenant = Number(mapping.mapping.netRatelTenantId);
   const flowBase = `/api/v1/tenants/${tenant}/flows`;
   const typed = process.env.PAIRING_AUTOMATION_TRACEABILITY === '1';
-  if (typed)
+  const authored = process.env.PAIRING_AUTHORED_REPORTS === '1';
+  if (typed || authored)
     await apiJson(rdApi, `/api/v1/admin/system-connections/${mapping.pairId}/mappings/${mapping.mapping.id}`,
-      { ...mapping.mapping, useIncidentTemplates: true }, 'PUT');
+      { ...mapping.mapping, useIncidentTemplates: true, ...(authored ? { useAuthoredReports: true } : {}) }, 'PUT');
   const connector = await until('Usable current Flow connector', async () =>
     (await apiJson(nrApi, flowBase + '/connectors')).find(c => c.id.toLowerCase() === mapping.mapping.id.toLowerCase() && c.canExecute));
   requireProof(connector?.canExecute, 'Final pairing Save must provision its usable tenant-owned Flow connector automatically');
   let presentation;
-  if (typed) {
+  if (authored) presentation = await publishMonitoringReport(nrApi, tenant);
+  else if (typed) {
     const catalogue = await apiJson(nrApi, `/api/v2/tenants/${tenant}/connectors/rateldesk/${connector.id}/incident-templates`);
     presentation = catalogue.templates.find(item => item.id === 'system-monitoring-report' && item.presentation.revision === '2')?.presentation;
     requireProof(presentation, 'The approved mapping must expose the actionable monitoring report revision');
@@ -393,6 +417,12 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   const accepted = JSON.parse(original.accepted).integrationReceipt;
   requireProof(accepted?.key === original.key && accepted.fingerprint === original.fingerprint && accepted.sourceNamespaceId === mapping.mapping.id && accepted.incidentId === original.incidentId,
     'The durable original accepted response must preserve its exact mapping namespace, action key, fingerprint and incident identity');
+  if (authored) {
+    requireProof(accepted.contractVersion === 'rateldesk.incident-create.v4' && !accepted.assignedSupportGroupId &&
+      accepted.originRelation?.relationId, 'An authored receipt must prove contract, default queue and origin relation');
+    const relation = sql('rateldesk', `SELECT json_build_object('count',count(*)) FROM "TicketRelations" WHERE "Id"=${literal(accepted.originRelation.relationId)}::uuid`);
+    requireProof(relation.count === 1, 'Exactly one committed source relation must survive receipt recovery');
+  }
   const observations = await control('observations');
   requireProof(observations.lost && observations.observations.filter(r => r.committedBeforeLoss && r.key === original.key).length === 1,
     'This exact original action HTTP 201 must be dropped only after independent durable receipt and incident commit');
@@ -419,16 +449,26 @@ async function verifyTicketPresentation(rdApi, mapping, runId, incidentId, prese
     stored.context.alertSource.occurrenceId && stored.context.links.length === 3,
     'The captured alert must retain disk measurements, occurrence and all three approved links');
   requireProof(stored.organization === mapping.mapping.ratelDeskOrganizationId &&
-    stored.title === preview.subject && stored.title.includes('Disk') && stored.description === preview.summary &&
-    stored.description.includes('Breach threshold') && stored.description.includes('Disk capacity') &&
+    stored.title === preview.subject && stored.description === preview.summary &&
     stored.text === preview.summary && stored.html === preview.primaryHtml,
     'The selected preview and committed ticket title, description and primary message must agree');
+  if (presentation.mode === 'netratel') {
+    const report = sql('netratel', `SELECT "PreparedJson"->'authoredReport' FROM "FlowActions" WHERE "RunId"=${literal(runId)}::uuid`);
+    requireProof(stored.title.startsWith('Paired report · Actual source-pair disk threshold') &&
+      stored.title === report.subject && stored.text === report.primaryText &&
+      stored.text.includes('Free space') && stored.text.includes('Capacity') &&
+      preview.html.includes('Monitoring evidence') && preview.plainText.startsWith(report.staffText) &&
+      !stored.html.includes('Monitoring evidence'), 'Native subject, disk facts and separated staff evidence must survive delivery');
+  } else {
+    requireProof(stored.title.includes('Disk') && stored.description.includes('Breach threshold') &&
+      stored.description.includes('Disk capacity'), 'The pinned RatelDesk report must preserve disk and threshold details');
+  }
   const peek = await apiJson(rdApi, `/api/v1/incidents/${incidentId}/peek`);
   const staff = await apiJson(rdApi, `/api/v1/tickets/${incidentId}/automation-reports`);
   requireProof(peek.subject === stored.title && peek.text === stored.text && staff.length === 1 && staff[0].html === preview.html &&
     preview.staffLinks.every(link => staff[0].html.includes(link.label) && !peek.html.includes(link.url)),
     'Authorized staff source links must remain in the staff report and outside the primary ticket message');
-  record('ticketPresentation', { runId, incidentId, templateRevision: presentation.revision, staffLinks: preview.staffLinks.length });
+  record('ticketPresentation', { runId, incidentId, mode: presentation.mode, templateRevision: presentation.revision, staffLinks: preview.staffLinks.length });
 }
 async function actualAutomation(nrApi, rdApi, connection, sample, mode = 'legacy') {
   const mapping = connection.mapping, name = 'Actual source-pair native command ' + mode;

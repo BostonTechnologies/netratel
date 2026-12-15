@@ -46,6 +46,10 @@ def prepare():
             'Durable real execution/result history was not verified')
     require(bool(str(business.get('executionId', ''))), 'An actual execution identity is missing')
     traceability = os.environ.get('PAIRING_AUTOMATION_TRACEABILITY') == '1'
+    if os.environ.get('PAIRING_AUTHORED_REPORTS') == '1':
+        require(business['stages'].get('ticketPresentation') == 'passed' and
+                any(row.get('stage') == 'ticketPresentation' and row.get('mode') == 'netratel'
+                    for row in business['results']), 'Authored disk delivery and receipt proof missing')
     if traceability:
         require(business['stages'].get('automationTraceability') == 'passed' and
                 business.get('automationTraceability', {}).get('replayStable') is True,
