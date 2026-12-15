@@ -64,13 +64,20 @@ internal sealed class ComputerUseServiceBridge(ComputerUseOptions settings, int 
             if (_pending is { } current)
             {
                 // Fence a pending launch as well as an in-flight provider call.
-                if (command.Operation is ComputerUseOperations.Close or ComputerUseOperations.Pause &&
-                    current.SessionId == command.SessionId && current.SessionRevision < command.SessionRevision &&
-                    current.Target == command.Target && current.Consent == command.Consent && current.Provider == command.Provider)
+                if (command.Operation is ComputerUseOperations.Close or ComputerUseOperations.Pause)
                 {
-                    _interrupt?.Cancel();
-                    if (_active is { } helper && helper.Matches(command)) helper.Dispose();
-                    return Task.FromResult(Closed(command));
+                    var matching = current.SessionId == command.SessionId && current.SessionRevision < command.SessionRevision &&
+                        current.Target == command.Target && current.Consent == command.Consent &&
+                        current.ControlAllowed == command.ControlAllowed && current.Provider == command.Provider;
+                    if (matching) _interrupt?.Cancel();
+                    // A separate logon scan can be in progress while an idle
+                    // helper owns the desktop. Stop must still reach that lease.
+                    if (_active is { } helper && helper.Matches(command) && (matching || current.SessionId != command.SessionId))
+                    {
+                        helper.Dispose();
+                        return Task.FromResult(Closed(command));
+                    }
+                    if (matching) return Task.FromResult(Closed(command));
                 }
                 return Task.FromResult(ComputerUseResult.Refused(command, "agent_busy"));
             }

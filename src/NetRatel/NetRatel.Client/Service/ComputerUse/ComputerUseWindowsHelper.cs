@@ -43,7 +43,9 @@ internal static class ComputerUseWindowsHelper
                 command.Operation is not (ComputerUseOperations.Capabilities or ComputerUseOperations.ListWindows or ComputerUseOperations.Open) ||
                 command.Target.WindowsSessionId != process.SessionId || first.LogonSid is null || !first.Options.Enabled ||
                 command.Consent is not { TenantId: > 0, Operator.Length: > 0 and <= 128 } consent ||
-                consent.Operator.Any(char.IsControl) || consent.EndsAtUtc < command.ExpiresAtUtc ||
+                consent.Operator.Any(character => char.IsControl(character) ||
+                    char.GetUnicodeCategory(character) == System.Globalization.UnicodeCategory.Format) ||
+                consent.EndsAtUtc < command.ExpiresAtUtc ||
                 consent.EndsAtUtc > DateTimeOffset.UtcNow.AddMinutes(6))
                 return 2;
 

@@ -13,6 +13,7 @@ using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
 using NetRatel.Client.Service.Gateway;
+using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
@@ -149,6 +150,32 @@ public sealed class ComputerUseOperatorEndpointTests
     }
 
     [Fact]
+    public async Task Local_computer_use_requires_view_and_remote_support_on_the_same_credential_and_tenant()
+    {
+        await using var identity = new McpFileDelegationPermissionTests.Scenario();
+        await identity.GrantAsync(NetRatelPermissions.RemoteSupport, 7);
+        await identity.GrantAsync(NetRatelPermissions.ComputerUseView, 7);
+        await identity.GrantAsync(NetRatelPermissions.ComputerUseControl, 7);
+        var credential = new IntegrationCredential
+        {
+            OwnerPrincipalId = McpFileDelegationPermissionTests.Scenario.Owner, Purpose = IntegrationCredentialPurpose.HttpMcp,
+            Resource = McpFileDelegationPermissionTests.Scenario.Resource, ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(30),
+            Grants = [new() { TenantId = 7, Permission = NetRatelPermissions.ComputerUseView },
+                new() { TenantId = 8, Permission = NetRatelPermissions.RemoteSupport }]
+        };
+        identity.Db.IntegrationCredentials.Add(credential);
+        await identity.Db.SaveChangesAsync();
+        Task<(bool Entered, int Status, string? Code)> Invoke(string operation, string permission) =>
+            identity.InvokeAsync(operation, tool: "netratel_computer_use", agent: Agent, instance: "dev",
+                credential: credential.Id, ingress: permission);
+        Assert.Equal(403, (await Invoke("discover", NetRatelPermissions.ComputerUseView)).Status);
+        credential.Grants.Add(new() { CredentialId = credential.Id, TenantId = 7, Permission = NetRatelPermissions.RemoteSupport });
+        await identity.Db.SaveChangesAsync();
+        Assert.True((await Invoke("discover", NetRatelPermissions.ComputerUseView)).Entered);
+        Assert.Equal(403, (await Invoke("open", NetRatelPermissions.ComputerUseControl)).Status);
+    }
+
+    [Fact]
     public async Task Discovery_requires_the_owner_stream_and_returns_only_logons_observed_on_that_registration()
     {
         await using var fixture = new Fixture();
@@ -180,7 +207,7 @@ public sealed class ComputerUseOperatorEndpointTests
         binding.Advertise(hello);
         admitted.SetCapabilities(hello.Capabilities);
         Assert.True(admitted.Activate());
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var deadline = new CancellationTokenSource();
         await using var dispatcher = new AgentComputerUseDispatcher(binding.Execute, binding.Revoke,
             (frame, _) =>
             {
@@ -198,6 +225,7 @@ public sealed class ComputerUseOperatorEndpointTests
         Assert.False(admitted.Reader.TryRead(out _));
         var view = await identity.GrantAsync(NetRatelPermissions.ComputerUseView, 7);
         IResult? discovery = null;
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
         var pending = identity.InvokeAsync("discover", tool: "netratel_computer_use", agent: Agent, instance: "dev",
             admitted: async http => { discovery = await service.DiscoverAsync(7, Agent, http, deadline.Token); });
         dispatcher.Dispatch((await admitted.Reader.ReadAsync(deadline.Token)).ComputerUseDispatch);

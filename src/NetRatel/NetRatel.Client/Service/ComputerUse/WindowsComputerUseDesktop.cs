@@ -45,6 +45,10 @@ internal sealed class WindowsComputerUseDesktop(string? logonReference = null,
         if (identity.IsSystem || process.SessionId <= 0 || process.SessionId != target.WindowsSessionId || !exactUser)
             throw new ComputerUseRefusalException("wrong_windows_session", "The requested Windows session and user do not match this helper.");
 
+        if (logonReference is not null &&
+            (!GetTokenInformation(identity.AccessToken, 20, out var helperElevation, sizeof(int), out _) || helperElevation != 0))
+            throw new ComputerUseRefusalException("elevated_helper_unsupported", "Computer Use requires a non-elevated interactive user.");
+
         if (!WTSQuerySessionInformation(IntPtr.Zero, process.SessionId, 8, out var sessionBuffer, out var sessionBytes))
             throw new ComputerUseRefusalException("session_state_unavailable", "Cannot determine whether the selected session is connected.");
         try
