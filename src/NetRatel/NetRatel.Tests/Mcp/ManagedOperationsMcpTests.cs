@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwesomeAssertions;
+using NetRatel.AgentClient;
 using NetRatel.Mcp.Core;
 using NetRatel.Mcp.Tools;
 using NetRatel.Shared.Contracts.Flows;
@@ -14,6 +15,34 @@ namespace NetRatel.Tests.Mcp;
 
 public sealed partial class ManagedOperationsMcpTests
 {
+    [Theory]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    public async Task Source_diagnostic_reports_only_the_selected_action_and_allowlisted_source(NetRatelMcpTransport transport)
+    {
+        const string code = "incident_template_source_incompatible";
+        var actionId = Guid.NewGuid();
+        var nodeId = Guid.NewGuid();
+        string Body(string label) => JsonSerializer.Serialize(new
+        {
+            code, token = "hidden", issue = new { code, nodeId, actionId, report = label, alertSource = "Sensors", reportRevision = "2", privateText = "hidden" }
+        });
+        var remote = new AgentClientRemoteException("remote_request_failed", "Rejected", 400, Body("Infrastructure monitoring report"), code);
+        var client = new RecordingClient
+        {
+            Error = new NetRatelMcpApiException(remote.Code, remote.Message, remote.StatusCode, false, remote.RemoteCode)
+                { FlowIssue = remote.FlowIssue }
+        };
+        var request = JsonSerializer.SerializeToElement(new { tenantId = 17, flowId = Guid.NewGuid(), data = new { expectedRevision = 3 } });
+        var response = await Tools(client, transport).netratel_flows("publish_v2", request, true);
+        response.Error!.Code.Should().Be(code);
+        response.Data!["nodeId"]!.GetValue<Guid>().Should().Be(nodeId);
+        response.Data!["actionId"]!.GetValue<Guid>().Should().Be(actionId);
+        response.Data.ToJsonString().Should().NotContain("hidden");
+        response.Failure!.Remediation.Should().Contain("Alert source");
+        new AgentClientRemoteException("remote_request_failed", "Rejected", 400, Body("hidden"), code).FlowIssue.Should().BeNull();
+    }
+
     [Theory]
     [InlineData(NetRatelMcpTransport.Stdio)]
     [InlineData(NetRatelMcpTransport.StreamableHttp)]
@@ -357,6 +386,7 @@ public sealed partial class ManagedOperationsMcpTests
 
     private sealed class RecordingClient : INetRatelMcpApiClient
     {
+        public NetRatelMcpApiException? Error { get; init; }
         public bool Deny { get; init; }
         public bool AllowDirectReads { get; init; }
         public JsonNode? Reply { get; set; }
@@ -371,6 +401,7 @@ public sealed partial class ManagedOperationsMcpTests
         {
             method.Should().Be(HttpMethod.Post);
             Calls.Add((path, body?.DeepClone()));
+            if (Error is not null) throw Error;
             if (Deny) throw new NetRatelMcpApiException("permission_denied", "Permission denied.", 403, false);
             if (Reply is not null) return Task.FromResult<JsonNode?>(Reply.DeepClone());
             return Task.FromResult<JsonNode?>(body?["confirm"]?.GetValue<bool>() == false

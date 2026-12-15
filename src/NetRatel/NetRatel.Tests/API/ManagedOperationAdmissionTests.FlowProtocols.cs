@@ -18,6 +18,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.Tokens;
 using NetRatel.API.Endpoints.Client;
+using NetRatel.Tests.Flows;
+using NetRatel.Tests.Infrastructure;
 using NetRatel.AgentClient;
 using NetRatel.Mcp.Core;
 using NetRatel.Mcp.Http;
@@ -35,6 +37,10 @@ public sealed partial class ManagedOperationAdmissionTests
     public async Task Real_stdio_and_http_protocol_delete_preview_and_confirmation_reach_the_shared_backend(bool stdio)
     {
         await using var scenario = await Scenario.CreateAsync("netratel_flows", "delete");
+        await using var starter = await Scenario.CreateAsync("netratel_flows", "alert_template");
+        static void Reports(IServiceCollection services) => RatelDeskConnectorReadinessTests.AddAlertReports(services, 7);
+        await using var catalogue = await Scenario.CreateAsync("netratel_flows", "incident_templates", configure: Reports);
+        await using var report = await Scenario.CreateAsync("netratel_flows", "preview_incident_template", configure: Reports);
         var flowId = Guid.NewGuid();
         scenario.Db.FlowDefinitions.Add(new() { Id = flowId, TenantId = 7, Name = "Synthetic protocol flow", Revision = 4,
             Enabled = true, DraftJson = "{\"schemaVersion\":2,\"protectedGraph\":true}" });
@@ -47,8 +53,13 @@ public sealed partial class ManagedOperationAdmissionTests
             if (http.Request.Headers.Authorization.ToString() != "Bearer " + credential) return Results.Unauthorized();
             // This disposable fixture supplies a canonical credential actor and current effective grants.
             // ManagedOperationAdmission still evaluates the real exact policy and the same persistence command.
-            http.User = scenario.Http.User; http.RequestServices = scenario.Http.RequestServices;
-            return await ManagedOperationEndpoints.InvokeAsync(tool, operation, http, scenario.Admission, http.RequestAborted);
+            var owner = operation switch
+            {
+                "alert_template" => starter, "incident_templates" => catalogue, "preview_incident_template" => report,
+                _ => scenario
+            };
+            http.User = owner.Http.User; http.RequestServices = owner.Http.RequestServices;
+            return await ManagedOperationEndpoints.InvokeAsync(tool, operation, http, owner.Admission, http.RequestAborted);
         });
         await backend.StartAsync();
         var address = backend.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -127,6 +138,39 @@ public sealed partial class ManagedOperationAdmissionTests
             var schema = tools.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Single(tool => tool.GetProperty("name").GetString() == "netratel_flows")
                 .GetProperty("inputSchema").GetProperty("oneOf").EnumerateArray().Single(operation => operation.GetProperty("properties").GetProperty("operation").GetProperty("const").GetString() == "delete");
             Assert.Contains("flow.delete", schema.GetRawText()); Assert.Contains("Destructive", schema.GetRawText());
+            Assert.Contains("incident_templates", tools.RootElement.GetRawText());
+            Assert.Contains("preview_incident_template", tools.RootElement.GetRawText());
+            using var draft = await Call(5, "tools/call", new { name = "netratel_flows", arguments = new
+            {
+                operation = "alert_template", request = new { tenantId = 7, data = new { templateId = "unified-alert-incident" } }
+            } });
+            var starterResult = draft.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.True(starterResult.GetProperty("success").GetBoolean(), draft.RootElement.GetRawText());
+            Assert.Contains("alert.source", starterResult.GetProperty("data").GetRawText());
+            Assert.Empty(starter.Db.FlowDefinitions);
+            var connectorId = FlowTestData.ConnectorId;
+            using var discovered = await Call(6, "tools/call", new { name = "netratel_flows", arguments = new
+            {
+                operation = "incident_templates", request = new { tenantId = 7, connectorId, skip = 0 }
+            } });
+            var discovery = discovered.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.True(discovery.GetProperty("success").GetBoolean(), discovered.RootElement.GetRawText());
+            var templates = discovery.GetProperty("data").GetProperty("templates");
+            Assert.Equal(2, templates.GetArrayLength());
+            var pin = templates.EnumerateArray().Single(item => item.GetProperty("sourceKinds")[0].GetString() == "sensor")
+                .GetProperty("presentation");
+            Assert.Equal(FlowAlertRouteTests.Report(true).ContentDigest, pin.GetProperty("contentDigest").GetString());
+            Assert.DoesNotContain("synthetic-report-read", discovery.GetRawText());
+            using var sample = await Call(7, "tools/call", new { name = "netratel_flows", arguments = new
+            {
+                operation = "preview_incident_template",
+                request = new { tenantId = 7, connectorId, data = new { presentation = pin, sourceKind = "sensor", scenario = "HTTP" } }
+            } });
+            var rendered = sample.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.True(rendered.GetProperty("success").GetBoolean(), sample.RootElement.GetRawText());
+            Assert.Equal("HTTP 503", rendered.GetProperty("data").GetProperty("plainText").GetString());
+            Assert.False(rendered.GetProperty("data").GetProperty("sendsIncident").GetBoolean());
+            Assert.DoesNotContain("Receiver markup", rendered.GetRawText());
             var target = new { tenantId = 7, flowId, data = new { expectedRevision = 4 } };
             using var preview = await Call(3,"tools/call",new { name = "netratel_flows", arguments = new { operation = "delete", request = target, confirm = false } });
             Assert.True(preview.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("data").GetProperty("requiresConfirm").GetBoolean());

@@ -335,6 +335,38 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     }
 
     [Fact]
+    public async Task Wizard_names_a_historical_pin_disables_wrong_reports_and_keeps_edits_after_rejection()
+    {
+        var source = new SensorSource(SensorSourceKind.Server);
+        var pin = SensorFixtureFactory.HistoricalFlow;
+        var settings = new SensorSettings("Synthetic availability", source, new HttpSensorTarget("https://health.example.test/status"))
+            { Conditions = [new(Guid.NewGuid(), "Availability", PublishedFlowVersionId: pin)] };
+        var sensors = new SensorFixtureFactory(new(source, SensorProtocol.Https, "health.example.test", 443), settings);
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17&sensorId=" + sensors.Created!.SensorId);
+        await page.GetByRole(AriaRole.Button, new() { Name = "Edit sensor", Exact = true }).ClickAsync();
+        var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Edit sensor" });
+        var next = dialog.GetByRole(AriaRole.Button, new() { Name = "Next", Exact = true });
+        for (var step = 0; step < 3; step++) await next.ClickAsync();
+        await Assertions.Expect(dialog).ToContainTextAsync("Active v4");
+        await Assertions.Expect(dialog).Not.ToContainTextAsync(pin.ToString());
+        await dialog.GetByRole(AriaRole.Combobox, new() { Name = "Published flow", Exact = true }).ClickAsync();
+        await Assertions.Expect(page.GetByText("Service desk · pinned v3", new() { Exact = true }).Last).ToBeVisibleAsync();
+        var wrong = page.GetByText("Infrastructure monitoring report revision 2 cannot handle sensor alerts");
+        await Assertions.Expect(wrong).ToBeVisibleAsync();
+        await Assertions.Expect(wrong.Locator("xpath=ancestor::*[contains(@class,'mud-list-item')][1]")).ToHaveClassAsync(new System.Text.RegularExpressions.Regex("disabled"));
+        await page.GetByText("Notify operations · v2", new() { Exact = true }).Last.ClickAsync();
+        await next.ClickAsync();
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Save sensor", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog).ToContainTextAsync("revision 2 only supports infrastructure alerts");
+        await Assertions.Expect(dialog.GetByText("Published flow", new() { Exact = true })).ToBeVisibleAsync();
+        Assert.Equal(pin, Assert.Single(sensors.Created!.Settings.Conditions).PublishedFlowVersionId);
+    }
+
+    [Fact]
     public async Task Wizard_preserves_advanced_post_assertion_and_keystore_reference_on_edit()
     {
         var source = new SensorSource(SensorSourceKind.Server);
@@ -561,6 +593,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         bool readOnly = false, IReadOnlyList<SensorDnsResolverOption>? dnsResolverOptions = null) : IHttpClientFactory
     {
         internal static readonly Guid SensorId = new("71d574fa-949f-46ce-bbda-52953336ddb1");
+        internal static readonly Guid HistoricalFlow = new("54a9c044-7cd6-414b-bcbd-1668f4aba242");
         internal static readonly Guid FlowId = new("bbaf3f2c-e570-4a91-a252-01d07d87be57");
         internal static readonly DateTimeOffset Time = new(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
         private static readonly Guid AvailabilityId = new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a34");
@@ -667,7 +700,19 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                             SensorLimits.AllKinds) { HostName = "APP-01" } } : Array.Empty<SensorClientOption>();
                 }
                 else if (path.EndsWith("/published-flows", StringComparison.Ordinal))
-                    value = new MonitoringPublishedFlowDto[] { new(FlowId, "Notify operations", 2) };
+                {
+                    var options = new List<MonitoringPublishedFlowDto> { new(FlowId, "Notify operations", 2) };
+                    if (QueryHelpers.ParseQuery(uri.Query)["pins"].Contains(HistoricalFlow.ToString()))
+                    {
+                        options.Add(new(HistoricalFlow, "Service desk", 3) { ActiveVersion = 4 });
+                        options.Add(new(Guid.NewGuid(), "Service desk", 4)
+                        {
+                            SensorIssue = new("incident_template_source_incompatible", Guid.NewGuid())
+                                { Report = "Infrastructure monitoring report", ReportRevision = "2" }
+                        });
+                    }
+                    value = options;
+                }
                 else if (path.EndsWith("/summary", StringComparison.Ordinal))
                     value = Rows.GroupBy(row => row.State).Select(group => new SensorStateCount(group.Key, group.Count())).ToArray();
                 else if (path.EndsWith("/alerts", StringComparison.Ordinal))
@@ -721,6 +766,15 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                     {
                         var update = (await request.Content!.ReadFromJsonAsync<SensorWrite>(cancellationToken))!;
                         Assert.Equal(Created!.Revision, update.ExpectedRevision);
+                        if (Created.Settings.Conditions.Any(item => item.PublishedFlowVersionId == HistoricalFlow))
+                            return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                            {
+                                Content = JsonContent.Create(new
+                                {
+                                    code = "incident_template_source_incompatible",
+                                    issue = new { code = "incident_template_source_incompatible", report = "Infrastructure monitoring report", reportRevision = "2" }
+                                }, new System.Net.Http.Headers.MediaTypeHeaderValue("application/problem+json"))
+                            };
                         Created = Created with { Settings = update.Settings, Revision = Created.Revision + 1 };
                     }
                     value = Created;

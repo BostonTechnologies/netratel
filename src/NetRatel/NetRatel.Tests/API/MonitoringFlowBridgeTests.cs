@@ -10,6 +10,7 @@ using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Flows;
 using NetRatel.Shared.Contracts.Monitoring;
+using NetRatel.Tests.Flows;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -301,6 +302,38 @@ public sealed class MonitoringFlowBridgeTests
         rig.Completion!.Status.Should().Be(MonitoringOutboxStatus.Completed);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Active_picker_and_historical_pin_use_exact_version_name_source_and_revision(bool sensor)
+    {
+        var rig = new Rig();
+        var provider = new PublishedMonitoringFlowProvider(rig.Flows);
+        var original = rig.Version.Graph;
+        var graph = original with { Nodes = original.Nodes.Select(node => node.Kind == FlowNodeKind.CreateIncident
+            ? node with { IncidentPresentation = FlowAlertRouteTests.Report(sensor) } : node).ToArray() };
+        rig.Version = rig.Version with { Graph = graph, ConfigurationHash = FlowGraphSerialization.Hash(graph) };
+        var id = rig.Version.Id;
+        var tenant = rig.Client.TenantId;
+        var option = (await provider.ListPublishedAsync(tenant, 200, default)).Single();
+        (sensor ? option.SensorIssue : option.InfrastructureIssue).Should().BeNull();
+        var issue = sensor ? option.InfrastructureIssue : option.SensorIssue;
+        issue!.Code.Should().Be("incident_template_source_incompatible");
+        issue.ActionId.Should().Be(graph.Nodes.Single(node => node.Kind == FlowNodeKind.CreateIncident).Id);
+        issue.ReportRevision.Should().Be("2");
+        (await provider.IsSourceCompatibleAsync(tenant, id, sensor, default)).Should().BeTrue();
+        (await provider.IsSourceCompatibleAsync(tenant, id, !sensor, default)).Should().BeFalse();
+        rig.ActiveVersionId = Guid.NewGuid();
+        var pinned = await provider.ReadVersionAsync(tenant, id, default);
+        pinned!.Name.Should().Be("Real published flow");
+        pinned.Version.Should().Be(1);
+        pinned.ActiveVersion.Should().Be(2);
+        pinned.PublishedFlowVersionId.Should().Be(id);
+        (await provider.ReadVersionAsync(tenant + 1, id, default)).Should().BeNull();
+        rig.DefinitionEnabled = false;
+        (await provider.ReadVersionAsync(tenant, id, default))!.Disabled.Should().BeTrue();
+    }
+
     [Fact]
     public async Task ImmutablePublishedVersionRemainsValidWhenDefinitionIsDisabledAndHashCorruptionFails()
     {
@@ -344,6 +377,7 @@ public sealed class MonitoringFlowBridgeTests
         public MonitoringOutboxLease Lease { get; }
         public FlowVersionDto Version { get; set; }
         public FlowRunSummaryDto Run { get; set; }
+        public Guid? ActiveVersionId { get; set; }
         public bool DefinitionEnabled { get; set; } = true;
         public DateTimeOffset? DefinitionDeletedAt { get; set; }
         public bool ReturnRun { get; set; } = true;
@@ -424,7 +458,7 @@ public sealed class MonitoringFlowBridgeTests
             Receipt = new("incident-123", "tracking-9", "https://desk.example/incidents/123");
         }
         private FlowDefinitionDto Definition() => new(Version.FlowId, Client.TenantId, "Real published flow", 1,
-            DefinitionEnabled, Version.Graph, Version.Id, Version.VersionNumber, Clock.Now);
+            DefinitionEnabled, Version.Graph, ActiveVersionId ?? Version.Id, ActiveVersionId is null ? Version.VersionNumber : 2, Clock.Now);
         private Task<FlowIngressResult> Enqueue(FlowEventEnvelope input)
         {
             Operations.Add("enqueue"); CapturedEnvelope = input;
