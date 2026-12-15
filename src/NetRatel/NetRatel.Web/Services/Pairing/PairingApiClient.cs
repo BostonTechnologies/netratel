@@ -8,6 +8,8 @@ namespace NetRatel.Web.Services.Pairing;
 
 public interface IPairingApiClient
 {
+    Task<PairingActivity> ActivityAsync(CancellationToken ct) => Task.FromResult(new PairingActivity([], []));
+    Task<PairingConnectionDto> ResumeAsync(Guid id, CancellationToken ct) => throw new NotSupportedException();
     Task<PairingConnectionDto[]> ListAsync(CancellationToken ct = default);
     Task<PairingCodeResponse> GenerateCodeAsync(CancellationToken ct = default);
     Task<PairingConnectionDto> ConnectAsync(PairingConnectRequest request, CancellationToken ct = default);
@@ -30,6 +32,10 @@ public sealed class PairingApiClient(IHttpClientFactory clients) : IPairingApiCl
     private const int ResponseLimit = 131072;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    public Task<PairingActivity> ActivityAsync(CancellationToken ct) =>
+        SendAsync<PairingActivity>(HttpMethod.Get, Root + "/activity", null, ct);
+    public async Task<PairingConnectionDto> ResumeAsync(Guid id, CancellationToken ct) =>
+        NormalizeConnection(await SendAsync<PairingConnectionDto>(HttpMethod.Post, Root + $"/operations/{id:D}/resume", null, ct));
     public async Task<PairingConnectionDto[]> ListAsync(CancellationToken ct = default) =>
         (await SendAsync<PairingConnectionDto[]>(HttpMethod.Get, Root, null, ct)).Select(NormalizeConnection).ToArray();
     public Task<PairingCodeResponse> GenerateCodeAsync(CancellationToken ct = default) =>
@@ -110,7 +116,7 @@ public sealed class PairingApiClient(IHttpClientFactory clients) : IPairingApiCl
     private static async Task CheckAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (response.IsSuccessStatusCode) return;
-        string? code = null, reference = null;
+        string? code = null, reference = null, guidance = null;
         PairingReadinessDiagnostic? diagnostic = null;
         try
         {
@@ -119,28 +125,51 @@ public sealed class PairingApiClient(IHttpClientFactory clients) : IPairingApiCl
             {
                 string? Field(string name) => problem.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
                 code = Field("code");
+                if (problem.RootElement.TryGetProperty("hop", out var hop) && hop.ValueKind == JsonValueKind.Object)
+                    guidance = HopGuidance(hop.Deserialize<PairingHop>(Json));
                 reference = Field("correlationId") ?? Field("traceId");
                 if (code is null && problem.RootElement.TryGetProperty("extensions", out var extensions) && extensions.ValueKind == JsonValueKind.Object &&
                     extensions.TryGetProperty("code", out var extensionCode) && extensionCode.ValueKind == JsonValueKind.String)
                     code = extensionCode.GetString();
                 if (problem.RootElement.TryGetProperty("diagnostic", out var evidence) && evidence.ValueKind == JsonValueKind.Object)
                 {
-                    try
-                    {
-                        var candidate = evidence.Deserialize<PairingReadinessDiagnostic>(Json);
-                        if (PairingReadinessDiagnostics.IsValid(candidate)) diagnostic = candidate;
-                    }
-                    catch (JsonException) { }
+                    var candidate = evidence.Deserialize<PairingReadinessDiagnostic>(Json);
+                    if (PairingReadinessDiagnostics.IsValid(candidate)) diagnostic = candidate;
                 }
             }
         }
-        catch (Exception e) when (e is JsonException or InvalidDataException) { }
+        catch (Exception e) when (e is JsonException or InvalidDataException)
+        {
+            // Use the bounded local code/status mapping if optional diagnostics cannot be parsed.
+            guidance = null;
+            diagnostic = null;
+        }
         // A readiness diagnostic never turns a bare or unknown local 401 into a peer failure.
         var useDiagnostic = diagnostic is not null && (response.StatusCode != HttpStatusCode.Unauthorized ||
             PairingReadinessDiagnostics.IsAllowedReason(code?.Replace('_', '-')));
         throw new PairingApiException(code ?? $"http-{(int)response.StatusCode}",
-            useDiagnostic ? PairingReadinessDiagnostics.Describe(diagnostic!) : FailureText(code, response.StatusCode),
+            useDiagnostic ? PairingReadinessDiagnostics.Describe(diagnostic!) : guidance ?? FailureText(code, response.StatusCode),
             useDiagnostic ? diagnostic!.Reference : reference);
+    }
+
+    private static string? HopGuidance(PairingHop? hop)
+    {
+        var text = hop?.Stage switch
+        {
+            "discovery-entered" => "Discovery at the entered address failed. No exchange was sent on this try. Check the address and retry.",
+            "discovery-api" => "Discovery at the advertised API failed. No exchange was sent on this try. Check API reachability and retry.",
+            "discovery-web" => "Discovery at the signed Web address failed. Check Web reachability before retrying.",
+            "exchange" when hop.Reason == "code-rejected" => "The peer rejected this pairing code. Check existing connections and use a fresh code.",
+            "exchange" when hop.PeerStage is "reverse-entered" or "reverse-api" or "reverse-web" &&
+                Guid.TryParseExact(hop.PeerReference, "N", out var reference) =>
+                $"Peer discovery failed ({hop.PeerStage}). Check the return path and resume this operation. Peer reference {reference:N}.",
+            "exchange" when hop.Reason == "peer-rejected" => "The peer rejected the exchange. Check permissions and peer configuration before retrying.",
+            "exchange" => "The exchange outcome is unknown. Close this dialog and resume the same operation under Pairing activity.",
+            "local-finalization" => "The peer accepted pairing. Check local storage and resume the same operation under Pairing activity.",
+            _ => null
+        };
+        return text is not null && hop?.Reason is "dns" or "connect" or "tls" or "response-headers" or "response-body" or "proof-validation"
+            ? $"{text} ({hop.Reason})" : text;
     }
 
     // Both products use finite error codes. Only recognized aliases override the
@@ -160,6 +189,7 @@ public sealed class PairingApiClient(IHttpClientFactory clients) : IPairingApiCl
         "producer-unavailable" or "producer-identity-drift" or "invalid-producer" => "Restore the installation's preserved Flow producer identity before pairing.",
         "invalid-receiver" or "receiver-identity-unavailable" => "Restore the other system's preserved incident receiver identity before pairing.",
         "installation-identity-invalid" or "installation-identity-drift" => "Restore this installation's immutable installation identity before pairing.",
+        "connection-storage-unavailable" => "The saved connection or protected credentials could not be read. Check shared storage and Data Protection keys.",
         "operation-required" or "exchange-invalid" or "pairing-retry-unavailable" or "invalid-pairing-request" or "pairing-operation-changed" or "operation-changed" => "This pairing operation can no longer be retried. Generate a fresh code on the other system and start Create Connection again.",
         "exchange-response-invalid" or "peer-response-invalid" or "peer-response-too-large" or "invalid-exchange" or "invalid-response" or "invalid-directory" or "mapping-mismatch" or "invalid-business-credential" or "unexpected-credential" => "The other system returned an invalid response. Check both systems run compatible pairing releases and retry this operation.",
         "pair-incomplete" or "pairing-incomplete" or "connection-incomplete" or "connection-required" => "Pairing has not completed. Retry Pair & connect with the same address and code before choosing the mapping.",

@@ -20,6 +20,12 @@ public static class PairingSafeHttpMessageHandler
             PooledConnectionLifetime = TimeSpan.Zero,
             PooledConnectionIdleTimeout = TimeSpan.Zero
         };
+        handler.PlaintextStreamFilter = (context, _) =>
+        {
+            if (context.InitialRequestMessage.Options.TryGetValue(PairingTransport.NetworkStage, out var stage))
+                stage("response-headers");
+            return ValueTask.FromResult(context.PlaintextStream);
+        };
         handler.ConnectCallback = (context, cancellationToken) => ConnectAsync(context, cancellationToken, allowPrivateHttp, currentAllowPrivateHttp);
         return handler;
     }
@@ -30,16 +36,24 @@ public static class PairingSafeHttpMessageHandler
         var requestUri = request.RequestUri ?? throw new HttpRequestException("The outbound integration request did not contain a URI.");
         var allowPrivateHttp = currentAllowPrivateHttp is not null ? currentAllowPrivateHttp() :
             defaultAllowPrivateHttp || request.Options.TryGetValue(AllowPrivateHttpOption, out var allowed) && allowed;
+        request.Options.TryGetValue(PairingTransport.NetworkStage, out var stage);
+        stage?.Invoke("dns");
         IReadOnlyList<IPAddress> addresses = IPAddress.TryParse(context.DnsEndPoint.Host, out var literal)
             ? [literal] : await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, cancellationToken);
         if (currentAllowPrivateHttp is not null) allowPrivateHttp = currentAllowPrivateHttp();
         PairingEndpointPolicy.ValidateResolvedAddresses(requestUri, addresses, "Outbound integration endpoint", allowPrivateHttp);
+        stage?.Invoke("connect");
         SocketException? lastConnectionError = null;
         foreach (var address in addresses)
         {
             if (currentAllowPrivateHttp is not null)
                 PairingEndpointPolicy.ValidateResolvedAddresses(requestUri, addresses, "Outbound integration endpoint", currentAllowPrivateHttp());
-            try { return await OpenSocketAsync(address, context.DnsEndPoint.Port, cancellationToken); }
+            try
+            {
+                var stream = await OpenSocketAsync(address, context.DnsEndPoint.Port, cancellationToken);
+                stage?.Invoke(requestUri.Scheme == "https" ? "tls" : "response-headers");
+                return stream;
+            }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (SocketException exception) { lastConnectionError = exception; }
         }

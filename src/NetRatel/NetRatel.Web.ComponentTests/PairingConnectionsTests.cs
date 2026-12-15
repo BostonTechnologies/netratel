@@ -257,6 +257,8 @@ public sealed class PairingConnectionsTests : AsyncBunitContext
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (path == PairingProtocol.AdminRoute + "/activity")
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new PairingActivity([], [])) };
             if (request.Method == HttpMethod.Get && path == PairingProtocol.AdminRoute)
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<PairingConnectionDto>()) };
             if (request.Method == HttpMethod.Post && path == PairingProtocol.AdminRoute + "/pair")

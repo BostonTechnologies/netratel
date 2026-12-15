@@ -23,6 +23,24 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
 {
     public IntegrationCredentialsStateTests() => Services.AddSingleton<IPairingApiClient>(new NoPairingApi());
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(3)]
+    public async Task Reload_ignores_a_tab_that_is_no_longer_present(int index)
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        using var transport = new CredentialTransport();
+        Services.AddSingleton<IHttpClientFactory>(transport);
+        var page = Render<IntegrationCredentials>();
+        var navigation = Services.GetRequiredService<NavigationManager>();
+        var original = navigation.Uri;
+
+        await page.InvokeAsync(() => Call(page.Instance, "ChangeTab", index));
+
+        navigation.Uri.Should().Be(original);
+    }
+
     [Fact]
     public async Task Http_setup_reviews_three_base_policies_with_the_named_connection_and_keeps_policy_choices_when_going_back()
     {

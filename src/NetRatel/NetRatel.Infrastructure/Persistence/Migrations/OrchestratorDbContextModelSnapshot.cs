@@ -9272,6 +9272,7 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<int>("Attempts")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<DateTimeOffset>("ExpiresAtUtc")
@@ -9283,6 +9284,16 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("NextAttemptAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Outcome")
+                        .IsConcurrencyToken()
+                        .HasColumnType("text");
+
+                    b.Property<string>("OwnerId")
+                        .HasColumnType("text");
+
+                    b.Property<long?>("PairGeneration")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("PairId")
                         .IsRequired()
                         .HasColumnType("text");
@@ -9293,6 +9304,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("ProtectedSecret")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Reason")
                         .HasColumnType("text");
 
                     b.HasKey("Id");
@@ -9336,6 +9350,9 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("ExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("OwnerId")
+                        .HasColumnType("text");
+
                     b.Property<string>("PairId")
                         .IsRequired()
                         .HasColumnType("text");
@@ -9347,11 +9364,21 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("ProtectedResponse")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("Rejected")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("RequestHash")
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("OperationId");
+
+                    b.HasIndex("PairId");
+
+                    b.HasIndex("OwnerId", "ExpiresAtUtc");
 
                     b.ToTable("PairingConnectAttempts", (string)null);
                 });

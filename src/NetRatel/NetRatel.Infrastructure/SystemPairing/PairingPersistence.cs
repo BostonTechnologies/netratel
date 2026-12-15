@@ -33,6 +33,9 @@ public sealed class PairingRedemption
 }
 public sealed class PairingConnectAttempt
 {
+    public string? OwnerId { get; set; }
+    public string? ProtectedResponse { get; set; }
+    public bool Rejected { get; set; }
     public Guid OperationId { get; set; }
     public string PairId { get; set; } = "";
     public string RequestHash { get; set; } = "";
@@ -60,6 +63,10 @@ public sealed class PairingConnectionRecord
 }
 public sealed class PairingCleanupRecord
 {
+    public string? OwnerId { get; set; }
+    public long? PairGeneration { get; set; }
+    public string? Outcome { get; set; }
+    public string? Reason { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     public string PairId { get; set; } = "";
     public Guid? MappingId { get; set; }
@@ -86,8 +93,8 @@ public static class PairingPersistence
         model.Entity<PairingCodeRecord>(e => { e.ToTable("PairingCodes"); e.HasKey(x => x.Id); e.Property(x => x.Id).ValueGeneratedNever(); });
         model.Entity<SystemPairRecord>(e => { e.ToTable("SystemPairs"); e.HasKey(x => x.Id); e.HasIndex(x => x.PeerInstanceId).IsUnique(); e.Property(x => x.Revision).IsConcurrencyToken(); });
         model.Entity<PairingRedemption>(e => { e.ToTable("PairingRedemptions"); e.HasKey(x => x.OperationId); });
-        model.Entity<PairingConnectAttempt>(e => { e.ToTable("PairingConnectAttempts"); e.HasKey(x => x.OperationId); });
+        model.Entity<PairingConnectAttempt>(e => { e.ToTable("PairingConnectAttempts"); e.HasIndex(x => new { x.OwnerId, x.ExpiresAtUtc }); e.HasIndex(x => x.PairId); e.HasKey(x => x.OperationId); });
         model.Entity<PairingConnectionRecord>(e => { e.ToTable("PairingConnections"); e.HasKey(x => x.Id); e.HasIndex(x => x.PairId); e.Property(x => x.Revision).IsConcurrencyToken(); });
-        model.Entity<PairingCleanupRecord>(e => { e.ToTable("PairingCleanup"); e.HasKey(x => x.Id); });
+        model.Entity<PairingCleanupRecord>(e => { e.ToTable("PairingCleanup"); e.Property(x => x.Attempts).IsConcurrencyToken(); e.Property(x => x.Outcome).IsConcurrencyToken(); e.HasKey(x => x.Id); });
     }
 }

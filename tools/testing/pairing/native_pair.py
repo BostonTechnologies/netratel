@@ -128,7 +128,13 @@ def create_state():
             state['products'][product]['proxyPort'] = free_port()
             state['products'][product]['proxyApiOrigin'] = f"http://127.0.0.1:{state['products'][product]['proxyPort']}"
     prepare_gateway(state)
-    if os.environ.get('PAIRING_AUTOMATION_TRACEABILITY') == '1' or os.environ.get('PAIRING_AUTHORED_REPORTS') == '1':
+    if os.environ.get('PAIRING_CLUSTER') == '1':
+        for entry in state['products'].values():
+            entry['publicWebOrigin'] = f"https://127.0.0.1:{free_port()}"
+            entry['publicApiOrigin'] = f"https://localhost:{free_port()}"
+        state['products']['netratel']['secondApiPort'] = free_port()
+        state['products']['netratel']['secondGatewayPort'] = free_port()
+    elif os.environ.get('PAIRING_AUTOMATION_TRACEABILITY') == '1' or os.environ.get('PAIRING_AUTHORED_REPORTS') == '1':
         for entry in state['products'].values():
             entry['publicWebOrigin'] = f"https://127.0.0.1:{free_port()}"
     private_json(STATE, state)
@@ -183,6 +189,10 @@ def environment_for(state, product, role):
     internal_api = f"http://127.0.0.1:{entry.get('internalApiPort', entry['apiPort'])}"
     web = f"http://127.0.0.1:{entry['webPort']}"
     canonical_api = f"http://127.0.0.1:{entry['proxyPort']}" if product == 'rateldesk' and 'proxyPort' in entry else api
+    if 'publicApiOrigin' in entry:
+        canonical_api = entry['publicApiOrigin']
+        if product == 'netratel' and role == 'web':
+            internal_api = api  # Route the real Web client through the replica selector.
     connection = (f"Host=127.0.0.1;Port={state['databasePort']};"
         f"Database={entry['database']};Username=postgres;Password={state['databasePassword']}")
     environment = tool_env()
@@ -341,23 +351,32 @@ def publish_runtime(product, role):
 
 def start_product(state, product):
     entry = state['products'][product]
-    for role in ['api', 'web']:
+    roles = ['api', 'api2', 'web'] if 'secondApiPort' in entry else ['api', 'web']
+    for instance in roles:
+        role = 'api' if instance == 'api2' else instance
         dll = publish_runtime(product, role)
         entry.setdefault('runtimeAssemblySha256', {})[role] = hashlib.sha256(dll.read_bytes()).hexdigest()
         environment = environment_for(state, product, role)
         environment['ASPNETCORE_CONTENTROOT'] = str(dll.parent)
-        with (FIXTURE / (product + '-' + role + '.log')).open('ab') as output:
+        if instance == 'api2':
+            environment.update(NetRatel_HTTP_PORT=str(entry['secondApiPort']),
+                ASPNETCORE_URLS=f"http://127.0.0.1:{entry['secondApiPort']}",
+                NetRatelAkka__GatewayGrpcPort=str(entry['secondGatewayPort']))
+            # The acceptance-only Client endpoint is already served by the first replica.
+            environment = {k: v for k, v in environment.items() if not k.startswith('Kestrel__Endpoints__PairingAcceptance__')}
+        with (FIXTURE / (product + '-' + instance + '.log')).open('ab') as output:
             process = subprocess.Popen([str(DOTNET), str(dll)], cwd=dll.parent,
                 env=environment, stdout=output, stderr=subprocess.STDOUT,
                 start_new_session=True)
-        entry['pids'][role] = process.pid
+        entry['pids'][instance] = process.pid
         private_json(STATE, state)
         route = ('/api/v2/setup/status' if product == 'netratel' else '/api/v1/setup/status') if role == 'api' else '/'
         listen_port = entry.get('internalApiPort', entry['apiPort']) if role == 'api' else entry['webPort']
+        if instance == 'api2':
+            listen_port = entry['secondApiPort']
         readiness = entry['publicWebOrigin'] if role == 'web' and entry.get('publicWebOrigin') else f"http://127.0.0.1:{listen_port}"
-        wait_host(readiness + route, process,
-            product + ' ' + role)
-        print(product + ' ' + role + ' healthy', flush=True)
+        wait_host(readiness + route, process, product + ' ' + instance)
+        print(product + ' ' + instance + ' healthy', flush=True)
 
 
 def process_alive(pid):
@@ -499,6 +518,14 @@ def start():
     if STATE.exists():
         raise RuntimeError('A fixture already exists; preserve its evidence or run cleanup')
     state = create_state()
+    if 'secondApiPort' in state['products']['netratel']:
+        with (FIXTURE / 'cluster-ingress.log').open('ab') as output:
+            proxy = subprocess.Popen(['node', str(Path(__file__).with_name('cluster_ingress.js'))],
+                env=tool_env(), stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+        state['helperPids'] = {'ingress': proxy.pid}
+        private_json(STATE, state)
+        wait_host(f"http://127.0.0.1:{state['products']['netratel']['apiPort']}/__fixture/health",
+            proxy, 'cluster ingress')
     environment = docker_env()
     environment['POSTGRES_PASSWORD'] = state['databasePassword']
     command(DOCKER + ['run', '--detach', '--rm', '--name', state['container'],
@@ -531,7 +558,8 @@ def start():
             environment=bootstrap_environment, cwd=dll.parent,
             log_name=product + '-initialize.log')
         start_product(state, product)
-    start_proxy(state)
+    if 'secondApiPort' not in state['products']['netratel']:
+        start_proxy(state)
     print('Actual native two-source product fixture started; no pairing acceptance claimed', flush=True)
 
 

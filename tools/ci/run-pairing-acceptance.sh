@@ -133,6 +133,8 @@ PAIRING_BROWSER_ARGS=(install chromium)
 if [[ "${PAIRING_BROWSER_WITH_DEPS:-0}" == 1 ]]; then PAIRING_BROWSER_ARGS=(install --with-deps chromium); fi
 PAIRING_STAGE=browser-engine-install
 node "$NETRATEL_PAIRING_RUNTIME_ROOT/browser/node_modules/@playwright/test/cli.js" "${PAIRING_BROWSER_ARGS[@]}" > "$NETRATEL_PAIRING_RUNTIME_ROOT/browser-install-engine.log" 2>&1
+PAIRING_STAGE=clustered-pairing
+bash "$NETRATEL_PAIRING_SOURCE_ROOT/tools/ci/run-clustered-pairing.sh"
 PAIRING_STAGE=product-start
 python3 "$PAIRING_HELPER_ROOT/native_pair.py" start
 PAIRING_STAGE=browser-pair
