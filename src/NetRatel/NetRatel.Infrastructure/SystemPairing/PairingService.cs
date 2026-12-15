@@ -96,7 +96,7 @@ public sealed partial class PairingService(OrchestratorDbContext db, IDataProtec
     {
         if (request is null || request.Peer is null || request.Code is not { Length: > 0 and <= 32 } || request.OperationId == Guid.Empty || !SecretValid(request.InboundSecret) || request.Signature is not { Length: > 0 and <= 8192 }) throw new PairingException(422, "exchange-invalid", "The pairing exchange is incomplete.");
         PairingTransport.ValidateMetadata(request.Peer, "rateldesk"); VerifyExchangeSignature(request);
-        var verified = await transport.DiscoverAsync(request.Peer.WebOrigin, "rateldesk", ct);
+        var verified = await transport.DiscoverAsync(request.Peer.WebOrigin, "rateldesk", ct, request.OperationId, reverse: true);
         if (Json(verified) != Json(request.Peer)) throw new PairingException(403, "caller-identity-mismatch", "The caller's current addresses and signed installation identity do not match.");
         var local = await MetadataAsync(ct); var fingerprint = Hash(Json(request));
         await using var tx = await db.Database.BeginTransactionAsync(ct); await LockAsync(ct);
@@ -131,63 +131,6 @@ public sealed partial class PairingService(OrchestratorDbContext db, IDataProtec
         using (var key = await signing.GetSigningKeyAsync(ct)) result = result with { Signature = Convert.ToBase64String(key.Rsa.SignData(Encoding.UTF8.GetBytes(Json(result)), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)) };
         db.Add(new PairingRedemption { OperationId = request.OperationId, PeerInstanceId = request.Peer.InstallationId, RequestHash = fingerprint, PairId = pair.Id, ProtectedResponse = Protect(pair.Id + "/exchange", Json(result)), ExpiresAtUtc = clock.GetUtcNow().AddMinutes(10) });
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return result;
-    }
-    public async Task<PairingConnectionDto> ConnectAsync(PairingConnectRequest request, ClaimsPrincipal actor, CancellationToken ct)
-    {
-        await authority.RequireAdministratorAsync(actor, ct);
-        if (request is null || request.PairingCode is not { Length: > 0 and <= 32 } || request.OperationId == Guid.Empty) throw new PairingException(422, "operation-required", "Start this pairing operation again.");
-        var peer = await transport.DiscoverAsync(request.Address, "rateldesk", ct); var local = await MetadataAsync(ct);
-        if (peer.InstallationId == local.InstallationId) throw new PairingException(422, "same-installation", "Choose the other product's installation.");
-        SystemPairRecord pair; PairingExchangeRequest exchange; long revision;
-        await using (var tx = await db.Database.BeginTransactionAsync(ct))
-        {
-            await LockAsync(ct);
-            var existing = await db.Set<PairingConnectAttempt>().SingleOrDefaultAsync(x => x.OperationId == request.OperationId, ct);
-            if (existing is not null)
-            {
-                exchange = Read<PairingExchangeRequest>(Unprotect(existing.PairId + "/connect", existing.ProtectedRequest));
-                pair = await db.Set<SystemPairRecord>().SingleAsync(x => x.Id == existing.PairId, ct);
-                if (existing.ExpiresAtUtc <= clock.GetUtcNow() || pair.DeletedAtUtc is not null || pair.Revision != existing.PairRevision || exchange.Peer.InstallationId != local.InstallationId || peer.InstallationId != pair.PeerInstanceId || NormalizeCode(exchange.Code) != NormalizeCode(request.PairingCode))
-                    throw new PairingException(410, "pairing-retry-unavailable", "This operation changed or was deleted. Use a fresh pairing code.");
-                if (existing.Completed && pair.ProtectedOutboundSecret is not null) return ToDto(pair, null);
-            }
-            else
-            {
-                pair = await EnsurePairAsync(peer, PairingAuthority.ActorId(actor), true, ct);
-                exchange = new(request.PairingCode, request.OperationId, local, Unprotect(pair.Id + "/inbound", pair.ProtectedInboundSecret));
-                using var key = await signing.GetSigningKeyAsync(ct);
-                exchange = exchange with { Signature = Convert.ToBase64String(key.Rsa.SignData(Encoding.UTF8.GetBytes(Json(exchange)), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)) };
-                db.Add(new PairingConnectAttempt { OperationId = request.OperationId, PairId = pair.Id, PairRevision = pair.Revision, RequestHash = Hash(Json(exchange)), ProtectedRequest = Protect(pair.Id + "/connect", Json(exchange)), ExpiresAtUtc = clock.GetUtcNow().AddMinutes(10) });
-            }
-            revision = pair.Revision; await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
-        }
-        var response = await transport.SendAsync<PairingExchangeResponse>(peer.ApiOrigin, HttpMethod.Post, "/exchange", exchange, null, null, ct);
-        try
-        {
-            if (response?.Peer is null || response.Signature is not { Length: > 0 and <= 8192 }) throw new CryptographicException();
-            using var rsa = RSA.Create(); rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(peer.SigningPublicKey), out _);
-            if (!rsa.VerifyData(Encoding.UTF8.GetBytes(Json(response with { Signature = "" })), Convert.FromBase64String(response.Signature), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)) throw new CryptographicException();
-        }
-        catch (Exception error) when (error is CryptographicException or FormatException or ArgumentException)
-        { throw new PairingException(403, "exchange-response-proof-invalid", "The peer could not authenticate its pairing response."); }
-        if (response.PairId != pair.Id || Json(response.Peer) != Json(peer) || !SecretValid(response.InboundSecret)) throw new PairingException(502, "exchange-response-invalid", "The peer's pairing response does not match this installation.");
-        await using (var tx = await db.Database.BeginTransactionAsync(ct))
-        {
-            await LockAsync(ct); db.ChangeTracker.Clear();
-            pair = await db.Set<SystemPairRecord>().SingleAsync(x => x.Id == pair.Id, ct);
-            if (pair.DeletedAtUtc is not null || pair.Revision != revision) throw new PairingException(410, "pair-deleted", "The pairing was deleted while the exchange completed.");
-            if (pair.ProtectedOutboundSecret is not null && !Same(Unprotect(pair.Id + "/outbound", pair.ProtectedOutboundSecret), response.InboundSecret))
-            {
-                // A peer deleted and freshly paired while this side retained its old business mappings.
-                // Preserve the local inbound secret already accepted by the peer, but retire old authority.
-                await RevokePairMappingsAsync(pair.Id, ct); pair.Revision++;
-            }
-            pair.ProtectedOutboundSecret = Protect(pair.Id + "/outbound", response.InboundSecret);
-            var completed = await db.Set<PairingConnectAttempt>().SingleAsync(x => x.OperationId == request.OperationId, ct);
-            completed.PairRevision = pair.Revision; completed.Completed = true;
-            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
-        }
-        return ToDto(pair, null);
     }
     public async Task<SystemPairRecord> AuthenticateSetupAsync(string peerId, string secret, CancellationToken ct, string? callerSecretHash = null)
     {

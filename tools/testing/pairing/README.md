@@ -11,6 +11,22 @@ export NETRATEL_PAIRING_RUNTIME_ROOT=/path/to/disposable/pairing-run
 bash "$NETRATEL_PAIRING_SOURCE_ROOT/tools/ci/run-pairing-acceptance.sh"
 ```
 
+The optional **pairing** workflow is also the clustered release validation gate.
+Use the same entry point above on Linux with `certutil` from the Debian
+`libnss3-tools` package. It runs the clustered phase before the longer
+business scenarios, using a fresh database and private certificate authority.
+Two NetRatel API processes share PostgreSQL and keys. The browser and API
+clients trust the fixture CA only for this run. The Web and API origins
+use separate HTTPS listeners. The loopback ingress selects a replica,
+blocks discovery and drops successful exchange replies after peer commit.
+It also withholds reverse API response headers until discovery times out
+and verifies that the peer reference arrives within the exchange deadline.
+The browser reloads, resumes the original operation on the other backend,
+saves the specified automation mapping and tests it from both products.
+The gate also checks offline mapping deletion, replacement, late cleanup
+and acknowledged full deletion. The phase fails on a missing assertion
+or cleanup failure. It never modifies a deployed installation.
+
 The helper installs pinned Playwright 1.63.0 and its Chromium. Set `PAIRING_BROWSER_WITH_DEPS=1` on an ordinary hosted runner to install Chromium's operating-system dependencies. Existing proxy and CA settings are inherited. `DOTNET_HOST_PATH`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`, and `PLAYWRIGHT_BROWSERS_PATH` can select existing tool installations and caches.
 
 The bounded check drives both actual parent account pages at desktop and narrow widths in light and dark themes. It generates and replaces a code, rejects the replaced code inline, pairs from each product, and saves distinct named mappings with the selected capabilities. It checks View and read-only Test, enrolls the actual Client, admits real disk telemetry, creates a controlled threshold and published Flow, loses a success response after the receiver's durable incident/receipt commit, and verifies the sender recovers the original receipt and identical replay remains one incident. It binds and runs a legacy fixed-agent job, then creates ordinary explicit-node and HA jobs through the saved RatelDesk connection, independently reads their executable definitions from NetRatel, and runs one native worker for each modern parent. It observes real native acknowledgement, bounded shell execution, authenticated final callbacks and harmless callback replay for all three paths.

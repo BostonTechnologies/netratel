@@ -10,7 +10,8 @@ using NetRatel.Shared.SystemPairing;
 using NetRatel.Application.Events;
 namespace NetRatel.Infrastructure.SystemPairing;
 
-public sealed class PairingTransport(HttpClient http, ICorrelationContext? correlation = null)
+public sealed partial class PairingTransport(HttpClient http, ICorrelationContext? correlation = null,
+    Microsoft.Extensions.Logging.ILogger<PairingTransport>? logger = null)
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static string Origin(string value)
@@ -23,28 +24,6 @@ public sealed class PairingTransport(HttpClient http, ICorrelationContext? corre
         try { PairingEndpointPolicy.Validate(uri, "Address", true); }
         catch (ArgumentException error) { throw new PairingException(422, "address-blocked", error.Message); }
         return uri.GetLeftPart(UriPartial.Authority);
-    }
-    public async Task<PairingMetadata> DiscoverAsync(string address, string expectedProduct, CancellationToken ct)
-    {
-        var origin = Origin(address);
-        var nonce = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
-        var proof = await SendAsync<PairingMetadataProof>(origin, HttpMethod.Get, "/metadata", null, null, null, ct, nonce);
-        VerifyProof(proof, nonce, null);
-        var metadata = proof.Metadata;
-        ValidateMetadata(metadata, expectedProduct);
-        var api = Origin(metadata.ApiOrigin);
-        var verified = await SendAsync<PairingMetadataProof>(api, HttpMethod.Get, "/metadata", null, null, null, ct, nonce);
-        VerifyProof(verified, nonce, metadata.SigningPublicKey);
-        if (JsonSerializer.Serialize(metadata, Json) != JsonSerializer.Serialize(verified.Metadata, Json))
-            throw new PairingException(422, "peer-origin-mismatch", "The Web and API addresses identify different installations.");
-        if (origin != api && origin != Origin(metadata.WebOrigin))
-        {
-            var canonical = await SendAsync<PairingMetadataProof>(Origin(metadata.WebOrigin), HttpMethod.Get, "/metadata", null, null, null, ct, nonce);
-            VerifyProof(canonical, nonce, metadata.SigningPublicKey);
-            if (JsonSerializer.Serialize(canonical.Metadata, Json) != JsonSerializer.Serialize(metadata, Json))
-                throw new PairingException(422, "peer-alias-unverified", "The entered address is not a verified alias of this installation.");
-        }
-        return metadata;
     }
     public static void VerifyProof(PairingMetadataProof proof, string nonce, string? pinnedKey)
     {
@@ -67,17 +46,28 @@ public sealed class PairingTransport(HttpClient http, ICorrelationContext? corre
         if (product == "rateldesk" && (peer.ProducerInstanceId is not null || !Guid.TryParseExact(peer.ReceiverInstanceId, "D", out var receiver) || receiver == Guid.Empty || receiver.ToString("D") != peer.ReceiverInstanceId))
             throw new PairingException(422, "receiver-identity-unavailable", "The RatelDesk installation has no valid preserved incident receiver identity.");
     }
-    public async Task<T> SendAsync<T>(string origin, HttpMethod method, string path, object? body,
-        string? secret, string? localInstallationId, CancellationToken ct, string? nonce = null, string? callerSecretHash = null)
+    public Task<T> SendAsync<T>(string origin, HttpMethod method, string path, object? body,
+        string? secret, string? localInstallationId, CancellationToken ct, string? nonce = null, string? callerSecretHash = null) =>
+        SendCoreAsync<T>(origin, method, path, body, secret, localInstallationId, ct, nonce, callerSecretHash, null);
+
+    private async Task<T> SendCoreAsync<T>(string origin, HttpMethod method, string path, object? body,
+        string? secret, string? localInstallationId, CancellationToken ct, string? nonce, string? callerSecretHash, Hop? hop)
     {
         if (!path.StartsWith('/') || path.Contains('?') || path.Contains('#') || path.Contains("..", StringComparison.Ordinal)) throw new InvalidOperationException("fixed-pairing-route-required");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(path == "/exchange" ? 23 : 15));
         using var request = new HttpRequestMessage(method, Origin(origin) + PairingProtocol.Route + path);
-        if (correlation is not null) request.Headers.Add("X-Correlation-Id", PairingReadinessDiagnostics.NewReference(correlation.GetOrCreate()));
+        if (hop is null && correlation is not null) request.Headers.Add("X-Correlation-Id", PairingReadinessDiagnostics.NewReference(correlation.GetOrCreate()));
+        if (hop is not null)
+        {
+            request.Headers.Add("X-Correlation-Id", hop.Id.ToString("N"));
+            request.Options.Set(NetworkStage, stage => hop.Reason = stage);
+            hop.Reason = "response-headers";
+        }
         if (nonce is not null) request.Headers.Add("X-Pairing-Nonce", nonce);
         if (body is not null) request.Content = JsonContent.Create(body, options: Json);
         if (secret is not null) { request.Headers.Authorization = new("Pairing", secret); request.Headers.Add("X-Pairing-Peer", localInstallationId); request.Headers.Add("X-Pairing-Caller", callerSecretHash ?? throw new InvalidOperationException("pairing-caller-generation-required")); }
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        if (hop is not null) hop.Reason = "response-body";
         if (response.Content.Headers.ContentLength > 65536) throw new PairingException(502, "peer-response-too-large", "The peer returned an oversized response.");
         await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
         using var buffer = new MemoryStream(); var bytes = new byte[4096]; int read;
@@ -94,25 +84,34 @@ public sealed class PairingTransport(HttpClient http, ICorrelationContext? corre
         }
         if (!response.IsSuccessStatusCode)
         {
+            if (hop is not null) hop.Reason = "peer-http";
             string? message = null; string? code = null; PairingReadinessDiagnostic? diagnostic = null;
             try
             {
                 using var doc = JsonDocument.Parse(buffer.ToArray());
+                hop?.ReadPeer(doc.RootElement, body as PairingExchangeRequest);
                 if (doc.RootElement.TryGetProperty("message", out var item) && item.ValueKind == JsonValueKind.String) message = item.GetString();
                 if (doc.RootElement.TryGetProperty("code", out item) && item.ValueKind == JsonValueKind.String) code = item.GetString();
                 if (doc.RootElement.TryGetProperty("diagnostic", out item))
                 {
-                    try { diagnostic = item.Deserialize<PairingReadinessDiagnostic>(Json); } catch (JsonException) { }
+                    diagnostic = item.Deserialize<PairingReadinessDiagnostic>(Json);
                     if (!SafeDiagnostic(diagnostic)) diagnostic = null;
                 }
             }
-            catch (Exception error) when (error is JsonException or InvalidOperationException) { }
+            catch (Exception error) when (error is JsonException or InvalidOperationException)
+            {
+                // A malformed diagnostic must not turn arbitrary upstream text into operator guidance.
+                diagnostic = null;
+                message = null;
+            }
             if (code is not { Length: > 0 and <= 80 } || code.Any(x => !char.IsAsciiLetterOrDigit(x) && x is not '-' and not '_')) code = "peer-rejected";
             if (sensitive.Any(x => code.Contains(x!, StringComparison.Ordinal)) || ContainsPairingCode(code, codeSecret)) code = "peer-rejected";
             if (message is not { Length: > 0 and <= 1024 } || sensitive.Any(x => message.Contains(x!, StringComparison.Ordinal)) || ContainsPairingCode(message, codeSecret)) message = $"The peer rejected this operation (HTTP {(int)response.StatusCode}).";
             throw new PairingException((int)response.StatusCode, code,
                 diagnostic is not null ? PairingReadinessDiagnostics.Describe(diagnostic) : message, diagnostic);
         }
+        if (hop?.Stage == "cleanup" && response.StatusCode != System.Net.HttpStatusCode.NoContent)
+            throw new PairingException(502, "cleanup-unconfirmed", "The peer did not confirm deletion.");
         if (typeof(T) == typeof(bool)) return (T)(object)true;
         try
         {

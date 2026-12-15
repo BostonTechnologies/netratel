@@ -29,6 +29,89 @@ namespace NetRatel.Tests.SystemPairing;
 public sealed partial class PairingCodePostgresTests(PostgreSqlPersistenceFixture postgres)
 {
     [Fact]
+    public async Task Failed_local_commit_resumes_verified_receipt_without_a_second_exchange()
+    {
+        await using var rig = await Rig.CreateAsync(postgres);
+        var request = new PairingConnectRequest(rig.Peer.Metadata.WebOrigin, "QRST-UVWX", Guid.NewGuid());
+        await using (var scope = rig.Scope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var service = scope.ServiceProvider.GetRequiredService<PairingService>();
+            await db.Database.ExecuteSqlRawAsync("""
+                ALTER TABLE "PairingConnectAttempts" ADD CONSTRAINT "simulate_interruption" CHECK (NOT "Completed")
+                """);
+            var failed = await Assert.ThrowsAsync<PairingException>(() => service.ConnectAsync(request, Human, default));
+            Assert.Equal("local-finalization", failed.Hop!.Stage);
+            Assert.Equal("connection-storage-unavailable", failed.Code);
+            Assert.DoesNotContain("simulate_interruption", failed.Message);
+            await db.Database.ExecuteSqlRawAsync("""
+                ALTER TABLE "PairingConnectAttempts" DROP CONSTRAINT "simulate_interruption"
+                """);
+        }
+        await using var fresh = rig.Scope();
+        var api = fresh.ServiceProvider.GetRequiredService<PairingService>();
+        var activity = await api.ActivityAsync(Human, request.OperationId, default);
+        Assert.Equal("finalization-pending", Assert.Single(activity.Operations).State);
+        Assert.Equal("Systems paired", (await api.ResumeAsync(request.OperationId, Human, default)).Status);
+        Assert.Equal(1, rig.Peer.Exchanges);
+        rig.Clock.Now = activity.Operations[0].ExpiresAtUtc;
+        Assert.Equal(410, (await Assert.ThrowsAsync<PairingException>(() => api.ResumeAsync(request.OperationId, Human, default))).StatusCode);
+        Assert.Equal("Systems paired", Assert.Single(await api.ListAsync(Human, default)).Status);
+    }
+
+    [Fact]
+    public async Task Lost_exchange_resumes_after_restart_and_deleted_request_is_terminal_before_decryption()
+    {
+        await using var rig = await Rig.CreateAsync(postgres);
+        var request = new PairingConnectRequest(rig.Peer.Metadata.WebOrigin, "QRST-UVWX", Guid.NewGuid());
+        await using (var scope = rig.Scope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<PairingService>();
+            rig.Peer.FailDiscovery = true;
+            var before = await Assert.ThrowsAsync<PairingException>(() => service.ConnectAsync(request, Human, default));
+            Assert.Equal("discovery-entered", before.Hop!.Stage);
+            Assert.Equal("dns", before.Hop.Reason);
+            Assert.DoesNotContain("private", before.Message);
+            Assert.Empty((await service.ActivityAsync(Human, null, default)).Operations);
+            rig.Peer.FailDiscovery = false;
+            rig.Peer.DropNextResponse = true;
+            var lost = await Assert.ThrowsAsync<PairingException>(() => service.ConnectAsync(request, Human, default));
+            Assert.Equal("exchange", lost.Hop!.Stage);
+            Assert.Equal(request.OperationId, lost.Hop.OperationId);
+            Assert.Contains("unknown", lost.Message);
+            Assert.DoesNotContain("private", lost.Message);
+        }
+        await rig.RestartAsync();
+        await using var fresh = rig.Scope();
+        var api = fresh.ServiceProvider.GetRequiredService<PairingService>();
+        var pending = await api.ActivityAsync(Human, request.OperationId, default);
+        Assert.Equal("awaiting-peer", Assert.Single(pending.Operations).State);
+        Assert.DoesNotContain(request.PairingCode, JsonSerializer.Serialize(pending));
+        var result = await api.ResumeAsync(request.OperationId, Human, default);
+        Assert.Equal("complete", Assert.Single((await api.ActivityAsync(Human, null, default)).Operations).State);
+        Assert.Equal(result, await api.ResumeAsync(request.OperationId, Human, default));
+        Assert.Equal(2, rig.Peer.Exchanges);
+        Assert.Single(rig.Peer.Receipts);
+        await api.DeleteAsync(result.PairId, null, Human, default);
+        var reads = rig.Peer.Reads;
+        var deleted = await Assert.ThrowsAsync<PairingException>(() => api.ConnectAsync(request, Human, default));
+        Assert.Equal(410, deleted.StatusCode);
+        Assert.Equal("pairing-retry-unavailable", deleted.Code);
+        Assert.Equal(reads, rig.Peer.Reads);
+        Assert.Equal("pending", Assert.Single((await api.ActivityAsync(Human, null, default)).Cleanups).State);
+        var replacement = await api.ConnectAsync(request with { PairingCode = "ABCD-1234", OperationId = Guid.NewGuid() }, Human, default);
+        await api.CleanupAsync(default);
+        Assert.Equal(0, rig.Peer.Deletes);
+        Assert.Equal("superseded", Assert.Single((await api.ActivityAsync(Human, null, default)).Cleanups).State);
+        Assert.Equal(replacement, Assert.Single(await api.ListAsync(Human, default)));
+        Assert.Equal(410, (await Assert.ThrowsAsync<PairingException>(() => api.ResumeAsync(request.OperationId, Human, default))).StatusCode);
+        rig.Peer.DeleteStatus = HttpStatusCode.Unauthorized;
+        await api.DeleteAsync(replacement.PairId, null, Human, default);
+        await api.CleanupAsync(default);
+        Assert.Contains((await api.ActivityAsync(Human, null, default)).Cleanups, x => x.State == "unconfirmed");
+    }
+
+    [Fact]
     public async Task Codes_last_five_minutes_replace_previous_code_and_reject_wrong_or_expired_values()
     {
         await using var rig = await Rig.CreateAsync(postgres);
@@ -340,6 +423,11 @@ public sealed partial class PairingCodePostgresTests(PostgreSqlPersistenceFixtur
     private sealed class Peer : HttpMessageHandler
     {
         private readonly RSA signing = RSA.Create(2048); private readonly object sync = new();
+        internal bool DropNextResponse;
+        internal bool FailDiscovery;
+        internal int Deletes;
+        internal HttpStatusCode DeleteStatus = HttpStatusCode.NoContent;
+        internal readonly Dictionary<Guid, (PairingExchangeRequest Request, PairingExchangeResponse Response)> Receipts = [];
         internal int Reads; internal int Saves; internal int Tests; internal int Exchanges; internal bool InvalidSourceIds;
         internal PairingReadinessDiagnostic? TestFailure;
         internal bool TestHttpError;
@@ -352,6 +440,14 @@ public sealed partial class PairingCodePostgresTests(PostgreSqlPersistenceFixtur
         {
             ct.ThrowIfCancellationRequested(); Interlocked.Increment(ref Reads);
             Assert.Equal("", request.RequestUri!.Query);
+            if (request.Method == HttpMethod.Delete)
+            {
+                Deletes++;
+                Assert.True(Guid.TryParseExact(request.Headers.GetValues("X-Correlation-Id").Single(), "N", out _));
+                return new(DeleteStatus);
+            }
+            if (FailDiscovery && request.RequestUri.AbsolutePath.EndsWith("/metadata", StringComparison.Ordinal))
+                throw new HttpRequestException(HttpRequestError.NameResolutionError, "private-dns-details");
             if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == PairingProtocol.Route + "/exchange")
             {
                 var exchange = (await request.Content!.ReadFromJsonAsync<PairingExchangeRequest>(PairingTransport.Json, ct))!;
@@ -359,9 +455,21 @@ public sealed partial class PairingCodePostgresTests(PostgreSqlPersistenceFixtur
                 Assert.True(callerKey.VerifyData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(exchange with { Signature = "" }, PairingTransport.Json)),
                     Convert.FromBase64String(exchange.Signature), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
                 Interlocked.Increment(ref Exchanges);
+                Assert.Equal(exchange.OperationId.ToString("N"), request.Headers.GetValues("X-Correlation-Id").Single());
+                if (Receipts.TryGetValue(exchange.OperationId, out var accepted))
+                {
+                    Assert.Equal(accepted.Request, exchange);
+                    return new(HttpStatusCode.OK) { Content = JsonContent.Create(accepted.Response, options: PairingTransport.Json) };
+                }
                 var response = new PairingExchangeResponse(PairingService.PairId(exchange.Peer.InstallationId, Metadata.InstallationId), Metadata,
                     Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32)));
                 response = response with { Signature = Signature(JsonSerializer.Serialize(response, PairingTransport.Json)) };
+                Receipts.Add(exchange.OperationId, (exchange, response));
+                if (DropNextResponse)
+                {
+                    DropNextResponse = false;
+                    throw new IOException("private-upstream-details");
+                }
                 return new(HttpStatusCode.OK) { Content = JsonContent.Create(response, options: PairingTransport.Json) };
             }
             if (request.Method == HttpMethod.Put && request.RequestUri.AbsolutePath.StartsWith(PairingProtocol.Route + "/mappings/", StringComparison.Ordinal))

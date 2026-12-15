@@ -9,6 +9,44 @@ namespace NetRatel.Tests.SystemPairing;
 public sealed class PairingTransportTests
 {
     [Theory]
+    [InlineData("reverse-api", "fca16c3ac473475c97dcbbcce153c0ab", true)]
+    [InlineData("reverse-api", "deaf1234c473475c97dcbbcce153c0ab", false)]
+    [InlineData("raw-upstream-error", "fca16c3ac473475c97dcbbcce153c0ab", false)]
+    [InlineData(null, null, false)]
+    public async Task Exchange_only_surfaces_a_bounded_peer_stage_and_safe_reference(string? stage, string? reference, bool expected)
+    {
+        var operation = Guid.NewGuid();
+        var peer = new PairingMetadata(PairingProtocol.Contract, "rateldesk", Guid.NewGuid().ToString("D"),
+            "Peer", "https://peer.example.test", "https://api.peer.example.test", null);
+        var request = new PairingExchangeRequest("DEAF-1234", operation, peer, "private-inbound-value");
+        using var http = new HttpClient(new ReverseFailureHandler(operation, stage, reference));
+        var transport = new PairingTransport(http);
+        var error = await Assert.ThrowsAsync<PairingException>(() => transport.ExchangeAsync(peer, request,
+            _ => Assert.Fail("No verified exchange was returned."), default));
+        Assert.Equal(operation, error.Hop!.OperationId);
+        Assert.Equal("exchange", error.Hop.Stage);
+        Assert.Equal(expected ? reference : null, error.Hop.PeerReference);
+        Assert.Equal(expected ? stage : null, error.Hop.PeerStage);
+        Assert.DoesNotContain("private", error.Message);
+        Assert.DoesNotContain("deaf1234", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("raw-upstream-error", error.Code);
+        Assert.Contains(expected ? "reverse discovery" : "unknown", error.Message);
+    }
+
+    private sealed class ReverseFailureHandler(Guid operation, string? stage, string? reference) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.GatewayTimeout)
+            {
+                Content = JsonContent.Create(new
+                {
+                    message = "private-upstream-detail", code = "raw-upstream-error",
+                    hop = stage is null ? null : new PairingHop(operation, stage, "private-value", reference!)
+                })
+            });
+    }
+
+    [Theory]
     [InlineData("rateldesk.incidents.create", false, true)]
     [InlineData("rateldesk.incidents.create rateldesk.incident-templates.read", true, true)]
     [InlineData("rateldesk.incidents.create rateldesk.incident-templates.read", false, false)]

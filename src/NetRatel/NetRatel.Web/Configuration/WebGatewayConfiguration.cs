@@ -179,7 +179,7 @@ public static class WebGatewayConfiguration
         Route("service-jwks-route", "/.well-known/service-jwks.json");
         Route("service-token-route", "/connect/token");
         Route("pairing-metadata-route", "/api/pairing/v1/metadata", false, "GET");
-        data["ReverseProxy:Routes:pairing-metadata-route:Transforms:0:RequestHeadersAllowed"] = "X-Pairing-Nonce";
+        data["ReverseProxy:Routes:pairing-metadata-route:Transforms:0:RequestHeadersAllowed"] = "X-Pairing-Nonce;X-Correlation-Id";
         Route("orchestration-health-route", "/internal/health");
         Route("orchestration-jobs-route", "/internal/catalog/jobs");
         Route("orchestration-tenants-route", "/internal/catalog/tenants");

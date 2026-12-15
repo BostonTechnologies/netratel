@@ -43,6 +43,12 @@ public static partial class PairingEndpoints
         var local = app.MapGroup(PairingProtocol.AdminRoute).RequireAuthorization("InteractiveAccount").WithTags("System connections");
         local.MapGet("", (HttpContext http, PairingService pairing, CancellationToken ct) => ExecuteAsync(http, false, async () => Results.Ok(await pairing.ListAsync(http.User, ct))));
         local.MapPost("/code", (HttpContext http, PairingService pairing, CancellationToken ct) => ExecuteAsync(http, true, async () => Results.Ok(await pairing.GenerateAsync(http.User, ct)))).RequireRateLimiting(RateLimiter);
+        local.MapGet("/activity", (Guid? operationId, HttpContext http, PairingService pairing, CancellationToken ct) =>
+            ExecuteAsync(http, false, async () => Results.Ok(await pairing.ActivityAsync(http.User, operationId, ct))));
+        local.MapPost("/operations/{operationId:guid}/resume", (Guid operationId, HttpContext http, PairingService pairing, CancellationToken ct) =>
+            ExecuteAsync(http, true, async () => Results.Ok(await pairing.ResumeAsync(operationId, http.User, ct)))).RequireRateLimiting(RateLimiter);
+        local.MapPost("/discovery-check", (PairingDiscoveryCheck request, HttpContext http, PairingService pairing, CancellationToken ct) =>
+            ExecuteAsync(http, true, async () => Results.Ok(await pairing.CheckAsync(request.Address, http.User, ct)))).RequireRateLimiting(RateLimiter);
         local.MapPost("/pair", (PairingConnectRequest request, HttpContext http, PairingService pairing, CancellationToken ct) => ExecuteAsync(http, true, async () => Results.Ok(await pairing.ConnectAsync(request, http.User, ct)))).RequireRateLimiting(RateLimiter);
         local.MapGet("/{pairId}/directory", (string pairId, HttpContext http, PairingService pairing, CancellationToken ct) => ExecuteAsync(http, false, async () => Results.Ok(await pairing.DirectoriesAsync(pairId, http.User, ct))));
         local.MapPut("/{pairId}/mappings/{id:guid}", (string pairId, Guid id, PairingMapping mapping, HttpContext http, PairingService pairing, CancellationToken ct) => ExecuteAsync(http, true, async () => Results.Ok(await pairing.SaveAsync(pairId, id, mapping, http.User, ct))));
@@ -62,8 +68,14 @@ public static partial class PairingEndpoints
     {
         http.Response.Headers.CacheControl = "no-store";
         if (humanMutation && http.User.HasClaim("auth_mode", "local") && http.Request.Headers["X-NetRatel-Account-Request"] != "1") return Results.Forbid();
+        if (Guid.TryParseExact(http.Request.Headers["X-Correlation-Id"].ToString(), "N", out var operation))
+        {
+            var log = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("SystemPairing");
+            log.LogInformation("Serving pairing request Replica={Replica} OperationId={OperationId} Method={Method} Endpoint={Endpoint}",
+                PairingTransport.Replica, operation, http.Request.Method, (http.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText);
+        }
         try { return await action(); }
-        catch (PairingException error) { return await FailureAsync(http, error.StatusCode, error.Code, error.Message, humanMutation, diagnostic: error.Diagnostic); }
+        catch (PairingException error) { return await FailureAsync(http, error.StatusCode, error.Code, error.Message, humanMutation, diagnostic: error.Diagnostic, hop: error.Hop); }
         catch (HttpRequestException error)
         {
             var blocked = false; for (Exception? current = error; current != null; current = current.InnerException) if (current.Data.Contains("Pairing.NetworkPolicyRejected")) blocked = true;
@@ -71,22 +83,22 @@ public static partial class PairingEndpoints
         }
         catch (IOException) { return await FailureAsync(http, 502, "peer-response-interrupted", "The peer response was interrupted. Retry the same operation to recover its recorded result.", humanMutation); }
         catch (OperationCanceledException) when (!http.RequestAborted.IsCancellationRequested) { return await FailureAsync(http, 504, "peer-timeout", "The peer did not respond within the connection deadline. Retry this same operation.", humanMutation); }
-        catch (Exception error) when (error is ArgumentException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException or Microsoft.EntityFrameworkCore.DbUpdateException or InvalidOperationException)
+        catch (Exception error) when (error is ArgumentException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException or global::System.Data.Common.DbException or Microsoft.EntityFrameworkCore.DbUpdateException or InvalidOperationException)
         { return await FailureAsync(http, 409, "connection-storage-unavailable", "The connection could not be persisted or its protected credentials could not be read. Check the safe reference in the server logs, then retry this same connection.", humanMutation, error.GetType().Name); }
     }
     private static async Task<IResult> FailureAsync(HttpContext http, int status, string code, string message, bool notify, string? failureType = null,
-        PairingReadinessDiagnostic? diagnostic = null)
+        PairingReadinessDiagnostic? diagnostic = null, PairingHop? hop = null)
     {
         if (!PairingReadinessDiagnostics.IsValid(diagnostic)) diagnostic = null;
-        var reference = diagnostic?.Reference ?? Guid.NewGuid().ToString("N");
+        var reference = hop?.Reference ?? diagnostic?.Reference ?? Guid.NewGuid().ToString("N");
         if (diagnostic is not null) message = PairingReadinessDiagnostics.Describe(diagnostic);
         var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("SystemPairing");
         logger.LogWarning(
             "Pairing operation failed Code={Code} Reference={Reference} FailureType={FailureType} Stage={Stage} Reason={Reason} HttpStatus={HttpStatus}",
-            code, reference, failureType, diagnostic?.Stage, diagnostic?.Code, diagnostic?.HttpStatus);
+            code, reference, failureType, hop?.Stage ?? diagnostic?.Stage, hop?.Reason ?? diagnostic?.Code, diagnostic?.HttpStatus);
         // Mutating interactive failures notify only their current administrator. Peer/read traffic never emits notifications.
         var actor = PairingAuthority.ActorId(http.User);
-        if (notify && !string.IsNullOrEmpty(actor) && (status >= 500 || code == "connection-storage-unavailable") && http.RequestServices.GetRequiredService<PairingFailureNotificationGate>().Reserve(actor, code))
+        if (notify && http.Request.Path != PairingProtocol.AdminRoute + "/discovery-check" && !string.IsNullOrEmpty(actor) && (status >= 500 || code == "connection-storage-unavailable") && http.RequestServices.GetRequiredService<PairingFailureNotificationGate>().Reserve(actor, code))
         {
             try
             {
@@ -99,7 +111,7 @@ public static partial class PairingEndpoints
                     reference, exception.GetType().Name);
             }
         }
-        return Results.Json(new { code, message, correlationId = reference, diagnostic }, statusCode: status);
+        return Results.Json(new { code, message, correlationId = reference, diagnostic, hop }, statusCode: status);
     }
 }
 
