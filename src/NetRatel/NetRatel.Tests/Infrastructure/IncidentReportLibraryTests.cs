@@ -7,6 +7,7 @@ using NetRatel.Application.Flows;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.RatelDesk;
 using NetRatel.Shared.Contracts.RatelDesk;
+using NetRatel.Tests.Flows;
 using Xunit;
 
 namespace NetRatel.Tests.Infrastructure;
@@ -80,12 +81,17 @@ public sealed class AuthoredIncidentProtocolTests
     {
         var (draft, action, previous) = RatelDeskQueueProtocolTests.Prepare();
         var peer = previous.Peer;
+        var data = FlowAlertRouteTests.Alert(kind == "sensor");
+        draft = draft with { Event = draft.Event with { Data = data } };
+        action = action with { Event = draft.Event };
         var pin = new IncidentPresentationReference("netratel", kind + ":" + Guid.NewGuid().ToString("D"), "1",
             AutomationTraceContract.AlertContextVersion, new('a', 64), new('b', 64));
         var context = RatelDeskIncidentTemplateClient.Sample(kind, pin.SchemaVersion) with
         {
             FlowRunId = draft.RunId.ToString("D"), ActionId = draft.ActionNodeId.ToString("D"),
-            AlertSource = new(draft.Event.OccurrenceId.ToString("D"), null), Definition = new(Guid.NewGuid().ToString("D"), "Demo")
+            AlertSource = new(draft.Event.OccurrenceId.ToString("D"),
+                data.Sensor is null && data.AgentId != Guid.Empty ? data.AgentId.ToString("D") : null),
+            Definition = new((data.Sensor?.Origin.SensorId ?? data.RuleId).ToString("D"), "Demo")
         };
         var rendered = IncidentReportRenderer.Render(IncidentReportRenderer.Starter(kind), context);
         var report = new AuthoredIncidentReport(rendered.Subject, rendered.PrimaryHtml, rendered.PrimaryText,
@@ -97,6 +103,14 @@ public sealed class AuthoredIncidentProtocolTests
             PresentationPayload = new(AuthoredIncidentContract.Version, action.PresentationPayload!.Target, pin, context)
         };
         action = action with { SemanticFingerprint = FlowContractValidation.Fingerprint(action) };
+        var redirected = action with { PresentationPayload = action.PresentationPayload with
+            { Target = action.PresentationPayload.Target with { CustomerId = "other-customer" } } };
+        redirected = redirected with { SemanticFingerprint = FlowContractValidation.Fingerprint(redirected) };
+        Assert.False(FlowContractValidation.ValidPrepared(redirected, draft));
+        var rebound = action with { PresentationPayload = action.PresentationPayload with
+            { Context = context with { AlertSource = new(Guid.NewGuid().ToString("D"), null) } } };
+        rebound = rebound with { SemanticFingerprint = FlowContractValidation.Fingerprint(rebound) };
+        Assert.False(FlowContractValidation.ValidPrepared(rebound, draft));
         var hash = new RatelDeskReceiverFingerprint();
         var builder = new ReceiverPreparationBuilder(hash);
         var evidence = builder.Build(draft, action, peer, previous.Capability, RatelDeskReceiverFixture.Now,

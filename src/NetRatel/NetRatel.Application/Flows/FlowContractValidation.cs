@@ -24,6 +24,24 @@ public static class FlowContractValidation
     }
     public static bool ValidAuthority(FlowExecutionAuthorityDto? authority) => authority is not null &&
         FlowGraphValidator.IsBoundedText(authority.PrincipalId, 256) && (authority.IntegrationCredentialId is null || FlowGraphValidator.IsBoundedText(authority.IntegrationCredentialId, 256));
+    private static bool AuthoredBindingMatches(FlowIncidentActionRequest action, FlowIncidentActionDraft draft)
+    {
+        if (action.AuthoredReport is null || action.PresentationPayload is not
+            { ContractVersion: AutomationTrace.Contracts.AuthoredIncidentContract.Version,
+              Context: { AlertSource: { } source, Definition: { } definition } context,
+              Target: { CategoryIds: not null } target } || draft.Event.ExecutionEvent is not null ||
+            draft.Event.Data is not { } data) return false;
+        var expectedClient = data.Sensor is null && data.OfflineSummary is null && data.AgentId != Guid.Empty
+            ? data.AgentId.ToString("D") : null;
+        return source.OccurrenceId == draft.Event.OccurrenceId.ToString("D") && source.ClientId == expectedClient &&
+            context.SourceKind == (data.Sensor is null ? "monitoring" : "sensor") &&
+            definition.Id == (data.Sensor?.Origin.SensorId ?? data.RuleId).ToString("D") &&
+            target.OrganizationId == action.Target.OrganizationId && target.CustomerId == action.Target.CustomerId &&
+            target.AssignedToId == action.Target.AssignedToId && target.Priority == action.Fields.Priority &&
+            target.CategoryIds.Order(StringComparer.Ordinal).SequenceEqual(
+                action.Target.CategoryIds.Select(id => id.ToString("D")).Order(StringComparer.Ordinal), StringComparer.Ordinal);
+    }
+
     public static bool ValidPrepared(FlowIncidentActionRequest? action, FlowIncidentActionDraft draft) => draft.Kind == FlowActionKind.RatelDeskIncident && action is not null &&
         action.TenantId == draft.TenantId && action.RunId == draft.RunId && action.ActionNodeId == draft.ActionNodeId && action.ConnectorId == draft.ConnectorId &&
         action.ConnectorRevision == draft.ConnectorRevision && action.ConnectorRevision > 0 && action.SourceInstanceId == draft.SourceInstanceId &&
@@ -36,7 +54,7 @@ public static class FlowContractValidation
         action.Target.CategoryIds.Count <= 16 && action.Target.CategoryIds.All(id => id != Guid.Empty) && action.Target.CategoryIds.Distinct().Count() == action.Target.CategoryIds.Count &&
         action.AssignedSupportGroupId == draft.SupportGroup?.Id &&
         (draft.IncidentPresentation?.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode
-            ? action.AuthoredReport is not null && action.PresentationPayload?.ContractVersion == AutomationTrace.Contracts.AuthoredIncidentContract.Version
+            ? AuthoredBindingMatches(action, draft)
             : action.AuthoredReport is null) &&
         (draft.IncidentPresentation is null && draft.SupportGroup is null ? action.PresentationPayload is null : action.PresentationPayload is { } presentation &&
             (draft.IncidentPresentation is null ? presentation.Presentation.Mode == "standard" : presentation.Presentation == draft.IncidentPresentation) && presentation.Context.FlowRunId == draft.RunId.ToString("D") &&
