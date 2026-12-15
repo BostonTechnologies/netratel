@@ -145,7 +145,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         var privateScope = SensorAddressPolicy.FromConfiguration(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"], [], []);
         var address = NetworkInterface.GetAllNetworkInterfaces().SelectMany(network => network.GetIPProperties().UnicastAddresses)
             .Select(entry => entry.Address).First(ip => ip.AddressFamily == AddressFamily.InterNetwork &&
-                privateScope.AllowsAddress(ip) && !IPAddress.IsLoopback(ip));
+                SensorAddressPolicy.IsPrivateAddress(ip) && privateScope.AllowsAddress(ip));
         var endpoint = WebApplication.CreateSlimBuilder();
         endpoint.WebHost.ConfigureKestrel(server => server.Listen(address, 0));
         await using var synthetic = endpoint.Build();
