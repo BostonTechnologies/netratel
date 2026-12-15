@@ -450,17 +450,28 @@ public sealed class LocalFirstComposeBrowserSmokeTests
         await WaitForApiReadyAsync(webContainer, httpPort: 9111, attempts: 60);
 
         await using var restoredContext = await browser.NewContextAsync(new BrowserNewContextOptions { IgnoreHTTPSErrors = IgnoreSyntheticHttpsErrors });
-        var restoredPage = await restoredContext.NewPageAsync();
-        restoredPage.SetDefaultTimeout(20_000);
-        await restoredPage.GotoAsync(new Uri(webUrl, "login").ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
-        var anonymousStatus = await restoredPage.EvaluateAsync<int>(
+        var anonymousPage = await restoredContext.NewPageAsync();
+        anonymousPage.SetDefaultTimeout(20_000);
+        await anonymousPage.GotoAsync(new Uri(webUrl, "login").ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
+        var anonymousStatus = await anonymousPage.EvaluateAsync<int>(
             "async () => (await fetch('/api/v2/local-auth/me', { credentials: 'same-origin', cache: 'no-store' })).status");
         Assert.Equal(401, anonymousStatus);
+        // Login can finish initializing after the cookie changes and redirect
+        // to / while Playwright is opening the protected page. End the
+        // anonymous circuit before restoring the original ticket.
+        await anonymousPage.CloseAsync();
         await restoredContext.AddCookiesAsync(cookies.Select(cookie => new Cookie
         {
             Name = cookie.Name, Value = cookie.Value, Domain = cookie.Domain, Path = cookie.Path,
             Expires = cookie.Expires, HttpOnly = cookie.HttpOnly, Secure = cookie.Secure, SameSite = cookie.SameSite
         }));
+        var restoredTicket = await restoredContext.APIRequest.GetAsync(new Uri(webUrl, "api/v2/local-auth/me").ToString());
+        Assert.Equal(200, restoredTicket.Status);
+        using var restoredIdentity = JsonDocument.Parse(await restoredTicket.TextAsync());
+        Assert.Equal(principalId, restoredIdentity.RootElement.GetProperty("principalId").GetString());
+        var restoredPage = await restoredContext.NewPageAsync();
+        restoredPage.SetDefaultTimeout(20_000);
+        await restoredPage.GotoAsync(webUrl.ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
         var after = await restoredPage.EvaluateAsync<JsonElement>("""
             async () => {
                 const response = await fetch('/api/v2/local-auth/me', { credentials: 'same-origin', cache: 'no-store' });
@@ -469,7 +480,6 @@ public sealed class LocalFirstComposeBrowserSmokeTests
             """);
         Assert.Equal(200, after.GetProperty("status").GetInt32());
         Assert.Equal(principalId, after.GetProperty("identity").GetProperty("principalId").GetString());
-        await restoredPage.GotoAsync(webUrl.ToString(), new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
         await Assertions.Expect(restoredPage.Locator(".netratel-app-bar")).ToBeVisibleAsync(new() { Timeout = 20_000 });
         await AssertLocalTenantScopeAsync(restoredPage, webUrl, "Browser smoke tenant");
         Assert.False(await restoredPage.GetByTestId("local-login-submit").IsVisibleAsync());
