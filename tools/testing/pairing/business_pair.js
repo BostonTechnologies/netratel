@@ -26,7 +26,13 @@ for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VE
 function dockerCall(args, options = {}) {
   return child.execFileSync('docker', docker.concat(args), { env: dockerEnv, encoding: 'utf8', timeout: 60000, maxBuffer: 2 * 1024 * 1024, ...options });
 }
-function requireProof(condition, message) { if (!condition) throw new Error(message); }
+function requireProof(condition, message) {
+  if (condition) return;
+  const error = new Error(message);
+  // Retain just the calling line through safeFailure. Never include the body or message.
+  Error.captureStackTrace(error, requireProof);
+  throw error;
+}
 function safeJson(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2), { mode: 0o600 }); }
 function sql(product, query) {
   // No state mutation, owner grant seeding, secret unprotection or credential printing.
@@ -418,10 +424,17 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   requireProof(accepted?.key === original.key && accepted.fingerprint === original.fingerprint && accepted.sourceNamespaceId === mapping.mapping.id && accepted.incidentId === original.incidentId,
     'The durable original accepted response must preserve its exact mapping namespace, action key, fingerprint and incident identity');
   if (authored) {
+    // A monitoring occurrence has no RatelDesk service request. The typed alert
+    // source and staff links must point to the original NetRatel run and client.
     requireProof(accepted.contractVersion === 'rateldesk.incident-create.v4' && !accepted.assignedSupportGroupId &&
-      accepted.originRelation?.relationId, 'An authored receipt must prove contract, default queue and origin relation');
-    const relation = sql('rateldesk', `SELECT json_build_object('count',count(*)) FROM "TicketRelations" WHERE "Id"=${literal(accepted.originRelation.relationId)}::uuid`);
-    requireProof(relation.count === 1, 'Exactly one committed source relation must survive receipt recovery');
+      accepted.originRelation?.status === 'not-applicable' && !accepted.originRelation.relationId &&
+      !accepted.originRelation.sourceRequestId && accepted.flowRunId === run.run.id,
+      'The disk incident must retain the v4 contract and default queue without inventing a service request');
+    const relation = sql('rateldesk', `SELECT json_build_object('count',count(*)) FROM "AutomationIncidentReports" p
+      JOIN "Tickets" t ON t."Id"=p."IncidentId" WHERE p."IncidentId"=${literal(original.incidentId)}
+      AND p."FlowRunId"=${literal(accepted.flowRunId)} AND p."ActionId"=${literal(accepted.actionId)}
+      AND p."SourceRequestId" IS NULL AND t."AssignedSupportGroupId" IS NULL`);
+    requireProof(relation.count === 1, 'Exactly one report must retain the accepted run, action and Main Queue');
   }
   const observations = await control('observations');
   requireProof(observations.lost && observations.observations.filter(r => r.committedBeforeLoss && r.key === original.key).length === 1,
@@ -453,6 +466,12 @@ async function verifyTicketPresentation(rdApi, mapping, runId, incidentId, prese
     stored.text === preview.summary && stored.html === preview.primaryHtml,
     'The selected preview and committed ticket title, description and primary message must agree');
   if (presentation.mode === 'netratel') {
+    const source = stored.context.alertSource;
+    requireProof(source.occurrenceId === sql('netratel', `SELECT to_json("OccurrenceId") FROM "FlowRuns" WHERE "Id"=${literal(runId)}::uuid`) &&
+      stored.context.links.some(link => link.kind === 'monitoring-occurrence' && link.url.includes(source.occurrenceId)) &&
+      stored.context.links.some(link => link.kind === 'monitoring-client' && link.url.includes(source.clientId)) &&
+      stored.context.links.some(link => link.kind === 'flow-run' && link.url.includes(runId)),
+      'Alert source links must match the persisted occurrence, client and Flow run');
     const report = sql('netratel', `SELECT "PreparedJson"->'authoredReport' FROM "FlowActions" WHERE "RunId"=${literal(runId)}::uuid`);
     requireProof(stored.title.startsWith('Paired report · Actual source-pair disk threshold') &&
       stored.title === report.subject && stored.text === report.primaryText &&

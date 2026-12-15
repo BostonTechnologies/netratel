@@ -82,6 +82,7 @@ else
     protected override Task OnInitializedAsync() => ReloadAsync();
     private async Task ReloadAsync()
     {
+        if (_lifetime.IsCancellationRequested) return;
         _busy = true;
         _error = false;
         try
