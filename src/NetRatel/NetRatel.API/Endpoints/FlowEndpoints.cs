@@ -226,7 +226,7 @@ public static partial class FlowEndpoints
         if (FlowGraphValidator.ValidateComplete(request.Graph).Valid && !await PromptReferencesAvailableAsync(tenantId, request.Graph, http, ct).ConfigureAwait(false))
             return Results.BadRequest(new { code = "ai-prompt-unavailable" });
         if (FlowGraphValidator.ValidateComplete(request.Graph).Valid &&
-            await ValidateSupportGroupsAsync(tenantId, request.Graph, http, ct) is { Count: > 0 } issues)
+            await ValidateSupportGroupsAsync(tenantId, request.Graph, http, ct, request.Input?.Sensor is not null) is { Count: > 0 } issues)
             return Results.Ok(new FlowDryRunResultDto(false, false, "incident-support-group-unavailable", null, [], issues));
         try { return Results.Ok(WithIncidentDestinations(request.Graph, FlowPureEvaluation.DryRun(request))); } catch (InvalidOperationException) { return Results.BadRequest(new { code = "mapping-output-limit" }); }
     }

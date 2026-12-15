@@ -17,6 +17,7 @@ public static class FlowGraphV2Validator
         "aiStatus", "aiObservedAt", "aiInvestigationId", "sourceKind", "definitionName", "definitionRevision",
         "executionId", "attemptId", "targetName", "outcome", "rawStatus", "reason", "exitCode",
         "startedAt", "completedAt", "executionLink", "alertTitle", "alertDetails", "hostname", "tenantName", "clientUrl", "alertUrl",
+        "source", "sensorId", "sensorType", "sensorCondition", "sensorLocation", "sensorStatus", "sensorFailure", "sensorLatency",
         "formattedValue", "condition", "recoveryCondition", "raisedAt", "diskFree", "diskTotal"
     };
 
@@ -83,6 +84,9 @@ public static class FlowGraphV2Validator
                 if (node.Predicate is { } predicate &&
                     (!Enum.IsDefined(predicate.Comparison) || !ValidPredicateValue(predicate) ||
                      !ValidBinding(predicate.Input))) Error("condition", node.Id);
+                else if (node.Predicate?.Input is { Source: FlowInputSource.Event, Path: FlowAlertRoutes.SourcePath } &&
+                    FlowAlertRoutes.SourceDecision(node, sensor: false) is null)
+                    Error("alert-source-condition", node.Id);
             }
             if (node.Kind == FlowNodeKind.MapIncident)
             {
@@ -267,6 +271,8 @@ public static class FlowGraphV2Validator
                     Error("input-unavailable", node.Id);
             }
         }
+        if (complete && !pinned && issues.Count == 0 && FlowAlertRoutes.PublicationIssue(graph) is { } incompatible)
+            issues.Add(incompatible);
         return new(issues.Count == 0, issues.Distinct().ToArray());
     }
 

@@ -144,6 +144,8 @@ public interface IMonitoringPublishedFlowProvider
         Task.FromResult<MonitoringPublishedFlowDto?>(null);
     Task<bool> CanExecuteAsync(int tenantId, Guid flowVersionId, string principalId, string? credentialId,
         CancellationToken cancellationToken) => Task.FromResult(false);
+    Task<bool> CanExecuteAsync(int tenantId, Guid flowVersionId, string principalId, string? credentialId, bool sensor,
+        CancellationToken cancellationToken) => CanExecuteAsync(tenantId, flowVersionId, principalId, credentialId, cancellationToken);
     Task<bool> CanFollowActiveAsync(int tenantId, Guid pinnedVersionId, Guid activeVersionId, string principalId,
         string? credentialId, CancellationToken cancellationToken) =>
         CanExecuteAsync(tenantId, activeVersionId, principalId, credentialId, cancellationToken);

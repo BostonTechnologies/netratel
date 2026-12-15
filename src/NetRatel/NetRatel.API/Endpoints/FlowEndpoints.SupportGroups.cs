@@ -190,15 +190,19 @@ public static partial class FlowEndpoints
         if (!result.Valid || result.Skipped) return result;
         var visited = result.VisitedNodeIds.ToHashSet();
         var routes = FlowGraphValidator.ActionTargets(graph with { Nodes = graph.Nodes.Where(node => visited.Contains(node.Id)).ToArray() })
-            .Where(action => action.SupportGroup is not null && action.ConnectorId is not null)
-            .Select(action => new FlowIncidentDestination(action.Id, action.ConnectorId!.Value, action.ConnectorRevision, action.SupportGroup!)).ToArray();
+            .Where(action => action.Kind == FlowActionKind.RatelDeskIncident && action.ConnectorId is not null)
+            .Select(action => new FlowIncidentDestination(action.Id, action.ConnectorId!.Value, action.ConnectorRevision, action.SupportGroup)
+                { IncidentPresentation = action.IncidentPresentation }).ToArray();
         return routes.Length == 0 ? result : result with { IncidentDestinations = routes };
     }
 
     private static async Task<IReadOnlyList<FlowValidationIssueDto>> ValidateSupportGroupsAsync(
-        int tenantId, FlowGraphDto graph, HttpContext http, CancellationToken ct)
+        int tenantId, FlowGraphDto graph, HttpContext http, CancellationToken ct, bool? sensor = null)
     {
-        var selected = FlowGraphValidator.ActionTargets(graph).Where(action => action.SupportGroup is not null);
+        var targets = sensor is { } source
+            ? FlowAlertRoutes.ReachableActions(graph, source).Select(route => route.Action)
+            : FlowGraphValidator.ActionTargets(graph);
+        var selected = targets.Where(action => action.SupportGroup is not null);
         var issues = new List<FlowValidationIssueDto>();
         var authority = Authority(http);
         foreach (var binding in selected.GroupBy(action => (action.ConnectorId, action.ConnectorRevision, action.SupportGroup!.Id)))

@@ -30,7 +30,7 @@ public static partial class FlowOverhaulTemplates
         new(AlertInvestigation, "Monitoring alert to AI investigation and incident",
             "Investigate monitoring evidence and create a RatelDesk incident with the investigation disposition.", 2,
             ["AI connection and supported investigation policy", "RatelDesk connection"])
-        { Category = "Monitoring", RequiresAi = true, Trigger = "Monitoring alert", ActionSummary = "Investigate and create a RatelDesk incident" }
+        { Category = MonitoringCategory, RequiresAi = true, Trigger = "Monitoring alert", ActionSummary = "Investigate and create a RatelDesk incident" }
     ];
 
     private static FlowGraphDto FailureDelivery(FlowExecutionSourceKind family, FlowNodeKind destination)

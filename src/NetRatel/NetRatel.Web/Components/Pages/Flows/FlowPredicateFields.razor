@@ -86,7 +86,17 @@ else
         if (Disabled || !Enum.TryParse<FlowDataType>(args.Value?.ToString(), out var type) || type is not (FlowDataType.Text or FlowDataType.Number or FlowDataType.Boolean)) return Task.CompletedTask;
         _type = type; _input = null; _comparison = FlowComparison.Equal; _value = DefaultValue(type); _text = ValueText(_value); return Emit();
     }
-    private Task SetInput(FlowInputBindingDto? input) { if (Disabled) return Task.CompletedTask; _input = input; return Emit(); }
+    private Task SetInput(FlowInputBindingDto? input)
+    {
+        if (Disabled) return Task.CompletedTask;
+        _input = input;
+        if (AllowedValues is { Count: > 0 } choices && !choices.Contains(_text, StringComparer.Ordinal))
+        {
+            _text = choices[0];
+            _value = JsonSerializer.SerializeToElement(_text);
+        }
+        return Emit();
+    }
     private Task SetComparison(ChangeEventArgs args)
     {
         if (!Enum.TryParse<FlowComparison>(args.Value?.ToString(), out var comparison) || !Enum.IsDefined(comparison) ||
@@ -119,10 +129,13 @@ else
         {
             FlowValueField.NumericValue => "alert.numericValue", FlowValueField.Severity => "alert.severity", FlowValueField.Metric => "alert.metric",
             FlowValueField.Resource => "alert.resource", FlowValueField.RuleName => "alert.ruleName", FlowValueField.ClientName => "alert.clientName",
-            FlowValueField.ServiceState => "alert.serviceState", _ => ""
+            FlowValueField.ServiceState => "alert.serviceState", FlowValueField.Source => FlowAlertRoutes.SourcePath,
+            FlowValueField.SensorType => "alert.sensorType", FlowValueField.SensorCondition => "alert.sensorCondition",
+            FlowValueField.SensorLocation => "alert.sensorLocation", FlowValueField.SensorStatus => "alert.sensorStatus",
+            FlowValueField.SensorFailure => "alert.sensorFailure", FlowValueField.SensorLatency => "alert.sensorLatency", _ => ""
         };
         if (path.Length == 0 || !_fields.Any(field => field.Path == path)) { _error = "This preserved condition requires an alert source."; return Task.CompletedTask; }
-        _type = condition.Field == FlowValueField.NumericValue ? FlowDataType.Number : FlowDataType.Text;
+        _type = condition.Field is FlowValueField.NumericValue or FlowValueField.SensorLatency ? FlowDataType.Number : FlowDataType.Text;
         _input = new(FlowInputSource.Event, _type, path); _comparison = condition.Comparison;
         _value = _type == FlowDataType.Number ? JsonSerializer.SerializeToElement(condition.NumericValue ?? 0) : JsonSerializer.SerializeToElement(condition.TextValue ?? "");
         _text = ValueText(_value); return Emit();

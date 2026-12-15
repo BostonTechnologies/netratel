@@ -61,7 +61,7 @@ public sealed record ManagedOperationDescriptor(string Tool, string Operation, s
         ("netratel_ai", "create" or "archive") => ["telemetry.read"],
         ("netratel_ai", "send" or "respond" or "reconcile") => ["telemetry.read", "secret.use"],
         ("netratel_flows", "support_groups" or "incident_deliveries_resolve") => ["secret.use"],
-        ("netratel_flows", "test_incident_connector" or "connector_readiness") => ["flow.execute", "secret.use"],
+        ("netratel_flows", "incident_templates" or "preview_incident_template" or "test_incident_connector" or "connector_readiness") => ["flow.execute", "secret.use"],
         ("netratel_flows", "set_support_group" or "set_incident_connector") => ["flow.read", "secret.use"],
         ("netratel_flows", "connector_impact") => ["flow.read"],
         ("netratel_monitoring", "flow_binding") => ["flow.read"],
@@ -251,6 +251,9 @@ public static class ManagedOperationCatalog
         new("netratel_flows", "get", "flow.read", false, false, IdProperty: "flowId"),
         new("netratel_flows", "template", "flow.read", false, false),
         new("netratel_flows", "connectors", "flow.read", false, false),
+        new("netratel_flows", "alert_template", "flow.read", false, false, typeof(FlowAlertTemplateRequest)),
+        new("netratel_flows", "incident_templates", "flow.read", false, false, IdProperty: "connectorId", OffsetPaged: true),
+        new("netratel_flows", "preview_incident_template", "flow.read", false, false, typeof(RatelDeskIncidentPreviewRequest), "connectorId"),
         new("netratel_flows", "support_groups", "flow.read", false, false, typeof(RatelDeskSupportGroupQuery), "connectorId"),
         new("netratel_flows", "test_incident_connector", "flow.read", false, false, IdProperty: "connectorId"),
         new("netratel_flows", "connector_readiness", "flow.read", false, false, IdProperty: "connectorId"),
@@ -353,6 +356,20 @@ public static class ManagedOperationCatalog
                     return Invalid("data must contain the typed request body.", out error);
                 if (body is IClusterQuery query && !query.IsValid())
                     return Invalid("Invalid cluster filter, time range, metric, page or observation window.", out error);
+                if (body is FlowAlertTemplateRequest starter && starter.TemplateId is not
+                    (FlowOverhaulTemplates.UnifiedAlertIncident or FlowOverhaulTemplates.SensorIncident or FlowOverhaulTemplates.InfrastructureIncident))
+                    return Invalid("Select unified-alert-incident, sensor-incident or infrastructure-incident.", out error);
+                if (body is RatelDeskIncidentPreviewRequest preview &&
+                    (preview.Presentation is null || !FlowGraphValidator.ValidIncidentPresentation(preview.Presentation) ||
+                     preview.Presentation.Mode is not ("template" or "standard") ||
+                     preview.SourceKind is not ("monitoring" or "sensor" or "job" or "request" or "script") ||
+                     preview.Scenario is not null && !(preview.SourceKind switch
+                     {
+                         "monitoring" => preview.Scenario is "disk" or "cpu" or "service" or "availability",
+                         "sensor" => preview.Scenario is "HTTP" or "TCP" or "DNS" or "ICMP" or "TLS",
+                         _ => false
+                     })))
+                    return Invalid("Use an exact catalogue presentation and a supported synthetic source and scenario.", out error);
                 if (body is FlowDeleteRequest { ExpectedRevision: <= 0 })
                     return Invalid("expectedRevision must be positive.", out error);
                 var flowGraph = body switch

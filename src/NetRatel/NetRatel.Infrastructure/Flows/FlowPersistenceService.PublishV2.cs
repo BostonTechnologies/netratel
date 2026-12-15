@@ -17,7 +17,7 @@ public sealed partial class FlowPersistenceService
         if (transaction is null || !db.Database.IsNpgsql())
             return new(FlowWriteDisposition.Invalid, Code: "flow-publish-transaction-required");
         var validation = FlowGraphV2Validator.ValidateComplete(graph);
-        if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code);
+        if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code) { Issue = validation.Issues[0] };
         if (await ValidateSchemaTwoAuthorityAsync(services, row.TenantId, graph, authority, ct) is { } authorityFailure)
             return authorityFailure;
         var versionId = Guid.NewGuid();

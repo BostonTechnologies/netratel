@@ -100,6 +100,10 @@ public sealed class SensorAdmission(IEffectiveAccessService access, Orchestrator
             {
                 if (!await publishedFlows.IsPublishedAsync(tenantId, version, ct).ConfigureAwait(false))
                     throw new SensorValidationException("sensor_published_flow_unavailable");
+                var saved = await publishedFlows.ReadVersionAsync(tenantId, version, ct).ConfigureAwait(false);
+                if (saved is { Disabled: true }) throw new SensorValidationException("sensor_published_flow_disabled");
+                if (saved?.SensorIssue is { } issue)
+                    throw new SensorValidationException(issue.Code) { FlowIssue = issue };
                 if (!await publishedFlows.IsSourceCompatibleAsync(tenantId, version, sensor: true, ct).ConfigureAwait(false))
                     throw new SensorValidationException("incident_template_source_incompatible");
             }

@@ -51,6 +51,8 @@ public sealed partial class IncidentDeliveryQueries
             .Select(row => new { row.Id, row.FlowId, row.VersionNumber, row.GraphJson }).OrderBy(row => row.FlowId).ThenBy(row => row.VersionNumber)
             .ToArrayAsync(ct).ConfigureAwait(false);
         var affected = new List<IncidentConnectorFlowDependencyDto>();
+        var monitoringVersions = new HashSet<Guid>();
+        var sensorVersions = new HashSet<Guid>();
         foreach (var version in versions)
         {
             var graph = JsonSerializer.Deserialize<FlowGraphDto>(version.GraphJson, HealthJson);
@@ -58,15 +60,18 @@ public sealed partial class IncidentDeliveryQueries
             var actions = FlowGraphValidator.ActionTargets(graph).Where(target => target.Kind == FlowActionKind.RatelDeskIncident && target.ConnectorId == connectorId)
                 .Select(target => target.Id).ToArray();
             if (actions.Length == 0) continue;
+            if (FlowAlertRoutes.ReachableActions(graph, sensor: false).Any(route => actions.Contains(route.Action.Id)))
+                monitoringVersions.Add(version.Id);
+            if (FlowAlertRoutes.ReachableActions(graph, sensor: true).Any(route => actions.Contains(route.Action.Id)))
+                sensorVersions.Add(version.Id);
             var groups = graph.Nodes.Where(node => node.Kind == FlowNodeKind.ActionGroup && node.Actions?.Any(target => actions.Contains(target.Id)) == true)
                 .Select(node => node.Id).ToArray();
             affected.Add(new(version.FlowId, version.Id, version.VersionNumber, active.GetValueOrDefault(version.FlowId) == version.Id,
                 graph.Nodes.Any(node => node.Kind == FlowNodeKind.ExecutionEvent), actions, groups));
         }
-        var affectedIds = affected.Select(flow => flow.VersionId).ToHashSet();
         var deliveries = Rows(tenant, visibility, includePendingAndSuccessful: true).Where(row => row.ConnectorId == connectorId);
-        return new(connectorId, connector.Revision, affected, rules.Where(rule => affectedIds.Contains(rule.VersionId)).ToArray(),
-            sensors.Where(sensor => affectedIds.Contains(sensor.VersionId)).ToArray(), visibility.CanRead ? await deliveries.LongCountAsync(row =>
+        return new(connectorId, connector.Revision, affected, rules.Where(rule => monitoringVersions.Contains(rule.VersionId)).ToArray(),
+            sensors.Where(sensor => sensorVersions.Contains(sensor.VersionId)).ToArray(), visibility.CanRead ? await deliveries.LongCountAsync(row =>
                 row.Status == FlowActionStatus.Pending || row.Status == FlowActionStatus.Dispatching || row.Status == FlowActionStatus.RetryWaiting, ct).ConfigureAwait(false) : null,
             visibility.CanRead ? await Filter(deliveries, IncidentDeliveryFilter.Uncertain).LongCountAsync(ct).ConfigureAwait(false) : null);
     }

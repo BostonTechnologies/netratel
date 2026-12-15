@@ -134,6 +134,8 @@ public static class FlowGraphValidator
                 if (IsTerminal(node.Kind) ? outgoing.ContainsKey(node.Id) : node.Kind != FlowNodeKind.InvestigateWithAi && !outgoing.ContainsKey(node.Id)) Error("output-path", node.Id);
             }
         }
+        if (complete && !pinned && errors.Count == 0 && FlowAlertRoutes.PublicationIssue(graph) is { } incompatible)
+            errors.Add(incompatible);
         return new(errors.Count == 0, errors.Distinct().ToArray());
     }
 

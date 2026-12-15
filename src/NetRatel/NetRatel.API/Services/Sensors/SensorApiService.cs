@@ -25,12 +25,23 @@ public sealed class SensorApiService(SensorStore store, SensorAdmission admissio
         };
     }
 
-    public async Task<MonitoringPublishedFlowDto[]> PublishedFlowsAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct)
+    public async Task<MonitoringPublishedFlowDto[]> PublishedFlowsAsync(int tenantId, ClaimsPrincipal actor, CancellationToken ct,
+        Guid[]? pins = null, bool includeIncompatible = false)
     {
         await admission.RequireAsync(actor, tenantId, NetRatelPermissions.SensorManage, ct).ConfigureAwait(false);
         if (!await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.FlowRead, ct).ConfigureAwait(false) ||
             !await admission.AllowsAsync(actor, tenantId, NetRatelPermissions.FlowExecute, ct).ConfigureAwait(false)) return [];
-        return (await flows.ListPublishedAsync(tenantId, 100, ct).ConfigureAwait(false)).ToArray();
+        if (pins is { Length: > 8 } || pins?.Contains(Guid.Empty) == true)
+            throw new SensorValidationException("sensor_published_flow_unavailable");
+        var active = await flows.ListPublishedAsync(tenantId, MonitoringLimits.MaximumRowsPerRead, ct).ConfigureAwait(false);
+        var choices = active.Where(flow => includeIncompatible || flow.SensorIssue is null && !flow.FiltersSensors).ToList();
+        foreach (var pin in (pins ?? []).Distinct())
+        {
+            if (choices.Any(flow => flow.PublishedFlowVersionId == pin)) continue;
+            if (await flows.ReadVersionAsync(tenantId, pin, ct).ConfigureAwait(false) is { } pinned)
+                choices.Add(pinned);
+        }
+        return choices.ToArray();
     }
 
     public async Task<SensorListPage> ListAsync(int tenantId, SensorListQuery query, ClaimsPrincipal actor, CancellationToken ct)

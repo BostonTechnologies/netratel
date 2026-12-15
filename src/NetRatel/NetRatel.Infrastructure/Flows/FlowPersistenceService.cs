@@ -143,7 +143,7 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         if (graph.SchemaVersion == FlowGraphV2Limits.SchemaVersion)
             return await PublishSchemaTwoAsync(db, provider, row, graph, sourceDraftIdentity, authority, transaction, ct).ConfigureAwait(false);
         var validation = FlowGraphValidator.ValidateComplete(graph);
-        if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code);
+        if (!validation.Valid) return new(FlowWriteDisposition.Invalid, Code: validation.Issues[0].Code) { Issue = validation.Issues[0] };
         await LockIncidentRoutesAsync(db, tenantId, graph, ct);
         var draft = graph;
         var routes = await PrepareConnectorRoutesAsync(db, provider, row, graph, authority, ct);
@@ -277,6 +277,8 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         var graph = Parse<FlowGraphDto>(version.GraphJson);
         if (!ValidRuntimeGraph(graph) || !graph.Nodes.Any(node => node.Kind == FlowNodeKind.AlertRaised))
             return new(FlowIngressDisposition.Invalid, Code: "flow-version");
+        if (FlowAlertRoutes.SourceIssue(graph, input.Data!.Sensor is not null) is { } sourceIssue)
+            return new(FlowIngressDisposition.Invalid, Code: sourceIssue.Code);
         var enabled = await db.FlowDefinitions.AnyAsync(row => row.TenantId == input.TenantId && row.Id == version.FlowId && row.DeletedAtUtc == null && row.Enabled, ct).ConfigureAwait(false);
         var active = new[] { FlowRunStatus.Queued, FlowRunStatus.Running, FlowRunStatus.RetryWaiting, FlowRunStatus.WaitingForAi, FlowRunStatus.AwaitingApproval, FlowRunStatus.WaitingForExecution };
         if (await db.FlowRuns.CountAsync(row => row.TenantId == input.TenantId, ct).ConfigureAwait(false) >= FlowLimits.MaximumRunsPerTenant ||

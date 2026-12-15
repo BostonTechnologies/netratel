@@ -14,8 +14,13 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
 
     public Task<SensorTenant[]> TenantsAsync(CancellationToken ct = default) => GetAsync<SensorTenant[]>("/api/v2/sensors/tenants", ct);
     public Task<SensorPermissions> PermissionsAsync(int tenant, CancellationToken ct) => GetAsync<SensorPermissions>(Root(tenant) + "/permissions", ct);
-    public Task<MonitoringPublishedFlowDto[]> PublishedFlowsAsync(int tenant, CancellationToken ct) =>
-        GetAsync<MonitoringPublishedFlowDto[]>(Root(tenant) + "/published-flows", ct);
+    public Task<MonitoringPublishedFlowDto[]> PublishedFlowsAsync(int tenant, CancellationToken ct, IEnumerable<Guid>? pins = null)
+    {
+        var uri = Root(tenant) + "/published-flows?includeIncompatible=true";
+        foreach (var pin in (pins ?? []).Distinct())
+            uri = QueryHelpers.AddQueryString(uri, "pins", pin.ToString("D"));
+        return GetAsync<MonitoringPublishedFlowDto[]>(uri, ct);
+    }
     public Task<SensorStateCount[]> SummaryAsync(int tenant, CancellationToken ct) => GetAsync<SensorStateCount[]>(Root(tenant) + "/summary", ct);
     public Task<SensorDefinition> GetAsync(int tenant, Guid id, CancellationToken ct) => GetAsync<SensorDefinition>(Item(tenant, id), ct);
     public Task<SensorAlertLink[]> AlertsAsync(int tenant, Guid id, CancellationToken ct) =>
@@ -92,7 +97,8 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
     {
         if (!response.IsSuccessStatusCode)
         {
-            var code = await ReadProblemCodeAsync(response, ct).ConfigureAwait(false);
+            var problem = await ReadProblemAsync(response, ct).ConfigureAwait(false);
+            var code = problem?.Code ?? problem?.Title;
             var message = code switch
             {
                 "sensor_target_policy_required" => "The selected location needs a current approval for this exact target. Check approval again.",
@@ -104,7 +110,13 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
                 "sensor_client_capability_required" => "The selected Client does not support this sensor type.",
                 "sensor_server_icmp_permission_required" => "Server lacks permission to send ICMP echo requests. Choose a capable Client or check Server ping permissions.",
                 "sensor_server_icmp_unsupported" => "Server does not support ICMP echo on this platform or address family. Choose a capable Client.",
-                "sensor_published_flow_unavailable" => "Choose a published flow version available in this tenant.",
+                "sensor_published_flow_unavailable" => "This Flow is missing or has been deleted. Choose another published version.",
+                "sensor_flow_authority_unavailable" => "The Flow owner lacks current permission to use this route. Review the Flow binding before saving.",
+                "sensor_published_flow_disabled" => "This Flow is disabled. Enable it or choose another published Flow.",
+                "incident_template_source_incompatible" when problem?.Issue is
+                    { Report: "Infrastructure monitoring report", ReportRevision: { Length: > 0 and <= 8 } revision } && revision.All(char.IsAsciiDigit) =>
+                    $"Infrastructure monitoring report revision {revision} only supports infrastructure alerts. Choose a synthetic sensor report or a unified Flow.",
+                "incident_template_source_incompatible" => "An incident action uses a report that does not support synthetic sensor alerts. Choose a sensor report or a unified Flow with separate source branches.",
                 "sensor_policy_target_exists" => "A policy for this target changed while you were reviewing it. Check approval again.",
                 "sensor_invalid_history_range" => $"Choose a history window of {SensorLimits.RawRetentionDays} days or less with the end after the start.",
                 _ => response.StatusCode switch
@@ -124,18 +136,17 @@ public sealed class SensorApiClient(IHttpClientFactory factory)
             ?? throw new HttpRequestException("The sensor service returned an empty result.");
     }
 
-    private static async Task<string?> ReadProblemCodeAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<SensorProblem?> ReadProblemAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (response.Content.Headers.ContentType?.MediaType != "application/problem+json") return null;
         try
         {
-            var problem = await response.Content.ReadFromJsonAsync<SensorProblem>(cancellationToken: ct).ConfigureAwait(false);
-            return problem?.Code ?? problem?.Title;
+            return await response.Content.ReadFromJsonAsync<SensorProblem>(cancellationToken: ct).ConfigureAwait(false);
         }
         catch (JsonException) { return null; }
     }
 
-    private sealed record SensorProblem(string? Code, string? Title);
+    private sealed record SensorProblem(string? Code, string? Title, NetRatel.Shared.Contracts.Flows.FlowValidationIssueDto? Issue);
 
     private static string Root(int tenant) => $"/api/v2/tenants/{tenant}/sensors";
     private static string Item(int tenant, Guid id) => Root(tenant) + "/" + id.ToString("D");

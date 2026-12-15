@@ -18,7 +18,7 @@ public static partial class FlowEndpoints
             !await PromptReferencesAvailableAsync(tenantId, request.Graph, http, ct).ConfigureAwait(false))
             return Results.BadRequest(new { code = "ai-prompt-unavailable" });
         if (FlowGraphV2Validator.ValidateComplete(request.Graph).Valid &&
-            await ValidateSupportGroupsAsync(tenantId, request.Graph, http, ct) is { Count: > 0 } issues)
+            await ValidateSupportGroupsAsync(tenantId, request.Graph, http, ct, request.Alert is null ? null : request.Alert.Sensor is not null) is { Count: > 0 } issues)
             return Results.Ok(new FlowDryRunResultDto(false, false, "incident-support-group-unavailable", null, [], issues));
         return Results.Ok(WithIncidentDestinations(request.Graph, FlowExecutionPreview.DryRun(request, tenantId)));
     }

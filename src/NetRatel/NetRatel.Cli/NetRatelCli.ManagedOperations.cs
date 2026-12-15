@@ -99,7 +99,9 @@ internal static partial class NetRatelCli
         Option<int?>? skip = null;
         if (descriptor.OffsetPaged)
         {
-            skip = new Option<int?>("--skip") { Description = "Number of investigation rows to skip, from 0 through 100000. Pages scan 100 rows before policy filtering." };
+            skip = new Option<int?>("--skip") { Description = descriptor.Operation == "incident_templates"
+                ? "Start at the catalogue offset returned as nextSkip."
+                : "Number of investigation rows to skip, from 0 through 100000. Pages scan 100 rows before policy filtering." };
             command.AddOption(skip);
         }
         Option<long?>? after = null;
@@ -317,6 +319,9 @@ internal static partial class NetRatelCli
             ("netratel_flows", "get") => "Read one flow draft, graph and current revision.",
             ("netratel_flows", "template") => "Read a valid starting graph for a new monitoring flow.",
             ("netratel_flows", "connectors") => "List configured action connectors and their execution availability.",
+            ("netratel_flows", "alert_template") => "Read a schema-two draft graph using templateId unified-alert-incident, sensor-incident or infrastructure-incident.",
+            ("netratel_flows", "incident_templates") => "Browse 25 authorized RatelDesk report revisions and exact digests. Use --skip to continue.",
+            ("netratel_flows", "preview_incident_template") => "Preview an exact presentation with sourceKind and an optional synthetic scenario. Creates no incident.",
             ("netratel_flows", "support_groups") => "Search approved RatelDesk groups through the paired tenant connector.",
             ("netratel_flows", "test_incident_connector") => "Verify the current paired connector and its mapped targets without saving readiness.",
             ("netratel_flows", "connector_readiness") => "Read persisted readiness, last success and the next check for an incident connector.",

@@ -12,6 +12,7 @@ namespace NetRatel.Shared.Sensors;
 public sealed class SensorValidationException(string code) : ArgumentException(code)
 {
     public string Code { get; } = code;
+    public Contracts.Flows.FlowValidationIssueDto? FlowIssue { get; init; }
 }
 
 public readonly record struct SensorEndpoint(SensorKind Kind, SensorProtocol Protocol, string Host, int Port)

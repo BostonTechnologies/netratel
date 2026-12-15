@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using NetRatel.Shared.Contracts.Services;
+using NetRatel.Shared.Contracts.Flows;
 
 namespace NetRatel.Shared.Contracts.Monitoring;
 
@@ -58,6 +59,18 @@ public sealed record MonitoringPublishedFlowDto(Guid PublishedFlowVersionId, str
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public Guid FlowId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FlowValidationIssueDto? SensorIssue { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FlowValidationIssueDto? InfrastructureIssue { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ActiveVersion { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Disabled { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FiltersSensors { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FiltersInfrastructure { get; init; }
 }
 public enum MonitoringFlowBindingPolicy { DisplayOnly, FollowActive, Pinned }
 public sealed record MonitoringFlowBindingDto(Guid RuleId, ulong RuleRevision, ulong ConfigurationRevision,

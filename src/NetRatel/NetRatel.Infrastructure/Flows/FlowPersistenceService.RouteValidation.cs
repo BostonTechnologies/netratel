@@ -87,8 +87,8 @@ public sealed partial class FlowPersistenceService
             if (!connector.CanExecute)
                 return (null, FlowWriteDisposition.ConnectorDenied, new(connector.UnavailableReason ?? "connector-unavailable", node.Id));
             var presentationSources = sources?.Select(source => source.ToString().ToLowerInvariant()).ToArray()
-                ?? (action.IncidentPresentation?.TemplateId == AutomationTraceContract.SensorReportTemplate ||
-                    action.IncidentPresentation?.TemplateId.StartsWith("sensor:", StringComparison.Ordinal) == true ? ["sensor"] : ["monitoring"]);
+                ?? (action.IncidentPresentation is { SchemaVersion: AutomationTraceContract.AlertContextVersion } report &&
+                    FlowAlertRoutes.Compatible(report, sensor: true) ? ["sensor"] : ["monitoring"]);
             if (await ValidateIncidentPresentationAsync(services, tenantId, action, presentationSources, ct) is { } presentationError)
                 return (null, presentationError == "template-revision-conflict" ? FlowWriteDisposition.Conflict : FlowWriteDisposition.Invalid,
                     new(presentationError, node.Id));

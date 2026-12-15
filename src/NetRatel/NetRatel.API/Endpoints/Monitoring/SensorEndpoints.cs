@@ -46,9 +46,10 @@ public static class SensorEndpoints
         Document<SensorPermissions>(group.MapGet("/permissions", (int tenantId, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.PermissionsAsync(tenantId, http.User, ct))), Read, "Read sensor permissions",
             "Returns the caller's sensor manage, run and target approval permissions for this tenant.");
-        Document<MonitoringPublishedFlowDto[]>(group.MapGet("/published-flows", (int tenantId, HttpContext http, SensorApiService service, CancellationToken ct) =>
-            ExecuteAsync(() => service.PublishedFlowsAsync(tenantId, http.User, ct))), Manage, "List flows available to sensors",
-            "Returns up to 100 published flow versions available under both flow read and execute authority.");
+        Document<MonitoringPublishedFlowDto[]>(group.MapGet("/published-flows", (int tenantId, Guid[]? pins, bool? includeIncompatible,
+            HttpContext http, SensorApiService service, CancellationToken ct) =>
+            ExecuteAsync(() => service.PublishedFlowsAsync(tenantId, http.User, ct, pins, includeIncompatible == true))), Manage, "List flows available to sensors",
+            "Requires sensor management and Flow read and execute permissions in this tenant. Returns active sensor-compatible versions. Repeat pins for up to eight saved version IDs to resolve historical names and active versions. Set includeIncompatible to inspect unavailable choices and their source diagnostics.");
         Document<SensorListPage>(group.MapGet("", (int tenantId, [AsParameters] SensorListQuery query, HttpContext http, SensorApiService service, CancellationToken ct) =>
             ExecuteAsync(() => service.ListAsync(tenantId, query, http.User, ct))), Read, "List sensors",
             "Returns a sortable and filtered tenant page of up to 100 sensor summaries.");
@@ -122,7 +123,11 @@ public static class SensorEndpoints
     internal static async Task<IResult> ExecuteAsync<T>(Func<Task<T>> execute)
     {
         try { return Results.Ok(await execute().ConfigureAwait(false)); }
-        catch (SensorValidationException error) { return Results.Problem(statusCode: 400, title: error.Code); }
+        catch (SensorValidationException error)
+        {
+            return Results.Problem(statusCode: 400, title: error.Code, extensions: error.FlowIssue is null ? null :
+                new Dictionary<string, object?> { ["code"] = error.Code, ["issue"] = error.FlowIssue });
+        }
         catch (SensorAdmissionException error)
         {
             return Results.Problem(statusCode: 403, title: "sensor_authority_or_policy_denied",

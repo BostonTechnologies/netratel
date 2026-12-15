@@ -20,6 +20,8 @@ public static class FlowExecutionPreview
                 !FlowExecutionEventValidator.Validate(request.Input).Valid
             : request.Alert is null || request.Input is not null || !FlowPureEvaluation.ValidEventData(request.Alert))
             return new(false, false, "preview-source-invalid", null, [], [new("preview-source-invalid", trigger.Id)]);
+        if (request.Alert is { } alert && FlowAlertRoutes.SourceIssue(request.Graph, alert.Sensor is not null) is { } issue)
+            return new(false, false, issue.Code, null, [], [issue]);
         var fixtureIssue = ValidateFixtures(request);
         if (fixtureIssue is not null) return new(false, false, fixtureIssue.Code, null, [], [fixtureIssue]);
 

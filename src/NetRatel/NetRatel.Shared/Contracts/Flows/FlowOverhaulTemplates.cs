@@ -24,9 +24,10 @@ public static partial class FlowOverhaulTemplates
     public static IReadOnlyList<FlowTemplateDescriptorDto> Descriptors { get; } = Array.AsReadOnly<FlowTemplateDescriptorDto>(
     [
         BlankFlow,
+        .. AlertStarters(),
         new(AlertIncident, "Alert to incident", "The existing alert mapping and RatelDesk path.", 1,
             ["RatelDesk connection"])
-        { Category = "Monitoring", Trigger = "Monitoring alert", ActionSummary = "Map alert fields and create an incident" },
+        { Category = MonitoringCategory, Trigger = "Monitoring alert", ActionSummary = "Map alert fields and create an incident" },
         new(ExecutionFailureIncident, "Job or request failure to incident",
             "Filter a failure, investigate, enrich and raise an incident with the actual investigation disposition.", 2,
             ["Execution scope", "AI connection and supported investigation policy", "RatelDesk connection"])
@@ -54,6 +55,7 @@ public static partial class FlowOverhaulTemplates
     {
         Blank => new(FlowLimits.SchemaVersion, [], [], new()),
         AlertIncident => FlowGraphTemplates.IncidentFromAlert(),
+        UnifiedAlertIncident or InfrastructureIncident or SensorIncident => AlertBranches(templateId),
         ExecutionFailureIncident => FailureIncident(),
         ScriptRecovery => Recovery(),
         JobSuccessScript => SuccessScript(),
