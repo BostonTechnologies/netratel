@@ -111,6 +111,17 @@ public static partial class NetRatelMcpToolDefinitions
             // Exported references are relative to the DTO root. Inline them
             // before embedding under the tool's operation-discriminated request.
             properties["data"] = InlineManagedSchema(schema, schema, new HashSet<string>(StringComparer.Ordinal));
+            if (operation.Tool == "netratel_flows" && operation.Operation == "report_fields")
+            {
+                properties["data"]!["properties"]!["sourceKind"]!["enum"] = new JsonArray("monitoring", "sensor");
+                properties["data"]!["description"] = "Read the tenant report field catalogue, synthetic sample names and a safe starter. Staff fields cannot appear in the primary message.";
+            }
+            if (operation.Tool == "netratel_flows" && operation.Operation is "save_report" or "validate_report" or "preview_report")
+            {
+                var definition = properties["data"]!["properties"]!["definition"]!;
+                definition["properties"]!["sourceKind"]!["enum"] = new JsonArray("monitoring", "sensor");
+                definition["description"] = "Use the starter from report_fields. Supply a subject and separate restricted primaryHtml and staffHtml fragments. Bind typed fields with {{alert.ruleName}}. Preview has no external effects.";
+            }
             if (operation.Tool == "netratel_flows" && operation.Operation == "alert_template")
             {
                 properties["data"]!["properties"]!["templateId"]!["enum"] = new JsonArray(
