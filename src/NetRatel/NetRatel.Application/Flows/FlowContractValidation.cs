@@ -35,6 +35,9 @@ public static class FlowContractValidation
         (action.Target.AssignedToId is null || FlowGraphValidator.IsBoundedText(action.Target.AssignedToId, 256)) && action.Target.CategoryIds is not null &&
         action.Target.CategoryIds.Count <= 16 && action.Target.CategoryIds.All(id => id != Guid.Empty) && action.Target.CategoryIds.Distinct().Count() == action.Target.CategoryIds.Count &&
         action.AssignedSupportGroupId == draft.SupportGroup?.Id &&
+        (draft.IncidentPresentation?.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode
+            ? action.AuthoredReport is not null && action.PresentationPayload?.ContractVersion == AutomationTrace.Contracts.AuthoredIncidentContract.Version
+            : action.AuthoredReport is null) &&
         (draft.IncidentPresentation is null && draft.SupportGroup is null ? action.PresentationPayload is null : action.PresentationPayload is { } presentation &&
             (draft.IncidentPresentation is null ? presentation.Presentation.Mode == "standard" : presentation.Presentation == draft.IncidentPresentation) && presentation.Context.FlowRunId == draft.RunId.ToString("D") &&
             presentation.Context.ActionId == draft.ActionNodeId.ToString("D") &&

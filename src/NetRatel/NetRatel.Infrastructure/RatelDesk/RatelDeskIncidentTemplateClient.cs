@@ -7,7 +7,7 @@ using NetRatel.Shared.Contracts.RatelDesk;
 namespace NetRatel.Infrastructure.RatelDesk;
 
 /// <summary>Only the saved connector's bounded machine authority is used; browser clients never receive credentials.</summary>
-public sealed class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore connectors, IRatelDeskConnectorBindingStore bindings,
+public sealed partial class RatelDeskIncidentTemplateClient(IRatelDeskConnectorStore connectors, IRatelDeskConnectorBindingStore bindings,
     IRatelDeskConnectorAuthorization authorization, IRatelDeskOutboundBindingResolver credentials,
     IRatelDeskReceiverTransport receiver, IFlowSourceIdentityResolver identity, RatelDeskReceiverHttpPipeline http)
 {

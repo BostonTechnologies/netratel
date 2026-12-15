@@ -91,7 +91,9 @@ public sealed class RatelDeskReceiverTransport(RatelDeskReceiverHttpPipeline htt
             // Caller already committed MarkPostAttemptAsync. Conservatively preserve that uncertainty
             // even if a later admission/network/read error prevents knowing whether HttpClient sent.
             mayHaveEnteredHttp = true;
-            var createEndpoint = prepared.QueueCapability?.CreateEndpoint ??
+            var createEndpoint = prepared.PresentationContract == AutomationTrace.Contracts.AuthoredIncidentContract.Version
+                ? ReceiverWireValidation.Endpoint(prepared.Peer.ApiBaseUrl, ReceiverWireValidation.AuthoredCreatePath)
+                : prepared.QueueCapability?.CreateEndpoint ??
                 (prepared.PresentationContract is null ? prepared.Capability.Endpoints.Create :
                     prepared.Capability.AutomationPresentation?.CreateEndpoint ?? throw new InvalidDataException("presentation-capability-unavailable"));
             var reply = await Read(prepared.Peer, bearer, HttpMethod.Post, createEndpoint,

@@ -36,7 +36,7 @@ public sealed class ReceiverPreparationBuilder(IRatelDeskReceiverFingerprint fin
             action.Fields.Priority!.Value, action.Target.CustomerId, action.Target.OrganizationId,
             action.Target.AssignedToId, action.Target.CategoryIds);
         var presentation = action.PresentationPayload;
-        if (presentation is not null && (!AutomationTrace.AutomationTraceValidation.Create(presentation) ||
+        if (presentation is not null && (!ReceiverWireValidation.ValidPresentation(presentation, action.AuthoredReport) ||
             !ReceiverWireValidation.ValidPresentationCapability(capability.AutomationPresentation, peer)))
             throw new InvalidOperationException("incident-presentation-unverified");
         var queue = action.AssignedSupportGroupId;
@@ -44,7 +44,7 @@ public sealed class ReceiverPreparationBuilder(IRatelDeskReceiverFingerprint fin
             !ReceiverWireValidation.ValidQueueCapability(queueCapability, peer)) ||
             queue is null && queueCapability is not null)
             throw new InvalidOperationException("incident-queue-unverified");
-        var exactBody = ExactBody(body, presentation, queue);
+        var exactBody = ExactBody(body, presentation, queue, action.AuthoredReport);
         if (Encoding.UTF8.GetByteCount(exactBody) > (presentation is null ? RatelDeskConnectorLimits.MaximumRequestBytes : 131_072))
             throw new InvalidOperationException("incident-request-too-large");
         var key = RatelDeskReceiverKey.Prepare(draft, previouslyPersistedWireKey);
@@ -52,7 +52,7 @@ public sealed class ReceiverPreparationBuilder(IRatelDeskReceiverFingerprint fin
             capability.MaximumAutomaticReplaySeconds);
         var evidence = new RatelDeskReceiverPreparationV2(2, action.ConnectorId, action.ConnectorRevision,
             peer, capability, key, previouslyPersistedWireKey is not null || key == draft.IdempotencyKey ? "preserved" : RatelDeskReceiverKey.Algorithm,
-            exactBody, ReceiverFingerprint(body, presentation, queue, fingerprint), originalCreatedAtUtc,
+            exactBody, ReceiverFingerprint(body, presentation, queue, fingerprint, action.AuthoredReport), originalCreatedAtUtc,
             originalCreatedAtUtc.AddSeconds(replaySeconds), "")
         { PresentationContract = presentation?.ContractVersion, QueueCapability = queueCapability, AssignedSupportGroupId = queue };
         evidence = evidence with { EvidenceFingerprint = EvidenceHash(evidence) };
@@ -60,16 +60,19 @@ public sealed class ReceiverPreparationBuilder(IRatelDeskReceiverFingerprint fin
             throw new InvalidOperationException("prepared-receiver-binding-invalid");
         return evidence;
     }
-    internal static string ExactBody(RatelDeskCreateIncidentDto body, AutomationIncidentCreate? presentation, string? queue)
+    internal static string ExactBody(RatelDeskCreateIncidentDto body, AutomationIncidentCreate? presentation, string? queue, AuthoredIncidentReport? report = null)
     {
         if (presentation is null) return JsonSerializer.Serialize(body, Json);
         var normalized = AutomationTraceValidation.Normalize(presentation);
+        if (report is not null)
+            return JsonSerializer.Serialize(ReceiverWireValidation.AuthoredBody(normalized, queue, report), Json);
         return queue is null ? JsonSerializer.Serialize(normalized, Json) :
             JsonSerializer.Serialize(new ReceiverWireValidation.QueuedIncident(ReceiverWireValidation.QueueContract, queue, normalized), Json);
     }
 
     internal static string ReceiverFingerprint(RatelDeskCreateIncidentDto body, AutomationIncidentCreate? presentation,
-        string? queue, IRatelDeskReceiverFingerprint receiverHash) => presentation is null ? receiverHash.Compute(body) :
+        string? queue, IRatelDeskReceiverFingerprint receiverHash, AuthoredIncidentReport? report = null) => presentation is null ? receiverHash.Compute(body) :
+            report is not null ? ReceiverWireValidation.AuthoredFingerprint(ReceiverWireValidation.AuthoredBody(presentation, queue, report)) :
             queue is null ? AutomationTraceValidation.Fingerprint(presentation) : ReceiverWireValidation.QueueFingerprint(presentation, queue);
 
     public static string EvidenceHash(RatelDeskReceiverPreparationV2 evidence) =>

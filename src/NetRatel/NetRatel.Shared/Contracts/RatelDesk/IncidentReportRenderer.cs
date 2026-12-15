@@ -112,7 +112,7 @@ public static partial class IncidentReportRenderer
     }
 
     [System.Text.RegularExpressions.GeneratedRegex(
-        @"(?i)://|www\.|\b(?:password|passwd|credential|secret|token|authorization|api[_ -]?key|cookie)\s*[:=]|\bbearer\s+\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:\b[\w-]+\.)+[a-z]{2,}\b",
+        @"(?i)://|www\.|\b(?:password|passwd|pwd|credential|secret|token|authorization|api[_ -]?key|cookie|client_secret|app_password|access_token|refresh_token)\s*[:=]|\b(?:host|username|user\s+id|database)\s*=|\bbearer\s+\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:\b[\w-]+\.)+[a-z]{2,}\b|(?:javascript|data|mailto|file):\S|</?[a-z][^>]*>|\{\{|\}\}",
         System.Text.RegularExpressions.RegexOptions.NonBacktracking | System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
     private static partial System.Text.RegularExpressions.Regex SensitiveText();
 

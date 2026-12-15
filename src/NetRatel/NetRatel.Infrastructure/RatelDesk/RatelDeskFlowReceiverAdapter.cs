@@ -58,11 +58,24 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
                 if (presentationScopes is null) return new(FlowIncidentPreparationStatus.Unavailable, Code: "incident-presentation-unavailable");
                 // Resolve new presentation dependencies only for explicitly opted-in actions. Legacy adapters retain their original dependency path.
                 await using var presentationScope = presentationScopes.CreateAsyncScope();
-                var context = await presentationScope.ServiceProvider.GetRequiredService<AutomationIncidentContextBuilder>().BuildAsync(draft, ct);
-                _ = await presentationScope.ServiceProvider.GetRequiredService<RatelDeskIncidentTemplateClient>()
-                    .CheckAsync(connector, peer, capability, new(presentation, context), ct);
-                action = action with { PresentationPayload = new(AutomationTrace.Contracts.AutomationTraceContract.IncidentVersion,
-                    new(peer.OrganizationId, peer.CustomerId, peer.AssignedToId, peer.CategoryIds, priority), presentation, context) };
+                var source = presentationScope.ServiceProvider.GetRequiredService<AutomationIncidentContextBuilder>();
+                var templates = presentationScope.ServiceProvider.GetRequiredService<RatelDeskIncidentTemplateClient>();
+                if (presentation.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode)
+                {
+                    var library = presentationScope.ServiceProvider.GetRequiredService<IncidentReportLibrary>();
+                    var definition = await library.ResolveAsync(draft.TenantId, presentation, false, ct);
+                    var (context, reportEvidence) = await source.BuildAuthoredAsync(draft, priority, ct);
+                    var prepared = await templates.RenderAndCheckAsync(connector, peer, presentation, context, definition, reportEvidence,
+                        draft.SupportGroup?.Id, priority, ct);
+                    action = action with { PresentationPayload = prepared.Trace, AuthoredReport = prepared.Report };
+                }
+                else
+                {
+                    var context = await source.BuildAsync(draft, ct);
+                    _ = await templates.CheckAsync(connector, peer, capability, new(presentation, context), ct);
+                    action = action with { PresentationPayload = new(AutomationTrace.Contracts.AutomationTraceContract.IncidentVersion,
+                        new(peer.OrganizationId, peer.CustomerId, peer.AssignedToId, peer.CategoryIds, priority), presentation, context) };
+                }
             }
             action = action with { SemanticFingerprint = FlowContractValidation.Fingerprint(action) };
             if (!FlowContractValidation.ValidPrepared(action, draft))
@@ -93,6 +106,10 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
         }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException && !ct.IsCancellationRequested)
         { return new(FlowIncidentPreparationStatus.Unavailable, Code: "receiver-preparation-interrupted", RetryAfter: TimeSpan.FromSeconds(5)); }
+        catch (KeyNotFoundException)
+        { return new(FlowIncidentPreparationStatus.Invalid, Code: "incident-presentation-selection-stale"); }
+        catch (InvalidOperationException error) when (error.Message == "incident-presentation-upgrade-rateldesk-v4")
+        { return new(FlowIncidentPreparationStatus.Invalid, Code: error.Message); }
         catch (InvalidOperationException error) when (error.Message == "managed-origin-context-unavailable")
         { return new(FlowIncidentPreparationStatus.Invalid, Code: "managed-origin-context-unavailable"); }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.Text.Json.JsonException or InvalidDataException)
@@ -136,7 +153,9 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
         var current = await CurrentConnector(peer.LocalTenantId, connectorId, connectorRevision, ct);
         if (!await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, peer.LocalTenantId, ct))
             return new(RatelDeskReceiverObservationKind.AuthenticationRejected, "connector-current-authority-denied");
-        var readBearer = await credentials.GetBearerAsync(current, peer, "rateldesk.incident-receipts.read", ct);
+        var authored = prepared.PresentationContract == AutomationTrace.Contracts.AuthoredIncidentContract.Version;
+        var readScope = authored ? ReceiverWireValidation.AuthoredReceiptScopes : "rateldesk.incident-receipts.read";
+        var readBearer = await credentials.GetBearerAsync(current, peer, readScope, ct);
         if (evidence.MayHaveCommitted)
         {
             var lookup = await receiver.LookupAsync(prepared, readBearer, ct);
@@ -145,7 +164,7 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
             current = await CurrentConnector(peer.LocalTenantId, connectorId, connectorRevision, ct);
             if (!await authorization.CanExecuteAsync(authority.PrincipalId, authority.IntegrationCredentialId, peer.LocalTenantId, ct))
                 return new(RatelDeskReceiverObservationKind.AuthenticationRejected, "connector-current-authority-denied");
-            await credentials.VerifyCredentialAsync(current, peer, "rateldesk.incident-receipts.read", ct);
+            await credentials.VerifyCredentialAsync(current, peer, readScope, ct);
             if (lookup.Kind != RatelDeskReceiverObservationKind.Missing) return lookup;
         }
         if (receiptOnly) return new(RatelDeskReceiverObservationKind.Missing, "receiver-receipt-missing");
@@ -169,6 +188,19 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
         current = await CurrentConnector(peer.LocalTenantId, connectorId, connectorRevision, ct);
         var createScope = CreateScope(prepared);
         var createBearer = await credentials.GetBearerAsync(current, peer, createScope, ct);
+        if (authored)
+        {
+            if (presentationScopes is null)
+                return new(RatelDeskReceiverObservationKind.Unavailable, "incident-presentation-unavailable");
+            await using var scope = presentationScopes.CreateAsyncScope();
+            try
+            {
+                await scope.ServiceProvider.GetRequiredService<RatelDeskIncidentTemplateClient>()
+                    .VerifyAuthoredAsync(prepared.Peer, createBearer, ct);
+            }
+            catch (InvalidOperationException error) when (error.Message == "incident-presentation-upgrade-rateldesk-v4")
+            { return new(RatelDeskReceiverObservationKind.PayloadRejected, error.Message); }
+        }
         if (prepared.AssignedSupportGroupId is { } group)
         {
             try
@@ -209,6 +241,8 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
 
     private static string CreateScope(RatelDeskReceiverPreparationV2 prepared)
     {
+        if (prepared.PresentationContract == AutomationTrace.Contracts.AuthoredIncidentContract.Version)
+            return ReceiverWireValidation.AuthoredCreateScopes;
         const string create = "rateldesk.incidents.create";
         // Custom rendering consumes both explicitly approved capabilities. Read the
         // frozen selection; credential acquisition still rechecks the current mapping.

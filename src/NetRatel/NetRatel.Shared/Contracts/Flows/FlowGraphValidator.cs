@@ -156,7 +156,14 @@ public static class FlowGraphValidator
             ? condition.NumericValue is { } value && double.IsFinite(value) && condition.TextValue is null
             : condition.NumericValue is null && IsBoundedText(condition.TextValue, FlowLimits.MaximumEventTextLength) && condition.Comparison is FlowComparison.Equal or FlowComparison.NotEqual);
     public static bool ValidIncidentPresentation(AutomationTrace.Contracts.IncidentPresentationReference value) =>
-        (value.Mode is "standard" or "template" && value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.ContextVersion ||
+        (value.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode &&
+            value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.AlertContextVersion &&
+            value.TemplateId?.Split(':') is ["sensor" or "monitoring", var id] &&
+            Guid.TryParseExact(id, "D", out var guid) && guid != Guid.Empty && guid.ToString("D") == id &&
+            int.TryParse(value.Revision, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var revision) &&
+            revision is > 0 and <= FlowLimits.MaximumVersionsPerFlow && value.Revision[0] != '0' ||
+            value.Mode is "standard" or "template" && value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.ContextVersion ||
             value.Mode == "template" && value.SchemaVersion == AutomationTrace.Contracts.AutomationTraceContract.AlertContextVersion &&
             value.TemplateId is AutomationTrace.Contracts.AutomationTraceContract.MonitoringReportTemplate or AutomationTrace.Contracts.AutomationTraceContract.SensorReportTemplate) &&
         IsBoundedText(value.TemplateId, 256) && IsBoundedText(value.Revision, 32) &&

@@ -27,6 +27,11 @@ public static partial class ReceiverWireValidation
 
     internal static AutomationIncidentCreate? PreparedPresentation(RatelDeskReceiverPreparationV2 prepared)
     {
+        if (prepared.PresentationContract == AuthoredIncidentContract.Version)
+        {
+            var value = AuthoredPayload(prepared);
+            return new(value.ContractVersion, value.Target, value.Presentation, value.Context);
+        }
         if (prepared.AssignedSupportGroupId is null)
             return JsonSerializer.Deserialize<AutomationIncidentCreate>(prepared.ExactCreateBodyJson, AutomationTraceValidation.Json);
         var queued = JsonSerializer.Deserialize<QueuedIncident>(prepared.ExactCreateBodyJson, AutomationTraceValidation.Json);

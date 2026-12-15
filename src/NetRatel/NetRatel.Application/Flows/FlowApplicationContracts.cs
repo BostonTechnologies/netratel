@@ -66,6 +66,8 @@ public sealed record FlowIncidentActionRequest(int TenantId, Guid RunId, Guid Ac
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AutomationTrace.Contracts.AutomationIncidentCreate? PresentationPayload { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutomationTrace.Contracts.AuthoredIncidentReport? AuthoredReport { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AssignedSupportGroupId { get; init; }
 }
 public enum FlowIncidentPreparationStatus { Ready, Unavailable, Denied, Invalid }

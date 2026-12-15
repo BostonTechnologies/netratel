@@ -15,7 +15,7 @@ public static partial class ReceiverWireValidation
     public const string PresentationCreatePath = "/api/v1/integrations/netratel/incidents";
     public const string TemplateCataloguePath = "/api/v1/integrations/netratel/incident-templates";
     public const string AlertTemplateCatalogueQuery = "?contextVersion=" + AutomationTrace.Contracts.AutomationTraceContract.AlertContextVersion;
-    public const string PrimaryTemplateCatalogueQuery = AlertTemplateCatalogueQuery + "&primaryMessage=true";
+    public const string PrimaryTemplateCatalogueQuery = AlertTemplateCatalogueQuery + "&primaryMessage=true&evidenceSummary=true";
     public const string TemplatePreviewPath = "/api/v1/integrations/netratel/incident-templates/preview";
     public const long MinimumRetention = 7_776_000;
     public const long MaximumReplay = 2_592_000;
@@ -176,7 +176,7 @@ public static partial class ReceiverWireValidation
     public static RatelDeskVerifiedReceipt Receipt(byte[] body, string? locationHeader,
         RatelDeskReceiverPreparationV2 prepared)
     {
-        if (prepared.PresentationContract == AutomationTrace.Contracts.AutomationTraceContract.IncidentVersion)
+        if (prepared.PresentationContract is AutomationTrace.Contracts.AutomationTraceContract.IncidentVersion or AutomationTrace.Contracts.AuthoredIncidentContract.Version)
             return PresentationReceipt(body, locationHeader, prepared);
         RequirePeer(prepared.Peer);
         if (!RatelDeskReceiverKey.IsConforming(prepared.ReceiverIdempotencyKey) ||
@@ -232,11 +232,14 @@ public static partial class ReceiverWireValidation
             if (!ValidQueueCapability(prepared.QueueCapability, prepared.Peer))
                 throw new InvalidDataException("receiver-queue-capability-binding-unverified");
         }
-        if (!AutomationTrace.AutomationTraceValidation.Create(payload) || !ValidPresentationCapability(capability, prepared.Peer) ||
-            receipt.ContractVersion != (queue is null ? prepared.PresentationContract : QueueContract) || receipt.ReceiverInstanceId != prepared.Peer.ReceiverInstanceId ||
+        var authored = prepared.PresentationContract == AutomationTrace.Contracts.AuthoredIncidentContract.Version
+            ? AuthoredPayload(prepared) : null;
+        if (!ValidPresentation(payload, authored?.Report) || !ValidPresentationCapability(capability, prepared.Peer) ||
+            authored is not null && queue is null && wireReceipt.TryGetProperty("assignedSupportGroupId", out var group) && group.ValueKind != JsonValueKind.Null ||
+            receipt.ContractVersion != (queue is null || authored is not null ? prepared.PresentationContract : QueueContract) || receipt.ReceiverInstanceId != prepared.Peer.ReceiverInstanceId ||
             receipt.SourceNamespaceId != prepared.Peer.SourceNamespaceId.ToString("D") || receipt.SourceInstanceId != prepared.Peer.SourceInstanceId.ToString("D") ||
             receipt.Key != prepared.ReceiverIdempotencyKey || receipt.Fingerprint != prepared.ReceiverFingerprint ||
-            receipt.Fingerprint != (queue is null ? AutomationTrace.AutomationTraceValidation.Fingerprint(payload) : QueueFingerprint(payload, queue)) ||
+            receipt.Fingerprint != (authored is not null ? AuthoredFingerprint(authored) : queue is null ? AutomationTrace.AutomationTraceValidation.Fingerprint(payload) : QueueFingerprint(payload, queue)) ||
             receipt.Outcome != "committed" ||
             receipt.OrganizationId != prepared.Peer.OrganizationId || receipt.CustomerId != prepared.Peer.CustomerId ||
             receipt.FlowRunId != payload.Context.FlowRunId || receipt.ActionId != payload.Context.ActionId || receipt.Presentation != payload.Presentation ||

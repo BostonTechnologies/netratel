@@ -184,10 +184,18 @@ public sealed partial class FlowPersistenceService(IServiceScopeFactory scopes, 
         if (action.IncidentPresentation is null) return null;
         try
         {
-            await services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient>()
-                .ValidateSelectionAsync(tenantId, action.ConnectorId!.Value, action.IncidentPresentation, sources, ct);
+            var client = services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.RatelDeskIncidentTemplateClient>();
+            if (action.IncidentPresentation.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode)
+                await client.ValidateAuthoredAsync(tenantId, action.ConnectorId!.Value, action.IncidentPresentation, sources,
+                    services.GetRequiredService<NetRatel.Infrastructure.RatelDesk.IncidentReportLibrary>(), ct);
+            else
+                await client.ValidateSelectionAsync(tenantId, action.ConnectorId!.Value, action.IncidentPresentation, sources, ct);
             return null;
         }
+        catch (InvalidOperationException error) when (error.Message is "incident-presentation-upgrade-rateldesk-v4" or "incident-presentation-source-incompatible")
+        { return error.Message; }
+        catch (KeyNotFoundException) when (action.IncidentPresentation.Mode == AutomationTrace.Contracts.AuthoredIncidentContract.Mode)
+        { return "template-revision-conflict"; }
         catch (InvalidOperationException error) when (error.Message is "incident-presentation-selection-stale" or "standard-presentation-revision-changed")
         { return "template-revision-conflict"; }
         catch (UnauthorizedAccessException) { return "connector-current-authority-denied"; }

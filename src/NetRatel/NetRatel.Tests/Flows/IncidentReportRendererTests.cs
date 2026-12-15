@@ -35,6 +35,8 @@ public sealed class IncidentReportRendererTests
 
     [Theory]
     [InlineData("<script>alert(1)</script>")]
+    [InlineData("<p>java<strong>script:</strong>danger</p>")]
+    [InlineData("<p>&lt;img&gt;</p>")]
     [InlineData("<p onload=\"alert()\">hello</p>")]
     [InlineData("<p style=\"color:red\">hello</p>")]
     [InlineData("<p><img src=\"https://example.test\"/></p>")]
@@ -66,7 +68,7 @@ public sealed class IncidentReportRendererTests
         var context = new AutomationIncidentContext(AutomationTraceContract.AlertContextVersion, "sensor", null, null,
             null, null, "flow", "action", "Failed", null, null, null, [], 0, "available", [])
         {
-            Sensor = new(null, "Sales <em> & data", "HTTP", "https://private.example.test", "Private probe",
+            Sensor = new(null, "Sales < 1% & data", "HTTP", "https://private.example.test", "Private probe",
                 "Down", "UnexpectedStatus", 1, null, null, "HTTP response", DateTimeOffset.UnixEpoch, 123.456, 503)
         };
         var report = Starter("sensor") with
@@ -79,8 +81,8 @@ public sealed class IncidentReportRendererTests
             StaffHtml = """<p>{{alert.sensorLocation}}</p><table data-history="1"/>"""
         };
         var message = Render(report, context);
-        Assert.Contains("Sales &lt;em&gt; &amp; data", message.PrimaryHtml);
-        Assert.Equal("Sales <em> & data · 123.46 ms", message.PrimaryText);
+        Assert.Contains("Sales &lt; 1% &amp; data", message.PrimaryHtml);
+        Assert.Equal("Sales < 1% & data · 123.46 ms", message.PrimaryText);
         Assert.Equal("Private probe", message.StaffText);
         Assert.Single(message.Diagnostics);
         var history = new IncidentReportEvidence(Readings:
