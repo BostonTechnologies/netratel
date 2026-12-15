@@ -90,14 +90,15 @@ public sealed class AgentSensorGatewayService(SensorStore store, SensorExecutor 
             .ConfigureAwait(false);
         if (request.TestOnly) return await CheckTestAsync(request, session, null, lifetime.Token).ConfigureAwait(false);
         var lease = await ReadLeaseAsync(request, session, lifetime.Token).ConfigureAwait(false);
-        return new() { Accepted = lease is not null && await IsPolicyCurrentAsync(lease, request.ScopeFingerprint, lifetime.Token).ConfigureAwait(false) };
+        return new() { Accepted = lease is not null &&
+            await PolicyFailureAsync(lease, request.ScopeFingerprint, lifetime.Token).ConfigureAwait(false) is null };
     }
 
     public override async Task<SensorGatewayAcknowledgement> Complete(SensorGatewayResult request, ServerCallContext context)
     {
         if (request.Poll is not { } poll || !ValidScopeFingerprint(poll.ScopeFingerprint) ||
             request.CalculateSize() > 1024 || request.ObservedAt is null ||
-            request.Outcome > (uint)SensorOutcome.Down || request.Failure > (uint)SensorFailure.Cancelled)
+            request.Outcome > (uint)SensorOutcome.Down || request.Failure > (uint)SensorFailure.ExecutorPermissionDenied)
             throw InvalidFrame();
         var session = await RequirePresenceAsync(poll.ConnectionId, poll.ConnectionEpoch, context).ConfigureAwait(false);
         await using var lifetime = await AgentGatewayAuthenticationLifetime.AttachAsync(context, session.Client, session.Id, poll.ConnectionEpoch)
@@ -107,33 +108,34 @@ public sealed class AgentSensorGatewayService(SensorStore store, SensorExecutor 
         var lease = await ReadLeaseAsync(poll, session, ct).ConfigureAwait(false);
         if (lease is null) return new();
         var result = ReadResult(request);
-        if (!await IsPolicyCurrentAsync(lease, poll.ScopeFingerprint, ct).ConfigureAwait(false))
-            result = SensorProbeRunner.Unknown(SensorFailure.PolicyDenied);
+        if (await PolicyFailureAsync(lease, poll.ScopeFingerprint, ct).ConfigureAwait(false) is { } failure)
+            result = SensorProbeRunner.Unknown(failure);
         var accepted = await store.CompleteAsync(lease, result, ReadTimestamp(request.ObservedAt), ct).ConfigureAwait(false);
         if (accepted) SensorTelemetry.Completed(result.Outcome, SensorSourceKind.Client);
         return new() { Accepted = accepted };
     }
 
-    private async Task<bool> IsPolicyCurrentAsync(SensorPollLease lease, string scopeFingerprint, CancellationToken ct)
+    private async Task<SensorFailure?> PolicyFailureAsync(SensorPollLease lease, string scopeFingerprint, CancellationToken ct)
     {
         try
         {
-            if (!await store.IsCurrentAsync(lease, ct).ConfigureAwait(false)) return false;
+            if (!await store.IsCurrentAsync(lease, ct).ConfigureAwait(false)) return SensorFailure.Cancelled;
             var authority = await store.GetAuthorityAsync(lease.TenantId, lease.SensorId, lease.Revision, ct).ConfigureAwait(false);
-            if (authority is null) return false;
+            if (authority is null) return SensorFailure.Cancelled;
             var principal = SensorAdmission.Principal(authority);
             await admission.RequireExecutionAsync(authority, lease.TenantId, ct).ConfigureAwait(false);
             var definition = await store.GetAsync(lease.TenantId, lease.SensorId, ct).ConfigureAwait(false);
-            if (definition.Revision != lease.Revision) return false;
+            if (definition.Revision != lease.Revision) return SensorFailure.Cancelled;
             if (definition.Settings.Target is HttpSensorTarget { Authentication: not null })
                 await admission.RequireAsync(principal, lease.TenantId, NetRatelPermissions.SecretUse, ct).ConfigureAwait(false);
             var restrictions = await admission.RestrictionsAsync(ct).ConfigureAwait(false);
-            if (restrictions.Fingerprint != scopeFingerprint) return false;
+            if (restrictions.Fingerprint != scopeFingerprint) return SensorFailure.DestinationDenied;
             var policy = await admission.RequireApprovalAsync(lease.TenantId, definition.Settings, ct, restrictions).ConfigureAwait(false);
-            return await store.ClientPolicyMatchesAsync(lease, policy, ct).ConfigureAwait(false);
+            return await store.ClientPolicyMatchesAsync(lease, policy, ct).ConfigureAwait(false)
+                ? null : SensorFailure.DestinationDenied;
         }
-        catch (UnauthorizedAccessException) { return false; }
-        catch (SensorStoreException error) when (error.Failure == SensorStoreFailure.NotFound) { return false; }
+        catch (UnauthorizedAccessException error) { return SensorAdmissionException.Classify(error); }
+        catch (SensorStoreException error) when (error.Failure == SensorStoreFailure.NotFound) { return SensorFailure.Cancelled; }
     }
 
     private static SensorGatewayOffer CreateOffer(SensorPollLease lease, SensorExecution execution, bool testOnly)

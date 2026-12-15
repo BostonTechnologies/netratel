@@ -114,7 +114,7 @@ Use exactly one entry per tenant, issuer, subject, client, authorized party, MCP
 }
 ```
 
-Replace the projection atomically on membership or scope changes. Remove revoked entries immediately and refresh live grants before expiry. The maximum lifetime is one hour. Choose a shorter lifetime matching the directory's revocation window. Older projections cannot override a newer signed ingress observation. Refresh the directory projection after new sign-ins and before those observations expire. Missing, duplicate, future, expired or stale evidence blocks execution. Directory delay can delay revocation until the next refresh or expiry. For urgent revocation, remove the tenant permission or revoke the selected MCP policy immediately. A successful interactive login alone cannot provision a schedule.
+Replace the projection atomically on membership or scope changes. Remove revoked entries immediately and refresh live grants before expiry. The maximum lifetime is one hour. Choose a shorter lifetime matching the directory's revocation window. A newer signed ingress observation can further restrict a grant until a newer directory refresh arrives. The API keeps those observations for at most one hour from issuance to prevent an expired session from restoring a withdrawn permission. Expiry of a browser token alone does not end a directory grant. A transient test always requires its own live authority. Missing, duplicate, future, expired or stale evidence blocks execution. Directory delay can delay revocation until the next refresh or expiry. For urgent revocation, remove the tenant permission or revoke the selected MCP policy immediately. A successful interactive login alone cannot provision a schedule.
 
 ### Inspect and repair
 

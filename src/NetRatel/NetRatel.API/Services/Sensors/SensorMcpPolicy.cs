@@ -8,18 +8,21 @@ using NetRatel.API.Services.Jobs;
 using NetRatel.Application.Operations;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Connectivity;
 using NetRatel.Shared.Operations;
 
 namespace NetRatel.API.Services.Sensors;
 
 public sealed class SensorMcpPolicy(IMcpOperatorAuthorization policies, IIntegrationCredentialCurrentVerifier credentials,
     IApplicationPrincipalResolver principals, IHostEnvironment environment, McpRecurringOAuthAuthority ingress,
-    IOptionsMonitor<SensorRuntimeOptions> options, TimeProvider clock)
+    IOptionsMonitor<SensorRuntimeOptions> options, TimeProvider clock,
+    McpOperatorDelegationOptions gateway, IConfiguration configuration)
 {
     private const string Tool = "netratel_sensors";
     private sealed record Binding(McpOperatorEnvironment Environment, int TenantId, string Subject, string? ClientId,
         string? AuthorizedParty, string Resource, string Instance, string ServicePrincipal, string Operation,
-        Guid PolicyId, long PolicyVersion, string? CredentialId, string? Issuer, bool Direct = false);
+        Guid PolicyId, long PolicyVersion, string? CredentialId, string? Issuer, bool Direct = false,
+        DateTimeOffset? TestExpiresAtUtc = null);
 
     internal string? Captured { get; private set; }
 
@@ -32,11 +35,16 @@ public sealed class SensorMcpPolicy(IMcpOperatorAuthorization policies, IIntegra
             throw new SensorAdmissionException("sensor_delegated_schedule_policy_required");
         var request = decision.Request;
         var credential = delegated ? delegation!.IngressCredentialId : http.User.FindFirstValue(IntegrationCredentialAuthenticationHandler.CredentialIdClaimType);
-        var issuer = delegated ? delegation!.Identity.ExternalIssuer : http.User.FindFirstValue("iss");
+        var external = delegated ? delegation!.Identity : null;
+        if (!delegated && http.User.Identity?.AuthenticationType == "Oidc" &&
+            !McpOperatorDelegationIdentityFactory.TryCreate(http.User, out external))
+            throw new SensorAdmissionException("sensor_delegated_identity_unavailable");
+        var issuer = credential is null ? external?.ExternalIssuer : null;
+        var testExpiry = request.Operation == "netratel_sensors/test" ? external?.ExternalExpiresAtUtc : null;
         Captured = JsonSerializer.Serialize(new Binding(request.Environment, request.TenantId, request.Principal.Subject,
             request.Principal.ClientId, request.Principal.AuthorizedParty, resource, instance, service, request.Operation,
             decision.MatchingPolicyIds[0], decision.SelectedPolicyVersion.Value, credential,
-            credential is null ? issuer : null, Direct: !delegated));
+            issuer, Direct: !delegated, TestExpiresAtUtc: testExpiry));
     }
 
     // A different client for the same subject must not redirect a probe under
@@ -81,7 +89,7 @@ public sealed class SensorMcpPolicy(IMcpOperatorAuthorization policies, IIntegra
                 binding.Resource, binding.Instance, binding.ServicePrincipal, ct).ConfigureAwait(false);
             if (test)
             {
-                if (observed?.Principal is not { } caller)
+                if (binding.TestExpiresAtUtc is not { } expires || expires <= clock.GetUtcNow() || observed?.Principal is not { } caller)
                     throw new SensorAdmissionException("sensor_oauth_authority_unavailable");
                 await RequireAllowedAsync(binding, operation, scopes, caller, ct).ConfigureAwait(false);
                 return;
@@ -90,16 +98,16 @@ public sealed class SensorMcpPolicy(IMcpOperatorAuthorization policies, IIntegra
             // A signed-in session may narrow a directory grant. It cannot extend the
             // grant, invent membership or substitute for current directory evidence.
             var grant = DirectoryGrant(binding);
+            var principal = new McpOperatorPrincipal(binding.Subject, binding.ClientId, binding.AuthorizedParty,
+                grant.Groups.ToHashSet(StringComparer.Ordinal), grant.Roles.ToHashSet(StringComparer.Ordinal),
+                grant.Scopes.ToHashSet(StringComparer.Ordinal), binding.ServicePrincipal);
+            await RequireAllowedAsync(binding, operation, scopes, principal, ct).ConfigureAwait(false);
             if (observed is not null && observed.IssuedAtUtc >= grant.IssuedAtUtc)
             {
                 if (observed.Principal is not { } current)
                     throw new SensorAdmissionException("sensor_oauth_authority_unavailable");
                 await RequireAllowedAsync(binding, operation, scopes, current, ct).ConfigureAwait(false);
             }
-            var principal = new McpOperatorPrincipal(binding.Subject, binding.ClientId, binding.AuthorizedParty,
-                grant.Groups.ToHashSet(StringComparer.Ordinal), grant.Roles.ToHashSet(StringComparer.Ordinal),
-                grant.Scopes.ToHashSet(StringComparer.Ordinal), binding.ServicePrincipal);
-            await RequireAllowedAsync(binding, operation, scopes, principal, ct).ConfigureAwait(false);
             return;
         }
 
@@ -128,6 +136,10 @@ public sealed class SensorMcpPolicy(IMcpOperatorAuthorization policies, IIntegra
             string.IsNullOrWhiteSpace(binding.ServicePrincipal) || binding.TenantId != tenantId || binding.PolicyId == Guid.Empty || binding.PolicyVersion <= 0 ||
             !McpOperatorRuntimeEnvironment.TryResolve(environment, out var runtime, out var instance) ||
             binding.Environment != runtime || binding.Instance != instance ||
+            (!binding.Direct && (!gateway.Enabled || gateway.ServicePrincipal != binding.ServicePrincipal ||
+                !McpResourceUri.TryNormalize(binding.Resource, out _) ||
+                configuration["Integration:HttpMcp:PublicResourceUri"] is { Length: > 0 } resource &&
+                    !McpResourceUri.Equivalent(resource, binding.Resource))) ||
             (binding.Direct && (binding.ServicePrincipal != "netratel-direct-account" || binding.Resource != "netratel-api")) ||
             (test ? binding.Operation != "netratel_sensors/test" : binding.Operation is not
                 ("netratel_sensors/create" or "netratel_sensors/update" or "netratel_sensors/resume" or "netratel_sensors/rebind_authority")))

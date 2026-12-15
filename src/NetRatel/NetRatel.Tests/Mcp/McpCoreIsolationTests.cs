@@ -1251,7 +1251,7 @@ public sealed class McpCoreIsolationTests
 
     private static string FindRepoRoot() => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../../"));
 
-    private static string FindStdioHostAssembly()
+    internal static string FindStdioHostAssembly()
     {
         var configuration = typeof(ReadOnlyTools).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
         if (string.IsNullOrWhiteSpace(configuration))

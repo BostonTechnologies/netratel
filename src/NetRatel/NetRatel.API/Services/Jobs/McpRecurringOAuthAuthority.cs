@@ -25,7 +25,11 @@ public sealed class McpRecurringOAuthAuthority(OrchestratorDbContext db, TimePro
             return;
 
         var maxExpiry = issued.AddHours(1);
-        if (expires > maxExpiry) expires = maxExpiry;
+        // A sensor observation is a veto against an independently verified
+        // directory grant, never a grant by itself. Keep it until even the
+        // latest older directory grant must have expired. Transient tests
+        // additionally check the verified request's own expiry.
+        if (sensor || expires > maxExpiry) expires = maxExpiry;
         if (expires <= now) return;
 
         var key = IdentityKey(issuer, actor.Subject, actor.ClientId, actor.AuthorizedParty, resource, instance, service, sensor);

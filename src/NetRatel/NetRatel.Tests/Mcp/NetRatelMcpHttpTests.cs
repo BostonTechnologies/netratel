@@ -2023,7 +2023,10 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
         return JsonDocument.Parse(data is null ? payload : data[6..]);
     }
 
-    internal static string CreateTestToken(params Claim[] extraClaims)
+    internal static string CreateTestToken(params Claim[] extraClaims) =>
+        CreateExpiringTestToken(DateTime.UtcNow.AddMinutes(5), extraClaims);
+
+    internal static string CreateExpiringTestToken(DateTime expiresAtUtc, params Claim[] extraClaims)
     {
         var token = new JwtSecurityToken(
             issuer: "https://auth.dev.example",
@@ -2035,7 +2038,7 @@ public sealed partial class NetRatelMcpHttpTests(PostgreSqlPersistenceFixture po
                 .. extraClaims
             ],
             notBefore: DateTime.UtcNow.AddMinutes(-1),
-            expires: DateTime.UtcNow.AddMinutes(5),
+            expires: expiresAtUtc,
             signingCredentials: new SigningCredentials(TestSigningKey, SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);
     }

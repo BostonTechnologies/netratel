@@ -4,6 +4,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -25,6 +26,7 @@ using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
 using NetRatel.Mcp.Core;
 using NetRatel.Shared.Contracts.Flows;
+using NetRatel.Shared.Contracts.Monitoring;
 using NetRatel.Shared.Contracts.Sensors;
 using NetRatel.Shared.Operations;
 using NetRatel.Shared.Sensors;
@@ -37,13 +39,14 @@ namespace NetRatel.Tests.Mcp;
 public sealed partial class ReviewedMcpAccessProtocolTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
     [Trait("category", "manual-integration")]
-    public async Task Native_sensors_keep_polling_after_disconnect_and_expose_revocation(bool groupPolicy)
+    public async Task Native_sensors_keep_polling_after_disconnect_and_expose_revocation(bool groupPolicy, bool directStdio)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
         var ct = timeout.Token;
         const int tenant = 733;
         const string resource = "https://mcp.dev.example/mcp";
@@ -80,7 +83,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             services.AddScoped<IMonitoringPublishedFlowProvider, PublishedMonitoringFlowProvider>();
             services.AddScoped<IFlowExecutionAuthorityVerifier, FlowCurrentAuthorityVerifier>();
             services.AddSingleton<IFlowConnectorCatalog>(new SensorConnectorCatalog(tenant));
-        });
+        }, directStdio);
         await using var scope = api.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var identity = services.GetRequiredService<NetRatelIdentityDbContext>();
@@ -92,15 +95,17 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         var (principal, _) = await SeedCredentialOwnerAsync(services, identity, groupPolicy, ct);
         var owner = principal.FindFirstValue("netratel_principal_id")!;
         var credentials = services.GetRequiredService<IIntegrationCredentialService>();
+        string AccessToken(DateTimeOffset issued, DateTime expiresAt) =>
+            NetRatelMcpHttpTests.CreateExpiringTestToken(expiresAt, new("sub", subject),
+            new("client_id", client), new("scope", string.Join(" ", scopes)), new("roles", "Operator"),
+            new("roles", "AutomationOperator"), new("iat", issued.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64));
         string bearer;
         string selector;
         if (groupPolicy)
         {
             (await identity.ApplicationPrincipals.SingleAsync(row => row.Id == owner, ct)).ExternalIssuer = issuer;
             await identity.SaveChangesAsync(ct);
-            bearer = NetRatelMcpHttpTests.CreateTestToken(new("sub", subject), new("client_id", client),
-                new("scope", string.Join(" ", scopes)), new("roles", "Operator"), new("roles", "AutomationOperator"),
-                new("iat", now.AddMinutes(-1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64));
+            bearer = AccessToken(now.AddMinutes(-1), DateTime.UtcNow.AddMinutes(5));
             selector = group;
         }
         else
@@ -108,18 +113,23 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             string[] permissions = [NetRatelPermissions.SensorRead, NetRatelPermissions.SensorManage,
                 NetRatelPermissions.SensorRun, NetRatelPermissions.SensorTargetPolicyManage,
                 NetRatelPermissions.FlowRead, NetRatelPermissions.FlowExecute];
-            var credential = await credentials.CreateAsync(owner, new("Synthetic monitor", IntegrationCredentialPurpose.HttpMcp,
+            var credential = await credentials.CreateAsync(owner, new("Synthetic monitor",
+                directStdio ? IntegrationCredentialPurpose.Api : IntegrationCredentialPurpose.HttpMcp,
                 now.AddHours(1), permissions.Select(permission => new IntegrationCredentialGrantRequest(tenant, permission)).ToArray(),
-                resource), ct);
+                directStdio ? null : resource), ct);
             bearer = credential.Secret;
             selector = credential.CredentialId;
         }
 
         var policies = services.GetRequiredService<IMcpOperatorPolicyAdministration>();
-        foreach (var family in new[] { McpOperatorOperationFamily.AutomationRead, McpOperatorOperationFamily.AutomationWrite })
-            await policies.CreateAsync(new($"Synthetic monitor {family}", McpOperatorEnvironment.Production, McpOperatorPolicyEffect.Allow, 0,
-                new(groupPolicy ? McpOperatorPrincipalSelectorKind.OidcGroup : McpOperatorPrincipalSelectorKind.OAuthClientId, selector),
-                new(McpOperatorTargetSelectorKind.Tenant, tenant), null, family, null, new(), now.AddHours(1), null), owner, ct);
+        McpOperatorPolicyDraft Policy(McpOperatorOperationFamily family) => new($"Synthetic monitor {family}",
+            directStdio ? McpOperatorEnvironment.Development : McpOperatorEnvironment.Production,
+            McpOperatorPolicyEffect.Allow, 0,
+            new(groupPolicy ? McpOperatorPrincipalSelectorKind.OidcGroup : McpOperatorPrincipalSelectorKind.OAuthClientId, selector),
+            new(McpOperatorTargetSelectorKind.Tenant, tenant), null, family, null, new(), now.AddHours(1), null);
+        await policies.CreateAsync(Policy(McpOperatorOperationFamily.AutomationRead), owner, ct);
+        var draftPolicy = Policy(McpOperatorOperationFamily.AutomationWrite);
+        var schedulePolicy = await policies.CreateAsync(draftPolicy, owner, ct);
 
         async Task<Guid> PublishAsync(string name)
         {
@@ -147,20 +157,24 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             PollIntervalSeconds: 15, TimeoutSeconds: 9)
             { Conditions = [new(SensorValidation.DefaultConditionId, "Availability", 3, 2, PublishedFlowVersionId: initial)] };
         using var worker = ActivatorUtilities.CreateInstance<SensorWorker>(api.Services);
+        using var successor = ActivatorUtilities.CreateInstance<SensorWorker>(api.Services);
         await worker.StartAsync(ct);
         try
         {
-            await using var gateway = await NetRatelMcpHttpTests.CreateApplicationAsync(localCredentialMode: !groupPolicy,
+            await using var gateway = directStdio ? null : await NetRatelMcpHttpTests.CreateApplicationAsync(localCredentialMode: !groupPolicy,
                 localCredentialApiHandler: api.GetTestServer().CreateHandler(), operatorSurfaceEnabled: true,
                 configureServices: collection => collection.AddSingleton<INetRatelMcpApiClient>(provider =>
                     new ApiForwarder(api.GetTestClient(), provider.GetRequiredService<IMcpOperatorDelegationContext>())), production: true);
             var store = services.GetRequiredService<SensorStore>();
             SensorDefinition definition;
-            using (var http = CredentialTransport(gateway.Application, bearer, out _))
-            await using (var mcp = await ConnectAsync(http, ct))
+            using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
+            await using (var mcp = http is null ? await ConnectStdioSensorAsync(api, bearer, ct) : await ConnectAsync(http, ct))
             {
                 var rights = await SensorCallAsync<SensorPermissions>(mcp, "permissions", new { tenantId = tenant }, ct);
                 Assert.True(rights.CanRun && rights.CanApproveTargets);
+                var flows = await SensorCallAsync<MonitoringPublishedFlowDto[]>(mcp, "published_flows", new { tenantId = tenant }, ct);
+                Assert.Contains(flows, flow => flow.PublishedFlowVersionId == initial);
+                Assert.Contains(flows, flow => flow.PublishedFlowVersionId == replacement);
                 var proposal = new SensorTargetReviewRequest(settings) { PrivateNetworks = [$"{address}/32"] };
                 var review = await SensorCallAsync<SensorTargetReview>(mcp, "review_target", new { tenantId = tenant, data = proposal }, ct);
                 Assert.NotNull(review.SuggestedApproval);
@@ -190,18 +204,28 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             }
             Assert.All(await WaitForAsync(definition.Revision, 3), item => Assert.Equal(SensorOutcome.Up, item.Result.Outcome));
             var original = await store.GetBindingsAsync(tenant, definition.SensorId, ct);
-            using (var http = CredentialTransport(gateway.Application, bearer, out _))
-            await using (var mcp = await ConnectAsync(http, ct))
+            await worker.StopAsync(ct);
+            await policies.ReplaceAsync(schedulePolicy.PolicyId, schedulePolicy.Version, draftPolicy with
+                { Name = "Reviewed synthetic monitoring" }, owner, ct);
+            var renewalExpiry = DateTime.UtcNow.AddSeconds(25);
+            if (groupPolicy) bearer = AccessToken(DateTimeOffset.UtcNow, renewalExpiry);
+            using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
+            await using (var mcp = http is null ? await ConnectStdioSensorAsync(api, bearer, ct) : await ConnectAsync(http, ct))
             {
                 var change = new SensorWrite(definition.Revision, definition.Settings with
                     { Conditions = [definition.Settings.Conditions.Single() with { PublishedFlowVersionId = replacement }] });
                 definition = await SensorCallAsync<SensorDefinition>(mcp, "update",
                     new { tenantId = tenant, sensorId = definition.SensorId, data = change }, ct);
             }
+            await successor.StartAsync(ct);
             Assert.Equal(replacement, Assert.Single(definition.Settings.Conditions).PublishedFlowVersionId);
             Assert.Equal(original.Execution, (await store.GetBindingsAsync(tenant, definition.SensorId, ct)).Execution);
             Assert.All(await WaitForAsync(definition.Revision, 3), item => Assert.Equal(SensorOutcome.Up, item.Result.Outcome));
-            if (groupPolicy) grant.Groups[0] = "former-members";
+            if (groupPolicy)
+            {
+                Assert.True(DateTime.UtcNow > renewalExpiry);
+                grant.Groups[0] = "former-members";
+            }
             else Assert.True(await credentials.RevokeAsync(owner, selector, owner, ct));
             var blocked = (await WaitForAsync(definition.Revision, 4))[0];
             Assert.Equal(SensorOutcome.Unknown, blocked.Result.Outcome);
@@ -211,20 +235,44 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             Assert.Equal(100d, list.Availability24Hours);
             Assert.True(list.Coverage24Hours is > 0 and < 100);
         }
-        finally { await worker.StopAsync(CancellationToken.None); }
+        finally
+        {
+            await successor.StopAsync(CancellationToken.None);
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static Task<McpClient> ConnectStdioSensorAsync(WebApplication api, string credential, CancellationToken ct)
+    {
+        var environment = StdioClientTransportOptions.GetDefaultEnvironmentVariables();
+        environment["NETRATEL_MCP_OUTBOUND_API_BASE_URL"] = api.Urls.Single();
+        environment["NETRATEL_MCP_OUTBOUND_INTEGRATION_TOKEN"] = credential;
+        environment["NETRATEL_MCP_INSTANCE"] = "dev";
+        return McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+        {
+            Command = "dotnet", Arguments = [McpCoreIsolationTests.FindStdioHostAssembly()],
+            InheritEnvironmentVariables = false, EnvironmentVariables = environment
+        }), cancellationToken: ct);
     }
 
     private static async Task<T> SensorCallAsync<T>(McpClient client, string operation, object request, CancellationToken ct)
     {
-        var result = await client.CallToolAsync("netratel_sensors", new Dictionary<string, object?>
+        var arguments = new Dictionary<string, object?>
         {
-            ["operation"] = operation, ["request"] = JsonSerializer.SerializeToElement(request, ManagedOperationCatalog.JsonOptions),
-            ["confirm"] = ManagedOperationCatalog.Find("netratel_sensors", operation)!.Mutation
-        }, cancellationToken: ct);
+            ["operation"] = operation, ["request"] = JsonSerializer.SerializeToElement(request, SensorRequestJson)
+        };
+        if (ManagedOperationCatalog.Find("netratel_sensors", operation)!.Mutation) arguments["confirm"] = true;
+        var result = await client.CallToolAsync("netratel_sensors", arguments, cancellationToken: ct);
         var payload = result.StructuredContent ?? throw new InvalidOperationException($"Missing result for {operation}");
+        if (!payload.GetProperty("success").GetBoolean() && payload.TryGetProperty("data", out var details) &&
+            details.ValueKind == JsonValueKind.Object && details.TryGetProperty("fieldPaths", out var paths))
+            Assert.Fail($"Unexpected {operation} input fields {paths}");
         AssertSuccessful(payload);
         return Assert.IsType<T>(payload.GetProperty("data").Deserialize<T>(ManagedOperationCatalog.JsonOptions));
     }
+
+    private static readonly JsonSerializerOptions SensorRequestJson = new(ManagedOperationCatalog.JsonOptions)
+        { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     private sealed class SensorConnectorCatalog(int tenant) : IFlowConnectorCatalog
     {
