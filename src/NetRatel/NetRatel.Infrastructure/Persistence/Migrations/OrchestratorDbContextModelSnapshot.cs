@@ -8316,6 +8316,14 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("FlowCredentialId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("FlowPrincipalId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
                     b.Property<string>("IntegrationCredentialId")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
