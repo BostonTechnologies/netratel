@@ -1329,8 +1329,6 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             var reservation = (await ownership.ReserveAsync(new(rig.Client, Guid.NewGuid(), Guid.NewGuid(), 0, now,
                 now.AddSeconds(30), now.AddMinutes(10), new("bridge-provider", ["presence"], null)), default)).Reservation!;
             (await ownership.CommitAsync(reservation, new(reservation.Owner, 1, rig.Clock.GetUtcNow()), default)).Disposition.Should().Be(OwnershipDisposition.Accepted);
-            rig.Evidence.Current = (await rig.Store.ReserveEvidenceRegistrationAsync(rig.Client, reservation.Owner.ConnectionId,
-                reservation.Owner.Epoch, Guid.NewGuid(), default))!;
             rig.Rule = new(rig.Client.TenantId, Guid.NewGuid(), 1, 1, "Bridge CPU threshold", true, MonitoringSeverity.Critical,
                 new(MonitoringTargetMode.Selected, [rig.Client.AgentId], []),
                 new(MonitoringMetricKind.CpuUsagePercent, MonitoringNumericUnit.Percent, 90, 75, null, null, []),
@@ -1340,6 +1338,9 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
             rig.System = ActorSystem.Create("bridge-pg-" + Guid.NewGuid().ToString("N"));
             rig.Actor = rig.System.ActorOf(ClientMonitoringRouterActor.Props(rig.Store, rig.Configuration,
                 rig.Provider.GetRequiredService<IMonitoringClientDirectory>(), rig.Clock));
+            // The registration lease runs against PostgreSQL time. Set up the rule and actor before reserving it.
+            rig.Evidence.Current = (await rig.Store.ReserveEvidenceRegistrationAsync(rig.Client, reservation.Owner.ConnectionId,
+                reservation.Owner.Epoch, Guid.NewGuid(), default))!;
             (await rig.Actor.Ask<MonitoringInputResult>(new BeginMonitoringStream(rig.Evidence.Current))).Disposition.Should().Be(MonitoringInputDisposition.Accepted);
             return rig;
         }
