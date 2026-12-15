@@ -111,6 +111,19 @@ public static partial class NetRatelMcpToolDefinitions
             // Exported references are relative to the DTO root. Inline them
             // before embedding under the tool's operation-discriminated request.
             properties["data"] = InlineManagedSchema(schema, schema, new HashSet<string>(StringComparer.Ordinal));
+            if (operation.Tool == "netratel_flows" && operation.Operation == "alert_template")
+            {
+                properties["data"]!["properties"]!["templateId"]!["enum"] = new JsonArray(
+                    FlowOverhaulTemplates.UnifiedAlertIncident, FlowOverhaulTemplates.InfrastructureIncident, FlowOverhaulTemplates.SensorIncident);
+                properties["data"]!["description"] = "Read a disabled draft. The alert.source condition routes Infrastructure and Sensors to separate actions.";
+            }
+            if (operation.Tool == "netratel_flows" && operation.Operation == "preview_incident_template")
+            {
+                var fields = properties["data"]!["properties"]!;
+                fields["sourceKind"]!["enum"] = new JsonArray("monitoring", "sensor", "job", "script", "request");
+                fields["scenario"]!["description"] = "Use disk, cpu, service or availability for monitoring. Use HTTP, TCP, DNS, ICMP or TLS for a sensor. Omit for execution.";
+                fields["presentation"]!["description"] = "Exact immutable presentation returned by incident_templates for this connector, including both digests.";
+            }
             if (operation.Tool == "netratel_monitoring" && operation.Operation is "save_rule" or "preview_targets")
             {
                 properties["data"]!["description"] = MonitoringAuthoringGuidance.Text;

@@ -152,6 +152,9 @@ netratel_flows	list	flow.read		False	False	False		Observe
 netratel_flows	get	flow.read		False	False	False	flowId	Observe
 netratel_flows	template	flow.read		False	False	False		Observe
 netratel_flows	connectors	flow.read		False	False	False		Observe
+netratel_flows	alert_template	flow.read		False	False	False		Observe
+netratel_flows	incident_templates	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
+netratel_flows	preview_incident_template	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
 netratel_flows	support_groups	flow.read	secret.use	False	False	False	connectorId	Observe
 netratel_flows	test_incident_connector	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe
 netratel_flows	connector_readiness	flow.read	flow.execute, secret.use	False	False	False	connectorId	Observe

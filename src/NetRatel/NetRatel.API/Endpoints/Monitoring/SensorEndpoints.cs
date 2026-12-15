@@ -133,8 +133,9 @@ public static class SensorEndpoints
         try { return Results.Ok(await execute().ConfigureAwait(false)); }
         catch (SensorValidationException error)
         {
-            return Results.Problem(statusCode: 400, title: error.Code, extensions: error.FlowIssue is null ? null :
-                new Dictionary<string, object?> { ["code"] = error.Code, ["issue"] = error.FlowIssue });
+            var details = new Dictionary<string, object?> { ["code"] = error.Code };
+            if (error.FlowIssue is not null) details["issue"] = error.FlowIssue;
+            return Results.Problem(statusCode: 400, title: error.Code, extensions: details);
         }
         catch (SensorAdmissionException error)
         {
@@ -142,7 +143,8 @@ public static class SensorEndpoints
                 extensions: new Dictionary<string, object?> { ["code"] = error.Code });
         }
         catch (UnauthorizedAccessException) { return Results.Problem(statusCode: 403, title: "sensor_authority_or_policy_denied"); }
-        catch (SecretProviderException) { return Results.Problem(statusCode: 422, title: "sensor_credential_unavailable"); }
+        catch (SecretProviderException) { return Results.Problem(statusCode: 422, title: "sensor_credential_unavailable",
+            extensions: new Dictionary<string, object?> { ["code"] = "sensor_credential_unavailable" }); }
         catch (SensorStoreException error)
         {
             return Results.Problem(statusCode: error.Failure switch

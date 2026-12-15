@@ -29,7 +29,8 @@ internal sealed class NetRatelMcpHttpApiClient(INetRatelMcpOutboundClient client
                 exception.Message,
                 exception.StatusCode,
                 exception.StatusCode >= StatusCodes.Status500InternalServerError,
-                exception.RemoteCode) { CorrelationId = exception.CorrelationId, Validation = exception.Validation, DefinitionValidation = exception.DefinitionValidation };
+                exception.RemoteCode) { CorrelationId = exception.CorrelationId, Validation = exception.Validation,
+                    DefinitionValidation = exception.DefinitionValidation, FlowIssue = exception.FlowIssue };
         }
         catch (AgentClientValidationException exception)
         {
