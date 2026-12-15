@@ -293,3 +293,91 @@ once under the monitoring concurrency fences. If an earlier acceptance or a
 potentially committed delivery makes re-arm unsafe, review the receipts and
 operator audit. A cleared alert starts a new occurrence only after fresh
 qualifying telemetry and its configured hold. See [Monitoring](MONITORING.md#evidence-and-episodes).
+
+## Design an incident report
+
+Choose **Create incident** or a RatelDesk action in an **Action group**. Select
+the connector and queue, then choose **NetRatel custom report** under **Report
+format**. Choose the alert source for this branch. The [connector guide](../integrations/RATELDESK-CONNECTOR.md#netratel-custom-reports)
+covers receiver compatibility, pairing approvals and automation.
+
+1. Choose **New report** to open the starter for that source. Name it and
+   review the sample message and staff report. You can publish the starter
+   directly. To reuse an existing report, choose **Select report** instead.
+2. Choose **Customer message** or **Staff report**. The title is always visible
+   to customers. Review the names and labels you use in the report and source
+   configuration for that audience. Keep internal addresses and secrets out.
+3. Choose a block to edit. Use the block buttons to add a heading, summary,
+   status, paragraph, grid, table or divider. Drag a block or use **Move up**
+   and **Move down**. The formatting buttons affect the selected text. Table
+   cells can span one to four columns.
+4. Select a text field or the title, search **Source data**, then choose a
+   field or press Enter on it. You can also drag a field onto a block. The
+   **Insert format** selector changes how the next compatible field displays.
+   Use **Show when** to omit an optional section when a field has no value.
+5. In a sensor report, **History** shows up to ten captured readings, newest
+   first. Set the limit on the block. **Source link** adds a staff prompt
+   when the occurrence has an authorized link. RatelDesk supplies the actual
+   link through the separate staff source relations.
+6. Choose **HTML** for the source and live preview together. Enter two opening
+   braces or select a field to insert a binding at the cursor. Switching modes
+   preserves the original source. Visual edits normalize spacing between
+   blocks and XML quoting. Invalid markup stays editable in code. **Undo**
+   and **Redo** apply to draft edits. **Use starter** restores the source
+   starter as an undoable edit.
+7. Compare multiple synthetic samples, light and dark previews, and plain text.
+   **Validate** checks the draft with the server. **Save draft** persists it
+   in the tenant library. **Publish** saves pending edits and creates an
+   immutable revision. No preview, save or report publication sends a ticket.
+8. Choose **Use revision** to stage the published report on this action. Check
+   the queue and source, save and validate the Flow, then publish the Flow
+   separately. Other actions keep their previous pins until explicitly edited.
+
+Open **Manage library** to reopen a draft, inspect a published revision,
+duplicate a report or review dependent Flows before retirement. Retiring a
+report removes it from new selections. Existing published actions and prepared
+deliveries retain their pinned revisions. A copy receives its own identity
+when saved. With concurrent edits, duplicate local changes or reopen the draft
+before attempting another save.
+
+### Report fields and missing evidence
+
+The source panel shows the available path, type, unit, audience and a synthetic
+example for each field. Values at delivery come from the authorized alert
+snapshot and the selected action. A sample illustrates formatting and cannot
+establish that the source captured the corresponding measurement.
+
+| Group | Evidence available to the customer | Additional staff evidence |
+| --- | --- | --- |
+| Alert | Rule or sensor name, source, severity, state, condition and captured expectation | Tenant, occurrence ID and authorized occurrence link prompt |
+| Timing | Observed and raised times, first failure and last success when recorded, all in UTC | Same |
+| Synthetic sensor | Protocol, availability, explanation, consecutive count, threshold and interval | Probe location and reason code |
+| Measurements | HTTP status, DNS count, latency, TLS expiry and bounded reading history | Same |
+| Infrastructure | Resource, metric, formatted or numeric value, recovery condition, free and total bytes | Monitored client |
+| Mapping | None | Mapped priority when retained |
+
+An absent optional field can hide its section. A missing unconditional value
+displays **Unavailable** and generates a diagnostic. A missing reading history
+omits the history table. A policy block or unavailable probe leaves availability
+unconfirmed. A successful probe can still breach a latency threshold.
+
+### Supported source markup
+
+Version 1 uses XML-compatible fragments. Use `h2`, `h3`, `p`, `strong`, `em`,
+`br`, `hr`, `table`, `thead`, `tbody`, `tr`, `th` and `td`. Close tags and escape
+literal ampersands. Only `colspan` on cells, `data-if` for a presence check and
+`data-history` on an empty sensor table are supported. Inserted values are
+escaped as text. Scripts, raw links, CSS, external assets, arbitrary event
+properties, raw output and credentials are unavailable.
+
+```html
+<h2>{{alert.ruleName}}</h2>
+<p>{{alert.sensorReason}}</p>
+<p data-if="alert.sensorLatency">Response took {{alert.sensorLatency|decimal}} ms.</p>
+<table data-history="3" />
+```
+
+Each audience has a 16 KiB HTML limit, 12,000 text characters, 512 elements,
+12 levels and 128 bindings. The rendered title limit is 256 characters. A
+sensor report supports one history table per audience. Large dynamic values
+can exceed a limit even when a synthetic example fits.
