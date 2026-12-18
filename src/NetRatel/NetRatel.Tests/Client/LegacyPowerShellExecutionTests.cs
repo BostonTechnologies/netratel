@@ -19,6 +19,27 @@ public sealed class LegacyPowerShellExecutionCollection;
 public sealed class LegacyPowerShellExecutionTests
 {
     [Theory]
+    [InlineData("exit 7", 7, false)]
+    [InlineData("exit 7", 7, true)]
+    [InlineData("exit 0", 0, false)]
+    [InlineData("throw 'unhandled'", 1, false)]
+    [InlineData("handled", 0, true)]
+    [InlineData("handled", 0, false)]
+    public async Task Library_preserves_script_exit_independently_of_native_command_status(string body, int expected, bool parameterized)
+    {
+        var windows = OperatingSystem.IsWindows();
+        if (body == "handled")
+            body = (windows ? "cmd.exe /c exit 9" : "/bin/false") + "\nif ($LASTEXITCODE -ne 0) { 'handled' }";
+        var result = await new ExternalShellRunner().RunLibraryScriptAsync(
+            new ExecLibraryScriptPayload { ScriptType = ScriptType.PowerShell, TimeoutSeconds = 10,
+                Preferred = windows ? ShellExecutor.WindowsPowerShell : ShellExecutor.Pwsh },
+            "param([string]$label = 'héllo')\nWrite-Output $label\n" + body, TestContext.Current.CancellationToken,
+            parameterized ? new Dictionary<string, string> { ["label"] = "münchen" } : null);
+        Assert.Equal(expected, result.ExitCode);
+        Assert.Contains(parameterized ? "münchen" : "héllo", result.Output);
+    }
+
+    [Theory]
     [InlineData(TaskKinds.Legacy_RunPowerShell)]
     [InlineData(TaskKinds.Legacy_ExecPs)]
     public async Task Persisted_legacy_dispatch_preserves_the_property_dictionary_array(string kind)
