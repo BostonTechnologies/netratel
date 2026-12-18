@@ -12,6 +12,23 @@ namespace NetRatel.Tests.Flows;
 
 public sealed class FlowIncidentEnrichmentTests
 {
+    [Fact]
+    public void Terminal_color_is_removed_only_from_the_incident_projection()
+    {
+        var fixture = Create();
+        var source = fixture.Original with { Reason = "\u001b[31mÉchec\u001b[0m\u0007", ExitCode = 7 };
+        var draft = fixture.Incident with { Event = fixture.Incident.Event with { ExecutionEvent = source } };
+        var result = FlowIncidentEnrichment.Prepare(draft);
+        Assert.Contains("Échec", result.Fields.Description);
+        Assert.DoesNotContain("[31m", result.Fields.Description);
+        Assert.DoesNotContain('\u001b', result.Fields.Description);
+        Assert.Same(source, result.Event.ExecutionEvent);
+        Assert.Equal(7, result.Event.ExecutionEvent!.ExitCode);
+        var invalid = source with { ExecutionId = "bad\u001b[31m" };
+        Assert.Throws<ArgumentException>(() => FlowIncidentEnrichment.Prepare(
+            draft with { Event = draft.Event with { ExecutionEvent = invalid } }));
+    }
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     [Fact]

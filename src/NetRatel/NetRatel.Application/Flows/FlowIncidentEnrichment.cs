@@ -34,6 +34,7 @@ public static class FlowIncidentEnrichment
                 investigation.CompletedAtUtc is null)
                 throw new InvalidOperationException("The saved investigation has no terminal local disposition.");
         }
+        source = FlowExecutionEvidenceFormatter.ForPresentation(source);
         var fields = FlowExecutionEvidenceFormatter.Enrich(draft.Fields, source, draft.TenantId, draft.RunId,
             draft.Event.FlowVersionId, investigation, recovery);
         if (draft.IncidentPresentation is not null)

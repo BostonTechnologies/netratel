@@ -33,6 +33,16 @@ public static class FlowExecutionEvidenceFormatter
     private const int RecoveryBudget = 2000;
 
     /// <summary>The caller supplies the exact committed AI turn; this layer validates its tenant/run/version scope.</summary>
+    // Keep the original event for identity, audit and retries. Only terminal free text
+    // may contain console formatting. Never normalize identifiers or bypass size limits.
+    internal static FlowExecutionEventDto ForPresentation(FlowExecutionEventDto source)
+    {
+        if (source.Reason is not { } reason || reason.Length > FlowExecutionEventLimits.MaximumReasonLength ||
+            !reason.Any(char.IsControl)) return source;
+        var plain = NetRatel.Shared.Utils.AnsiConsole.StripAnsi(reason);
+        return source with { Reason = new string(plain.Where(c => !char.IsControl(c) || c is '\n' or '\r' or '\t').ToArray()) };
+    }
+
     public static FlowIncidentFieldsDto Map(FlowIncidentMappingDto mapping, FlowExecutionEventDto original,
         int tenantId, Guid runId, Guid versionId, FlowAiResultDto? ai = null,
         IReadOnlyList<FlowRecoveryAttemptEvidence>? attempts = null)

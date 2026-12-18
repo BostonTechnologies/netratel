@@ -505,7 +505,7 @@
     }
 
     private string RowLabel(IncidentDeliveryId id) => (_page?.Items.FirstOrDefault(item => item.Id == id)?.FlowName ?? "Action") + $" · {Short(id.ActionId)}";
-    private string MonitoringLink(IncidentDeliveryRowDto row) => $"/monitoring?tenantId={_tenant}" + (row.AgentId is { } agent && agent != Guid.Empty ? $"&clientId={agent:D}" : "");
+    private string MonitoringLink(IncidentDeliveryRowDto row) => $"/monitoring?tenantId={_tenant}&alert={row.OccurrenceId:D}" + (row.AgentId is { } agent && agent != Guid.Empty ? $"&clientId={agent:D}" : "");
     private static bool IsEligible(IncidentDeliveryRowDto row) => row.DeliveryStatus is FlowActionStatus.Failed or FlowActionStatus.DeliveryUnknown &&
         row.Resolution is null or IncidentDeliveryResolution.RetryFailed;
     private static string Time(DateTimeOffset? at) => at?.ToUniversalTime().ToString("dd MMM yyyy HH:mm:ss 'UTC'") ?? "Unavailable";
