@@ -76,7 +76,12 @@ public sealed class AgentSensorGatewayClient(GatewayClientOptions options, strin
             poll.ScopeFingerprint.Length != 64 ||
             offer.Deadline is null || offer.ProtectedHosts.Count > 128 || offer.ProtectedNetworks.Count > 128 ||
             offer.Credential.Length > 8192) return;
-        var remaining = offer.Deadline.ToDateTimeOffset() - DateTimeOffset.UtcNow;
+        var expires = offer.Deadline.ToDateTimeOffset();
+        var remaining = expires - DateTimeOffset.UtcNow;
+        if (!Guid.TryParseExact(poll.PollId, "D", out var pollId) || !Guid.TryParseExact(poll.LeaseId, "D", out var leaseId)) return;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var trace = $"poll={pollId:D} lease={leaseId:D} revision={poll.Revision} epoch={poll.ConnectionEpoch}";
+        log($"Debug: Sensor offer received {trace} remainingMs={remaining.TotalMilliseconds:F0}");
         if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(SensorLimits.MaximumTimeoutSeconds + 10)) return;
         using var deadline = new CancellationTokenSource(remaining);
         using var work = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, ct);
@@ -96,7 +101,7 @@ public sealed class AgentSensorGatewayClient(GatewayClientOptions options, strin
             var watch = WatchAsync(Current, monitor.Token, work);
             try
             {
-                result = await _runner.RunAsync(settings, approval, addressScope, secret, Current, work.Token).ConfigureAwait(false);
+                result = await _runner.RunAsync(settings, approval, addressScope, secret, Current, work.Token, expires).ConfigureAwait(false);
             }
             finally
             {
@@ -110,6 +115,8 @@ public sealed class AgentSensorGatewayClient(GatewayClientOptions options, strin
         {
             result = SensorProbeRunner.Unknown(SensorFailure.PolicyDenied);
         }
+        if (deadline.IsCancellationRequested || DateTimeOffset.UtcNow >= expires) return;
+        log($"Debug: Sensor probe completed {trace} elapsedMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} outcome={result.Outcome} failure={result.Failure}");
         await gateway.CompleteAsync(Report(poll, result), Auth(session, accessToken), DateTime.UtcNow.AddSeconds(4), ct)
             .ResponseAsync.ConfigureAwait(false);
     }

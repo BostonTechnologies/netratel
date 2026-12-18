@@ -16,7 +16,7 @@ namespace NetRatel.API.Gateway;
 
 [Authorize(Policy = "AgentGatewayAccess")]
 public sealed class AgentSensorGatewayService(SensorStore store, SensorExecutor executor, SensorAdmission admission,
-    SensorClientTestTransport tests, IClientPresenceRouter presence, TimeProvider clock)
+    SensorClientTestTransport tests, IClientPresenceRouter presence, TimeProvider clock, ILogger<AgentSensorGatewayService>? logger = null)
     : AgentSensorGateway.AgentSensorGatewayBase
 {
     public override async Task<SensorGatewayOffer> Lease(SensorGatewayHello request, ServerCallContext context)
@@ -67,7 +67,12 @@ public sealed class AgentSensorGatewayService(SensorStore store, SensorExecutor 
                 await RecordUnknownAsync(lease, SensorFailure.PolicyDenied, ct).ConfigureAwait(false);
                 return empty;
             }
-            return await store.BindClientPolicyAsync(lease, prepared.Policy, ct).ConfigureAwait(false) ? offer : empty;
+            var bound = await store.BindClientPolicyAsync(lease, prepared.Policy, ct).ConfigureAwait(false);
+            var now = clock.GetUtcNow();
+            logger?.LogDebug("Sensor offer poll={PollId} lease={LeaseId} revision={Revision} epoch={Epoch} bound={Bound} slotAgeMs={Age} remainingMs={Remaining}",
+                lease.PollId, lease.LeaseId, lease.Revision, lease.ClientEpoch, bound,
+                (now - lease.SlotUtc).TotalMilliseconds, (lease.DeadlineUtc - now).TotalMilliseconds);
+            return bound ? offer : empty;
         }
         catch (UnauthorizedAccessException error)
         {
@@ -111,6 +116,8 @@ public sealed class AgentSensorGatewayService(SensorStore store, SensorExecutor 
         if (await PolicyFailureAsync(lease, poll.ScopeFingerprint, ct).ConfigureAwait(false) is { } failure)
             result = SensorProbeRunner.Unknown(failure);
         var accepted = await store.CompleteAsync(lease, result, ReadTimestamp(request.ObservedAt), ct).ConfigureAwait(false);
+        logger?.LogDebug("Sensor completion poll={PollId} lease={LeaseId} revision={Revision} epoch={Epoch} accepted={Accepted} outcome={Outcome}",
+            lease.PollId, lease.LeaseId, lease.Revision, lease.ClientEpoch, accepted, result.Outcome);
         if (accepted) SensorTelemetry.Completed(result.Outcome, SensorSourceKind.Client);
         return new() { Accepted = accepted };
     }

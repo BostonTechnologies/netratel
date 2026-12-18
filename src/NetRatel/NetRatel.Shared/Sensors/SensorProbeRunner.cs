@@ -10,7 +10,8 @@ public sealed partial class SensorProbeRunner(TimeProvider timeProvider)
     private readonly TimeProvider _timeProvider = timeProvider;
 
     public async Task<SensorProbeResult> RunAsync(SensorSettings settings, SensorTargetApproval approval,
-        SensorAddressPolicy policy, string? secret, Func<CancellationToken, Task<bool>> isCurrent, CancellationToken ct)
+        SensorAddressPolicy policy, string? secret, Func<CancellationToken, Task<bool>> isCurrent, CancellationToken ct,
+        DateTimeOffset? leaseDeadline = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(settings.TimeoutSeconds), _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
@@ -29,7 +30,7 @@ public sealed partial class SensorProbeRunner(TimeProvider timeProvider)
                 HttpSensorTarget http => await ProbeHttpAsync(http, policy, approval, secret, isCurrent, started, token).ConfigureAwait(false),
                 TcpSensorTarget => await ProbeTcpAsync(endpoint, policy, isCurrent, token).ConfigureAwait(false),
                 TlsSensorTarget => await ProbeTlsAsync(endpoint, policy, isCurrent, started, token).ConfigureAwait(false),
-                IcmpSensorTarget => await ProbeIcmpAsync(endpoint, policy, isCurrent, started, token).ConfigureAwait(false),
+                IcmpSensorTarget => await ProbeIcmpAsync(endpoint, policy, isCurrent, started, settings.TimeoutSeconds, leaseDeadline, token).ConfigureAwait(false),
                 _ => Unknown(SensorFailure.Unsupported)
             };
         }
