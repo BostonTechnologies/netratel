@@ -180,10 +180,10 @@ public sealed class OidcComposeBrowserSmokeTests
         IPage operatorPage,
         Uri webUrl)
     {
-        foreach (var (environmentName, identityDescription) in new[]
+        foreach (var (environmentName, identityDescription, hasAssignedTenant) in new[]
         {
-            ("NETRATEL_BROWSER_SMOKE_TENANT_ADMIN_USERNAME", "OIDC tenant administrator"),
-            ("NETRATEL_BROWSER_SMOKE_UNPRIVILEGED_USERNAME", "OIDC principal without a role")
+            ("NETRATEL_BROWSER_SMOKE_TENANT_ADMIN_USERNAME", "OIDC tenant administrator", true),
+            ("NETRATEL_BROWSER_SMOKE_UNPRIVILEGED_USERNAME", "OIDC principal without a role", false)
         })
         {
             var username = RequireEnvironmentValue(environmentName);
@@ -194,7 +194,17 @@ public sealed class OidcComposeBrowserSmokeTests
             var page = await context.NewPageAsync();
             page.SetDefaultTimeout(15_000);
             await SignInToClientsAsync(page, webUrl, username);
-            await VerifyClientDirectoryDeniedCircuitAsync(page, webUrl, identityDescription);
+            if (!hasAssignedTenant)
+            {
+                await VerifyClientDirectoryDeniedCircuitAsync(page, webUrl, identityDescription);
+                continue;
+            }
+
+            await VerifyClientDirectoryCircuitAsync(page, webUrl, identityDescription, returnToOriginalPage: false);
+            var card = page.GetByTestId("client-card");
+            Assert.Equal(1, await card.CountAsync());
+            Assert.Equal(RequireEnvironmentValue("NETRATEL_BROWSER_SMOKE_ASSIGNED_TENANT"), await card.GetAttributeAsync("data-tenant-id"));
+            Assert.Equal(RequireEnvironmentValue("NETRATEL_BROWSER_SMOKE_ASSIGNED_AGENT"), await card.GetAttributeAsync("data-agent-id"), ignoreCase: true);
         }
 
         // Keep the original operator circuit alive while the restricted users
