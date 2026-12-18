@@ -85,6 +85,24 @@ internal sealed class WindowsSupportTarget
         return null;
     }
 
+    // A failed token query alone can also indicate lock, UAC or an RDP transition.
+    // Require either a different logon fingerprint or absence from a complete WTS inventory.
+    internal bool HasLogonEnded(RemoteSupportV3WindowsTarget target)
+    {
+        using var token = OpenMatchingToken(target, out _, out var changed);
+        if (changed || token is not null) return changed;
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var buffer, out var count)) return false;
+        try
+        {
+            var size = Marshal.SizeOf<SessionInfo>();
+            for (var i = 0; i < count; i++)
+                if (Marshal.PtrToStructure<SessionInfo>(IntPtr.Add(buffer, i * size)).Id == target.SessionId)
+                    return false;
+            return count > 0;
+        }
+        finally { WTSFreeMemory(buffer); }
+    }
+
     private string Fingerprint(int sessionId, LogonIdentity logon) =>
         Convert.ToHexString(HMACSHA256.HashData(_instanceNonce,
             Encoding.UTF8.GetBytes($"{sessionId}:{logon.UserSid.Value}:{logon.LogonSid.Value}")));

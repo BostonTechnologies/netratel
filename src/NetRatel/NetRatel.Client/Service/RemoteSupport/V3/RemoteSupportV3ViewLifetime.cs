@@ -48,6 +48,10 @@ internal static class RemoteSupportV3ViewLifetime
         }
         var outcome = token.IsCancellationRequested && failure is null && code != WindowsSupportViewPipe.LocalStopExitCode
             ? RemoteSupportV3ViewEndReason.Cancelled : Classify(code, failure);
+        // The helper and the target watcher can finish in either order.
+        if (NeedsLogonCheck(outcome) && (failure is WindowsSupportLogonChangedException ||
+            target.Exception?.GetBaseException() is WindowsSupportLogonChangedException))
+            outcome = RemoteSupportV3ViewEndReason.LogonChanged;
         return await StopAndReturnAsync(outcome, code).ConfigureAwait(false);
 
         async Task<RemoteSupportV3ViewOutcome> StopAndReturnAsync(RemoteSupportV3ViewEndReason reason, int? code = null)
@@ -64,6 +68,11 @@ internal static class RemoteSupportV3ViewLifetime
             return new(reason, code, failure);
         }
     }
+
+    internal static bool NeedsLogonCheck(RemoteSupportV3ViewEndReason reason) =>
+        reason is RemoteSupportV3ViewEndReason.CaptureFailure or RemoteSupportV3ViewEndReason.PipeEof or
+            RemoteSupportV3ViewEndReason.PipeFailure or RemoteSupportV3ViewEndReason.HelperUnavailable or
+            RemoteSupportV3ViewEndReason.DesktopUnavailable;
 
     private static RemoteSupportV3ViewEndReason Classify(int? exitCode, Exception? error) => exitCode switch
     {

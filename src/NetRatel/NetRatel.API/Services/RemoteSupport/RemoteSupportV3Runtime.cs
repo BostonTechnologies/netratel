@@ -307,6 +307,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
                 {
                     using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     var session = view.Session;
+                    logger.LogWarning("Remote Support control lost session={SessionId} owner={OwnerId} connectionEpoch={ConnectionEpoch} routeEpoch={RouteEpoch} state={State} revision={Revision}",
+                        session.Key.RemoteSupportSessionId, _ownerId, session.Agent.ConnectionEpoch, session.RouteEpoch, session.State, session.Revision);
                     await authority.ChangeAsync(new RemoteSupportV3AgentChange(session.Key, Guid.NewGuid(), session.Agent,
                         session.Target, RemoteSupportV3AgentAction.Fail, "control_gateway_disconnected"), budget.Token).ConfigureAwait(false);
                 }
