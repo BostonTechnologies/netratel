@@ -166,6 +166,8 @@ run_browser_oidc_smoke() {
     NETRATEL_BROWSER_SMOKE_PROXY_URL="https://$proxy_address" \
     NETRATEL_BROWSER_SMOKE_USERNAME="netratel-test-operator" \
     NETRATEL_BROWSER_SMOKE_DIRECTORY_AUTHZ="$authorization_boundaries" \
+    NETRATEL_BROWSER_SMOKE_ASSIGNED_TENANT="$tenant_id" \
+    NETRATEL_BROWSER_SMOKE_ASSIGNED_AGENT="$agent_id" \
     NETRATEL_BROWSER_SMOKE_TENANT_ADMIN_USERNAME="netratel-test-tenant-admin" \
     NETRATEL_BROWSER_SMOKE_UNPRIVILEGED_USERNAME="netratel-test-unprivileged" \
     NETRATEL_BROWSER_SMOKE_NSS_DATA_HOME="$chromium_nss_xdg_data_home" \
@@ -770,7 +772,19 @@ prepare_oidc_directory_authorization_fixtures() {
     return 1
   }
 
-  verify_directory_denial "$tenant_admin_token" "/api/v2/client-presence/?tenantId=${tenant_id}"
+  # TenantAdministrator has client.manage, which includes client.read within its grant.
+  # Check both the tenant filter and the default directory used by the browser.
+  local directory_path
+  for directory_path in "/api/v2/client-presence/?tenantId=${tenant_id}" "/api/v2/client-presence/"; do
+    curl --silent --show-error --fail --header "Authorization: Bearer ${tenant_admin_token}" \
+      "${api_url}${directory_path}" |
+      jq -e --argjson tenant "$tenant_id" --arg agent "$agent_id" \
+        '(.items | length) == 1 and .items[0].tenantId == $tenant and
+         (.items[0].agentId | ascii_downcase) == ($agent | ascii_downcase)' >/dev/null || {
+        echo "The tenant administrator must see only the enrolled Client at ${directory_path}." >&2
+        return 1
+      }
+  done
   verify_directory_denial "$tenant_admin_token" "/api/v2/client-presence/?tenantId=${unassigned_tenant_id}"
   verify_directory_denial "$unprivileged_token" "/api/v2/client-presence/"
 }
