@@ -21,12 +21,13 @@ public sealed partial class SensorProbeRunner
         return ipv6 is SensorFailure.None or SensorFailure.ExecutorPermissionDenied ? ipv6 : ipv4;
     }
 
-    internal static TimeSpan NativeEchoTimeout(int seconds, TimeSpan elapsed, TimeSpan? leaseRemaining)
+    internal static (TimeSpan Timeout, bool LeaseLimited) NativeEchoTimeout(int seconds, TimeSpan elapsed, TimeSpan? leaseRemaining)
     {
         var remaining = TimeSpan.FromSeconds(seconds) - elapsed;
-        if (leaseRemaining is { } lease && lease < remaining) remaining = lease;
+        var leaseLimited = leaseRemaining <= remaining;
+        if (leaseLimited) remaining = leaseRemaining.GetValueOrDefault();
         // Windows native echo takes whole milliseconds and may ignore token cancellation.
-        return TimeSpan.FromMilliseconds(Math.Max(0, Math.Floor(remaining.TotalMilliseconds)));
+        return (TimeSpan.FromMilliseconds(Math.Max(0, Math.Floor(remaining.TotalMilliseconds))), leaseLimited);
     }
 
     private async Task<SensorProbeResult> ProbeIcmpAsync(SensorEndpoint endpoint, SensorAddressPolicy policy,
@@ -43,9 +44,9 @@ public sealed partial class SensorProbeRunner
             try
             {
                 ct.ThrowIfCancellationRequested();
-                var remaining = NativeEchoTimeout(seconds, _timeProvider.GetElapsedTime(started), leaseDeadline - _timeProvider.GetUtcNow());
+                var (remaining, leaseLimited) = NativeEchoTimeout(seconds, _timeProvider.GetElapsedTime(started), leaseDeadline - _timeProvider.GetUtcNow());
                 if (remaining == TimeSpan.Zero)
-                    return leaseDeadline <= _timeProvider.GetUtcNow().AddMilliseconds(1)
+                    return leaseLimited
                         ? Unknown(SensorFailure.MissedDeadline) : Down(SensorFailure.TimedOut, Elapsed(started));
                 var reply = await ping.SendPingAsync(address, remaining, [], null, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
@@ -53,6 +54,7 @@ public sealed partial class SensorProbeRunner
                 return reply.Status switch
                 {
                     IPStatus.Success => Up(Elapsed(started) with { RoundTripMilliseconds = reply.RoundtripTime }),
+                    IPStatus.TimedOut when leaseLimited => Unknown(SensorFailure.MissedDeadline),
                     IPStatus.TimedOut => Down(SensorFailure.TimedOut, Elapsed(started)),
                     _ => Down(SensorFailure.NetworkUnreachable, Elapsed(started))
                 };
