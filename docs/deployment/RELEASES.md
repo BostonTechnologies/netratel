@@ -78,7 +78,7 @@ raw match status and exact file hashes in that receipt; new or changed matches
 fail pending review. Historical release bytes stay immutable.
 
 Ubuntu Noble's `libpython3.12-stdlib` for amd64, version `3.12.3-1ubuntu0.19`,
-also matches on the cookie parser's named regex group `(?P<key>` in
+also matches on the cookie parser's regex group named `key` in
 `usr/lib/python3.12/http/cookies.py`. The reviewed file has SHA-256
 `2801bfaadc62114793e40d1fc5b3a2b78f50384a0d3c0e687e69d15341aa63d8`.
 The package SHA-256 from Ubuntu's signed index is
