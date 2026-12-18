@@ -77,6 +77,15 @@ in [#281](https://github.com/BostonTechnologies/netratel/issues/281) retain thei
 raw match status and exact file hashes in that receipt; new or changed matches
 fail pending review. Historical release bytes stay immutable.
 
+Ubuntu Noble's `libpython3.12-stdlib` for amd64, version `3.12.3-1ubuntu0.19`,
+also matches on the cookie parser's named regex group `(?P<key>` in
+`usr/lib/python3.12/http/cookies.py`. The reviewed file has SHA-256
+`2801bfaadc62114793e40d1fc5b3a2b78f50384a0d3c0e687e69d15341aa63d8`.
+The package SHA-256 from Ubuntu's signed index is
+`0c5aba8692e8c0367f0a9fa3ac47715771f078e6c82e4da1e8813fa4968958f4`.
+The scanner records this review separately and still requires the exact path
+and digest for either revision.
+
 The fail-closed `Release rehearsal` aggregate keeps its generic
 identity and requires fast source/build/regression validation, CLI/stdio archive
 verification and all supported native Client archive producers. Actual release

@@ -4010,16 +4010,32 @@ class SavedImageCredentialScanTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(1, json.loads(result.stdout)["uniqueLayers"])
 
+    def test_cookie_parser_reviews_require_exact_path_and_digest(self):
+        scanner = module("scan-saved-image")
+        path = "usr/lib/python3.12/http/cookies.py"
+        for digest, review in [
+            ("c5e25f6245cc6578e8c208b3a1f5b13bb6b1f40a37f8d2760d4f02be741ff4a7", "#281"),
+            ("2801bfaadc62114793e40d1fc5b3a2b78f50384a0d3c0e687e69d15341aa63d8", "3.12.3-1ubuntu0.19"),
+        ]:
+            with self.subTest(review=review):
+                self.assertIn(review, scanner.REVIEWED[(path, digest)])
+                self.assertNotIn(("app/cookies.py", digest), scanner.REVIEWED)
+        self.assertNotIn((path, "0" * 64), scanner.REVIEWED)
+
     def test_exact_reviewed_benign_bytes_retain_raw_match_and_changed_bytes_fail(self):
         scanner = module("scan-saved-image")
         content = b"public documentation: <" + b"key>example</key>\n"
         reference = self.layer("oci", content)
         (self.root / "manifest.json").write_text(json.dumps([{"Layers": [reference]}]))
-        with patch.dict(scanner.REVIEWED, {"app/example.txt": hashlib.sha256(content).hexdigest()}):
+        with patch.dict(scanner.REVIEWED, {("app/example.txt", hashlib.sha256(content).hexdigest()): "fixture"}):
             with contextlib.redirect_stdout(io.StringIO()):
                 coverage = scanner.scan(self.root)
             self.assertEqual(1, coverage["rawMatchingFiles"])
             self.assertEqual(0, coverage["reviewedBenignMatches"][0]["rawGrepExit"])
+            self.assertEqual("fixture", coverage["reviewedBenignMatches"][0]["review"])
+            with patch.dict(scanner.REVIEWED, {("other/path", hashlib.sha256(content).hexdigest()): "fixture"}, clear=True):
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "potential credential"):
+                    scanner.scan(self.root)
             reference = self.layer("oci", content + b"changed upstream bytes\n")
             (self.root / "manifest.json").write_text(json.dumps([{"Layers": [reference]}]))
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "potential credential"):
