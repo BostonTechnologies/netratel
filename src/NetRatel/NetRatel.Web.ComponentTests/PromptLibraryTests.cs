@@ -131,6 +131,8 @@ public sealed class PromptLibraryTests : AsyncBunitContext
         Assert.Contains("and switch tenant", cut.Markup);
         Assert.Equal("Edited guidance", cut.Find("[data-testid=prompt-name]").GetAttribute("value"));
         await Button(cut, "Keep editing").ClickAsync(new());
+        Assert.Equal(17, cut.FindComponent<MudSelect<int>>().Instance.Value);
+        Assert.Equal("Edited guidance", cut.Find("[data-testid=prompt-name]").GetAttribute("value"));
         api.FailSave = false;
         await cut.Find("[data-testid=prompt-save]").ClickAsync(new());
         Assert.Equal(2, api.Updated.Count);
