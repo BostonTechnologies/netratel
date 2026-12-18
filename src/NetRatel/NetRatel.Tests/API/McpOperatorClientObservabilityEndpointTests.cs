@@ -739,6 +739,8 @@ public sealed class McpOperatorClientObservabilityEndpointTests
                         var path when path.EndsWith("/telemetry/snapshot", StringComparison.Ordinal) => ("netratel_client_telemetry", "snapshot"),
                         var path when path.EndsWith("/clients/telemetry", StringComparison.Ordinal) => ("netratel_clients", "telemetry"),
                         var path when path.EndsWith("/clients", StringComparison.Ordinal) => ("netratel_clients", "get"),
+                        var path when path.EndsWith("/clients/presence", StringComparison.Ordinal) => ("netratel_clients", "presence"),
+                        var path when path.EndsWith("/clients/capabilities", StringComparison.Ordinal) => ("netratel_clients", "capabilities"),
                         var path when path.EndsWith("/clients/binding", StringComparison.Ordinal) => ("netratel_clients", "binding"),
                         var path when path.EndsWith("/clients/ping/preview", StringComparison.Ordinal) => ("netratel_clients", "preview_ping"),
                         var path when path.EndsWith("/clients/ping/confirm", StringComparison.Ordinal) => ("netratel_clients", "ping"),
