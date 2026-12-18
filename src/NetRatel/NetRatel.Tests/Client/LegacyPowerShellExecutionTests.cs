@@ -38,8 +38,12 @@ public sealed class LegacyPowerShellExecutionTests
                     Preferred = engine },
                 "param([string]$label = 'héllo')\nWrite-Output $label\n" + body, TestContext.Current.CancellationToken,
                 parameterized ? new Dictionary<string, string> { ["label"] = "münchen" } : null);
-            Assert.Equal(expected, result.ExitCode);
-            Assert.Contains(parameterized ? "münchen" : "héllo", result.Output);
+            Assert.False(result.TimedOut, $"{engine} timed out after {result.DurationMs} ms.");
+            Assert.False(result.Cancelled, $"{engine} was cancelled.");
+            Assert.True(result.ExitCode == expected,
+                $"{engine} expected exit {expected}, received {result.ExitCode?.ToString() ?? "no receipt"}.");
+            var label = parameterized ? "münchen" : "héllo";
+            Assert.True(result.Output.Contains(label, StringComparer.Ordinal), $"{engine} failed the Unicode output check.");
         }
     }
 

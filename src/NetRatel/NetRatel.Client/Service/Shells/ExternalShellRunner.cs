@@ -214,9 +214,9 @@ namespace NetRatel.Client.Service.Shells
             {
                 var shellPath = ResolvePowerShellHost(pref, requirementsContent ?? content, FindShell, OperatingSystem.IsWindows());
                 var hasParameters = parameters is { Count: > 0 } || protectedParameters is not null;
-                var windowsPowerShell = OperatingSystem.IsWindows() &&
-                    Path.GetFileName(shellPath).Equals("powershell.exe", StringComparison.OrdinalIgnoreCase);
-                if (hasParameters || windowsPowerShell)
+                // Both Windows hosts can inherit a non-UTF-8 console code page when
+                // launched without a console. Match the redirected reader even without arguments.
+                if (hasParameters || OperatingSystem.IsWindows())
                 {
                     static string Esc(string? value) => (value ?? string.Empty).Replace("'", "''");
 
