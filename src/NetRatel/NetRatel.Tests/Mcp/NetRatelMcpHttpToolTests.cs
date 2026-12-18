@@ -20,6 +20,35 @@ namespace NetRatel.Tests.Mcp;
 
 public sealed class NetRatelMcpHttpToolTests
 {
+    [Theory]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    public async Task Definition_failure_exposes_only_catalogued_policy_guidance(NetRatelMcpTransport transport)
+    {
+        var client = new MutationRecordingApiClient(new NetRatelMcpApiException("remote_request_failed", "private-message", 400, false, "script_invalid")
+        {
+            DefinitionValidation = new("script_policy_size_required", "private-field", "private-remediation"),
+            CorrelationId = "fixture-123"
+        });
+        var tools = new NetRatelMcpOperationalTools(client, new NetRatelMcpHostContext(
+            new NetRatelMcpTarget("prod", new Uri("https://api.example.test"), new Uri("https://mcp.example.test/mcp"),
+                NetRatelMcpCatalog.Revision), transport, "test", operatorSurfaceEnabled: true));
+        var request = new JsonObject
+        {
+            ["tenantId"] = 42, ["agentId"] = Guid.NewGuid().ToString("D"), ["name"] = "disk-report", ["description"] = "Read disk space",
+            ["shellType"] = "sh", ["content"] = "df -h", ["contentHash"] = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("df -h"))),
+            ["parameters"] = new JsonArray(), ["timeoutSeconds"] = 15, ["workingDirectory"] = "/tmp",
+            ["declaredSideEffects"] = new JsonArray(1)
+        };
+        var response = await tools.netratel_scripts("create", Request(request));
+        response.Summary.Should().Contain("policy.maxScriptBytes").And.Contain("script_policy_size_required");
+        response.Failure!.DefinitionValidation!.Field.Should().Be("policy.maxScriptBytes");
+        response.Error!.UpstreamStatus.Should().Be(400);
+        response.Error.Retryable.Should().BeFalse();
+        response.CorrelationId.Should().Be("fixture-123");
+        JsonSerializer.Serialize(response).Should().NotContain("private-");
+    }
+
     private const string ReplayPlanToken = "pppppppppppppppppppppppppppppppp";
     private const string ReplayIdempotencyKey = "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
 

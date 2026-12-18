@@ -366,6 +366,76 @@ public sealed partial class JobAggregatePostgresTests
         await db.SaveChangesAsync(ct); return credential.CredentialId;
     }
 
+    [Fact]
+    public async Task Reviewed_canonical_cancel_requires_an_explicit_grant_and_replays_without_legacy_ownership()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var h = await AggregateHarness.CreateAsync(await postgres.CreateOrchestratorDatabaseAsync(ct), 2, ct, reviewedMcp: true);
+        var credential = await SeedReviewedMcpAsync(h, ct, 7);
+        await using var scope = h.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        db.McpOperatorJobs.Remove(await db.McpOperatorJobs.SingleAsync(ct));
+        db.McpOperatorScripts.Remove(await db.McpOperatorScripts.SingleAsync(ct));
+        (await db.Jobs.SingleAsync(ct)).TargetJson = JsonSerializer.Serialize(JobTargetDefinition.FromLegacy(h.AgentIds[0]));
+        foreach (var step in await db.JobSteps.ToArrayAsync(ct)) step.PayloadJson = null;
+        await db.SaveChangesAsync(ct);
+        var draft = new McpOperatorJobRunRequest(new Dictionary<string, string> { ["Label"] = "cancel fixture" });
+        var start = ResultValue<McpOperatorJobRunPreview>(await CallReviewedMcpAsync(h, credential, draft, false, ct));
+        var accepted = ResultValue<McpOperatorJobRunResult>(await CallReviewedMcpAsync(h, credential,
+            draft with { PlanToken = start.PlanToken, IdempotencyKey = start.IdempotencyKey }, true, ct));
+        var id = ulong.Parse(accepted.JobRunId);
+        await h.FillAsync(id, ct);
+        var child = Assert.Single(h.Gateway.Active).Key;
+        var request = new McpOperatorJobRunActionRequest("fixture");
+        Assert.True(((IStatusCodeHttpResult)await CancelAsync(request)).StatusCode >= 400);
+        Assert.Empty(h.Gateway.Cancellations);
+        var grant = await db.McpOperatorPolicies.AsNoTracking().SingleAsync(row => row.AgentId == h.AgentIds[0], ct);
+        grant.Id = Guid.NewGuid();
+        grant.Operation = "netratel_job_runs/cancel";
+        db.McpOperatorPolicies.Add(grant);
+        await db.SaveChangesAsync(ct);
+        var preview = ResultValue<McpOperatorJobRunPreview>(await CancelAsync(request));
+        var confirmed = request with { PlanToken = preview.PlanToken, IdempotencyKey = preview.IdempotencyKey };
+        Assert.True(((IStatusCodeHttpResult)await CancelAsync(confirmed with { Reason = "changed" })).StatusCode >= 400);
+        Assert.Empty(h.Gateway.Cancellations);
+        var first = ResultValue<McpOperatorJobRunResult>(await CancelAsync(confirmed));
+        Assert.False(first.Replayed);
+        await h.PumpAsync(id, ct);
+        var replay = ResultValue<McpOperatorJobRunResult>(await CancelAsync(confirmed));
+        Assert.True(replay.Replayed);
+        Assert.Equal(first.State, replay.State);
+        Assert.Equal(child, Assert.Single(h.Gateway.Cancellations));
+        Assert.Empty(await db.McpOperatorJobRuns.ToArrayAsync(ct));
+        Assert.Single(await db.McpOperatorAcceptedAudits.Where(row => row.Operation == "netratel_job_runs/cancel").ToArrayAsync(ct));
+
+        async Task<IResult> CancelAsync(McpOperatorJobRunActionRequest action)
+        {
+            await using var call = h.Services.CreateAsyncScope();
+            var services = call.ServiceProvider;
+            var http = new DefaultHttpContext { RequestServices = services, User = new(new ClaimsIdentity([], "fixture-validated-delegation")) };
+            http.Items[McpOperatorDelegationMiddleware.HttpContextItemKey] = new McpOperatorDelegation(
+                new(McpOwner, credential, null, [], ["AutomationOperator"], ["netratel.mcp.execute"]), "synthetic-mcp-service",
+                "netratel_job_runs", "cancel", "synthetic-cancel-request", DateTimeOffset.UtcNow.AddMinutes(5), McpResource,
+                "prod", 7, h.AgentIds[0], "synthetic-cancel-correlation")
+            {
+                IngressCredentialId = credential, IngressPermission = NetRatelPermissions.JobManagement,
+                ObjectReference = accepted.JobRunId, ObjectTargetResolutionEnabled = true,
+                ReplayBinding = action.PlanToken is null ? null : McpOperatorJobConfirmationPayload.RunActionBinding(
+                    "cancel", id, action.Reason, action.PlanToken, action.IdempotencyKey!)
+            };
+            var readiness = new ReviewedReadiness();
+            var admission = services.GetRequiredService<IMcpOperatorRouteAdmission>();
+            var confirmations = services.GetRequiredService<IMcpOperatorConfirmationService>();
+            var jobs = services.GetRequiredService<IMcpOperatorJobStore>();
+            if (action.PlanToken is null)
+                return await McpOperatorJobEndpoints.PreviewCancelAsync(7, h.AgentIds[0], id, action, http,
+                    new FixtureEnvironment(), readiness, admission, confirmations, new(), readiness, jobs, ct);
+            return await McpOperatorJobEndpoints.ConfirmCancelAsync(7, h.AgentIds[0], id, action, http,
+                new FixtureEnvironment(), readiness, admission, confirmations, new(), readiness, jobs,
+                services.GetRequiredService<IAkkaJobAuthorityService>(), ct);
+        }
+    }
+
     private static McpOperatorRouteAccessRequest ReviewedRoute(AggregateHarness h, string credentialId) => new(McpOperatorEnvironment.Production,
         new(McpOwner, credentialId, null, new HashSet<string>(), new HashSet<string> { "AutomationOperator" },
             new HashSet<string> { "netratel.mcp.execute" }), "synthetic-mcp-service", McpResource, "prod", "netratel_job_runs", "start", 7,

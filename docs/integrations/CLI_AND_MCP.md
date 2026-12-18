@@ -209,7 +209,11 @@ single-agent `jobs`/`job-runs` commands retain their compatibility contract.
 Use each command's `--help` and the server's property catalogue for exact
 supported fields; arbitrary selector property paths are rejected.
 
+Use `netratel_jobs/definition_list` for the canonical directory in one tenant. A current `job.read` or `job.manage` grant permits metadata listing under the operation policy. Check `canManage` before offering edits. The cross-tenant catalogue, definition details, script content, schedule and execution operations keep their own grant checks.
+
 For a canonical tenant job, use the Production `netratel_job_runs/start` operation or CLI `operator-job-runs start` with the exact tenant, job and an authorized target context. Preview first. The plan binds the current job, exact target set, source revisions and hashes. Both `maxJobTargetCount` and `maxFanOut` must be explicitly positive. A `job_policy_target_count_required` or `job_policy_fan_out_required` response identifies the policy bound to review before obtaining a new plan. Reviewed MCP start accepts library-script workflows with typed non-secret inputs. Use an authorized protected-input workflow for jobs with saved secret bindings.
+
+To cancel a reviewed canonical start, preview `netratel_job_runs/cancel` with its parent run ID, original caller, credential and target context. The caller needs current `job.manage` and an explicit cancel operation grant for every member. Confirm with the same reason, plan token and idempotency key. If the response is lost, repeat the identical confirmation. Inspect the parent and each node for terminal receipts before reporting cancellation. A history read alone does not authorize cancellation of scheduled or Web runs.
 
 Supply the exact `jobId` in the Production `query` or `list` request to include authorized canonical runs from Web, REST, MCP, CLI and scheduling. The selected agent must participate in the execution. For multi-node runs, use `nodes`, `node_steps` and `node_logs` with the run's exact parent, node and step identifiers to check status, stdout, stderr and exit code. The legacy credential-owned run list remains available through its ownership context.
 

@@ -484,12 +484,12 @@ public static partial class McpOperatorJobEndpoints
         }
     }
 
-    private static Task<IResult> PreviewCancelAsync(int tenantId, Guid agentId, ulong runId, McpOperatorJobRunActionRequest request, HttpContext http, IHostEnvironment environment,
+    internal static Task<IResult> PreviewCancelAsync(int tenantId, Guid agentId, ulong runId, McpOperatorJobRunActionRequest request, HttpContext http, IHostEnvironment environment,
         [FromServices] IClientPresenceRouter presence, IMcpOperatorRouteAdmission admission, IMcpOperatorConfirmationService confirmations,
         McpOperatorLocalAgentOptions localAgents, IAgentCommandAuthorityDispatcher dispatcher, IMcpOperatorJobStore jobs, CancellationToken cancellationToken)
         => PreviewRunActionAsync("cancel", tenantId, agentId, runId, request, http, environment, presence, admission, confirmations, localAgents, dispatcher, jobs, true, cancellationToken);
 
-    private static Task<IResult> ConfirmCancelAsync(int tenantId, Guid agentId, ulong runId, McpOperatorJobRunActionRequest request, HttpContext http, IHostEnvironment environment,
+    internal static Task<IResult> ConfirmCancelAsync(int tenantId, Guid agentId, ulong runId, McpOperatorJobRunActionRequest request, HttpContext http, IHostEnvironment environment,
         [FromServices] IClientPresenceRouter presence, IMcpOperatorRouteAdmission admission, IMcpOperatorConfirmationService confirmations,
         McpOperatorLocalAgentOptions localAgents, IAgentCommandAuthorityDispatcher dispatcher, IMcpOperatorJobStore jobs, IAkkaJobAuthorityService authority, CancellationToken cancellationToken)
         => ConfirmRunActionAsync("cancel", tenantId, agentId, runId, request, http, environment, presence, admission, confirmations, localAgents, dispatcher, jobs, authority, cancellationToken);
@@ -513,6 +513,8 @@ public static partial class McpOperatorJobEndpoints
         var context = result.Context!;
         if (http.TryGetMcpOperatorDelegation(out var delegation) && delegation?.ReplayBinding is not null) return Failure("delegated_identity_invalid", context);
         var run = await GetOwnedRunAsync(runId, jobs, context, cancellationToken).ConfigureAwait(false);
+        if (action == "cancel" && run is null)
+            return await CanonicalCancelAsync(runId, request, context, http, admission, confirmations, null, cancellationToken);
         if (requiresGateway && run is { IsAggregate: false })
         {
             var gatewayFailure = await LegacyGatewayFailureAsync(context, http, cancellationToken).ConfigureAwait(false);
@@ -556,6 +558,8 @@ public static partial class McpOperatorJobEndpoints
         }
         var replayOwned = await jobs.GetRunOwnedForReplayAsync(runId, tenantId, agentId, context.Request.Principal,
             context.Request.McpResource!, context.Request.McpInstance!, cancellationToken).ConfigureAwait(false);
+        if (action == "cancel" && replayOwned is null)
+            return await CanonicalCancelAsync(runId, request, context, http, admission, confirmations, authority, cancellationToken);
         if (replayOwned is { IsAggregate: true })
         {
             try { await RequireParentTargetsAsync(runId, context, admission,

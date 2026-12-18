@@ -3916,7 +3916,8 @@ public sealed partial class NetRatelMcpOperationalTools
                 McpDefinitionValidationIssue.FromCode(definition.Code) is { } safeDefinition)
             {
                 var code = exception.RemoteCode is "job_invalid" or "script_invalid" ? exception.RemoteCode : safeDefinition.Code;
-                return new NetRatelToolResponse(false, "invalid_request", "The definition did not pass validation.",
+                return new NetRatelToolResponse(false, "invalid_request",
+                    $"{safeDefinition.Field} ({safeDefinition.Code}) {safeDefinition.Remediation}",
                     Error: new NetRatelToolError(code, false, 400))
                 {
                     FailureContext = new(code, "input", false, [], "not_available", null,
