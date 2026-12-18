@@ -183,6 +183,10 @@ Retest fresh standalone scripts and jobs through task detail, logs, streams and
 MCP projections with the intended ordinary identities; an earlier permission
 denial does not establish that the output projection was reached and protected.
 
+## Historical telemetry in a live response
+
+When the operator telemetry response has `isAuthoritative` set to false, compare `receivedAtUtc` with the current time and check the client connection before acting. A cached sample loses authority when it belongs to a different connection epoch, lacks committed online presence, or is older than two configured slow sampling intervals (60 seconds by default). The sample stays visible for diagnosis. A new live window can establish current data after a gateway transition.
+
 ## Native service-operation time windows
 
 Service-operation issue and expiry times are sent over the authenticated native
