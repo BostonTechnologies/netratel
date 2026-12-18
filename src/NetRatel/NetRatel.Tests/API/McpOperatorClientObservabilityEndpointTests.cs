@@ -240,6 +240,24 @@ public sealed class McpOperatorClientObservabilityEndpointTests
         app.Services.GetRequiredService<TestLogDispatcher>().Calls.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(1, 0, true)]
+    [InlineData(2, 0, false)]
+    [InlineData(1, 90, false)]
+    public async Task Only_current_telemetry_from_the_admitted_epoch_is_authoritative(long epoch, int ageSeconds, bool current)
+    {
+        var agentId = Guid.NewGuid();
+        using var app = await BuildAppAsync(agentId, allowed: true);
+        var client = AuthorizedClient(app);
+        var telemetry = app.Services.GetRequiredService<TestTelemetry>();
+        telemetry.Epoch = epoch;
+        telemetry.AgeSeconds = ageSeconds;
+        var response = await client.GetAsync($"/api/v2/mcp/operator/agents/7/{agentId:D}/telemetry/snapshot");
+        response.EnsureSuccessStatusCode();
+        using var body = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(current, body.RootElement.GetProperty("snapshot").GetProperty("isAuthoritative").GetBoolean());
+    }
+
     [Fact]
     public async Task DataAbsentAfterAdmission_ReturnsNoContentFreeFailure()
     {
@@ -896,6 +914,8 @@ public sealed class McpOperatorClientObservabilityEndpointTests
 
     private sealed class TestTelemetry(ClientKey client) : IClientTelemetryRouter
     {
+        public long Epoch { get; set; } = 1;
+        public int AgeSeconds { get; set; }
         public bool DataAvailable { get; set; } = true;
         public Action? OnSnapshotRead { get; set; }
 
@@ -909,7 +929,7 @@ public sealed class McpOperatorClientObservabilityEndpointTests
             return Task.FromResult(new ClientTelemetryState(
                 value,
                 value == client && DataAvailable
-                ? new TelemetrySnapshot(value, 1, 1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, null, [], [], null, "akka-shadow", true)
+                ? new TelemetrySnapshot(value, Epoch, 1, DateTimeOffset.UtcNow.AddSeconds(-AgeSeconds), DateTimeOffset.UtcNow.AddSeconds(-AgeSeconds), null, null, [], [], null, "akka-shadow", true)
                 : null));
         }
     }

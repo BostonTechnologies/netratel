@@ -291,7 +291,7 @@ public static class McpOperatorClientObservabilityEndpoints
         if (await RecordAcceptedAsync(admission, context, cancellationToken).ConfigureAwait(false) is { } rejected)
             return rejected;
 
-        var result = await observability.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false);
+        var result = await observability.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken, context.Presence).ConfigureAwait(false);
         return result.IsSuccess
             ? Results.Ok(new { tenantId, agentId, snapshot = result.Value, authority = "mcp-operator-policy", correlationId = context.CorrelationId })
             : GatewayFailure(result.FailureCode!, context);
@@ -332,7 +332,7 @@ public static class McpOperatorClientObservabilityEndpoints
                 "telemetry-shadow",
                 context.Request,
                 token),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, context.Presence).ConfigureAwait(false);
         if (!result.IsSuccess)
             return result.IsAdmissionFailure
                 ? Failure(result.FailureCode!, context)
@@ -547,7 +547,7 @@ public static class McpOperatorClientObservabilityEndpoints
         var evaluated = await admission.EvaluateAsync(request, cancellationToken).ConfigureAwait(false);
         var context = new McpOperatorObservabilityRouteContext(
             request,
-            McpOperationAccessScopeNames.Canonical(access.RequiredScope));
+            McpOperationAccessScopeNames.Canonical(access.RequiredScope)) { Presence = target };
         return evaluated.Decision.IsAllowed
             ? new(context, null)
             : Rejected(evaluated.Decision.FailureCode ?? "target_policy_missing", context);
@@ -617,7 +617,7 @@ public static class McpOperatorClientObservabilityEndpoints
         var evaluated = await admission.EvaluateAsync(request, cancellationToken).ConfigureAwait(false);
         var failureContext = new McpOperatorObservabilityRouteContext(
             request,
-            McpOperationAccessScopeNames.Canonical(access.RequiredScope));
+            McpOperationAccessScopeNames.Canonical(access.RequiredScope)) { Presence = target };
         return evaluated.Decision.IsAllowed
             ? new(new McpOperatorLogResyncContext(request, evaluated.Decision, failureContext), null)
             : new(null, Failure(evaluated.Decision.FailureCode ?? "target_policy_missing", failureContext));
@@ -856,6 +856,8 @@ public static class McpOperatorClientObservabilityEndpoints
         string Operation,
         string CorrelationId)
     {
+        public ClientPresenceSnapshot? Presence { get; init; }
+
         public McpOperatorObservabilityRouteContext(McpOperatorRouteAccessRequest request, string requiredScope)
             : this(request, requiredScope, request.TenantId, request.AgentId, request.Tool, request.Operation, request.CorrelationId)
         {

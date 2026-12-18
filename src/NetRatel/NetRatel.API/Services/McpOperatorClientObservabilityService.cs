@@ -253,13 +253,14 @@ public sealed class McpOperatorClientObservabilityService(IServiceProvider servi
 
     public async Task<McpOperatorObservabilityResult<AgentTelemetrySnapshotResponse>> GetSnapshotAsync(
         ClientKey client,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClientPresenceSnapshot? presence = null)
     {
         var telemetry = _services.GetRequiredService<IClientTelemetryRouter>();
         var state = await telemetry.GetSnapshotAsync(client, cancellationToken).ConfigureAwait(false);
         return state.Latest is null
             ? Failure<AgentTelemetrySnapshotResponse>("telemetry_unavailable")
-            : Success(MapTelemetry(state.Latest));
+            : Success(MapTelemetry(state.Latest, presence));
     }
 
     public async Task<McpOperatorObservabilityResult<McpOperatorTelemetryWindowResponse>> GetWindowAsync(
@@ -267,7 +268,8 @@ public sealed class McpOperatorClientObservabilityService(IServiceProvider servi
         int? windowSeconds,
         int? maxSamples,
         Func<CancellationToken, Task<string?>>? currentAdmission,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClientPresenceSnapshot? presence = null)
     {
         var telemetry = _services.GetRequiredService<IClientTelemetryRouter>();
         var live = _services.GetRequiredService<IGatewayTelemetryLiveRegistry>();
@@ -286,7 +288,7 @@ public sealed class McpOperatorClientObservabilityService(IServiceProvider servi
         var state = await telemetry.GetSnapshotAsync(client, cancellationToken).ConfigureAwait(false);
         if (state.Latest is not null)
         {
-            samples.Add(MapTelemetry(state.Latest));
+            samples.Add(MapTelemetry(state.Latest, presence));
             lastEpoch = state.Latest.ConnectionEpoch;
             lastSequence = state.Latest.Sequence;
             if (await CurrentAdmissionFailureAsync(currentAdmission, cancellationToken).ConfigureAwait(false) is { } failure)
@@ -307,7 +309,7 @@ public sealed class McpOperatorClientObservabilityService(IServiceProvider servi
                     continue;
                 }
 
-                samples.Add(MapTelemetry(snapshot));
+                samples.Add(MapTelemetry(snapshot, presence));
                 lastEpoch = snapshot.ConnectionEpoch;
                 lastSequence = snapshot.Sequence;
                 if (await CurrentAdmissionFailureAsync(currentAdmission, cancellationToken).ConfigureAwait(false) is { } failure)
@@ -371,7 +373,19 @@ public sealed class McpOperatorClientObservabilityService(IServiceProvider servi
         };
     }
 
-    private static AgentTelemetrySnapshotResponse MapTelemetry(TelemetrySnapshot snapshot) => new(
+    private bool IsCurrent(TelemetrySnapshot snapshot, ClientPresenceSnapshot? presence)
+    {
+        if (!snapshot.IsAuthoritative) return false;
+        if (presence is null) return true; // Development compatibility route has no committed admission snapshot.
+        if (!presence.IsAuthoritative || presence.Status != ClientPresenceStatus.Online ||
+            presence.Client != snapshot.Client || presence.ConnectionEpoch != snapshot.ConnectionEpoch) return false;
+        // Allow one missed slow sampling interval. Keep the sample visible as historical after that.
+        var options = _services.GetService<Microsoft.Extensions.Options.IOptions<TelemetryInteractiveOptions>>()?.Value ?? new();
+        var now = (_services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+        return now - snapshot.ReceivedAtUtc <= TimeSpan.FromSeconds(2d * Math.Max(1, options.BaselineSlowIntervalSeconds));
+    }
+
+    private AgentTelemetrySnapshotResponse MapTelemetry(TelemetrySnapshot snapshot, ClientPresenceSnapshot? presence) => new(
         snapshot.Client.TenantId,
         snapshot.Client.AgentId,
         snapshot.ObservedAtUtc,
@@ -382,7 +396,7 @@ public sealed class McpOperatorClientObservabilityService(IServiceProvider servi
         snapshot.Networks,
         snapshot.TransportHealth,
         snapshot.Source,
-        snapshot.IsAuthoritative);
+        IsCurrent(snapshot, presence));
 
     private static Task<string?> CurrentAdmissionFailureAsync(
         Func<CancellationToken, Task<string?>>? currentAdmission,
