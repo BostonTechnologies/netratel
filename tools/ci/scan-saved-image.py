@@ -13,14 +13,16 @@ import tempfile
 
 PATTERN = (r"-----BEGIN [A-Z ]*PRIVATE KEY|<key[[:space:]>]|"
            r"<encryptedKey[[:space:]>]|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{20,}")
-# Exact public upstream bytes reviewed in #281. A changed file or any other
+# Require both the reviewed path and exact upstream bytes. A changed file or any other
 # matching file fails; retain and report the raw match rather than suppress it.
 REVIEWED = {
-    "usr/share/zsh/vendor-completions/_curl": "b47429e50b5a814d18190a7d374367c12762ac0ab04fc1140a6a2cb15a9743fc",
-    "usr/lib/python3.12/_osx_support.py": "363d3240acbba18a270bd3161f1ddb478f8492dc14fc451b2dc314db5c5ee09c",
-    "usr/lib/python3.12/http/cookies.py": "c5e25f6245cc6578e8c208b3a1f5b13bb6b1f40a37f8d2760d4f02be741ff4a7",
-    "usr/lib/python3.12/locale.py": "d1134b7212bad37b7b81339061dc37a19a194aa183ec2cb60412cf365993b151",
-    "usr/lib/python3.12/plistlib.py": "7f427a3b717507598c73bae26ff09d3fb7664540d9b7209ca97be80c76648069",
+    ("usr/share/zsh/vendor-completions/_curl", "b47429e50b5a814d18190a7d374367c12762ac0ab04fc1140a6a2cb15a9743fc"): "#281",
+    ("usr/lib/python3.12/_osx_support.py", "363d3240acbba18a270bd3161f1ddb478f8492dc14fc451b2dc314db5c5ee09c"): "#281",
+    ("usr/lib/python3.12/http/cookies.py", "c5e25f6245cc6578e8c208b3a1f5b13bb6b1f40a37f8d2760d4f02be741ff4a7"): "#281",
+    ("usr/lib/python3.12/http/cookies.py", "2801bfaadc62114793e40d1fc5b3a2b78f50384a0d3c0e687e69d15341aa63d8"):
+        "Ubuntu libpython3.12-stdlib 3.12.3-1ubuntu0.19 (cookie parser regex)",
+    ("usr/lib/python3.12/locale.py", "d1134b7212bad37b7b81339061dc37a19a194aa183ec2cb60412cf365993b151"): "#281",
+    ("usr/lib/python3.12/plistlib.py", "7f427a3b717507598c73bae26ff09d3fb7664540d9b7209ca97be80c76648069"): "#281",
 }
 
 
@@ -128,9 +130,9 @@ def scan(root):
                 with Path(match).open("rb") as content:
                     digest = hashlib.file_digest(content, "sha256").hexdigest()
                 name = paths[match]
-                if REVIEWED.get(name) == digest:
+                if review := REVIEWED.get((name, digest)):
                     coverage["reviewedBenignMatches"].append({"path": name, "sha256": digest,
-                                                             "rawGrepExit": 0, "review": "#281"})
+                                                             "rawGrepExit": 0, "review": review})
                 else:
                     # Do not echo possible secret material or attacker-
                     # supplied filenames in publication logs.
