@@ -139,6 +139,12 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await review.GetByRole(AriaRole.Tab, new() { Name = "Permissions", Exact = true }).ClickAsync();
         await Assertions.Expect(reviewSearch).ToHaveValueAsync(NetRatelPermissions.FlowRead);
         await CaptureAsync(page, $"access-role-review-{width}-{theme}");
+        api.StaleImpact = true;
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Resource scope", Exact = true }).First.ClickAsync();
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Review", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog.GetByText("This role changed. Reopen it to review the current revision.")).ToBeVisibleAsync();
+        await Assertions.Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Apply changes" })).ToBeDisabledAsync();
+        api.StaleImpact = false;
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
 
         await page.GetByRole(AriaRole.Tab, new() { Name = "Groups", Exact = true }).ClickAsync();
@@ -312,8 +318,9 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
                     [NetRatelPermissions.FlowRead]) { TenantId = 42, Revision = 2, ResourceScope = _scope }]);
 
         public Task<AccessRoleImpactDto?> GetRoleImpactAsync(AccessRoleDto role) => Task.FromResult<AccessRoleImpactDto?>(null);
+        public bool StaleImpact { get; set; }
         public Task<AccessRoleChangeImpact?> PreviewRoleChangeAsync(AccessRoleDto role, AccessRoleDraftDto draft, CancellationToken ct) =>
-            Task.FromResult<AccessRoleChangeImpact?>(new(role.Revision!.Value, new(0, 0, 0), new(1, 0, 0)));
+            Task.FromResult<AccessRoleChangeImpact?>(new(role.Revision!.Value + (StaleImpact ? 1 : 0), new(0, 0, 0), new(1, 0, 0)));
 
         public Task<AccessResourceOptionPage> SearchResourceOptionsAsync(int tenantId, AccessResourceKind kind, string search, int page, CancellationToken ct)
         {

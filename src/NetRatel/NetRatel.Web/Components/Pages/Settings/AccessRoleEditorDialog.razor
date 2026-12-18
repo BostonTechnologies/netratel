@@ -187,7 +187,7 @@
         @if (!ReadOnly)
         {
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ApplyAsync"
-                       Disabled="@(_busy || _loading || _unavailable || !_scopeLoaded || string.IsNullOrWhiteSpace(_name) || _selected.Count == 0)">@(Clone ? "Clone role" : "Apply changes")</MudButton>
+                       Disabled="@(_busy || _loading || _checkingImpact || _stale || _unavailable || !_scopeLoaded || string.IsNullOrWhiteSpace(_name) || _selected.Count == 0)">@(Clone ? "Clone role" : "Apply changes")</MudButton>
         }
     </DialogActions>
 </MudDialog>
@@ -214,6 +214,7 @@
     private AccessRoleChangeImpact? _impact;
     private string? _impactError;
     private bool _checkingImpact;
+    private bool _stale;
     private int _activeTab;
     private int _reviewTab;
     private int _reviewGeneration;
@@ -290,6 +291,7 @@
         _activeTab = tab;
         var generation = ++_reviewGeneration;
         _impact = null;
+        if (_stale) return;
         _impactError = null;
         _checkingImpact = false;
         if (tab != ReviewTab || !CanPreviewImpact || _loadedRole is not { } role) return;
@@ -301,6 +303,7 @@
             if (generation == _reviewGeneration && !token.IsCancellationRequested)
             {
                 if (preview?.Revision == role.Revision) _impact = preview;
+                else if (preview is not null) MarkStale();
                 else _impactError = "Could not verify the proposed assignment changes for this role revision.";
             }
         }
@@ -308,9 +311,10 @@
         catch (HttpRequestException error)
         {
             if (generation == _reviewGeneration && !token.IsCancellationRequested)
-                _impactError = error.StatusCode == System.Net.HttpStatusCode.Conflict
-                    ? "This role changed. Reopen it to review the current revision."
-                    : "Could not review the proposed assignment changes.";
+            {
+                if (error.StatusCode == System.Net.HttpStatusCode.Conflict) MarkStale();
+                else _impactError = "Could not review the proposed assignment changes.";
+            }
         }
         finally { if (generation == _reviewGeneration) _checkingImpact = false; }
     }
@@ -328,15 +332,25 @@
         else _selected.Remove(id);
     }
 
+    private void MarkStale()
+    {
+        _stale = true;
+        _error = "This role changed. Reopen it to review the current revision.";
+    }
+
     private async Task ApplyAsync()
     {
-        if (_busy || _loading || !_scopeLoaded || ReadOnly || string.IsNullOrWhiteSpace(_name) || _selected.Count == 0 || _unavailable) return;
+        if (_busy || _loading || _checkingImpact || _stale || !_scopeLoaded || ReadOnly || string.IsNullOrWhiteSpace(_name) || _selected.Count == 0 || _unavailable) return;
         _busy = true;
         try
         {
             if (Clone && _loadedRole is { } role) await AccessApi.CloneRoleAsync(role, _name, TenantId);
             else await AccessApi.SaveRoleAsync(_loadedRole, Draft());
             Dialog.Close(DialogResult.Ok(true));
+        }
+        catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            MarkStale();
         }
         catch (HttpRequestException)
         {

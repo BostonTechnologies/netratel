@@ -52,6 +52,8 @@ internal sealed partial class ManagedOperationAdmission(
             await access.HasRestrictedGrantsAsync(actor.User, cancellationToken).ConfigureAwait(false))
             return Denied("permission_denied");
         if (!await access.AuthorizeAsync(actor.User, descriptor.Permission, scopeTenant, cancellationToken).ConfigureAwait(false) &&
+            !await McpLocalDelegationPermissionMapper.CanListJobMetadataAsync(access, actor.User, descriptor.Tool,
+                descriptor.Operation, scopeTenant, cancellationToken).ConfigureAwait(false) &&
             !await AllowsScopedReadAsync(actor.User, descriptor, scopeTenant, request, cancellationToken).ConfigureAwait(false))
             return Denied("permission_denied");
         foreach (var permission in descriptor.AdditionalPermissions)

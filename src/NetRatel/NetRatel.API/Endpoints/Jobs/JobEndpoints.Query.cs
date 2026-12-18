@@ -24,7 +24,7 @@ public static partial class JobEndpoints
             return Results.BadRequest(new { code = "job_definition_query_invalid" });
 
         var authorized = await access.GetAuthorizedTenantIdsAsync(http.User, NetRatelPermissions.JobManagement, ct);
-        var readable = !canonicalOnly && authorized is not null
+        var readable = (!canonicalOnly || tenantId.HasValue) && authorized is not null
             ? await access.GetAuthorizedTenantIdsAsync(http.User, NetRatelPermissions.JobRead, ct) : [];
         var tenantQuery = db.Tenants.AsNoTracking();
         var jobs = db.Jobs.AsNoTracking();
