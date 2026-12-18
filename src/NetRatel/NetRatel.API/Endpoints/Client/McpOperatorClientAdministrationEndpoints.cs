@@ -93,7 +93,7 @@ public static class McpOperatorClientAdministrationEndpoints
         IHostEnvironment environment,
         [FromServices] McpOperatorLocalAgentOptions localAgents,
         [FromServices] IMcpOperatorRouteAdmission admission,
-        [FromServices] IClientPresenceReadModel presence,
+        [FromServices] IClientPresenceRouter presence,
         CancellationToken cancellationToken)
     {
         var admitted = await TryContextAsync("presence", tenantId, agentId, http, environment, localAgents, admission, cancellationToken).ConfigureAwait(false);
@@ -102,16 +102,15 @@ public static class McpOperatorClientAdministrationEndpoints
         try
         {
             await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            var projection = await presence.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            var item = projection.Items.SingleOrDefault(candidate => candidate.Client.TenantId == tenantId && candidate.Client.AgentId == agentId);
+            var item = await presence.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false);
             return Results.Ok(new McpOperatorClientPresence(
                 tenantId,
                 agentId,
-                item?.Status.ToString(),
-                item?.LastReceivedAtUtc,
-                item?.AgentVersion,
-                item?.Capabilities ?? [],
-                projection.Revision,
+                item.Status.ToString(),
+                item.LastReceivedAtUtc,
+                item.AgentVersion,
+                item.Capabilities ?? [],
+                item.OwnershipRevision ?? 0,
                 context.CorrelationId));
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
@@ -124,7 +123,7 @@ public static class McpOperatorClientAdministrationEndpoints
         IHostEnvironment environment,
         [FromServices] McpOperatorLocalAgentOptions localAgents,
         [FromServices] IMcpOperatorRouteAdmission admission,
-        [FromServices] IClientPresenceReadModel presence,
+        [FromServices] IClientPresenceRouter presence,
         [FromServices] IAgentFileGatewaySessionRegistry? files,
         CancellationToken cancellationToken)
     {
@@ -134,13 +133,12 @@ public static class McpOperatorClientAdministrationEndpoints
         try
         {
             await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            var projection = await presence.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            var item = projection.Items.SingleOrDefault(candidate => candidate.Client.TenantId == tenantId && candidate.Client.AgentId == agentId);
+            var item = await presence.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false);
             var availability = files?.GetAvailability(new ClientKey(tenantId, agentId));
-            var advertised = item?.Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase) == true;
+            var advertised = item.Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase) == true;
             var fenceMatchesPresence = availability is not null && item is { Status: ClientPresenceStatus.Online, ConnectionId: var connectionId, ConnectionEpoch: var epoch } &&
                 connectionId == availability.ConnectionId && epoch == checked((long)availability.ConnectionEpoch);
-            var readinessReason = item?.Status != ClientPresenceStatus.Online
+            var readinessReason = item.Status != ClientPresenceStatus.Online
                 ? "file_gateway_presence_offline"
                 : !advertised
                     ? "file_gateway_not_advertised"
@@ -154,12 +152,12 @@ public static class McpOperatorClientAdministrationEndpoints
                 Advertised: advertised,
                 SessionActive: availability is not null,
                 FenceMatchesPresence: fenceMatchesPresence,
-                ClientVersion: item?.AgentVersion,
+                ClientVersion: item.AgentVersion,
                 NegotiatedCapabilities: availability?.NegotiatedCapabilities ?? [],
-                PresenceObservedAtUtc: item?.LastReceivedAtUtc,
+                PresenceObservedAtUtc: item.LastReceivedAtUtc,
                 SessionRegisteredAtUtc: availability?.RegisteredAtUtc,
                 ReadinessReason: readinessReason);
-            return Results.Ok(new McpOperatorClientCapabilities(tenantId, agentId, item?.Capabilities ?? [], item?.LastReceivedAtUtc, projection.Revision, context.CorrelationId, file));
+            return Results.Ok(new McpOperatorClientCapabilities(tenantId, agentId, item.Capabilities ?? [], item.LastReceivedAtUtc, item.OwnershipRevision ?? 0, context.CorrelationId, file));
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
     }

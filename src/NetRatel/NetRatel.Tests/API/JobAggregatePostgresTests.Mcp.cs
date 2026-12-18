@@ -72,6 +72,20 @@ public sealed partial class JobAggregatePostgresTests
             snapshot!.IsCanonical.Should().BeTrue();
             snapshot.Scripts.Should().ContainSingle().Which.Script.Content.Should().Be(ReviewedContent);
         }
+        if (sourceTenant is not null)
+        {
+            // The coordinator has no local stream. Only the physical owner can claim the pending intent.
+            var registrations = h.Gateway.Owners.ToArray();
+            h.Gateway.Owners.Clear();
+            await h.PumpAsync(parentId, ct);
+            var child = checked((ulong)Assert.Single(await h.NodesAsync(parentId, ct)).NativeRunId!.Value);
+            await h.RecoverNativeAsync(child, ct);
+            Assert.Empty(h.Gateway.Dispatches);
+            Assert.Equal(JobRunState.Pending, (await h.ReadAsync(child, ct)).Status);
+            foreach (var owner in registrations) h.Gateway.Owners.TryAdd(owner.Key, owner.Value);
+            await Task.WhenAll(h.RecoverNativeAsync(child, ct), h.RecoverNativeAsync(child, ct));
+            Assert.Equal(child, Assert.Single(h.Gateway.Dispatches).Dispatch.JobRunId);
+        }
         await h.FillAsync(parentId, ct);
         var native = h.Gateway.Active.Should().ContainSingle().Which;
         JsonSerializer.Deserialize<ExecLibraryScriptPayload>(native.Value.PayloadJson!)!.ScriptContent.Should().Be(ReviewedContent);

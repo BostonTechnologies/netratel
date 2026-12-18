@@ -33,6 +33,25 @@ namespace NetRatel.Tests.API;
 
 public sealed class McpOperatorClientObservabilityEndpointTests
 {
+    [Fact]
+    public async Task Client_state_uses_committed_owner_even_without_a_local_projection()
+    {
+        var agentId = Guid.NewGuid();
+        using var app = await BuildAppAsync(agentId, allowed: true);
+        var owner = app.Services.GetRequiredService<TestPresence>();
+        owner.Capabilities = ["file-gateway"];
+        using var client = AuthorizedClient(app);
+        var root = $"/api/v2/mcp/operator/agents/7/{agentId:D}/clients";
+        var presence = await client.GetFromJsonAsync<McpOperatorClientPresence>($"{root}/presence");
+        presence!.Status.Should().Be("Online");
+        presence.Revision.Should().Be(42);
+        var capabilities = await client.GetFromJsonAsync<McpOperatorClientCapabilities>($"{root}/capabilities");
+        capabilities!.Capabilities.Should().Contain("file-gateway");
+        capabilities.Revision.Should().Be(42);
+        owner.Online = false;
+        (await client.GetFromJsonAsync<McpOperatorClientPresence>($"{root}/presence"))!.Status.Should().Be("Offline");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -803,7 +822,7 @@ public sealed class McpOperatorClientObservabilityEndpointTests
             Capabilities,
             null,
             "test",
-            true));
+            true, OwnershipRevision: 42));
     }
 
     private sealed class TestLogRegistry(ClientKey client) : IAgentLogGatewaySessionRegistry
