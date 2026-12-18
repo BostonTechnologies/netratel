@@ -23,8 +23,8 @@ public sealed class McpCatalogDiscoveryTests
     }
 
     [Theory]
-    [InlineData(NetRatelMcpTransport.StreamableHttp, "dev", 33, "9d63ef14947aa27a3354ca6d81c0fb7ccf077a309049f170d5e440fba74bd9cc")]
-    [InlineData(NetRatelMcpTransport.Stdio, "prod", 39, "bee3a461cc7734a3fd28d783e5b32b51379859d0e0f36cad91418b4c761182cd")]
+    [InlineData(NetRatelMcpTransport.StreamableHttp, "dev", 33, "e63ed16cbd52f0e31c645cdac740eb648bcc3395fc7fabb435c84887c3692c95")]
+    [InlineData(NetRatelMcpTransport.Stdio, "prod", 39, "4d92592a824b69b866310d438018ba8731a444b68f930afe2c997ca9d2dc8c23")]
     public void Factory_preserves_frozen_schema_bytes_for_selected_surfaces(
         NetRatelMcpTransport transport, string instance, int count, string expectedDigest)
     {
@@ -52,6 +52,11 @@ public sealed class McpCatalogDiscoveryTests
             writer.WriteEndArray();
         }
         Assert.Equal(count, tools.Count);
+        var jobs = tools.Single(tool => tool.ProtocolTool.Name == "netratel_jobs").ProtocolTool.InputSchema;
+        var list = jobs.GetProperty("oneOf").EnumerateArray().Single(operation =>
+            operation.GetProperty("properties").GetProperty("operation").GetProperty("const").GetString() == "definition_list");
+        Assert.StartsWith("Requires job.read for this tenant", list.GetProperty("properties")
+            .GetProperty("request").GetProperty("description").GetString());
         var monitoring = tools.Single(tool => tool.ProtocolTool.Name == "netratel_monitoring").ProtocolTool.InputSchema;
         var metricOperations = monitoring.GetProperty("oneOf").EnumerateArray()
             .Select(operation => operation.GetProperty("properties").GetProperty("operation").GetProperty("const").GetString())
