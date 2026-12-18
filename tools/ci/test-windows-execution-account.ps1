@@ -8,6 +8,17 @@ $project = 'src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj'
 & dotnet build $project --configuration Release --nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# Exercise both installed PowerShell hosts as the runner before creating the separate LocalSystem fixture.
+$scriptResults = Join-Path $env:RUNNER_TEMP 'netratel-powershell-results.xml'
+& dotnet src/NetRatel/NetRatel.Tests/bin/Release/net10.0/NetRatel.Tests.dll `
+    -method '*Library_preserves_script_exit_independently_of_native_command_status' -xml $scriptResults
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+[xml]$scriptReceipt = Get-Content -LiteralPath $scriptResults -Raw
+if ([int]$scriptReceipt.assemblies.assembly.passed -lt 6 -or
+    $scriptReceipt.assemblies.assembly.passed -ne $scriptReceipt.assemblies.assembly.total) {
+    throw 'Expected all PowerShell exit and encoding checks to run and pass.'
+}
+
 $root = Join-Path $env:RUNNER_TEMP ('netratel-execution-account-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory $root
 $runnerSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value

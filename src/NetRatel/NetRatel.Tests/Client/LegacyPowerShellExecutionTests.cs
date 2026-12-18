@@ -30,13 +30,17 @@ public sealed class LegacyPowerShellExecutionTests
         var windows = OperatingSystem.IsWindows();
         if (body == "handled")
             body = (windows ? "cmd.exe /c exit 9" : "/bin/false") + "\nif ($LASTEXITCODE -ne 0) { 'handled' }";
-        var result = await new ExternalShellRunner().RunLibraryScriptAsync(
-            new ExecLibraryScriptPayload { ScriptType = ScriptType.PowerShell, TimeoutSeconds = 10,
-                Preferred = windows ? ShellExecutor.WindowsPowerShell : ShellExecutor.Pwsh },
-            "param([string]$label = 'héllo')\nWrite-Output $label\n" + body, TestContext.Current.CancellationToken,
-            parameterized ? new Dictionary<string, string> { ["label"] = "münchen" } : null);
-        Assert.Equal(expected, result.ExitCode);
-        Assert.Contains(parameterized ? "münchen" : "héllo", result.Output);
+        ShellExecutor[] engines = windows ? [ShellExecutor.WindowsPowerShell, ShellExecutor.Pwsh] : [ShellExecutor.Pwsh];
+        foreach (var engine in engines)
+        {
+            var result = await new ExternalShellRunner().RunLibraryScriptAsync(
+                new ExecLibraryScriptPayload { ScriptType = ScriptType.PowerShell, TimeoutSeconds = 10,
+                    Preferred = engine },
+                "param([string]$label = 'héllo')\nWrite-Output $label\n" + body, TestContext.Current.CancellationToken,
+                parameterized ? new Dictionary<string, string> { ["label"] = "münchen" } : null);
+            Assert.Equal(expected, result.ExitCode);
+            Assert.Contains(parameterized ? "münchen" : "héllo", result.Output);
+        }
     }
 
     [Theory]
