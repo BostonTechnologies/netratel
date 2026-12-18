@@ -86,7 +86,8 @@ public sealed class AgentJobGatewayService(
                     ServerUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(clock.GetUtcNow())
                 }
             }, admissionCancellation.Token).ConfigureAwait(false);
-            logger.LogInformation("Job gateway admitted. authority={Authority} tenantId={TenantId} agentId={AgentId}", Authority, session.Client.TenantId, session.Client.AgentId);
+            logger.LogInformation("Job gateway admitted. authority={Authority} tenantId={TenantId} agentId={AgentId} epoch={Epoch} member={Member}",
+                Authority, session.Client.TenantId, session.Client.AgentId, session.ConnectionEpoch, Environment.MachineName);
 
             await GatewayDuplexSession.RunAsync(async cancellationToken =>
             {
