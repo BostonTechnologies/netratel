@@ -106,6 +106,8 @@ public sealed partial class InvestigationStore(OrchestratorDbContext db, TimePro
             Recovery: recovery)
         {
             Prepared = prepared,
+            UnconfirmedReportSessionId = row.State == InvestigationState.DeliveryUnknown &&
+                followUp?.Reminders.Any(reminder => reminder.Unconfirmed) == true ? row.RemoteSessionId : null,
             FollowUp = followUp
         };
     }

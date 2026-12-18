@@ -53,6 +53,12 @@
             <div class="chat-notice chat-recovery" role="status"><div><strong>@(HistoryRejected ? "Session history rejected" : ScheduledResultUnconfirmed ? "Scheduled report delivery unconfirmed" : "Conversation outcome unconfirmed")</strong><p>@(Snapshot.Recovery?.Summary ?? "Recover the saved session to check admission and completion evidence. A connected daemon does not establish completion of this conversation.")</p>
                 @if (Snapshot.Recovery?.LastAttemptAtUtc is { } attempted) { <small>Last recovery attempt: @attempted.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")</small> }
                 @if (_recoveryFeedback is not null && !Busy) { <p class="chat-action-feedback">@_recoveryFeedback</p> }
+                @if (ScheduledResultUnconfirmed && !HistoryRejected)
+                {
+                    <p>Session recovery cannot verify scheduled delivery. Keep this conversation and ask a daemon administrator to check the original session read-only.</p>
+                    <button type="button" class="chat-secondary-button" @onclick="CopyReportAsync">Copy report details</button>
+                    <span role="status">@(_copyFor == Snapshot.ActiveMessageId ? _reportCopyStatus : null)</span>
+                }
                 @if (!HistoryRejected && !ScheduledResultUnconfirmed) { <details><summary>Recovery limits</summary><p>Connection health does not confirm conversation attachment. Opening the same session in another console can divert replies. Nothing is resent. You can archive with the acknowledgement and start a new conversation after checking possible side effects.</p></details> }</div>
                 @if (!HistoryRejected && !ScheduledResultUnconfirmed) { <button type="button" class="chat-secondary-button" @onclick="RecoverSessionAsync" disabled="@(Busy || _recovering || !CanInvestigate)">@(Busy || _recovering ? "Recovering…" : "Recover session")</button> }
             </div>
@@ -111,7 +117,7 @@
     @if (Snapshot.Investigation.State == InvestigationState.Archived)
     { <div class="chat-archived">This conversation is archived. Start a new conversation from the workspace.</div> }
     else if (Snapshot.Investigation.State == InvestigationState.DeliveryUnknown)
-    { <div class="chat-archived">Check the session result or archive this conversation before sending another message.</div> }
+    { <div class="chat-archived">@(ScheduledResultUnconfirmed ? "Review possible side effects before archiving this conversation." : "Check the session result or archive this conversation before sending another message.")</div> }
     else if (ConnectionReady)
     {
         <div class="chat-composer-area"><div class="chat-composer">
@@ -167,6 +173,39 @@
         _followAfterSend = Snapshot.LastSequence;
         await Send.InvokeAsync();
     }
+    private Guid? _copyFor;
+    private string? _reportCopyStatus;
+    private async Task CopyReportAsync()
+    {
+        var saved = Snapshot;
+        if (saved.Investigation.State != InvestigationState.DeliveryUnknown ||
+            saved.FollowUp is not { } followUp || !ScheduledResultUnconfirmed || HistoryRejected) return;
+
+        // Use only saved identifiers and timestamps. Never copy the transcript, tool data or provider summary.
+        var receipt = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            ConversationId = saved.Investigation.Id,
+            OperatorMessageId = saved.ActiveMessageId,
+            SessionId = saved.UnconfirmedReportSessionId,
+            saved.Investigation.LastActivityUtc,
+            saved.LastSequence,
+            followUp.LastTurnNumber,
+            followUp.ObserveUntilUtc,
+            SendAttemptedAtUtc = saved.SentContext?.MessageId == saved.ActiveMessageId ? saved.SentContext?.SendAttemptedAtUtc : null,
+            LastRecoveryAttemptUtc = saved.Recovery?.LastAttemptAtUtc,
+            Reminders = followUp.Reminders.Where(r => r.Unconfirmed).Select(r => new { r.Id, r.RegistrationId, r.Recurring }),
+            State = "DeliveryUnknown",
+            Reason = "Scheduled report delivery could not be confirmed. Verify the original session read-only before any retry."
+        });
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", receipt);
+            _reportCopyStatus = "Report details copied.";
+        }
+        catch (JSException) { _reportCopyStatus = "Clipboard unavailable. Allow clipboard access and try again."; }
+        _copyFor = saved.ActiveMessageId;
+    }
+
     private bool HistoryRejected => Snapshot.Recovery?.FailureCode == "provider_history_invalid_name";
     private bool ScheduledResultUnconfirmed => Snapshot.FollowUp?.Reminders.Any(reminder => reminder.Unconfirmed) == true;
     private long Cursor => Events.LastOrDefault()?.Sequence ?? 0;
