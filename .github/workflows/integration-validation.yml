@@ -202,6 +202,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          # Optional pairing runs must never infer a writable package cache from candidate metadata.
+          package-manager-cache: false
       - name: Record selected source and version
         shell: bash
         run: |
