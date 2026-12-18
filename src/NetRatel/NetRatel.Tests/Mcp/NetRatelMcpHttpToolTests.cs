@@ -49,6 +49,30 @@ public sealed class NetRatelMcpHttpToolTests
         JsonSerializer.Serialize(response).Should().NotContain("private-");
     }
 
+    [Theory]
+    [InlineData(NetRatelMcpTransport.StreamableHttp)]
+    [InlineData(NetRatelMcpTransport.Stdio)]
+    public async Task Metrics_range_failure_preserves_limits_and_correlation(NetRatelMcpTransport transport)
+    {
+        var client = new MutationRecordingApiClient(new NetRatelMcpApiException("remote_request_failed", "private-message", 400, false, "invalid_metrics_range")
+            { CorrelationId = "fixture-321" });
+        var tools = new NetRatelMcpOperationalTools(client, new NetRatelMcpHostContext(
+            new NetRatelMcpTarget("prod", new Uri("https://api.example.test"), new Uri("https://mcp.example.test/mcp"),
+                NetRatelMcpCatalog.Revision), transport, "test", operatorSurfaceEnabled: true));
+        var end = DateTimeOffset.UtcNow;
+        var response = await tools.netratel_monitoring("metrics_query", JsonSerializer.SerializeToElement(new
+        {
+            tenantId = 42, agentId = Guid.NewGuid(), data = new
+            {
+                seriesIds = new[] { 1 }, fromUtc = end.AddDays(-730).AddSeconds(-1), toExclusiveUtc = end
+            }
+        }));
+        response.Summary.Should().Contain("730 days");
+        response.Error!.Retryable.Should().BeFalse();
+        response.CorrelationId.Should().Be("fixture-321");
+        JsonSerializer.Serialize(response).Should().NotContain("private-message");
+    }
+
     private const string ReplayPlanToken = "pppppppppppppppppppppppppppppppp";
     private const string ReplayIdempotencyKey = "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
 

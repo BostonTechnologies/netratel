@@ -84,6 +84,16 @@ public static class MonitoringEndpoints
             return Results.Json(new { code = "monitoring_validation_failed", validation = exception.Issue,
                 correlationId = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? "not_available" }, statusCode: 400);
         }
+        catch (MonitoringApiException exception) when (exception.Code == "invalid_metrics_range")
+        {
+            return Results.Problem(statusCode: exception.StatusCode, title: exception.Code,
+                detail: NetRatel.Shared.Contracts.Monitoring.MetricHistoryLimits.RangeGuidance,
+                extensions: new Dictionary<string, object?>
+                {
+                    ["code"] = exception.Code,
+                    ["correlationId"] = System.Diagnostics.Activity.Current?.TraceId.ToString()
+                });
+        }
         catch (MonitoringApiException exception) { return Results.Problem(statusCode: exception.StatusCode, title: exception.Code); }
         catch (ArgumentException exception) when (CapacityErrors.Contains(exception.Message)) { return Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge, title: exception.Message); }
         catch (InvalidOperationException exception) when (CapacityErrors.Contains(exception.Message)) { return Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge, title: exception.Message); }

@@ -13,6 +13,16 @@ namespace NetRatel.Tests.Mcp;
 public sealed class McpCatalogDiscoveryTests
 {
     [Theory]
+    [InlineData("metrics_catalog")]
+    [InlineData("metrics_query")]
+    public void Historical_metrics_discovery_and_query_share_client_scope(string operation)
+    {
+        var read = NetRatel.API.Security.Integration.McpScopedReads.Permission("netratel_monitoring", operation);
+        Assert.Equal(NetRatel.Infrastructure.Identity.Authorization.NetRatelPermissions.MetricHistoryRead, read?.Permission);
+        Assert.Equal(NetRatel.Shared.Contracts.Access.AccessResourceKind.Client, read?.Kind);
+    }
+
+    [Theory]
     [InlineData(NetRatelMcpTransport.StreamableHttp, "dev", 33, "9d63ef14947aa27a3354ca6d81c0fb7ccf077a309049f170d5e440fba74bd9cc")]
     [InlineData(NetRatelMcpTransport.Stdio, "prod", 39, "bee3a461cc7734a3fd28d783e5b32b51379859d0e0f36cad91418b4c761182cd")]
     public void Factory_preserves_frozen_schema_bytes_for_selected_surfaces(

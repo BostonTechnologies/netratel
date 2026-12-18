@@ -3901,6 +3901,17 @@ public sealed partial class NetRatelMcpOperationalTools
                         "A reachable incident action cannot accept this alert source.", remedy)
                 }.WithFailureContext(tool, operation, correlationId: exception.CorrelationId);
             }
+            if (tool == "netratel_monitoring" && operation == "metrics_query" && exception.StatusCode == 400 &&
+                exception.RemoteCode == "invalid_metrics_range")
+            {
+                var guidance = NetRatel.Shared.Contracts.Monitoring.MetricHistoryLimits.RangeGuidance;
+                return new NetRatelToolResponse(false, "invalid_request", guidance,
+                    Error: new NetRatelToolError("invalid_metrics_range", false, 400))
+                {
+                    FailureContext = new("invalid_metrics_range", "input", false, [], "not_available", null,
+                        "The requested history range is outside the supported window.", guidance)
+                }.WithFailureContext(tool, operation, correlationId: exception.CorrelationId);
+            }
             if (tool == "netratel_monitoring" && exception.StatusCode == 400 && exception.Validation is { } validation &&
                 NetRatel.Shared.Contracts.Monitoring.MonitoringValidationErrors.FromWire(validation.Code, validation.Field) is { } safe)
             {

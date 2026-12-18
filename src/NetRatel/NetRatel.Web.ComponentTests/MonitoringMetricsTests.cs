@@ -25,6 +25,21 @@ public sealed class MonitoringMetricsTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Range_error_preserves_same_scope_chart_and_clears_on_valid_query()
+    {
+        using var state = new MetricWorkspaceState(new MetricsApi());
+        var valid = new MetricWorkspaceScope(1, Agent, "eth1", null, null, null, From, From.AddDays(730));
+        await state.RefreshAsync(valid);
+        var chart = state.History;
+        Assert.NotNull(chart);
+        await state.RefreshAsync(valid with { To = valid.To.AddSeconds(1) });
+        Assert.Contains("730 days", state.Error);
+        Assert.Same(chart, state.History);
+        await state.RefreshAsync(valid);
+        Assert.Null(state.Error);
+    }
+
+    [Fact]
     public async Task Delayed_old_interface_and_permission_loss_cannot_replace_or_retain_scoped_data()
     {
         var api = new MetricsApi();
@@ -118,6 +133,8 @@ public sealed class MonitoringMetricsTests : AsyncBunitContext
 
         public Task<MetricHistoryResponse> QueryMetricsAsync(int tenantId, Guid agentId, MetricHistoryRange range, CancellationToken token = default)
         {
+            if (range.ToExclusiveUtc - range.FromUtc > TimeSpan.FromDays(MetricHistoryLimits.MaximumHourlyDays))
+                throw new HttpRequestException(MetricHistoryLimits.RangeGuidance, null, System.Net.HttpStatusCode.BadRequest);
             if (range.SeriesIds.SequenceEqual([1L]))
             {
                 FirstQuery.TrySetResult(token);

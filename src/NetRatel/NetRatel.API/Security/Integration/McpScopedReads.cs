@@ -12,7 +12,7 @@ internal static class McpScopedReads
         ("netratel_sensors", "history" or "availability") => (NetRatelPermissions.SensorHistoryRead, AccessResourceKind.Sensor),
         ("netratel_monitoring", "series" or "summary" or "client_series") => (NetRatelPermissions.AlertRead, AccessResourceKind.Client),
         ("netratel_monitoring", "events") => (NetRatelPermissions.AlertHistoryRead, AccessResourceKind.Client),
-        ("netratel_monitoring", "metrics_catalogue" or "metrics_query") => (NetRatelPermissions.MetricHistoryRead, AccessResourceKind.Client),
+        ("netratel_monitoring", "metrics_catalog" or "metrics_query") => (NetRatelPermissions.MetricHistoryRead, AccessResourceKind.Client),
         _ => null
     };
 }
