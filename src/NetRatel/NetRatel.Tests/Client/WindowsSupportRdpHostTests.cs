@@ -5,6 +5,17 @@ namespace NetRatel.Tests.Client;
 
 public sealed class WindowsSupportRdpHostTests
 {
+    [Theory]
+    [InlineData(0x81, true, "rdp_host_configuration_ok")]
+    [InlineData(0x81, false, "rdp_nla_required")]
+    [InlineData(0, true, "rdp_unsupported_windows_edition")]
+    [InlineData(0x65, true, "rdp_unsupported_windows_edition")]
+    public void Evaluation_edition_requires_matching_native_product_and_secure_listener(int product, bool nla, string expected)
+    {
+        Assert.Equal(expected, WindowsSupportRdpHost.Evaluate("Client", "EnterpriseSEval", new Version(10, 0, 26100),
+            true, nla, 3389, true, (uint)product));
+    }
+
     [Fact]
     public async Task CertificateFailureDoesNotStopSupportAndCanRecover()
     {

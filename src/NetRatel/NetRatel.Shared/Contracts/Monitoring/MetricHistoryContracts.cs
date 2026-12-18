@@ -28,6 +28,8 @@ public static class MetricHistoryLimits
     public const int MaximumBaseDays = 90;
     public const int MaximumFiveMinuteDays = 365;
     public const int MaximumHourlyDays = 730;
+    public static string RangeGuidance => $"Choose an increasing UTC range of at most {MaximumHourlyDays} days. " +
+        $"Start no earlier than {MaximumHourlyDays + 1} days ago and end no later than now.";
     public const int MaximumSeriesPerQuery = 12;
     public const int MaximumCataloguePage = 200;
     public const int DefaultPointsPerSeries = 1000;

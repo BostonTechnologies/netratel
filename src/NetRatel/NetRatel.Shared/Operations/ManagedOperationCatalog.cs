@@ -146,7 +146,7 @@ public static class ManagedOperationCatalog
         new("netratel_jobs", "schedule_occurrences", "job.manage", false, false, typeof(JobScheduleHistoryRequest)),
         new("netratel_jobs", "schedule_update", "job.manage", true, false, typeof(ManagedJobScheduleUpdateRequest)),
         new("netratel_jobs", "schedule_activate", "job.manage", true, false, typeof(ManagedJobScheduleActivationRequest)),
-        new("netratel_jobs", "definition_list", "job.manage", false, false, typeof(JobDefinitionQuery)),
+        new("netratel_jobs", "definition_list", "job.read", false, false, typeof(JobDefinitionQuery)),
         new("netratel_jobs", "definition_list_accessible", "job.manage", false, false, typeof(JobDefinitionQuery)) { ControlPlane = true },
         new("netratel_jobs", "definition_get", "job.manage", false, false, typeof(JobDefinitionReadRequest)),
         new("netratel_jobs", "definition_details", "job.manage", false, false, typeof(JobDefinitionReadRequest)),

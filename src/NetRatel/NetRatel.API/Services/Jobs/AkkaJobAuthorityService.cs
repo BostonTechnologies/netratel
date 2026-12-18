@@ -75,11 +75,12 @@ public sealed class AkkaJobAuthorityService(
     IRequestService? requests = null,
     IScriptExecutionReplayStore? scriptReplayPins = null,
     JobAggregateOrchestrator? aggregates = null,
-    IJobAggregateWakeup? aggregateWakeup = null, JobShellCompatibility? shellCompatibility = null) : IAkkaJobAuthorityService
+    IJobAggregateWakeup? aggregateWakeup = null, JobShellCompatibility? shellCompatibility = null,
+    ILogger<AkkaJobAuthorityService>? logger = null) : IAkkaJobAuthorityService
 {
     private const string Authority = "akka";
     private const string Feature = "jobs";
-    private static readonly TimeSpan ScheduledGatewayHandoff = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan GatewayHandoff = TimeSpan.FromSeconds(8);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly TimeSpan _undispatchedRecoveryGrace = (options ?? new NetRatelAkkaOptions()).AskTimeout;
     private IJobRunOwner? _owner;
@@ -186,8 +187,13 @@ public sealed class AkkaJobAuthorityService(
             var control = await db.Set<JobRunControlRecord>().SingleAsync(row => row.RunId == checked((long)nativeRunId), ct);
             if (!IsProvenUndispatched(run, control)) return run;
             if (!sessions.IsAvailable(new(tenantId, agentId)) &&
-                _clock.GetUtcNow() < run.CreatedAtUtc + ScheduledGatewayHandoff &&
-                await IsScheduledNodeAsync(run, ct)) return run;
+                _clock.GetUtcNow() < run.CreatedAtUtc + GatewayHandoff &&
+                await CanHandOffNodeAsync(run, ct))
+            {
+                logger?.LogInformation("Awaiting native gateway for run {RunId} tenant {TenantId} client {AgentId} on member {Member}",
+                    run.Id, tenantId, agentId, Environment.MachineName);
+                return run;
+            }
             return await StartAggregateNodeOwnedAsync(run, ct);
         }, cancellationToken);
 
@@ -220,9 +226,11 @@ public sealed class AkkaJobAuthorityService(
         }
     }
 
-    private Task<bool> IsScheduledNodeAsync(JobRunInfo run, CancellationToken ct) =>
+    private Task<bool> CanHandOffNodeAsync(JobRunInfo run, CancellationToken ct) =>
         run.ParentRunId is { } parent
-            ? db!.JobRuns.AsNoTracking().AnyAsync(row => row.Id == checked((long)parent) && row.ScheduledForUtc != null, ct)
+            ? db!.JobRuns.AsNoTracking().AnyAsync(row => row.Id == checked((long)parent) &&
+                (row.ScheduledForUtc != null || db.JobAggregateControls.Any(control =>
+                    control.ParentRunId == row.Id && control.SourceKind == "mcp")), ct)
             : Task.FromResult(false);
 
     public async Task<JobRunInfo> StartKeyedAsync(KeyedJobAdmissionRequest admission, CancellationToken cancellationToken)
@@ -1427,16 +1435,20 @@ public sealed class AkkaJobAuthorityService(
             var run = details.Run;
             var now = _clock.GetUtcNow();
             // Each replica runs the existing recovery scan. Only the replica with
-            // the registered job stream can advance a fresh scheduled intent.
+            // the registered job stream can advance a fresh scheduled or reviewed MCP intent.
             // The native owner fence and prepared stamp still guard physical IO.
-            var scheduledHandoff = aggregates is not null && run.AgentId is not null && run.TenantId is not null &&
-                IsProvenUndispatched(run, control) && await IsScheduledNodeAsync(run, ct);
-            if (scheduledHandoff && now < run.CreatedAtUtc + ScheduledGatewayHandoff)
+            var gatewayHandoff = aggregates is not null && run.AgentId is not null && run.TenantId is not null &&
+                IsProvenUndispatched(run, control) && await CanHandOffNodeAsync(run, ct);
+            if (gatewayHandoff && now < run.CreatedAtUtc + GatewayHandoff)
             {
                 if (control.CancellationRequestedAtUtc is not null)
                     await CancelUndispatchedRunAsync(run, control, ct);
                 else if (sessions.IsAvailable(new(run.TenantId!.Value, run.AgentId!.Value)))
+                {
+                    logger?.LogInformation("Rechecking native dispatch for run {RunId} tenant {TenantId} client {AgentId} on member {Member}",
+                        run.Id, run.TenantId, run.AgentId, Environment.MachineName);
                     await StartAggregateNodeOwnedAsync(run, ct);
+                }
                 return false;
             }
             var provenUndispatched = run.Status == JobRunState.Pending && control.DispatchPreparedAtUtc is null &&
@@ -1451,8 +1463,10 @@ public sealed class AkkaJobAuthorityService(
                 return false;
             }
             var status = provenUndispatched ? (control.CancellationRequestedAtUtc is not null ? JobRunState.Cancelled : JobRunState.Failed) : JobRunState.Unknown;
-            var error = provenUndispatched ? (scheduledHandoff
-                ? "The scheduled gateway handoff elapsed before physical dispatch."
+            var error = provenUndispatched ? (gatewayHandoff
+                ? await db.JobRuns.AsNoTracking().AnyAsync(row => row.Id == checked((long)run.ParentRunId!.Value) && row.ScheduledForUtc != null, ct)
+                    ? "The scheduled gateway handoff elapsed before physical dispatch. No current native job gateway accepted the intent."
+                    : "The reviewed gateway handoff elapsed before physical dispatch. No current native job gateway accepted the intent."
                 : "The process stopped before physical dispatch; the recorded run was not replayed.") :
                 legacyCancellation ? "Cancellation was durably requested for a historical run with no recorded dispatch deadline; the physical outcome is unknown and no dispatch was replayed." :
                 "The original conservative dispatch reconciliation deadline elapsed without a durable native terminal receipt; the physical outcome is unknown and no dispatch was replayed.";

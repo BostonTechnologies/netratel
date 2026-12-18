@@ -8,6 +8,21 @@ namespace NetRatel.Tests.Client;
 
 public sealed class RemoteSupportV3CaptureStreamTests
 {
+    [Theory]
+    [InlineData(1, true, RemoteSupportV3ViewEndReason.LogonChanged)]
+    [InlineData(1, false, RemoteSupportV3ViewEndReason.CaptureFailure)]
+    [InlineData(WindowsSupportViewPipe.LocalStopExitCode, true, RemoteSupportV3ViewEndReason.LocalStop)]
+    public async Task Helper_exit_race_preserves_verified_logon_loss_and_local_stop(int code, bool changed, RemoteSupportV3ViewEndReason reason)
+    {
+        using var scope = new CancellationTokenSource();
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task.WaitAsync(scope.Token);
+        var watcher = changed ? Task.FromException(new WindowsSupportLogonChangedException()) : pending;
+        var result = await RemoteSupportV3ViewLifetime.CompleteAsync(Task.CompletedTask, pending, watcher, pending,
+            () => code, scope, _ => { });
+        Assert.Equal(reason, result.Reason);
+        Assert.True(scope.IsCancellationRequested);
+    }
+
     [Fact]
     public async Task PipeEofWithOutstandingCreditPreservesTheIoFault()
     {

@@ -214,9 +214,9 @@ namespace NetRatel.Client.Service.Shells
             {
                 var shellPath = ResolvePowerShellHost(pref, requirementsContent ?? content, FindShell, OperatingSystem.IsWindows());
                 var hasParameters = parameters is { Count: > 0 } || protectedParameters is not null;
-                var windowsPowerShell = OperatingSystem.IsWindows() &&
-                    Path.GetFileName(shellPath).Equals("powershell.exe", StringComparison.OrdinalIgnoreCase);
-                if (hasParameters || windowsPowerShell)
+                // Both Windows hosts can inherit a non-UTF-8 console code page when
+                // launched without a console. Match the redirected reader even without arguments.
+                if (hasParameters || OperatingSystem.IsWindows())
                 {
                     static string Esc(string? value) => (value ?? string.Empty).Replace("'", "''");
 
@@ -248,14 +248,15 @@ namespace NetRatel.Client.Service.Shells
                             wrapper.AppendLine("foreach ($p in $__netratelSecret.PSObject.Properties) { $__netratelParams[$p.Name] = $p.Value }");
                         }
                         wrapper.Append("& '").Append(Esc(scriptPath)).AppendLine("' @__netratelParams");
-                        wrapper.AppendLine("exit $LASTEXITCODE");
+                        // Inspect the script invocation immediately, before any command changes $?.
+                        wrapper.AppendLine("if (-not $?) { exit $LASTEXITCODE }");
                     }
                     else
                     {
-                        // Dot-sourcing keeps an explicit script exit in the outer
-                        // host, without turning a native command's status into a
-                        // script exit code when the original script did not do so.
-                        wrapper.Append(". '").Append(Esc(scriptPath)).AppendLine("'");
+                        // A script invocation reports explicit nonzero exit via $?.
+                        // Natural completion can leave a handled native error in LASTEXITCODE.
+                        wrapper.Append("& '").Append(Esc(scriptPath)).AppendLine("'");
+                        wrapper.AppendLine("if (-not $?) { exit $LASTEXITCODE }");
                     }
 
                     wrapperPath = WritePrivateTemp(".ps1", wrapper.ToString());
@@ -749,7 +750,8 @@ namespace NetRatel.Client.Service.Shells
                     exit 125
                 }
                 & $script @arguments
-                if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+                # An explicit exit in this script block exits the host directly.
+                exit 0
                 """;
             var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(bootstrap));
             return StartAsync(executable, $"-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",

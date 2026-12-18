@@ -121,7 +121,19 @@ public sealed class MonitoringStorePostgresTests(PostgreSqlPersistenceFixture fi
         copied.State.WindowStartedAtUtc.Should().Be(first.State.WindowStartedAtUtc);
         copied.State.WindowStartedObservedAtUtc.Should().Be(first.State.WindowStartedObservedAtUtc);
         copied.Events.Should().BeEmpty(); copied.Outbox.Should().BeEmpty();
-        (await rig.Store.CommitAsync(new(copied, 2, rig.Fence), default)).Disposition.Should().Be(MonitoringStoreWriteDisposition.Stored);
+        // Another replica is holding a configuration read fence. Updating an existing
+        // series without history/capacity effects must not require exclusive tenant access.
+        await using (var peer = new Npgsql.NpgsqlConnection(rig.Connection))
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await peer.OpenAsync(budget.Token);
+            await using var read = await peer.BeginTransactionAsync(budget.Token);
+            await using var fence = new Npgsql.NpgsqlCommand(
+                """SELECT "Revision" FROM "MonitoringTenantConfigurations" WHERE "TenantId"=@tenant FOR SHARE""", peer, read);
+            fence.Parameters.AddWithValue("tenant", rig.Client.TenantId);
+            Assert.NotNull(await fence.ExecuteScalarAsync(budget.Token));
+            (await rig.Store.CommitAsync(new(copied, 2, rig.Fence), budget.Token)).Disposition.Should().Be(MonitoringStoreWriteDisposition.Stored);
+        }
 
         await using var restarted = CreateProvider(rig.Connection, rig.Directory, rig.Time);
         var store = restarted.GetRequiredService<IMonitoringStore>();

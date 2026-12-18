@@ -70,6 +70,7 @@ public sealed record InvestigationSnapshotDto(InvestigationSummaryDto Investigat
     IReadOnlyList<InvestigationApprovalDto> PendingApprovals, string? Draft = null, IReadOnlyList<AiPromptSnapshot>? Prompts = null,
     InvestigationSentContextDto? SentContext = null, InvestigationRecoveryDto? Recovery = null)
 {
+    public string? UnconfirmedReportSessionId { get; init; }
     public PreparedInvestigationDto? Prepared { get; init; }
     public NetclawFollowUpDto? FollowUp { get; init; }
 }

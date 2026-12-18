@@ -21,8 +21,17 @@ public sealed partial class SensorProbeRunner
         return ipv6 is SensorFailure.None or SensorFailure.ExecutorPermissionDenied ? ipv6 : ipv4;
     }
 
+    internal static (TimeSpan Timeout, bool LeaseLimited) NativeEchoTimeout(int seconds, TimeSpan elapsed, TimeSpan? leaseRemaining)
+    {
+        var remaining = TimeSpan.FromSeconds(seconds) - elapsed;
+        var leaseLimited = leaseRemaining <= remaining;
+        if (leaseLimited) remaining = leaseRemaining.GetValueOrDefault();
+        // Windows native echo takes whole milliseconds and may ignore token cancellation.
+        return (TimeSpan.FromMilliseconds(Math.Max(0, Math.Floor(remaining.TotalMilliseconds))), leaseLimited);
+    }
+
     private async Task<SensorProbeResult> ProbeIcmpAsync(SensorEndpoint endpoint, SensorAddressPolicy policy,
-        Func<CancellationToken, Task<bool>> isCurrent, long started, CancellationToken ct)
+        Func<CancellationToken, Task<bool>> isCurrent, long started, int seconds, DateTimeOffset? leaseDeadline, CancellationToken ct)
     {
         var capability = IcmpCapability();
         if (capability != SensorFailure.None) return Unknown(capability);
@@ -34,11 +43,18 @@ public sealed partial class SensorProbeRunner
             using var ping = new Ping();
             try
             {
-                var reply = await ping.SendPingAsync(address, TimeSpan.FromSeconds(SensorLimits.MaximumTimeoutSeconds),
-                    [], null, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                var (remaining, leaseLimited) = NativeEchoTimeout(seconds, _timeProvider.GetElapsedTime(started), leaseDeadline - _timeProvider.GetUtcNow());
+                if (remaining == TimeSpan.Zero)
+                    return leaseLimited
+                        ? Unknown(SensorFailure.MissedDeadline) : Down(SensorFailure.TimedOut, Elapsed(started));
+                var reply = await ping.SendPingAsync(address, remaining, [], null, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                if (leaseDeadline <= _timeProvider.GetUtcNow()) return Unknown(SensorFailure.MissedDeadline);
                 return reply.Status switch
                 {
                     IPStatus.Success => Up(Elapsed(started) with { RoundTripMilliseconds = reply.RoundtripTime }),
+                    IPStatus.TimedOut when leaseLimited => Unknown(SensorFailure.MissedDeadline),
                     IPStatus.TimedOut => Down(SensorFailure.TimedOut, Elapsed(started)),
                     _ => Down(SensorFailure.NetworkUnreachable, Elapsed(started))
                 };

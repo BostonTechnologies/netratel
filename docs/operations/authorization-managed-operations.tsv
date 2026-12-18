@@ -44,7 +44,7 @@ netratel_jobs	schedule_get	job.manage		False	False	False		Observe
 netratel_jobs	schedule_occurrences	job.manage		False	False	False		Observe
 netratel_jobs	schedule_update	job.manage		True	False	False		Execute
 netratel_jobs	schedule_activate	job.manage		True	False	False		Execute
-netratel_jobs	definition_list	job.manage		False	False	False		Observe
+netratel_jobs	definition_list	job.read		False	False	False		Observe
 netratel_jobs	definition_list_accessible	job.manage		False	False	False		Observe
 netratel_jobs	definition_get	job.manage		False	False	False		Observe
 netratel_jobs	definition_details	job.manage		False	False	False		Observe

@@ -29,6 +29,34 @@ namespace NetRatel.Tests.API;
 public sealed partial class ManagedOperationIngressTests
 {
     [Fact]
+    public async Task Tenant_job_read_admits_only_canonical_metadata_and_cannot_edit_or_read_another_tenant()
+    {
+        await using var scenario = await Scenario.CreateAsync(includeDefinitions: true);
+        var saved = await scenario.CreateViaRestAsync("/api/v1/jobs/",
+            new CreateJobRequest("Metadata only", "/Ops/", "Tenant read", 7, ""), HttpStatusCode.Created);
+        var job = saved.Deserialize<JobDto>(JsonSerializerOptions.Web)!;
+        await using var scope = scenario.App.Services.CreateAsyncScope();
+        var identity = scope.ServiceProvider.GetRequiredService<NetRatelIdentityDbContext>();
+        var role = await identity.AccessRoles.Include(row => row.Permissions).SingleAsync(row => row.Name == "Tenant definition operator");
+        role.Permissions.Clear();
+        role.Permissions.Add(new AccessRolePermission { Permission = NetRatelPermissions.JobRead });
+        await identity.SaveChangesAsync();
+        using var list = await scenario.DefinitionAsync("netratel_jobs", "definition_list",
+            new { tenantId = 7, data = new JobDefinitionQuery() }, tenantActor: true);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        var item = Assert.Single((await list.Content.ReadFromJsonAsync<JobDefinitionPage>())!.Items);
+        Assert.Equal(job.Id, item.Id);
+        Assert.False(item.CanManage);
+        using var foreign = await scenario.DefinitionAsync("netratel_jobs", "definition_list",
+            new { tenantId = 8, data = new JobDefinitionQuery() }, tenantActor: true, tenantId: 8);
+        Assert.Equal(HttpStatusCode.Forbidden, foreign.StatusCode);
+        using var edit = await scenario.DefinitionAsync("netratel_jobs", "definition_update_description",
+            new { tenantId = 7, data = new { jobId = job.Id.ToString(), expectedRevision = job.DefinitionRevision, description = "Forbidden" } },
+            tenantActor: true);
+        Assert.Equal(HttpStatusCode.Forbidden, edit.StatusCode);
+    }
+
+    [Fact]
     public async Task Independent_production_delegations_read_canonical_ids_and_confirm_only_the_observed_job_edit()
     {
         await using var scenario = await Scenario.CreateAsync(includeDefinitions: true);

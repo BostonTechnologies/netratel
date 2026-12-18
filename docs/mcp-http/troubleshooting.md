@@ -112,6 +112,8 @@ If authentication succeeds but an exact tenant read returns `tenant_not_authoriz
 
 Use the [reviewed admission workflow](local-credential-mode.md#reviewed-admission) to reconcile the existing credential with exact tenant/operation targets. Retain the original grant set and expiry intent, obtain an authorized operator's approval and resume the same saved request ID. An owner with current policy administration authority may self-approve; inspect the explicit receipt mode. Refresh details afterward. Setup and doctor may show completed authentication with `admissionStatus=blocked`, `not_checked` or `unavailable`; those fields deliberately preserve a separate business-admission outcome. Do not widen scopes, replace the credential or install policies as a setup side effect. Confirm selected native reads only after admission, through the owner acceptance path.
 
+For `script_invalid` and `job_invalid`, inspect the response summary and `failure.definitionValidation` for the field, code and remediation. For `script_policy_size_required`, review the matched policy's `maxScriptBytes` with its administrator. A missing or zero bound denies the script before content validation. Changing the shell alias cannot supply this grant.
+
 ## Compound job execution and classification-bound policy changes
 
 A local `netratel_job_runs/start` assertion remains Execute-only. Starting a job
@@ -180,6 +182,10 @@ could compute from a secret. No new ordinary-reader reveal path is introduced.
 Retest fresh standalone scripts and jobs through task detail, logs, streams and
 MCP projections with the intended ordinary identities; an earlier permission
 denial does not establish that the output projection was reached and protected.
+
+## Historical telemetry in a live response
+
+When the operator telemetry response has `isAuthoritative` set to false, compare `receivedAtUtc` with the current time and check the client connection before acting. A cached sample loses authority when it belongs to a different connection epoch, lacks committed online presence, or is older than two configured slow sampling intervals (60 seconds by default). The sample stays visible for diagnosis. A new live window can establish current data after a gateway transition.
 
 ## Native service-operation time windows
 

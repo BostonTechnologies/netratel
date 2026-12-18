@@ -14,7 +14,7 @@
 <PageTitle>AI Ops · Prompts</PageTitle>
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="BeforeNavigationAsync" />
 <main class="prompt-library ai-ops-workspace" data-testid="prompt-library">
-    <AiOpsWorkspaceHeader TenantId="_tenant" RequestedTenantId="RequestedTenant" TenantChanged="ChooseTenant"
+    <AiOpsWorkspaceHeader @key="_tenantPickerRevision" TenantId="_tenant" RequestedTenantId="RequestedTenant" TenantChanged="ChooseTenant"
                           TestId="prompt-tenant"
                           Tenants="@_tenants.Select(tenant => (tenant.TenantId, tenant.TenantName)).ToArray()" />
     <div class="prompt-toolbar" aria-label="Prompt actions">
@@ -142,7 +142,7 @@
     private AiPromptDetailDto? _detail;
     private MonacoTextEditor? _editor;
     private CancellationTokenSource _scope = new();
-    private int _tenant, _generation;
+    private int _tenant, _generation, _tenantPickerRevision;
     private int? _nextTenant, _appliedRequestedTenant;
     private Guid? _editingId;
     private Guid _editorKey = Guid.NewGuid();
@@ -186,6 +186,9 @@
         if (tenant == _tenant || !_tenants.Any(x => x.TenantId == tenant)) return Task.CompletedTask;
         if (Dirty)
         {
+            // MudSelect commits its display value before invoking ValueChanged.
+            // Recreate the picker from the committed tenant while the draft decision is pending.
+            _tenantPickerRevision++;
             KeepEditing(); _nextTenant = tenant; _discard = true;
             return Task.CompletedTask;
         }

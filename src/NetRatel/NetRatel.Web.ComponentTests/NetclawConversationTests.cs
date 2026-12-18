@@ -18,6 +18,38 @@ public sealed class NetclawConversationTests : AsyncBunitContext
         JSInterop.SetupModule("./js/netclaw-chat.js");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Unconfirmed_report_copies_only_saved_identifiers_without_recovery(bool chat)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var message = Guid.NewGuid();
+        var conversation = Guid.NewGuid();
+        var snapshot = new InvestigationSnapshotDto(new(conversation, 17, "sensitive title", InvestigationState.DeliveryUnknown,
+            chat ? [] : [Guid.NewGuid()], null, null, now, "sensitive actor"), 9, message, [], [], [],
+            Draft: "sensitive draft", Recovery: new(now, "sensitive detail"))
+        {
+            UnconfirmedReportSessionId = "original-session",
+            FollowUp = new(3, now, [], [new("reminder-7", false) { Unconfirmed = true }, new("other", true)])
+        };
+        var sends = 0;
+        var cut = Render<NetclawConversation>(p => p.Add(x => x.Snapshot, snapshot)
+            .Add(x => x.Send, () => { sends++; }).Add(x => x.Recover, () => { sends++; }));
+        var button = Assert.Single(cut.FindAll(".chat-recovery button"));
+        Assert.Equal("Copy report details", button.TextContent);
+        button.Click();
+        var receipt = Assert.IsType<string>(JSInterop.VerifyInvoke("navigator.clipboard.writeText").Arguments.Single());
+        Assert.Contains(conversation.ToString(), receipt);
+        Assert.Contains(message.ToString(), receipt);
+        Assert.Contains("original-session", receipt);
+        Assert.Contains("reminder-7", receipt);
+        Assert.Contains("DeliveryUnknown", receipt);
+        Assert.DoesNotContain("sensitive", receipt);
+        Assert.DoesNotContain("other", receipt);
+        Assert.Equal(0, sends);
+    }
+
     [Fact]
     public void Recovered_terminal_count_keeps_business_outcome_uncertainty_visible_when_continuation_is_ready()
     {

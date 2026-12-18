@@ -30,6 +30,8 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
         await page.WaitForAssertionAsync(() => Assert.Contains(page.FindAll(".delivery-sub"), item =>
             item.TextContent.Contains("Published v1 · current v6", StringComparison.Ordinal)));
         Assert.DoesNotContain("v@context", page.Markup);
+        Assert.Equal("/monitoring?tenantId=17&alert=12345678-1234-1234-1234-123456789abc&clientId=87654321-1234-1234-1234-123456789abc",
+            page.Find("a[href^='/monitoring?']").GetAttribute("href"));
     }
 
     [Fact]
@@ -105,7 +107,8 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
                     RatelDeskConnectionTestStatus.MappingValidated, "receiver-mapping-verified")) });
             }
             var row = new IncidentDeliveryRowDto(new(Guid.NewGuid(), Guid.NewGuid()), Guid.NewGuid(), "Disk warning",
-                Guid.NewGuid(), 1, Guid.NewGuid(), 6, 9, Guid.NewGuid(), Guid.NewGuid(), null, null, null, "Lab disk",
+                Guid.NewGuid(), 1, Guid.NewGuid(), 6, 9, Guid.NewGuid(), Guid.Parse("12345678-1234-1234-1234-123456789abc"),
+                null, Guid.Parse("87654321-1234-1234-1234-123456789abc"), null, "Lab disk",
                 null, null, Guid.NewGuid(), 1, "Lab connector", 2, "receiver-ready", null, null, FlowActionStatus.Failed,
                 "connector-disabled", "Connector disabled", 0, null, DateTimeOffset.UtcNow, false, null, null, null);
             return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new IncidentDeliveryPageDto([row], 1, 0, 20, false, false)) });

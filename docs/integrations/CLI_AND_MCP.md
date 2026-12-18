@@ -21,6 +21,8 @@ bundle.
 
 ## Scoped Jobs and Script Library definitions
 
+For one tenant, `netratel_jobs/definition_list` accepts `job.read` or `job.manage` and returns catalog metadata. The cross-tenant list and definition details still require management access. Check execution and scheduling grants separately.
+
 In the Script Library, select **Shared / Generic**, a tenant library, or **All accessible scripts**. Shared sources have instance ownership. Tenant sources have an explicit tenant ID. A tenant job's picker combines its tenant library with authorized Shared sources. **Copy to Tenant** creates a new source ID and revision history from the selected Shared revision.
 
 After configuring a CLI profile, run these commands in the operator terminal. The example IDs refer to synthetic resources.
@@ -209,7 +211,11 @@ single-agent `jobs`/`job-runs` commands retain their compatibility contract.
 Use each command's `--help` and the server's property catalogue for exact
 supported fields; arbitrary selector property paths are rejected.
 
+Use `netratel_jobs/definition_list` for the canonical directory in one tenant. A current `job.read` or `job.manage` grant permits metadata listing under the operation policy. Check `canManage` before offering edits. The cross-tenant catalogue, definition details, script content, schedule and execution operations keep their own grant checks.
+
 For a canonical tenant job, use the Production `netratel_job_runs/start` operation or CLI `operator-job-runs start` with the exact tenant, job and an authorized target context. Preview first. The plan binds the current job, exact target set, source revisions and hashes. Both `maxJobTargetCount` and `maxFanOut` must be explicitly positive. A `job_policy_target_count_required` or `job_policy_fan_out_required` response identifies the policy bound to review before obtaining a new plan. Reviewed MCP start accepts library-script workflows with typed non-secret inputs. Use an authorized protected-input workflow for jobs with saved secret bindings.
+
+To cancel a reviewed canonical start, preview `netratel_job_runs/cancel` with its parent run ID, original caller, credential and target context. The caller needs current `job.manage` and an explicit cancel operation grant for every member. Confirm with the same reason, plan token and idempotency key. If the response is lost, repeat the identical confirmation. Inspect the parent and each node for terminal receipts before reporting cancellation. A history read alone does not authorize cancellation of scheduled or Web runs.
 
 Supply the exact `jobId` in the Production `query` or `list` request to include authorized canonical runs from Web, REST, MCP, CLI and scheduling. The selected agent must participate in the execution. For multi-node runs, use `nodes`, `node_steps` and `node_logs` with the run's exact parent, node and step identifiers to check status, stdout, stderr and exit code. The legacy credential-owned run list remains available through its ownership context.
 
@@ -300,7 +306,7 @@ netratel monitoring metrics-query --tenant-id 7 --agent-id 11111111-1111-4111-81
 netratel monitoring metrics-status --tenant-id 7
 ```
 
-For stdio or HTTP MCP, call `netratel_monitoring` with operation `metrics_catalog`, then `metrics_query` with a request containing `tenantId`, `agentId` and the same typed range under `data`. Follow the catalogue's `nextCursor` in the same tenant and computer. Query at most 12 series, with two to 2,000 display points per series and a total response budget. `summary` covers the entire requested range using the retained resolution. RX/TX rates use B/s. `transferredBytes` is an exact decimal string or null when unavailable. Inspect `coveredMicroseconds` and `quality` when comparing totals. Clipped retained intervals can have estimated timing.
+For stdio or HTTP MCP, call `netratel_monitoring` with operation `metrics_catalog`, then `metrics_query` with a request containing `tenantId`, `agentId` and the same typed range under `data`. Follow the catalogue's `nextCursor` in the same tenant and computer. Use an increasing UTC interval spanning at most 730 days, starting no earlier than 731 days ago and ending by the current time. If you receive `invalid_metrics_range`, shorten the interval or advance the start and retry. Retention determines which samples remain available. Query at most 12 series, with two to 2,000 display points per series and a total response budget. `summary` covers the entire requested range using the retained resolution. RX/TX rates use B/s. `transferredBytes` is an exact decimal string or null when unavailable. Inspect `coveredMicroseconds` and `quality` when comparing totals. Clipped retained intervals can have estimated timing.
 
 Reads use `monitoring.read`. Tenant managers use `metrics-settings` / `metrics_settings` to read the current revision, and `save-metrics-settings` / `save_metrics_settings` to submit `expectedRevision`, `enabled`, ordered `baseDays`, `fiveMinuteDays`, `hourlyDays`, exact `watches` and a reason. Inspect the preview before adding CLI `--confirm` or MCP `confirm: true`. Confirmed writes require `monitoring.manage` and the current operation and target policies.
 

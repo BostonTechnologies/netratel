@@ -94,7 +94,8 @@ public sealed class MetricWorkspaceState(IMonitoringApiService api) : IDisposabl
             {
                 var notFound = error is HttpRequestException { StatusCode: HttpStatusCode.NotFound };
                 if (notFound) ClearResults();
-                Error = notFound
+                Error = error is HttpRequestException { StatusCode: HttpStatusCode.BadRequest } &&
+                    error.Message == MetricHistoryLimits.RangeGuidance ? MetricHistoryLimits.RangeGuidance : notFound
                     ? "This computer or a selected metric is no longer available." : "Could not load historical metrics. Refresh to try again.";
             }
         }

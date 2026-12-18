@@ -169,6 +169,16 @@ public sealed class McpAggregateExecutionAuthority(IJobNodeDirectory directory, 
         return principal;
     }
 
+    internal async Task RequireCanonicalCancelAsync(McpOperatorRouteAccessRequest route,
+        McpAggregateReviewedAuthority original, HttpContext http, CancellationToken ct)
+    {
+        var current = CaptureAuthority(route, http);
+        if (current.IngressCredentialId != original.IngressCredentialId || current.ExternalIssuer != original.ExternalIssuer ||
+            !await access.AuthorizeAsync(await ResolveApplicationPrincipalAsync(current, ct).ConfigureAwait(false),
+                NetRatelPermissions.JobManagement, route.TenantId, ct).ConfigureAwait(false))
+            throw new McpOperatorAdmissionRejectedException("application_permission_denied");
+    }
+
     internal async Task<bool> CanReadCanonicalHistoryAsync(McpOperatorRouteAccessRequest route, HttpContext http, CancellationToken ct)
     {
         try

@@ -16,6 +16,12 @@ namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 internal static class WindowsSupportRdpHost
 {
+    // GetProductInfo PRODUCT_ENTERPRISE_S_EVALUATION (Windows Enterprise LTSC Evaluation).
+    private const uint EnterpriseSEvaluation = 0x81;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool GetProductInfo(uint major, uint minor, uint servicePackMajor, uint servicePackMinor, out uint product);
+
     private const string VersionKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     private const string PolicyKey = @"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services";
     private const string TerminalServerKey = @"SYSTEM\CurrentControlSet\Control\Terminal Server";
@@ -31,11 +37,15 @@ internal static class WindowsSupportRdpHost
             using var service = Registry.LocalMachine.OpenSubKey(TerminalServerKey);
             using var listener = Registry.LocalMachine.OpenSubKey(ListenerKey);
             var configuredPort = listener?.GetValue("PortNumber") is int port ? port : 0;
-            return Evaluate(version?.GetValue("InstallationType") as string, version?.GetValue("EditionID") as string,
+            var edition = version?.GetValue("EditionID") as string;
+            uint product = 0;
+            if (edition == "EnterpriseSEval" && !GetProductInfo(10, 0, 0, 0, out product))
+                return HostStatus.ConfigurationUnavailable;
+            return Evaluate(version?.GetValue("InstallationType") as string, edition,
                 Environment.OSVersion.Version, (policy?.GetValue("fDenyTSConnections") ?? service?.GetValue("fDenyTSConnections")) is 0,
                 (policy?.GetValue("UserAuthentication") ?? listener?.GetValue("UserAuthentication")) is 1,
                 configuredPort, IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint =>
-                    endpoint.Port == configuredPort && (endpoint.Address.Equals(IPAddress.Loopback) || endpoint.Address.Equals(IPAddress.Any))));
+                    endpoint.Port == configuredPort && (endpoint.Address.Equals(IPAddress.Loopback) || endpoint.Address.Equals(IPAddress.Any))), product);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or NetworkInformationException)
         {
@@ -73,11 +83,12 @@ internal static class WindowsSupportRdpHost
     }
 
     internal static string Evaluate(string? installation, string? edition, Version version,
-        bool enabled, bool nla, int port, bool listening)
+        bool enabled, bool nla, int port, bool listening, uint product = 0)
     {
         if (version.Major < 10 || version.Build < 17763 || installation is not ("Server" or "Client"))
             return HostStatus.UnsupportedInstallation;
-        if (installation == "Client" && edition is not ("Professional" or "ProfessionalN" or "ProfessionalWorkstation" or
+        if (installation == "Client" && !(edition == "EnterpriseSEval" && product == EnterpriseSEvaluation) &&
+            edition is not ("Professional" or "ProfessionalN" or "ProfessionalWorkstation" or
             "ProfessionalWorkstationN" or "ProfessionalEducation" or "ProfessionalEducationN" or "Enterprise" or
             "EnterpriseN" or "EnterpriseS" or "EnterpriseSN" or "Education" or "EducationN"))
             return HostStatus.UnsupportedEdition;

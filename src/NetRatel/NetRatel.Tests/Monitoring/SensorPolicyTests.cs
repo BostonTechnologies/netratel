@@ -9,6 +9,18 @@ namespace NetRatel.Tests.Monitoring;
 
 public sealed class SensorPolicyTests
 {
+    [Theory]
+    [InlineData(0, 10000, 5000, false)]
+    [InlineData(1250, 7500, 3750, false)]
+    [InlineData(250, 800, 800, true)]
+    [InlineData(5001, 1000, 0, false)]
+    [InlineData(0, -1, 0, true)]
+    public void Native_echo_uses_remaining_probe_and_lease_budget(int elapsed, int lease, int expected, bool leaseLimited)
+    {
+        Assert.Equal((TimeSpan.FromMilliseconds(expected), leaseLimited), SensorProbeRunner.NativeEchoTimeout(
+            5, TimeSpan.FromMilliseconds(elapsed), TimeSpan.FromMilliseconds(lease)));
+    }
+
     private static readonly SensorSource Server = new(SensorSourceKind.Server);
 
     [Fact]

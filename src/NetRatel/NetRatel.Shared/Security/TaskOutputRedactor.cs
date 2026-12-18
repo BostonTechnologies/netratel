@@ -50,7 +50,26 @@ public sealed partial class TaskOutputRedactor
         _withhold = withhold;
     }
 
-    public string? Redact(string? value) => value is null ? null : _withhold ? Withhold(value) : Scrub(value, 0);
+    public string? Redact(string? value)
+    {
+        if (value is null) return null;
+        if (_withhold) return Withhold(value);
+        // Windows PowerShell can abbreviate the target object before we see it.
+        // Exact replacement cannot recover the original value from that field.
+        if (_values.Length > 0 && IsPowerShellDiagnostic(value)) return Mask;
+        return Scrub(value, 0);
+    }
+
+    private static bool IsPowerShellDiagnostic(string line)
+    {
+        var text = line.AsSpan().TrimStart();
+        if (text.IsEmpty || text[0] != '+') return false;
+        text = text[1..].TrimStart();
+        var colon = text.IndexOf(':');
+        if (colon < 0) return false;
+        var field = text[..colon].TrimEnd();
+        return field.SequenceEqual("CategoryInfo") || field.SequenceEqual("FullyQualifiedErrorId");
+    }
 
     public string? RedactEnvelope(string? value)
     {

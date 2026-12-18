@@ -367,6 +367,8 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
             send, ct).ConfigureAwait(false);
         var outcome = await RunApprovedViewAsync(view, helper, pipe, pipeName, logonSid, target, managedAccount,
             presence, accessToken).ConfigureAwait(false);
+        if (RemoteSupportV3ViewLifetime.NeedsLogonCheck(outcome.Reason) && _targets.HasLogonEnded(target))
+            outcome = outcome with { Reason = RemoteSupportV3ViewEndReason.LogonChanged };
         return outcome.Reason switch
         {
             RemoteSupportV3ViewEndReason.LocalStop => (RemoteSupportV3AgentStage.Stop, outcome),

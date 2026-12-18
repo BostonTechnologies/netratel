@@ -20,7 +20,13 @@ public sealed partial class MonitoringStore
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var configRow = await LockConfigurationAsync(db, result.State.Series.TenantId, cancellationToken).ConfigureAwait(false);
+        // Existing series have their own row fence. Without history, audit or outbox
+        // additions there is no tenant capacity decision to serialize. Keep FOR UPDATE
+        // for creation and capacity checks, and FOR SHARE through commit otherwise.
+        var seriesOnly = result.ExpectedStateRevision > 0 && result.Events.IsEmpty &&
+            result.Audits.IsEmpty && result.Outbox.IsEmpty;
+        var configRow = await LockConfigurationAsync(db, result.State.Series.TenantId, cancellationToken,
+            shared: seriesOnly).ConfigureAwait(false);
         if (configRow.Revision != request.ExpectedConfigurationRevision) return new(MonitoringStoreWriteDisposition.Conflict, null);
         if (request.ExpectedEvidenceFence is { } fence &&
             (!await LockAndCheckEvidenceAsync(db, fence, cancellationToken).ConfigureAwait(false) ||

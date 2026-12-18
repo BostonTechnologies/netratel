@@ -33,6 +33,25 @@ namespace NetRatel.Tests.API;
 
 public sealed class McpOperatorClientObservabilityEndpointTests
 {
+    [Fact]
+    public async Task Client_state_uses_committed_owner_even_without_a_local_projection()
+    {
+        var agentId = Guid.NewGuid();
+        using var app = await BuildAppAsync(agentId, allowed: true);
+        var owner = app.Services.GetRequiredService<TestPresence>();
+        owner.Capabilities = ["file-gateway"];
+        using var client = AuthorizedClient(app);
+        var root = $"/api/v2/mcp/operator/agents/7/{agentId:D}/clients";
+        var presence = await client.GetFromJsonAsync<McpOperatorClientPresence>($"{root}/presence");
+        presence!.Status.Should().Be("Online");
+        presence.Revision.Should().Be(42);
+        var capabilities = await client.GetFromJsonAsync<McpOperatorClientCapabilities>($"{root}/capabilities");
+        capabilities!.Capabilities.Should().Contain("file-gateway");
+        capabilities.Revision.Should().Be(42);
+        owner.Online = false;
+        (await client.GetFromJsonAsync<McpOperatorClientPresence>($"{root}/presence"))!.Status.Should().Be("Offline");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -219,6 +238,24 @@ public sealed class McpOperatorClientObservabilityEndpointTests
         (await response.Content.ReadAsStringAsync()).Should().Contain("target_disabled");
         app.Services.GetRequiredService<TestAdmission>().Accepted.Should().BeEmpty();
         app.Services.GetRequiredService<TestLogDispatcher>().Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(1, 0, true)]
+    [InlineData(2, 0, false)]
+    [InlineData(1, 90, false)]
+    public async Task Only_current_telemetry_from_the_admitted_epoch_is_authoritative(long epoch, int ageSeconds, bool current)
+    {
+        var agentId = Guid.NewGuid();
+        using var app = await BuildAppAsync(agentId, allowed: true);
+        var client = AuthorizedClient(app);
+        var telemetry = app.Services.GetRequiredService<TestTelemetry>();
+        telemetry.Epoch = epoch;
+        telemetry.AgeSeconds = ageSeconds;
+        var response = await client.GetAsync($"/api/v2/mcp/operator/agents/7/{agentId:D}/telemetry/snapshot");
+        response.EnsureSuccessStatusCode();
+        using var body = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(current, body.RootElement.GetProperty("snapshot").GetProperty("isAuthoritative").GetBoolean());
     }
 
     [Fact]
@@ -720,6 +757,8 @@ public sealed class McpOperatorClientObservabilityEndpointTests
                         var path when path.EndsWith("/telemetry/snapshot", StringComparison.Ordinal) => ("netratel_client_telemetry", "snapshot"),
                         var path when path.EndsWith("/clients/telemetry", StringComparison.Ordinal) => ("netratel_clients", "telemetry"),
                         var path when path.EndsWith("/clients", StringComparison.Ordinal) => ("netratel_clients", "get"),
+                        var path when path.EndsWith("/clients/presence", StringComparison.Ordinal) => ("netratel_clients", "presence"),
+                        var path when path.EndsWith("/clients/capabilities", StringComparison.Ordinal) => ("netratel_clients", "capabilities"),
                         var path when path.EndsWith("/clients/binding", StringComparison.Ordinal) => ("netratel_clients", "binding"),
                         var path when path.EndsWith("/clients/ping/preview", StringComparison.Ordinal) => ("netratel_clients", "preview_ping"),
                         var path when path.EndsWith("/clients/ping/confirm", StringComparison.Ordinal) => ("netratel_clients", "ping"),
@@ -803,7 +842,7 @@ public sealed class McpOperatorClientObservabilityEndpointTests
             Capabilities,
             null,
             "test",
-            true));
+            true, OwnershipRevision: 42));
     }
 
     private sealed class TestLogRegistry(ClientKey client) : IAgentLogGatewaySessionRegistry
@@ -875,6 +914,8 @@ public sealed class McpOperatorClientObservabilityEndpointTests
 
     private sealed class TestTelemetry(ClientKey client) : IClientTelemetryRouter
     {
+        public long Epoch { get; set; } = 1;
+        public int AgeSeconds { get; set; }
         public bool DataAvailable { get; set; } = true;
         public Action? OnSnapshotRead { get; set; }
 
@@ -888,7 +929,7 @@ public sealed class McpOperatorClientObservabilityEndpointTests
             return Task.FromResult(new ClientTelemetryState(
                 value,
                 value == client && DataAvailable
-                ? new TelemetrySnapshot(value, 1, 1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, null, [], [], null, "akka-shadow", true)
+                ? new TelemetrySnapshot(value, Epoch, 1, DateTimeOffset.UtcNow.AddSeconds(-AgeSeconds), DateTimeOffset.UtcNow.AddSeconds(-AgeSeconds), null, null, [], [], null, "akka-shadow", true)
                 : null));
         }
     }
