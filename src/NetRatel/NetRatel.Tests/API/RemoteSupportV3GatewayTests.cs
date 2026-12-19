@@ -1030,7 +1030,10 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
         builder.Configuration["Branding:SiteUrl"] = Origin;
         if (replica is not null)
+        {
             builder.Configuration[$"RemoteSupport:Extensions:{TenantId}:Attended:Voice"] = "true";
+            builder.Configuration[$"RemoteSupport:Extensions:{TenantId}:Attended:Paste"] = "true";
+        }
         if (signInCertificatePin is not null)
         {
             builder.Configuration["RemoteSupport:ManagedWindowsSignIn:Enabled"] = "true";
@@ -1151,8 +1154,10 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
     {
         public bool AllowControl { get; set; } = true;
         public bool AllowVoice { get; set; }
+        public bool AllowPaste { get; set; }
         public Task<bool> HasExplicitClientGrantAsync(ClaimsPrincipal principal, string permission, int tenantId, Guid client,
-            CancellationToken ct) => Task.FromResult(AllowVoice && permission == NetRatelPermissions.RemoteSupportVoice &&
+            CancellationToken ct) => Task.FromResult((AllowVoice && permission == NetRatelPermissions.RemoteSupportVoice ||
+                AllowPaste && permission == NetRatelPermissions.RemoteSupportPaste) &&
                 principal.HasClaim("sub", "test-operator") && tenantId == TenantId);
         public bool AllowManagedDesktop { get; set; }
         public bool AllowManagedDesktopControl { get; set; }

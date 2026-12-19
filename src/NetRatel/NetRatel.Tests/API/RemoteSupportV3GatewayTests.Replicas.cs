@@ -48,7 +48,7 @@ public sealed partial class RemoteSupportV3GatewayTests
             .Connect(cancellationToken: ct);
         var hello = new RemoteSupportV3Presence
         {
-            Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, ForegroundInput = true, VoiceVersion = 1
+            Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, ForegroundInput = true, VoiceVersion = 1, PasteVersion = 1
         };
         var inventory = new RemoteSupportV3WindowsInventory
         {
@@ -112,6 +112,7 @@ public sealed partial class RemoteSupportV3GatewayTests
         using var browserVoice = await ConnectBrowserAsync(http, sessionPath, "control", ct, "?voice=1");
         Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
         var invite = Assert.IsType<RemoteSupportV3VoiceOffer>(lifecycle.ResponseStream.Current.VoiceOffer);
+        Assert.True(VoiceFormat.Negotiate(new((int)invite.Version, invite.SampleRate, invite.Channels, invite.SampleBits, invite.FrameMs)));
         var voice = new AgentRemoteSupportV3VoiceGateway.AgentRemoteSupportV3VoiceGatewayClient(dataChannel);
         using var audio = voice.Connect(cancellationToken: ct);
         await audio.RequestStream.WriteAsync(new() { Hello = new() { Presence = hello, Offer = invite } }, ct);
@@ -134,7 +135,8 @@ public sealed partial class RemoteSupportV3GatewayTests
         await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserVoice, heard, ct);
         Assert.Equal(sound, heard);
 
-        using var browserInput = await ConnectBrowserAsync(http, sessionPath, "control", ct);
+        grants.AllowPaste = true;
+        using var browserInput = await ConnectBrowserAsync(http, sessionPath, "control", ct, "?inputResults=1&paste=1");
         Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
         var offer = Assert.IsType<RemoteSupportV3InputOffer>(lifecycle.ResponseStream.Current.InputOffer);
         using var controller = new AgentRemoteSupportV3InputGateway.AgentRemoteSupportV3InputGatewayClient(dataChannel)
@@ -147,9 +149,12 @@ public sealed partial class RemoteSupportV3GatewayTests
                 RouteEpoch = offer.RouteEpoch, AttachGrant = offer.AttachGrant, LocallyApproved = true
             }
         }, ct);
+        Assert.True(offer.Paste);
+        var approval = new byte[25];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserInput, approval, ct);
+        Assert.Equal("NRC3"u8.ToArray(), approval[..4]);
+        Assert.Equal(1, approval[24]);
         var ack = new byte[8];
-        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserInput, ack, ct);
-        Assert.Equal("NRC3"u8.ToArray(), ack[..4]);
 
         await WriteSnapshotAsync(snapshots, grant, 2, TestJpeg, ct);
         await AcknowledgeAsync(viewer, await ReadSnapshotAsync(viewer, TestJpeg, ct), ct);
@@ -175,6 +180,28 @@ public sealed partial class RemoteSupportV3GatewayTests
         await controller.RequestStream.WriteAsync(new() { AcknowledgedSequence = 2 }, ct);
         await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserInput, ack, ct);
         Assert.Equal(2, BinaryPrimitives.ReadInt64LittleEndian(ack));
+
+        // Exercise the largest allowed request across WSS and the gRPC owner edge.
+        var text = new byte[RemoteSupportPaste.MaximumPacketBytes];
+        packet.CopyTo(text, 0);
+        BinaryPrimitives.WriteInt64LittleEndian(text, 3);
+        BinaryPrimitives.WriteInt32LittleEndian(text.AsSpan(24), RemoteSupportPaste.MaximumBytes);
+        BinaryPrimitives.WriteUInt16LittleEndian(text.AsSpan(34), 1);
+        text[36] = (byte)RemoteSupportV3InputKind.Paste;
+        BinaryPrimitives.WriteInt64LittleEndian(text.AsSpan(37), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        text.AsSpan(RemoteSupportPaste.HeaderBytes).Fill(65);
+        await browserInput.SendAsync(text.AsMemory(0, 4096), WebSocketMessageType.Binary, false, ct);
+        await browserInput.SendAsync(text.AsMemory(4096), WebSocketMessageType.Binary, true, ct);
+        Assert.True(await controller.ResponseStream.MoveNext(ct));
+        Assert.True(text.AsSpan().SequenceEqual(controller.ResponseStream.Current.Input.Span));
+        await controller.RequestStream.WriteAsync(new()
+        {
+            Result = new() { Sequence = 3, Outcome = RemoteSupportV3InputOutcome.ChordUncertain }
+        }, ct);
+        var pasteAck = new byte[9];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserInput, pasteAck, ct);
+        Assert.Equal(3, BinaryPrimitives.ReadInt64LittleEndian(pasteAck));
+        Assert.Equal((byte)RemoteSupportV3InputOutcome.ChordUncertain, pasteAck[8]);
 
         grants.AllowVoice = false;
         Assert.True(await lifecycle.ResponseStream.MoveNext(ct));

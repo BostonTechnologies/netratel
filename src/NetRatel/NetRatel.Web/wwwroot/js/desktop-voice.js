@@ -23,7 +23,10 @@ export function bindVoice(viewer, { owner, controlPath, rdp }) {
         current = null;
         clearTimeout(call.deadline);
         clearInterval(call.health);
-        call.track?.stop();
+        if (call.track) {
+            call.track.onended = call.track.onmute = null;
+            call.track.stop();
+        }
         call.node?.disconnect();
         call.source?.disconnect();
         if (call.context) void call.context.close().catch(() => {});
@@ -40,7 +43,13 @@ export function bindVoice(viewer, { owner, controlPath, rdp }) {
         void choices();
     }
 
-    async function choices() {
+    async function choices(event) {
+        // Permission-dependent lists may contain only a logical default.
+        // If the hardware changes and a route isn't pinned, stop on doubt.
+        if (event && current?.live && (!current.mic || current.mic === 'default' || (!rdp && !current.speaker))) {
+            finish(current, 'Audio devices changed. Check your devices and start again.');
+            return;
+        }
         try {
             const list = await devices.enumerateDevices();
             if (disposed) return;
@@ -121,6 +130,7 @@ export function bindVoice(viewer, { owner, controlPath, rdp }) {
         const id = track.getSettings().deviceId;
         if (call.mic && id && id !== call.mic) throw new Error();
         call.mic = id;
+        if (!call.mic || call.mic === 'default') call.initialLabel = track.label;
         track.onended = track.onmute = () => finish(call, 'Microphone lost. Choose a device and start again.');
         const ctx = call.context;
         call.source = ctx.createMediaStreamSource(media);
@@ -134,6 +144,7 @@ export function bindVoice(viewer, { owner, controlPath, rdp }) {
                 return finish(call, 'Recording channel interrupted. Start again.');
             if (ctx.state !== 'running' || track.readyState !== 'live' || track.muted ||
                 (call.mic && track.getSettings().deviceId !== call.mic) ||
+                (call.initialLabel && track.label !== call.initialLabel) ||
                 (call.speaker && ctx.sinkId !== call.speaker)) finish(call, 'Audio device or playback unavailable.');
         }, 500);
     }

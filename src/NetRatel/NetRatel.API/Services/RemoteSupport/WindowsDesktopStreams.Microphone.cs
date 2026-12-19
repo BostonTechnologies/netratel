@@ -48,8 +48,9 @@ internal sealed partial class WindowsDesktopStreams
                 _frames = new VoiceFrames(clock);
                 _verified = _lastFrame = _readyAt = null;
                 _outstanding = 0;
+                var format = VoiceFormat.Mono;
                 instruction = GuacamoleSession.Encode("audio", _audioId.ToString(CultureInfo.InvariantCulture),
-                    "audio/L16;rate=16000,channels=1");
+                    FormattableString.Invariant($"audio/L{format.Bits};rate={format.Rate},channels={format.Channels}"));
                 audit("microphone_starting");
             }
             else

@@ -241,7 +241,7 @@ internal sealed class RemoteSupportV3AgentInputConnection(
         if (reply.DesktopRefusedInput) throw new RemoteSupportV3InputRefusedException(RemoteSupportV3InputOutcome.NativeRefused);
         if (reply.Result is not { } result) return RemoteSupportV3InputOutcome.Unspecified;
         if (IsTerminal(result.Outcome)) throw new RemoteSupportV3InputRefusedException(result.Outcome);
-        if (packet.Span[36] == (byte)RemoteSupportV3InputKind.Paste ?
+        if (packet.Span[RemoteSupportV3ControlProtocol.EventBytes - 1] == (byte)RemoteSupportV3InputKind.Paste ?
             result.Outcome is < RemoteSupportV3InputOutcome.ClipboardRefused or > RemoteSupportV3InputOutcome.ChordUncertain :
             actualInput ? result.Outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp)
             : result.Outcome != RemoteSupportV3InputOutcome.Lifecycle)

@@ -211,7 +211,7 @@ internal static class WindowsSupportVoice
             if (device.SupportsAudioClient2) device.SetClientProperties(AudioStreamCategory.Communications);
             device.Initialize(AudioClientShareMode.Shared, AudioClientStreamFlags.AutoConvertPcm |
                 AudioClientStreamFlags.SrcDefaultQuality | AudioClientStreamFlags.NoPersist,
-                600000, 0, new WaveFormat(16000, 16, 1), Guid.Empty);
+                600000, 0, new WaveFormat(VoiceFormat.Mono.Rate, VoiceFormat.Mono.Bits, VoiceFormat.Mono.Channels), Guid.Empty);
         }
     }
 }

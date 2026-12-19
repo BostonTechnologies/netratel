@@ -56,6 +56,9 @@ export function bindPaste(viewer, surface, signal, send, releaseKeys) {
         if (op === 'manual') return manual(true);
         if (op === 'cancel') { box.value = ''; panel.hidden = true; report(''); return; }
         if (op === 'send') return deliver(box.value, insert);
+        // Safari does not focus a clicked button by default. Keep the async
+        // permission result tied to this action and discard it on focus loss.
+        button.focus({ preventScroll: true });
         const current = ++generation;
         const chord = op === 'insert';
         try {

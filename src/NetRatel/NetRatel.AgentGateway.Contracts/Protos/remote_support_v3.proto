@@ -270,6 +270,10 @@ message RemoteSupportV3VoiceOffer {
   bytes grant = 4;
   uint32 version = 5;
   int64 expires_unix_ms = 6;
+  int32 sample_rate = 7;
+  int32 channels = 8;
+  int32 sample_bits = 9;
+  int32 frame_ms = 10;
 }
 
 message RemoteSupportV3VoiceHello {

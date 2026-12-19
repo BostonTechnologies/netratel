@@ -25,6 +25,8 @@ public sealed class RemoteSupportVoiceTests
     {
         var now = DateTimeOffset.UtcNow;
         Assert.False(VoiceFormat.Negotiate(VoiceFormat.Mono with { Version = 2 }));
+        Assert.False(VoiceFormat.Negotiate(VoiceFormat.Mono with { Channels = 2 }));
+        Assert.False(VoiceFormat.Negotiate(VoiceFormat.Mono with { Rate = 48000 }));
         foreach (var mode in Enum.GetValues<RemoteSupportV3AccessMode>())
         {
             var call = new VoiceSession(Guid.NewGuid(), mode, now, now.AddMinutes(5));

@@ -89,8 +89,8 @@ internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSu
         provider?.MicrophoneReady == true && await admission.ExtensionAsync(login, edge,
             RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.ManagedMicrophone, ct);
 
-    public Task<bool> PasteAsync(RemoteSupportV3Login login, RemoteSupportV3ControlEdge edge, CancellationToken ct) =>
-        admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.RemoteSupportPaste, ct);
+    public async Task<bool> PasteAsync(RemoteSupportV3Login login, RemoteSupportV3ControlEdge edge, CancellationToken ct) =>
+        provider?.PasteReady == true && await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.RemoteSupportPaste, ct);
 
     public async Task<bool> CurrentAsync(RemoteSupportSessionRecord row, RemoteSupportV3Login login,
         RemoteSupportV3ControlEdge edge, bool starting, CancellationToken ct) =>

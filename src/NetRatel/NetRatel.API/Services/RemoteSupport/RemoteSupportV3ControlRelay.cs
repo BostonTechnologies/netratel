@@ -163,7 +163,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
 
     private async Task SendInputAsync(WebSocket socket, byte[] packet, Task<int> received, Func<Task<int>> readNext,
         RemoteSupportV3LocalView view, RemoteSupportV3Login login, RemoteSupportV3ControlAttempt attempt,
-        RemoteSupportV3AgentInputConnection agent, long resumeAfter, bool inputResults, CancellationToken ct, bool paste = false)
+        RemoteSupportV3AgentInputConnection agent, long resumeAfter, bool inputResults, CancellationToken ct)
     {
         using var rate = new TokenBucketRateLimiter(new()
         {

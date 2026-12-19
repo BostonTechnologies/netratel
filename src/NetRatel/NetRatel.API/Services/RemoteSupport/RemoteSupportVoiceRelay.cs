@@ -83,13 +83,16 @@ internal sealed class VoiceAttempt : IDisposable
         Offer = new()
         {
             SessionId = view.Session.Key.RemoteSupportSessionId.ToString("D"), RouteEpoch = attachment.RouteEpoch,
-            Generation = Generation.ToString("D"), Grant = ByteString.CopyFrom(_grant), Version = 1,
+            Generation = Generation.ToString("D"), Grant = ByteString.CopyFrom(_grant), Version = (uint)VoiceFormat.Mono.Version,
+            SampleRate = VoiceFormat.Mono.Rate, Channels = VoiceFormat.Mono.Channels,
+            SampleBits = VoiceFormat.Mono.Bits, FrameMs = VoiceFormat.Mono.Milliseconds,
             ExpiresUnixMs = now.AddSeconds(30).ToUnixTimeMilliseconds()
         };
     }
 
     internal bool Matches(RemoteSupportV3VoiceOffer offer, DateTimeOffset now) =>
-        offer.Version == 1 && offer.SessionId == Offer.SessionId && offer.Generation == Offer.Generation &&
+        VoiceFormat.Negotiate(new((int)offer.Version, offer.SampleRate, offer.Channels, offer.SampleBits, offer.FrameMs)) &&
+        offer.SessionId == Offer.SessionId && offer.Generation == Offer.Generation &&
         offer.RouteEpoch == Offer.RouteEpoch && offer.ExpiresUnixMs == Offer.ExpiresUnixMs &&
         now.ToUnixTimeMilliseconds() < Offer.ExpiresUnixMs && CryptographicOperations.FixedTimeEquals(_grant, offer.Grant.Span);
 
@@ -217,8 +220,11 @@ internal sealed class RemoteSupportVoiceRelay(ActorSystem system, RemoteSupportV
             await browser.WriteAsync(new byte[] { 5 }, token);
             active.CancelAfter(Timeout.InfiniteTimeSpan);
             using var materializer = ActorMaterializer.Create(system, ActorMaterializerSettings.Create(system).WithInputBuffer(1, 1));
-            var outbound = PumpAsync(browser, agent, materializer, clock, token);
-            var inbound = PumpAsync(agent, browser, materializer, clock, token);
+            void AuditMute(string side, bool muted) => log.LogInformation(
+                "Attended voice session {SessionId} generation {Generation} participant {Participant} muted {Muted}.",
+                view.Session.Key.RemoteSupportSessionId, call.Generation, side, muted);
+            var outbound = PumpAsync(browser, agent, materializer, clock, token, muted => AuditMute("operator", muted));
+            var inbound = PumpAsync(agent, browser, materializer, clock, token, muted => AuditMute("participant", muted));
             tasks.Add(outbound);
             tasks.Add(inbound);
             await await Task.WhenAny(outbound, inbound);
@@ -249,9 +255,10 @@ internal sealed class RemoteSupportVoiceRelay(ActorSystem system, RemoteSupportV
     }
 
     internal static async Task PumpAsync(IVoiceSource source, IVoiceSink sink, IMaterializer materializer,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, CancellationToken ct, Action<bool>? muteChanged = null)
     {
         var frames = new VoiceFrames(clock);
+        var muted = false;
         var (kill, completed) = Source.UnfoldAsync<int, byte[]>(0, async _ =>
             {
                 while (true)
@@ -260,7 +267,13 @@ internal sealed class RemoteSupportVoiceRelay(ActorSystem system, RemoteSupportV
                     deadline.CancelAfter(TimeSpan.FromSeconds(3));
                     var packet = await source.ReadAsync(deadline.Token);
                     if (packet is null) return Option<(int, byte[])>.None;
-                    if (frames.Admit(packet)) return (0, packet);
+                    if (!frames.Admit(packet)) continue;
+                    if (muted != (packet[0] == 1))
+                    {
+                        muted = packet[0] == 1;
+                        muteChanged?.Invoke(muted);
+                    }
+                    return (0, packet);
                 }
             })
             .ViaMaterialized(KillSwitches.Single<byte[]>(), Keep.Right)

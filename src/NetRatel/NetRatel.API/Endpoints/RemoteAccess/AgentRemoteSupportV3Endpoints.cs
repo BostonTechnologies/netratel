@@ -125,8 +125,7 @@ internal static class AgentRemoteSupportV3Endpoints
             ManagedDesktopPaste = canControl == true && edge is not null &&
                 await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedDesktop, NetRatelPermissions.RemoteSupportPaste, ct),
             WindowsMicrophone = windows.Blocker is null && edge is not null && await access.MicrophoneAsync(login, edge, ct),
-            WindowsPaste = windows.Blocker is null && edge is not null &&
-                await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.RemoteSupportPaste, ct),
+            WindowsPaste = windows.Blocker is null && edge is not null && await access.PasteAsync(login, edge, ct),
             WindowsCredentials = windows.Credentials,
             WindowsCredentialReviews = windows.Reviews,
             WindowsProfilesDenied = windows.ProfilesDenied,

@@ -271,9 +271,11 @@ internal static class GuacamoleSession
     private static async Task<(int, WebSocketMessageType)> ReceiveInputAsync(WebSocket socket, byte[] buffer, CancellationToken ct)
     {
         var length = 0;
+        using var assembly = CancellationTokenSource.CreateLinkedTokenSource(ct);
         while (length < buffer.Length)
         {
-            var result = await socket.ReceiveAsync(buffer.AsMemory(length), ct);
+            var result = await socket.ReceiveAsync(buffer.AsMemory(length), assembly.Token);
+            if (length == 0 && !result.EndOfMessage) assembly.CancelAfter(TimeSpan.FromSeconds(3));
             if (result.MessageType == WebSocketMessageType.Close || result.Count == 0) throw new EndOfStreamException();
             length += result.Count;
             if (result.EndOfMessage) return (length, result.MessageType);

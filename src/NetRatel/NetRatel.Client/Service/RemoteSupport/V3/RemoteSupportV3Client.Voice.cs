@@ -24,7 +24,8 @@ internal sealed partial class RemoteSupportV3Client
 
         public void QueueVoice(RemoteSupportV3VoiceOffer offer)
         {
-            if (ManagedDesktopEnrollmentId.Length != 0 || offer.Version != 1 || offer.RouteEpoch <= 0 ||
+            if (ManagedDesktopEnrollmentId.Length != 0 || offer.RouteEpoch <= 0 ||
+                !VoiceFormat.Negotiate(new((int)offer.Version, offer.SampleRate, offer.Channels, offer.SampleBits, offer.FrameMs)) ||
                 offer.Grant.Length != RemoteSupportV3Protocol.GrantBytes ||
                 !Guid.TryParseExact(offer.Generation, "D", out var id) || id == Guid.Empty ||
                 offer.ExpiresUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() is <= 0 or > 31000) return;
@@ -116,11 +117,15 @@ internal sealed partial class RemoteSupportV3Client
         }
 
         scope.CancelAfter(TimeSpan.FromSeconds(30));
+        // A local Hang up while the browser permission prompt is open closes
+        // the helper pipe. Do not wait for a browser decision to cancel it.
+        var devicesReady = pipe.ReadExactlyAsync(decision, ct).AsTask();
+        if (await Task.WhenAny(grant, devicesReady).ConfigureAwait(false) != grant) return;
         if (!await grant.ConfigureAwait(false) || stream.ResponseStream.Current.Data.Span is not [4]) return;
         using (var token = _targets.OpenMatchingToken(target, out _))
             if (token is null) return;
         await pipe.WriteAsync(new byte[] { 4 }, ct).ConfigureAwait(false);
-        await pipe.ReadExactlyAsync(decision, ct).ConfigureAwait(false);
+        await devicesReady.ConfigureAwait(false);
         if (decision[0] != 5) return;
         await SendAsync(decision).ConfigureAwait(false);
         scope.CancelAfter(Timeout.InfiniteTimeSpan);
