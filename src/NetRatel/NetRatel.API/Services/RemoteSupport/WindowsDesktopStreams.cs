@@ -87,6 +87,9 @@ internal sealed partial class WindowsDesktopStreams(TimeProvider clock, Func<Can
         if (_lastPaste is { } last && clock.GetElapsedTime(last, now).TotalMilliseconds < 250)
             throw new InvalidDataException();
         _lastPaste = now;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        ct = deadline.Token;
         await authorize(ct);
         string id;
         lock (_gate)
@@ -109,6 +112,9 @@ internal sealed partial class WindowsDesktopStreams(TimeProvider clock, Func<Can
             for (var offset = 0; offset < text.Length; offset += 4096)
                 await WriteAsync(provider, GuacamoleSession.Encode("blob", id,
                     Convert.ToBase64String(text, offset, Math.Min(4096, text.Length - offset))), ct);
+            // The provider stages blobs privately. Recheck against the live grant
+            // and owner before end makes the text visible to Windows.
+            await authorize(ct);
             if (!RemoteSupportPaste.IsFresh(issued, clock.GetUtcNow())) throw new InvalidDataException();
             await WriteAsync(provider, GuacamoleSession.Encode("end", id), ct);
         }

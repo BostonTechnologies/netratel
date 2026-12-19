@@ -139,6 +139,42 @@ public sealed class DesktopExtensionTests(ClientsManagementBrowserFixture fixtur
             """));
     }
 
+    [Fact]
+    public async Task Denied_clipboard_access_preserves_set_only_intent_and_rejects_oversize_manual_text()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await OpenAsync(context);
+        await page.EvaluateAsync("""
+            async () => {
+                const { bindPaste } = await import('/desktop-paste.js');
+                navigator.clipboard.readText = async () => { throw new DOMException('Denied'); };
+                window.sent = [];
+                window.paste = bindPaste(document.body, document.querySelector('canvas'),
+                    new AbortController().signal, (data, chord) => {
+                        sent.push([data.length, chord]); return true;
+                    }, () => {});
+                paste.setEnabled(true);
+            }
+            """);
+        var box = page.Locator("textarea");
+        var send = page.Locator("[data-paste-action=send]");
+        await page.Locator("[data-paste-action=set]").ClickAsync();
+        await Assertions.Expect(box).ToBeFocusedAsync();
+        await box.FillAsync(new string('é', 32769));
+        await send.ClickAsync();
+        await Assertions.Expect(page.Locator("[data-paste-result]")).ToContainTextAsync("64 KiB");
+        Assert.Equal(0, await page.EvaluateAsync<int>("sent.length"));
+        await box.FillAsync(new string('é', 32768));
+        await send.ClickAsync();
+        Assert.True(await page.EvaluateAsync<bool>("() => sent.length === 1 && sent[0][0] === 65536 && !sent[0][1]"));
+        await Assertions.Expect(box).ToHaveValueAsync("");
+        await page.EvaluateAsync("() => paste.finish('done')");
+        await page.Locator("[data-paste-action=insert]").ClickAsync();
+        await box.FillAsync("test");
+        await send.ClickAsync();
+        Assert.True(await page.EvaluateAsync<bool>("() => sent.length === 2 && sent[1][1]"));
+    }
+
     private static async Task<IPage> OpenAsync(IBrowserContext context)
     {
         var page = await context.NewPageAsync();
@@ -150,7 +186,9 @@ public sealed class DesktopExtensionTests(ClientsManagementBrowserFixture fixtur
                 ? route.FulfillAsync(new() { ContentType = "text/javascript", Path = Path.Combine(assets, file) })
                 : route.FulfillAsync(new() { ContentType = "text/html", Body = """
                     <meta charset="utf-8"><canvas tabindex="0"></canvas><input>
-                    <div data-paste-panel hidden><textarea></textarea></div><p data-paste-result></p>
+                    <button data-paste-action="set">Set</button><button data-paste-action="insert">Insert</button>
+                    <div data-paste-panel hidden><textarea></textarea><button data-paste-action="send">Send</button></div>
+                    <p data-paste-result></p>
                     <section data-voice="enabled"><button data-voice-start>Call</button>
                         <select data-voice-input></select><select data-voice-output></select>
                         <meter data-voice-level hidden></meter><button data-voice-mute hidden>Mute</button>

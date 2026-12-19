@@ -53,6 +53,24 @@ public sealed class RemoteSupportPasteTests
     }
 
     [Fact]
+    public async Task Revocation_during_a_fragmented_transfer_prevents_publication()
+    {
+        using var provider = new MemoryStream();
+        var streams = new WindowsDesktopStreams(TimeProvider.System, _ => provider.Length == 0
+            ? Task.CompletedTask : throw new UnauthorizedAccessException(), _ => { }) { Paste = true };
+        streams.Displayed();
+        var packet = new byte[17 + RemoteSupportPaste.MaximumBytes];
+        Packet(1, DateTimeOffset.UtcNow).CopyTo(packet, 0);
+        packet.AsSpan(17).Fill((byte)'A');
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            streams.BinaryAsync(packet, provider, TestContext.Current.CancellationToken));
+        var commands = Encoding.ASCII.GetString(provider.ToArray());
+        Assert.True(commands.Split("4.blob,").Length > 2);
+        Assert.DoesNotContain("3.end,", commands);
+        Assert.DoesNotContain("3.key,", commands);
+    }
+
+    [Fact]
     public async Task Windows_requires_a_matching_format_response_and_fresh_permission_for_one_chord()
     {
         var ct = TestContext.Current.CancellationToken;

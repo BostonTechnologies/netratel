@@ -222,6 +222,8 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             var timedOut = first is null && !ct.IsCancellationRequested;
             // Termination can surface on any of the three streams first. Allow a bounded
             // drain for a trailing provider status before cancelling the other readers.
+            if (input.Exception?.GetBaseException() is GuacamoleSession.ProviderException { Code: "authorization_revoked" })
+                return "authorization_revoked";
             if (!timedOut && !output.IsCompleted && !ct.IsCancellationRequested)
             {
                 if (first == relay) client.Close();
