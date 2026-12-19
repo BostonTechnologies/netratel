@@ -144,7 +144,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
                  AddMcpRecurringJobAdmissionMigration,
                  AddManagedRemoteAccessMigration, QueueSoftwareInventoryMigration,
-                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration],
+                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration,
+                 TenantRemoteSupportExtensionsMigration],
                 "the lower-ID Monitoring, Flow and Connector migrations plus registration and receiver are genuinely unapplied on the authentic preceding schema");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -395,7 +396,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
                  AddMcpRecurringJobAdmissionMigration,
                  AddManagedRemoteAccessMigration, QueueSoftwareInventoryMigration,
-                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration],
+                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration,
+                 TenantRemoteSupportExtensionsMigration],
                 "retained lower-ID Flow and Connector plus genuine receiver are unapplied on authentic current149");
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
@@ -706,7 +708,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
                  AddMcpRecurringJobAdmissionMigration,
                  AddManagedRemoteAccessMigration, QueueSoftwareInventoryMigration,
-                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration]);
+                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration,
+                 TenantRemoteSupportExtensionsMigration]);
         await using var connection = new NpgsqlConnection(database);
         await connection.OpenAsync(ct);
         await AssertMonitoringPresenceAsync(connection, present: true, ct);
@@ -771,7 +774,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                 .Append(AddJobDetailedDescriptionMigration).Append(AddTenantJobRetentionMigration)
                 .Append(AddMcpRecurringJobAdmissionMigration)
                 .Append(AddManagedRemoteAccessMigration).Append(QueueSoftwareInventoryMigration)
-                .Append(AddIncidentReportLibraryMigration).Append(AddSensorFlowAuthorityMigration).Append(PairingRecoveryMigration));
+                .Append(AddIncidentReportLibraryMigration).Append(AddSensorFlowAuthorityMigration).Append(PairingRecoveryMigration)
+                .Append(TenantRemoteSupportExtensionsMigration));
         // This checks source/snapshot agreement; this staged schema deliberately has pending IDs.
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }
@@ -848,7 +852,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests
                  RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
                  AddMcpRecurringJobAdmissionMigration,
                  AddManagedRemoteAccessMigration, QueueSoftwareInventoryMigration,
-                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration]);
+                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration,
+                 TenantRemoteSupportExtensionsMigration]);
         await AssertScopedReceiverSchemaAsync(connection, present: false, ct);
         await AssertPreceding151PreservedAsync(connection, prior, ct);
         await AssertScopedRetainedRowsAsync(connection, connectorBase, connectorRows, ct);

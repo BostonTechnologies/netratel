@@ -13,7 +13,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace NetRatel.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(OrchestratorDbContext))]
-    [Migration("20261219105402_AddTenantRemoteSupportExtensions")]
+    [Migration("20261219111943_AddTenantRemoteSupportExtensions")]
     partial class AddTenantRemoteSupportExtensions
     {
         /// <inheritdoc />
@@ -8939,10 +8939,19 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<bool?>("RemoteSupportAttendedPaste")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("RemoteSupportAttendedVoice")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("RemoteSupportConsentTimeoutSeconds")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
                         .HasDefaultValue(120);
+
+                    b.Property<bool?>("RemoteSupportManagedDesktopPaste")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("RemoteSupportMaximumSessionMinutes")
                         .ValueGeneratedOnAdd()
@@ -8955,32 +8964,18 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .HasColumnType("smallint")
                         .HasDefaultValue((short)0);
 
+                    b.Property<bool?>("RemoteSupportWindowsMicrophone")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("RemoteSupportWindowsPaste")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<long>("Version")
                         .IsConcurrencyToken()
                         .HasColumnType("bigint");
-
-                    b.ComplexProperty(typeof(Dictionary<string, object>), "RemoteSupportExtensions", "NetRatel.Infrastructure.Persistence.Tenant.RemoteSupportExtensions#RemoteSupportExtensionSettings", b1 =>
-                        {
-                            b1.IsRequired();
-
-                            b1.Property<bool?>("AttendedPaste")
-                                .HasColumnType("boolean");
-
-                            b1.Property<bool?>("AttendedVoice")
-                                .HasColumnType("boolean");
-
-                            b1.Property<bool?>("ManagedDesktopPaste")
-                                .HasColumnType("boolean");
-
-                            b1.Property<bool?>("WindowsMicrophone")
-                                .HasColumnType("boolean");
-
-                            b1.Property<bool?>("WindowsPaste")
-                                .HasColumnType("boolean");
-                        });
 
                     b.HasKey("Id");
 

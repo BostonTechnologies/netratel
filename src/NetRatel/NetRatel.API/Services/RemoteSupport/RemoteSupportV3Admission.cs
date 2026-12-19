@@ -291,7 +291,7 @@ internal sealed class RemoteSupportV3Admission(
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         var overrides = await db.Tenants.AsNoTracking()
             .Where(t => t.Id == client.TenantId && t.DeletedAtUtc == null)
-            .Select(t => t.RemoteSupportExtensions).SingleOrDefaultAsync(ct);
+            .Select(TenantRemoteSupportExtensions.Projection).SingleOrDefaultAsync(ct);
         if (overrides is null || (setting(overrides) ?? setting(ExtensionDefaults(client.TenantId))) != true) return false;
         var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
         return await access.HasExplicitClientGrantAsync(login.Principal, permission, client.TenantId, client.AgentId, ct);

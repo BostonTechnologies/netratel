@@ -78,7 +78,7 @@ internal static class RemoteSupportSettingsEndpoints
         return Results.Ok(new RemoteSupportSettings(tenant.RemoteSupportMode, origin is not null, admission.TopologySupported,
             settings.OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase).ToArray())
         {
-            Extensions = tenant.RemoteSupportExtensions,
+            Extensions = TenantRemoteSupportExtensions.Read(tenant),
             ExtensionDefaults = admission.ExtensionDefaults(tenantId),
             ManagedVerificationRequired = !Verified(http, admission, login, proof),
             LocalReauthentication = login.UsesLocalSignIn,
@@ -125,7 +125,7 @@ internal static class RemoteSupportSettingsEndpoints
 
         RemoteSupportAccessMode? previous = agent is null ? tenant.RemoteSupportMode : agent.RemoteSupportMode;
         var previousLimits = new RemoteSupportSessionLimits(tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds);
-        var previousExtensions = tenant.RemoteSupportExtensions;
+        var previousExtensions = TenantRemoteSupportExtensions.Read(tenant);
         var managedChange = request.ManagedAccess is not null || request.Extensions?.ManagedSettingsDifferFrom(previousExtensions) == true;
         if (managedChange && !Verified(http, admission, login, proof))
             return Results.Json(new { code = "managed_policy_verification_required" },
@@ -180,7 +180,7 @@ internal static class RemoteSupportSettingsEndpoints
             tenant.RemoteSupportMaximumSessionMinutes = sessionLimits.MaximumSessionMinutes;
             tenant.RemoteSupportConsentTimeoutSeconds = sessionLimits.ConsentTimeoutSeconds;
         }
-        if (request.Extensions is { } extensions) tenant.RemoteSupportExtensions = extensions;
+        if (request.Extensions is { } extensions) TenantRemoteSupportExtensions.Apply(tenant, extensions);
         tenant.UpdatedAtUtc = clock.GetUtcNow();
         tenant.Version++;
 
@@ -200,7 +200,7 @@ internal static class RemoteSupportSettingsEndpoints
                 {
                     tenantId, request.AgentId, request.ManagedAccess, Operator = login.Operator.Subject, PreviousMode = previous, request.Mode,
                     PreviousSelectedAgentIds = previousSelection, SelectedAgentIds = selection?.AgentIds, SelectedAccess = selection?.Access,
-                    PreviousExtensions = previousExtensions, Extensions = tenant.RemoteSupportExtensions,
+                    PreviousExtensions = previousExtensions, Extensions = request.Extensions ?? previousExtensions,
                     PreviousSessionLimits = previousLimits, EffectiveSessionLimits = request.SessionLimits ?? previousLimits
                 }
             }, ct);

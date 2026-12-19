@@ -50,6 +50,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
     internal const string AddIncidentReportLibraryMigration = "20261215075828_AddIncidentReportLibrary";
     internal const string AddSensorFlowAuthorityMigration = "20261215083126_AddSensorFlowAuthority";
     internal const string PairingRecoveryMigration = "20261215122408_PairingRecovery";
+    internal const string TenantRemoteSupportExtensionsMigration = "20261219111943_AddTenantRemoteSupportExtensions";
     private const string ResourcePrefix = "NetRatel.Tests.MigrationBaselines.CommittedConnectionOwnership.";
     private const string FoundationSha256 = "432115f47c10fb74e6b68a5403fa0c9ef4fa74f63855074a212584a9aad42a8e";
     private const string ServicesSha256 = "90af775cdc7f48184d086feaedd45977fbebdeedeb997b4deedec2ce3296f6dc";
@@ -255,7 +256,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                 .Append(AddJobDetailedDescriptionMigration).Append(AddTenantJobRetentionMigration)
                 .Append(AddMcpRecurringJobAdmissionMigration)
                 .Append(AddManagedRemoteAccessMigration).Append(QueueSoftwareInventoryMigration)
-                .Append(AddIncidentReportLibraryMigration).Append(AddSensorFlowAuthorityMigration).Append(PairingRecoveryMigration),
+                .Append(AddIncidentReportLibraryMigration).Append(AddSensorFlowAuthorityMigration).Append(PairingRecoveryMigration)
+                .Append(TenantRemoteSupportExtensionsMigration),
             "the exact historical ownership range precedes the registered additive migrations");
         // These historical Down/Up proofs explicitly stop at the shipped native-refresh range.
         // Later pairing, client metadata/offboarding, notification connector, client operation,
@@ -453,7 +455,8 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                  RatelDeskReadinessReconciliationMigration, AddJobDetailedDescriptionMigration, AddTenantJobRetentionMigration,
                  AddMcpRecurringJobAdmissionMigration,
                  AddManagedRemoteAccessMigration, QueueSoftwareInventoryMigration,
-                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration],
+                 AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration,
+                 TenantRemoteSupportExtensionsMigration],
             "the historical range leaves exactly the subsequent migrations unapplied");
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }

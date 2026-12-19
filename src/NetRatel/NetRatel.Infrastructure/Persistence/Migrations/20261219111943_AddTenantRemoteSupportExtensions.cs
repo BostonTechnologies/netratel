@@ -11,31 +11,31 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.AddColumn<bool>(
-                name: "RemoteSupportExtensions_AttendedPaste",
+                name: "RemoteSupportAttendedPaste",
                 table: "Tenants",
                 type: "boolean",
                 nullable: true);
 
             migrationBuilder.AddColumn<bool>(
-                name: "RemoteSupportExtensions_AttendedVoice",
+                name: "RemoteSupportAttendedVoice",
                 table: "Tenants",
                 type: "boolean",
                 nullable: true);
 
             migrationBuilder.AddColumn<bool>(
-                name: "RemoteSupportExtensions_ManagedDesktopPaste",
+                name: "RemoteSupportManagedDesktopPaste",
                 table: "Tenants",
                 type: "boolean",
                 nullable: true);
 
             migrationBuilder.AddColumn<bool>(
-                name: "RemoteSupportExtensions_WindowsMicrophone",
+                name: "RemoteSupportWindowsMicrophone",
                 table: "Tenants",
                 type: "boolean",
                 nullable: true);
 
             migrationBuilder.AddColumn<bool>(
-                name: "RemoteSupportExtensions_WindowsPaste",
+                name: "RemoteSupportWindowsPaste",
                 table: "Tenants",
                 type: "boolean",
                 nullable: true);
@@ -45,23 +45,23 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropColumn(
-                name: "RemoteSupportExtensions_AttendedPaste",
+                name: "RemoteSupportAttendedPaste",
                 table: "Tenants");
 
             migrationBuilder.DropColumn(
-                name: "RemoteSupportExtensions_AttendedVoice",
+                name: "RemoteSupportAttendedVoice",
                 table: "Tenants");
 
             migrationBuilder.DropColumn(
-                name: "RemoteSupportExtensions_ManagedDesktopPaste",
+                name: "RemoteSupportManagedDesktopPaste",
                 table: "Tenants");
 
             migrationBuilder.DropColumn(
-                name: "RemoteSupportExtensions_WindowsMicrophone",
+                name: "RemoteSupportWindowsMicrophone",
                 table: "Tenants");
 
             migrationBuilder.DropColumn(
-                name: "RemoteSupportExtensions_WindowsPaste",
+                name: "RemoteSupportWindowsPaste",
                 table: "Tenants");
         }
     }

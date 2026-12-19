@@ -15,7 +15,11 @@ public sealed class Tenant
     public string AutoUpdateChannel { get; set; } = "stable";
     public string? AutoUpdateTargetVersion { get; set; }
     public RemoteSupportAccessMode RemoteSupportMode { get; set; }
-    public RemoteSupportExtensionSettings RemoteSupportExtensions { get; set; } = new();
+    public bool? RemoteSupportAttendedPaste { get; set; }
+    public bool? RemoteSupportAttendedVoice { get; set; }
+    public bool? RemoteSupportManagedDesktopPaste { get; set; }
+    public bool? RemoteSupportWindowsPaste { get; set; }
+    public bool? RemoteSupportWindowsMicrophone { get; set; }
     public string? ManagedAccessPolicyJson { get; set; }
     public int RemoteSupportMaximumSessionMinutes { get; set; } = RemoteSupportSessionLimits.Default.MaximumSessionMinutes;
     public int RemoteSupportConsentTimeoutSeconds { get; set; } = RemoteSupportSessionLimits.Default.ConsentTimeoutSeconds;
