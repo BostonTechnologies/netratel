@@ -31,6 +31,7 @@ internal static class GuacamoleSession
         public int Width { get; set; }
         public int Height { get; set; }
         public bool Paste { get; set; }
+        public bool Microphone { get; set; }
 
         public RemoteSupportV3Quality Quality { get; set; }
 
@@ -101,7 +102,10 @@ internal static class GuacamoleSession
         if (pin.Length != 64 || !pin.All(char.IsAsciiHexDigit)) throw new InvalidDataException("Missing RDP certificate.");
         var (reader, args) = await SelectAsync(stream, ct);
         if (extensions is not null)
+        {
             extensions.Paste &= args.Contains("disable-paste") && args.Contains("disable-copy");
+            extensions.Microphone &= args.Contains("enable-audio-input") && args.Contains("disable-audio");
+        }
         var width = login.Width.ToString(CultureInfo.InvariantCulture);
         var height = login.Height.ToString(CultureInfo.InvariantCulture);
         string Setting(string key) => key switch
@@ -121,6 +125,7 @@ internal static class GuacamoleSession
             "disable-gfx" when login.Quality == RemoteSupportV3Quality.LowBandwidth => "true",
             "force-lossless" when login.Quality == RemoteSupportV3Quality.HighClarity => "true",
             "timeout" => "15",
+            "enable-audio-input" => extensions?.Microphone == true ? "true" : "false",
             "disable-paste" when extensions?.Paste == true => "false",
             "disable-audio" or "disable-upload" or "disable-download" or "disable-copy" or "disable-paste" => "true",
             _ => ""
@@ -228,6 +233,11 @@ internal static class GuacamoleSession
             }
             if (length > 512) throw new InvalidDataException();
             var values = JsonSerializer.Deserialize<long[]>(buffer.AsSpan(0, length));
+            if (values is [6, >= 0 and <= 2, > 0 and <= int.MaxValue] && extensions.Microphone)
+            {
+                await extensions.MicrophoneAsync((int)values[1], (int)values[2], stream, ct);
+                continue;
+            }
             if (values is [5, > 0] && extensions.Paste)
             {
                 await extensions.CommitAsync(values[1], stream, ct);

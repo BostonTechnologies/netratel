@@ -1,3 +1,4 @@
+import { bindVoice } from "./desktop-voice.js";
 import { bindPaste } from "./desktop-paste.js";
 import { bindDesktopLayout } from "./desktop-layout.js";
 // Only the authenticated viewer socket receives manual credentials. Keep input,
@@ -6,7 +7,7 @@ const active = new WeakMap();
 export function close(root) { active.get(root)?.(); }
 export function forget() {}
 
-export async function open(root, path, library, saved, onState, session, attachBy, quality = 0, allowPaste = false) {
+export async function open(root, path, library, saved, onState, session, attachBy, quality = 0, allowPaste = false, allowMic = false) {
     close(root);
     const events = new AbortController();
     const signal = events.signal;
@@ -24,6 +25,8 @@ export async function open(root, path, library, saved, onState, session, attachB
     const display = client.getDisplay();
     const screen = display.getElement();
     let socket, drawn = false, dirty = false, updates = 0, bytes = 0, sampled = 0;
+    const voice = allowMic ? bindVoice(viewer, { rdp: () => socket }) : null;
+    let micRedirected = false;
     let started, previous, last, timer, expiry;
     const encoder = new TextEncoder();
     const state = message => onState.invokeMethodAsync("WindowsStateAsync", session, message).catch(stop);
@@ -58,6 +61,7 @@ export async function open(root, path, library, saved, onState, session, attachB
     const observer = new ResizeObserver(fit);
     function stop() {
         if (signal.aborted) return;
+        voice?.dispose();
         events.abort();
         clearInterval(timer);
         clearTimeout(expiry);
@@ -142,6 +146,7 @@ export async function open(root, path, library, saved, onState, session, attachB
             if (!drawn) {
                 drawn = true;
                 paste.setEnabled(pasteEnabled);
+                voice?.available(micRedirected);
                 clearTimeout(expiry);
                 fit();
                 set("firstDisplay", Math.round(performance.now() - started) + " ms");
@@ -154,6 +159,14 @@ export async function open(root, path, library, saved, onState, session, attachB
     display.onresize = fit;
     parser.oninstruction = (op, args) => {
         if (op === "nr-state") {
+            if (args[0]?.startsWith("mic_")) {
+                if (args[0] === "mic_redirected") {
+                    micRedirected = true;
+                    if (drawn) voice?.available(true);
+                }
+                void voice?.provider(args);
+                return;
+            }
             if (args[0] === "paste_enabled") {
                 pasteEnabled = true;
                 if (drawn) paste.setEnabled(true);
@@ -192,6 +205,7 @@ export async function open(root, path, library, saved, onState, session, attachB
             expiry = setTimeout(() => finish("first_display_timeout"), 40000);
             const fields = { Width: root.clientWidth, Height: root.clientHeight };
             if (allowPaste) fields.Paste = true;
+            if (voice) fields.Microphone = true;
             if (quality !== 0) fields.Quality = quality;
             if (!saved) {
                 fields.Username = form.querySelector("input[type=text]").value.trim();

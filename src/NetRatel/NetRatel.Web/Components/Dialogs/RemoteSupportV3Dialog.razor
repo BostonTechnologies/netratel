@@ -117,6 +117,13 @@
                                 Variant="Variant.Outlined" Immediate="true" @bind-Value="_reason" MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength"
                                 Disabled="_busy" Margin="Margin.Dense" aria-describedby="support-connect-hint" />
                             <small id="support-connect-hint" role="status">@ConnectHint</small>
+                            <label>
+                                <input type="checkbox" @bind="_useMicrophone" disabled="@(_busy || !_inventory.WindowsMicrophone)" />
+                                Use my microphone
+                            </label>
+                            <small>@(_inventory.WindowsMicrophone
+                                ? "Choose before connecting. Changing redirection requires reconnecting. Start the microphone in the viewer when a remote app needs it. No speaker return."
+                                : "Microphone unavailable. Check recording redirection policy, Client and gateway support, and the managed microphone grant.")</small>
                             <small>@(_inventory.WindowsPaste ? "Inbound text paste authorized. It replaces the Windows clipboard and may remain in clipboard history." : "Paste unavailable. Check Client support, tenant policy and your text paste grant.")</small>
                             <small class="account-note">Windows sign-in can lock the physical display. Disconnect leaves Windows signed in. To sign out, use Start inside Windows.</small>
                         </div>
@@ -222,7 +229,7 @@
         else
         {
             <RemoteDesktopViewer @key="_session.Id" @ref="_viewer" Session="_session" Capabilities="DesktopCapabilities.For(_accessMode)"
-                VoiceAvailable="@(_inventory?.AttendedVoice == true)"
+                VoiceAvailable="@(_inventory?.AttendedVoice == true)" RedirectMicrophone="@(_useMicrophone && _inventory?.WindowsMicrophone == true)"
                 HostLabel="@HostLabel" TargetSummary="@TargetSummary" ViewerState="@_viewerState" SessionStatus="@SessionStatus"
                 Error="@(_error is null ? null : Explain(_error))" Ended="IsTerminal(_session.State)" Busy="_busy"
                 Manual="@(!_saved)" Account="@(SelectedCredential?.DisplayName ?? "Manual sign-in")" Reconnects="_reconnects"
@@ -316,6 +323,7 @@
     [Parameter] public bool ResumeManagedDesktop { get; set; }
     private bool IsWindows => _accessMode == RemoteSupportV3AccessMode.ManagedWindowsSignIn;
     private bool _saved;
+    private bool _useMicrophone;
     private WindowsCredentialOption? _selection;
     private void UseManual()
     {
@@ -507,6 +515,7 @@
     private void ChangeAccessMode(RemoteSupportV3AccessMode mode)
     {
         if (!CanSelectMode(mode)) return;
+        if (mode != _accessMode) _useMicrophone = false;
         _accessMode = mode;
         _error = null;
         _selectedSession = AvailableTargets is [{ } target] ? target.WindowsSessionId : null;
@@ -656,7 +665,8 @@
                 await _module.InvokeVoidAsync("open", _closing.Token, _canvas,
                     RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
                     $"./{Assets["js/guacamole/guacamole.js"]}", _saved, _reference, session.Id,
-                    (session.ConsentDeadlineUtc - DateTimeOffset.UtcNow).TotalMilliseconds, (int)_requestedQuality, _inventory?.WindowsPaste == true);
+                    (session.ConsentDeadlineUtc - DateTimeOffset.UtcNow).TotalMilliseconds, (int)_requestedQuality, _inventory?.WindowsPaste == true,
+                    _useMicrophone && _inventory?.WindowsMicrophone == true);
                 return;
             }
             _module ??= await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token,
@@ -858,6 +868,8 @@
         if (_busy || _session is null || !IsTerminal(_session.State)) return;
         _busy = true;
         var previous = SelectedCredential;
+        var confirmMicrophone = _useMicrophone;
+        _useMicrophone = false;
         try
         {
             await CloseCanvasAsync();
@@ -881,7 +893,8 @@
             return;
         }
         _reconnects++;
-        await RequestAsync();
+        // Return to the opt-in screen before negotiating another recording endpoint.
+        if (!confirmMicrophone) await RequestAsync();
     }
 
     [JSInvokable]

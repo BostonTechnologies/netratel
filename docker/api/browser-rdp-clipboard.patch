@@ -49,6 +49,20 @@
 +
      /* Prefer Unicode (in this case, UTF-16) */
      if (guac_rdp_cliprdr_format_supported(format_list, CF_UNICODETEXT))
+@@ -371,5 +394,5 @@
+     guac_iconv_write* remote_writer;
+     const char* input = clipboard->clipboard->buffer;
+-    char* output = guac_mem_alloc(GUAC_COMMON_CLIPBOARD_MAX_LENGTH);
++    char* output = guac_mem_alloc(GUAC_COMMON_CLIPBOARD_MAX_LENGTH + 4);
+
+     /* Map requested clipboard format to a guac_iconv writer */
+@@ -402,5 +425,5 @@
+     guac_iconv_read* local_reader = settings->normalize_clipboard ? GUAC_READ_UTF8_NORMALIZED : GUAC_READ_UTF8;
+     guac_iconv(local_reader, &input, clipboard->clipboard->length,
+-            remote_writer, &output, GUAC_COMMON_CLIPBOARD_MAX_LENGTH);
++            remote_writer, &output, GUAC_COMMON_CLIPBOARD_MAX_LENGTH + 4);
+
+     CLIPRDR_FORMAT_DATA_RESPONSE data_response = {
 @@ -566,4 +589,6 @@
      clipboard->cliprdr = cliprdr;
 

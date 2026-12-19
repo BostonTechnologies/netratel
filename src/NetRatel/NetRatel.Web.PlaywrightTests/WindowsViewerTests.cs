@@ -28,7 +28,12 @@ public sealed class WindowsViewerTests(ClientsManagementBrowserFixture fixture) 
             }) : route.FulfillAsync(new()
             {
                 ContentType = "text/javascript",
-                Path = Path.Combine(assets, file switch { "/viewer.js" => "windows-desktop.js", "/desktop-paste.js" => "desktop-paste.js", "/desktop-layout.js" => "desktop-layout.js", _ => "guacamole/guacamole.js" })
+                Path = Path.Combine(assets, file switch
+                {
+                    "/viewer.js" => "windows-desktop.js",
+                    "/desktop-voice.js" or "/desktop-paste.js" or "/desktop-layout.js" => file[1..],
+                    _ => "guacamole/guacamole.js"
+                })
             });
         });
         await page.GotoAsync("https://viewer.example/");

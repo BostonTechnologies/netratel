@@ -9,11 +9,12 @@ namespace NetRatel.API.Services.RemoteSupport;
 
 // Per claimed tunnel. Output (display) IDs and input IDs are distinct namespaces.
 // Only the browser-input pump writes guacd. Only the display pump sends to WSS.
-internal sealed class WindowsDesktopStreams(TimeProvider clock, Func<CancellationToken, Task> authorize,
-    Action<string> audit)
+internal sealed partial class WindowsDesktopStreams(TimeProvider clock, Func<CancellationToken, Task> authorize,
+    Action<string> audit, Func<CancellationToken, Task>? authorizeMicrophone = null)
 {
     private readonly object _gate = new();
-    private readonly HashSet<int> _images = [];
+    // Image ACKs may come back after the display reader has consumed end.
+    private readonly Dictionary<int, long?> _images = [];
     private int _nextId;
     private int _lastRequest;
     private long _issued;
@@ -32,12 +33,26 @@ internal sealed class WindowsDesktopStreams(TimeProvider clock, Func<Cancellatio
             !int.TryParse(stream, NumberStyles.None, CultureInfo.InvariantCulture, out var id)) return;
         lock (_gate)
         {
-            if (fields[0] == "end") _images.Remove(id);
-            else if (_images.Count >= 1024 || !_images.Add(id)) throw new InvalidDataException();
+            if (fields[0] == "end")
+            {
+                if (_images.ContainsKey(id)) _images[id] = clock.GetTimestamp();
+                return;
+            }
+            if (_images.Count >= 1024 && !_images.ContainsKey(id))
+            {
+                foreach (var image in _images.Where(entry => entry.Value is not null).OrderBy(entry => entry.Value).Take(256).ToArray())
+                    _images.Remove(image.Key);
+                if (_images.Count >= 1024) throw new InvalidDataException();
+            }
+            _images[id] = null;
         }
     }
 
-    internal bool DisplayAck(int id) { lock (_gate) return _images.Contains(id); }
+    internal bool DisplayAck(int id)
+    {
+        lock (_gate) return _images.TryGetValue(id, out var ended) &&
+            (ended is null || clock.GetElapsedTime(ended.Value).TotalSeconds <= 3);
+    }
 
     internal string[]? ProviderAck(string[] fields)
     {
@@ -46,6 +61,7 @@ internal sealed class WindowsDesktopStreams(TimeProvider clock, Func<Cancellatio
             return null;
         lock (_gate)
         {
+            if (id == _audioId) return AudioAck(message, status);
             if (id != _clipboard || _ready || message != "CLIPRDR") return null;
             var ready = status == "0" && RemoteSupportPaste.IsFresh(_issued, clock.GetUtcNow());
             _ready = ready && _insert;
@@ -57,6 +73,11 @@ internal sealed class WindowsDesktopStreams(TimeProvider clock, Func<Cancellatio
 
     internal async Task BinaryAsync(ReadOnlyMemory<byte> packet, Stream provider, CancellationToken ct)
     {
+        if (packet.Span.StartsWith("NRM1"u8))
+        {
+            await FrameAsync(packet, provider, ct);
+            return;
+        }
         if (!Paste || packet.Length is <= 17 or > 17 + RemoteSupportPaste.MaximumBytes ||
             !packet.Span[..4].SequenceEqual("NRP1"u8) || packet.Span[16] > 1 ||
             !RemoteSupportPaste.ValidText(packet.Span[17..])) throw new InvalidDataException();
@@ -114,8 +135,8 @@ internal sealed class WindowsDesktopStreams(TimeProvider clock, Func<Cancellatio
         lock (_gate)
         {
             _insert = false;
+            if (_ready) _clipboard = 0;
             _ready = false;
-            _clipboard = 0;
         }
     }
 

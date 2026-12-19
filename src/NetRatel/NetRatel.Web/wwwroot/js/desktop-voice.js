@@ -1,7 +1,7 @@
 const frameSize = 657;
 const header = 17;
 
-export function bindVoice(viewer, { owner, controlPath }) {
+export function bindVoice(viewer, { owner, controlPath, rdp }) {
     const panel = viewer.querySelector('[data-voice="enabled"]');
     if (!panel) return;
     const get = name => panel.querySelector('[data-voice-' + name + ']');
@@ -12,7 +12,11 @@ export function bindVoice(viewer, { owner, controlPath }) {
         status.textContent = 'This browser needs secure microphone access and Web Audio.';
         return;
     }
-    let enabled = false, current, disposed = false;
+    let enabled = false, current, disposed = false, request = 0;
+    function command(call, action) {
+        const socket = rdp();
+        if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify([6, action, call.request]));
+    }
 
     function finish(call, message) {
         if (!call || current !== call) return;
@@ -23,6 +27,7 @@ export function bindVoice(viewer, { owner, controlPath }) {
         call.node?.disconnect();
         call.source?.disconnect();
         if (call.context) void call.context.close().catch(() => {});
+        if (rdp && call.request) command(call, call.muted ? 2 : 0);
         call.socket?.close();
         start.hidden = false;
         start.disabled = !enabled;
@@ -72,6 +77,17 @@ export function bindVoice(viewer, { owner, controlPath }) {
             for (const sample of samples) peak = Math.max(peak, Math.abs(sample) / 32768);
         }
         level.value = peak;
+        if (rdp) {
+            const socket = rdp();
+            if (!call.credit || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount >= frameSize * 3) return;
+            const chunk = new Uint8Array(20 + frameSize);
+            chunk.set([78, 82, 77, 49]); // NRM1
+            chunk.set(call.generation, 4);
+            chunk.set(packet, 20);
+            socket.send(chunk);
+            call.credit--;
+            return;
+        }
         if (call.socket.readyState === WebSocket.OPEN && call.socket.bufferedAmount < frameSize * 3)
             call.socket.send(packet);
     }
@@ -114,6 +130,8 @@ export function bindVoice(viewer, { owner, controlPath }) {
         call.source.connect(node).connect(ctx.destination);
         status.textContent = 'Microphone on · starting voice';
         call.health = setInterval(() => {
+            if (rdp && call.live && performance.now() - call.lastAck > 2000)
+                return finish(call, 'Recording channel interrupted. Start again.');
             if (ctx.state !== 'running' || track.readyState !== 'live' || track.muted ||
                 (call.mic && track.getSettings().deviceId !== call.mic) ||
                 (call.speaker && ctx.sinkId !== call.speaker)) finish(call, 'Audio device or playback unavailable.');
@@ -126,7 +144,7 @@ export function bindVoice(viewer, { owner, controlPath }) {
         panel.dataset.live = 'true';
         mute.hidden = level.hidden = false;
         mute.textContent = 'Mute';
-        status.textContent = 'Voice live · ' + (call.track.label || 'Microphone on');
+        status.textContent = (rdp ? 'Redirected · capturing ' : 'Voice live · ') + (call.track.label || 'Microphone on');
     }
 
     async function receive(call, data) {
@@ -145,6 +163,36 @@ export function bindVoice(viewer, { owner, controlPath }) {
         else finish(call, 'Incompatible voice stream.');
     }
 
+    async function provider([state, id, generation]) {
+        const call = current;
+        if (state === 'mic_unavailable' && !id) {
+            enabled = false;
+            start.disabled = true;
+            status.textContent = 'Recording redirection unavailable. Check Windows policy and gateway support.';
+            return;
+        }
+        if (state === 'mic_redirected') {
+            status.textContent = 'Redirection requested · microphone off. Open a recording app in Windows.';
+            return;
+        }
+        if (!call || Number(id) !== call.request) return;
+        if (state === 'mic_unavailable') return finish(call, 'Remote app closed or redirection unavailable.');
+        if (state === 'mic_ack') {
+            call.lastAck = performance.now();
+            call.credit = Math.min(6, call.credit + 1);
+            return;
+        }
+        if (state !== 'mic_ready' || call.generation || !/^[0-9a-f]{32}$/.test(generation)) return;
+        call.generation = Uint8Array.from(generation.match(/../g), s => Number.parseInt(s, 16));
+        call.credit = 6;
+        try {
+            await capture(call);
+            if (current !== call) return;
+            call.lastAck = performance.now();
+            live(call);
+        } catch { finish(call, 'Microphone permission denied or device unavailable.'); }
+    }
+
     async function begin() {
         if (current || !enabled || disposed) return;
         const call = current = { sequence: 0n, received: 0n, next: 0, mic: input.value,
@@ -160,6 +208,14 @@ export function bindVoice(viewer, { owner, controlPath }) {
             if (call.speaker) await ctx.setSinkId(call.speaker);
             await ctx.audioWorklet.addModule(new URL('./desktop-audio-worklet.js', import.meta.url));
             if (current !== call) return;
+            if (rdp) {
+                clearTimeout(call.deadline);
+                call.deadline = setTimeout(() => finish(call, 'Recording device unavailable. Check policy and open a recording app in Windows.'), 25000);
+                call.request = ++request;
+                command(call, 1);
+                status.textContent = 'Waiting for Windows recording input · open the remote app now';
+                return;
+            }
             const url = new URL(controlPath, document.baseURI);
             if (url.origin !== location.origin || url.protocol !== 'https:') throw new Error();
             url.protocol = 'wss:';
@@ -181,10 +237,11 @@ export function bindVoice(viewer, { owner, controlPath }) {
     }
 
     start.onclick = begin;
-    stop.onclick = () => finish(current, 'Voice ended.');
+    stop.onclick = () => finish(current, rdp ? 'Microphone stopped.' : 'Voice ended.');
     mute.onclick = () => {
         if (!current?.live) return;
         current.muted = !current.muted;
+        if (rdp) return finish(current, 'Microphone muted. Start again to resume.');
         current.track.enabled = !current.muted;
         mute.textContent = current.muted ? 'Unmute' : 'Mute';
         status.textContent = current.muted ? 'Microphone muted' : 'Voice live · microphone on';
@@ -192,6 +249,7 @@ export function bindVoice(viewer, { owner, controlPath }) {
     devices.addEventListener('devicechange', choices);
     void choices();
     return {
+        provider,
         available(value) {
             enabled = value;
             if (!value) finish(current, 'Voice ended. A new connection needs fresh approval.');

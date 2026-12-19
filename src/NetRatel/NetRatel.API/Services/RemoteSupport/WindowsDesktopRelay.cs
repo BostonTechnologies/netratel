@@ -58,7 +58,14 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
                 if (!await access.PasteAsync(login, edge, token) || !await access.CurrentAsync(row, login, edge, false, token) ||
                     await ChangeAsync(key, login, owner, "renew", token) is null)
                     throw new GuacamoleSession.ProviderException("authorization_revoked");
-            }, code => log.LogInformation("Windows sign-in session {SessionId} extension {Outcome}.", row.Id, code));
+            }, code => log.LogInformation("Windows sign-in session {SessionId} extension {Outcome}.", row.Id, code),
+            async token =>
+            {
+                if (!await access.MicrophoneAsync(login, edge, token) ||
+                    !await access.CurrentAsync(row, login, edge, false, token) ||
+                    await ChangeAsync(key, login, owner, "renew", token) is null)
+                    throw new GuacamoleSession.ProviderException("authorization_revoked");
+            });
             monitor = MonitorAsync(row, key, login, owner, edge, lifetime, displayed.Task, extensions);
             Stage("viewer_attached");
             outcome = await RunProviderAsync(socket, row, login, edge, displayed, key, owner, Stage, lifetime.Token, extensions);
@@ -168,9 +175,12 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             stage("provider_handshake");
             extensions.Paste = credentials.Paste && await access.PasteAsync(login, edge, startup.Token);
+            extensions.Microphone = credentials.Microphone && await access.MicrophoneAsync(login, edge, startup.Token);
             using var reader = await GuacamoleSession.ConnectAsync(stream, port, edge.ListenerPin!, credentials,
                 startup.Token, () => stage("provider_submission"), extensions);
             if (extensions.Paste) await ReportAsync("paste_enabled", startup.Token);
+            if (credentials.Microphone)
+                await ReportAsync(extensions.Microphone ? "mic_redirected" : "mic_unavailable", startup.Token);
             await ReportAsync("provider_attached", startup.Token);
             return await StreamDesktopAsync(socket, listener, stream, reader, tunnel, displayed, stage, startup.Token, ct, extensions);
         }
@@ -285,6 +295,8 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             {
                 if (await access.FailureAsync(row, login, edge, false, lifetime.Token) is { } blocked) return blocked;
                 if (extensions.Paste && !await access.PasteAsync(login, edge, lifetime.Token)) return "authorization_revoked";
+                if (extensions.Microphone && (!extensions.MicrophoneCurrent() ||
+                    !await access.MicrophoneAsync(login, edge, lifetime.Token))) return "authorization_revoked";
                 var operation = displayed.IsCompleted && row.State == "Connecting" ? "connected" : "renew";
                 var next = await ChangeAsync(key, login, owner, operation, lifetime.Token);
                 if (next is null) return "lease_lost";

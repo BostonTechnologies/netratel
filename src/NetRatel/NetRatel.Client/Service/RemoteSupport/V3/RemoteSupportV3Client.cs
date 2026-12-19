@@ -450,6 +450,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         ForegroundInput = true,
         PasteVersion = 1,
         VoiceVersion = 1,
+        MicrophoneVersion = OperatingSystem.IsWindows() && WindowsSupportRdpHost.RecordingAllowed() ? 1u : 0u,
         AdaptiveCapture = true,
         ManagedDesktop = managedDesktop,
         BrowserRdp = true
