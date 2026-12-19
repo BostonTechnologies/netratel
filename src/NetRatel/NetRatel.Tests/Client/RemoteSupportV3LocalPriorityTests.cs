@@ -7,6 +7,26 @@ namespace NetRatel.Tests.Client;
 public sealed class RemoteSupportV3LocalPriorityTests
 {
     [Fact]
+    public async Task Voice_prompt_blocks_pending_and_new_remote_clicks_and_never_restores_control()
+    {
+        var indicator = new WindowsSupportControlIndicator();
+        indicator.SetDispatcher(() => true);
+        using var grant = new CancellationTokenSource();
+        indicator.Begin(grant);
+        indicator.SetActive(true);
+        var queued = indicator.ApplyAsync(() => RemoteSupportV3InputOutcome.Injected, TestContext.Current.CancellationToken);
+        indicator.VoicePrompt(true);
+        indicator.Dispatch();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
+        using var concurrent = new CancellationTokenSource();
+        indicator.Begin(concurrent);
+        indicator.VoicePrompt(false);
+        Assert.True(grant.IsCancellationRequested);
+        Assert.True(concurrent.IsCancellationRequested);
+        Assert.Equal(WindowsSupportControlState.ViewOnly, indicator.State);
+    }
+
+    [Fact]
     public async Task Physical_priority_prevents_dispatch_of_queued_input_from_the_stopped_grant()
     {
         using var grant = new CancellationTokenSource();

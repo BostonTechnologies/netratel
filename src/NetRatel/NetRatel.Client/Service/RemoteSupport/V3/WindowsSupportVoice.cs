@@ -79,7 +79,7 @@ internal static class WindowsSupportVoice
         scope.CancelAfter(TimeSpan.FromSeconds(30));
         var call = new Call();
         var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var indicator = WindowsSupportUi.ShowCallAsync(request, call, shown, ct);
+        var indicator = WindowsSupportUi.ShowCallAsync(request, call, shown, control, ct);
         var audio = StartAsync();
         await Task.WhenAny(indicator, audio).ConfigureAwait(false);
         await scope.CancelAsync().ConfigureAwait(false);

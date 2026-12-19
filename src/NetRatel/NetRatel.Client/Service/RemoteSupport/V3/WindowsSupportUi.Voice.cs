@@ -76,7 +76,7 @@ internal static partial class WindowsSupportUi
     private static extern nint Combo(nint dialog, int id, uint message, nuint index, string? text);
 
     public static Task ShowCallAsync(LocalViewRequest request, WindowsSupportVoice.Call call,
-        TaskCompletionSource shown, CancellationToken ct) => Task.Run(() =>
+        TaskCompletionSource shown, WindowsSupportControlIndicator? control, CancellationToken ct) => Task.Run(() =>
     {
         DialogItem[] controls =
         [
@@ -91,6 +91,12 @@ internal static partial class WindowsSupportUi
                 _ = SetDlgItemText(window, CallStatus, call.Muted ? "Voice · microphone muted" :
                     call.Live ? "Voice live · microphone on" : "Starting voice");
                 _ = SetDlgItemText(window, VoiceMute, call.Muted ? "Unmute" : "Mute");
-            }, toggle: () => call.Muted = !call.Muted);
+            }, toggle: () =>
+            {
+                // A real local click first trips the local-priority hook. An
+                // injected click must not reopen the participant's microphone.
+                if (!call.Muted || control is null || control.State == WindowsSupportControlState.ViewOnly)
+                    call.Muted = !call.Muted;
+            });
     }, ct);
 }

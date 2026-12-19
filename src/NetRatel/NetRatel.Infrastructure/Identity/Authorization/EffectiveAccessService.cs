@@ -243,9 +243,9 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
             a.Role!.Permissions.Any(p => p.Permission == permission))
             .Select(a => new { Role = a.Role!.ResourceScopeJson, Grant = a.ResourceScopeJson });
         var grants = await direct.Concat(groups).ToArrayAsync(ct);
-        return grants.Any(a => ReadScope(a.Role, a.Grant).For(AccessResourceKind.Client) is { } selection &&
-            (selection.Mode == AccessResourceMode.All || selection.Mode == AccessResourceMode.Selected &&
-                selection.Ids?.Contains(client) == true));
+        return grants.Any(a =>
+            a.Role == AccessResourceScopeStorage.TenantWide && a.Grant == AccessResourceScopeStorage.TenantWide ||
+            AccessResourceScopeStorage.Allows(ReadScope(a.Role, a.Grant), new(AccessResourceKind.Client, client)));
     }
 
     public async Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,

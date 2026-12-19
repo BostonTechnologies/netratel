@@ -19,7 +19,9 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _mediaTransports = peers.CreateTransports();
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _priorityTransports = peers.CreateTransports();
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _voiceTransports = peers.CreateTransports();
-    private readonly RelayBudget _voice = new(48, 12, 2);
+    // Agent and browser plus one attachment authenticating during teardown.
+    // The owner still permits exactly one live generation.
+    private readonly RelayBudget _voice = new(48, 12, 3);
     private readonly RelayBudget _media = new(128, 64, 3);
     private readonly RelayBudget _priority = new(48, 12, 6);
     private static readonly ForwarderRequestConfig ForwarderConfig = new()
