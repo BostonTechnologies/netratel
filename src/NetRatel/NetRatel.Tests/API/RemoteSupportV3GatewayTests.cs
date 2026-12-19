@@ -1029,6 +1029,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
         builder.Configuration["Branding:SiteUrl"] = Origin;
+        if (replica is not null)
+            builder.Configuration[$"RemoteSupport:Extensions:{TenantId}:Attended:Voice"] = "true";
         if (signInCertificatePin is not null)
         {
             builder.Configuration["RemoteSupport:ManagedWindowsSignIn:Enabled"] = "true";
@@ -1048,6 +1050,7 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddSingleton<RemoteSupportV3RdpTunnels>();
         builder.Services.AddSingleton<RemoteSupportV3Relay>();
         builder.Services.AddSingleton<RemoteSupportV3ControlRelay>();
+        builder.Services.AddSingleton<RemoteSupportVoiceRelay>();
         builder.Services.AddScoped<IEventRecorder, OutboxEventRecorder>();
         builder.Services.AddSingleton<ICorrelationContext, SettingsCorrelation>();
         builder.Services.AddSingleton<IRemoteSupportV3Authority>(services =>
@@ -1124,6 +1127,8 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         app.MapRdpTransport();
         app.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
+        app.MapGrpcService<AgentRemoteSupportV3VoiceGatewayService>().RequireAuthorization("AgentGatewayAccess")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Voice: true));
         app.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true));
         await app.StartAsync(ct);
@@ -1145,6 +1150,10 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
     private sealed class TestOperatorAccess : IEffectiveAccessService
     {
         public bool AllowControl { get; set; } = true;
+        public bool AllowVoice { get; set; }
+        public Task<bool> HasExplicitClientGrantAsync(ClaimsPrincipal principal, string permission, int tenantId, Guid client,
+            CancellationToken ct) => Task.FromResult(AllowVoice && permission == NetRatelPermissions.RemoteSupportVoice &&
+                principal.HasClaim("sub", "test-operator") && tenantId == TenantId);
         public bool AllowManagedDesktop { get; set; }
         public bool AllowManagedDesktopControl { get; set; }
 

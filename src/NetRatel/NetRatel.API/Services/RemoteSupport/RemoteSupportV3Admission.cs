@@ -264,6 +264,8 @@ internal sealed class RemoteSupportV3Admission(
         var setting = permission switch
         {
             NetRatelPermissions.RemoteSupportPaste when edge.Paste => "Paste",
+            NetRatelPermissions.RemoteSupportVoice when edge.Voice && mode == RemoteSupportV3AccessMode.Attended => "Voice",
+            NetRatelPermissions.ManagedMicrophone when edge.Microphone && mode == RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Microphone",
             _ => null
         };
         if (setting is null || edge.Token.IsCancellationRequested || !Enum.IsDefined(mode) ||

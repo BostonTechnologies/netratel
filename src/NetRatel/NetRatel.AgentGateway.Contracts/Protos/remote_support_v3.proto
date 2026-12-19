@@ -36,6 +36,8 @@ message RemoteSupportV3Presence {
   bool browser_rdp = 8;
   string rdp_certificate_sha256 = 9;
   uint32 paste_version = 10;
+  uint32 voice_version = 11;
+  uint32 microphone_version = 12;
 }
 
 message RemoteSupportV3AgentControl {
@@ -102,6 +104,8 @@ message RemoteSupportV3GatewayControl {
     RemoteSupportV3InputOffer input_offer = 5;
     string stop_controller_id = 6;
     RemoteSupportV3RdpOffer rdp_offer = 7;
+    RemoteSupportV3VoiceOffer voice_offer = 8;
+    string stop_voice = 9;
   }
 }
 
@@ -251,4 +255,31 @@ enum RemoteSupportV3InputOutcome {
 
 message RemoteSupportV3GatewayInput {
   bytes input = 1;
+}
+
+// A fresh authenticated outbound stream for each invitation. No audio on
+// the lifecycle, keyboard, or JPEG stream. Version 1 is 16 kHz mono PCM16.
+service AgentRemoteSupportV3VoiceGateway {
+  rpc Connect(stream RemoteSupportV3VoicePacket) returns (stream RemoteSupportV3VoicePacket);
+}
+
+message RemoteSupportV3VoiceOffer {
+  string session_id = 1;
+  int64 route_epoch = 2;
+  string generation = 3;
+  bytes grant = 4;
+  uint32 version = 5;
+  int64 expires_unix_ms = 6;
+}
+
+message RemoteSupportV3VoiceHello {
+  RemoteSupportV3Presence presence = 1;
+  RemoteSupportV3VoiceOffer offer = 2;
+}
+
+message RemoteSupportV3VoicePacket {
+  oneof payload {
+    RemoteSupportV3VoiceHello hello = 1;
+    bytes data = 2;
+  }
 }

@@ -6,7 +6,7 @@ using Yarp.ReverseProxy.Forwarder;
 
 namespace NetRatel.API.Services.RemoteSupport;
 
-internal sealed record RemoteSupportV3ReplicaRoute(bool Agent = false, bool Media = false);
+internal sealed record RemoteSupportV3ReplicaRoute(bool Agent = false, bool Media = false, bool Voice = false);
 
 internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers peers, RemoteSupportV3EdgeDirectory directory,
     RemoteSupportV3Admission admission, IHttpForwarder forwarder, ILogger<RemoteSupportV3ReplicaRelay> logger) : IDisposable
@@ -18,6 +18,8 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
     private const string PeerInstanceHeader = "X-NetRatel-Support-Peer-Instance";
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _mediaTransports = peers.CreateTransports();
     private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _priorityTransports = peers.CreateTransports();
+    private readonly IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> _voiceTransports = peers.CreateTransports();
+    private readonly RelayBudget _voice = new(48, 12, 2);
     private readonly RelayBudget _media = new(128, 64, 3);
     private readonly RelayBudget _priority = new(48, 12, 6);
     private static readonly ForwarderRequestConfig ForwarderConfig = new()
@@ -51,10 +53,12 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
         http.Request.Headers.Remove(PeerInstanceHeader);
 
         var client = GetClient(http, route.Agent);
+        var voice = route.Voice || http.WebSockets.IsWebSocketRequest && http.Request.Query["voice"] == "1" &&
+            http.Request.Path.Value?.EndsWith("/control", StringComparison.Ordinal) == true;
         var media = route.Media ||
             http.WebSockets.IsWebSocketRequest && http.Request.Path.Value?.EndsWith("/viewer", StringComparison.Ordinal) == true;
-        var plane = new KeyValuePair<string, object?>("plane", media ? "media" : "priority");
-        using var slot = (media ? _media : _priority).TryAcquire(client);
+        var plane = new KeyValuePair<string, object?>("plane", voice ? "voice" : media ? "media" : "priority");
+        using var slot = (voice ? _voice : media ? _media : _priority).TryAcquire(client);
         if (slot is null)
         {
             RemoteSupportV3Diagnostics.Admission.Add(1, plane, new KeyValuePair<string, object?>("outcome", "capacity"));
@@ -94,7 +98,7 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
             await next(http).ConfigureAwait(false);
             return;
         }
-        var transports = media ? _mediaTransports : _priorityTransports;
+        var transports = voice ? _voiceTransports : media ? _mediaTransports : _priorityTransports;
         if (privateIngress || location is null || !transports.TryGetValue(location.Replica, out var peer))
         {
             RemoteSupportV3Diagnostics.Admission.Add(1, plane, new KeyValuePair<string, object?>("outcome", "peer_unavailable"));
@@ -135,7 +139,7 @@ internal sealed class RemoteSupportV3ReplicaRelay(RemoteSupportV3ReplicaPeers pe
 
     public void Dispose()
     {
-        foreach (var (_, transport) in _mediaTransports.Values.Concat(_priorityTransports.Values)) transport.Dispose();
+        foreach (var (_, transport) in _mediaTransports.Values.Concat(_priorityTransports.Values).Concat(_voiceTransports.Values)) transport.Dispose();
     }
 
     private sealed class PeerTransform(Guid instance) : HttpTransformer

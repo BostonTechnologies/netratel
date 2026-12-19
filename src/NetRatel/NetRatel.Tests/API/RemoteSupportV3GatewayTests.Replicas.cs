@@ -48,7 +48,7 @@ public sealed partial class RemoteSupportV3GatewayTests
             .Connect(cancellationToken: ct);
         var hello = new RemoteSupportV3Presence
         {
-            Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, ForegroundInput = true
+            Version = 3, ConnectionId = agent.ConnectionId.ToString("D"), ConnectionEpoch = 3, ForegroundInput = true, VoiceVersion = 1
         };
         var inventory = new RemoteSupportV3WindowsInventory
         {
@@ -104,6 +104,36 @@ public sealed partial class RemoteSupportV3GatewayTests
         await AcknowledgeAsync(viewer, frame, ct);
         Assert.True(await snapshots.ResponseStream.MoveNext(ct));
 
+        // View-only voice crosses separate browser and agent ingress replicas.
+        var grants = Assert.IsType<TestOperatorAccess>(owner.Services.GetRequiredService<IEffectiveAccessService>());
+        using (var denied = await http.PostAsync($"{sessionPath}/control-ticket?voice=1", null, ct))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        grants.AllowVoice = true;
+        using var browserVoice = await ConnectBrowserAsync(http, sessionPath, "control", ct, "?voice=1");
+        Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
+        var invite = Assert.IsType<RemoteSupportV3VoiceOffer>(lifecycle.ResponseStream.Current.VoiceOffer);
+        var voice = new AgentRemoteSupportV3VoiceGateway.AgentRemoteSupportV3VoiceGatewayClient(dataChannel);
+        using var audio = voice.Connect(cancellationToken: ct);
+        await audio.RequestStream.WriteAsync(new() { Hello = new() { Presence = hello, Offer = invite } }, ct);
+        await audio.RequestStream.WriteAsync(new() { Data = Google.Protobuf.ByteString.CopyFrom(new byte[] { 2 }) }, ct);
+        var signal = new byte[1];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserVoice, signal, ct);
+        Assert.Equal(2, signal[0]);
+        await browserVoice.SendAsync(new byte[] { 4 }.AsMemory(), WebSocketMessageType.Binary, true, ct);
+        Assert.True(await audio.ResponseStream.MoveNext(ct));
+        Assert.Equal(4, audio.ResponseStream.Current.Data[0]);
+        await audio.RequestStream.WriteAsync(new() { Data = Google.Protobuf.ByteString.CopyFrom(new byte[] { 5 }) }, ct);
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserVoice, signal, ct);
+        Assert.Equal(5, signal[0]);
+        var sound = RemoteSupportVoiceTests.Frame(1, DateTimeOffset.UtcNow);
+        await browserVoice.SendAsync(sound.AsMemory(), WebSocketMessageType.Binary, true, ct);
+        Assert.True(await audio.ResponseStream.MoveNext(ct));
+        Assert.Equal(sound, audio.ResponseStream.Current.Data.ToByteArray());
+        await audio.RequestStream.WriteAsync(new() { Data = Google.Protobuf.ByteString.CopyFrom(sound) }, ct);
+        var heard = new byte[VoiceFrames.Size];
+        await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserVoice, heard, ct);
+        Assert.Equal(sound, heard);
+
         using var browserInput = await ConnectBrowserAsync(http, sessionPath, "control", ct);
         Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
         var offer = Assert.IsType<RemoteSupportV3InputOffer>(lifecycle.ResponseStream.Current.InputOffer);
@@ -145,6 +175,16 @@ public sealed partial class RemoteSupportV3GatewayTests
         await controller.RequestStream.WriteAsync(new() { AcknowledgedSequence = 2 }, ct);
         await RemoteSupportV3MediaWire.ReadExactlyOneBinaryMessageAsync(browserInput, ack, ct);
         Assert.Equal(2, BinaryPrimitives.ReadInt64LittleEndian(ack));
+
+        grants.AllowVoice = false;
+        Assert.True(await lifecycle.ResponseStream.MoveNext(ct));
+        Assert.Equal(invite.Generation, lifecycle.ResponseStream.Current.StopVoice);
+        using (var late = voice.Connect(cancellationToken: ct))
+        {
+            await late.RequestStream.WriteAsync(new() { Hello = new() { Presence = hello, Offer = invite } }, ct);
+            var denied = await Assert.ThrowsAsync<RpcException>(() => late.ResponseStream.MoveNext(ct));
+            Assert.Equal(StatusCode.PermissionDenied, denied.StatusCode);
+        }
 
         // Keep the viewer slow while access is revoked on the owner.
         await WriteSnapshotAsync(snapshots, grant, 3, TestJpeg, ct);
@@ -244,9 +284,9 @@ public sealed partial class RemoteSupportV3GatewayTests
         Assert.True(call.ResponseStream.Current.Accepted);
     }
 
-    private static async Task<ClientWebSocket> ConnectBrowserAsync(HttpClient http, string session, string path, CancellationToken ct)
+    private static async Task<ClientWebSocket> ConnectBrowserAsync(HttpClient http, string session, string path, CancellationToken ct, string query = "")
     {
-        using var response = await http.PostAsync($"{session}/{path}-ticket", null, ct);
+        using var response = await http.PostAsync($"{session}/{path}-ticket{query}", null, ct);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var ticket = Assert.IsType<RemoteSupportV3ViewerTicket>(await response.Content.ReadFromJsonAsync<RemoteSupportV3ViewerTicket>(ct));
         var browser = new ClientWebSocket();
@@ -254,7 +294,7 @@ public sealed partial class RemoteSupportV3GatewayTests
         {
             browser.Options.SetRequestHeader("Origin", Origin);
             browser.Options.SetRequestHeader("X-Test-Login", OperatorSession);
-            await browser.ConnectAsync(new Uri($"ws://localhost:{http.BaseAddress!.Port}{session}/{path}"), ct);
+            await browser.ConnectAsync(new Uri($"ws://localhost:{http.BaseAddress!.Port}{session}/{path}{query}"), ct);
             if (path == "viewer") await AttachAsync(browser, ticket, ct);
             else await browser.SendAsync(WebEncoders.Base64UrlDecode(ticket.Ticket).AsMemory(), WebSocketMessageType.Binary, true, ct);
             return browser;

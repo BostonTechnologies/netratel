@@ -11,6 +11,7 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
     private readonly CancellationTokenSource _stopping = new();
     private RemoteSupportSessionKey? _session;
     private bool _v3HasReservation;
+    private readonly RemoteSupportVoiceAuthority _voice = new();
 
     public ITimerScheduler Timers { get; set; } = null!;
 
@@ -97,6 +98,10 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
         ScheduleV3(snapshot, now);
         if (message is not ChangeRemoteSupportV3 update)
             return new(RemoteSupportV3Disposition.Applied, snapshot);
+
+        if (update.Change is RemoteSupportVoiceChange signal)
+            return _voice.Apply(snapshot, signal, now)
+                ? new(RemoteSupportV3Disposition.Applied, snapshot) : new(RemoteSupportV3Disposition.Rejected);
 
         var commit = RemoteSupportV3Transitions.Apply(snapshot, update.Change, now, policy);
         if (commit is null)

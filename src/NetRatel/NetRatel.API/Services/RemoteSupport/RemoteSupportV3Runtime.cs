@@ -22,7 +22,8 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
     private readonly Guid _ownerId = peers?.Instance ?? Guid.NewGuid();
 
     public RemoteSupportV3ControlEdge? RegisterAgent(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
-        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false, bool browserRdp = false, string? listenerPin = null, bool paste = false)
+        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false, bool browserRdp = false, string? listenerPin = null, bool paste = false,
+        bool voice = false, bool microphone = false)
     {
         RemoteSupportV3ControlEdge? previous;
         RemoteSupportV3ControlEdge edge;
@@ -35,7 +36,7 @@ internal sealed partial class RemoteSupportV3Runtime(IRemoteSupportV3Authority a
             }
             else if (_agents.Count >= MaximumAgentEdges) return null;
 
-            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput, adaptiveCapture, managedDesktop, browserRdp, listenerPin, paste);
+            edge = new RemoteSupportV3ControlEdge(client, agent, ct, attendedInput, adaptiveCapture, managedDesktop, browserRdp, listenerPin, paste, voice, microphone);
             _agents[client] = edge;
         }
         previous?.Cancel();
@@ -344,7 +345,8 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     private RemoteSupportV3Inventory? _inventory;
 
     public RemoteSupportV3ControlEdge(ClientKey client, RemoteSupportV3Agent agent, CancellationToken ct,
-        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false, bool browserRdp = false, string? listenerPin = null, bool paste = false)
+        bool attendedInput = false, bool adaptiveCapture = false, bool managedDesktop = false, bool browserRdp = false, string? listenerPin = null, bool paste = false,
+        bool voice = false, bool microphone = false)
     {
         Client = client;
         Agent = agent;
@@ -353,6 +355,8 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
         ManagedDesktop = managedDesktop;
         BrowserRdp = browserRdp;
         Paste = paste;
+        Voice = voice;
+        Microphone = microphone;
         ListenerPin = listenerPin is { Length: 64 } && listenerPin.All(char.IsAsciiHexDigit) ? listenerPin : null;
         _stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Token = _stopping.Token;
@@ -364,6 +368,8 @@ internal sealed class RemoteSupportV3ControlEdge : IDisposable
     public bool ManagedDesktop { get; }
     public bool BrowserRdp { get; }
     public bool Paste { get; }
+    public bool Voice { get; }
+    public bool Microphone { get; }
     public string? ListenerPin { get; }
     public RemoteSupportV3Agent Agent { get; }
     public CancellationToken Token { get; }
@@ -495,6 +501,7 @@ internal sealed partial class RemoteSupportV3LocalView : IDisposable
             ClearGrant(ref _viewerGrant);
             ClearGrant(ref _agentGrant);
             ClearGrant(ref _controlGrant);
+            ClearGrant(ref _voiceGrant);
             _lifetime.Dispose();
         }
     }
@@ -579,6 +586,7 @@ internal sealed partial class RemoteSupportV3LocalView : IDisposable
             if (_attachment != attachment) return;
             ClearGrant(ref _agentGrant);
             ClearGrant(ref _controlGrant);
+            ClearGrant(ref _voiceGrant);
             _attachment = null;
         }
     }

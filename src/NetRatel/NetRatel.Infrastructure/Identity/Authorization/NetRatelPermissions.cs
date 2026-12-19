@@ -38,6 +38,8 @@ public static class NetRatelPermissions
     public const string RemoteSupport = "remote-support.access";
     public const string RemoteSupportControl = "remote-support.control";
     public const string RemoteSupportPaste = "remote-support.paste";
+    public const string RemoteSupportVoice = "remote-support.attended-voice";
+    public const string ManagedMicrophone = "remote-support.managed-microphone";
     public const string ManagedRemoteAccess = "remote-support.windows-sign-in";
     public const string RemoteSupportManagedDesktop = "remote-support.managed-desktop";
     public const string RemoteSupportManagedDesktopControl = "remote-support.managed-desktop-control";
