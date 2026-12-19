@@ -344,3 +344,23 @@
     .support-footer { padding-top: .2rem; }
     .support-immersive-controls { width: 95%; }
 }
+
+.voice-tools {
+    display: flex;
+    gap: .5rem;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.voice-tools select {
+    max-width: 13rem;
+    color: inherit;
+    background: var(--mud-palette-surface);
+    padding: .25rem;
+    border: 1px solid var(--support-line);
+    border-radius: .35rem;
+}
+
+.voice-tools [hidden] { display: none; }
+.voice-tools [data-voice-stop] { color: var(--mud-palette-error); }
+.voice-tools[data-live] [data-voice-status] { font-weight: 600; }

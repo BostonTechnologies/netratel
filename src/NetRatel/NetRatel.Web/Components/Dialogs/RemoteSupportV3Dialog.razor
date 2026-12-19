@@ -222,6 +222,7 @@
         else
         {
             <RemoteDesktopViewer @key="_session.Id" @ref="_viewer" Session="_session" Capabilities="DesktopCapabilities.For(_accessMode)"
+                VoiceAvailable="@(_inventory?.AttendedVoice == true)"
                 HostLabel="@HostLabel" TargetSummary="@TargetSummary" ViewerState="@_viewerState" SessionStatus="@SessionStatus"
                 Error="@(_error is null ? null : Explain(_error))" Ended="IsTerminal(_session.State)" Busy="_busy"
                 Manual="@(!_saved)" Account="@(SelectedCredential?.DisplayName ?? "Manual sign-in")" Reconnects="_reconnects"
@@ -750,6 +751,20 @@
             }
             return null;
         }
+    }
+
+    [JSInvokable]
+    public async Task<string?> GetVoiceTicketAsync()
+    {
+        if (_stopped || _disposed || _accessMode != RemoteSupportV3AccessMode.Attended || _session is not { } session)
+            return null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            return (await Api.IssueVoiceTicketAsync(TenantId, AgentId, session.Id, _viewerInstance, deadline.Token)).Ticket;
+        }
+        catch (Exception error) when (IsRequestFailure(error)) { return null; }
     }
 
     [JSInvokable]

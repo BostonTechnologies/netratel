@@ -300,6 +300,7 @@ internal sealed partial class RemoteSupportV3Client
             lock (_inputGate)
             {
                 _mediaEpoch = 0;
+                _ = _voice?.Stop.CancelAsync();
                 return _input?.CancelAsync() ?? Task.CompletedTask;
             }
         }

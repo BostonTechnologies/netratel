@@ -76,6 +76,18 @@
     </div>
     @if (!Ended)
     {
+        @if (Capabilities.AttendedCall)
+        {
+            <div class="voice-tools" data-voice="@(VoiceAvailable ? "enabled" : "disabled")">
+                <button type="button" class="support-tool" data-voice-start disabled>Request voice call</button>
+                <select aria-label="My microphone" data-voice-input hidden></select>
+                <select aria-label="My speakers" data-voice-output hidden></select>
+                <meter data-voice-level aria-label="My microphone level" min="0" max="1" hidden></meter>
+                <button type="button" class="support-tool" data-voice-mute hidden>Mute</button>
+                <button type="button" class="support-tool" data-voice-stop hidden>Hang up</button>
+                <small data-voice-status role="status">@(VoiceAvailable ? "Voice needs a live screen and separate Windows approval. Requesting a call releases remote control." : "Voice needs a compatible Client, tenant policy and a voice grant.")</small>
+            </div>
+        }
         <small data-paste-result role="status">Paste requires authorized control and a compatible Client. It replaces the Windows clipboard and may remain in clipboard history.</small>
         <div data-paste-panel hidden>
             <textarea aria-label="Local plain text" autocomplete="off" spellcheck="false" rows="3"></textarea>
@@ -215,6 +227,7 @@
 
 @code {
     [Parameter, EditorRequired] public RemoteSupportV3SessionView Session { get; set; } = default!;
+    [Parameter] public bool VoiceAvailable { get; set; }
     [Parameter, EditorRequired] public DesktopCapabilities Capabilities { get; set; } = default!;
     [Parameter] public string HostLabel { get; set; } = "";
     [Parameter] public string TargetSummary { get; set; } = "";

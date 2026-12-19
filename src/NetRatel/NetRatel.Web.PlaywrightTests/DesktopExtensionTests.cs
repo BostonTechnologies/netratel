@@ -1,0 +1,122 @@
+using Microsoft.Playwright;
+
+namespace NetRatel.Web.PlaywrightTests;
+
+[Collection(PlaywrightCollection.Name)]
+[Trait("Category", "BrowserAcceptance")]
+public sealed class DesktopExtensionTests(ClientsManagementBrowserFixture fixture) : IClassFixture<ClientsManagementBrowserFixture>
+{
+    [Fact]
+    public async Task Voice_waits_for_consent_mutes_and_disposes_a_lost_track_without_reopening()
+    {
+        await using var context = await fixture.Browser.NewContextAsync();
+        var page = await OpenAsync(context);
+        await page.EvaluateAsync("""
+            async () => {
+                const { bindVoice } = await import('/desktop-voice.js');
+                // Chromium worklet loads bypass Playwright's intercepted test origin.
+                const source = await (await fetch('/desktop-audio-worklet.js')).blob();
+                const load = AudioWorklet.prototype.addModule;
+                AudioWorklet.prototype.addModule = async function() {
+                    const url = URL.createObjectURL(source);
+                    try { await load.call(this, url); } finally { URL.revokeObjectURL(url); }
+                };
+                window.opens = 0;
+                window.writes = [];
+                window.WebSocket = class {
+                    static OPEN = 1;
+                    readyState = 1;
+                    bufferedAmount = 0;
+                    constructor() { window.peer = this; setTimeout(() => this.onopen(), 0); }
+                    send(data) { writes.push(new Uint8Array(data)); }
+                    close() { this.readyState = 3; }
+                };
+                navigator.mediaDevices.getUserMedia = async () => {
+                    opens++;
+                    const ctx = new AudioContext();
+                    const tone = ctx.createOscillator();
+                    const device = ctx.createMediaStreamDestination();
+                    tone.connect(device);
+                    tone.start();
+                    window.track = device.stream.getAudioTracks()[0];
+                    return device.stream;
+                };
+                window.voice = bindVoice(document.body, {
+                    owner: { invokeMethodAsync: async () => 'AAAA' }, controlPath: '/control'
+                });
+                voice.available(true);
+                window.answer = code => peer.onmessage({ data: Uint8Array.of(code).buffer });
+            }
+            """);
+        var start = page.Locator("[data-voice-start]");
+        await start.ClickAsync();
+        await page.WaitForFunctionAsync("() => writes.length === 1");
+        Assert.Equal(0, await page.EvaluateAsync<int>("opens"));
+        await page.EvaluateAsync("() => answer(3)");
+        await Assertions.Expect(page.Locator("[data-voice-status]")).ToContainTextAsync("declined");
+        await start.ClickAsync();
+        await page.WaitForFunctionAsync("() => writes.length === 2");
+        await page.EvaluateAsync("() => answer(2)");
+        await page.WaitForFunctionAsync("() => writes.at(-1)[0] === 4");
+        await page.EvaluateAsync("() => answer(5)");
+        await page.WaitForFunctionAsync("() => writes.some(p => p.length === 657 && p.slice(17).some(Boolean))");
+        await page.Locator("[data-voice-mute]").ClickAsync();
+        await page.WaitForFunctionAsync("() => writes.some(p => p[0] === 1 && !p.slice(17).some(Boolean))");
+        await page.EvaluateAsync("() => track.dispatchEvent(new Event('ended'))");
+        await Assertions.Expect(start).ToBeVisibleAsync();
+        Assert.True(await page.EvaluateAsync<bool>("() => track.readyState === 'ended' && peer.readyState === 3"));
+        await page.EvaluateAsync("() => { voice.available(false); voice.available(true); voice.dispose(); }");
+        Assert.Equal(1, await page.EvaluateAsync<int>("opens"));
+    }
+
+    [Fact]
+    public async Task Real_keyboard_paste_is_single_use_and_leaves_local_fields_alone()
+    {
+        await using var context = await fixture.Browser.NewContextAsync(new() { Permissions = ["clipboard-read", "clipboard-write"] });
+        var page = await OpenAsync(context);
+        await page.EvaluateAsync("""
+            async () => {
+                const { bindPaste } = await import('/desktop-paste.js');
+                window.sent = [];
+                const root = document.querySelector('canvas');
+                const paste = bindPaste(document.body, root, new AbortController().signal,
+                    (bytes, insert) => { sent.push([new TextDecoder().decode(bytes), insert]); return true; }, () => {});
+                paste.setEnabled(true);
+                window.chords = 0;
+                root.addEventListener('keydown', e => { if (e.code === 'KeyV') chords++; });
+                await navigator.clipboard.writeText('café 🛰️\\n\\t42');
+                root.focus();
+            }
+            """);
+        await page.Keyboard.PressAsync("Control+v");
+        await page.WaitForFunctionAsync("() => sent.length === 1");
+        await page.Locator("input").FocusAsync();
+        await page.Keyboard.PressAsync("Control+v");
+        Assert.True(await page.EvaluateAsync<bool>("""
+            () => sent.length === 1 && sent[0][0] === 'café 🛰️\\n\\t42' && sent[0][1] &&
+                chords === 0 && document.querySelector('input').value.startsWith('café')
+            """));
+    }
+
+    private static async Task<IPage> OpenAsync(IBrowserContext context)
+    {
+        var page = await context.NewPageAsync();
+        var assets = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../NetRatel.Web/wwwroot/js"));
+        await page.RouteAsync("https://viewer.example/**", route =>
+        {
+            var file = new Uri(route.Request.Url).AbsolutePath.TrimStart('/');
+            return file is "desktop-paste.js" or "desktop-voice.js" or "desktop-audio-worklet.js"
+                ? route.FulfillAsync(new() { ContentType = "text/javascript", Path = Path.Combine(assets, file) })
+                : route.FulfillAsync(new() { ContentType = "text/html", Body = """
+                    <meta charset="utf-8"><canvas tabindex="0"></canvas><input>
+                    <div data-paste-panel hidden><textarea></textarea></div><p data-paste-result></p>
+                    <section data-voice="enabled"><button data-voice-start>Call</button>
+                        <select data-voice-input></select><select data-voice-output></select>
+                        <meter data-voice-level hidden></meter><button data-voice-mute hidden>Mute</button>
+                        <button data-voice-stop hidden>Hang up</button><p data-voice-status></p></section>
+                    """ });
+        });
+        await page.GotoAsync("https://viewer.example/");
+        return page;
+    }
+}

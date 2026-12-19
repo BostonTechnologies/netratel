@@ -114,6 +114,7 @@ internal static class WindowsSupportViewHelper
             var control = request.InputAvailable ? new WindowsSupportControlIndicator() : null;
             var stopped = RunIndicatorAsync(request, started, indicator, stoppedLocally, session, control);
             var input = Task.CompletedTask;
+            var voice = Task.CompletedTask;
             var streaming = Task.CompletedTask;
             try
             {
@@ -129,6 +130,8 @@ internal static class WindowsSupportViewHelper
                 await pipe.WriteAsync(new[] { (byte)decision }, session.Token).ConfigureAwait(false);
                 if (control is not null)
                     input = WindowsSupportControlPipe.RunAsync(name, request, capture, control, session.Token);
+                if (!request.IsManagedDesktop)
+                    voice = WindowsSupportVoice.RunAsync(name, request, control, session.Token);
                 streaming = RespondToCreditsAsync(pipe, capture, session.Token);
                 if (await Task.WhenAny(streaming, stopped).ConfigureAwait(false) == stopped)
                 {
@@ -141,7 +144,7 @@ internal static class WindowsSupportViewHelper
             }
             finally
             {
-                var shutdown = Task.WhenAll(session.CancelAsync(), stopped, input, streaming);
+                var shutdown = Task.WhenAll(session.CancelAsync(), stopped, input, voice, streaming);
                 await ObserveShutdownAsync(shutdown, session.Token).ConfigureAwait(false);
             }
         }

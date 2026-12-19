@@ -18,6 +18,18 @@ internal sealed class WindowsSupportControlIndicator
 {
     private readonly object _gate = new();
     private CancellationTokenSource? _input;
+    private bool _voicePrompt;
+
+    // A remote mouse click or keystroke must never accept an invitation.
+    public void VoicePrompt(bool visible)
+    {
+        lock (_gate)
+        {
+            _voicePrompt = visible;
+            if (visible) Stop();
+        }
+    }
+
     private bool _active;
     private int _localPriorityReady;
     private RemoteSupportV3InputOutcome _stopReason;
@@ -45,6 +57,7 @@ internal sealed class WindowsSupportControlIndicator
         {
             _input = input;
             _stopReason = RemoteSupportV3InputOutcome.Unspecified;
+            if (_voicePrompt) Stop();
         }
     }
 
@@ -98,11 +111,16 @@ internal sealed class WindowsSupportControlIndicator
 
     public void Dispatch()
     {
+        lock (_gate) DispatchWhileAuthorized();
+    }
+
+    private void DispatchWhileAuthorized()
+    {
         var pending = Interlocked.Exchange(ref _pending, null);
         if (pending is null) return;
         // CancelAsync marks the grant immediately. Its linked exchange token
         // can be updated later by a cancellation callback on another thread.
-        if (pending.Token.IsCancellationRequested || State == WindowsSupportControlState.ViewOnly)
+        if (_voicePrompt || pending.Token.IsCancellationRequested || State == WindowsSupportControlState.ViewOnly)
         {
             pending.Completion.TrySetCanceled(pending.Token);
             return;
