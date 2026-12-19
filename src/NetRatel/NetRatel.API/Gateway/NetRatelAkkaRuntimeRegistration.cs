@@ -64,6 +64,7 @@ public static class NetRatelAkkaRuntimeRegistration
         services.TryAddSingleton<WindowsDesktopRelay>();
         services.TryAddSingleton<RemoteSupportV3Relay>();
         services.TryAddSingleton<RemoteSupportV3ControlRelay>();
+        services.TryAddSingleton<RemoteSupportVoiceRelay>();
         services.AddNetRatelAkkaActors(
             configuration[$"{NetRatelAkkaOptions.SectionName}:ActorSystemName"] ?? "NetRatel");
         services.AddGrpc();
@@ -82,10 +83,15 @@ public static class NetRatelAkkaRuntimeRegistration
             grpc.MaxReceiveMessageSize = RemoteSupportV3Protocol.MaximumMediaMessageBytes;
             grpc.MaxSendMessageSize = 1024;
         });
-        services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3InputGatewayService>>().Configure(grpc =>
+        services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3VoiceGatewayService>>().Configure(grpc =>
         {
             grpc.MaxReceiveMessageSize = 1024;
             grpc.MaxSendMessageSize = 1024;
+        });
+        services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3InputGatewayService>>().Configure(grpc =>
+        {
+            grpc.MaxReceiveMessageSize = 1024;
+            grpc.MaxSendMessageSize = RemoteSupportPaste.MaximumPacketBytes + 32;
         });
         // CUA screenshots are bounded transient replies on the control stream.
         // Preserve the smaller global limits for presence and other RPCs.
@@ -232,6 +238,8 @@ public static class NetRatelAkkaRuntimeRegistration
         endpoints.MapGrpcService<AgentRemoteSupportV3ControlGatewayService>().RequireAuthorization("AgentGatewayAccess");
         endpoints.MapGrpcService<AgentRemoteSupportV3MediaGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Media: true));
+        endpoints.MapGrpcService<AgentRemoteSupportV3VoiceGatewayService>().RequireAuthorization("AgentGatewayAccess")
+            .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true, Voice: true));
         endpoints.MapGrpcService<AgentRemoteSupportV3InputGatewayService>().RequireAuthorization("AgentGatewayAccess")
             .WithMetadata(new RemoteSupportV3ReplicaRoute(Agent: true));
         endpoints.MapGrpcService<AgentRemoteSupportV3RdpGatewayService>().RequireAuthorization("AgentGatewayAccess")

@@ -328,6 +328,30 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Existing_desktop_offers_separate_eligible_sign_in_only_on_explicit_choice()
+    {
+        _clients.ManagedDesktop = _clients.WindowsAccess = _clients.Microphone = true;
+        _clients.TargetId = Guid.NewGuid();
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 },
+                { dialog => dialog.AgentId, _clients.TargetId },
+                { dialog => dialog.HostLabel, "Dedicated fixture desktop" }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+        provider.WaitForAssertion(() => Assert.Single(provider.FindAll("input[value='ManagedDesktop']")));
+        await provider.Find("input[value='ManagedDesktop']").ChangeAsync(
+            new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedDesktop" });
+        Assert.Contains("no verified recording device", provider.Markup);
+        Assert.Null(_clients.Open);
+        await provider.Find("[data-choose-windows-microphone]").ClickAsync(new MouseEventArgs());
+        Assert.Contains("Use my microphone", provider.Markup);
+        Assert.False(provider.Find("input[data-windows-microphone]").HasAttribute("checked"));
+        Assert.Null(_clients.Open);
+    }
+
+    [Fact]
     public async Task Managed_desktop_opens_the_enrolled_target_from_its_own_inventory()
     {
         _clients.ManagedDesktop = true;
@@ -345,6 +369,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         await provider.Find("input[type='radio'][value='ManagedDesktop']")
             .ChangeAsync(new Microsoft.AspNetCore.Components.ChangeEventArgs { Value = "ManagedDesktop" });
         Assert.Equal(8, provider.FindComponent<MudSelect<int?>>().Instance.GetState(select => select.Value));
+        Assert.Empty(provider.FindAll("[data-choose-windows-microphone]"));
         await provider.InvokeAsync(() => provider.FindComponent<MudTextField<string>>().Instance.ValueChanged.InvokeAsync("Inspect the dedicated display"));
         await provider.Find("[data-test='request-support-view']").ClickAsync(new MouseEventArgs());
         var request = Assert.IsType<RemoteSupportV3OpenRequest>(_clients.Open);
@@ -392,6 +417,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         public bool? StepUp { get; set; }
         public long Revision { get; set; } = 2;
         public bool WindowsAccess { get; set; }
+        public bool Microphone { get; set; }
         public bool Reserve { get; set; }
         public bool Stopped { get; private set; }
         public bool ManagedDesktop { get; set; }
@@ -468,6 +494,7 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
                 {
                     CanManagePolicy = state.IsAdministrator,
                     CanSignInToWindows = state.WindowsAccess,
+                    WindowsMicrophone = state.Microphone,
                     WindowsCredentials = state.WindowsAccess ? [new(state.ProfileId, "Windows profile", state.Revision)] : [],
                     ManagedDesktop = state.ManagedDesktop ? new(8, "Enrolled fixture logon") : null,
                     ManagedDesktopInventoryGeneration = state.ManagedDesktop ? 12 : 0,

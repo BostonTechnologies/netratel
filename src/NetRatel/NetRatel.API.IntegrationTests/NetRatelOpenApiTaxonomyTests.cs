@@ -60,6 +60,14 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
             $"Removed: {string.Join(", ", recordedPages.Except(webPages))}.");
         Assert.DoesNotContain("Development Operator Tools", ReadTagNames(document.RootElement));
         AssertRepresentativeOperations(document.RootElement.GetProperty("paths"));
+        var voiceTicket = document.RootElement.GetProperty("paths")
+            .GetProperty("/api/v2/agents/{tenantId}/{agentId}/remote-support/v3/sessions/{sessionId}/control-ticket")
+            .GetProperty("post");
+        Assert.Equal("Remote Support", Assert.Single(voiceTicket.GetProperty("tags").EnumerateArray()).GetString());
+        Assert.Contains("remote-support.attended-voice", voiceTicket.GetProperty("description").GetString());
+        Assert.Contains(voiceTicket.GetProperty("parameters").EnumerateArray(), p =>
+            p.GetProperty("name").GetString() == "voice" && p.GetProperty("in").GetString() == "query" &&
+            (!p.TryGetProperty("required", out var required) || !required.GetBoolean()));
         var schemas = document.RootElement.GetProperty("components").GetProperty("schemas");
         var availability = schemas.GetProperty("SensorAvailabilityPoint").GetProperty("properties");
         Assert.True(availability.TryGetProperty("latestDurationMilliseconds", out _));

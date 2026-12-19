@@ -1,3 +1,4 @@
+import { bindVoice } from "./desktop-voice.js";
 import { bindDesktopLayout } from "./desktop-layout.js";
 import { bindAttendedControl } from "./remote-support-v3-input.js";
 
@@ -103,6 +104,8 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     let queued;
     let rendered;
     const control = controlPath ? bindAttendedControl(viewer, canvas, controlPath, owner, () => rendered) : null;
+
+    const voice = bindVoice(viewer, { owner, controlPath });
 
     function report(next) {
         if (state === next) return;
@@ -215,6 +218,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
     function retire(peer) {
         if (peer !== connection) return;
         connection = undefined;
+        voice?.available(false);
         clearTimeout(peer.handshake);
         peer.socket.onopen = peer.socket.onmessage = peer.socket.onclose = peer.socket.onerror = null;
         if (peer.socket.readyState < WebSocket.CLOSING) peer.socket.close();
@@ -410,6 +414,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
             frame.peer.socket.send(ack.buffer);
             lastRender = performance.now();
             rendered = { sequence: frame.sequence, displayGeneration: frame.displayGeneration, at: lastRender };
+            voice?.available(true);
             for (const selector of displaySelectors) selector.disabled = (frame.peer.topology?.displays.size ?? 0) < 2;
             firstFrame ??= lastRender - frame.peer.attachedAt;
             renderedFrames++;
@@ -487,6 +492,7 @@ export function open(canvas, fullscreen, relativePath, owner, recovery, remainin
         clearTimeout(retryTimer);
         clearInterval(metricsTimer);
         control?.dispose();
+        voice?.dispose();
         if (connection) retire(connection);
         window.removeEventListener('pagehide', pageHidden);
         window.removeEventListener('pageshow', pageShown);

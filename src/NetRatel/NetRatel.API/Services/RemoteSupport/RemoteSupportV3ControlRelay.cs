@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
 using NetRatel.AgentGateway.Contracts.V1;
+using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Shared.Contracts.RemoteSupport;
 
 namespace NetRatel.API.Services.RemoteSupport;
@@ -11,11 +12,11 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
     TimeProvider clock, ILogger<RemoteSupportV3ControlRelay> logger)
 {
     public async Task RunAsync(WebSocket socket, RemoteSupportV3LocalView view, RemoteSupportV3Login login,
-        bool inputResults, CancellationToken ct)
+        bool inputResults, CancellationToken ct, bool paste = false)
     {
         RemoteSupportV3ControlAttempt? attempt = null;
         RemoteSupportV3AgentInputConnection? agent = null;
-        var packet = new byte[RemoteSupportV3ControlProtocol.EventBytes];
+        var packet = new byte[paste ? RemoteSupportPaste.MaximumPacketBytes : RemoteSupportV3ControlProtocol.EventBytes];
         Task<int>? pending = null;
         var closeStatus = WebSocketCloseStatus.NormalClosure;
         var closeReason = "Remote control ended.";
@@ -26,6 +27,7 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             if (attempt is null || !await IsAuthorizedAsync(view, login, closed.Token).ConfigureAwait(false))
                 return;
 
+            attempt.Paste = paste && inputResults && await CanPasteAsync(view, login, closed.Token);
             using var consent = CancellationTokenSource.CreateLinkedTokenSource(closed.Token, attempt.Token);
             consent.CancelAfter(RemoteSupportV3ControlProtocol.ConsentTimeout + TimeSpan.FromSeconds(1));
             if (!await runtime.RequestControlAsync(view, attempt, login.Operator, consent.Token).ConfigureAwait(false))
@@ -50,7 +52,8 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             {
                 if (!await IsAuthorizedAsync(view, login, active.Token).ConfigureAwait(false)) return;
                 var resumeAfter = attempt.Attachment.Flow.LastRenderedSequence;
-                var approval = new byte[inputResults ? 24 : 8];
+                var approval = new byte[attempt.Paste ? 25 : inputResults ? 24 : 8];
+                if (attempt.Paste) approval[24] = 1;
                 "NRC3"u8.CopyTo(approval);
                 BinaryPrimitives.WriteUInt32LittleEndian(approval.AsSpan(4), (uint)agent.Lifetime.TotalMilliseconds);
                 if (inputResults) attempt.Id.TryWriteBytes(approval.AsSpan(8), bigEndian: true, out _);
@@ -167,6 +170,11 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
             AutoReplenishment = true, QueueLimit = 0, ReplenishmentPeriod = TimeSpan.FromMilliseconds(100),
             TokenLimit = 32, TokensPerPeriod = 16
         });
+        using var pasteRate = new TokenBucketRateLimiter(new()
+        {
+            AutoReplenishment = true, QueueLimit = 0, ReplenishmentPeriod = TimeSpan.FromSeconds(1),
+            TokenLimit = 4, TokensPerPeriod = 2
+        });
         var sequence = new RemoteSupportV3InputSequence();
         var flow = attempt.Attachment.Flow;
         var acknowledgement = new byte[sizeof(long) + 1];
@@ -189,8 +197,8 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                 var size = await received.ConfigureAwait(false);
                 if (size == 0) return;
                 using var permit = rate.AttemptAcquire();
-                if (!permit.IsAcquired || size != packet.Length ||
-                    !RemoteSupportV3ControlProtocol.TryRead(packet, out var input) || !sequence.TryAdvance(input))
+                if (!permit.IsAcquired ||
+                    !RemoteSupportPaste.Read(packet.AsSpan(0, size), clock.GetUtcNow(), out var input) || !sequence.TryAdvance(input))
                 {
                     discarded++;
                     throw new RemoteSupportV3InputRejectedException("input_relay_rejected");
@@ -219,10 +227,28 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
                     }
                 }
 
+                var pasting = input.Kind == RemoteSupportV3InputKind.Paste;
+                if (pasting)
+                {
+                    using var lease = pasteRate.AttemptAcquire();
+                    if (!attempt.Paste || !lease.IsAcquired ||
+                        !await CanPasteAsync(view, login, exchange.Token) ||
+                        !await IsAuthorizedAsync(view, login, exchange.Token) ||
+                        !await runtime.HasControlGrantAsync(view, attempt, login.Operator, exchange.Token) ||
+                        !flow.AllowsInput(input) || !RemoteSupportPaste.Read(packet.AsSpan(0, size), clock.GetUtcNow(), out _))
+                        throw new RemoteSupportV3InputRejectedException("input_revoked");
+                }
+
                 var realInput = input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp;
                 if (realInput) accepted++;
                 var sentAt = clock.GetTimestamp();
-                var outcome = await agent.SendAsync(packet, input.Sequence, realInput, exchange.Token).ConfigureAwait(false);
+                var outcome = await agent.SendAsync(packet.AsMemory(0, size), input.Sequence, realInput, exchange.Token).ConfigureAwait(false);
+                if (pasting)
+                {
+                    CryptographicOperations.ZeroMemory(packet.AsSpan(0, size));
+                    logger.LogInformation("Inbound paste {Outcome} for session {SessionId}, controller {ControllerId}, mode {Mode}.",
+                        outcome, view.Session.Key.RemoteSupportSessionId, attempt.Id, Mode(view));
+                }
                 if (input.Kind == RemoteSupportV3InputKind.Pause)
                 {
                     resumeAfter = flow.LastRenderedSequence;
@@ -281,6 +307,12 @@ internal sealed class RemoteSupportV3ControlRelay(RemoteSupportV3Runtime runtime
         }
         finally { await active.CancelAsync().ConfigureAwait(false); }
     }
+
+    private static RemoteSupportV3AccessMode Mode(RemoteSupportV3LocalView view) =>
+        view.Session.ManagedDesktopEnrollmentId.HasValue ? RemoteSupportV3AccessMode.ManagedDesktop : RemoteSupportV3AccessMode.Attended;
+
+    private Task<bool> CanPasteAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken ct) =>
+        admission.ExtensionAsync(login, view.Edge, Mode(view), NetRatelPermissions.RemoteSupportPaste, ct);
 
     private async Task<bool> IsAuthorizedAsync(RemoteSupportV3LocalView view, RemoteSupportV3Login login, CancellationToken ct) =>
         view.HasCurrentManagedTarget() &&

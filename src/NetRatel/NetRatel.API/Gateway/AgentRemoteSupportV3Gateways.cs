@@ -85,7 +85,8 @@ internal sealed class AgentRemoteSupportV3ControlGatewayService(RemoteSupportV3R
     {
         using var edge = runtime.RegisterAgent(client, agent, lease.Token,
             input.Current.Hello.ForegroundInput, input.Current.Hello.AdaptiveCapture, input.Current.Hello.ManagedDesktop,
-            input.Current.Hello.BrowserRdp, input.Current.Hello.RdpCertificateSha256) ??
+            input.Current.Hello.BrowserRdp, input.Current.Hello.RdpCertificateSha256, input.Current.Hello.PasteVersion == 1,
+            input.Current.Hello.VoiceVersion == 1, input.Current.Hello.MicrophoneVersion == 1) ??
             throw new RpcException(new(StatusCode.ResourceExhausted, "Remote Support control admission is unavailable."));
 
         logger.LogDebug("Remote Support V3 registered control connection {ConnectionId}, epoch {ConnectionEpoch}.",

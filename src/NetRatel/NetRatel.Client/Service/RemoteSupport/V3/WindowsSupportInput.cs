@@ -10,7 +10,7 @@ using NetRatel.Shared.Contracts.RemoteSupport;
 namespace NetRatel.Client.Service.RemoteSupport.V3;
 
 [SupportedOSPlatform("windows")]
-internal sealed class WindowsSupportInput(WindowsSupportCapture capture) : IDisposable
+internal sealed partial class WindowsSupportInput(WindowsSupportCapture capture) : IDisposable
 {
     private readonly HashSet<ushort> _keys = [];
     private readonly HashSet<ushort> _buttons = [];

@@ -57,7 +57,7 @@ internal sealed partial class RemoteSupportV3Client
 
         var remaining = (int)(timeout - Stopwatch.GetElapsedTime(offered)).TotalSeconds;
         if (remaining <= 0) return;
-        await pipe.WriteAsync(new[] { (byte)remaining }, consent.Token).ConfigureAwait(false);
+        await pipe.WriteAsync(new[] { (byte)(remaining | (offer.Paste ? 0x80 : 0)) }, consent.Token).ConfigureAwait(false);
         var reply = new byte[1];
         await pipe.ReadExactlyAsync(reply, consent.Token).ConfigureAwait(false);
         var decision = (LocalViewReply)reply[0];
@@ -69,7 +69,7 @@ internal sealed partial class RemoteSupportV3Client
         using var channel = GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions
         {
             MaxSendMessageSize = 1024,
-            MaxReceiveMessageSize = 1024
+            MaxReceiveMessageSize = RemoteSupportPaste.MaximumPacketBytes + 32
         });
         var input = new AgentRemoteSupportV3InputGateway.AgentRemoteSupportV3InputGatewayClient(channel);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -143,7 +143,8 @@ internal sealed partial class RemoteSupportV3Client
                 exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
                 phase = "sequence_and_display_check";
                 var packet = stream.ResponseStream.Current.Input.Memory;
-                if (!RemoteSupportV3ControlProtocol.TryRead(packet.Span, out var input) ||
+                if (!RemoteSupportPaste.Read(packet.Span, DateTimeOffset.UtcNow, out var input) ||
+                    input.Kind == RemoteSupportV3InputKind.Paste && (!offer.Paste || !offer.InputResults) ||
                     !sequence.TryAdvance(input))
                 {
                     discarded++;
@@ -152,7 +153,7 @@ internal sealed partial class RemoteSupportV3Client
 
                 var realInput = input.Kind is >= RemoteSupportV3InputKind.Move and <= RemoteSupportV3InputKind.KeyUp;
                 if (realInput) attempted++;
-                if (input.Kind == RemoteSupportV3InputKind.Activate || Stopwatch.GetElapsedTime(verifiedAt) >= TimeSpan.FromMilliseconds(500))
+                if (input.Kind is RemoteSupportV3InputKind.Activate or RemoteSupportV3InputKind.Paste || Stopwatch.GetElapsedTime(verifiedAt) >= TimeSpan.FromMilliseconds(500))
                 {
                     phase = "logon_check";
                     using var targetToken = _targets.OpenMatchingToken(target, out _);
@@ -182,7 +183,9 @@ internal sealed partial class RemoteSupportV3Client
                     _ = await stream.ResponseStream.MoveNext(exchange.Token).ConfigureAwait(false);
                     return;
                 }
-                if (realInput ? outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp)
+                if (input.Kind == RemoteSupportV3InputKind.Paste ?
+                    outcome is < RemoteSupportV3InputOutcome.ClipboardRefused or > RemoteSupportV3InputOutcome.ChordUncertain :
+                    realInput ? outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp)
                     : outcome != RemoteSupportV3InputOutcome.Lifecycle)
                     throw new IOException("The interactive desktop did not acknowledge remote input.");
                 if (outcome == RemoteSupportV3InputOutcome.Injected) injected++;
@@ -297,6 +300,7 @@ internal sealed partial class RemoteSupportV3Client
             lock (_inputGate)
             {
                 _mediaEpoch = 0;
+                _ = _voice?.Stop.CancelAsync();
                 return _input?.CancelAsync() ?? Task.CompletedTask;
             }
         }

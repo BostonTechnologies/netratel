@@ -85,6 +85,9 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
     public Task<RemoteSupportV3ViewerTicket> IssueTicketAsync(int tenant, Guid agent, Guid session, Guid instance, CancellationToken ct) =>
         IssueSessionTicketAsync(tenant, agent, session, instance, "viewer-ticket", ct);
 
+    public Task<RemoteSupportV3ViewerTicket> IssueVoiceTicketAsync(int tenant, Guid agent, Guid session, Guid instance, CancellationToken ct) =>
+        IssueSessionTicketAsync(tenant, agent, session, instance, "control-ticket?voice=1", ct);
+
     public Task<RemoteSupportV3ViewerTicket> IssueControlTicketAsync(int tenant, Guid agent, Guid session, Guid instance, CancellationToken ct) =>
         IssueSessionTicketAsync(tenant, agent, session, instance, "control-ticket", ct);
 

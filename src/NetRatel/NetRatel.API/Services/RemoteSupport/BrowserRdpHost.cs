@@ -14,6 +14,10 @@ internal sealed class BrowserRdpHost(IConfiguration config, IServiceScopeFactory
 {
     internal const int Port = 4822;
     private volatile bool _ready;
+    private volatile bool _audioInput;
+    private volatile bool _clipboardInput;
+    internal bool PasteReady => _ready && _clipboardInput;
+    internal bool MicrophoneReady => _ready && _audioInput;
     internal bool Ready => _ready;
     internal bool Enabled { get; } = config.GetValue<bool>("RemoteSupport:ManagedWindowsSignIn:BrowserEnabled");
 
@@ -51,7 +55,13 @@ internal sealed class BrowserRdpHost(IConfiguration config, IServiceScopeFactory
             {
                 deadline.CancelAfter(TimeSpan.FromSeconds(4));
                 await probe.ConnectAsync(IPAddress.Loopback, Port, deadline.Token);
-                await GuacamoleSession.SelectAsync(probe.GetStream(), deadline.Token);
+                var (_, args) = await GuacamoleSession.SelectAsync(probe.GetStream(), deadline.Token);
+                var inputBuild = File.Exists("/usr/lib/netratel-rdp-input-v1");
+                _clipboardInput = inputBuild && args.Contains("disable-copy") && args.Contains("disable-paste");
+                _audioInput = inputBuild && args.Contains("enable-audio-input") && args.Contains("disable-audio") &&
+                    (File.Exists("/usr/lib/x86_64-linux-gnu/freerdp3/libguacai-client.so") ||
+                     File.Exists("/usr/lib/aarch64-linux-gnu/freerdp3/libguacai-client.so"));
+                if (!_audioInput) log.LogWarning("Windows microphone unavailable. Check the RDP input plugin and provider build.");
             }
             probe.Close();
             if (process.HasExited) return;

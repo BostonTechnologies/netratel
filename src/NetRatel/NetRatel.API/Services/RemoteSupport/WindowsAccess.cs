@@ -85,6 +85,13 @@ internal sealed class WindowsAccess(RemoteSupportV3Admission admission, RemoteSu
         catch (SecretProviderException) { return new(null, [], ProfilesUnavailable: true) { RequireSaved = policy.RequireSavedCredential }; }
     }
 
+    public async Task<bool> MicrophoneAsync(RemoteSupportV3Login login, RemoteSupportV3ControlEdge edge, CancellationToken ct) =>
+        provider?.MicrophoneReady == true && await admission.ExtensionAsync(login, edge,
+            RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.ManagedMicrophone, ct);
+
+    public async Task<bool> PasteAsync(RemoteSupportV3Login login, RemoteSupportV3ControlEdge edge, CancellationToken ct) =>
+        provider?.PasteReady == true && await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.RemoteSupportPaste, ct);
+
     public async Task<bool> CurrentAsync(RemoteSupportSessionRecord row, RemoteSupportV3Login login,
         RemoteSupportV3ControlEdge edge, bool starting, CancellationToken ct) =>
         await FailureAsync(row, login, edge, starting, ct) is null;

@@ -1,0 +1,85 @@
+--- a/src/protocols/rdp/channels/audio-input/audio-input.c
++++ b/src/protocols/rdp/channels/audio-input/audio-input.c
+@@ -63,4 +63,5 @@
+         int* rate, int* channels, int* bps) {
+
++    errno = 0;
+     int parsed_rate = -1;
+     int parsed_channels = 1;
+@@ -170,6 +171,12 @@
+
+     /* Write blob to audio stream, buffering if necessary */
++    if (length != 640)
++        return 1;
+     guac_rdp_audio_buffer_write(rdp_client->audio_input, data, length);
+
++    /* Flow control only. This never confirms delivery to a Windows app. */
++    guac_protocol_send_ack(user->socket, stream, "PCM", GUAC_PROTOCOL_STATUS_SUCCESS);
++    guac_socket_flush(user->socket);
++
+     return 0;
+
+@@ -178,5 +185,19 @@
+ int guac_rdp_audio_end_handler(guac_user* user, guac_stream* stream) {
+
+-    /* Ignore - the AUDIO_INPUT channel will simply not receive anything */
++    /* Discard all queued speech on local stop. Keep the remote application
++     * channel open for a new, independently authorized input stream. */
++    guac_rdp_client* rdp = (guac_rdp_client*) user->client->data;
++    guac_rdp_audio_buffer* buffer = rdp->audio_input;
++    pthread_mutex_lock(&buffer->lock);
++    if (buffer->stream == stream && buffer->user == user) {
++        buffer->user = NULL;
++        buffer->stream = NULL;
++        buffer->total_bytes_received = buffer->total_bytes_sent = 0;
++        if (buffer->packet != NULL)
++            memset(buffer->packet, 0, buffer->packet_buffer_size);
++        buffer->bytes_written = 0;
++        pthread_cond_broadcast(&buffer->modified);
++    }
++    pthread_mutex_unlock(&buffer->lock);
+     return 0;
+
+--- a/src/protocols/rdp/channels/audio-input/audio-buffer.c
++++ b/src/protocols/rdp/channels/audio-input/audio-buffer.c
+@@ -587,6 +587,7 @@
+     pthread_mutex_lock(&(audio_buffer->lock));
+
+-    /* Ignore if stream is already closed */
+-    if (audio_buffer->stream == NULL) {
++    /* The app may have opened AUDIN before the browser attached, or
++     * closed it after a local mute. Always release the channel buffer. */
++    if (audio_buffer->stream == NULL && audio_buffer->packet == NULL) {
+         pthread_mutex_unlock(&(audio_buffer->lock));
+         return;
+@@ -615,4 +616,5 @@
+     /* Free packet (if any) */
+     guac_mem_free(audio_buffer->packet);
++    audio_buffer->packet = NULL;
+
+     pthread_cond_broadcast(&(audio_buffer->modified));
+--- a/src/protocols/rdp/plugins/guacai/guacai-messages.c
++++ b/src/protocols/rdp/plugins/guacai/guacai-messages.c
+@@ -309,5 +309,6 @@
+
+         /* Ignore anything but WAVE_FORMAT_PCM */
+-        if (format.tag != GUAC_RDP_WAVE_FORMAT_PCM)
++        if (format.tag != GUAC_RDP_WAVE_FORMAT_PCM || format.channels != 1
++                || format.rate != 16000 || format.bps != 16)
+             continue;
+
+@@ -368,4 +369,14 @@
+     Stream_Read_UINT32(stream, initial_format); /* InitialFormat */
+
++    /* Only the exact negotiated mono format. Cap a single packet at 100 ms. */
++    if (initial_format != 0 || packet_frames == 0 || packet_frames > 1600 ||
++            audio_buffer->out_format.rate != 16000 || audio_buffer->out_format.channels != 1 ||
++            audio_buffer->out_format.bps != 2) {
++        pthread_mutex_lock(&(rdp_client->message_lock));
++        guac_rdp_ai_send_open_reply(channel, 1);
++        pthread_mutex_unlock(&(rdp_client->message_lock));
++        return;
++    }
++
+     guac_client_log(client, GUAC_LOG_DEBUG, "RDP server is accepting audio "
+             "input as %i-channel, %i Hz PCM audio at %i bytes/sample.",

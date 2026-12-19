@@ -215,6 +215,10 @@ public sealed class RemoteSupportV3ViewerBrowserTests(ClientsManagementBrowserFi
         await page.RouteAsync("https://viewer.example/**", route => new Uri(route.Request.Url).AbsolutePath switch
         {
             "/viewer.js" => route.FulfillAsync(new() { ContentType = "text/javascript", Body = script }),
+            "/desktop-voice.js" => route.FulfillAsync(new() { ContentType = "text/javascript",
+                Path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../NetRatel.Web/wwwroot/js/desktop-voice.js")) }),
+            "/desktop-paste.js" => route.FulfillAsync(new() { ContentType = "text/javascript",
+                Path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../NetRatel.Web/wwwroot/js/desktop-paste.js")) }),
             "/desktop-layout.js" => route.FulfillAsync(new() { ContentType = "text/javascript",
                 Path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../NetRatel.Web/wwwroot/js/desktop-layout.js")) }),
             "/remote-support-v3-input.js" => route.FulfillAsync(new() { ContentType = "text/javascript", Body = input }),

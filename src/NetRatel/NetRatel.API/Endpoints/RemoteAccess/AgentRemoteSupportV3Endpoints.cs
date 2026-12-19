@@ -49,8 +49,8 @@ internal static class AgentRemoteSupportV3Endpoints
         group.MapGet("/sessions/{sessionId:guid}/events", WatchAsync);
         group.MapPost("/sessions/{sessionId:guid}/viewer-ticket", IssueViewerTicketAsync);
         group.MapPost("/sessions/{sessionId:guid}/control-ticket", IssueControlTicketAsync)
-            .WithSummary("Get an attended control ticket")
-            .WithDescription("An authenticated human operator with remote-support.access and remote-support.control requests a one-use ticket for their active viewer on this tenant and Client. The ticket opens the control consent channel. Windows must approve control separately before any input can be sent.")
+            .WithSummary("Get a control or voice ticket")
+            .WithDescription("Requests a single-use ticket for the authenticated operator’s current viewer on this tenant and Client. Control requires the applicable input permission and policy. With voice=1, only an explicit remote-support.attended-voice grant can open the separate call invitation. Each attended action requires Windows consent.")
             .Produces<RemoteSupportV3ViewerTicket>()
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound)
@@ -117,6 +117,15 @@ internal static class AgentRemoteSupportV3Endpoints
             ManagedDesktopControlAuthorized = canControl,
             CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login),
             CanSignInToWindows = windows.Blocker is null,
+            AttendedVoice = blocker is null && edge is not null && await admission.ExtensionAsync(login, edge,
+                RemoteSupportV3AccessMode.Attended, NetRatelPermissions.RemoteSupportVoice, ct),
+            AttendedPaste = blocker is null && edge is { AttendedInput: true } &&
+                await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.Attended, NetRatelPermissions.RemoteSupportPaste, ct) &&
+                await admission.IsControlAuthorizedAsync(login, client, ct),
+            ManagedDesktopPaste = canControl == true && edge is not null &&
+                await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedDesktop, NetRatelPermissions.RemoteSupportPaste, ct),
+            WindowsMicrophone = windows.Blocker is null && edge is not null && await access.MicrophoneAsync(login, edge, ct),
+            WindowsPaste = windows.Blocker is null && edge is not null && await access.PasteAsync(login, edge, ct),
             WindowsCredentials = windows.Credentials,
             WindowsCredentialReviews = windows.Reviews,
             WindowsProfilesDenied = windows.ProfilesDenied,
@@ -338,7 +347,8 @@ internal static class AgentRemoteSupportV3Endpoints
     }
 
     private static async Task<IResult> IssueControlTicketAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
-        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
+        [FromQuery(Name = "voice")] string? voiceMode, RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime,
+        CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         var client = new ClientKey(tenantId, agentId);
@@ -354,6 +364,13 @@ internal static class AgentRemoteSupportV3Endpoints
             instance != view.ViewerInstance ||
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
             return Results.NotFound();
+
+        if (voiceMode == "1")
+        {
+            if (!await RemoteSupportVoiceRelay.AuthorizedAsync(admission, login, view, ct)) return Results.Forbid();
+            return view.VoiceTicket(login.Operator, instance) is { } voice ? Results.Ok(voice) :
+                Failure("voice_unavailable", StatusCodes.Status409Conflict);
+        }
 
         if (await GetControlPolicyBlockerAsync(view.Session, client, admission, login, ct).ConfigureAwait(false) is { } policy)
             return Failure(policy, StatusCodes.Status403Forbidden);
@@ -375,6 +392,17 @@ internal static class AgentRemoteSupportV3Endpoints
             return;
         }
         var view = runtime.FindView(new(tenantId, agentId, sessionId));
+        if (http.Request.Query["voice"] == "1")
+        {
+            if (view is null || !await RemoteSupportVoiceRelay.AuthorizedAsync(admission, login, view, ct))
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            using var voice = await http.WebSockets.AcceptWebSocketAsync();
+            await http.RequestServices.GetRequiredService<RemoteSupportVoiceRelay>().RunAsync(voice, view, login, ct);
+            return;
+        }
         if (view?.Session.Operator != login.Operator || !view.Edge.AttendedInput || !view.HasCurrentManagedTarget() ||
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
         {
@@ -388,7 +416,7 @@ internal static class AgentRemoteSupportV3Endpoints
         }
 
         using var socket = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
-        await relay.RunAsync(socket, view, login, http.Request.Query["inputResults"] == "1", ct).ConfigureAwait(false);
+        await relay.RunAsync(socket, view, login, http.Request.Query["inputResults"] == "1", ct, http.Request.Query["paste"] == "1").ConfigureAwait(false);
     }
 
     private static async Task<IResult> StopAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,

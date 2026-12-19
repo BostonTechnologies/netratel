@@ -30,6 +30,36 @@ public sealed class EffectiveAccessServiceTests
         NetRatelPermissionCatalog.ById[NetRatelPermissions.ArtifactPublication].Scopes.Should().Be(PermissionScope.Instance);
     }
 
+    [Theory]
+    [InlineData(NetRatelPermissions.RemoteSupportPaste)]
+    [InlineData(NetRatelPermissions.RemoteSupportVoice)]
+    [InlineData(NetRatelPermissions.ManagedMicrophone)]
+    public async Task Desktop_extensions_need_a_live_explicit_tenant_grant_even_for_an_admin(string permission)
+    {
+        await using var db = CreateDb();
+        var client = Guid.NewGuid();
+        var ct = TestContext.Current.CancellationToken;
+        var user = Principal("principal-a");
+        var access = new EffectiveAccessService(db, Configuration());
+        db.Users.Add(new LocalUser { Id = "admin", PrincipalId = "principal-a", IsEnabled = true, IsInstanceAdministrator = true });
+        var role = Role("Support specialist", permission);
+        db.AccessRoles.Add(role);
+        await db.SaveChangesAsync(ct);
+        Assert.False(await access.HasExplicitClientGrantAsync(user, permission, 7, client, ct));
+        db.PrincipalRoleAssignments.Add(new() { PrincipalId = "principal-a", RoleId = role.Id, TenantId = 7 });
+        await db.SaveChangesAsync(ct);
+        Assert.True(await access.HasExplicitClientGrantAsync(user, permission, 7, client, ct));
+        Assert.False(await access.HasExplicitClientGrantAsync(user, permission, 8, client, ct));
+        role.ResourceScopeJson = AccessResourceScopeStorage.Write(new(new(AccessResourceMode.Selected, [client])));
+        await db.SaveChangesAsync(ct);
+        Assert.True(await access.HasExplicitClientGrantAsync(user, permission, 7, client, ct));
+        Assert.False(await access.HasExplicitClientGrantAsync(user, permission, 7, Guid.NewGuid(), ct));
+        Assert.False(await access.HasExplicitClientGrantAsync(CredentialPrincipal("credential-a"), permission, 7, client, ct));
+        db.PrincipalRoleAssignments.Remove(db.PrincipalRoleAssignments.Single());
+        await db.SaveChangesAsync(ct);
+        Assert.False(await access.HasExplicitClientGrantAsync(user, permission, 7, client, ct));
+    }
+
     [Fact]
     public async Task Local_administrator_projects_all_registered_permissions_without_assignments_and_loses_authority_when_disabled()
     {

@@ -31,7 +31,8 @@ internal sealed partial class RemoteSupportV3Runtime
                 ConsentTimeoutSeconds = (uint)remaining.TotalSeconds,
                 AttachGrant = attempt.AgentGrant(),
                 ManagedDesktopEnrollmentId = view.Session.ManagedDesktopEnrollmentId?.ToString("D") ?? string.Empty,
-                InputResults = true
+                InputResults = true,
+                Paste = attempt.Paste
             }
         });
     }
@@ -163,6 +164,7 @@ internal sealed class RemoteSupportV3ControlAttempt : IDisposable
     public RemoteSupportV3ViewerAttachment Attachment { get; }
     public CancellationToken Token { get; }
     public RemoteSupportV3InputOutcome Refusal { get; set; }
+    public bool Paste { get; set; }
     public TaskCompletionSource<RemoteSupportV3AgentInputConnection?> Connection { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -239,7 +241,9 @@ internal sealed class RemoteSupportV3AgentInputConnection(
         if (reply.DesktopRefusedInput) throw new RemoteSupportV3InputRefusedException(RemoteSupportV3InputOutcome.NativeRefused);
         if (reply.Result is not { } result) return RemoteSupportV3InputOutcome.Unspecified;
         if (IsTerminal(result.Outcome)) throw new RemoteSupportV3InputRefusedException(result.Outcome);
-        if (actualInput ? result.Outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp)
+        if (packet.Span[RemoteSupportV3ControlProtocol.EventBytes - 1] == (byte)RemoteSupportV3InputKind.Paste ?
+            result.Outcome is < RemoteSupportV3InputOutcome.ClipboardRefused or > RemoteSupportV3InputOutcome.ChordUncertain :
+            actualInput ? result.Outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp)
             : result.Outcome != RemoteSupportV3InputOutcome.Lifecycle)
             throw new IOException("The Client reply does not match the current input event.");
         return result.Outcome;

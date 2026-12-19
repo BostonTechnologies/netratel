@@ -28,6 +28,23 @@ internal static class WindowsSupportRdpHost
     private const string ListenerKey = TerminalServerKey + @"\WinStations\RDP-Tcp";
 
     [SupportedOSPlatform("windows")]
+    internal static bool RecordingAllowed()
+    {
+        try
+        {
+            using var policy = Registry.LocalMachine.OpenSubKey(PolicyKey);
+            using var listener = Registry.LocalMachine.OpenSubKey(ListenerKey);
+            // Unknown domain or per-user policy is still enforced by Windows at AUDIN open.
+            return policy?.GetValue("fDisableAudioCapture") is null or 0 &&
+                listener?.GetValue("fDisableAudioCapture") is null or 0;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
     public static string Probe()
     {
         try

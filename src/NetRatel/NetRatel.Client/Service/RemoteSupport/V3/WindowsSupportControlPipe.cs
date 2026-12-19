@@ -18,12 +18,25 @@ internal sealed class WindowsSupportControlIndicator
 {
     private readonly object _gate = new();
     private CancellationTokenSource? _input;
+    private bool _voicePrompt;
+
+    // A remote mouse click or keystroke must never accept an invitation.
+    public void VoicePrompt(bool visible)
+    {
+        lock (_gate)
+        {
+            _voicePrompt = visible;
+            if (visible) Stop();
+        }
+    }
+
     private bool _active;
     private int _localPriorityReady;
     private RemoteSupportV3InputOutcome _stopReason;
     private Func<bool>? _postInput;
     private PendingInput? _pending;
 
+    public nint Window { get; set; }
     public bool LocalPriorityReady => Volatile.Read(ref _localPriorityReady) != 0;
     public void MarkLocalPriorityReady() => Volatile.Write(ref _localPriorityReady, 1);
     public RemoteSupportV3InputOutcome StopReason { get { lock (_gate) return _stopReason; } }
@@ -44,6 +57,7 @@ internal sealed class WindowsSupportControlIndicator
         {
             _input = input;
             _stopReason = RemoteSupportV3InputOutcome.Unspecified;
+            if (_voicePrompt) Stop();
         }
     }
 
@@ -97,11 +111,16 @@ internal sealed class WindowsSupportControlIndicator
 
     public void Dispatch()
     {
+        lock (_gate) DispatchWhileAuthorized();
+    }
+
+    private void DispatchWhileAuthorized()
+    {
         var pending = Interlocked.Exchange(ref _pending, null);
         if (pending is null) return;
         // CancelAsync marks the grant immediately. Its linked exchange token
         // can be updated later by a cancellation callback on another thread.
-        if (pending.Token.IsCancellationRequested || State == WindowsSupportControlState.ViewOnly)
+        if (_voicePrompt || pending.Token.IsCancellationRequested || State == WindowsSupportControlState.ViewOnly)
         {
             pending.Completion.TrySetCanceled(pending.Token);
             return;
@@ -152,6 +171,8 @@ internal static class WindowsSupportControlPipe
     {
         var seconds = new byte[1];
         await pipe.ReadExactlyAsync(seconds, ct).ConfigureAwait(false);
+        var paste = (seconds[0] & 0x80) != 0;
+        seconds[0] &= 0x7f;
         if (seconds[0] is 0 or > 30 || !indicator.LocalPriorityReady || !WindowsSupportCapture.IsDefaultInputDesktop())
         {
             var refusal = !indicator.LocalPriorityReady ? LocalViewReply.LocalPriorityUnavailable :
@@ -168,7 +189,7 @@ internal static class WindowsSupportControlPipe
         var prompt = request.IsManagedDesktop
             ? Task.FromResult(LocalViewReply.ManagedAllowed)
             : WindowsSupportUi.AskAsync(request with { ConsentTimeoutSeconds = seconds[0] },
-                Stopwatch.GetTimestamp(), consent.Token, control: true);
+                Stopwatch.GetTimestamp(), consent.Token, control: true, paste: paste);
         try
         {
             if (await Task.WhenAny(prompt, read).ConfigureAwait(false) != prompt)
@@ -206,7 +227,20 @@ internal static class WindowsSupportControlPipe
 
                     using var exchange = CancellationTokenSource.CreateLinkedTokenSource(input.Token);
                     exchange.CancelAfter(RemoteSupportV3ControlProtocol.InputTimeout);
-                    outcome = await indicator.ApplyAsync(() =>
+                    if (current.Kind == RemoteSupportV3InputKind.Paste)
+                    {
+                        if (!paste || indicator.State != WindowsSupportControlState.Active)
+                            throw new IOException("Clipboard is not approved.");
+                        var body = new byte[sizeof(long) + current.X];
+                        try
+                        {
+                            await pipe.ReadExactlyAsync(body, exchange.Token).ConfigureAwait(false);
+                            outcome = await native.PasteAsync(current, body, indicator, exchange.Token).ConfigureAwait(false);
+                        }
+                        finally { Array.Clear(body); }
+                    }
+                    else
+                        outcome = await indicator.ApplyAsync(() =>
                     {
                         var result = native.Apply(current);
                         if (result == RemoteSupportV3InputOutcome.Lifecycle)
@@ -216,7 +250,9 @@ internal static class WindowsSupportControlPipe
                         }
                         return result;
                     }, exchange.Token).ConfigureAwait(false);
-                    if (outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp or RemoteSupportV3InputOutcome.Lifecycle))
+                    if (outcome is not (RemoteSupportV3InputOutcome.Injected or RemoteSupportV3InputOutcome.NoOp or RemoteSupportV3InputOutcome.Lifecycle
+                        or RemoteSupportV3InputOutcome.ClipboardRefused or RemoteSupportV3InputOutcome.ClipboardWritten
+                        or RemoteSupportV3InputOutcome.ChordSent or RemoteSupportV3InputOutcome.ChordUncertain))
                         break;
                     reply[0] = (byte)outcome;
                     await pipe.WriteAsync(reply, exchange.Token).ConfigureAwait(false);

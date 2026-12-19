@@ -276,3 +276,8 @@ public interface IRemoteSupportV3LifecycleStore
 public sealed record RemoteSupportV3Commit(
     RemoteSupportV3Session Before, RemoteSupportV3Session After, Guid RequestId,
     string? AuditEvent, string ActorKind, string ActorId, DateTimeOffset? ApplyBeforeUtc = null);
+
+// Only signaling crosses the shard boundary. Process loss discards the call.
+public sealed record RemoteSupportVoiceChange(RemoteSupportSessionKey Session, Guid RequestId, Guid Owner,
+    long Epoch, RemoteSupportV3Operator Operator, RemoteSupportV3Agent Agent, RemoteSupportV3Target Target,
+    Guid Generation, VoiceSignal? Signal) : RemoteSupportV3Change(Session, RequestId);

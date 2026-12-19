@@ -30,6 +30,8 @@ internal static class GuacamoleSession
         public string? Domain { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
+        public bool Paste { get; set; }
+        public bool Microphone { get; set; }
 
         public RemoteSupportV3Quality Quality { get; set; }
 
@@ -93,12 +95,17 @@ internal static class GuacamoleSession
         return (reader, args[1..]);
     }
 
-    internal static async Task<StreamReader> ConnectAsync(Stream stream, int port, string pin, Login login, CancellationToken ct, Action? submitting = null)
+    internal static async Task<StreamReader> ConnectAsync(Stream stream, int port, string pin, Login login, CancellationToken ct, Action? submitting = null, WindowsDesktopStreams? extensions = null)
     {
         login.Validate();
         login.ApplyDisplaySettings();
         if (pin.Length != 64 || !pin.All(char.IsAsciiHexDigit)) throw new InvalidDataException("Missing RDP certificate.");
         var (reader, args) = await SelectAsync(stream, ct);
+        if (extensions is not null)
+        {
+            extensions.Paste &= args.Contains("disable-paste") && args.Contains("disable-copy");
+            extensions.Microphone &= args.Contains("enable-audio-input") && args.Contains("disable-audio");
+        }
         var width = login.Width.ToString(CultureInfo.InvariantCulture);
         var height = login.Height.ToString(CultureInfo.InvariantCulture);
         string Setting(string key) => key switch
@@ -118,6 +125,8 @@ internal static class GuacamoleSession
             "disable-gfx" when login.Quality == RemoteSupportV3Quality.LowBandwidth => "true",
             "force-lossless" when login.Quality == RemoteSupportV3Quality.HighClarity => "true",
             "timeout" => "15",
+            "enable-audio-input" => extensions?.Microphone == true ? "true" : "false",
+            "disable-paste" when extensions?.Paste == true => "false",
             "disable-audio" or "disable-upload" or "disable-download" or "disable-copy" or "disable-paste" => "true",
             _ => ""
         };
@@ -140,12 +149,19 @@ internal static class GuacamoleSession
         return reader;
     }
 
-    internal static async Task<string> DisplayAsync(StreamReader reader, WebSocket socket, Func<Task> connected, CancellationToken ct)
+    internal static async Task<string> DisplayAsync(StreamReader reader, WebSocket socket, Func<Task> connected, CancellationToken ct, WindowsDesktopStreams extensions)
     {
         var displayed = false;
         while (true)
         {
             var fields = await InstructionAsync(reader, ct);
+            if (fields[0] == "ack")
+            {
+                if (extensions.ProviderAck(fields) is not { } state) continue;
+                await socket.SendAsync(Encoding.UTF8.GetBytes(Encode(state)), WebSocketMessageType.Text, true, ct);
+                continue;
+            }
+            extensions.TrackDisplay(fields);
             switch (fields[0])
             {
                 case "error": return Failure(fields);
@@ -156,6 +172,7 @@ internal static class GuacamoleSession
                 case "img" or "png" or "jpeg" or "rect" or "copy" or "cfill" when !displayed && IsDesktopUpdate(fields):
                     await connected();
                     displayed = true;
+                    extensions.Displayed();
                     break;
             }
             await socket.SendAsync(Encoding.UTF8.GetBytes(Encode(fields)), WebSocketMessageType.Text, true, ct);
@@ -186,9 +203,9 @@ internal static class GuacamoleSession
         _ => "provider_failure"
     };
 
-    internal static async Task InputAsync(WebSocket socket, Stream stream, CancellationToken ct)
+    internal static async Task InputAsync(WebSocket socket, Stream stream, CancellationToken ct, WindowsDesktopStreams extensions)
     {
-        var buffer = new byte[512];
+        var buffer = new byte[RemoteSupportPaste.MaximumBytes + 17];
         // guacd expects application traffic within 15 seconds. Browser timers
         // may be suspended. Keep one socket read and one provider writer, both
         // governed by browser, Client and authorization cancellation.
@@ -198,7 +215,7 @@ internal static class GuacamoleSession
         var sent = false;
         while (!ct.IsCancellationRequested)
         {
-            var receive = ReceiveAsync(socket, buffer, ct);
+            var receive = ReceiveInputAsync(socket, buffer, ct);
             while (await Task.WhenAny(tick, receive) == tick)
             {
                 if (!await tick) return;
@@ -206,17 +223,38 @@ internal static class GuacamoleSession
                 sent = false;
                 tick = timer.WaitForNextTickAsync(ct).AsTask();
             }
-            var length = await receive;
+            var (length, type) = await receive;
+            if (type == WebSocketMessageType.Binary)
+            {
+                try { await extensions.BinaryAsync(buffer.AsMemory(0, length), stream, ct); }
+                finally { CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length)); }
+                sent = true;
+                continue;
+            }
+            if (length > 512) throw new InvalidDataException();
             var values = JsonSerializer.Deserialize<long[]>(buffer.AsSpan(0, length));
+            if (values is [6, >= 0 and <= 2, > 0 and <= int.MaxValue] && extensions.Microphone)
+            {
+                await extensions.MicrophoneAsync((int)values[1], (int)values[2], stream, ct);
+                continue;
+            }
+            if (values is [5, > 0] && extensions.Paste)
+            {
+                await extensions.CommitAsync(values[1], stream, ct);
+                continue;
+            }
+            if (values is [2, _, 1] or [3, _, _, > 0]) extensions.CancelInsertion();
             var opcode = values switch
             {
                 [0] => "nop",
                 [1, >= 0] => "sync",
                 [2, > 0 and <= uint.MaxValue, 0 or 1] => "key",
                 [3, >= 0 and < 1920, >= 0 and < 1080, >= 0 and <= 31] => "mouse",
-                [4, >= 0 and <= int.MaxValue, 0] => "ack",
+                [4, >= 0 and <= int.MaxValue, 0] when extensions.DisplayAck((int)values[1]) => "ack",
+                [4, >= 0 and <= int.MaxValue, 0] => null,
                 _ => throw new InvalidDataException("Unsupported desktop input.")
             };
+            if (opcode is null) continue;
             var instruction = opcode == "ack" ? Encode("ack", values[1].ToString(CultureInfo.InvariantCulture), "OK", "0") :
                 Encode(values.Skip(1).Select(x => x.ToString(CultureInfo.InvariantCulture)).Prepend(opcode));
             await stream.WriteAsync(Encoding.ASCII.GetBytes(instruction), ct);
@@ -226,13 +264,21 @@ internal static class GuacamoleSession
 
     private static async Task<int> ReceiveAsync(WebSocket socket, byte[] buffer, CancellationToken ct)
     {
+        var (length, type) = await ReceiveInputAsync(socket, buffer, ct);
+        return type == WebSocketMessageType.Text ? length : throw new InvalidDataException();
+    }
+
+    private static async Task<(int, WebSocketMessageType)> ReceiveInputAsync(WebSocket socket, byte[] buffer, CancellationToken ct)
+    {
         var length = 0;
+        using var assembly = CancellationTokenSource.CreateLinkedTokenSource(ct);
         while (length < buffer.Length)
         {
-            var result = await socket.ReceiveAsync(buffer.AsMemory(length), ct);
-            if (result.MessageType != WebSocketMessageType.Text) throw new EndOfStreamException();
+            var result = await socket.ReceiveAsync(buffer.AsMemory(length), assembly.Token);
+            if (length == 0 && !result.EndOfMessage) assembly.CancelAfter(TimeSpan.FromSeconds(3));
+            if (result.MessageType == WebSocketMessageType.Close || result.Count == 0) throw new EndOfStreamException();
             length += result.Count;
-            if (result.EndOfMessage) return length;
+            if (result.EndOfMessage) return (length, result.MessageType);
         }
         throw new InvalidDataException("Desktop input exceeds limit.");
     }

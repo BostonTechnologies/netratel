@@ -49,6 +49,13 @@ public sealed class RemoteSupportV3ClusterAuthorityPostgresTests(PostgreSqlPersi
         var lease = Assert.IsType<RemoteSupportV3Route>((await first.AskAsync(new ChangeRemoteSupportV3(acquire), ct)).Session?.Route);
         var render = acquire with { Action = RemoteSupportV3RelayAction.FirstRender, RequestId = Guid.NewGuid(), Epoch = lease.Epoch };
         Assert.Equal(RemoteSupportV3State.Viewing, (await second.AskAsync(new ChangeRemoteSupportV3(render), ct)).Session?.State);
+        var voice = new RemoteSupportVoiceChange(key, Guid.NewGuid(), owner, lease.Epoch, request.Operator,
+            request.Agent, request.Target, Guid.NewGuid(), null);
+        Assert.Equal(RemoteSupportV3Disposition.Applied,
+            (await third.AskAsync(new ChangeRemoteSupportV3(voice), ct)).Disposition);
+        var accepted = voice with { RequestId = Guid.NewGuid(), Signal = VoiceSignal.Accept };
+        Assert.Equal(RemoteSupportV3Disposition.Applied,
+            (await second.AskAsync(new ChangeRemoteSupportV3(accepted), ct)).Disposition);
         var control = new RequestRemoteSupportV3Control(key, Guid.NewGuid(), owner, lease.Epoch, request.Operator);
         Assert.Equal(RemoteSupportV3Disposition.Applied, (await third.AskAsync(new ChangeRemoteSupportV3(control), ct)).Disposition);
         var approval = new DecideRemoteSupportV3Control(key, Guid.NewGuid(), owner, lease.Epoch, control.RequestId,
@@ -72,6 +79,9 @@ public sealed class RemoteSupportV3ClusterAuthorityPostgresTests(PostgreSqlPersi
         Assert.Equal(RemoteSupportV3State.AwaitingFirstFrame, reopened.State);
         Assert.Equal(lease.Epoch + 1, reopened.RouteEpoch);
         Assert.Null(reopened.Controller);
+        var late = voice with { RequestId = Guid.NewGuid(), Signal = VoiceSignal.Ready };
+        Assert.Equal(RemoteSupportV3Disposition.Rejected,
+            (await third.AskAsync(new ChangeRemoteSupportV3(late), ct)).Disposition);
         Assert.Equal(RemoteSupportV3Disposition.Rejected,
             (await second.AskAsync(new ChangeRemoteSupportV3(approval with { RequestId = Guid.NewGuid() }), ct)).Disposition);
     }

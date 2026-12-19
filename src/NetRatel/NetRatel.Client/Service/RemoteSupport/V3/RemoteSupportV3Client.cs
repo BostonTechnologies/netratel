@@ -122,6 +122,12 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
                         if (!view.Grants.Writer.TryWrite(command.Media))
                             await CancelViewAsync(view, RemoteSupportV3ViewEndReason.MediaTransport).ConfigureAwait(false);
                         break;
+                    case RemoteSupportV3GatewayControl.PayloadOneofCase.VoiceOffer when view?.Id == command.VoiceOffer.SessionId:
+                        view.QueueVoice(command.VoiceOffer);
+                        break;
+                    case RemoteSupportV3GatewayControl.PayloadOneofCase.StopVoice:
+                        view?.StopVoice(command.StopVoice);
+                        break;
                     case RemoteSupportV3GatewayControl.PayloadOneofCase.InputOffer when view?.Id == command.InputOffer.SessionId:
                         view.QueueInput(command.InputOffer);
                         break;
@@ -386,7 +392,9 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         var routes = RunMediaRoutesAsync(view, presence, accessToken, pipe, TargetIsCurrent, viewing.Token);
         var targetWatch = WatchTargetAsync(() => (managedAccount is null || managedAccount.Equals(readManagedDesktopAccount())) &&
             TargetIsCurrent(), viewing.Token);
-        var input = RunControlOffersAsync(view, helper, pipeName, logonSid, target, presence, accessToken, viewing.Token);
+        var input = Task.WhenAll(
+            RunControlOffersAsync(view, helper, pipeName, logonSid, target, presence, accessToken, viewing.Token),
+            RunVoiceOffersAsync(view, helper, pipeName, logonSid, target, presence, accessToken, viewing.Token));
         return await RemoteSupportV3ViewLifetime.CompleteAsync(exited, routes, targetWatch, input,
             () => helper.Process.HasExited ? helper.Process.ExitCode : null, viewing,
             message => log($"{message} session={view.Id} epoch={presence.ConnectionEpoch}.")).ConfigureAwait(false);
@@ -440,6 +448,9 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         ConnectionId = presence.ConnectionId.ToString("D"),
         ConnectionEpoch = presence.ConnectionEpoch,
         ForegroundInput = true,
+        PasteVersion = 1,
+        VoiceVersion = 1,
+        MicrophoneVersion = OperatingSystem.IsWindows() && WindowsSupportRdpHost.RecordingAllowed() ? 1u : 0u,
         AdaptiveCapture = true,
         ManagedDesktop = managedDesktop,
         BrowserRdp = true
@@ -488,6 +499,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         {
             Grants.Writer.TryComplete();
             CompleteInputOffers();
+            EndVoiceOffers();
             _stop.Dispose();
         }
     }

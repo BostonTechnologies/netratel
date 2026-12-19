@@ -54,6 +54,18 @@ own grant allowlist and uses the application catalog's labels and descriptions.
 Existing persisted roles and grants retain their original permission identifiers.
 See the [authorization inventory](authorization-inventory.md) for route coverage.
 
+### Optional Remote Support permissions
+
+These actions require an explicit tenant role assigned to the human operator, directly or through a tenant group. Match the role and assignment scopes to the Client. Instance administrator authority alone does not enable them. Removing the assignment or narrowing the Client scope revokes access. Keep the underlying mode, policy and Windows approval requirements.
+
+| Permission | Additional authority required |
+| --- | --- |
+| `remote-support.paste` | Approved attended control with paste, enrolled managed desktop control, or authorized Windows sign-in |
+| `remote-support.attended-voice` | Active attended view and a separate invitation accepted by that Windows user. Keyboard control is independent. |
+| `remote-support.managed-microphone` | Eligible Windows sign-in and explicit opt-in on that connection |
+
+Each also needs its [default-off API setting](../deployment/CONFIGURATION.md#optional-text-and-voice-policy). Keep service and integration credentials out of these roles.
+
 ### Managed desktop support
 
 Grant a human operator `remote-support.access` and `remote-support.managed-desktop`
