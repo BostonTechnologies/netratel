@@ -94,6 +94,10 @@
                     : VoiceAvailable ? "Voice needs a live screen and separate Windows approval. Requesting a call releases remote control." : "Voice needs a compatible Client, tenant policy and a voice grant.")</small>
             </div>
         }
+        else
+        {
+            <small>Microphone unavailable on an existing desktop. No isolated recording device has been verified for this logon.</small>
+        }
         <small data-paste-result role="status">Paste requires authorized control and a compatible Client. It replaces the Windows clipboard and may remain in clipboard history.</small>
         <div data-paste-panel hidden>
             <textarea aria-label="Local plain text" autocomplete="off" spellcheck="false" rows="3"></textarea>

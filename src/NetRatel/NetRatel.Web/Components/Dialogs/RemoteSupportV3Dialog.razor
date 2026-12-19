@@ -118,7 +118,7 @@
                                 Disabled="_busy" Margin="Margin.Dense" aria-describedby="support-connect-hint" />
                             <small id="support-connect-hint" role="status">@ConnectHint</small>
                             <label>
-                                <input type="checkbox" @bind="_useMicrophone" disabled="@(_busy || !_inventory.WindowsMicrophone)" />
+                                <input type="checkbox" data-windows-microphone @bind="_useMicrophone" disabled="@(_busy || !_inventory.WindowsMicrophone)" />
                                 Use my microphone
                             </label>
                             <small>@(_inventory.WindowsMicrophone
@@ -153,6 +153,18 @@
                                 : "Windows approval required")</span>
                             <span>@((_accessMode == RemoteSupportV3AccessMode.ManagedDesktop ? _inventory?.ManagedDesktopPaste : _inventory?.AttendedPaste) == true
                                 ? "Inbound paste available with approved control" : "Paste requires compatible Client, control, tenant policy and paste permission")</span>
+                            @if (_accessMode == RemoteSupportV3AccessMode.ManagedDesktop)
+                            {
+                                <span>Microphone unavailable. This existing desktop has no verified recording device isolated to this Windows logon.</span>
+                                @if (_inventory?.CanSignInToWindows == true && _inventory.WindowsMicrophone)
+                                {
+                                    <button type="button" class="mud-button-root mud-button-text-primary" disabled="@_busy" data-choose-windows-microphone
+                                            @onclick="() => ChangeAccessMode(RemoteSupportV3AccessMode.ManagedWindowsSignIn)">
+                                        Choose Windows sign-in for microphone redirection
+                                    </button>
+                                    <span>Review the separate sign-in first. Connecting may lock the physical display.</span>
+                                }
+                            }
                             @if (_accessMode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory?.ManagedDesktopControlAuthorized is { } canControl)
                             {
                                 <span>@(canControl ? "Viewing and input authorized" : "Viewing authorized")</span>
