@@ -347,7 +347,8 @@ internal static class AgentRemoteSupportV3Endpoints
     }
 
     private static async Task<IResult> IssueControlTicketAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,
-        RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime, CancellationToken ct)
+        [FromQuery(Name = "voice")] string? voiceMode, RemoteSupportV3Admission admission, RemoteSupportV3Runtime runtime,
+        CancellationToken ct)
     {
         http.Response.Headers.CacheControl = "no-store";
         var client = new ClientKey(tenantId, agentId);
@@ -364,7 +365,7 @@ internal static class AgentRemoteSupportV3Endpoints
             !RemoteSupportV3Admission.Matches(await admission.GetPresenceAsync(client, ct).ConfigureAwait(false), view.Edge.Agent))
             return Results.NotFound();
 
-        if (http.Request.Query["voice"] == "1")
+        if (voiceMode == "1")
         {
             if (!await RemoteSupportVoiceRelay.AuthorizedAsync(admission, login, view, ct)) return Results.Forbid();
             return view.VoiceTicket(login.Operator, instance) is { } voice ? Results.Ok(voice) :

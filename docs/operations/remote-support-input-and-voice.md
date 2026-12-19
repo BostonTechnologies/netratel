@@ -143,8 +143,11 @@ dotnet tool restore
 bash tools/ci/prepare-fast-test-containers.sh
 cd src/NetRatel
 dotnet restore NetRatel.Tests/NetRatel.Tests.csproj
+dotnet restore NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj
 dotnet restore NetRatel.Web.ComponentTests/NetRatel.Web.ComponentTests.csproj
 dotnet restore NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj
+dotnet build NetRatel.API.IntegrationTests --no-restore -v:q
+dotnet test --project NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj --no-build --no-restore --filter-class NetRatelOpenApiTaxonomyTests
 dotnet build NetRatel.Tests --no-restore -v:q
 dotnet build NetRatel.Client -r win-x64 --no-restore -v:q
 dotnet test --project NetRatel.Tests/NetRatel.Tests.csproj --no-restore --no-build \
@@ -188,11 +191,14 @@ git diff --check 293975ae9f1a050ee8062e3856488a6dfb3d9e48
 | Check | Result in Cloud |
 | --- | --- |
 | Debug test graph and Windows x64 cross-build | Passed in 130.95 s and 9.79 s. Zero errors, 137 and 6 warnings respectively. Includes nullable warnings and ASP.NET route analyzer AD0001 on the test graph. No warning suppression added. |
-| Selected API, authority, Client, permission and wire tests | 122 passed in 66.24 s, one explicit installed test skipped (`Real_provider_rejects_changed_pin_and_password_then_reopens_the_desktop`). Includes PostgreSQL, three in-process Kestrel ingress instances, three Akka cluster nodes, stale grants, one synthetic round trip each way, concurrent keyboard and fragmented maximum-size paste, revocation during RDP assembly, mixed ACKs and slow sinks. |
+| Generated OpenAPI and authorization inventory | Production and Development passed, 2 tests in 51.35 s. The integration project built in 162.25 s with 56 warnings and zero errors. This includes the Web proxy document comparison. |
+| Selected API, authority, Client, permission and wire tests | 122 passed in 54.21 s, one explicit installed test skipped (`Real_provider_rejects_changed_pin_and_password_then_reopens_the_desktop`). Includes PostgreSQL, three in-process Kestrel ingress instances, three Akka cluster nodes, stale grants, one synthetic round trip each way, concurrent keyboard and fragmented maximum-size paste, revocation during RDP assembly, mixed ACKs and slow sinks. |
 | Dialog and proxy | 22 passed in 3.24 s. Includes the explicit eligible sign-in choice without starting a session. |
 | Playwright | 14 passed in 29.43 s. Real Chromium paste, local fields, denied clipboard access with manual clipboard-only and insertion choices, UTF-8 byte limits, simulated media devices and WSS, mute silence, disconnect, permission denial, capture gating and credit exhaustion. No installed browser claim. |
 | Isolated provider | Both source patches applied with zero fuzz. Provider build and loopback argument probe passed. The CLIPRDR callback test passed on the rebuilt provider with FreeRDP header deprecation warnings. It verified delayed reads between blobs, split UTF-8, a UTF-16 surrogate pair, tab, CRLF and terminator. The synthetic AUDIN test passed format selection, the 100 ms packet limit, readiness, chunk credit, queue clearing, new stream and channel close checks. This Cloud network required HTTPS Ubuntu mirrors and the environment CA mounted as a temporary build secret for the provider-only stage. No trust changes to shipped images. |
 | Lab tools | PowerShell 7.6.0 parsed the Windows script and compiled its embedded C# on Linux. The Python nearest-rank calculator passed a synthetic three-pair fixture. Neither result is an installed measurement. |
 | Repository gates | Slopwatch 0.5.0, zero findings with the existing baseline. Documentation placement, local links and layout tests passed. Diff whitespace clean. |
+
+An [earlier hosted check](https://github.com/BostonTechnologies/netratel/actions/runs/50473707953) found two missing authorization inventory entries for the voice gateway. The inventory now covers the authenticated connection and the unimplemented-method fallback. Both generated-document tests check the registered routes. The production test also checks the optional voice query, permission and tag. After the API documentation update, the focused tests were rebuilt using `dotnet build NetRatel.Tests --no-restore --no-dependencies -v:q` in `src/NetRatel` and run with the same class filters.
 
 Earlier runs exposed a replica budget collision during teardown and a tenant-wide scope interpreted as an empty Client selection. Both were corrected and rerun. Playwright's synthetic origin needed an in-memory URL for the real worklet script. The product loads that script from its own origin. The local run excluded the unfiltered suite, installed tests, release builds and deployment. GitHub Actions runs PR builds separately.
