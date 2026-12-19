@@ -1,12 +1,16 @@
 --- a/src/protocols/rdp/channels/cliprdr.h
 +++ b/src/protocols/rdp/channels/cliprdr.h
-@@ -59,4 +59,8 @@
+@@ -59,4 +59,12 @@
       */
      UINT requested_format;
 +
 +    /* -1 until the initial format list is acknowledged, 0 idle, or the
 +     * positive, single-use input stream number awaiting a Windows response. */
 +    int pending_paste;
++
++    /* Single API writer. Never expose partially assembled blobs to delayed
++     * Windows format-data requests on the FreeRDP thread. */
++    guac_common_clipboard* incoming;
 
  } guac_rdp_clipboard;
 --- a/src/protocols/rdp/channels/cliprdr.c
@@ -49,36 +53,71 @@
 +
      /* Prefer Unicode (in this case, UTF-16) */
      if (guac_rdp_cliprdr_format_supported(format_list, CF_UNICODETEXT))
-@@ -371,5 +394,5 @@
+@@ -370,6 +393,6 @@
+
      guac_iconv_write* remote_writer;
-     const char* input = clipboard->clipboard->buffer;
+-    const char* input = clipboard->clipboard->buffer;
 -    char* output = guac_mem_alloc(GUAC_COMMON_CLIPBOARD_MAX_LENGTH);
++    const char* input;
 +    char* output = guac_mem_alloc(GUAC_COMMON_CLIPBOARD_MAX_LENGTH + 4);
 
      /* Map requested clipboard format to a guac_iconv writer */
-@@ -402,5 +425,5 @@
+@@ -401,6 +424,9 @@
+     BYTE* start = (BYTE*) output;
      guac_iconv_read* local_reader = settings->normalize_clipboard ? GUAC_READ_UTF8_NORMALIZED : GUAC_READ_UTF8;
++    pthread_mutex_lock(&clipboard->clipboard->lock);
++    input = clipboard->clipboard->buffer;
      guac_iconv(local_reader, &input, clipboard->clipboard->length,
 -            remote_writer, &output, GUAC_COMMON_CLIPBOARD_MAX_LENGTH);
 +            remote_writer, &output, GUAC_COMMON_CLIPBOARD_MAX_LENGTH + 4);
++    pthread_mutex_unlock(&clipboard->clipboard->lock);
 
      CLIPRDR_FORMAT_DATA_RESPONSE data_response = {
-@@ -566,4 +589,6 @@
+@@ -566,4 +592,6 @@
      clipboard->cliprdr = cliprdr;
 
 +    __atomic_store_n(&clipboard->pending_paste, -1, __ATOMIC_RELEASE);
 +    cliprdr->ServerFormatListResponse = netratel_format_response;
      cliprdr->MonitorReady = guac_rdp_cliprdr_monitor_ready;
      cliprdr->ServerFormatList = guac_rdp_cliprdr_format_list;
-@@ -611,4 +636,5 @@
+@@ -611,4 +639,5 @@
 
      /* Channel is no longer connected */
 +    __atomic_store_n(&clipboard->pending_paste, -1, __ATOMIC_RELEASE);
      clipboard->cliprdr = NULL;
 
-@@ -725,4 +751,15 @@
-     guac_common_clipboard_append(clipboard->clipboard, "", 1);
+@@ -624,4 +653,5 @@
+     clipboard->client = client;
+     clipboard->clipboard = guac_common_clipboard_alloc();
++    clipboard->incoming = guac_common_clipboard_alloc();
+     clipboard->requested_format = CF_TEXT;
 
+@@ -664,4 +694,5 @@
+
+     /* Free clipboard and underlying storage */
++    guac_common_clipboard_free(clipboard->incoming);
+     guac_common_clipboard_free(clipboard->clipboard);
+     guac_mem_free(clipboard);
+@@ -688,5 +719,5 @@
+     /* Clear any current contents, assigning the mimetype the data which will
+      * be received */
+-    guac_common_clipboard_reset(clipboard->clipboard, mimetype);
++    guac_common_clipboard_reset(clipboard->incoming, mimetype);
+     return 0;
+
+@@ -706,5 +737,5 @@
+
+     /* Append received data to current clipboard contents */
+-    guac_common_clipboard_append(clipboard->clipboard, (char*) data, length);
++    guac_common_clipboard_append(clipboard->incoming, (char*) data, length);
+     return 0;
+
+@@ -723,5 +754,26 @@
+
+     /* Terminate clipboard data with NULL */
+-    guac_common_clipboard_append(clipboard->clipboard, "", 1);
++    guac_common_clipboard_append(clipboard->incoming, "", 1);
++
 +    /* CLIPRDR responses have no request ID. Never overlap format lists. */
 +    int idle = 0;
 +    if (clipboard->cliprdr == NULL || stream->index <= 0 ||
@@ -90,8 +129,17 @@
 +        return 0;
 +    }
 +
++    /* Publish only a complete, terminated value. No network I/O under lock. */
++    guac_common_clipboard* live = clipboard->clipboard;
++    guac_common_clipboard* incoming = clipboard->incoming;
++    pthread_mutex_lock(&live->lock);
++    memcpy(live->buffer, incoming->buffer, incoming->length);
++    live->length = incoming->length;
++    pthread_mutex_unlock(&live->lock);
++    memset(incoming->buffer, 0, incoming->length);
++    incoming->length = 0;
+
      /* Notify RDP server of new data, if connected */
-     if (clipboard->cliprdr != NULL) {
 --- a/src/common/iconv.c
 +++ b/src/common/iconv.c
 @@ -606,4 +606,14 @@
