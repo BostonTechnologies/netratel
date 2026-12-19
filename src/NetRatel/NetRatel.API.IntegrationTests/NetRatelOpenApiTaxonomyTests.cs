@@ -69,6 +69,13 @@ public sealed class NetRatelOpenApiTaxonomyTests(ApiFactory factory)
             p.GetProperty("name").GetString() == "voice" && p.GetProperty("in").GetString() == "query" &&
             (!p.TryGetProperty("required", out var required) || !required.GetBoolean()));
         var schemas = document.RootElement.GetProperty("components").GetProperty("schemas");
+        var settings = schemas.GetProperty("RemoteSupportSettings").GetProperty("properties");
+        Assert.True(settings.TryGetProperty("extensions", out _));
+        Assert.True(settings.TryGetProperty("extensionDefaults", out _));
+        Assert.True(schemas.GetProperty("UpdateRemoteSupportSettings").GetProperty("properties").TryGetProperty("extensions", out _));
+        var extensions = schemas.GetProperty("RemoteSupportExtensionSettings").GetProperty("properties");
+        foreach (var field in new[] { "attendedPaste", "attendedVoice", "managedDesktopPaste", "windowsPaste", "windowsMicrophone" })
+            Assert.True(extensions.TryGetProperty(field, out _), field);
         var availability = schemas.GetProperty("SensorAvailabilityPoint").GetProperty("properties");
         Assert.True(availability.TryGetProperty("latestDurationMilliseconds", out _));
         Assert.True(availability.TryGetProperty("durationSampleCount", out _));

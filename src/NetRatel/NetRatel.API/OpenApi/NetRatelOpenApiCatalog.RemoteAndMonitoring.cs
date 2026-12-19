@@ -65,9 +65,9 @@ public static partial class NetRatelOpenApiCatalog
         new(Tag.RemoteSupport, "/api/v2/tenants/{tenantId:int}/remote-support/settings",
         [
             new("GET", "", "Read attended Remote Support settings",
-                "Returns the selected tenant's policy and session limits, supported topology, HTTPS setup status and up to 50 scoped devices. Interactive instance administrators can filter by friendly name, hostname or exact agentId."),
+                "Returns the selected tenant's policy, session limits, per-mode text paste and audio overrides (extensions), server defaults (extensionDefaults), supported topology, HTTPS setup status and up to 50 scoped devices. Interactive instance administrators can filter by friendly name, hostname or exact agentId."),
             new("PUT", "", "Save attended Remote Support settings",
-                "Requires a current interactive instance administrator. Sets the attended policy for all eligible devices or a selected set. For SelectedDevicesOnly, supply the exact agent IDs, access level and expected tenant version. Managed Remote Access policy and session limit changes require the expected tenant version. Individual device modes remain available for existing policy callers. Managed policy changes also require recent verification of the same account (428 when needed). Session admission separately checks MFA."),
+                "Requires a current interactive instance administrator. Sets the attended policy for all eligible devices or a selected set. For SelectedDevicesOnly, supply the exact agent IDs, access level and expected tenant version. Managed Remote Access policy, session limits and extensions require the expected tenant version. Omit extensions to preserve existing choices. To replace the tenant overrides, send extensions with each option true, false or null (inherit server default, normally off). Individual device modes remain available for existing policy callers. Managed policy changes, including managed desktop and Windows sign-in extensions, also require recent verification of the same account (428 when needed). Session admission separately checks MFA."),
         ]),
         new(Tag.RemoteSupport, "/api/v2/tenants/{tenantId:int}/remote-support/v3/sessions",
         [

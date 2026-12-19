@@ -14,6 +14,8 @@ public sealed record RemoteSupportSettings(
     RemoteSupportAccessMode TenantMode, bool HttpsConfigured, bool TopologySupported,
     IReadOnlyList<RemoteSupportDeviceSettings> Devices)
 {
+    public RemoteSupportExtensionSettings? Extensions { get; init; }
+    public RemoteSupportExtensionSettings ExtensionDefaults { get; init; } = new();
     public bool ManagedVerificationRequired { get; init; }
     public bool LocalReauthentication { get; init; }
     public ManagedAccessPolicy ManagedAccess { get; init; } = new();
@@ -30,10 +32,25 @@ public sealed record RemoteSupportDeviceSettings(
 public sealed record UpdateRemoteSupportSettings(
     Guid? AgentId, RemoteSupportAccessMode? Mode, RemoteSupportAccessMode? ExpectedMode)
 {
+    public RemoteSupportExtensionSettings? Extensions { get; init; }
     public ManagedAccessPolicy? ManagedAccess { get; init; }
     public RemoteSupportDeviceSelection? Selection { get; init; }
     public RemoteSupportSessionLimits? SessionLimits { get; init; }
     public long? ExpectedTenantVersion { get; init; }
+}
+
+/// <summary>Each null override follows the corresponding server default, which is off unless configured.</summary>
+public sealed record RemoteSupportExtensionSettings
+{
+    public bool? AttendedPaste { get; init; }
+    public bool? AttendedVoice { get; init; }
+    public bool? ManagedDesktopPaste { get; init; }
+    public bool? WindowsPaste { get; init; }
+    public bool? WindowsMicrophone { get; init; }
+
+    public bool ManagedSettingsDifferFrom(RemoteSupportExtensionSettings other) =>
+        ManagedDesktopPaste != other.ManagedDesktopPaste || WindowsPaste != other.WindowsPaste ||
+        WindowsMicrophone != other.WindowsMicrophone;
 }
 
 public sealed record RemoteSupportDeviceSelection(

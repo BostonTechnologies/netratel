@@ -8959,6 +8959,26 @@ namespace NetRatel.Infrastructure.Persistence.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("bigint");
 
+                    b.ComplexProperty(typeof(Dictionary<string, object>), "RemoteSupportExtensions", "NetRatel.Infrastructure.Persistence.Tenant.RemoteSupportExtensions#RemoteSupportExtensionSettings", b1 =>
+                        {
+                            b1.IsRequired();
+
+                            b1.Property<bool?>("AttendedPaste")
+                                .HasColumnType("boolean");
+
+                            b1.Property<bool?>("AttendedVoice")
+                                .HasColumnType("boolean");
+
+                            b1.Property<bool?>("ManagedDesktopPaste")
+                                .HasColumnType("boolean");
+
+                            b1.Property<bool?>("WindowsMicrophone")
+                                .HasColumnType("boolean");
+
+                            b1.Property<bool?>("WindowsPaste")
+                                .HasColumnType("boolean");
+                        });
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedAtUtc");

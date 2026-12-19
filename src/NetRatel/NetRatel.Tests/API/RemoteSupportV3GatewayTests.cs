@@ -110,6 +110,83 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
     }
 
     [Fact]
+    public async Task Tenant_extensions_override_defaults_per_mode_and_reset_without_changing_grants_or_other_tenants()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(TenantId, Guid.NewGuid());
+        var agent = new RemoteSupportV3Agent(Guid.NewGuid(), 3);
+        using var system = ActorSystem.Create("remote-support-tenant-extensions");
+        await using var app = await BuildAppAsync(client, agent, system, ct, RemoteSupportAccessMode.AttendedControl);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.Tenants.Add(new Tenant { Id = TenantId + 1, Name = "Second tenant" });
+            await db.SaveChangesAsync(ct);
+        }
+        using var http = app.GetTestClient();
+        http.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+        var path = $"/api/v2/tenants/{TenantId}/remote-support/settings";
+        var initial = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        Assert.Equal(new RemoteSupportExtensionSettings(), initial.Extensions);
+        Assert.Equal(new RemoteSupportExtensionSettings
+        {
+            AttendedVoice = false, AttendedPaste = false, ManagedDesktopPaste = false, WindowsPaste = false, WindowsMicrophone = false
+        }, initial.ExtensionDefaults);
+
+        var admission = app.Services.GetRequiredService<RemoteSupportV3Admission>();
+        var grants = Assert.IsType<TestOperatorAccess>(app.Services.GetRequiredService<IEffectiveAccessService>());
+        grants.AllowPaste = grants.AllowVoice = true;
+        using var edge = new RemoteSupportV3ControlEdge(client, agent, ct, paste: true, voice: true, microphone: true);
+        var login = new RemoteSupportV3Login(new("test-operator", OperatorSession),
+            new(new ClaimsIdentity([new Claim("sub", "test-operator")], "Oidc")), DateTimeOffset.UtcNow.AddMinutes(5));
+        Task<bool> Allowed(RemoteSupportV3AccessMode mode, string permission) => admission.ExtensionAsync(login, edge, mode, permission, ct);
+        const RemoteSupportV3AccessMode attended = RemoteSupportV3AccessMode.Attended;
+        const RemoteSupportV3AccessMode desktop = RemoteSupportV3AccessMode.ManagedDesktop;
+        const RemoteSupportV3AccessMode windows = RemoteSupportV3AccessMode.ManagedWindowsSignIn;
+        Assert.False(await Allowed(attended, NetRatelPermissions.RemoteSupportPaste));
+        app.Configuration[$"RemoteSupport:Extensions:{TenantId}:Attended:Paste"] = "true";
+        Assert.True(await Allowed(attended, NetRatelPermissions.RemoteSupportPaste));
+
+        var update = new UpdateRemoteSupportSettings(null, initial.TenantMode, initial.TenantMode)
+        {
+            ExpectedTenantVersion = initial.TenantVersion,
+            Extensions = new() { AttendedPaste = false, AttendedVoice = true, ManagedDesktopPaste = true, WindowsPaste = false, WindowsMicrophone = true }
+        };
+        using (var invalid = await http.PutAsJsonAsync(path, update with { ExpectedTenantVersion = null }, ct))
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using (var device = await http.PutAsJsonAsync(path, update with { AgentId = client.AgentId }, ct))
+            Assert.Equal(HttpStatusCode.BadRequest, device.StatusCode);
+        using (var challenge = await http.PutAsJsonAsync(path, update, ct))
+            Assert.Equal(HttpStatusCode.PreconditionRequired, challenge.StatusCode);
+        http.DefaultRequestHeaders.Add("X-Test-Step-Up", "mfa");
+        using (var saved = await http.PutAsJsonAsync(path, update, ct))
+            Assert.Equal(HttpStatusCode.NoContent, saved.StatusCode);
+        using (var stale = await http.PutAsJsonAsync(path, update with { Extensions = new() }, ct))
+            Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var current = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        Assert.Equal(update.Extensions, current.Extensions);
+        Assert.True(current.ExtensionDefaults.AttendedPaste);
+        Assert.False(current.ManagedAccess.Enabled);
+        var other = (await http.GetFromJsonAsync<RemoteSupportSettings>($"/api/v2/tenants/{TenantId + 1}/remote-support/settings", ct))!;
+        Assert.Equal(initial.Extensions, other.Extensions);
+        Assert.Equal(initial.ExtensionDefaults, other.ExtensionDefaults);
+        Assert.False(await Allowed(attended, NetRatelPermissions.RemoteSupportPaste));
+        Assert.True(await Allowed(attended, NetRatelPermissions.RemoteSupportVoice));
+        Assert.True(await Allowed(desktop, NetRatelPermissions.RemoteSupportPaste));
+        Assert.False(await Allowed(windows, NetRatelPermissions.RemoteSupportPaste));
+        Assert.False(await Allowed(windows, NetRatelPermissions.ManagedMicrophone));
+        grants.AllowMicrophone = true;
+        Assert.True(await Allowed(windows, NetRatelPermissions.ManagedMicrophone));
+        Assert.False(await Allowed(desktop, NetRatelPermissions.ManagedMicrophone));
+        Assert.False(await Allowed(windows, NetRatelPermissions.RemoteSupportVoice));
+        using (var reset = await http.PutAsJsonAsync(path, update with { Extensions = new(), ExpectedTenantVersion = current.TenantVersion }, ct))
+            Assert.Equal(HttpStatusCode.NoContent, reset.StatusCode);
+        Assert.True(await Allowed(attended, NetRatelPermissions.RemoteSupportPaste));
+        Assert.False(await Allowed(attended, NetRatelPermissions.RemoteSupportVoice));
+        Assert.False(await Allowed(windows, NetRatelPermissions.ManagedMicrophone));
+    }
+
+    [Fact]
     public async Task All_devices_and_selected_devices_apply_the_saved_tenant_scope()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -223,15 +300,23 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             new UpdateRemoteSupportSettings(otherAgentId, RemoteSupportAccessMode.ViewOnly, RemoteSupportAccessMode.Disabled), ct))
             Assert.Equal(HttpStatusCode.NoContent, additional.StatusCode);
         var mixed = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        using (var extensionsOnly = await http.PutAsJsonAsync(path,
+            new UpdateRemoteSupportSettings(null, mixed.TenantMode, mixed.TenantMode)
+            {
+                ExpectedTenantVersion = mixed.TenantVersion, Extensions = new() { AttendedVoice = true }
+            }, ct))
+            Assert.Equal(HttpStatusCode.NoContent, extensionsOnly.StatusCode);
+        var withExtensions = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
         using (var limited = await http.PutAsJsonAsync(path,
             new UpdateRemoteSupportSettings(null, mixed.TenantMode, mixed.TenantMode)
             {
-                ExpectedTenantVersion = mixed.TenantVersion, SessionLimits = new(20, 60)
+                ExpectedTenantVersion = withExtensions.TenantVersion, SessionLimits = new(20, 60)
             }, ct))
             Assert.Equal(HttpStatusCode.NoContent, limited.StatusCode);
         Assert.True((await policy.ReadAsync(client.TenantId, client.AgentId, ct)).AllowsControl);
         Assert.False((await policy.ReadAsync(client.TenantId, otherAgentId, ct)).AllowsControl);
         var limitedSettings = (await http.GetFromJsonAsync<RemoteSupportSettings>(path, ct))!;
+        Assert.True(limitedSettings.Extensions?.AttendedVoice);
         Assert.Equal(new RemoteSupportSessionLimits(20, 60), limitedSettings.SessionLimits);
 
         var replaceSelection = setSelection with
@@ -1029,11 +1114,6 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
         builder.Services.AddDbContext<NetRatelIdentityDbContext>(options => options.UseInMemoryDatabase(client.AgentId.ToString("N")));
         builder.Configuration["Branding:OrganizationName"] = "Synthetic Support";
         builder.Configuration["Branding:SiteUrl"] = Origin;
-        if (replica is not null)
-        {
-            builder.Configuration[$"RemoteSupport:Extensions:{TenantId}:Attended:Voice"] = "true";
-            builder.Configuration[$"RemoteSupport:Extensions:{TenantId}:Attended:Paste"] = "true";
-        }
         if (signInCertificatePin is not null)
         {
             builder.Configuration["RemoteSupport:ManagedWindowsSignIn:Enabled"] = "true";
@@ -1154,9 +1234,11 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
     {
         public bool AllowControl { get; set; } = true;
         public bool AllowVoice { get; set; }
+        public bool AllowMicrophone { get; set; }
         public bool AllowPaste { get; set; }
         public Task<bool> HasExplicitClientGrantAsync(ClaimsPrincipal principal, string permission, int tenantId, Guid client,
             CancellationToken ct) => Task.FromResult((AllowVoice && permission == NetRatelPermissions.RemoteSupportVoice ||
+                AllowMicrophone && permission == NetRatelPermissions.ManagedMicrophone ||
                 AllowPaste && permission == NetRatelPermissions.RemoteSupportPaste) &&
                 principal.HasClaim("sub", "test-operator") && tenantId == TenantId);
         public bool AllowManagedDesktop { get; set; }

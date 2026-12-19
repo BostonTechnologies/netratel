@@ -6,12 +6,12 @@
 @using NetRatel.Web.Components.SoftwareInventory
 @inject IDialogService Dialogs
 
-<NavigationLock ConfirmExternalNavigation="@(_metricsDirty || _metricsSaving || _vaultDirty || _vaultSaving)" OnBeforeInternalNavigation="ConfirmNavigationAsync" />
+<NavigationLock ConfirmExternalNavigation="@(HasPendingDrafts)" OnBeforeInternalNavigation="ConfirmNavigationAsync" />
 
-<MudDialog Class="@(Section == VaultSection ? "tenant-editor-dialog tenant-vault-active" : "tenant-editor-dialog")">
+<MudDialog Class="@(ScopedMetricsTenant is null ? "tenant-editor-dialog tenant-editor-tabbed" : "tenant-editor-dialog")">
     <DialogContent>
         <div class="tenant-editor-workspace">
-        <MudStack Spacing="3">
+        <MudStack Spacing="3" Class="tenant-editor-layout">
             <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start" Class="flex-wrap tenant-editor-heading">
                 <div>
                     <MudText Typo="Typo.h6">@DialogTitle</MudText>
@@ -43,11 +43,15 @@
                     <option value="3">HA Groups</option>
                     <option value="4">Metrics</option>
                     <option value="5">Secrets &amp; credentials</option>
-                    @if (IsEditMode) { <option value="6">Remote Support</option> }
+                    @if (IsEditMode)
+                    {
+                        <option value="@RemoteSupportSection">Remote Support</option>
+                        <option value="@JobRetentionSection">Job Retention</option>
+                    }
                 </select>
             </label>
-            <MudForm @ref="_form">
-                <MudTabs @bind-ActivePanelIndex="Section" KeepPanelsAlive="true" Class="tenant-editor-sections" TabPanelsClass="pt-4">
+            <MudForm @ref="_form" Class="tenant-editor-form">
+                <MudTabs @bind-ActivePanelIndex="Section" KeepPanelsAlive="true" Class="tenant-editor-sections" TabPanelsClass="pt-4 tenant-editor-panels">
                     <MudTabPanel Text="General &amp; defaults">
                 <MudGrid Spacing="2">
                     <MudItem xs="12" md="6">
@@ -198,7 +202,7 @@
                         <MudTabPanel Text="Remote Support">
                             @if (TenantId > 0 && _remoteSupportOpened)
                             {
-                                <RemoteSupportSettingsEditor @key="TenantId" TenantId="TenantId" />
+                                <RemoteSupportSettingsEditor @key="TenantId" TenantId="TenantId" DraftChanged="SupportDraftChanged" />
                             }
                         </MudTabPanel>
                         <MudTabPanel Text="Job Retention">
@@ -220,17 +224,18 @@
                 <p role="status">The Metrics tab has unsaved changes.</p>
             }
             @if (_vaultDirty && Section != VaultSection) { <p role="status">The default secret provider has unsaved changes.</p> }
+            @if (_supportDirty && Section != RemoteSupportSection) { <p role="status">Remote Support has unsaved changes.</p> }
         </MudStack>
         </div>
     </DialogContent>
 
     <DialogActions>
-        <MudButton Variant="Variant.Text" OnClick="CancelAsync" Disabled="@(_metricsSaving || _vaultSaving || _confirmingDrafts)">
+        <MudButton Variant="Variant.Text" OnClick="CancelAsync" Disabled="@(SavingDraft || _confirmingDrafts)">
             @(ScopedMetricsTenant is null && Section != VaultSection && Section != RemoteSupportSection ? "Cancel tenant changes" : "Close")
         </MudButton>
         @if (ScopedMetricsTenant is null && Section != RemoteSupportSection)
         {
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SubmitAsync" Disabled="@(_metricsSaving || _vaultSaving || _confirmingDrafts)">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SubmitAsync" Disabled="@(SavingDraft || _confirmingDrafts)">
                 @(IsEditMode ? Section == VaultSection ? "Save tenant" : "Save tenant changes" : "Create Tenant")
             </MudButton>
         }
@@ -272,6 +277,9 @@
     private bool _groupsOpened, _groupDirty, _inventoryOpened;
     private bool _metricsOpened, _metricsDirty, _metricsSaving, _confirmingDrafts;
     private bool _vaultOpened, _vaultDirty, _vaultSaving;
+    private bool _supportDirty, _supportSaving;
+    private bool SavingDraft => _metricsSaving || _vaultSaving || _supportSaving;
+    private bool HasPendingDrafts => SavingDraft || _metricsDirty || _vaultDirty || _groupDirty || _supportDirty;
     private bool _remoteSupportOpened;
     private int TenantId => ScopedMetricsTenant?.TenantId ?? (IsEditMode ? Tenant?.TenantId ?? 0 : 0);
     private RenderFragment MetricsEditor => @<MetricHistorySettingsEditor @key="TenantId" TenantId="TenantId"
@@ -282,11 +290,12 @@
     private void GroupDirtyChanged(bool dirty) { _groupsOpened = true; _groupDirty = dirty; }
     private void MetricsDraftChanged((bool Dirty, bool Saving) draft) => (_metricsDirty, _metricsSaving) = draft;
     private void VaultDraftChanged((bool Dirty, bool Saving) draft) => (_vaultDirty, _vaultSaving) = draft;
+    private void SupportDraftChanged((bool Dirty, bool Saving) draft) => (_supportDirty, _supportSaving) = draft;
 
     private async Task<bool> ConfirmDraftsAsync()
     {
-        if (_metricsSaving || _vaultSaving || _confirmingDrafts) return false;
-        if (!_groupDirty && !_metricsDirty && !_vaultDirty) return true;
+        if (SavingDraft || _confirmingDrafts) return false;
+        if (!HasPendingDrafts) return true;
         _confirmingDrafts = true;
         try
         {
@@ -294,17 +303,18 @@
             if (_groupDirty) sections.Add("HA Groups");
             if (_metricsDirty) sections.Add("Metrics");
             if (_vaultDirty) sections.Add("Secrets & credentials");
+            if (_supportDirty) sections.Add("Remote Support");
             var section = string.Join(", ", sections);
             return await Dialogs.ShowMessageBoxAsync("Unsaved tenant drafts",
                 $"Discard the unsaved changes in {section} and close the editor?",
-                yesText: "Discard drafts", cancelText: "Keep editing") == true && !_metricsSaving && !_vaultSaving;
+                yesText: "Discard drafts", cancelText: "Keep editing") == true && !SavingDraft;
         }
         finally { _confirmingDrafts = false; }
     }
 
     private async Task ConfirmNavigationAsync(LocationChangingContext context)
     {
-        if ((_metricsDirty || _metricsSaving || _vaultDirty || _vaultSaving) && !await ConfirmDraftsAsync()) context.PreventNavigation();
+        if (HasPendingDrafts && !await ConfirmDraftsAsync()) context.PreventNavigation();
     }
 
     protected override void OnParametersSet()
@@ -338,7 +348,7 @@
 
     private async Task SubmitAsync()
     {
-        if (ScopedMetricsTenant is not null || _metricsSaving || _vaultSaving || _confirmingDrafts) return;
+        if (ScopedMetricsTenant is not null || SavingDraft || _confirmingDrafts) return;
         if (_form is not null)
         {
             await _form.ValidateAsync();

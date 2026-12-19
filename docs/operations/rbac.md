@@ -64,7 +64,7 @@ These actions require an explicit tenant role assigned to the human operator, di
 | `remote-support.attended-voice` | Active attended view and a separate invitation accepted by that Windows user. Keyboard control is independent. |
 | `remote-support.managed-microphone` | Eligible Windows sign-in and explicit opt-in on that connection |
 
-Each also needs its [default-off API setting](../deployment/CONFIGURATION.md#optional-text-and-voice-policy). Keep service and integration credentials out of these roles.
+Enable the corresponding [tenant setting](../deployment/CONFIGURATION.md#optional-text-and-voice-policy) under **Edit Tenant → Remote Support → Text paste and audio**. Each setting defaults to off. Keep service and integration credentials out of these roles.
 
 ### Managed desktop support
 
