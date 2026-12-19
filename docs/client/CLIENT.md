@@ -355,6 +355,8 @@ controls. [Windows App SDK system requirements](https://learn.microsoft.com/wind
 Verify the specific edition, servicing channel and current support before testing. The Client's runtime eligibility and its graphical desktop acceptance
 are independent. [.NET 10 supported operating systems](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md)
 
+Updated Windows Clients advertise optional text paste, attended voice and Windows recording redirection separately. The interactive helper owns CF_UNICODETEXT and attended WASAPI devices in the selected logon. A voice request releases remote control before showing a separate Accept / Decline prompt. Hanging up leaves screen sharing open. Stop sharing ends both. Device or logon loss requires a fresh call. The service reads the Windows recording redirection policy and never installs an audio driver or changes default devices. See the [operator controls and opt-in Windows lab](../operations/remote-support-input-and-voice.md).
+
 The supported Client service advertises Remote Support automatically. Set the
 tenant and device access in [NetRatel settings](../deployment/CONFIGURATION.md#attended-windows-remote-support).
 To inspect startup and support logs, run the following in PowerShell on the Client.

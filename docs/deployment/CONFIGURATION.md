@@ -265,6 +265,20 @@ local Stop, a helper crash and a forced control stream failure. Verify that
 presence, jobs, terminal and file operations continue and that Windows reclaims
 the helper after each session. [Remote Support V3 epic](https://github.com/BostonTechnologies/netratel/issues/902)
 
+#### Optional text and voice policy
+
+Keep these switches absent or false by default. For an approved isolated lab, set only the intended entries in the API service environment on every replica, replacing `42` with the tenant ID. Restart the lab API replicas to load environment changes. Existing device and tenant restrictions, control enrollment, recent authentication and the [explicit role grants](../operations/rbac.md#optional-remote-support-permissions) still apply.
+
+~~~dotenv
+RemoteSupport__Extensions__42__Attended__Paste=true
+RemoteSupport__Extensions__42__ManagedDesktop__Paste=true
+RemoteSupport__Extensions__42__ManagedWindowsSignIn__Paste=true
+RemoteSupport__Extensions__42__Attended__Voice=true
+RemoteSupport__Extensions__42__ManagedWindowsSignIn__Microphone=true
+~~~
+
+No microphone setting exists for an attached managed desktop. For immediate shutdown, end the affected session in Support sessions, remove the extension grant and disable its switch. See the [lab gates and rollback procedure](../operations/remote-support-input-and-voice.md).
+
 #### Session administration and monitoring
 
 Open the tenant's **Remote Support** settings and choose **Support sessions**.

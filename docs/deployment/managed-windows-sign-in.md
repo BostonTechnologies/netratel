@@ -118,8 +118,12 @@ its local stop indicator. Never include passwords or screens in evidence.
   attach within 45 seconds. The API rechecks authorization approximately
   every three seconds with a ten-second lease. One connection per device,
   32 per tenant and 128 across the deployment are admission ceilings.
-  These are not tested workload guarantees. No file, audio or clipboard
-  redirection is offered.
+  Validate capacity with the intended load. Files, drives, desktop audio
+  return and reverse clipboard remain blocked. [Inbound plain text and
+  operator microphone](../operations/remote-support-input-and-voice.md)
+  require independent grants and disabled-by-default policies. Select **Use my
+  microphone** before sign-in. A change of redirection requires a new connection.
+  Starting or stopping local capture on an opted-in connection preserves the desktop.
 
 [Architecture](../adr/0008-attended-remote-support.md#windows-sign-in-provider)
 · [Windows acceptance](https://github.com/BostonTechnologies/netratel/issues/913)

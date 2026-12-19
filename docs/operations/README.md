@@ -11,6 +11,7 @@ These guides describe application permissions, monitoring, services and operatio
 - [Tenant secret providers and credential profiles](SECRETS.md)
 - [Client Services](SERVICES.md)
 - [Troubleshooting](TROUBLESHOOTING.md)
+- [Remote Support text, calls and microphone lab](remote-support-input-and-voice.md)
 - [Scoped RBAC](rbac.md)
 - [Authorization inventory](authorization-inventory.md)
 - [Basic and Full remote file explorers](remote-file-explorer.md)
