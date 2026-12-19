@@ -1,4 +1,4 @@
-FROM ubuntu:24.04 AS browser-rdp
+FROM ubuntu:26.04 AS browser-rdp
 COPY docker/api/build-browser-rdp.sh docker/api/browser-rdp-clipboard.patch docker/api/browser-rdp-audio.patch /tmp/
 RUN sh /tmp/build-browser-rdp.sh
 
