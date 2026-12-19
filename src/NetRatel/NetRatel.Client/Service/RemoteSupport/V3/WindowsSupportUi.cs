@@ -31,7 +31,7 @@ internal static partial class WindowsSupportUi
     private const uint TabStop = 0x00010000;
 
     public static Task<LocalViewReply> AskAsync(LocalViewRequest request, long started, CancellationToken ct, bool control = false,
-        int displays = 1) =>
+        int displays = 1, bool paste = false) =>
         Task.Run(() =>
         {
             DialogItem[] controls =
@@ -46,12 +46,12 @@ internal static partial class WindowsSupportUi
                 new(9, 119, 103, 36, 0, Static, StaticText, "Support organisation"),
                 new(112, 119, 167, 36, 0, Static, StaticText, request.Organization),
                 new(9, 158, 103, 12, 0, Static, StaticText, "Access"),
-                new(112, 158, 167, 12, 0, Static, StaticText, control ? "Remote control" : "View only"),
+                new(112, 158, 167, 12, 0, Static, StaticText, paste ? "Control and replace clipboard text" : control ? "Remote control" : "View only"),
                 new(9, 177, 270, 12, 0, Static, StaticText, "Reason for connection"),
                 new(9, 191, 270, 51, 0, Static, StaticText, request.Reason),
                 new(9, 245, 270, 13, Countdown, Static, StaticText, ""),
                 new(9, 263, 132, 19, CancelAction, Button, TabStop | 1, "&Deny"),
-                new(148, 263, 131, 19, PrimaryAction, Button, TabStop, control ? "Allow &control" : "Allow &viewing"),
+                new(148, 263, 131, 19, PrimaryAction, Button, TabStop, paste ? "Allow control + &paste" : control ? "Allow &control" : "Allow &viewing"),
                 new(9, 289, 270, 13, 0, Static, StaticText, control
                     ? "You can stop control from the sharing toolbar." : "You can stop sharing from the sharing toolbar.")
             ];
@@ -169,6 +169,7 @@ internal static partial class WindowsSupportUi
         try
         {
             using var onCancel = ct.Register(() => _ = PostMessage(window, CancelMessage, 0, 0));
+            if (control is not null) control.Window = window;
             control?.SetDispatcher(() => PostMessage(window, inputMessage, 0, 0));
             using var localInput = control is not null ? WindowsSupportLocalInputPriority.Install(control) : null;
             if (shown is not null &&

@@ -8,6 +8,7 @@ curl -fsSL https://codeload.github.com/apache/guacamole-server/tar.gz/2f75f485f7
 echo '743d11f5cc9910b433ab0c0b51660274c16853407f5d84eb47b0ac7b279960e6  /tmp/guac.tar.gz' | sha256sum -c -
 tar -C /tmp -xzf /tmp/guac.tar.gz
 cd /tmp/guacamole-server-2f75f485f7939faa90a1c4cb97441699fcd2e113
+patch -p1 --fuzz=0 < /tmp/browser-rdp-clipboard.patch
 autoreconf -fi
 CFLAGS="-O2 -Wno-error=deprecated-declarations" ./configure --prefix=/usr --libdir=/usr/lib --with-rdp --without-vnc --without-ssh --without-telnet --without-kubernetes
 make -j2

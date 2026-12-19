@@ -53,9 +53,15 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
                 KeepAliveTimeout = TimeSpan.FromSeconds(10)
             });
             var displayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            monitor = MonitorAsync(row, key, login, owner, edge, lifetime, displayed.Task);
+            var extensions = new WindowsDesktopStreams(clock, async token =>
+            {
+                if (!await access.PasteAsync(login, edge, token) || !await access.CurrentAsync(row, login, edge, false, token) ||
+                    await ChangeAsync(key, login, owner, "renew", token) is null)
+                    throw new GuacamoleSession.ProviderException("authorization_revoked");
+            }, code => log.LogInformation("Windows sign-in session {SessionId} extension {Outcome}.", row.Id, code));
+            monitor = MonitorAsync(row, key, login, owner, edge, lifetime, displayed.Task, extensions);
             Stage("viewer_attached");
-            outcome = await RunProviderAsync(socket, row, login, edge, displayed, key, owner, Stage, lifetime.Token);
+            outcome = await RunProviderAsync(socket, row, login, edge, displayed, key, owner, Stage, lifetime.Token, extensions);
             if (displayed.Task.IsCompleted && outcome == "transport_interrupted") Stage("established_interruption");
         }
         catch (Exception error)
@@ -113,7 +119,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
 
     private async Task<string> RunProviderAsync(WebSocket socket, RemoteSupportSessionRecord row, RemoteSupportV3Login login,
         RemoteSupportV3ControlEdge edge, TaskCompletionSource displayed, RemoteSupportSessionKey key, Guid owner,
-        Action<string> stage, CancellationToken ct)
+        Action<string> stage, CancellationToken ct, WindowsDesktopStreams extensions)
     {
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromSeconds(30));
@@ -161,10 +167,12 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             listener.Start(1);
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             stage("provider_handshake");
+            extensions.Paste = credentials.Paste && await access.PasteAsync(login, edge, startup.Token);
             using var reader = await GuacamoleSession.ConnectAsync(stream, port, edge.ListenerPin!, credentials,
-                startup.Token, () => stage("provider_submission"));
+                startup.Token, () => stage("provider_submission"), extensions);
+            if (extensions.Paste) await ReportAsync("paste_enabled", startup.Token);
             await ReportAsync("provider_attached", startup.Token);
-            return await StreamDesktopAsync(socket, listener, stream, reader, tunnel, displayed, stage, startup.Token, ct);
+            return await StreamDesktopAsync(socket, listener, stream, reader, tunnel, displayed, stage, startup.Token, ct, extensions);
         }
         catch (IOException error) when (error is not GuacamoleSession.ProviderException && error is not RemoteSupportV3RdpTunnels.UnclaimedOfferException)
         {
@@ -175,7 +183,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
 
     private async Task<string> StreamDesktopAsync(WebSocket socket, TcpListener listener, Stream stream, StreamReader reader,
         RemoteSupportV3RdpTunnels.ReadyTunnel tunnel, TaskCompletionSource displayed, Action<string> stage,
-        CancellationToken startup, CancellationToken ct)
+        CancellationToken startup, CancellationToken ct, WindowsDesktopStreams extensions)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var output = GuacamoleSession.DisplayAsync(reader, socket, () =>
@@ -183,7 +191,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             stage("first_display");
             displayed.TrySetResult();
             return Task.CompletedTask;
-        }, lifetime.Token);
+        }, lifetime.Token, extensions);
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(startup);
         var accept = listener.AcceptTcpClientAsync(pending.Token).AsTask();
         TcpClient? client = null;
@@ -198,7 +206,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             client.NoDelay = true;
             var rdp = client.GetStream();
             relay = tunnel.RelayAsync(rdp, rdp, lifetime.Token);
-            input = GuacamoleSession.InputAsync(socket, stream, lifetime.Token);
+            input = GuacamoleSession.InputAsync(socket, stream, lifetime.Token, extensions);
             stage("desktop_negotiation");
             var first = await WaitForStreamEndAsync(input, output, relay, displayed.Task, startup);
             var timedOut = first is null && !ct.IsCancellationRequested;
@@ -268,7 +276,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
     }
 
     private async Task<string?> MonitorAsync(RemoteSupportSessionRecord row, RemoteSupportSessionKey key, RemoteSupportV3Login login,
-        Guid owner, RemoteSupportV3ControlEdge edge, CancellationTokenSource lifetime, Task displayed)
+        Guid owner, RemoteSupportV3ControlEdge edge, CancellationTokenSource lifetime, Task displayed, WindowsDesktopStreams extensions)
     {
         try
         {
@@ -276,6 +284,7 @@ internal sealed class WindowsDesktopRelay(IServiceScopeFactory scopes, RemoteSup
             while (await timer.WaitForNextTickAsync(lifetime.Token))
             {
                 if (await access.FailureAsync(row, login, edge, false, lifetime.Token) is { } blocked) return blocked;
+                if (extensions.Paste && !await access.PasteAsync(login, edge, lifetime.Token)) return "authorization_revoked";
                 var operation = displayed.IsCompleted && row.State == "Connecting" ? "connected" : "renew";
                 var next = await ChangeAsync(key, login, owner, operation, lifetime.Token);
                 if (next is null) return "lease_lost";

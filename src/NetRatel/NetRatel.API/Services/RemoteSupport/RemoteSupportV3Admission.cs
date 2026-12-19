@@ -257,6 +257,23 @@ internal sealed class RemoteSupportV3Admission(
             .ConfigureAwait(false);
     }
 
+    public async Task<bool> ExtensionAsync(RemoteSupportV3Login login, RemoteSupportV3ControlEdge edge,
+        RemoteSupportV3AccessMode mode, string permission, CancellationToken ct)
+    {
+        var client = edge.Client;
+        var setting = permission switch
+        {
+            NetRatelPermissions.RemoteSupportPaste when edge.Paste => "Paste",
+            _ => null
+        };
+        if (setting is null || edge.Token.IsCancellationRequested || !Enum.IsDefined(mode) ||
+            !bool.TryParse(configuration[$"RemoteSupport:Extensions:{client.TenantId}:{mode}:{setting}"], out var enabled) ||
+            !enabled || login.ExpiresAtUtc <= clock.GetUtcNow()) return false;
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
+        return await access.HasExplicitClientGrantAsync(login.Principal, permission, client.TenantId, client.AgentId, ct);
+    }
+
     public async Task<string> GetSupportOrganizationAsync(CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();

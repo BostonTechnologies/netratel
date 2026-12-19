@@ -57,6 +57,12 @@
             <button type="button" class="support-tool" data-support-control disabled="@(!CanUseControlButton)"
                     title="@ControlStatus" aria-describedby="@ControlStatusId">@ControlAction</button>
         }
+        @if (!Ended)
+        {
+            <button type="button" class="support-tool" data-paste-action="insert" disabled>Paste text</button>
+            <button type="button" class="support-tool" data-paste-action="set" disabled>Set remote clipboard</button>
+            <button type="button" class="support-tool" data-paste-action="manual" disabled>Manual paste</button>
+        }
         @if (Ended && Capabilities.Reconnect)
         {
             <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Reconnect" Disabled="Busy">Reconnect</MudButton>
@@ -68,6 +74,15 @@
             </MudButton>
         }
     </div>
+    @if (!Ended)
+    {
+        <small data-paste-result role="status">Paste requires authorized control and a compatible Client. It replaces the Windows clipboard and may remain in clipboard history.</small>
+        <div data-paste-panel hidden>
+            <textarea aria-label="Local plain text" autocomplete="off" spellcheck="false" rows="3"></textarea>
+            <button type="button" class="support-tool" data-paste-action="send">Send text</button>
+            <button type="button" class="support-tool" data-paste-action="cancel">Cancel</button>
+        </div>
+    }
     @if (Capabilities.Reconnect && Quality != RequestedQuality && !Ended)
     {
         <div class="quality-change" role="status">

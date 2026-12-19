@@ -440,6 +440,7 @@ internal sealed partial class RemoteSupportV3Client(Uri endpoint, string executa
         ConnectionId = presence.ConnectionId.ToString("D"),
         ConnectionEpoch = presence.ConnectionEpoch,
         ForegroundInput = true,
+        PasteVersion = 1,
         AdaptiveCapture = true,
         ManagedDesktop = managedDesktop,
         BrowserRdp = true

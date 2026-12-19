@@ -1,3 +1,4 @@
+import { bindPaste } from './desktop-paste.js';
 const approvedMessage = 0x4e524333; // NRC3
 const deniedMessage = 0x4e524433; // NRD3
 const maximumQueue = 48;
@@ -63,10 +64,22 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     }
     url.protocol = 'wss:';
     url.searchParams.set('inputResults', '1');
+    url.searchParams.set('paste', '1');
     const viewport = canvas.closest('.support-viewport');
     const handlers = new AbortController();
     const options = { signal: handlers.signal };
     let control;
+    const paste = bindPaste(viewer, viewport, handlers.signal, (bytes, chord) => {
+        if (!control?.paste || !windowForeground()) return false;
+        const item = { kind: 11, code: Number(chord), x: bytes.length, bytes, issued: Date.now() };
+        if (control.active) enqueue(item);
+        else { control.pendingPaste = item; waitForCurrentRender(); }
+        return true;
+    }, () => {
+        if (!control) return;
+        for (const code of control.pressedKeys) enqueue({ kind: keyUp, code });
+        control.pressedKeys.clear();
+    });
     let windowFocused = document.hasFocus();
     let pointerOutside = false;
     let lastInputAck;
@@ -83,6 +96,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         const previous = control;
         if (!previous) return;
         control = undefined;
+        paste.setEnabled(false);
         clearTimeout(previous.deadline);
         clearTimeout(previous.expiry);
         clearInterval(previous.heartbeat);
@@ -108,6 +122,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
     }
 
     function clearInput(attempt) {
+        attempt.pendingPaste = undefined;
         counts.discarded += attempt.queue.filter(item => isRealInput(item.kind)).length;
         attempt.queue.length = 0;
         attempt.pressedButtons.clear();
@@ -121,6 +136,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
 
     function pause() {
         const attempt = control;
+        if (attempt) attempt.pendingPaste = undefined;
         if (!attempt?.active && !attempt?.activating) return;
         attempt.active = attempt.activating = false;
         clearInput(attempt);
@@ -203,15 +219,17 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
                 release('declined');
                 return;
             }
-            if ((data.byteLength === 8 || data.byteLength === 24) && data.getUint32(0) === approvedMessage) {
+            if ((data.byteLength === 8 || data.byteLength === 24 || data.byteLength === 25) && data.getUint32(0) === approvedMessage) {
                 const remaining = data.getUint32(4, true);
                 if (remaining <= 0 || remaining > maximumLeaseMs) {
                     release('unavailable');
                     return;
                 }
                 clearTimeout(attempt.deadline);
-                if (data.byteLength === 24) {
-                    const hex = Array.from(new Uint8Array(bytes, 8), value => value.toString(16).padStart(2, '0')).join('');
+                attempt.paste = data.byteLength === 25 && data.getUint8(24) === 1;
+                paste.setEnabled(attempt.paste);
+                if (data.byteLength >= 24) {
+                    const hex = Array.from(new Uint8Array(bytes, 8, 16), value => value.toString(16).padStart(2, '0')).join('');
                     controllerId = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
                 }
                 attempt.approved = true;
@@ -235,7 +253,14 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         }
         const kind = acknowledged.kind;
         const outcome = data.byteLength === 9 ? data.getUint8(8) : 0;
-        if (data.byteLength === 9 && (isRealInput(kind) ? outcome !== 1 && outcome !== 2 : outcome !== 3)) {
+        if (kind === 11) {
+            paste.finish(({
+                13: 'Clipboard write refused. Check focus, desktop and clipboard availability.',
+                14: 'Windows clipboard written. Use the remote app’s Paste menu when ready.',
+                15: 'Windows clipboard written and paste shortcut sent. Check insertion in the app.',
+                16: 'Clipboard written. Insertion uncertain. Check the app before using its Paste menu.'
+            })[outcome] ?? 'Delivery uncertain. Check the remote app.');
+        } else if (data.byteLength === 9 && (isRealInput(kind) ? outcome !== 1 && outcome !== 2 : outcome !== 3)) {
             release('input_relay_rejected');
             return;
         }
@@ -251,6 +276,9 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
             attempt.delivered = false;
             canvas.dataset.controlling = 'true';
             report('ready');
+            const item = attempt.pendingPaste;
+            attempt.pendingPaste = undefined;
+            if (item && Date.now() - item.issued < 2500) enqueue(item);
         }
         if (isRealInput(kind)) {
             counts.acknowledged++;
@@ -294,7 +322,12 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
             release('expired');
             return;
         }
-        const data = new DataView(new ArrayBuffer(37));
+        if (item.bytes && Date.now() - item.issued >= 2500) { flush(attempt); return; }
+        const data = new DataView(new ArrayBuffer(item.bytes ? 45 + item.bytes.length : 37));
+        if (item.bytes) {
+            data.setBigInt64(37, BigInt(item.issued), true);
+            new Uint8Array(data.buffer, 45).set(item.bytes);
+        }
         data.setBigInt64(0, ++attempt.sequence, true);
         data.setBigInt64(8, frame?.sequence ?? 0n, true);
         data.setBigInt64(16, frame?.displayGeneration ?? 0n, true);
@@ -307,6 +340,7 @@ export function bindAttendedControl(viewer, canvas, relativePath, owner, getRend
         watchAcknowledgements(attempt);
         try {
             attempt.socket.send(data.buffer);
+            if (item.bytes) { item.bytes.fill(0); new Uint8Array(data.buffer).fill(0); }
             if (isRealInput(item.kind)) counts.sent++;
         }
         catch { release('input_relay_unavailable'); }

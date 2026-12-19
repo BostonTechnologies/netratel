@@ -85,7 +85,7 @@ public static class NetRatelAkkaRuntimeRegistration
         services.AddOptions<GrpcServiceOptions<AgentRemoteSupportV3InputGatewayService>>().Configure(grpc =>
         {
             grpc.MaxReceiveMessageSize = 1024;
-            grpc.MaxSendMessageSize = 1024;
+            grpc.MaxSendMessageSize = RemoteSupportPaste.MaximumPacketBytes + 32;
         });
         // CUA screenshots are bounded transient replies on the control stream.
         // Preserve the smaller global limits for presence and other RPCs.

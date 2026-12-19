@@ -117,6 +117,13 @@ internal static class AgentRemoteSupportV3Endpoints
             ManagedDesktopControlAuthorized = canControl,
             CanManageDesktopEnrollment = canManagePolicy && admission.HasManagedStepUp(login),
             CanSignInToWindows = windows.Blocker is null,
+            AttendedPaste = blocker is null && edge is { AttendedInput: true } &&
+                await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.Attended, NetRatelPermissions.RemoteSupportPaste, ct) &&
+                await admission.IsControlAuthorizedAsync(login, client, ct),
+            ManagedDesktopPaste = canControl == true && edge is not null &&
+                await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedDesktop, NetRatelPermissions.RemoteSupportPaste, ct),
+            WindowsPaste = windows.Blocker is null && edge is not null &&
+                await admission.ExtensionAsync(login, edge, RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.RemoteSupportPaste, ct),
             WindowsCredentials = windows.Credentials,
             WindowsCredentialReviews = windows.Reviews,
             WindowsProfilesDenied = windows.ProfilesDenied,
@@ -388,7 +395,7 @@ internal static class AgentRemoteSupportV3Endpoints
         }
 
         using var socket = await http.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
-        await relay.RunAsync(socket, view, login, http.Request.Query["inputResults"] == "1", ct).ConfigureAwait(false);
+        await relay.RunAsync(socket, view, login, http.Request.Query["inputResults"] == "1", ct, http.Request.Query["paste"] == "1").ConfigureAwait(false);
     }
 
     private static async Task<IResult> StopAsync(int tenantId, Guid agentId, Guid sessionId, HttpContext http,

@@ -30,6 +30,10 @@ public sealed record AuthorizedTenantResources(int TenantId, Guid[]? ResourceIds
 public interface IEffectiveAccessService
 {
     Task<bool> AuthorizeAsync(ClaimsPrincipal principal, string permission, int? tenantId, CancellationToken cancellationToken = default);
+    // Browser extensions require an actual tenant role grant even for administrators.
+    Task<bool> HasExplicitClientGrantAsync(ClaimsPrincipal principal, string permission, int tenantId, Guid client,
+        CancellationToken ct) => Task.FromResult(false);
+
     Task<EffectiveAccessSnapshot> GetSnapshotAsync(ClaimsPrincipal principal, int? tenantId, CancellationToken cancellationToken = default);
 
     async Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,
@@ -222,6 +226,26 @@ public sealed class EffectiveAccessService(NetRatelIdentityDbContext db, IConfig
         }
 
         return new(principalId, false, administrator, administrator ? NetRatelPermissions.All : permissions) { ResourceGrants = resourceGrants };
+    }
+
+    public async Task<bool> HasExplicitClientGrantAsync(ClaimsPrincipal principal, string permission, int tenantId,
+        Guid client, CancellationToken ct)
+    {
+        if (principal.HasClaim(c => c.Type == IntegrationCredentialIdClaimType) ||
+            principal.FindFirstValue("netratel_principal_id") is not { Length: > 0 } id ||
+            !await ((IEffectiveAccessService)this).AuthorizeResourceAsync(principal, permission, tenantId, new(AccessResourceKind.Client, client), ct))
+            return false;
+
+        var direct = DirectAssignments(id).Where(a => a.TenantId == tenantId && !a.Role!.IsInstanceAdministratorRole &&
+            a.Role.Permissions.Any(p => p.Permission == permission))
+            .Select(a => new { Role = a.Role!.ResourceScopeJson, Grant = a.ResourceScopeJson });
+        var groups = GroupAssignments(id).Where(a => a.Group!.TenantId == tenantId &&
+            a.Role!.Permissions.Any(p => p.Permission == permission))
+            .Select(a => new { Role = a.Role!.ResourceScopeJson, Grant = a.ResourceScopeJson });
+        var grants = await direct.Concat(groups).ToArrayAsync(ct);
+        return grants.Any(a => ReadScope(a.Role, a.Grant).For(AccessResourceKind.Client) is { } selection &&
+            (selection.Mode == AccessResourceMode.All || selection.Mode == AccessResourceMode.Selected &&
+                selection.Ids?.Contains(client) == true));
     }
 
     public async Task<Guid[]?> GetAuthorizedResourceIdsAsync(ClaimsPrincipal principal, string permission, int tenantId,

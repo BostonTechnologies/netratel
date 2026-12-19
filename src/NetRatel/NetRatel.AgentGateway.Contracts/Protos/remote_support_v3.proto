@@ -35,6 +35,7 @@ message RemoteSupportV3Presence {
   bool managed_desktop = 7;
   bool browser_rdp = 8;
   string rdp_certificate_sha256 = 9;
+  uint32 paste_version = 10;
 }
 
 message RemoteSupportV3AgentControl {
@@ -199,6 +200,7 @@ message RemoteSupportV3InputOffer {
   bytes attach_grant = 5;
   string managed_desktop_enrollment_id = 6;
   bool input_results = 7;
+  bool paste = 8;
 }
 
 message RemoteSupportV3InputHello {
@@ -241,6 +243,10 @@ enum RemoteSupportV3InputOutcome {
   REMOTE_SUPPORT_V3_INPUT_OUTCOME_HELD_RELEASE_FAILED = 10;
   REMOTE_SUPPORT_V3_INPUT_OUTCOME_LOCAL_PRIORITY_UNAVAILABLE = 11;
   REMOTE_SUPPORT_V3_INPUT_OUTCOME_EXPIRED = 12;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_CLIPBOARD_REFUSED = 13;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_CLIPBOARD_WRITTEN = 14;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_CHORD_SENT = 15;
+  REMOTE_SUPPORT_V3_INPUT_OUTCOME_CHORD_UNCERTAIN = 16;
 }
 
 message RemoteSupportV3GatewayInput {

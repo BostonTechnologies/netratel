@@ -117,6 +117,7 @@
                                 Variant="Variant.Outlined" Immediate="true" @bind-Value="_reason" MaxLength="@RemoteSupportV3Protocol.MaximumReasonLength"
                                 Disabled="_busy" Margin="Margin.Dense" aria-describedby="support-connect-hint" />
                             <small id="support-connect-hint" role="status">@ConnectHint</small>
+                            <small>@(_inventory.WindowsPaste ? "Inbound text paste authorized. It replaces the Windows clipboard and may remain in clipboard history." : "Paste unavailable. Check Client support, tenant policy and your text paste grant.")</small>
                             <small class="account-note">Windows sign-in can lock the physical display. Disconnect leaves Windows signed in. To sign out, use Start inside Windows.</small>
                         </div>
                     }
@@ -143,6 +144,8 @@
                             <span>@(_accessMode == RemoteSupportV3AccessMode.ManagedDesktop
                                 ? "Pre-authorised desktop · Local sharing indicator with Stop"
                                 : "Windows approval required")</span>
+                            <span>@((_accessMode == RemoteSupportV3AccessMode.ManagedDesktop ? _inventory?.ManagedDesktopPaste : _inventory?.AttendedPaste) == true
+                                ? "Inbound paste available with approved control" : "Paste requires compatible Client, control, tenant policy and paste permission")</span>
                             @if (_accessMode == RemoteSupportV3AccessMode.ManagedDesktop && _inventory?.ManagedDesktopControlAuthorized is { } canControl)
                             {
                                 <span>@(canControl ? "Viewing and input authorized" : "Viewing authorized")</span>
@@ -652,7 +655,7 @@
                 await _module.InvokeVoidAsync("open", _closing.Token, _canvas,
                     RemoteSupportViewerProxy.BrowserPath(TenantId, AgentId, session.Id).TrimStart('/'),
                     $"./{Assets["js/guacamole/guacamole.js"]}", _saved, _reference, session.Id,
-                    (session.ConsentDeadlineUtc - DateTimeOffset.UtcNow).TotalMilliseconds, (int)_requestedQuality);
+                    (session.ConsentDeadlineUtc - DateTimeOffset.UtcNow).TotalMilliseconds, (int)_requestedQuality, _inventory?.WindowsPaste == true);
                 return;
             }
             _module ??= await Browser.InvokeAsync<IJSObjectReference>("import", _closing.Token,

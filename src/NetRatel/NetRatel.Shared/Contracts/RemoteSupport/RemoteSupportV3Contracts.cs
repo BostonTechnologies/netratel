@@ -137,6 +137,9 @@ public sealed record RemoteSupportV3InventoryResponse(
     public bool CanManageDesktopEnrollment { get; init; }
     public bool CanRequestManagedStepUp { get; init; }
     public bool CanSignInToWindows { get; init; }
+    public bool AttendedPaste { get; init; }
+    public bool ManagedDesktopPaste { get; init; }
+    public bool WindowsPaste { get; init; }
     public bool LocalReauthentication { get; init; }
     public bool WindowsSavedCredentialRequired { get; init; }
     public bool WindowsProfilesDenied { get; init; }

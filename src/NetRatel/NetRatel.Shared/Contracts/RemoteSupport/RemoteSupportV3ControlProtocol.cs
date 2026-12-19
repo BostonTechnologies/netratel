@@ -40,6 +40,8 @@ public static class RemoteSupportV3ControlProtocol
             return false;
         return input.Kind switch
         {
+            RemoteSupportV3InputKind.Paste => input.X is > 0 and <= RemoteSupportPaste.MaximumBytes &&
+                input.Y == 0 && input.Delta == 0 && input.Code <= 1,
             RemoteSupportV3InputKind.Move => point && input.Code == 0 && input.Delta == 0,
             RemoteSupportV3InputKind.ButtonDown or RemoteSupportV3InputKind.ButtonUp =>
                 point && input.Code <= 4 && input.Delta == 0,
@@ -63,7 +65,8 @@ public enum RemoteSupportV3InputKind : byte
     KeyUp,
     Heartbeat,
     Pause,
-    Activate
+    Activate,
+    Paste
 }
 
 /// <summary>Orders foreground transitions and input on one authenticated attachment.</summary>
