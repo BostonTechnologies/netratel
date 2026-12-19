@@ -257,21 +257,42 @@ internal sealed class RemoteSupportV3Admission(
             .ConfigureAwait(false);
     }
 
+    public RemoteSupportExtensionSettings ExtensionDefaults(int tenantId)
+    {
+        bool Enabled(RemoteSupportV3AccessMode mode, string feature) =>
+            bool.TryParse(configuration[$"RemoteSupport:Extensions:{tenantId}:{mode}:{feature}"], out var enabled) && enabled;
+
+        return new()
+        {
+            AttendedPaste = Enabled(RemoteSupportV3AccessMode.Attended, "Paste"),
+            AttendedVoice = Enabled(RemoteSupportV3AccessMode.Attended, "Voice"),
+            ManagedDesktopPaste = Enabled(RemoteSupportV3AccessMode.ManagedDesktop, "Paste"),
+            WindowsPaste = Enabled(RemoteSupportV3AccessMode.ManagedWindowsSignIn, "Paste"),
+            WindowsMicrophone = Enabled(RemoteSupportV3AccessMode.ManagedWindowsSignIn, "Microphone")
+        };
+    }
+
     public async Task<bool> ExtensionAsync(RemoteSupportV3Login login, RemoteSupportV3ControlEdge edge,
         RemoteSupportV3AccessMode mode, string permission, CancellationToken ct)
     {
         var client = edge.Client;
-        var setting = permission switch
+        Func<RemoteSupportExtensionSettings, bool?>? setting = (mode, permission) switch
         {
-            NetRatelPermissions.RemoteSupportPaste when edge.Paste => "Paste",
-            NetRatelPermissions.RemoteSupportVoice when edge.Voice && mode == RemoteSupportV3AccessMode.Attended => "Voice",
-            NetRatelPermissions.ManagedMicrophone when edge.Microphone && mode == RemoteSupportV3AccessMode.ManagedWindowsSignIn => "Microphone",
+            (RemoteSupportV3AccessMode.Attended, NetRatelPermissions.RemoteSupportPaste) when edge.Paste => x => x.AttendedPaste,
+            (RemoteSupportV3AccessMode.Attended, NetRatelPermissions.RemoteSupportVoice) when edge.Voice => x => x.AttendedVoice,
+            (RemoteSupportV3AccessMode.ManagedDesktop, NetRatelPermissions.RemoteSupportPaste) when edge.Paste => x => x.ManagedDesktopPaste,
+            (RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.RemoteSupportPaste) when edge.Paste => x => x.WindowsPaste,
+            (RemoteSupportV3AccessMode.ManagedWindowsSignIn, NetRatelPermissions.ManagedMicrophone) when edge.Microphone => x => x.WindowsMicrophone,
             _ => null
         };
-        if (setting is null || edge.Token.IsCancellationRequested || !Enum.IsDefined(mode) ||
-            !bool.TryParse(configuration[$"RemoteSupport:Extensions:{client.TenantId}:{mode}:{setting}"], out var enabled) ||
-            !enabled || login.ExpiresAtUtc <= clock.GetUtcNow()) return false;
+        if (setting is null || edge.Token.IsCancellationRequested || login.ExpiresAtUtc <= clock.GetUtcNow()) return false;
+
         await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var overrides = await db.Tenants.AsNoTracking()
+            .Where(t => t.Id == client.TenantId && t.DeletedAtUtc == null)
+            .Select(TenantRemoteSupportExtensions.Projection).SingleOrDefaultAsync(ct);
+        if (overrides is null || (setting(overrides) ?? setting(ExtensionDefaults(client.TenantId))) != true) return false;
         var access = scope.ServiceProvider.GetRequiredService<IEffectiveAccessService>();
         return await access.HasExplicitClientGrantAsync(login.Principal, permission, client.TenantId, client.AgentId, ct);
     }

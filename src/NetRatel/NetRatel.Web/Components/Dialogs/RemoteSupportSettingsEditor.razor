@@ -14,7 +14,7 @@
             <p>Tenant and device policy</p>
         </div>
     </header>
-    @if (_message is not null)
+    @if (_settings is null && _message is not null)
     {
         <MudAlert Severity="@_severity" Dense="true" role="status">@_message</MudAlert>
     }
@@ -73,21 +73,6 @@
                 <span class="support-policy-status">@(ManagedChanged ? "Unsaved changes" : _managed ? "Enabled" : "Disabled")</span>
             </div>
             <MudSwitch T="bool" @bind-Value="_managed" Disabled="_busy" Color="Color.Primary">Managed Remote Access</MudSwitch>
-            @if (ManagedChanged && _settings.ManagedVerificationRequired)
-            {
-                <div class="support-settings-row policy-verification" role="status">
-                    @if (_settings.LocalReauthentication)
-                    {
-                        <div><strong>Verify your NetRatel identity</strong><p>Confirm your account before saving this policy.</p></div>
-                        <MudIconButton Color="Color.Primary" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Lock"
-                                       aria-label="Verify NetRatel identity" OnClick="VerifyLocalAsync" Disabled="_busy" />
-                    }
-                    else
-                    {
-                        <OidcPolicyVerification @ref="_oidc" Disabled="_busy" />
-                    }
-                </div>
-            }
             @if (_managed)
             {
                 <MudText Typo="Typo.body2">Permit Windows sign-in without local consent on these devices. Windows permissions still apply.</MudText>
@@ -117,6 +102,57 @@
                 <span class="support-policy-status">Per-device</span>
             </div>
         </div>
+        @if (AgentId is null)
+        {
+            <section class="support-settings-group" aria-label="Text paste and audio">
+                <div class="support-settings-row">
+                    <div>
+                        <strong>Text paste and audio</strong>
+                        <p>Operators still need the matching tenant role permission. Paste requires control. Attended voice requires separate local approval.</p>
+                    </div>
+                    @if (ExtensionsChanged) { <span class="support-policy-status">Unsaved changes</span> }
+                </div>
+                @if (_settings.Extensions is null)
+                {
+                    <MudAlert Dense="true" Severity="Severity.Info">Update the API to manage text paste and audio for this tenant.</MudAlert>
+                }
+                else
+                {
+                    var defaults = _settings.ExtensionDefaults;
+                    <div class="support-extension-modes">
+                        <fieldset>
+                            <legend>Attended support</legend>
+                            @Choice("Text paste", _extensions.AttendedPaste, defaults.AttendedPaste, value => _extensions = _extensions with { AttendedPaste = value })
+                            @Choice("Two-way voice", _extensions.AttendedVoice, defaults.AttendedVoice, value => _extensions = _extensions with { AttendedVoice = value })
+                        </fieldset>
+                        <fieldset>
+                            <legend>Windows sign-in</legend>
+                            @Choice("Text paste", _extensions.WindowsPaste, defaults.WindowsPaste, value => _extensions = _extensions with { WindowsPaste = value })
+                            @Choice("Microphone redirection", _extensions.WindowsMicrophone, defaults.WindowsMicrophone, value => _extensions = _extensions with { WindowsMicrophone = value })
+                        </fieldset>
+                        <fieldset>
+                            <legend>Managed desktop</legend>
+                            @Choice("Text paste", _extensions.ManagedDesktopPaste, defaults.ManagedDesktopPaste, value => _extensions = _extensions with { ManagedDesktopPaste = value })
+                        </fieldset>
+                    </div>
+                }
+            </section>
+        }
+        @if (RequiresVerification && _settings.ManagedVerificationRequired)
+        {
+            <div class="support-settings-row policy-verification" role="status">
+                @if (_settings.LocalReauthentication)
+                {
+                    <div><strong>Verify your NetRatel identity</strong><p>Confirm your account before saving this policy.</p></div>
+                    <MudIconButton Color="Color.Primary" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Lock"
+                                   aria-label="Verify NetRatel identity" OnClick="VerifyLocalAsync" Disabled="_busy" />
+                }
+                else
+                {
+                    <OidcPolicyVerification @ref="_oidc" Disabled="_busy" />
+                }
+            </div>
+        }
         <div class="support-settings-group">
             <div class="support-settings-row">
                 <div><label for="@($"support-max-{TenantId}-{AgentId}")">Maximum support session</label><p>Applies to new sessions</p></div>
@@ -135,6 +171,10 @@
                 <MudText Typo="Typo.caption" Color="Color.Error" role="status">Use a session length of 1–30 minutes and a consent timeout within that length.</MudText>
             }
         </div>
+        @if (_message is not null)
+        {
+            <MudAlert Severity="@_severity" Dense="true" role="status">@_message</MudAlert>
+        }
         <footer class="support-settings-save">
             @if (AgentId is null)
             {
@@ -156,9 +196,24 @@
     [Parameter, EditorRequired] public int TenantId { get; set; }
     [Parameter] public Guid? AgentId { get; set; }
     [Parameter] public EventCallback SettingsChanged { get; set; }
+    [Parameter] public EventCallback<(bool Dirty, bool Saving)> DraftChanged { get; set; }
+    private (bool Dirty, bool Saving) _reported;
+
 
     private RemoteSupportSettings? _settings;
     private OidcPolicyVerification? _oidc;
+    private RemoteSupportExtensionSettings _extensions = new();
+
+    private RenderFragment Choice(string label, bool? current, bool? fallback, Action<bool?> change) => @<label>
+        <span>@label</span>
+        <select disabled="@_busy" value="@(current?.ToString() ?? "")"
+                @onchange="e => change(bool.TryParse(e.Value?.ToString(), out var value) ? value : null)">
+            <option value="">Server default (@(fallback == true ? "On" : "Off"))</option>
+            <option value="True">On</option>
+            <option value="False">Off</option>
+        </select>
+    </label>;
+
     private RemoteSupportAccessMode _tenantMode;
     private RemoteSupportAccessMode _selectedAccess;
     private IReadOnlyList<Guid> _selectedDevices = [];
@@ -205,7 +260,19 @@
     };
     private bool ManagedChanged => _settings is { } state &&
         System.Text.Json.JsonSerializer.Serialize(state.ManagedAccess) != System.Text.Json.JsonSerializer.Serialize(ManagedPolicy);
-    private bool HasChanges => ManagedChanged || AccessChanged || _settings is { } settings && SessionLimits != settings.SessionLimits;
+    private bool ExtensionsChanged => _settings?.Extensions is { } original && original != _extensions;
+    private bool RequiresVerification => ManagedChanged ||
+        _settings?.Extensions is { } original && _extensions.ManagedSettingsDifferFrom(original);
+    private bool HasChanges => ManagedChanged || ExtensionsChanged || AccessChanged || _settings is { } settings && SessionLimits != settings.SessionLimits;
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!DraftChanged.HasDelegate) return Task.CompletedTask;
+        var state = (HasChanges, _busy && _settings is not null);
+        if (_reported == state) return Task.CompletedTask;
+        _reported = state;
+        return DraftChanged.InvokeAsync(state);
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -226,6 +293,7 @@
         using var client = Clients.CreateClient("OrchestratorApi");
         _settings = await client.GetFromJsonAsync<RemoteSupportSettings>(path);
         if (_settings is null) return;
+        _extensions = _settings.Extensions ?? new();
         var policy = _settings.ManagedAccess;
         _requireSaved = policy.RequireSavedCredential;
         (_managed, _all, _groups, _included, _excluded) = (policy.Enabled, policy.AllDevices, policy.Groups, policy.Include, policy.Exclude);
@@ -262,6 +330,7 @@
         if (_busy || _settings is not { } settings || !HasChanges || !SessionLimits.IsValid()) return;
         var request = new UpdateRemoteSupportSettings(null, _tenantMode, settings.TenantMode)
         {
+            Extensions = ExtensionsChanged ? _extensions : null,
             ManagedAccess = ManagedChanged ? ManagedPolicy : null,
             Selection = _tenantMode == RemoteSupportAccessMode.SelectedDevicesOnly && AccessChanged
                 ? new(_selectedAccess, _selectedDevices, settings.TenantVersion) : null,
@@ -272,7 +341,7 @@
         _message = null;
         try
         {
-            if (request.ManagedAccess is not null && settings.ManagedVerificationRequired)
+            if (RequiresVerification && settings.ManagedVerificationRequired)
             {
                 if (settings.LocalReauthentication)
                 {
@@ -281,16 +350,16 @@
                 }
                 else if (_oidc is null || !await _oidc.BindAsync())
                 {
-                    Show("Verify with your identity provider using the lock next to Managed Remote Access, then save again.", Severity.Warning);
+                    Show("Verify with your identity provider using the verification button above Save, then save again.", Severity.Warning);
                     return;
                 }
             }
             using var client = Clients.CreateClient("OrchestratorApi");
             using var response = await client.PutAsJsonAsync(Path, request);
-            if (response.StatusCode == HttpStatusCode.PreconditionRequired && request.ManagedAccess is not null)
+            if (response.StatusCode == HttpStatusCode.PreconditionRequired && RequiresVerification)
             {
                 _settings = settings with { ManagedVerificationRequired = true };
-                Show("Verification is required. Use the lock next to Managed Remote Access, then save again.", Severity.Warning);
+                Show("Verification is required. Use the verification button above Save, then save again.", Severity.Warning);
                 return;
             }
             if (response.StatusCode == HttpStatusCode.Conflict)

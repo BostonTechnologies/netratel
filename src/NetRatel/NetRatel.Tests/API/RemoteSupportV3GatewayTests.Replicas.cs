@@ -44,6 +44,18 @@ public sealed partial class RemoteSupportV3GatewayTests
         http.DefaultRequestHeaders.Add("Origin", Origin);
         var path = RemoteSupportV3Protocol.AgentPath(client.TenantId, client.AgentId);
 
+        // An administrator on a different replica enables both features without any environment configuration.
+        using var admin = new HttpClient { BaseAddress = new Uri($"http://localhost:{replicas[2].HttpPort}") };
+        admin.DefaultRequestHeaders.Add("X-Test-Login", OperatorSession);
+        var settingsPath = $"/api/v2/tenants/{TenantId}/remote-support/settings";
+        var settings = (await admin.GetFromJsonAsync<RemoteSupportSettings>(settingsPath, ct))!;
+        using var enabled = await admin.PutAsJsonAsync(settingsPath, new UpdateRemoteSupportSettings(null, settings.TenantMode, settings.TenantMode)
+        {
+            ExpectedTenantVersion = settings.TenantVersion,
+            Extensions = new() { AttendedVoice = true, AttendedPaste = true }
+        }, ct);
+        Assert.Equal(HttpStatusCode.NoContent, enabled.StatusCode);
+
         using var lifecycle = new AgentRemoteSupportV3ControlGateway.AgentRemoteSupportV3ControlGatewayClient(lifecycleChannel)
             .Connect(cancellationToken: ct);
         var hello = new RemoteSupportV3Presence

@@ -18,8 +18,8 @@ internal static class RemoteSupportSettingsEndpoints
     public static void MapRemoteSupportSettingsEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup(Path).RequireAuthorization("InstanceAdministrator", "InteractiveAccount");
-        group.MapGet("", ReadAsync);
-        group.MapPut("", UpdateAsync);
+        group.MapGet("", ReadAsync).Produces<RemoteSupportSettings>();
+        group.MapPut("", UpdateAsync).Produces(StatusCodes.Status204NoContent);
     }
 
     private static bool Verified(HttpContext http, RemoteSupportV3Admission admission, RemoteSupportV3Login login,
@@ -78,6 +78,8 @@ internal static class RemoteSupportSettingsEndpoints
         return Results.Ok(new RemoteSupportSettings(tenant.RemoteSupportMode, origin is not null, admission.TopologySupported,
             settings.OrderBy(device => device.Name, StringComparer.OrdinalIgnoreCase).ToArray())
         {
+            Extensions = TenantRemoteSupportExtensions.Read(tenant),
+            ExtensionDefaults = admission.ExtensionDefaults(tenantId),
             ManagedVerificationRequired = !Verified(http, admission, login, proof),
             LocalReauthentication = login.UsesLocalSignIn,
             ManagedAccess = ManagedAccessPolicy.Read(tenant.ManagedAccessPolicyJson),
@@ -103,8 +105,11 @@ internal static class RemoteSupportSettingsEndpoints
             return Results.BadRequest(new { code = "invalid_remote_support_mode" });
         if (request.SessionLimits is { } limits && (request.AgentId is not null || request.ExpectedTenantVersion is null || !limits.IsValid()))
             return Results.BadRequest(new { code = "invalid_remote_support_session_limits" });
+        if (request.Extensions is not null && (request.AgentId is not null || request.ExpectedTenantVersion is null))
+            return Results.BadRequest(new { code = "invalid_remote_support_extensions" });
         var selection = request.Selection;
-        var retainsSelection = (request.SessionLimits is not null || request.ManagedAccess is not null) && request.Mode == request.ExpectedMode;
+        var retainsSelection = request.Mode == request.ExpectedMode &&
+            (request.SessionLimits is not null || request.ManagedAccess is not null || request.Extensions is not null);
         var missingSelection = request.Mode == RemoteSupportAccessMode.SelectedDevicesOnly && selection is null && !retainsSelection;
         if (missingSelection || selection is not null && (request.Mode != RemoteSupportAccessMode.SelectedDevicesOnly ||
                 selection.Access is not (RemoteSupportAccessMode.ViewOnly or RemoteSupportAccessMode.AttendedControl) ||
@@ -120,11 +125,13 @@ internal static class RemoteSupportSettingsEndpoints
 
         RemoteSupportAccessMode? previous = agent is null ? tenant.RemoteSupportMode : agent.RemoteSupportMode;
         var previousLimits = new RemoteSupportSessionLimits(tenant.RemoteSupportMaximumSessionMinutes, tenant.RemoteSupportConsentTimeoutSeconds);
+        var previousExtensions = TenantRemoteSupportExtensions.Read(tenant);
+        var managedChange = request.ManagedAccess is not null || request.Extensions?.ManagedSettingsDifferFrom(previousExtensions) == true;
+        if (managedChange && !Verified(http, admission, login, proof))
+            return Results.Json(new { code = "managed_policy_verification_required" },
+                statusCode: StatusCodes.Status428PreconditionRequired);
         if (request.ManagedAccess is { } managed)
         {
-            if (!Verified(http, admission, login, proof))
-                return Results.Json(new { code = "managed_policy_verification_required" },
-                    statusCode: StatusCodes.Status428PreconditionRequired);
             if (agent is not null || request.ExpectedTenantVersion is null || !managed.Valid())
                 return Results.BadRequest(new { code = "invalid_managed_access_policy" });
             var ids = managed.Include.Concat(managed.Exclude).Distinct().ToArray();
@@ -134,11 +141,13 @@ internal static class RemoteSupportSettingsEndpoints
                 return Results.BadRequest(new { code = "invalid_managed_access_scope" });
             tenant.ManagedAccessPolicyJson = System.Text.Json.JsonSerializer.Serialize(managed);
         }
-        if (request.ManagedAccess is null && selection is null && previous == request.Mode && (request.SessionLimits is null || request.SessionLimits == previousLimits))
-            return Results.NoContent();
         if (previous != request.ExpectedMode || selection is not null && tenant.Version != selection.ExpectedTenantVersion ||
             request.ExpectedTenantVersion is { } expected && tenant.Version != expected)
             return PolicyChanged();
+        if (request.ManagedAccess is null && selection is null && previous == request.Mode &&
+            (request.SessionLimits is null || request.SessionLimits == previousLimits) &&
+            (request.Extensions is null || request.Extensions == previousExtensions))
+            return Results.NoContent();
         var effective = agent is null ? request.Mode!.Value : RemoteSupportV3Policy.EffectiveMode(tenant.RemoteSupportMode, request.Mode);
         if (effective != RemoteSupportAccessMode.Disabled)
         {
@@ -171,6 +180,7 @@ internal static class RemoteSupportSettingsEndpoints
             tenant.RemoteSupportMaximumSessionMinutes = sessionLimits.MaximumSessionMinutes;
             tenant.RemoteSupportConsentTimeoutSeconds = sessionLimits.ConsentTimeoutSeconds;
         }
+        if (request.Extensions is { } extensions) TenantRemoteSupportExtensions.Apply(tenant, extensions);
         tenant.UpdatedAtUtc = clock.GetUtcNow();
         tenant.Version++;
 
@@ -190,6 +200,7 @@ internal static class RemoteSupportSettingsEndpoints
                 {
                     tenantId, request.AgentId, request.ManagedAccess, Operator = login.Operator.Subject, PreviousMode = previous, request.Mode,
                     PreviousSelectedAgentIds = previousSelection, SelectedAgentIds = selection?.AgentIds, SelectedAccess = selection?.Access,
+                    PreviousExtensions = previousExtensions, Extensions = request.Extensions ?? previousExtensions,
                     PreviousSessionLimits = previousLimits, EffectiveSessionLimits = request.SessionLimits ?? previousLimits
                 }
             }, ct);

@@ -77,6 +77,51 @@
     width: min(100%, 27rem);
 }
 
+.support-extension-modes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    gap: 1rem;
+}
+
+.support-extension-modes fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0.5rem 1rem 1rem;
+    border: 1px solid var(--mud-palette-divider);
+    border-radius: 0.625rem;
+}
+
+.support-extension-modes legend {
+    padding-inline: 0.3rem;
+    font-weight: 600;
+}
+
+.support-extension-modes label {
+    display: grid;
+    gap: 0.25rem;
+    font-size: 0.875rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.support-extension-modes label + label {
+    margin-top: 0.75rem;
+}
+
+.support-extension-modes select {
+    width: 100%;
+    min-height: 44px;
+    padding-inline: 0.75rem;
+    border: 1px solid var(--mud-palette-lines-inputs);
+    border-radius: var(--mud-default-borderradius);
+    background: var(--mud-palette-surface);
+    color: var(--mud-palette-text-primary);
+    font: inherit;
+}
+
+.support-extension-modes select:focus-visible {
+    outline: 2px solid var(--mud-palette-primary);
+}
+
 .support-settings-save {
     justify-content: flex-end;
 }

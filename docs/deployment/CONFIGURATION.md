@@ -267,7 +267,19 @@ the helper after each session. [Remote Support V3 epic](https://github.com/Bosto
 
 #### Optional text and voice policy
 
-Keep these switches absent or false by default. For an approved isolated lab, set only the intended entries in the API service environment on every replica, replacing `42` with the tenant ID. Restart the lab API replicas to load environment changes. Existing device and tenant restrictions, control enrollment, recent authentication and the [explicit role grants](../operations/rbac.md#optional-remote-support-permissions) still apply.
+Apply the release migrations and upgrade all API replicas and Web before editing these settings. An instance administrator can open **Tenants → Edit Tenant → Remote Support → Text paste and audio**. Choose **On** or **Off** for each feature, then select **Save Remote Support settings**. Verify your identity when prompted for managed changes. Reopen the tenant to check the saved choices. No environment changes or restart are needed.
+
+| Mode | Tenant settings |
+| --- | --- |
+| Attended support | Text paste, two-way voice |
+| Windows sign-in | Text paste, microphone redirection |
+| Managed desktop | Text paste |
+
+Each saved choice applies only to this tenant and takes precedence over server configuration. **Server default** restores inheritance for that feature and displays the current default. Without a configured default the feature is off. Existing tenants inherit on upgrade. Device and tenant restrictions, approval, control enrollment, recent authentication and [explicit human role grants](../operations/rbac.md#optional-remote-support-permissions) still apply.
+
+The existing tenant Remote Support settings API returns the overrides in `extensions` and the server defaults in `extensionDefaults`. Omit `extensions` on PUT to preserve them. To replace them, send the complete object with the current `expectedTenantVersion`, mode and expected mode. A missing or null field inside the object restores inheritance for that field.
+
+Optionally set server defaults in the API environment. Use the same values on every replica, replace `42` with the tenant ID and restart the replicas after environment changes. These examples show all supported keys.
 
 ~~~dotenv
 RemoteSupport__Extensions__42__Attended__Paste=true
@@ -277,7 +289,7 @@ RemoteSupport__Extensions__42__Attended__Voice=true
 RemoteSupport__Extensions__42__ManagedWindowsSignIn__Microphone=true
 ~~~
 
-No microphone setting exists for an attached managed desktop. For immediate shutdown, end the affected session in Support sessions, remove the extension grant and disable its switch. See the [lab gates and rollback procedure](../operations/remote-support-input-and-voice.md).
+No microphone setting exists for an attached managed desktop. For immediate shutdown, end the affected session in Support sessions, set the feature to **Off**, save and remove the extension grant. See the [lab gates and rollback procedure](../operations/remote-support-input-and-voice.md).
 
 #### Session administration and monitoring
 
