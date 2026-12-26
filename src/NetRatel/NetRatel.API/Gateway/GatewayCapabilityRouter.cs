@@ -9,7 +9,10 @@ namespace NetRatel.API.Gateway;
 
 internal sealed record GatewayCapabilityReadRoute(GatewayCapability Capability, bool AllowHead = false);
 
-internal sealed record GatewayCapabilityPostRoute(GatewayCapability Capability, int MaximumBodyBytes = 16 * 1024);
+internal sealed record GatewayCapabilityPostRoute(GatewayCapability Capability, int MaximumBodyBytes = 16 * 1024,
+    int? MemoryBufferBytes = null);
+
+internal sealed record GatewayFileMutationRoute(long? MaximumUploadBytes = null);
 
 internal sealed record GatewayBrowserTerminalRouteMetadata(int? MaximumBodyBytes = null, bool AllowWebSocket = false, bool Streaming = false);
 
@@ -45,7 +48,7 @@ internal sealed class GatewayCapabilityRouter(
         VersionPolicy = HttpVersionPolicy.RequestVersionExact
     };
     private readonly SemaphoreSlim _forwards = new(48);
-    private readonly SemaphoreSlim _browserStreams = new(48);
+    private readonly SemaphoreSlim _streams = new(48);
 
     public static bool Handles(HttpContext http) => CapabilityFor(http) is not null;
 
@@ -69,6 +72,7 @@ internal sealed class GatewayCapabilityRouter(
     private static GatewayCapability? CapabilityFor(HttpContext http)
     {
         if (GetPostRoute(http) is { } post) return post.Capability;
+        if (GetFileMutationRoute(http) is not null) return GatewayCapability.File;
         if (GetBrowserRoute(http) is not null) return GatewayCapability.Terminal;
         return http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityReadRoute>() is { } route &&
             (HttpMethods.IsGet(http.Request.Method) || route.AllowHead && HttpMethods.IsHead(http.Request.Method))
@@ -77,6 +81,10 @@ internal sealed class GatewayCapabilityRouter(
 
     private static GatewayCapabilityPostRoute? GetPostRoute(HttpContext http) => HttpMethods.IsPost(http.Request.Method)
         ? http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityPostRoute>() : null;
+
+    private static GatewayFileMutationRoute? GetFileMutationRoute(HttpContext http) =>
+        HttpMethods.IsPut(http.Request.Method) || HttpMethods.IsDelete(http.Request.Method)
+            ? http.GetEndpoint()?.Metadata.GetMetadata<GatewayFileMutationRoute>() : null;
 
     private static GatewayBrowserTerminalRouteMetadata? GetBrowserRoute(HttpContext http)
     {
@@ -95,7 +103,8 @@ internal sealed class GatewayCapabilityRouter(
             http.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
-        var bodyLimit = GetPostRoute(http)?.MaximumBodyBytes ??
+        var post = GetPostRoute(http);
+        var bodyLimit = post?.MaximumBodyBytes ??
             (HttpMethods.IsPost(http.Request.Method) ? GetBrowserRoute(http)?.MaximumBodyBytes : null);
         if (bodyLimit is { } maximumBodyBytes)
         {
@@ -108,7 +117,17 @@ internal sealed class GatewayCapabilityRouter(
                 bodySize.MaxRequestBodySize = maximumBodyBytes;
             // Endpoint binding consumes the JSON before policy admission. Keep
             // only explicitly routed bounded requests available for the owner hop.
-            http.Request.EnableBuffering(maximumBodyBytes, maximumBodyBytes);
+            http.Request.EnableBuffering(post?.MemoryBufferBytes ?? maximumBodyBytes, maximumBodyBytes);
+        }
+        else if (GetFileMutationRoute(http)?.MaximumUploadBytes is { } uploadLimit)
+        {
+            if (http.Request.ContentLength > uploadLimit)
+            {
+                http.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+            if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize)
+                bodySize.MaxRequestBodySize = uploadLimit;
         }
 
         await next(http).ConfigureAwait(false);
@@ -117,7 +136,7 @@ internal sealed class GatewayCapabilityRouter(
     // The endpoint calls this after its target and operation authorization and before its accepted audit.
     public async Task<GatewayCapabilityRouteResolution> ResolveAsync(HttpContext http, ClientKey target,
         GatewayCapability capability, Func<IResult> unavailable, CancellationToken cancellationToken,
-        Guid? expectedRegistration = null, Func<IResult>? stale = null)
+        Guid? expectedRegistration = null, Func<IResult>? stale = null, Func<IResult>? forwardingFailed = null)
     {
         if (CapabilityFor(http) != capability)
             return new(Response: unavailable());
@@ -156,7 +175,9 @@ internal sealed class GatewayCapabilityRouter(
         }
 
         if (local) return new(Lease: owner);
-        if (!peers.TryGetValue(owner.ReplicaId, out var peer) || !_forwards.Wait(0))
+        var streamingUpload = GetFileMutationRoute(http) is not null && HttpMethods.IsPut(http.Request.Method);
+        var slots = streamingUpload ? _streams : _forwards;
+        if (!peers.TryGetValue(owner.ReplicaId, out var peer) || !slots.Wait(0))
             return new(Response: unavailable());
 
         try
@@ -168,11 +189,13 @@ internal sealed class GatewayCapabilityRouter(
             if (result == ForwarderError.None || http.Response.HasStarted || cancellationToken.IsCancellationRequested)
                 return new(Response: Results.Empty);
             logger.LogWarning("Gateway capability forwarding failed ({Capability}, {ForwarderError}).", capability, result);
-            return new(Response: unavailable());
+            if (streamingUpload && IsBodyLimitFailure(http.GetForwarderErrorFeature()?.Exception))
+                return new(Response: Results.StatusCode(StatusCodes.Status413PayloadTooLarge));
+            return new(Response: (forwardingFailed ?? unavailable)());
         }
         finally
         {
-            _forwards.Release();
+            slots.Release();
         }
     }
 
@@ -194,7 +217,7 @@ internal sealed class GatewayCapabilityRouter(
                 string.Equals(http.Request.Headers[FenceHeader][0], fence, StringComparison.Ordinal)
                 ? new() : new(Response: unavailable());
         if (local) return new();
-        var slots = browserRoute.Streaming || http.WebSockets.IsWebSocketRequest ? _browserStreams : _forwards;
+        var slots = browserRoute.Streaming || http.WebSockets.IsWebSocketRequest ? _streams : _forwards;
         if (!peers.TryGetValue(session.ReplicaId, out var peer) || !slots.Wait(0))
             return new(Response: Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
 
@@ -211,6 +234,15 @@ internal sealed class GatewayCapabilityRouter(
             return new(Response: Results.StatusCode(StatusCodes.Status503ServiceUnavailable));
         }
         finally { slots.Release(); }
+    }
+
+    private static bool IsBodyLimitFailure(Exception? error)
+    {
+        for (var current = error; current is not null; current = current.InnerException)
+        {
+            if (current is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge }) return true;
+        }
+        return false;
     }
 
     internal static string FormatBrowserFence(GatewayBrowserTerminalRoute session) => string.Create(CultureInfo.InvariantCulture,

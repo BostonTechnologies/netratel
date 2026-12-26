@@ -35,17 +35,23 @@ public static partial class AgentFileGatewayEndpoints
             .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
         group.MapGet("/file", ReadAsync).RequireAuthorization("FileReader")
             .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
-        group.MapPut("/file", WriteAsync).RequireAuthorization("FileWriter");
-        group.MapPost("/directory", CreateDirectoryAsync).RequireAuthorization("FileWriter");
-        group.MapDelete("/directory", DeleteDirectoryAsync).RequireAuthorization("FileDeleter");
+        group.MapPut("/file", WriteAsync).RequireAuthorization("FileWriter")
+            .WithMetadata(new GatewayFileMutationRoute());
+        group.MapPost("/directory", CreateDirectoryAsync).RequireAuthorization("FileWriter")
+            .WithMetadata(new GatewayCapabilityPostRoute(GatewayCapability.File, 32 * 1024));
+        group.MapDelete("/directory", DeleteDirectoryAsync).RequireAuthorization("FileDeleter")
+            .WithMetadata(new GatewayFileMutationRoute());
         group.MapGet("/stat", StatEntryAsync).RequireAuthorization("FileReader")
             .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
         group.MapGet("/roots", RootsAsync).RequireAuthorization("FileReader")
             .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
-        group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization(EntryMutationPolicy);
+        // The longest valid 128-entry selection can contain escaped source and destination names.
+        group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization(EntryMutationPolicy)
+            .WithMetadata(new GatewayCapabilityPostRoute(GatewayCapability.File, 8 * 1024 * 1024, 64 * 1024));
         group.MapMethods("/content", ["GET", "HEAD"], ReadContentAsync).RequireAuthorization("FileReader")
             .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File, AllowHead: true));
-        group.MapPut("/content", WriteContentAsync).RequireAuthorization("FileWriter");
+        group.MapPut("/content", WriteContentAsync).RequireAuthorization("FileWriter")
+            .WithMetadata(new GatewayFileMutationRoute(MaximumUploadBytes));
         return app;
     }
 
@@ -264,16 +270,27 @@ public static partial class AgentFileGatewayEndpoints
             return FileProblem("invalid_path");
         }
 
+        var target = new ClientKey(tenantId, agentId);
+        var canReplace = await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken);
+        var route = await ResolveFileMutationAsync(http, target, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
+
         NetRatelAkkaTelemetry.RecordAuthorityRequest(Feature, Authority, environment.EnvironmentName);
         using var activity = NetRatelAkkaTelemetry.StartAuthorityActivity(
             Feature, Authority, "write", environment.EnvironmentName);
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            var target = new ClientKey(tenantId, agentId);
             var interactive = IsInteractiveFileAccount(http);
-            var canReplace = await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken);
-            if (canReplace)
+            if (route.Lease is { } owner)
+            {
+                var policy = interactive ? GatewayFileAccessPolicy.Interactive : null;
+                await DispatchOnFileOwnerAsync(http, owner, sessions, (bound, registration, token) => canReplace
+                    ? bound.WriteAsync(target, registration, path, http.Request.Body, policy, token)
+                    : bound.WriteConditionalAsync(target, registration, path, http.Request.Body, true, "", policy, token),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else if (canReplace)
             {
                 await (interactive
                     ? sessions.WriteAsync(target, path, http.Request.Body, GatewayFileAccessPolicy.Interactive, cancellationToken)
@@ -301,6 +318,11 @@ public static partial class AgentFileGatewayEndpoints
         {
             NetRatelAkkaTelemetry.RecordAuthorityFailure(Feature, Authority, environment.EnvironmentName);
             return FileProblem(exception.Code);
+        }
+        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            NetRatelAkkaTelemetry.RecordAuthorityFailure(Feature, Authority, environment.EnvironmentName);
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -349,16 +371,22 @@ public static partial class AgentFileGatewayEndpoints
     {
         var authorization = await AuthorizeTargetAsync(tenantId, agentId, permission, http, services, cancellationToken).ConfigureAwait(false);
         if (authorization is { } rejection) return rejection;
+        var target = new ClientKey(tenantId, agentId);
+        var route = await ResolveFileMutationAsync(http, target, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
         NetRatelAkkaTelemetry.RecordAuthorityRequest(Feature, Authority, environment.EnvironmentName);
         using var activity = NetRatelAkkaTelemetry.StartAuthorityActivity(Feature, Authority, operation, environment.EnvironmentName);
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            var target = new ClientKey(tenantId, agentId);
             // The selected existing parent is the physical boundary for a UI/CLI
             // folder operation. The native agent resolves links at that machine.
             var policy = new GatewayFileAccessPolicy([parent]) { UseNativeRoots = IsInteractiveFileAccount(http) };
-            if (operation == "create_directory")
+            if (route.Lease is { } owner)
+                await DispatchOnFileOwnerAsync(http, owner, sessions, (bound, registration, token) => operation == "create_directory"
+                    ? bound.CreateDirectoryAsync(target, registration, path, policy, token)
+                    : bound.DeleteDirectoryAsync(target, registration, path, policy, token), cancellationToken).ConfigureAwait(false);
+            else if (operation == "create_directory")
                 await sessions.CreateDirectoryAsync(target, path, policy, cancellationToken).ConfigureAwait(false);
             else
                 await sessions.DeleteDirectoryAsync(target, path, policy, cancellationToken).ConfigureAwait(false);
@@ -448,6 +476,8 @@ public static partial class AgentFileGatewayEndpoints
             "file_path_outside_roots" => (StatusCodes.Status403Forbidden, "This path is outside the folders allowed by the server. Choose an allowed folder."),
             "protected_path" => (StatusCodes.Status403Forbidden, "Filesystem roots, approved roots, and symbolic links cannot be deleted through folder operations."),
             "path_already_exists" => (StatusCodes.Status409Conflict, "A file or folder already exists at this path."),
+            OutcomeUnknown => (StatusCodes.Status409Conflict, "Refresh the affected paths before attempting the operation again."),
+            "file_gateway_backpressured" => (StatusCodes.Status503ServiceUnavailable, "The file gateway queue was full before the operation could be sent."),
             "destination_already_exists" => (StatusCodes.Status409Conflict, "The destination already exists. No replacement was performed."),
             "file_changed" => (StatusCodes.Status412PreconditionFailed, "The remote file changed. Refresh and open it again."),
             "invalid_range" => (StatusCodes.Status416RangeNotSatisfiable, "The requested remote byte range is invalid."),
@@ -464,7 +494,7 @@ public static partial class AgentFileGatewayEndpoints
 
         return Results.Problem(
             statusCode: statusCode,
-            title: "Remote filesystem operation failed",
+            title: code == OutcomeUnknown ? "Remote filesystem outcome unknown" : "Remote filesystem operation failed",
             detail: detail,
             extensions: new Dictionary<string, object?> { ["code"] = code });
     }

@@ -488,12 +488,131 @@ public sealed class GatewayCapabilityEndpointTests
         peer.Sends.Should().Be(8);
     }
 
+    [Fact]
+    public async Task RoutedFileMutationsPreserveStreamAndStopBatchAtOwnerChange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var key = ECDsa.Create();
+        using var certificate = new CertificateRequest("CN=synthetic-file-mutation-peer", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var peer = new GatewayCapabilityReadRouterTests.PeerTransport(certificate);
+        var target = new ClientKey(3, Guid.NewGuid());
+        var a = Guid.NewGuid();
+        var aInstance = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var bInstance = Guid.NewGuid();
+        var lease = new GatewayCapabilityLease(new OwnerKey(target, Guid.NewGuid(), 53), GatewayCapability.File, b, bInstance, Guid.NewGuid(), 10);
+        var current = lease;
+        var fence = new FileMutationTestFence(() => current);
+        using var relay = new FileResponseLossTransport(peer);
+        GatewayCapabilityRouter Router(IServiceProvider services, Guid id, Guid instance, bool ingress) => new(
+            id, instance, GatewayCapabilityReadRouterTests.PrivatePort,
+            ingress ? new Dictionary<Guid, (Uri, HttpMessageInvoker)> { [b] = (new Uri("https://owner.test"), new HttpMessageInvoker(relay, false)) }
+                : new Dictionary<Guid, (Uri, HttpMessageInvoker)>(),
+            (client, capability, _) => Task.FromResult<GatewayCapabilityLease?>(client == target && capability == GatewayCapability.File ? current : null),
+            services.GetRequiredService<IHttpForwarder>(), services.GetRequiredService<ILogger<GatewayCapabilityRouter>>());
+        using var ingress = await BuildAppAsync(routerFactory: s => Router(s, a, aInstance, true), enqueueFence: fence);
+        using var owner = await BuildAppAsync(routerFactory: s => Router(s, b, bInstance, false), enqueueFence: fence);
+        peer.Connect(owner.GetTestServer());
+        var local = ingress.Services.GetRequiredService<FileRegistry>();
+        var remote = owner.Services.GetRequiredService<FileRegistry>();
+        remote.RegistrationId = lease.RegistrationId;
+        remote.AvailabilityOverride = new GatewayFileGatewayAvailability(lease.Owner.ConnectionId, (ulong)lease.Owner.Epoch,
+            ["file-policy-roots-v1", "file-write-conditional-v1"], DateTimeOffset.UtcNow) { RegistrationId = lease.RegistrationId };
+        using var api = ingress.GetTestClient();
+        api.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("TestLocal");
+        var root = $"/api/v2/agents/3/{target.AgentId:D}/filesystem";
+        var upload = root + "/content?path=%2Fdata%2Ffile.txt&replace=true&expectedVersion=v1%3Atest";
+        using var noCookie = await api.PutAsync(upload, new StringContent("denied"), ct);
+        noCookie.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        remote.MutationRegistrations.Should().BeEmpty();
+        api.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
+        ingress.Services.GetRequiredService<FileAccess>().Permissions.Remove(NetRatelPermissions.FileWrite);
+        using var denied = await api.PutAsync(upload, new StringContent("denied"), ct);
+        denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        remote.MutationRegistrations.Should().BeEmpty();
+        ingress.Services.GetRequiredService<FileAccess>().Permissions.Add(NetRatelPermissions.FileWrite);
+        owner.Services.GetRequiredService<FileAccess>().Permissions.Remove(NetRatelPermissions.FileDelete);
+        using var ownerDenied = await api.PutAsync(upload, new StringContent("denied at owner"), ct);
+        ownerDenied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        remote.MutationRegistrations.Should().BeEmpty();
+        owner.Services.GetRequiredService<FileAccess>().Permissions.Add(NetRatelPermissions.FileDelete);
+        using var streamed = new StreamContent(new NonSeekableFileStream("streamed file contents"u8.ToArray()));
+        using var uploaded = await api.PutAsync(upload, streamed, ct);
+        uploaded.StatusCode.Should().Be(HttpStatusCode.OK, await uploaded.Content.ReadAsStringAsync(ct));
+        remote.UploadedVersion.Should().Be("v1:test");
+        remote.UploadedBytes.Should().Equal("streamed file contents"u8.ToArray());
+        remote.MutationRegistrations.Should().ContainSingle().Which.Should().Be(lease.RegistrationId);
+        local.MutationRegistrations.Should().BeEmpty();
+        using var stale = await api.PutAsync(upload.Replace("v1%3Atest", "old"), new StringContent("changed"), ct);
+        stale.StatusCode.Should().Be(HttpStatusCode.PreconditionFailed);
+        remote.UploadedBytes.Should().Equal("streamed file contents"u8.ToArray());
+
+        using var oversized = new HttpRequestMessage(HttpMethod.Put, upload) { Content = new ByteArrayContent([]) };
+        oversized.Content.Headers.ContentLength = 16L * 1024 * 1024 * 1024 + 1;
+        using var rejected = await api.SendAsync(oversized, ct);
+        rejected.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        remote.MutationRegistrations.Should().HaveCount(2);
+
+        remote.OnMutation = () => current = lease with { ReplicaId = a, InstanceId = aInstance, RegistrationId = Guid.NewGuid(), Generation = 11 };
+        var batch = new GatewayFileSystemMutationRequest("move", [new("/data/a", "/target/a"), new("/data/b", "/target/b")]);
+        using var response = await api.PostAsJsonAsync(root + "/entries", batch, ct);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var result = await response.Content.ReadFromJsonAsync<GatewayFileSystemMutationResponse>(cancellationToken: ct);
+        result!.Items.Select(item => item.Outcome).Should().Equal("completed", "cancelled");
+        result.Items.Last().Code.Should().Be("not_dispatched");
+        remote.MutatedPaths.Should().Equal("/data/a");
+        local.MutatedPaths.Should().BeEmpty();
+
+        current = lease with { RegistrationId = Guid.NewGuid(), Generation = 12 };
+        remote.RegistrationId = current.RegistrationId;
+        remote.AvailabilityOverride = new GatewayFileGatewayAvailability(current.Owner.ConnectionId, (ulong)current.Owner.Epoch,
+            ["file-policy-roots-v1", "file-write-conditional-v1"], DateTimeOffset.UtcNow) { RegistrationId = current.RegistrationId };
+        remote.OnMutation = null;
+        var priorSends = peer.Sends;
+        relay.LoseNextResponse = true;
+        using var lost = await api.PutAsync(upload, new StringContent("not retried"), ct);
+        lost.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await lost.Content.ReadAsStringAsync(ct)).Should().Contain("outcome_unknown");
+        peer.Sends.Should().Be(priorSends + 1);
+        remote.MutationRegistrations.Should().HaveCount(4);
+        remote.UploadedBytes.Should().Equal("not retried"u8.ToArray());
+        local.MutationRegistrations.Should().BeEmpty();
+    }
+
+    private sealed class FileMutationTestFence(Func<GatewayCapabilityLease> current) : IGatewayCapabilityEnqueueFence
+    {
+        public async Task<TResult?> EnqueueOnCurrentAsync<TResult>(GatewayCapabilityLease lease, Func<CancellationToken, Task<TResult>> enqueue, CancellationToken ct) where TResult : class =>
+            lease == current() ? await enqueue(ct) : null;
+    }
+
+    private sealed class FileResponseLossTransport(HttpMessageHandler peer) : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker _peer = new(peer, disposeHandler: false);
+        public bool LoseNextResponse { get; set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var response = await _peer.SendAsync(request, ct);
+            if (!LoseNextResponse) return response;
+            LoseNextResponse = false;
+            response.Dispose();
+            throw new IOException("Simulated lost successful peer response.");
+        }
+        protected override void Dispose(bool disposing) { if (disposing) _peer.Dispose(); base.Dispose(disposing); }
+    }
+
+    private sealed class NonSeekableFileStream(byte[] data) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+    }
+
     private static string CreateTestOidcToken() => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
         TestOidcIssuer, TestOidcAudience, [new("sub", "test-account")], expires: DateTime.UtcNow.AddMinutes(5),
         signingCredentials: new SigningCredentials(TestOidcKey, SecurityAlgorithms.HmacSha256)));
 
     private static async Task<IHost> BuildAppAsync(bool delegated = false,
-        Func<IServiceProvider, GatewayCapabilityRouter>? routerFactory = null)
+        Func<IServiceProvider, GatewayCapabilityRouter>? routerFactory = null,
+        IGatewayCapabilityEnqueueFence? enqueueFence = null)
     {
         var builder = Host.CreateDefaultBuilder();
         builder.ConfigureWebHost(web =>
@@ -507,6 +626,7 @@ public sealed class GatewayCapabilityEndpointTests
                 {
                     services.AddHttpForwarder();
                     services.AddSingleton(routerFactory);
+                    if (enqueueFence is not null) services.AddSingleton(enqueueFence);
                 }
                 services.AddDataProtection().UseEphemeralDataProtectionProvider();
                 services.AddSingleton<FileBrowserOidcCredential>();
@@ -569,7 +689,7 @@ public sealed class GatewayCapabilityEndpointTests
         return await builder.StartAsync();
     }
 
-    private sealed class FileRegistry : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundReads
+    private sealed class FileRegistry : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundReads, IAgentFileRegistrationBoundMutations
     {
         public string? FailureCode { get; set; }
         public List<string> CreatedPaths { get; } = [];
@@ -585,9 +705,14 @@ public sealed class GatewayCapabilityEndpointTests
         public GatewayFileAccessPolicy? RangePolicy { get; private set; }
         public GatewayFileAccessPolicy? UploadPolicy { get; private set; }
         public GatewayFileMoveCopyAccessPolicy? MovePolicy { get; private set; }
+        public List<Guid> MutationRegistrations { get; } = [];
+        public byte[]? UploadedBytes { get; private set; }
+        public string? UploadedVersion { get; private set; }
+        public Action? OnMutation { get; set; }
+        public GatewayFileGatewayAvailability? AvailabilityOverride { get; set; }
 
-        public GatewayFileGatewayAvailability? GetAvailability(ClientKey client) => new(Guid.NewGuid(), 1,
-            ["file-create-directory-v1", "file-delete-directory-v1", "file-delete-v1", "file-policy-roots-v1", "file-read-range-v1"], DateTimeOffset.UtcNow);
+        public GatewayFileGatewayAvailability? GetAvailability(ClientKey client) => AvailabilityOverride ?? new(Guid.NewGuid(), 1,
+            ["file-create-directory-v1", "file-delete-directory-v1", "file-delete-v1", "file-policy-roots-v1", "file-read-range-v1"], DateTimeOffset.UtcNow) { RegistrationId = RegistrationId };
         public Task<GatewayFileMetadata> StatAsync(ClientKey client, string path, CancellationToken cancellationToken) =>
             Task.FromResult(new GatewayFileMetadata(path, false, 16, DateTimeOffset.UtcNow, "application/octet-stream") { ObservedVersion = "v1:test" });
         public Task<GatewayFileMetadata> StatAsync(ClientKey client, string path, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken)
@@ -647,6 +772,38 @@ public sealed class GatewayCapabilityEndpointTests
         {
             if (registration != RegistrationId) throw new AgentFileGatewaySessionUnavailableException(client);
         }
+
+        Task<Task> IAgentFileRegistrationBoundMutations.WriteConditionalAsync(ClientKey client, Guid registration, string path, Stream source, bool createOnly, string expectedVersion, GatewayFileAccessPolicy? policy, CancellationToken ct)
+        {
+            RequireRegistration(client, registration);
+            MutationRegistrations.Add(registration);
+            UploadPolicy = policy;
+            UploadedVersion = expectedVersion;
+            return Task.FromResult(CaptureConditionalAsync(source, expectedVersion, ct));
+        }
+        private async Task CaptureConditionalAsync(Stream source, string expectedVersion, CancellationToken ct)
+        {
+            if (expectedVersion != "v1:test") throw new AgentFileGatewayOperationException("file_changed");
+            using var buffer = new MemoryStream();
+            await source.CopyToAsync(buffer, ct);
+            UploadedBytes = buffer.ToArray();
+        }
+        Task<Task<long>> IAgentFileRegistrationBoundMutations.MutateEntryAsync(ClientKey client, Guid registration, string operation, string path, string? destination, GatewayFileAccessPolicy policy, GatewayFileMoveCopyAccessPolicy? movePolicy, CancellationToken ct)
+        {
+            RequireRegistration(client, registration);
+            MutationRegistrations.Add(registration);
+            var result = MutateEntryAsync(client, operation, path, destination, policy, movePolicy, ct);
+            OnMutation?.Invoke();
+            return Task.FromResult(result);
+        }
+        Task<Task> IAgentFileRegistrationBoundMutations.CreateDirectoryAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy policy, CancellationToken ct)
+        { RequireRegistration(client, registration); MutationRegistrations.Add(registration); return Task.FromResult(CreateDirectoryAsync(client, path, policy, ct)); }
+        Task<Task> IAgentFileRegistrationBoundMutations.DeleteDirectoryAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy policy, CancellationToken ct)
+        { RequireRegistration(client, registration); MutationRegistrations.Add(registration); return Task.FromResult(DeleteDirectoryAsync(client, path, policy, ct)); }
+        Task<Task> IAgentFileRegistrationBoundMutations.DeleteAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy policy, CancellationToken ct) => throw new NotSupportedException();
+        Task<Task> IAgentFileRegistrationBoundMutations.WriteAsync(ClientKey client, Guid registration, string path, Stream source, GatewayFileAccessPolicy? policy, CancellationToken ct) => throw new NotSupportedException();
+        Task<Task> IAgentFileRegistrationBoundMutations.CopyAsync(ClientKey client, Guid registration, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken ct) => throw new NotSupportedException();
+        Task<Task> IAgentFileRegistrationBoundMutations.MoveAsync(ClientKey client, Guid registration, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken ct) => throw new NotSupportedException();
 
         GatewayFileGatewayAvailability IAgentFileRegistrationBoundReads.GetAvailability(ClientKey client, Guid registration)
         {

@@ -19,6 +19,31 @@ public sealed class AgentFileGatewaySessionRegistryTests
         "file-policy-roots-v1", FileGatewaySecurityCapabilities.ProtectedPaths
     };
 
+    [Fact]
+    public async Task BoundRecursiveDeleteReturnsNativeAffectedCountAndRejectsReplacedRegistration()
+    {
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentFileGatewaySessionRegistry(new CurrentPresenceRouter(client, connection, 2), FileConfiguration);
+        var capabilities = new HashSet<string>([FileGatewaySecurityCapabilities.ProtectedPaths, "file-policy-roots-v1", "file-delete-recursive-v1"], StringComparer.Ordinal);
+        using var old = registry.Register(client, connection, 2, capabilities);
+        using var current = registry.Register(client, connection, 2, capabilities);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bound = (IAgentFileRegistrationBoundMutations)registry;
+        Task<Task<long>> Start(Guid registration) => bound.MutateEntryAsync(client, registration, "delete_recursive",
+            "/data/folder", null, new GatewayFileAccessPolicy(["/data"]), null, deadline.Token);
+
+        await ((Func<Task>)(async () => _ = await Start(old.RegistrationId))).Should().ThrowAsync<AgentFileGatewaySessionUnavailableException>();
+        current.Reader.TryRead(out _).Should().BeFalse();
+        var receipt = await Start(current.RegistrationId);
+        var frame = await current.Reader.ReadAsync(deadline.Token);
+        frame.Dispatch.Operation.Should().Be("delete_recursive");
+        current.Reader.TryRead(out _).Should().BeFalse();
+        registry.TryAccept(client, new FileRequestAccepted { RequestId = frame.Dispatch.RequestId, AttemptId = frame.Dispatch.AttemptId }).Should().BeTrue();
+        registry.TryComplete(client, new FileRequestCompleted { RequestId = frame.Dispatch.RequestId, AttemptId = frame.Dispatch.AttemptId, AffectedEntries = 7 }).Should().BeTrue();
+        (await receipt.WaitAsync(deadline.Token)).Should().Be(7);
+    }
+
     [Theory]
     [InlineData("create_directory")]
     [InlineData("move")]

@@ -14,6 +14,18 @@ public sealed class McpOperatorFileArtifactStore(OrchestratorDbContext db) : IMc
 {
     private readonly OrchestratorDbContext _db = db;
 
+    public async Task<McpOperatorFileArtifact?> FindOwnedByIdempotencyAsync(Guid idempotencyId, int tenantId, Guid agentId,
+        McpOperatorPrincipal principal, string mcpResource, string mcpInstance, CancellationToken cancellationToken)
+    {
+        if (!IsOwnerRequestValid(idempotencyId, tenantId, agentId, principal, mcpResource, mcpInstance)) return null;
+        var query = _db.McpOperatorFileArtifacts.AsNoTracking().Where(candidate =>
+            candidate.IdempotencyId == idempotencyId && candidate.TenantId == tenantId && candidate.AgentId == agentId &&
+            candidate.Subject == principal.Subject && candidate.ClientId == ClientId(principal) &&
+            candidate.McpResource == mcpResource && candidate.McpInstance == mcpInstance);
+        var record = await MetadataOnly(query).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        return record is null ? null : ToArtifact(record, includeContent: false);
+    }
+
     public async Task<McpOperatorFileArtifact> CreateOrGetAsync(
         McpOperatorFileArtifactCreateRequest request,
         CancellationToken cancellationToken)

@@ -780,7 +780,7 @@ public sealed partial class McpOperatorClientFileEndpointTests
         Func<McpOperatorDelegation, McpOperatorDelegation>? configureDelegation = null,
         TimeProvider? timeProvider = null,
         Func<IServiceProvider, GatewayCapabilityRouter>? routerFactory = null,
-        IGatewayCapabilityEnqueueFence? enqueueFence = null)
+        IGatewayCapabilityEnqueueFence? enqueueFence = null, TestArtifactStore? sharedArtifacts = null)
     {
         var client = new ClientKey(7, agentId);
         var builder = Host.CreateDefaultBuilder();
@@ -814,7 +814,7 @@ public sealed partial class McpOperatorClientFileEndpointTests
                 services.AddSingleton<IMcpOperatorRouteAdmission>(provider => provider.GetRequiredService<TestAdmission>());
                 services.AddSingleton<TestConfirmations>();
                 services.AddSingleton<IMcpOperatorConfirmationService>(provider => confirmations ?? provider.GetRequiredService<TestConfirmations>());
-                services.AddSingleton<TestArtifactStore>();
+                services.AddSingleton(sharedArtifacts ?? new TestArtifactStore());
                 services.AddSingleton<IMcpOperatorFileArtifactStore>(provider => provider.GetRequiredService<TestArtifactStore>());
                 services.AddSingleton<TestFileRegistry>();
                 services.AddSingleton<IAgentFileGatewaySessionRegistry>(provider => provider.GetRequiredService<TestFileRegistry>());
@@ -981,7 +981,7 @@ public sealed partial class McpOperatorClientFileEndpointTests
             "write_text" or "upload" or "create_directory" or "delete" or "copy" or "move" or "collect" or "artifact_cleanup";
     }
 
-    private sealed class TestFileRegistry : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundMutations
+    private sealed class TestFileRegistry : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundMutations, IAgentFileRegistrationBoundReads
     {
         private static readonly byte[] Content = Encoding.UTF8.GetBytes("healthy-gateway");
 
@@ -1000,6 +1000,23 @@ public sealed partial class McpOperatorClientFileEndpointTests
         public Func<GatewayFileGatewayAvailability?>? Availability { get; set; }
         public GatewayFileGatewayAvailability? GetAvailability(ClientKey client) => Availability?.Invoke();
         public List<Guid> MutationRegistrations { get; } = [];
+        public List<Guid> ReadRegistrations { get; } = [];
+        private void CheckReadRegistration(Guid registration)
+        {
+            if (Availability?.Invoke()?.RegistrationId != registration) throw new InvalidOperationException("Unexpected file registration.");
+        }
+        GatewayFileGatewayAvailability IAgentFileRegistrationBoundReads.GetAvailability(ClientKey client, Guid registration)
+        { CheckReadRegistration(registration); return Availability!()!; }
+        Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.RootsAsync(ClientKey client, Guid registration, GatewayFileAccessPolicy? policy, CancellationToken ct)
+        { CheckReadRegistration(registration); return Task.FromResult<IReadOnlyList<GatewayFileEntry>>([]); }
+        Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.ListAsync(ClientKey client, Guid registration, string path, int pageSize, GatewayFileAccessPolicy? policy, CancellationToken ct)
+        { CheckReadRegistration(registration); return ListAsync(client, path, pageSize, policy ?? new GatewayFileAccessPolicy([]), ct); }
+        Task<GatewayFileMetadata> IAgentFileRegistrationBoundReads.StatAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy? policy, CancellationToken ct)
+        { CheckReadRegistration(registration); return StatAsync(client, path, policy ?? new GatewayFileAccessPolicy([]), ct); }
+        Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy? policy, CancellationToken ct)
+        { CheckReadRegistration(registration); ReadRegistrations.Add(registration); return ReadAsync(client, path, policy ?? new GatewayFileAccessPolicy([]), ct); }
+        Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadRangeAsync(ClientKey client, Guid registration, string path, long offset, long length, string expectedVersion, GatewayFileAccessPolicy? policy, CancellationToken ct)
+        { CheckReadRegistration(registration); return ReadAsync(client, path, policy ?? new GatewayFileAccessPolicy([]), ct); }
         public TaskCompletionSource? BoundWriteQueued { get; set; }
         public Task? BoundWriteReceipt { get; set; }
 
@@ -1007,16 +1024,29 @@ public sealed partial class McpOperatorClientFileEndpointTests
         { MutationRegistrations.Add(registrationId); return Task.FromResult(CreateDirectoryAsync(client, path, policy, ct)); }
         Task<Task> IAgentFileRegistrationBoundMutations.DeleteAsync(ClientKey client, Guid registrationId, string path, GatewayFileAccessPolicy policy, CancellationToken ct)
         { MutationRegistrations.Add(registrationId); return Task.FromResult(DeleteAsync(client, path, policy, ct)); }
-        Task<Task> IAgentFileRegistrationBoundMutations.WriteAsync(ClientKey client, Guid registrationId, string path, Stream source, GatewayFileAccessPolicy policy, CancellationToken ct)
+        Task<Task> IAgentFileRegistrationBoundMutations.WriteAsync(ClientKey client, Guid registrationId, string path, Stream source, GatewayFileAccessPolicy? policy, CancellationToken ct)
         {
             MutationRegistrations.Add(registrationId);
             BoundWriteQueued?.TrySetResult();
-            return Task.FromResult(BoundWriteReceipt is null ? WriteAsync(client, path, source, policy, ct) : BoundWriteReceipt);
+            return Task.FromResult(BoundWriteReceipt ?? (policy is null
+                ? WriteAsync(client, path, source, ct)
+                : WriteAsync(client, path, source, policy, ct)));
         }
         Task<Task> IAgentFileRegistrationBoundMutations.CopyAsync(ClientKey client, Guid registrationId, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken ct)
         { MutationRegistrations.Add(registrationId); return Task.FromResult(CopyAsync(client, source, destination, policy, ct)); }
         Task<Task> IAgentFileRegistrationBoundMutations.MoveAsync(ClientKey client, Guid registrationId, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken ct)
         { MutationRegistrations.Add(registrationId); return Task.FromResult(MoveAsync(client, source, destination, policy, ct)); }
+
+        Task<Task<long>> IAgentFileRegistrationBoundMutations.MutateEntryAsync(ClientKey client, Guid registrationId,
+            string operation, string path, string? destinationPath, GatewayFileAccessPolicy policy,
+            GatewayFileMoveCopyAccessPolicy? movePolicy, CancellationToken ct) => throw new NotSupportedException();
+
+        Task<Task> IAgentFileRegistrationBoundMutations.DeleteDirectoryAsync(ClientKey client, Guid registrationId,
+            string path, GatewayFileAccessPolicy policy, CancellationToken ct) => throw new NotSupportedException();
+
+        Task<Task> IAgentFileRegistrationBoundMutations.WriteConditionalAsync(ClientKey client, Guid registrationId,
+            string path, Stream source, bool createOnly, string expectedVersion, GatewayFileAccessPolicy? policy,
+            CancellationToken ct) => throw new NotSupportedException();
 
         public AgentFileGatewayRegistration Register(ClientKey client, Guid connectionId, ulong connectionEpoch) => throw new NotSupportedException();
         public Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, string path, int pageSize, CancellationToken cancellationToken) =>
@@ -1148,6 +1178,12 @@ public sealed partial class McpOperatorClientFileEndpointTests
 
     private sealed class TestArtifactStore : IMcpOperatorFileArtifactStore
     {
+        public Task<McpOperatorFileArtifact?> FindOwnedByIdempotencyAsync(Guid idempotencyId, int tenantId, Guid agentId,
+            McpOperatorPrincipal principal, string mcpResource, string mcpInstance, CancellationToken cancellationToken) =>
+            Task.FromResult(Artifacts.SingleOrDefault(candidate => candidate.IdempotencyId == idempotencyId &&
+                candidate.TenantId == tenantId && candidate.AgentId == agentId && candidate.Subject == principal.Subject &&
+                candidate.ClientId == (principal.ClientId ?? string.Empty) && candidate.McpResource == mcpResource && candidate.McpInstance == mcpInstance) is { } match
+                ? match with { Content = null } : null);
         public List<McpOperatorFileArtifact> Artifacts { get; } = [];
         public int Cleanups { get; private set; }
         public Action? AfterCleanup { get; set; }

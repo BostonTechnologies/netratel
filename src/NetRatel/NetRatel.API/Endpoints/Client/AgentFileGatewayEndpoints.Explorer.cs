@@ -87,8 +87,10 @@ public static partial class AgentFileGatewayEndpoints
         if (request.Operation == "move" && items.Any(item => items.Any(other =>
                 !ReferenceEquals(item, other) && RemoteFilePath.IsWithin(item.DestinationPath!, other.Path)))) return FileProblem("invalid_destination");
 
-        var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
         var client = new ClientKey(tenantId, agentId);
+        var route = await ResolveFileMutationAsync(http, client, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
+        var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
         var useNativeRoots = IsInteractiveFileAccount(http);
         var outcomes = new List<GatewayFileSystemMutationResult>();
         var stop = false;
@@ -109,7 +111,12 @@ public static partial class AgentFileGatewayEndpoints
                 long affected;
                 if (request.Operation == "delete" && !request.Recursive)
                 {
-                    await sessions.DeleteAsync(client, item.Path, policy, cancellationToken);
+                    if (route.Lease is { } owner)
+                        await DispatchOnFileOwnerAsync(http, owner, sessions,
+                            (bound, registration, token) => bound.DeleteAsync(client, registration, item.Path, policy, token),
+                            cancellationToken).ConfigureAwait(false);
+                    else
+                        await sessions.DeleteAsync(client, item.Path, policy, cancellationToken).ConfigureAwait(false);
                     affected = 1;
                 }
                 else
@@ -120,18 +127,29 @@ public static partial class AgentFileGatewayEndpoints
                         RemoteFilePath.TryGetDirectoryParent(destination, out var destinationParent);
                         movePolicy = new([parent], [destinationParent]);
                     }
-                    affected = await sessions.MutateEntryAsync(client, request.Operation switch
-                    { "move" => "move_entry", "delete" => "delete_recursive", _ => "create_file" },
-                        item.Path, item.DestinationPath, policy, movePolicy, cancellationToken);
+                    var operation = request.Operation switch
+                    { "move" => "move_entry", "delete" => "delete_recursive", _ => "create_file" };
+                    affected = await (route.Lease is { } owner
+                        ? DispatchOnFileOwnerAsync<long>(http, owner, sessions, (bound, registration, token) => bound.MutateEntryAsync(
+                            client, registration, operation, item.Path, item.DestinationPath, policy, movePolicy, token), cancellationToken)
+                        : sessions.MutateEntryAsync(client, operation, item.Path, item.DestinationPath, policy, movePolicy, cancellationToken))
+                        .ConfigureAwait(false);
                 }
                 outcomes.Add(new(item.Path, item.DestinationPath, "completed", AffectedEntries: affected));
                 NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             }
             catch (AgentFileGatewayOperationException exception)
             {
-                outcomes.Add(new(item.Path, item.DestinationPath, exception.Code == "outcome_unknown" ? "unknown" :
+                outcomes.Add(new(item.Path, item.DestinationPath, exception.Code == OutcomeUnknown ? "unknown" :
                     exception.Code == "cancelled" ? "cancelled" : "failed", exception.Code, exception.AffectedEntries));
-                stop = exception.Code == "outcome_unknown";
+                stop = exception.Code == OutcomeUnknown;
+                NetRatelAkkaTelemetry.RecordAuthorityFailure(Feature, Authority, environment.EnvironmentName);
+            }
+            catch (Exception exception) when (route.Lease is not null &&
+                (exception is AgentFileGatewaySessionUnavailableException or OperationCanceledException))
+            {
+                outcomes.Add(new(item.Path, item.DestinationPath, "cancelled", "not_dispatched"));
+                stop = true;
                 NetRatelAkkaTelemetry.RecordAuthorityFailure(Feature, Authority, environment.EnvironmentName);
             }
             catch (Exception exception) when (exception is AgentFileGatewaySessionUnavailableException or OperationCanceledException)

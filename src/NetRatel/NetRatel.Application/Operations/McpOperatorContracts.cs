@@ -697,6 +697,9 @@ public sealed record McpOperatorFileArtifactCreateRequest(
 /// </summary>
 public interface IMcpOperatorFileArtifactStore
 {
+    Task<McpOperatorFileArtifact?> FindOwnedByIdempotencyAsync(Guid idempotencyId, int tenantId, Guid agentId,
+        McpOperatorPrincipal principal, string mcpResource, string mcpInstance, CancellationToken cancellationToken);
+
     Task<McpOperatorFileArtifact> CreateOrGetAsync(
         McpOperatorFileArtifactCreateRequest request,
         CancellationToken cancellationToken);
