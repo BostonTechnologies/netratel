@@ -125,7 +125,8 @@ if (BootstrapOperatorCommand.IsSupported(args))
     return;
 }
 
-var bootstrapLifecycle = new BootstrapLifecycleService(new BootstrapStateStore(bootstrapOptions), builder.Configuration);
+var startupDatabase = new Lazy<NetRatelDatabaseConfiguration>(() => NetRatelDatabaseConfigurationResolver.Resolve(builder.Configuration));
+var bootstrapLifecycle = new BootstrapLifecycleService(new BootstrapStateStore(bootstrapOptions), builder.Configuration, startupDatabase);
 var bootstrapDescriptor = await bootstrapLifecycle.InitializeAsync();
 if (args is [UnattendedBootstrapCommand.CommandName])
 {
@@ -947,10 +948,11 @@ builder.Services.AddHostedService<OutboxProcessor>();
 builder.Services.AddHostedService<NetRatel.Infrastructure.Flows.FlowRunWorker>();
 builder.Services.AddHostedService<GlobalSearchQueryWarmupService>();
 builder.Services.AddNetRatelApplication();
-builder.Services.AddNetRatelInfrastructure(builder.Configuration);
+builder.Services.AddNetRatelInfrastructure(startupDatabase.Value);
 builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryService>();
 var inventoryLimits = builder.Configuration.GetSection("SoftwareInventory").Get<InventoryLimits>() ?? new();
-var poolSize = new Npgsql.NpgsqlConnectionStringBuilder(NetRatelDatabaseConfigurationResolver.Resolve(builder.Configuration).ConnectionString).MaxPoolSize;
+var inventoryDatabase = startupDatabase.Value;
+var poolSize = new Npgsql.NpgsqlConnectionStringBuilder(inventoryDatabase.ConnectionString).MaxPoolSize - inventoryDatabase.PooledListenerSlots;
 inventoryLimits = inventoryLimits.Budget(poolSize);
 builder.Services.AddSingleton(inventoryLimits);
 builder.Services.AddSingleton<InventoryPipeline>();

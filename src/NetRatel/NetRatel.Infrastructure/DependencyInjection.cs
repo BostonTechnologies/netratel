@@ -30,10 +30,12 @@ namespace NetRatel.Infrastructure;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddNetRatelInfrastructure(this IServiceCollection services, IConfiguration configuration)
-    {
-        var database = NetRatelDatabaseConfigurationResolver.Resolve(configuration);
+    public static IServiceCollection AddNetRatelInfrastructure(this IServiceCollection services, IConfiguration configuration) =>
+        services.AddNetRatelInfrastructure(NetRatelDatabaseConfigurationResolver.Resolve(configuration));
 
+    public static IServiceCollection AddNetRatelInfrastructure(this IServiceCollection services, NetRatelDatabaseConfiguration database)
+    {
+        services.AddSingleton(database);
         services.AddScoped<DomainEventsToOutboxInterceptor>();
         services.AddScoped<DatabaseCommandMetricsInterceptor>();
         services.AddDbContext<OrchestratorDbContext>((sp, options) =>
