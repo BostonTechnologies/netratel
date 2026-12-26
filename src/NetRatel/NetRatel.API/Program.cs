@@ -1023,6 +1023,15 @@ builder.Services.Configure<FormOptions>(o =>
 });
 
 var remoteSupportPeers = RemoteSupportV3ReplicaPeers.Read(builder.Configuration);
+if (builder.Configuration.GetValue<bool>("Gateway:ReplicaRouting:Enabled"))
+{
+    if (remoteSupportPeers is null)
+        throw new InvalidOperationException("Gateway replica routing requires the configured private replica listener.");
+    builder.Services.AddSingleton<GatewayCapabilityDirectory>();
+    builder.Services.AddSingleton(services => new GatewayCapabilityLeasePublisher(
+        services.GetRequiredService<GatewayCapabilityDirectory>(), remoteSupportPeers.Replica, remoteSupportPeers.Instance,
+        services.GetRequiredService<TimeProvider>(), services.GetRequiredService<ILogger<GatewayCapabilityLeasePublisher>>()));
+}
 if (remoteSupportPeers is not null)
 {
     builder.Services.AddSingleton(_ => remoteSupportPeers);

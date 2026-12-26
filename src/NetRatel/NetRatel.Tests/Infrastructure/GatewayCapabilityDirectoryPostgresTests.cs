@@ -1,5 +1,8 @@
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using NetRatel.API.Gateway;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
 using Xunit;
@@ -77,6 +80,44 @@ public sealed class GatewayCapabilityDirectoryPostgresTests(PostgreSqlPersistenc
         clock.Advance(TimeSpan.FromSeconds(31));
         Assert.Null(await routes.FindAsync(client, GatewayCapability.File, cancellationToken));
         Assert.Equal(TimeSpan.Zero, await routes.RenewAsync(current, cancellationToken));
+    }
+
+    [Fact]
+    public async Task Replaced_lease_retires_the_local_gateway_and_joins_duplex_workers()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var connection = await fixture.CreateOrchestratorDatabaseAsync(cancellationToken);
+        var clock = TimeProvider.System;
+        await using var provider = Provider(connection, clock);
+        var routes = provider.GetRequiredService<GatewayCapabilityDirectory>();
+        var client = await AddClientAsync(provider, cancellationToken);
+        var owner = await ActivateAsync(provider, client, clock, cancellationToken);
+        var publisher = new GatewayCapabilityLeasePublisher(routes, Guid.NewGuid(), Guid.NewGuid(), clock,
+            NullLogger<GatewayCapabilityLeasePublisher>.Instance);
+        using var registration = new CancellationTokenSource();
+        GatewayCapabilityLease replacement;
+        await using (var lease = await publisher.PublishAsync(owner, GatewayCapability.Terminal, Guid.NewGuid(),
+            () => !registration.IsCancellationRequested, registration.Cancel, cancellationToken))
+        {
+            replacement = NewLease(owner, GatewayCapability.Terminal, await routes.ReserveGenerationAsync(cancellationToken));
+            Assert.True(await routes.PublishAsync(replacement, cancellationToken) > TimeSpan.Zero);
+
+            var workersStopped = 0;
+            var idlePump = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task Pump(CancellationToken stop)
+            {
+                try { await idlePump.Task.WaitAsync(stop); }
+                finally { Interlocked.Increment(ref workersStopped); }
+            }
+
+            var run = GatewayDuplexSession.RunAsync(Pump, Pump, lease.RenewAsync,
+                cancellationToken, registration.Token, NullLogger.Instance);
+            var result = await Assert.ThrowsAsync<RpcException>(() => run.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken));
+            Assert.Equal(StatusCode.Aborted, result.StatusCode);
+            Assert.True(registration.IsCancellationRequested);
+            Assert.Equal(2, workersStopped);
+        }
+        Assert.Equal(replacement, await routes.FindAsync(client, GatewayCapability.Terminal, cancellationToken));
     }
 
     private static GatewayCapabilityLease NewLease(OwnerKey owner, GatewayCapability capability, long generation) =>

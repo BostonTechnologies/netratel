@@ -773,7 +773,8 @@ public sealed class AgentFileGatewaySessionRegistryTests
         using var replacement = registry.Register(client, connection, 5, new HashSet<string>(), provisional: true);
         candidate.TryActivate().Should().BeFalse();
         replacement.TryActivate().Should().BeTrue();
-        registry.GetAvailability(client).Should().NotBeNull();
+        replacement.RegistrationId.Should().NotBe(candidate.RegistrationId);
+        registry.GetAvailability(client)!.RegistrationId.Should().Be(replacement.RegistrationId);
     }
 
     [Fact]

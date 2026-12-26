@@ -193,7 +193,10 @@ public sealed record GatewayFileGatewayAvailability(
     Guid ConnectionId,
     ulong ConnectionEpoch,
     IReadOnlyList<string> NegotiatedCapabilities,
-    DateTimeOffset RegisteredAtUtc);
+    DateTimeOffset RegisteredAtUtc)
+{
+    public Guid? RegistrationId { get; init; }
+}
 
 /// <summary>
 /// Server-issued, independently constrained roots for a dual-path operation.
@@ -446,7 +449,8 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
             },
             () => IsCurrent(client, session),
             () => IsCurrent(client, session) && session.Activate() && IsCurrent(client, session),
-            session.CompletionToken);
+            session.CompletionToken,
+            session.RegistrationId);
 
     private bool IsCurrent(ClientKey client, AgentFileGatewaySession session) =>
         _sessions.TryGetValue(client, out var current) && ReferenceEquals(current, session) && !session.CompletionToken.IsCancellationRequested;
@@ -475,11 +479,12 @@ public sealed class AgentFileGatewayRegistration(
     Action unregister,
     Func<bool>? isCurrent = null,
     Func<bool>? tryActivate = null,
-    CancellationToken completionToken = default) : IDisposable
+    CancellationToken completionToken = default,
+    Guid? registrationId = null) : IDisposable
 {
     private int _disposed;
 
-    public Guid RegistrationId { get; } = Guid.NewGuid();
+    public Guid RegistrationId { get; } = registrationId ?? Guid.NewGuid();
     public bool IsCurrent => Volatile.Read(ref _disposed) == 0 && (isCurrent?.Invoke() ?? true);
     public bool TryActivate() => IsCurrent && (tryActivate?.Invoke() ?? true);
     public CancellationToken CompletionToken => completionToken;
@@ -558,7 +563,11 @@ internal sealed class AgentFileGatewaySession(
         LazyInitializer.EnsureInitialized(ref _reader, () => new SequencedFileFrameReader(_outbound.Reader));
     public Guid ConnectionId => connectionId;
     public ulong ConnectionEpoch => connectionEpoch;
-    public GatewayFileGatewayAvailability Availability => new(connectionId, connectionEpoch, negotiatedCapabilities, _registeredAtUtc);
+    public Guid RegistrationId { get; } = Guid.NewGuid();
+    public GatewayFileGatewayAvailability Availability => new(connectionId, connectionEpoch, negotiatedCapabilities, _registeredAtUtc)
+    {
+        RegistrationId = RegistrationId
+    };
 
     public async Task<IReadOnlyList<GatewayFileEntry>> ListAsync(string path, int pageSize, CancellationToken cancellationToken) =>
         await ListAsync(path, pageSize, null, cancellationToken).ConfigureAwait(false);
