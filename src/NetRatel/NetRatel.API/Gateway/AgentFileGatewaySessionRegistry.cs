@@ -152,14 +152,17 @@ public interface IAgentFileGatewaySessionRegistry
 
 internal interface IAgentFileRegistrationBoundReads
 {
+    GatewayFileGatewayAvailability GetAvailability(ClientKey client, Guid registration);
     Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(ClientKey client, Guid registration,
         GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
     Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, Guid registration, string path, int pageSize,
-        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken);
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
     Task<GatewayFileMetadata> StatAsync(ClientKey client, Guid registration, string path,
-        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken);
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
     Task<GatewayFileReadOperation> ReadAsync(ClientKey client, Guid registration, string path,
-        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken);
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
+    Task<GatewayFileReadOperation> ReadRangeAsync(ClientKey client, Guid registration, string path, long offset, long length,
+        string expectedVersion, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
 }
 
 public sealed record GatewayFileEntry(string Name, string FullPath, bool IsDirectory, long SizeBytes)
@@ -474,21 +477,29 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
             .OrderBy(capability => capability, StringComparer.Ordinal)
             .ToArray();
 
+    GatewayFileGatewayAvailability IAgentFileRegistrationBoundReads.GetAvailability(ClientKey client, Guid registration) =>
+        GetSession(client, registration).Availability;
+
     Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.RootsAsync(ClientKey client, Guid registration,
         GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
         GetSession(client, registration).RootsAsync(accessPolicy, cancellationToken);
 
     Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.ListAsync(ClientKey client, Guid registration,
-        string path, int pageSize, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        string path, int pageSize, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
         GetSession(client, registration).ListAsync(path, Math.Clamp(pageSize, 1, MaximumPageSize), accessPolicy, cancellationToken);
 
     Task<GatewayFileMetadata> IAgentFileRegistrationBoundReads.StatAsync(ClientKey client, Guid registration, string path,
-        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
         GetSession(client, registration).StatAsync(path, accessPolicy, cancellationToken);
 
     Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadAsync(ClientKey client, Guid registration, string path,
-        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
         GetSession(client, registration).ReadAsync(path, accessPolicy, cancellationToken);
+
+    Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadRangeAsync(ClientKey client, Guid registration,
+        string path, long offset, long length, string expectedVersion, GatewayFileAccessPolicy? accessPolicy,
+        CancellationToken cancellationToken) =>
+        GetSession(client, registration).ReadRangeAsync(path, offset, length, expectedVersion, accessPolicy, cancellationToken);
 
     private AgentFileGatewaySession GetSession(ClientKey client, Guid? expectedRegistration = null) =>
         _sessions.TryGetValue(client, out var session) && session.IsActive &&

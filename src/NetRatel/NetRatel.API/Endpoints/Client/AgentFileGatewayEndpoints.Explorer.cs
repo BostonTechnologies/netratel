@@ -3,7 +3,6 @@ using NetRatel.API.Gateway;
 using NetRatel.Akka.Observability;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Identity.Authorization;
-using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.FileSystem;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -20,15 +19,11 @@ public static partial class AgentFileGatewayEndpoints
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var target = new ClientKey(tenantId, agentId);
             var accessPolicy = IsInteractiveFileAccount(http) ? GatewayFileAccessPolicy.Interactive : null;
-            var route = services.GetService<GatewayCapabilityReadRouter>() is { } router
-                ? await router.ResolveAsync(http, target, GatewayCapability.File, () => FileProblem("session_unavailable"),
-                    cancellationToken).ConfigureAwait(false)
-                : default;
+            var route = await ResolveFileReadAsync(http, target, cancellationToken).ConfigureAwait(false);
             if (route.Response is { } response) return response;
 
             var roots = await (route.RegistrationId is { } registration
-                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(target))
-                    .RootsAsync(target, registration, accessPolicy, cancellationToken)
+                ? BoundReads(sessions, target).RootsAsync(target, registration, accessPolicy, cancellationToken)
                 : accessPolicy is not null ? sessions.RootsAsync(target, accessPolicy, cancellationToken)
                     : sessions.RootsAsync(target, cancellationToken)).ConfigureAwait(false);
             return Results.Ok(new GatewayFileSystemListResponse(tenantId, agentId, "", Authority,
@@ -48,12 +43,16 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var client = new ClientKey(tenantId, agentId);
-            var stat = await (IsInteractiveFileAccount(http)
-                ? sessions.StatAsync(client, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.StatAsync(client, path, cancellationToken));
+            var route = await ResolveFileReadAsync(http, client, cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } forwarded) return forwarded;
+            var policy = IsInteractiveFileAccount(http) ? GatewayFileAccessPolicy.Interactive : null;
+            var stat = await (route.RegistrationId is { } registration
+                ? BoundReads(sessions, client).StatAsync(client, registration, path, policy, cancellationToken)
+                : policy is not null ? sessions.StatAsync(client, path, policy, cancellationToken)
+                    : sessions.StatAsync(client, path, cancellationToken)).ConfigureAwait(false);
             return Results.Ok(new GatewayFileSystemStatResponse(tenantId, agentId, stat.FullPath, stat.IsDirectory,
                 stat.SizeBytes, stat.LastModifiedUtc, stat.CreatedUtc, stat.ObservedVersion,
-                sessions.GetAvailability(client)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true));
+                ReadAvailability(sessions, client, route.RegistrationId)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true));
         }
         catch (AgentFileGatewayOperationException exception) { return FileProblem(exception.Code); }
         catch (AgentFileGatewaySessionUnavailableException) { return FileProblem("session_unavailable"); }

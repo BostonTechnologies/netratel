@@ -31,16 +31,20 @@ public static partial class AgentFileGatewayEndpoints
             .WithTags("Gateway Filesystem")
             .AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
 
-        group.MapGet("", ListAsync).RequireAuthorization("FileReader");
-        group.MapGet("/file", ReadAsync).RequireAuthorization("FileReader");
+        group.MapGet("", ListAsync).RequireAuthorization("FileReader")
+            .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
+        group.MapGet("/file", ReadAsync).RequireAuthorization("FileReader")
+            .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
         group.MapPut("/file", WriteAsync).RequireAuthorization("FileWriter");
         group.MapPost("/directory", CreateDirectoryAsync).RequireAuthorization("FileWriter");
         group.MapDelete("/directory", DeleteDirectoryAsync).RequireAuthorization("FileDeleter");
-        group.MapGet("/stat", StatEntryAsync).RequireAuthorization("FileReader");
+        group.MapGet("/stat", StatEntryAsync).RequireAuthorization("FileReader")
+            .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
         group.MapGet("/roots", RootsAsync).RequireAuthorization("FileReader")
             .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
         group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization(EntryMutationPolicy);
-        group.MapMethods("/content", ["GET", "HEAD"], ReadContentAsync).RequireAuthorization("FileReader");
+        group.MapMethods("/content", ["GET", "HEAD"], ReadContentAsync).RequireAuthorization("FileReader")
+            .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File, AllowHead: true));
         group.MapPut("/content", WriteContentAsync).RequireAuthorization("FileWriter");
         return app;
     }
@@ -49,6 +53,19 @@ public static partial class AgentFileGatewayEndpoints
     internal static void ConfigureEntryMutationPolicy(AuthorizationPolicyBuilder policy) =>
         policy.RequireAuthenticatedUser().RequireAssertion(context =>
             IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(context.User));
+
+    private static Task<GatewayCapabilityReadResolution> ResolveFileReadAsync(HttpContext http, ClientKey client,
+        CancellationToken cancellationToken) =>
+        http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+            ? router.ResolveAsync(http, client, GatewayCapability.File, () => FileProblem("session_unavailable"), cancellationToken)
+            : Task.FromResult(default(GatewayCapabilityReadResolution));
+
+    private static IAgentFileRegistrationBoundReads BoundReads(IAgentFileGatewaySessionRegistry sessions, ClientKey client) =>
+        sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client);
+
+    private static GatewayFileGatewayAvailability? ReadAvailability(IAgentFileGatewaySessionRegistry sessions,
+        ClientKey client, Guid? registration) =>
+        registration is { } expected ? BoundReads(sessions, client).GetAvailability(client, expected) : sessions.GetAvailability(client);
 
     private static async Task<IResult> ListAsync(
         int tenantId,
@@ -74,11 +91,16 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var target = new ClientKey(tenantId, agentId);
-            var entries = await (IsInteractiveFileAccount(http)
-                ? sessions.ListAsync(target, path, pageSize ?? DefaultPageSize, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.ListAsync(target, path, pageSize ?? DefaultPageSize, cancellationToken)).ConfigureAwait(false);
+            var route = await ResolveFileReadAsync(http, target, cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } forwarded) return forwarded;
+            var policy = IsInteractiveFileAccount(http) ? GatewayFileAccessPolicy.Interactive : null;
+            var limit = pageSize ?? DefaultPageSize;
+            var entries = await (route.RegistrationId is { } registration
+                ? BoundReads(sessions, target).ListAsync(target, registration, path, limit, policy, cancellationToken)
+                : policy is not null ? sessions.ListAsync(target, path, limit, policy, cancellationToken)
+                    : sessions.ListAsync(target, path, limit, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
-            var capabilities = sessions.GetAvailability(new ClientKey(tenantId, agentId))?.NegotiatedCapabilities ?? [];
+            var capabilities = ReadAvailability(sessions, target, route.RegistrationId)?.NegotiatedCapabilities ?? [];
             var canWrite = await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileWrite, http, services, cancellationToken);
             var canDelete = await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken);
             var conditionalUpload = capabilities.Contains("file-write-conditional-v1", StringComparer.Ordinal);
@@ -167,9 +189,13 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var target = new ClientKey(tenantId, agentId);
-            operation = await (IsInteractiveFileAccount(context)
-                ? sessions.ReadAsync(target, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.ReadAsync(target, path, cancellationToken)).ConfigureAwait(false);
+            var route = await ResolveFileReadAsync(context, target, cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } forwarded) { await forwarded.ExecuteAsync(context).ConfigureAwait(false); return; }
+            var policy = IsInteractiveFileAccount(context) ? GatewayFileAccessPolicy.Interactive : null;
+            operation = await (route.RegistrationId is { } registration
+                ? BoundReads(sessions, target).ReadAsync(target, registration, path, policy, cancellationToken)
+                : policy is not null ? sessions.ReadAsync(target, path, policy, cancellationToken)
+                    : sessions.ReadAsync(target, path, cancellationToken)).ConfigureAwait(false);
             NetRatelAkkaTelemetry.RecordAuthorityEvent(Feature, Authority, environment.EnvironmentName);
             response.StatusCode = StatusCodes.Status200OK;
             response.ContentType = "application/octet-stream";

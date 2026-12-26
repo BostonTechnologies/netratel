@@ -24,6 +24,9 @@ using Microsoft.IdentityModel.Tokens;
 using NetRatel.API.Endpoints;
 using NetRatel.API.Endpoints.Client;
 using NetRatel.API.Gateway;
+using NetRatel.Infrastructure.Persistence;
+using System.Security.Cryptography.X509Certificates;
+using Yarp.ReverseProxy.Forwarder;
 using NetRatel.API.Middleware;
 using NetRatel.API.Security.Authorization;
 using NetRatel.API.Services.RemoteSupport;
@@ -389,11 +392,108 @@ public sealed class GatewayCapabilityEndpointTests
         retired.Headers.CacheControl!.NoStore.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task RoutedFileContentPreservesRangeHeadAndReceivingAuthorization()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var key = ECDsa.Create();
+        using var certificate = new CertificateRequest("CN=synthetic-file-peer", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var peer = new GatewayCapabilityReadRouterTests.PeerTransport(certificate);
+        var clientKey = new ClientKey(3, Guid.NewGuid());
+        var agentConnection = new OwnerKey(clientKey, Guid.NewGuid(), 53);
+        var lease = new GatewayCapabilityLease(agentConnection, GatewayCapability.File, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 3);
+        var ingressReplica = Guid.NewGuid();
+        var ingressInstance = Guid.NewGuid();
+        var ingressPeers = new Dictionary<Guid, (Uri, HttpMessageInvoker)>
+        {
+            [lease.ReplicaId] = (new Uri("https://owner.test"), new HttpMessageInvoker(peer, disposeHandler: false))
+        };
+        var ownerPeers = new Dictionary<Guid, (Uri, HttpMessageInvoker)>();
+        Task<GatewayCapabilityLease?> Lookup(ClientKey target, GatewayCapability capability, CancellationToken _) =>
+            Task.FromResult(target == clientKey && capability == GatewayCapability.File ? lease : null);
+        GatewayCapabilityReadRouter Router(IServiceProvider services, Guid replica, Guid instance,
+            IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> peers) =>
+            new(replica, instance, GatewayCapabilityReadRouterTests.PrivatePort, peers, Lookup,
+                services.GetRequiredService<IHttpForwarder>(), services.GetRequiredService<ILogger<GatewayCapabilityReadRouter>>());
+
+        using var ingress = await BuildAppAsync(routerFactory: services => Router(services, ingressReplica, ingressInstance, ingressPeers));
+        using var owner = await BuildAppAsync(routerFactory: services => Router(services, lease.ReplicaId, lease.InstanceId, ownerPeers));
+        peer.Connect(owner.GetTestServer());
+        var ownerFiles = owner.Services.GetRequiredService<FileRegistry>();
+        ownerFiles.RegistrationId = lease.RegistrationId;
+        var ingressFiles = ingress.Services.GetRequiredService<FileRegistry>();
+        using var api = ingress.GetTestClient();
+        api.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("TestLocal");
+
+        var directory = $"/api/v2/agents/{clientKey.TenantId}/{clientKey.AgentId:D}/filesystem";
+        var url = directory + "/content?path=%2Ftmp%2Fgateway.txt&expectedVersion=v1%3Atest";
+
+        using var list = await api.GetAsync(directory + "?path=%2Ftmp", ct);
+        list.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await list.Content.ReadAsStringAsync(ct)).Should().Contain("gateway.txt");
+        ownerFiles.ListCount.Should().Be(1);
+        ingressFiles.ListCount.Should().Be(0);
+        ownerFiles.LastPolicy!.UseNativeRoots.Should().BeTrue();
+
+        using var stat = await api.GetAsync(directory + "/stat?path=%2Ftmp%2Fgateway.txt", ct);
+        stat.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await stat.Content.ReadAsStringAsync(ct)).Should().Contain("v1:test");
+
+        using var wholeFile = await api.GetAsync(directory + "/file?path=%2Ftmp%2Fgateway.txt", ct);
+        wholeFile.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await wholeFile.Content.ReadAsStringAsync(ct)).Should().Be("0123456789abcdef");
+        ownerFiles.FullReadCount.Should().Be(1);
+        ingressFiles.FullReadCount.Should().Be(0);
+
+        using var getRange = new HttpRequestMessage(HttpMethod.Get, url);
+        getRange.Headers.Range = new RangeHeaderValue(4, 7);
+        using var ranged = await api.SendAsync(getRange, ct);
+        ranged.StatusCode.Should().Be(HttpStatusCode.PartialContent);
+        ranged.Content.Headers.ContentRange!.ToString().Should().Be("bytes 4-7/16");
+        ranged.Content.Headers.ContentLength.Should().Be(4);
+        (await ranged.Content.ReadAsStringAsync(ct)).Should().Be("4567");
+        ownerFiles.RangeOffset.Should().Be(4);
+        ownerFiles.RangePolicy!.UseNativeRoots.Should().BeTrue();
+
+        using var head = new HttpRequestMessage(HttpMethod.Head, url);
+        head.Headers.Range = new RangeHeaderValue(99, null);
+        using var metadata = await api.SendAsync(head, ct);
+        metadata.StatusCode.Should().Be(HttpStatusCode.OK);
+        metadata.Content.Headers.ContentLength.Should().Be(16);
+        (await metadata.Content.ReadAsStringAsync(ct)).Should().BeEmpty();
+
+        using var outside = new HttpRequestMessage(HttpMethod.Get, url);
+        outside.Headers.Range = new RangeHeaderValue(16, null);
+        using var unsatisfiable = await api.SendAsync(outside, ct);
+        unsatisfiable.StatusCode.Should().Be(HttpStatusCode.RequestedRangeNotSatisfiable);
+        unsatisfiable.Content.Headers.ContentRange!.ToString().Should().Be("bytes */16");
+        ownerFiles.RangeReadCount.Should().Be(1);
+
+        using var rangedWithValidator = new HttpRequestMessage(HttpMethod.Get, url);
+        rangedWithValidator.Headers.Range = new RangeHeaderValue(4, 7);
+        rangedWithValidator.Headers.TryAddWithoutValidation("If-Range", ranged.Headers.ETag!.ToString());
+        using var full = await api.SendAsync(rangedWithValidator, ct);
+        full.StatusCode.Should().Be(HttpStatusCode.OK);
+        full.Content.Headers.ContentLength.Should().Be(16);
+        (await full.Content.ReadAsStringAsync(ct)).Should().Be("0123456789abcdef");
+        ownerFiles.RangeOffset.Should().Be(0);
+        ownerFiles.RangeReadCount.Should().Be(2);
+
+        owner.Services.GetRequiredService<FileAccess>().Permissions.Remove(NetRatelPermissions.FileRead);
+        using var denied = await api.GetAsync(url, ct);
+        denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        ownerFiles.RangeReadCount.Should().Be(2);
+        ingressFiles.RangeReadCount.Should().Be(0);
+        peer.Sends.Should().Be(8);
+    }
+
     private static string CreateTestOidcToken() => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
         TestOidcIssuer, TestOidcAudience, [new("sub", "test-account")], expires: DateTime.UtcNow.AddMinutes(5),
         signingCredentials: new SigningCredentials(TestOidcKey, SecurityAlgorithms.HmacSha256)));
 
-    private static async Task<IHost> BuildAppAsync(bool delegated = false)
+    private static async Task<IHost> BuildAppAsync(bool delegated = false,
+        Func<IServiceProvider, GatewayCapabilityReadRouter>? routerFactory = null)
     {
         var builder = Host.CreateDefaultBuilder();
         builder.ConfigureWebHost(web =>
@@ -403,6 +503,11 @@ public sealed class GatewayCapabilityEndpointTests
             web.ConfigureServices(services =>
             {
                 services.AddRouting();
+                if (routerFactory is not null)
+                {
+                    services.AddHttpForwarder();
+                    services.AddSingleton(routerFactory);
+                }
                 services.AddDataProtection().UseEphemeralDataProtectionProvider();
                 services.AddSingleton<FileBrowserOidcCredential>();
                 services.AddAuthentication("FileTest")
@@ -451,6 +556,9 @@ public sealed class GatewayCapabilityEndpointTests
                         return next(context);
                     });
                 app.UseAuthorization();
+                if (app.ApplicationServices.GetService<GatewayCapabilityReadRouter>() is { } router)
+                    app.Use((context, next) => GatewayCapabilityReadRouter.Handles(context)
+                        ? router.InvokeAsync(context, next) : next(context));
                 app.UseEndpoints(endpoints =>
                 {
                     endpoints.MapAgentFileGatewayEndpoints();
@@ -461,13 +569,16 @@ public sealed class GatewayCapabilityEndpointTests
         return await builder.StartAsync();
     }
 
-    private sealed class FileRegistry : IAgentFileGatewaySessionRegistry
+    private sealed class FileRegistry : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundReads
     {
         public string? FailureCode { get; set; }
         public List<string> CreatedPaths { get; } = [];
         public List<string> DeletedPaths { get; } = [];
         public List<string> MutatedPaths { get; } = [];
         public long? RangeOffset { get; private set; }
+        public Guid RegistrationId { get; set; } = Guid.NewGuid();
+        public int RangeReadCount { get; private set; }
+        public int FullReadCount { get; private set; }
         public int ListCount { get; private set; }
         public GatewayFileAccessPolicy? LastPolicy { get; private set; }
         public GatewayFileAccessPolicy? StatPolicy { get; private set; }
@@ -488,8 +599,14 @@ public sealed class GatewayCapabilityEndpointTests
             string expectedVersion, CancellationToken cancellationToken)
         {
             RangeOffset = offset;
+            RangeReadCount++;
+            return CreateFileRead("0123456789abcdef"u8.ToArray().AsMemory((int)offset, (int)length));
+        }
+
+        private static Task<GatewayFileReadOperation> CreateFileRead(ReadOnlyMemory<byte> content)
+        {
             var chunks = Channel.CreateBounded<ReadOnlyMemory<byte>>(1);
-            chunks.Writer.TryWrite("0123456789abcdef"u8.ToArray().AsMemory((int)offset, (int)length));
+            chunks.Writer.TryWrite(content);
             chunks.Writer.Complete();
             return Task.FromResult(new GatewayFileReadOperation(chunks.Reader, Task.CompletedTask, (_, _) => Task.CompletedTask));
         }
@@ -524,6 +641,53 @@ public sealed class GatewayCapabilityEndpointTests
             DeletedPaths.Add(path);
             LastPolicy = accessPolicy;
             return FailureCode is { } code ? Task.FromException(new AgentFileGatewayOperationException(code)) : Task.CompletedTask;
+        }
+
+        private void RequireRegistration(ClientKey client, Guid registration)
+        {
+            if (registration != RegistrationId) throw new AgentFileGatewaySessionUnavailableException(client);
+        }
+
+        GatewayFileGatewayAvailability IAgentFileRegistrationBoundReads.GetAvailability(ClientKey client, Guid registration)
+        {
+            RequireRegistration(client, registration);
+            return GetAvailability(client)! with { RegistrationId = registration };
+        }
+
+        Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.RootsAsync(ClientKey client, Guid registration,
+            GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.ListAsync(ClientKey client, Guid registration,
+            string path, int pageSize, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken)
+        {
+            RequireRegistration(client, registration);
+            return accessPolicy is not null ? ListAsync(client, path, pageSize, accessPolicy, cancellationToken)
+                : ListAsync(client, path, pageSize, cancellationToken);
+        }
+
+        Task<GatewayFileMetadata> IAgentFileRegistrationBoundReads.StatAsync(ClientKey client, Guid registration,
+            string path, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken)
+        {
+            RequireRegistration(client, registration);
+            return accessPolicy is not null ? StatAsync(client, path, accessPolicy, cancellationToken)
+                : StatAsync(client, path, cancellationToken);
+        }
+
+        Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadAsync(ClientKey client, Guid registration,
+            string path, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken)
+        {
+            RequireRegistration(client, registration);
+            FullReadCount++;
+            return CreateFileRead("0123456789abcdef"u8.ToArray());
+        }
+
+        Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadRangeAsync(ClientKey client, Guid registration,
+            string path, long offset, long length, string expectedVersion, GatewayFileAccessPolicy? accessPolicy,
+            CancellationToken cancellationToken)
+        {
+            RequireRegistration(client, registration);
+            return accessPolicy is not null ? ReadRangeAsync(client, path, offset, length, expectedVersion, accessPolicy, cancellationToken)
+                : ReadRangeAsync(client, path, offset, length, expectedVersion, cancellationToken);
         }
 
         public AgentFileGatewayRegistration Register(ClientKey client, Guid connectionId, ulong connectionEpoch) => throw new NotSupportedException();

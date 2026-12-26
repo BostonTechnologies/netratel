@@ -22,13 +22,16 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var client = new ClientKey(tenantId, agentId);
-            var interactive = IsInteractiveFileAccount(http);
-            var stat = await (interactive
-                ? sessions.StatAsync(client, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.StatAsync(client, path, cancellationToken));
+            var route = await ResolveFileReadAsync(http, client, cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } forwarded) { await forwarded.ExecuteAsync(http).ConfigureAwait(false); return; }
+            var policy = IsInteractiveFileAccount(http) ? GatewayFileAccessPolicy.Interactive : null;
+            var stat = await (route.RegistrationId is { } registration
+                ? BoundReads(sessions, client).StatAsync(client, registration, path, policy, cancellationToken)
+                : policy is not null ? sessions.StatAsync(client, path, policy, cancellationToken)
+                    : sessions.StatAsync(client, path, cancellationToken)).ConfigureAwait(false);
             if (stat.IsDirectory) { await FileProblem("not_a_file").ExecuteAsync(http); return; }
             if (stat.ObservedVersion != expectedVersion) { await FileProblem("file_changed").ExecuteAsync(http); return; }
-            var supportsRange = sessions.GetAvailability(client)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true;
+            var supportsRange = ReadAvailability(sessions, client, route.RegistrationId)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true;
             if (!supportsRange) { await FileProblem("capability_unavailable").ExecuteAsync(http); return; }
             // Only a weak metadata validator is available. If-Range cannot match
             // it; ignore Range and return the complete current representation.
@@ -51,9 +54,11 @@ public static partial class AgentFileGatewayEndpoints
                 http.Response.ContentLength = stat.SizeBytes;
                 return;
             }
-            operation = await (interactive
-                ? sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, cancellationToken));
+            operation = await (route.RegistrationId is { } rangeRegistration
+                ? BoundReads(sessions, client).ReadRangeAsync(client, rangeRegistration, path, range.Offset, range.Length,
+                    expectedVersion, policy, cancellationToken)
+                : policy is not null ? sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, policy, cancellationToken)
+                    : sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, cancellationToken)).ConfigureAwait(false);
             await using var chunks = operation.Chunks.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
             // Await the first native result before committing HTTP headers, so
             // denied/missing/changed reads cannot masquerade as empty files.

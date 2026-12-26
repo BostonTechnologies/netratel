@@ -6,7 +6,7 @@ using Yarp.ReverseProxy.Forwarder;
 
 namespace NetRatel.API.Gateway;
 
-internal sealed record GatewayCapabilityReadRoute(GatewayCapability Capability);
+internal sealed record GatewayCapabilityReadRoute(GatewayCapability Capability, bool AllowHead = false);
 
 internal readonly record struct GatewayCapabilityReadResolution(Guid? RegistrationId = null, IResult? Response = null);
 
@@ -30,8 +30,8 @@ internal sealed class GatewayCapabilityReadRouter(
     private readonly SemaphoreSlim _forwards = new(48);
 
     public static bool Handles(HttpContext http) =>
-        HttpMethods.IsGet(http.Request.Method) &&
-        http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityReadRoute>() is not null;
+        http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityReadRoute>() is { } route &&
+        (HttpMethods.IsGet(http.Request.Method) || route.AllowHead && HttpMethods.IsHead(http.Request.Method));
 
     public async Task InvokeAsync(HttpContext http, RequestDelegate next)
     {

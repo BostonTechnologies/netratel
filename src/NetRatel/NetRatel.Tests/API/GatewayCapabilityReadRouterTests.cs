@@ -23,7 +23,7 @@ namespace NetRatel.Tests.API;
 
 public sealed class GatewayCapabilityReadRouterTests
 {
-    private const int PrivatePort = 9444;
+    internal const int PrivatePort = 9444;
     private static readonly ClientKey Target = new(31, Guid.NewGuid());
     private static readonly string TargetPath = $"/clients/{Target.TenantId}/{Target.AgentId:D}";
 
@@ -164,7 +164,7 @@ public sealed class GatewayCapabilityReadRouterTests
         public int Dispatches { get; set; }
     }
 
-    private sealed class PeerTransport(X509Certificate2 certificate) : HttpMessageHandler
+    internal sealed class PeerTransport(X509Certificate2 certificate) : HttpMessageHandler
     {
         private HttpMessageInvoker? _receiver;
         public Action? BeforeSend { get; set; }
