@@ -1048,6 +1048,8 @@ if (remoteSupportPeers is not null)
     builder.Services.AddHttpForwarder();
 }
 
+var ingressReadiness = IngressReadinessProbe.Read(builder.Configuration);
+
 // If hosting behind Kestrel and you need more:
 builder.WebHost.ConfigureKestrel(k =>
 {
@@ -1083,6 +1085,7 @@ builder.WebHost.ConfigureKestrel(k =>
         });
     }
     remoteSupportPeers?.Listen(k, httpPort, akkaGrpcPort);
+    ingressReadiness?.Listen(k, httpPort, akkaGrpcPort, remoteSupportPeers?.Port);
 });
 
 var app = builder.Build();
@@ -1096,6 +1099,8 @@ await using (var keyScope = app.Services.CreateAsyncScope())
 var storageInit = app.Services.GetRequiredService<StorageInitializer>();
 storageInit.EnsureCreated();
 
+ingressReadiness?.Use(app, () => !app.Lifetime.ApplicationStopping.IsCancellationRequested &&
+    app.Services.GetRequiredService<ClusterMonitor>().IsIngressReady());
 app.UseForwardedHeaders();
 app.UseWebSockets();
 app.UseResponseCompression();

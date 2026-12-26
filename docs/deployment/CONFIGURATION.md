@@ -1147,6 +1147,10 @@ root routes. Use a deployment identity authorized by `HealthRead` for authentica
 monitoring. API health, the private MCP listener's host health and delegated
 business admission remain separate observations.
 
+For an HTTP reverse proxy that cannot authenticate health checks, operators can enable a separate private readiness listener. Set `IngressReadiness:Port` to an unused TCP port and `IngressReadiness:ProxyAddresses` to the proxy's transport IP addresses. With environment configuration, use `IngressReadiness__Port` and indexed keys such as `IngressReadiness__ProxyAddresses__0`. Permit only those proxies to reach the port on the deployment network. Keep it off public ingress and separate from the API, gRPC and replica relay ports.
+
+Configure the proxy to use `GET /internal/ingress/ready` on the private probe port while forwarding application requests to the normal API port. The probe returns an empty `200` for a fresh local observation with ready dependencies and a successful replica pulse write and read. It returns an empty `503` during startup, dependency failure, stale observation or shutdown. Polling uses the API's existing local observation without issuing another database query. The setup-status route still describes installation state, and both operational `HealthRead` routes retain their authentication.
+
 ## Web gateway and operator tooling
 
 [Web/YARP routing](web-gateway.md) documents the selective API allowlist, generated private Compose destinations, explicit overrides and optional same-origin MCP. [Shared CLI/stdio configuration](../integrations/configuration.md) covers isolated profiles, deterministic precedence and secret references. The [HTTP MCP reference](../mcp-http/configuration.md) contains the complete ingress/outbound/delegation Docker mapping; its [setup guide](../mcp-http/setup.md) distinguishes browser client approval from administrator deployment setup.
