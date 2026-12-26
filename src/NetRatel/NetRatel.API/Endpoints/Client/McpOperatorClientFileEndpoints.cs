@@ -86,7 +86,7 @@ public static partial class McpOperatorClientFileEndpoints
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
         var client = new ClientKey(tenantId, agentId);
-        var route = http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+        var route = http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
             ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
                 cancellationToken).ConfigureAwait(false)
             : default;
@@ -194,7 +194,7 @@ public static partial class McpOperatorClientFileEndpoints
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
         var client = new ClientKey(tenantId, agentId);
-        var route = http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+        var route = http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
             ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
                 cancellationToken).ConfigureAwait(false)
             : default;
@@ -714,7 +714,7 @@ public static partial class McpOperatorClientFileEndpoints
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
         var client = new ClientKey(tenantId, agentId);
-        var route = http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+        var route = http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
             ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
                 cancellationToken).ConfigureAwait(false)
             : default;

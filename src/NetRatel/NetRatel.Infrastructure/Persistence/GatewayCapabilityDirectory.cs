@@ -92,6 +92,36 @@ public sealed class GatewayCapabilityDirectory(IServiceScopeFactory scopes, Time
             : null;
     }
 
+    // Linearizes a local enqueue against presence replacement and capability
+    // publication. The callback must only enqueue bounded local work.
+    public async Task<TResult?> EnqueueOnCurrentAsync<TResult>(GatewayCapabilityLease lease,
+        Func<CancellationToken, Task<TResult>> enqueue, CancellationToken cancellationToken) where TResult : class
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var presence = await ClientConnectionEpochStore.LockEffectiveOwnerSnapshotAsync(db, lease.Owner, clock, cancellationToken)
+            .ConfigureAwait(false);
+        if (presence is null) return null;
+
+        await using var command = Command(db, """
+            SELECT l."ExpiresAtUtc" FROM "GatewayCapabilityLeases" l
+            WHERE
+            """ + "\n" + LeaseKey + " AND " + RegistrationFence + " FOR SHARE");
+        SetLease(command, lease);
+        var expiry = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        if (expiry is not DateTime expiresAt) return null;
+
+        var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+        var ownerTransaction = (NpgsqlTransaction)transaction.GetDbTransaction();
+        var now = await ClientConnectionEpochStore.EffectiveNowAsync(connection, ownerTransaction, clock, cancellationToken)
+            .ConfigureAwait(false);
+        if (!presence.IsEffective(now) || expiresAt <= now.UtcDateTime) return null;
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return await enqueue(cancellationToken).ConfigureAwait(false);
+    }
+
     public Task<TimeSpan> PublishAsync(GatewayCapabilityLease lease, CancellationToken cancellationToken) =>
         WriteAsync(lease, Publish, cancellationToken);
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using Microsoft.AspNetCore.Http.Features;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
 using Yarp.ReverseProxy.Forwarder;
@@ -8,18 +9,24 @@ namespace NetRatel.API.Gateway;
 
 internal sealed record GatewayCapabilityReadRoute(GatewayCapability Capability, bool AllowHead = false);
 
-internal readonly record struct GatewayCapabilityReadResolution(Guid? RegistrationId = null, IResult? Response = null);
+internal sealed record GatewayTerminalReviewRoute;
 
-internal sealed class GatewayCapabilityReadRouter(
+internal readonly record struct GatewayCapabilityRouteResolution(GatewayCapabilityLease? Lease = null, IResult? Response = null)
+{
+    public Guid? RegistrationId => Lease?.RegistrationId;
+}
+
+internal sealed class GatewayCapabilityRouter(
     Guid replicaId,
     Guid instanceId,
     int privatePort,
     IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> peers,
     Func<ClientKey, GatewayCapability, CancellationToken, Task<GatewayCapabilityLease?>> findOwner,
     IHttpForwarder forwarder,
-    ILogger<GatewayCapabilityReadRouter> logger) : IDisposable
+    ILogger<GatewayCapabilityRouter> logger) : IDisposable
 {
     internal const string FenceHeader = "X-NetRatel-Gateway-Peer-Fence";
+    private const int TerminalReviewBodyLimit = 16 * 1024;
     private static readonly TimeSpan LookupBudget = TimeSpan.FromSeconds(3);
     private static readonly ForwarderRequestConfig ForwarderConfig = new()
     {
@@ -29,9 +36,18 @@ internal sealed class GatewayCapabilityReadRouter(
     };
     private readonly SemaphoreSlim _forwards = new(48);
 
-    public static bool Handles(HttpContext http) =>
-        http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityReadRoute>() is { } route &&
-        (HttpMethods.IsGet(http.Request.Method) || route.AllowHead && HttpMethods.IsHead(http.Request.Method));
+    public static bool Handles(HttpContext http) => CapabilityFor(http) is not null;
+
+    private static GatewayCapability? CapabilityFor(HttpContext http)
+    {
+        if (IsTerminalReview(http)) return GatewayCapability.Terminal;
+        return http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityReadRoute>() is { } route &&
+            (HttpMethods.IsGet(http.Request.Method) || route.AllowHead && HttpMethods.IsHead(http.Request.Method))
+            ? route.Capability : null;
+    }
+
+    private static bool IsTerminalReview(HttpContext http) => HttpMethods.IsPost(http.Request.Method) &&
+        http.GetEndpoint()?.Metadata.GetMetadata<GatewayTerminalReviewRoute>() is not null;
 
     public async Task InvokeAsync(HttpContext http, RequestDelegate next)
     {
@@ -42,14 +58,29 @@ internal sealed class GatewayCapabilityReadRouter(
             http.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
+        if (IsTerminalReview(http))
+        {
+            if (http.Request.ContentLength > TerminalReviewBodyLimit)
+            {
+                http.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+            if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize)
+                bodySize.MaxRequestBodySize = TerminalReviewBodyLimit;
+            // Endpoint binding consumes the JSON before policy admission. Keep
+            // only these small reviewed requests available for the owner hop.
+            http.Request.EnableBuffering(TerminalReviewBodyLimit, TerminalReviewBodyLimit);
+        }
+
         await next(http).ConfigureAwait(false);
     }
 
     // The endpoint calls this after its target and operation authorization and before its accepted audit.
-    public async Task<GatewayCapabilityReadResolution> ResolveAsync(HttpContext http, ClientKey target,
-        GatewayCapability capability, Func<IResult> unavailable, CancellationToken cancellationToken)
+    public async Task<GatewayCapabilityRouteResolution> ResolveAsync(HttpContext http, ClientKey target,
+        GatewayCapability capability, Func<IResult> unavailable, CancellationToken cancellationToken,
+        Guid? expectedRegistration = null, Func<IResult>? stale = null)
     {
-        if (!Handles(http) || http.GetEndpoint()!.Metadata.GetMetadata<GatewayCapabilityReadRoute>()?.Capability != capability)
+        if (CapabilityFor(http) != capability)
             return new(Response: unavailable());
 
         var privateIngress = http.Connection.LocalPort == privatePort;
@@ -72,22 +103,26 @@ internal sealed class GatewayCapabilityReadRouter(
         if (owner is null || owner.Owner.Client != target || owner.Capability != capability)
             return new(Response: unavailable());
 
+        if (expectedRegistration is { } expected && owner.RegistrationId != expected)
+            return new(Response: (stale ?? unavailable)());
+
         var local = owner.ReplicaId == replicaId && owner.InstanceId == instanceId;
         if (privateIngress)
         {
             // Private ingress is a terminal hop. Re-resolve all lease coordinates before dispatch.
             return local && http.Connection.ClientCertificate is not null && suppliedFence.Count == 1 &&
                 string.Equals(suppliedFence[0], FormatFence(owner), StringComparison.Ordinal)
-                ? new(RegistrationId: owner.RegistrationId)
+                ? new(Lease: owner)
                 : new(Response: unavailable());
         }
 
-        if (local) return new(RegistrationId: owner.RegistrationId);
+        if (local) return new(Lease: owner);
         if (!peers.TryGetValue(owner.ReplicaId, out var peer) || !_forwards.Wait(0))
             return new(Response: unavailable());
 
         try
         {
+            if (IsTerminalReview(http)) http.Request.Body.Position = 0;
             var result = await forwarder.SendAsync(http, peer.Address.AbsoluteUri, peer.Transport, ForwarderConfig,
                 new OwnerTransform(FormatFence(owner)), cancellationToken).ConfigureAwait(false);
             if (result == ForwarderError.None || http.Response.HasStarted || cancellationToken.IsCancellationRequested)

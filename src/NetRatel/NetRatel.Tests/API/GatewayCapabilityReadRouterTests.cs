@@ -54,7 +54,7 @@ public sealed class GatewayCapabilityReadRouterTests
         using var clientB = hostB.GetTestClient();
 
         using var request = Authorized(GatewayCapability.Terminal);
-        request.Headers.TryAddWithoutValidation(GatewayCapabilityReadRouter.FenceHeader, "spoofed-public-fence");
+        request.Headers.TryAddWithoutValidation(GatewayCapabilityRouter.FenceHeader, "spoofed-public-fence");
         request.Headers.TryAddWithoutValidation("X-Forwarded-Host", "untrusted.example");
         using var terminalResponse = await clientA.SendAsync(request, ct);
         Assert.Equal(HttpStatusCode.OK, terminalResponse.StatusCode);
@@ -81,7 +81,7 @@ public sealed class GatewayCapabilityReadRouterTests
         using var directPrivate = new HttpClient(hostB.GetTestServer().CreateHandler(http =>
             http.Connection.LocalPort = PrivatePort)) { BaseAddress = new Uri("https://peer.test") };
         using var forgedPeer = Authorized(GatewayCapability.Terminal);
-        forgedPeer.Headers.TryAddWithoutValidation(GatewayCapabilityReadRouter.FenceHeader, GatewayCapabilityReadRouter.FormatFence(terminal));
+        forgedPeer.Headers.TryAddWithoutValidation(GatewayCapabilityRouter.FenceHeader, GatewayCapabilityRouter.FormatFence(terminal));
         using var untrusted = await directPrivate.SendAsync(forgedPeer, ct);
         Assert.Equal(HttpStatusCode.NotFound, untrusted.StatusCode);
         Assert.Equal(1, b.Dispatches);
@@ -116,21 +116,21 @@ public sealed class GatewayCapabilityReadRouterTests
                 services.AddAuthentication("Synthetic").AddScheme<AuthenticationSchemeOptions, SyntheticAuth>("Synthetic", _ => { });
                 services.AddAuthorization();
                 services.AddHttpForwarder();
-                services.AddSingleton(sp => new GatewayCapabilityReadRouter(replica.Id, replica.Instance, PrivatePort,
+                services.AddSingleton(sp => new GatewayCapabilityRouter(replica.Id, replica.Instance, PrivatePort,
                     new Dictionary<Guid, (Uri, HttpMessageInvoker)>
                     {
                         [other.Id] = (new Uri("https://peer.test"), new HttpMessageInvoker(transport, disposeHandler: false))
                     },
                     (client, capability, _) => Task.FromResult(client == Target ? owners.GetValueOrDefault(capability) : null),
-                    sp.GetRequiredService<IHttpForwarder>(), sp.GetRequiredService<ILogger<GatewayCapabilityReadRouter>>()));
+                    sp.GetRequiredService<IHttpForwarder>(), sp.GetRequiredService<ILogger<GatewayCapabilityRouter>>()));
             })
             .Configure(app =>
             {
                 app.UseRouting();
                 app.UseAuthentication();
                 app.UseAuthorization();
-                var router = app.ApplicationServices.GetRequiredService<GatewayCapabilityReadRouter>();
-                app.Use((http, next) => GatewayCapabilityReadRouter.Handles(http)
+                var router = app.ApplicationServices.GetRequiredService<GatewayCapabilityRouter>();
+                app.Use((http, next) => GatewayCapabilityRouter.Handles(http)
                     ? router.InvokeAsync(http, next)
                     : next(http));
                 app.UseEndpoints(routes =>

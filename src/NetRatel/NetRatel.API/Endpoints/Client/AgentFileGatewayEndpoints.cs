@@ -54,11 +54,11 @@ public static partial class AgentFileGatewayEndpoints
         policy.RequireAuthenticatedUser().RequireAssertion(context =>
             IntegrationCredentialAuthorizationBoundary.AllowsDefaultAuthenticatedRoute(context.User));
 
-    private static Task<GatewayCapabilityReadResolution> ResolveFileReadAsync(HttpContext http, ClientKey client,
+    private static Task<GatewayCapabilityRouteResolution> ResolveFileReadAsync(HttpContext http, ClientKey client,
         CancellationToken cancellationToken) =>
-        http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+        http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
             ? router.ResolveAsync(http, client, GatewayCapability.File, () => FileProblem("session_unavailable"), cancellationToken)
-            : Task.FromResult(default(GatewayCapabilityReadResolution));
+            : Task.FromResult(default(GatewayCapabilityRouteResolution));
 
     private static IAgentFileRegistrationBoundReads BoundReads(IAgentFileGatewaySessionRegistry sessions, ClientKey client) =>
         sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client);

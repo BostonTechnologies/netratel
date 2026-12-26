@@ -123,6 +123,12 @@ public interface IAgentTerminalSessionLeaseRegistry
         CancellationToken cancellationToken);
 }
 
+internal interface IAgentTerminalRegistrationBoundLeaseRegistry
+{
+    Task<GatewayTerminalSession> OpenOnRegistrationAsync(ClientKey client, Guid registrationId, string sessionId,
+        ulong generation, string shellType, string? workingDirectory, int columns, int rows, CancellationToken cancellationToken);
+}
+
 public sealed record GatewayTerminalAvailability(
     Guid ConnectionId,
     ulong ConnectionEpoch,
@@ -179,7 +185,7 @@ public sealed partial class AgentTerminalSessionRegistry(
     TerminalTimingRecorder? timing = null,
     IServiceScopeFactory? scopeFactory = null,
     ILogger<AgentTerminalSessionRegistry>? logger = null)
-    : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry, IAgentTerminalSessionRecoveryRegistry, IAgentTerminalSessionRejectionRegistry, IAgentTerminalSessionLeaseRegistry, IAgentTerminalRegistrationBoundRecoveryAdmissionRegistry
+    : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry, IAgentTerminalSessionRecoveryRegistry, IAgentTerminalSessionRejectionRegistry, IAgentTerminalSessionLeaseRegistry, IAgentTerminalRegistrationBoundLeaseRegistry, IAgentTerminalRegistrationBoundRecoveryAdmissionRegistry
 {
     public const string IdempotentCloseCapability = "idempotent-close";
     private const int FrameLimit = 16 * 1024;
@@ -337,10 +343,28 @@ public sealed partial class AgentTerminalSessionRegistry(
         int rows,
         CancellationToken cancellationToken)
     {
-        if (sessionId is not { Length: 32 } || !sessionId.All(char.IsAsciiHexDigit) || generation == 0)
-            throw new ArgumentException("A fixed terminal open requires a canonical session ID and positive generation.");
+        ValidateFixedOpen(sessionId, generation);
         return OpenCoreAsync(client, sessionId, generation, shellType, workingDirectory, columns, rows, cancellationToken);
     }
+
+    Task<GatewayTerminalSession> IAgentTerminalRegistrationBoundLeaseRegistry.OpenOnRegistrationAsync(ClientKey client,
+        Guid registrationId, string sessionId, ulong generation, string shellType, string? workingDirectory, int columns,
+        int rows, CancellationToken cancellationToken)
+    {
+        ValidateFixedOpen(sessionId, generation);
+        if (registrationId == Guid.Empty) throw new ArgumentException("A reviewed terminal open requires a gateway registration.");
+        return OpenCoreAsync(client, sessionId, generation, shellType, workingDirectory, columns, rows, cancellationToken,
+            startRegistration: registrationId);
+    }
+
+    private static void ValidateFixedOpen(string sessionId, ulong generation)
+    {
+        if (sessionId is not { Length: 32 } || !sessionId.All(char.IsAsciiHexDigit) || generation == 0)
+            throw new ArgumentException("A fixed terminal open requires a canonical session ID and positive generation.");
+    }
+
+    private static TerminalGatewayActionException StaleReview() =>
+        new("confirmation_plan_stale", "The reviewed terminal registration was replaced. Review a new plan.");
 
     private async Task<GatewayTerminalSession> OpenCoreAsync(
         ClientKey client,
@@ -354,16 +378,19 @@ public sealed partial class AgentTerminalSessionRegistry(
         ExecutionIdentitySetting? runAs = null,
         RunAsCredential? credential = null,
         string? accountOwner = null,
-        AccountSwitch? handover = null)
+        AccountSwitch? handover = null,
+        Guid? startRegistration = null)
     {
         AgentTerminalTransport transport;
         TerminalSession session;
         var shell = NormalizeShell(shellType) ?? throw new TerminalGatewayActionException("terminal_not_supported", $"Unsupported shell '{shellType}'.");
         lock (_transportSync)
         {
-            transport = _agents.TryGetValue(client, out var current) && current.IsAdmitted
-                ? current
-                : throw new AgentTerminalSessionUnavailableException(client);
+            _agents.TryGetValue(client, out var current);
+            if (startRegistration is { } expected &&
+                (current is null || !current.IsAdmitted || current.RegistrationId != expected))
+                throw StaleReview();
+            transport = current is { IsAdmitted: true } ? current : throw new AgentTerminalSessionUnavailableException(client);
             if (!transport.AvailableShells.Contains(shell, StringComparer.OrdinalIgnoreCase))
             {
                 throw new TerminalGatewayActionException("terminal_shell_unavailable", $"Shell '{shell}' is not available on this agent.");
@@ -390,7 +417,7 @@ public sealed partial class AgentTerminalSessionRegistry(
                 generation)
             {
                 RequestedRunAs = runAs, AccountOwner = accountOwner, ExpectedAccountId = credential?.ExpectedAccountId,
-                IncomingSwitch = handover
+                IncomingSwitch = handover, StartRegistration = startRegistration
             };
             if (!_sessions.TryAdd(session.Id, session)) throw new TerminalGatewayActionException("terminal_session_collision", "The terminal session identifier is already active.");
         }
@@ -415,7 +442,8 @@ public sealed partial class AgentTerminalSessionRegistry(
             NetRatelAkkaTelemetry.SetTerminalActiveSessions(ActiveSessionCount());
             return session.Snapshot();
         }
-        catch (TerminalGatewayActionException exception) when (credential is null && (exception.Code is "terminal_transport_reconnecting" or "terminal_transport_backpressured"))
+        catch (TerminalGatewayActionException exception) when (startRegistration is null && credential is null &&
+            exception.Code is "terminal_transport_reconnecting" or "terminal_transport_backpressured")
         {
             // The immutable Start stays on the session. A lost transport
             // replays it on the next matching registration; a saturated but
@@ -1110,6 +1138,13 @@ public sealed partial class AgentTerminalSessionRegistry(
             {
                 if (session.NeedsStartReplay)
                 {
+                    if (session.StartRegistration is { } expected && expected != transport.RegistrationId)
+                    {
+                        HandleOpeningTimeout(session, dispatchAttempt: null, "terminal_reviewed_transport_lost",
+                            "The reviewed terminal transport was replaced during opening.");
+                        continue;
+                    }
+
                     NetRatelAkkaTelemetry.TerminalStartReplayed();
                     logger?.LogInformation(
                         "api.terminal.start.replayed tenantId={TenantId} agentId={AgentId} sessionId={SessionId} generation={Generation} registrationId={RegistrationId}",
@@ -1190,6 +1225,10 @@ public sealed partial class AgentTerminalSessionRegistry(
         cancellationToken.ThrowIfCancellationRequested();
         lock (_transportSync)
         {
+            if (session.StartRegistration is { } expected &&
+                (!IsCurrentTransportLocked(transport) || !transport.IsAdmitted || transport.RegistrationId != expected))
+                throw StaleReview();
+
             if (session.RequestedRunAs is { CredentialProfileId: not null } && credential is null)
             {
                 Fail(session, "terminal_run_as_transport_lost", "The protected terminal launch was interrupted. Open a new session.");
@@ -1260,12 +1299,13 @@ public sealed partial class AgentTerminalSessionRegistry(
         if (enqueue == TerminalTransportEnqueueResult.Closed)
         {
             RemoveTransport(transport);
+            if (session.StartRegistration is not null) throw StaleReview();
             throw TransportReconnecting(session.Client);
         }
 
         if (enqueue == TerminalTransportEnqueueResult.Backpressured)
         {
-            if (credential is null) ScheduleStartRetry(session, transport);
+            if (credential is null && session.StartRegistration is null) ScheduleStartRetry(session, transport);
             throw TransportBackpressured(session.Client);
         }
 
@@ -1722,6 +1762,7 @@ public sealed partial class AgentTerminalSessionRegistry(
         private string? _failureMessage;
         private string? _pendingCloseReason;
         private ObservedExecutionIdentity? _observedIdentity;
+        public Guid? StartRegistration { get; init; }
         public ExecutionIdentitySetting? RequestedRunAs { get; init; }
         public string? ExpectedAccountId { get; init; }
         public string? AccountOwner { get; init; }

@@ -495,6 +495,48 @@ public sealed class AgentTerminalSessionRegistryTests
         downgraded.Reader.TryRead(out _).Should().BeFalse("a downgraded client cannot safely receive a duplicate close decision");
     }
 
+
+    [Fact]
+    public async Task ReviewedOpenRejectsReplacedRegistrationBeforeAnyStart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentTerminalSessionRegistry(TimeProvider.System, new ThrowingRealtimeFanoutSink());
+        using var reviewed = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        using var replacement = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var bound = (IAgentTerminalRegistrationBoundLeaseRegistry)registry;
+
+        var result = await Assert.ThrowsAsync<TerminalGatewayActionException>(() =>
+            bound.OpenOnRegistrationAsync(client, reviewed.RegistrationId, Guid.NewGuid().ToString("N"), 1, "bash", null, 100, 30, ct));
+
+        Assert.Equal("confirmation_plan_stale", result.Code);
+        Assert.False(replacement.Reader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task ReviewedOpeningQueuesCleanupAndNeverReplaysStartOnReplacement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentTerminalSessionRegistry(TimeProvider.System, new ThrowingRealtimeFanoutSink());
+        using var reviewed = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var bound = (IAgentTerminalRegistrationBoundLeaseRegistry)registry;
+        var opening = await bound.OpenOnRegistrationAsync(client, reviewed.RegistrationId, Guid.NewGuid().ToString("N"),
+            1, "bash", null, 100, 30, ct);
+        var start = await reviewed.Reader.ReadAsync(ct);
+        Assert.Equal(GatewayTerminalFrame.PayloadOneofCase.Start, start.PayloadCase);
+        reviewed.MarkWritten(start);
+
+        using var replacement = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var cleanup = await replacement.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(GatewayTerminalFrame.PayloadOneofCase.Close, cleanup.PayloadCase);
+        Assert.Equal(opening.SessionId, cleanup.Close.SessionId);
+        Assert.Equal(opening.Generation, cleanup.Close.Generation);
+        Assert.False(replacement.Reader.TryRead(out _));
+    }
+
     [Fact]
     public async Task SamePresenceFence_ReplaysTheExactOpeningStartAfterTransportLoss()
     {

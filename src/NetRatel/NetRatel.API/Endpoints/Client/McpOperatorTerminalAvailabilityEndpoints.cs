@@ -38,7 +38,7 @@ public static class McpOperatorTerminalAvailabilityEndpoints
 
             var client = new ClientKey(tenantId, agentId);
             Guid? expectedRegistration = null;
-            if (http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router)
+            if (http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router)
             {
                 // Check policy without consulting the local gateway. The receiving
                 // endpoint evaluates actual readiness and owns the accepted audit.

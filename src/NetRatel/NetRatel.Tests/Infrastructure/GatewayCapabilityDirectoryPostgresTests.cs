@@ -120,6 +120,35 @@ public sealed class GatewayCapabilityDirectoryPostgresTests(PostgreSqlPersistenc
         Assert.Equal(replacement, await routes.FindAsync(client, GatewayCapability.Terminal, cancellationToken));
     }
 
+
+    [Fact]
+    public async Task ReviewedEnqueueRunsOnceOnTheCurrentLeaseAndRejectsAReplacement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
+        var clock = TimeProvider.System;
+        await using var provider = Provider(connection, clock);
+        var directory = provider.GetRequiredService<GatewayCapabilityDirectory>();
+        var client = await AddClientAsync(provider, ct);
+        var owner = await ActivateAsync(provider, client, clock, ct);
+        var first = NewLease(owner, GatewayCapability.Terminal, await directory.ReserveGenerationAsync(ct));
+        Assert.True(await directory.PublishAsync(first, ct) > TimeSpan.Zero);
+
+        var starts = 0;
+        Task<string> QueueStart(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            starts++;
+            return Task.FromResult("queued");
+        }
+
+        Assert.Equal("queued", await directory.EnqueueOnCurrentAsync(first, QueueStart, ct));
+        var replacement = NewLease(owner, GatewayCapability.Terminal, await directory.ReserveGenerationAsync(ct));
+        Assert.True(await directory.PublishAsync(replacement, ct) > TimeSpan.Zero);
+        Assert.Null(await directory.EnqueueOnCurrentAsync(first, QueueStart, ct));
+        Assert.Equal(1, starts);
+    }
+
     private static GatewayCapabilityLease NewLease(OwnerKey owner, GatewayCapability capability, long generation) =>
         new(owner, capability, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), generation);
 

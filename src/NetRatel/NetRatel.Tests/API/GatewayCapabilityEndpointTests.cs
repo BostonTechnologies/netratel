@@ -412,10 +412,10 @@ public sealed class GatewayCapabilityEndpointTests
         var ownerPeers = new Dictionary<Guid, (Uri, HttpMessageInvoker)>();
         Task<GatewayCapabilityLease?> Lookup(ClientKey target, GatewayCapability capability, CancellationToken _) =>
             Task.FromResult(target == clientKey && capability == GatewayCapability.File ? lease : null);
-        GatewayCapabilityReadRouter Router(IServiceProvider services, Guid replica, Guid instance,
+        GatewayCapabilityRouter Router(IServiceProvider services, Guid replica, Guid instance,
             IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> peers) =>
             new(replica, instance, GatewayCapabilityReadRouterTests.PrivatePort, peers, Lookup,
-                services.GetRequiredService<IHttpForwarder>(), services.GetRequiredService<ILogger<GatewayCapabilityReadRouter>>());
+                services.GetRequiredService<IHttpForwarder>(), services.GetRequiredService<ILogger<GatewayCapabilityRouter>>());
 
         using var ingress = await BuildAppAsync(routerFactory: services => Router(services, ingressReplica, ingressInstance, ingressPeers));
         using var owner = await BuildAppAsync(routerFactory: services => Router(services, lease.ReplicaId, lease.InstanceId, ownerPeers));
@@ -493,7 +493,7 @@ public sealed class GatewayCapabilityEndpointTests
         signingCredentials: new SigningCredentials(TestOidcKey, SecurityAlgorithms.HmacSha256)));
 
     private static async Task<IHost> BuildAppAsync(bool delegated = false,
-        Func<IServiceProvider, GatewayCapabilityReadRouter>? routerFactory = null)
+        Func<IServiceProvider, GatewayCapabilityRouter>? routerFactory = null)
     {
         var builder = Host.CreateDefaultBuilder();
         builder.ConfigureWebHost(web =>
@@ -556,8 +556,8 @@ public sealed class GatewayCapabilityEndpointTests
                         return next(context);
                     });
                 app.UseAuthorization();
-                if (app.ApplicationServices.GetService<GatewayCapabilityReadRouter>() is { } router)
-                    app.Use((context, next) => GatewayCapabilityReadRouter.Handles(context)
+                if (app.ApplicationServices.GetService<GatewayCapabilityRouter>() is { } router)
+                    app.Use((context, next) => GatewayCapabilityRouter.Handles(context)
                         ? router.InvokeAsync(context, next) : next(context));
                 app.UseEndpoints(endpoints =>
                 {
