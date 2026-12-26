@@ -115,6 +115,9 @@ public static class ClientPresenceReadEndpoints
                         break;
                     }
 
+                    var capabilityReadiness = await GatewayReadinessSnapshot.ReadAsync(httpContext.RequestServices,
+                        page.Select(row => new ClientKey(row.TenantId, row.Id)).ToArray(), ct).ConfigureAwait(false);
+
                     offset += page.Count;
                     foreach (var row in page)
                     {
@@ -129,10 +132,11 @@ public static class ClientPresenceReadEndpoints
                             row.FriendlyName);
                         // The physical projection supplies optional latency only. Shared committed
                         // ownership supplies the current status and exact transport fence.
-                        var current = await presence.GetSnapshotAsync(
-                            new ClientKey(agent.TenantId, agent.AgentId), ct).ConfigureAwait(false);
-                        var item = Map(agent, current, snapshots, terminals, files, revision,
-                            timeProvider.GetUtcNow());
+                        var key = new ClientKey(agent.TenantId, agent.AgentId);
+                        var current = await presence.GetSnapshotAsync(key, ct).ConfigureAwait(false);
+                        var terminalAvailability = capabilityReadiness is null ? terminals.GetAvailability(key) : capabilityReadiness.Terminal(key, current);
+                        var fileAvailability = capabilityReadiness is null ? files.GetAvailability(key) : capabilityReadiness.File(key, current);
+                        var item = Map(agent, current, snapshots, terminalAvailability, fileAvailability, revision, timeProvider.GetUtcNow());
                         if ((!online.HasValue || item.Online == online.Value) && Matches(item, search))
                         {
                             if (!permissionsByTenant.TryGetValue(item.TenantId, out var permissions))
@@ -149,8 +153,7 @@ public static class ClientPresenceReadEndpoints
                                 terminal = eligible.Length > 0;
                                 if (terminal && transport is { TransportReady: true })
                                 {
-                                    var registration = terminals.GetAvailability(new(item.TenantId, item.AgentId));
-                                    if (!eligible.Any(option => registration?.Supports(option.Mode) == true))
+                                    if (!eligible.Any(option => terminalAvailability?.Supports(option.Mode) == true))
                                         transport = transport with { TransportReady = false, ReadinessReason = "terminal_saved_account_runtime_unavailable" };
                                 }
                             }
@@ -239,24 +242,23 @@ public static class ClientPresenceReadEndpoints
         AgentDirectoryPresentation agent,
         ClientPresenceSnapshot current,
         IReadOnlyDictionary<ClientKey, ClientPresenceSnapshot> snapshots,
-        IAgentTerminalSessionRegistry terminals,
-        IAgentFileGatewaySessionRegistry files,
+        GatewayTerminalAvailability? terminalAvailability,
+        GatewayFileGatewayAvailability? fileAvailability,
         long revision,
         DateTimeOffset now)
     {
         var key = new ClientKey(agent.TenantId, agent.AgentId);
         // Internal PostgreSQL provenance stays unchanged. Only that verified shared
         // read maps to the existing public Akka authority contract.
-        var snapshot = current.Client == key && current.IsAuthoritative &&
-            current.Source == "postgres-committed-presence" ? current : null;
+        var snapshot = GatewayReadinessSnapshot.CommittedPresence(key, current);
         snapshots.TryGetValue(key, out var physical);
         var latencyMatches = snapshot is { Status: ClientPresenceStatus.Online, ConnectionId: not null, ConnectionEpoch: > 0 } &&
             physical is { Status: ClientPresenceStatus.Online } && physical.Client == key &&
             physical.ConnectionId == snapshot.ConnectionId && physical.ConnectionEpoch == snapshot.ConnectionEpoch &&
             physical.LatencyMeasuredAtUtc is { } measuredAt && measuredAt <= snapshot.LastReceivedAtUtc &&
             physical.LatencyExpiresAtUtc > now;
-        var terminal = MapTerminal(snapshot, terminals.GetAvailability(key));
-        var file = MapFile(snapshot, files.GetAvailability(key));
+        var terminal = MapTerminal(snapshot, terminalAvailability);
+        var file = MapFile(snapshot, fileAvailability);
 
         return new ClientPresenceDto(
             PresenceId: $"gateway:{agent.TenantId}:{agent.AgentId:N}",

@@ -20,13 +20,24 @@ public sealed record GatewayCapabilityLease(
     Guid RegistrationId,
     long Generation);
 
+public sealed record GatewayCapabilityReadinessMetadata(DateTimeOffset RegisteredAtUtc,
+    IReadOnlyList<string> NegotiatedValues, bool SupportsIdempotentClose = false,
+    bool WindowsSavedAccounts = false, bool UnixSavedAccounts = false);
+
+public sealed record GatewayCapabilityReadiness(GatewayCapabilityLease Lease, GatewayCapabilityReadinessMetadata Metadata);
+
+public interface IGatewayCapabilityReadinessReader
+{
+    Task<IReadOnlyList<GatewayCapabilityReadiness>> ReadAsync(IReadOnlyCollection<ClientKey> clients, CancellationToken ct);
+}
+
 public interface IGatewayCapabilityEnqueueFence
 {
     Task<TResult?> EnqueueOnCurrentAsync<TResult>(GatewayCapabilityLease lease,
         Func<CancellationToken, Task<TResult>> enqueue, CancellationToken cancellationToken) where TResult : class;
 }
 
-public sealed class GatewayCapabilityDirectory(IServiceScopeFactory scopes, TimeProvider clock) : IGatewayCapabilityEnqueueFence
+public sealed class GatewayCapabilityDirectory(IServiceScopeFactory scopes, TimeProvider clock) : IGatewayCapabilityEnqueueFence, IGatewayCapabilityReadinessReader
 {
     private const string LeaseKey = """
         l."TenantId" = @tenant AND l."AgentId" = @agent AND l."Capability" = @capability
@@ -50,7 +61,9 @@ public sealed class GatewayCapabilityDirectory(IServiceScopeFactory scopes, Time
             "ReplicaId" = excluded."ReplicaId", "InstanceId" = excluded."InstanceId",
             "RegistrationId" = excluded."RegistrationId", "Generation" = excluded."Generation",
             "ConnectionId" = excluded."ConnectionId", "ConnectionEpoch" = excluded."ConnectionEpoch",
-            "ExpiresAtUtc" = LEAST(@authorityUntil, clock_timestamp() + interval '30 seconds')
+            "ExpiresAtUtc" = LEAST(@authorityUntil, clock_timestamp() + interval '30 seconds'),
+            "ReadinessGeneration" = NULL, "RegisteredAtUtc" = NULL, "NegotiatedValues" = NULL,
+            "SupportsIdempotentClose" = false, "WindowsSavedAccounts" = false, "UnixSavedAccounts" = false
         WHERE l."ConnectionEpoch" < excluded."ConnectionEpoch"
             OR (l."ConnectionEpoch" = excluded."ConnectionEpoch" AND l."ConnectionId" = excluded."ConnectionId"
                 AND l."Generation" < excluded."Generation")
@@ -96,6 +109,89 @@ public sealed class GatewayCapabilityDirectory(IServiceScopeFactory scopes, Time
             ? new GatewayCapabilityLease(new OwnerKey(client, reader.GetGuid(4), reader.GetInt64(5)), capability,
                 reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetInt64(3))
             : null;
+    }
+
+    public async Task<IReadOnlyList<GatewayCapabilityReadiness>> ReadAsync(IReadOnlyCollection<ClientKey> clients, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(clients);
+        if (clients.Count == 0) return [];
+        if (clients.Count > 100) throw new ArgumentOutOfRangeException(nameof(clients));
+        var keys = clients.Distinct().ToArray();
+        if (keys.Any(key => key.TenantId <= 0 || key.AgentId == Guid.Empty))
+            throw new ArgumentException("Invalid client key.", nameof(clients));
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        await db.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var command = Command(db, """
+            SELECT l."TenantId", l."AgentId", l."Capability", l."ReplicaId", l."InstanceId",
+                   l."RegistrationId", l."Generation", l."ConnectionId", l."ConnectionEpoch",
+                   l."RegisteredAtUtc", l."NegotiatedValues", l."SupportsIdempotentClose",
+                   l."WindowsSavedAccounts", l."UnixSavedAccounts"
+            FROM unnest(@tenants::integer[], @agents::uuid[]) AS requested(tenant, agent)
+            JOIN "GatewayCapabilityLeases" l ON l."TenantId" = requested.tenant AND l."AgentId" = requested.agent
+            JOIN "ClientConnectionOwners" owner ON owner."TenantId" = l."TenantId" AND owner."AgentId" = l."AgentId"
+                AND owner."ConnectionId" = l."ConnectionId" AND owner."ConnectionEpoch" = l."ConnectionEpoch"
+            JOIN "Agents" agent ON agent."TenantId" = l."TenantId" AND agent."Id" = l."AgentId"
+            WHERE agent."DeletedAtUtc" IS NULL AND owner."Active" AND owner."AcceptanceGuardAtUtc" IS NOT NULL
+                AND l."ReadinessGeneration" = l."Generation"
+                AND l."RegisteredAtUtc" IS NOT NULL AND l."NegotiatedValues" IS NOT NULL
+                AND LEAST(l."ExpiresAtUtc", owner."PresenceExpiresAtUtc", owner."AuthenticationExpiresAtUtc")
+                    > GREATEST(@now, statement_timestamp())
+            """);
+        command.Parameters.AddWithValue("tenants", keys.Select(key => key.TenantId).ToArray());
+        command.Parameters.AddWithValue("agents", keys.Select(key => key.AgentId).ToArray());
+        command.Parameters.AddWithValue("now", clock.GetUtcNow());
+        var result = new List<GatewayCapabilityReadiness>();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var client = new ClientKey(reader.GetInt32(0), reader.GetGuid(1));
+            var lease = new GatewayCapabilityLease(new OwnerKey(client, reader.GetGuid(7), reader.GetInt64(8)),
+                (GatewayCapability)reader.GetInt16(2), reader.GetGuid(3), reader.GetGuid(4), reader.GetGuid(5), reader.GetInt64(6));
+            var metadata = new GatewayCapabilityReadinessMetadata(new DateTimeOffset(reader.GetDateTime(9)),
+                reader.GetFieldValue<string[]>(10), reader.GetBoolean(11), reader.GetBoolean(12), reader.GetBoolean(13));
+            result.Add(new(lease, metadata));
+        }
+        return result;
+    }
+
+    public async Task<bool> SetReadinessAsync(GatewayCapabilityLease lease, GatewayCapabilityReadinessMetadata metadata, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(metadata.NegotiatedValues);
+        var values = metadata.NegotiatedValues.ToArray();
+        if (metadata.RegisteredAtUtc == default || values.Length > 64 || values.Distinct(StringComparer.Ordinal).Count() != values.Length ||
+            values.Any(value => string.IsNullOrEmpty(value) || value.Length > 128 ||
+                value.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))))
+            throw new ArgumentException("Invalid capability readiness metadata.", nameof(metadata));
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        if (await ClientConnectionEpochStore.LockEffectiveOwnerSnapshotAsync(db, lease.Owner, clock, ct).ConfigureAwait(false) is null)
+            return false;
+        await using var command = Command(db, """
+            UPDATE "GatewayCapabilityLeases" AS l SET "ReadinessGeneration" = @generation,
+                "RegisteredAtUtc" = @registered, "NegotiatedValues" = @values,
+                "SupportsIdempotentClose" = @close, "WindowsSavedAccounts" = @windows, "UnixSavedAccounts" = @unix
+            WHERE l."ExpiresAtUtc" > GREATEST(@now, clock_timestamp()) AND
+            """ + "\n" + LeaseKey + " AND " + RegistrationFence + """
+
+            AND (l."ReadinessGeneration" IS DISTINCT FROM l."Generation" OR
+                (l."RegisteredAtUtc" = @registered AND l."NegotiatedValues" = @values
+                AND l."SupportsIdempotentClose" = @close AND l."WindowsSavedAccounts" = @windows AND l."UnixSavedAccounts" = @unix))
+            """);
+        SetLease(command, lease);
+        var utcTicks = metadata.RegisteredAtUtc.UtcTicks;
+        command.Parameters.AddWithValue("registered", new DateTimeOffset(utcTicks - utcTicks % 10, TimeSpan.Zero));
+        command.Parameters.AddWithValue("values", values);
+        command.Parameters.AddWithValue("close", metadata.SupportsIdempotentClose);
+        command.Parameters.AddWithValue("windows", metadata.WindowsSavedAccounts);
+        command.Parameters.AddWithValue("unix", metadata.UnixSavedAccounts);
+        command.Parameters.AddWithValue("now", clock.GetUtcNow());
+        var updated = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        return updated == 1;
     }
 
     // Linearizes a local enqueue against presence replacement and capability

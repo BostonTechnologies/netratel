@@ -15,6 +15,86 @@ namespace NetRatel.Tests.Infrastructure;
 public sealed class GatewayCapabilityDirectoryPostgresTests(PostgreSqlPersistenceFixture fixture)
 {
     [Fact]
+    public async Task ReadinessReturnsOnlyCurrentAdmittedCapabilitiesAndPreservesMetadataAcrossRenewal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
+        var clock = new TestClock();
+        await using var first = Provider(connection, clock);
+        await using var second = Provider(connection, clock);
+        var writer = first.GetRequiredService<GatewayCapabilityDirectory>();
+        var reader = second.GetRequiredService<GatewayCapabilityDirectory>();
+        var client = await AddClientAsync(first, ct);
+        var foreign = await AddClientAsync(first, ct);
+        var pairedForeign = new ClientKey(foreign.TenantId, client.AgentId);
+        var owner = await ActivateAsync(first, client, clock, ct);
+        var terminal = NewLease(owner, GatewayCapability.Terminal, await writer.ReserveGenerationAsync(ct));
+        var file = NewLease(owner, GatewayCapability.File, await writer.ReserveGenerationAsync(ct));
+        var terminalMetadata = new GatewayCapabilityReadinessMetadata(
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), ["bash", "pwsh"], true, true, false);
+        var fileMetadata = new GatewayCapabilityReadinessMetadata(
+            new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero), ["file-read-range-v1", "file-policy-roots-v1"]);
+
+        Assert.False(await writer.SetReadinessAsync(terminal, terminalMetadata, ct));
+        Assert.Empty(await reader.ReadAsync([client, pairedForeign], ct));
+        Assert.True(await writer.PublishAsync(terminal, ct) > TimeSpan.Zero);
+        Assert.True(await writer.PublishAsync(file, ct) > TimeSpan.Zero);
+        Assert.Empty(await reader.ReadAsync([client], ct));
+        Assert.False(await writer.SetReadinessAsync(terminal with { InstanceId = Guid.NewGuid() }, terminalMetadata, ct));
+        Assert.False(await writer.SetReadinessAsync(terminal with { Owner = owner with { Epoch = owner.Epoch + 1 } }, terminalMetadata, ct));
+        Assert.False(await writer.SetReadinessAsync(terminal with { Owner = owner with { Client = pairedForeign } }, terminalMetadata, ct));
+        Assert.True(await writer.SetReadinessAsync(terminal, terminalMetadata, ct));
+        Assert.True(await writer.SetReadinessAsync(file, fileMetadata, ct));
+        var rows = await reader.ReadAsync([client, pairedForeign], ct);
+        Assert.Equal(2, rows.Count);
+        var observedTerminal = Assert.Single(rows, x => x.Lease.Capability == GatewayCapability.Terminal);
+        var observedFile = Assert.Single(rows, x => x.Lease.Capability == GatewayCapability.File);
+        Assert.Equal(terminal, observedTerminal.Lease);
+        Assert.Equal(file, observedFile.Lease);
+        Assert.Equal(terminalMetadata.RegisteredAtUtc, observedTerminal.Metadata.RegisteredAtUtc);
+        Assert.Equal(terminalMetadata.NegotiatedValues, observedTerminal.Metadata.NegotiatedValues);
+        Assert.True(observedTerminal.Metadata.SupportsIdempotentClose);
+        Assert.True(observedTerminal.Metadata.WindowsSavedAccounts);
+        Assert.False(observedTerminal.Metadata.UnixSavedAccounts);
+        Assert.Equal(fileMetadata.NegotiatedValues, observedFile.Metadata.NegotiatedValues);
+        Assert.NotEqual(observedTerminal.Lease.ReplicaId, observedFile.Lease.ReplicaId);
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(await writer.RenewAsync(terminal, ct) > TimeSpan.Zero);
+        var renewed = Assert.Single(await reader.ReadAsync([client], ct), x => x.Lease.Capability == GatewayCapability.Terminal);
+        Assert.Equal(terminalMetadata.NegotiatedValues, renewed.Metadata.NegotiatedValues);
+        Assert.Equal(terminalMetadata.RegisteredAtUtc, renewed.Metadata.RegisteredAtUtc);
+
+        var replacement = NewLease(owner, GatewayCapability.Terminal, await writer.ReserveGenerationAsync(ct));
+        Assert.True(await writer.PublishAsync(replacement, ct) > TimeSpan.Zero);
+        Assert.False(await writer.SetReadinessAsync(terminal, terminalMetadata, ct));
+        Assert.DoesNotContain(await reader.ReadAsync([client], ct), x => x.Lease.Capability == GatewayCapability.Terminal);
+        Assert.True(await writer.SetReadinessAsync(replacement, terminalMetadata, ct));
+        Assert.Equal(replacement, Assert.Single(await reader.ReadAsync([client], ct), x => x.Lease.Capability == GatewayCapability.Terminal).Lease);
+
+        // An older publisher only replaced lease columns during a rollout.
+        // A metadata reader must still ignore the old generation's readiness.
+        var legacyReplacement = NewLease(owner, GatewayCapability.Terminal, await writer.ReserveGenerationAsync(ct));
+        await using (var scope = first.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            var updated = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "GatewayCapabilityLeases"
+                SET "Generation" = {legacyReplacement.Generation}, "RegistrationId" = {legacyReplacement.RegistrationId},
+                    "ReplicaId" = {legacyReplacement.ReplicaId}, "InstanceId" = {legacyReplacement.InstanceId}
+                WHERE "TenantId" = {client.TenantId} AND "AgentId" = {client.AgentId} AND "Capability" = {(short)GatewayCapability.Terminal}
+                """, ct);
+            Assert.Equal(1, updated);
+        }
+        Assert.Equal(GatewayCapability.File, Assert.Single(await reader.ReadAsync([client], ct)).Lease.Capability);
+        Assert.True(await writer.SetReadinessAsync(legacyReplacement, terminalMetadata, ct));
+        Assert.Equal(legacyReplacement, Assert.Single(await reader.ReadAsync([client], ct), x => x.Lease.Capability == GatewayCapability.Terminal).Lease);
+        clock.Advance(TimeSpan.FromSeconds(31));
+        Assert.Empty(await reader.ReadAsync([client], ct));
+        Assert.False(await writer.SetReadinessAsync(legacyReplacement, terminalMetadata, ct));
+    }
+
+    [Fact]
     public async Task Same_epoch_replacement_rejects_late_publish_renew_and_release()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

@@ -79,6 +79,32 @@ internal sealed class GatewayCapabilityLeasePublisher(
     {
         private readonly long _started = publisher._clock.GetTimestamp();
 
+        public async Task SetReadinessAsync(GatewayCapabilityReadinessMetadata metadata, Func<bool> isCurrent,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (!isCurrent()) throw Replaced();
+                using var deadline = new CancellationTokenSource(QueryBudget, publisher._clock);
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+                var written = await publisher._directory.SetReadinessAsync(entry, metadata, attempt.Token).ConfigureAwait(false);
+                attempt.Token.ThrowIfCancellationRequested();
+                if (!written || !isCurrent()) throw Replaced();
+            }
+            catch (Exception failure) when (IsStoreFault(failure, cancellationToken))
+            {
+                retire();
+                publisher._logger.LogWarning("Gateway capability readiness publication failed ({Capability}, {FailureType}).",
+                    entry.Capability, failure.GetType().Name);
+                throw Unavailable();
+            }
+            catch
+            {
+                retire();
+                throw;
+            }
+        }
+
         public async Task RenewAsync(CancellationToken cancellationToken)
         {
             var renewedAt = _started;

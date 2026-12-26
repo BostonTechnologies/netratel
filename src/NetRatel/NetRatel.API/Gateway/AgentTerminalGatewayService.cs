@@ -56,6 +56,16 @@ public sealed class AgentTerminalGatewayService(
             streamCancellation.Token).ConfigureAwait(false);
         if (!registration.IsCurrent || !registration.TryActivate())
             throw new RpcException(new Status(StatusCode.Aborted, "The terminal gateway registration has been replaced."));
+        if (capabilityLease is not null)
+        {
+            var readiness = terminals.GetAvailability(session.Client);
+            if (readiness is null || readiness.RegistrationId != registration.RegistrationId || !registration.IsCurrent)
+                throw new RpcException(new Status(StatusCode.Aborted, "The terminal gateway registration has been replaced."));
+            await capabilityLease.SetReadinessAsync(new GatewayCapabilityReadinessMetadata(readiness.RegisteredAtUtc,
+                readiness.AvailableShells, readiness.SupportsIdempotentClose, readiness.WindowsSavedAccounts, readiness.UnixSavedAccounts),
+                () => registration.IsCurrent && terminals.GetAvailability(session.Client)?.RegistrationId == registration.RegistrationId,
+                streamCancellation.Token).ConfigureAwait(false);
+        }
         logger.LogInformation(
             "api.terminal.transport.registration.created tenantId={TenantId} agentId={AgentId} connectionId={ConnectionId} connectionEpoch={ConnectionEpoch}",
             session.Client.TenantId,
