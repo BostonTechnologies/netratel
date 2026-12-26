@@ -10,8 +10,10 @@ using NetRatel.API.Services.Terminal;
 using NetRatel.Application.Fanout;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Secrets;
 using NetRatel.Shared.Contracts.Terminals;
+using Npgsql;
 
 namespace NetRatel.API.Gateway;
 
@@ -1230,13 +1232,40 @@ public sealed partial class AgentTerminalSessionRegistry(
         }
     }
 
+    internal bool TrackBrowserRoute(GatewayBrowserTerminalRoute route)
+    {
+        lock (_transportSync)
+        {
+            if (!_sessions.TryGetValue(route.SessionId, out var session) || !BrowserTerminalRoutingMiddleware.Matches(route, session.Snapshot()))
+                return false;
+            session.BrowserRoute = route;
+            return true;
+        }
+    }
+
     private void ScheduleRemoval(TerminalSession session) => _ = Task.Run(async () =>
     {
         await Task.Delay(TerminalTombstoneLifetime, timeProvider, CancellationToken.None).ConfigureAwait(false);
-        if (_sessions.TryGetValue(session.Id, out var current) && ReferenceEquals(current, session) && current.IsTerminal)
+        GatewayBrowserTerminalRoute? route;
+        lock (_transportSync)
         {
+            if (!_sessions.TryGetValue(session.Id, out var current) || !ReferenceEquals(current, session) || !current.IsTerminal)
+                return;
             _sessions.TryRemove(session.Id, out _);
-            current.Dispose();
+            route = current.BrowserRoute;
+        }
+        session.Dispose();
+        if (route is null || scopeFactory is null) return;
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await scope.ServiceProvider.GetRequiredService<IGatewayBrowserTerminalDirectory>()
+                .ForgetAsync(route, deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            logger?.LogWarning("Browser terminal route removal failed ({FailureType}).", error.GetType().Name);
         }
     });
 
@@ -1787,6 +1816,7 @@ public sealed partial class AgentTerminalSessionRegistry(
         private ObservedExecutionIdentity? _observedIdentity;
         public Guid? StartRegistration { get; init; }
         public ExecutionIdentitySetting? RequestedRunAs { get; init; }
+        public GatewayBrowserTerminalRoute? BrowserRoute { get; set; }
         public string? ExpectedAccountId { get; init; }
         public string? AccountOwner { get; init; }
         public volatile AccountSwitch? OutgoingSwitch;

@@ -1029,6 +1029,7 @@ if (builder.Configuration.GetValue<bool>("Gateway:ReplicaRouting:Enabled"))
         throw new InvalidOperationException("Gateway replica routing requires the configured private replica listener.");
     builder.Services.AddSingleton<GatewayCapabilityDirectory>();
     builder.Services.AddSingleton<IGatewayCapabilityEnqueueFence>(services => services.GetRequiredService<GatewayCapabilityDirectory>());
+    builder.Services.AddSingleton<IGatewayBrowserTerminalDirectory, GatewayBrowserTerminalDirectory>();
     builder.Services.AddSingleton(services => new GatewayCapabilityRouter(
         remoteSupportPeers.Replica, remoteSupportPeers.Instance, remoteSupportPeers.Port, remoteSupportPeers.CreateTransports(),
         services.GetRequiredService<GatewayCapabilityDirectory>().FindAsync,
@@ -1178,7 +1179,7 @@ if (remoteSupportPeers is not null)
     var relay = app.Services.GetRequiredService<RemoteSupportV3ReplicaRelay>();
     var gatewayReads = app.Services.GetService<GatewayCapabilityRouter>();
     app.Use((http, next) => gatewayReads is not null && GatewayCapabilityRouter.Handles(http)
-        ? gatewayReads.InvokeAsync(http, next)
+        ? gatewayReads.InvokeAsync(http, inner => BrowserTerminalRoutingMiddleware.InvokeAsync(inner, next))
         : relay.InvokeAsync(http, next));
 }
 var applyMigrationsOnStartup = app.Environment.IsDevelopment() ||

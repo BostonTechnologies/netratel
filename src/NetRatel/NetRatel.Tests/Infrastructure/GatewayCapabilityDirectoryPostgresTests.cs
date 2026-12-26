@@ -122,6 +122,35 @@ public sealed class GatewayCapabilityDirectoryPostgresTests(PostgreSqlPersistenc
 
 
     [Fact]
+    public async Task Browser_session_mapping_is_immutable_and_forgetting_requires_the_exact_owner()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
+        await using var first = Provider(connection, TimeProvider.System);
+        await using var other = Provider(connection, TimeProvider.System);
+        var creator = new GatewayBrowserTerminalDirectory(first.GetRequiredService<IServiceScopeFactory>());
+        var reader = new GatewayBrowserTerminalDirectory(other.GetRequiredService<IServiceScopeFactory>());
+        var client = await AddClientAsync(first, ct);
+        var foreign = await AddClientAsync(first, ct);
+        var route = new GatewayBrowserTerminalRoute(Guid.NewGuid().ToString("N"), client, 7, Guid.NewGuid(), Guid.NewGuid(),
+            "powershell", "fixture-owner", Guid.NewGuid(), 1, 4);
+
+        Assert.False(await creator.RegisterAsync(route with { Client = new ClientKey(foreign.TenantId, client.AgentId) }, ct));
+        Assert.Null(await reader.FindAsync(route.SessionId, ct));
+        Assert.True(await creator.RegisterAsync(route, ct));
+        Assert.True(await reader.RegisterAsync(route, ct));
+        Assert.False(await reader.RegisterAsync(route with { MappingRevision = 5 }, ct));
+        Assert.False(await reader.RegisterAsync(route with { InstanceId = Guid.NewGuid() }, ct));
+        Assert.Equal(route, await reader.FindAsync(route.SessionId, ct));
+
+        await reader.ForgetAsync(route with { Generation = 8 }, ct);
+        await reader.ForgetAsync(route with { InstanceId = Guid.NewGuid() }, ct);
+        Assert.Equal(route, await creator.FindAsync(route.SessionId, ct));
+        await creator.ForgetAsync(route, ct);
+        Assert.Null(await reader.FindAsync(route.SessionId, ct));
+    }
+
+    [Fact]
     public async Task ReviewedEnqueueRunsOnceOnTheCurrentLeaseAndRejectsAReplacement()
     {
         var ct = TestContext.Current.CancellationToken;
