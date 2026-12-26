@@ -4,6 +4,7 @@ using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Akka.Configuration;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.API.Gateway;
 
@@ -20,6 +21,14 @@ public sealed class AgentFileGatewayService(
     ILogger<AgentFileGatewayService> logger)
     : AgentFileGateway.AgentFileGatewayBase
 {
+    private static readonly HashSet<string> PublishedCapabilities = new(StringComparer.Ordinal)
+    {
+        "chunk-sha256", "file-list", "file-read", "file-write",
+        "file-copy-v1", "file-create-directory-v1", "file-create-v1", "file-delete-directory-v1",
+        "file-delete-recursive-v1", "file-delete-v1", "file-move-entry-v1", "file-move-v1",
+        "file-policy-roots-v1", "file-protected-paths-v1", "file-read-range-v1", "file-roots-v1",
+        "file-stat-v1", "file-write-conditional-v1"
+    };
     public override async Task Connect(
         IAsyncStreamReader<AgentFileFrame> requestStream,
         IServerStreamWriter<GatewayFileFrame> responseStream,
@@ -69,9 +78,25 @@ public sealed class AgentFileGatewayService(
             {
                 throw new RpcException(new Status(StatusCode.Aborted, "The gateway registration has been replaced."));
             }
+            var publisher = context.GetHttpContext().RequestServices.GetService<GatewayCapabilityLeasePublisher>();
+            await using var capabilityLease = publisher is null ? null : await publisher.PublishAsync(
+                new OwnerKey(session.Client, session.ConnectionId, checked((long)session.ConnectionEpoch)),
+                GatewayCapability.File, registration.RegistrationId, () => registration.IsCurrent, registration.Dispose,
+                admissionCancellation.Token).ConfigureAwait(false);
             if (!registration.TryActivate())
             {
                 throw new RpcException(new Status(StatusCode.Aborted, "The file gateway registration has been replaced."));
+            }
+
+            if (capabilityLease is not null)
+            {
+                var readiness = fileSessions.GetAvailability(session.Client);
+                if (readiness is null || readiness.RegistrationId != registration.RegistrationId || !registration.IsCurrent)
+                    throw new RpcException(new Status(StatusCode.Aborted, "The file gateway registration has been replaced."));
+                await capabilityLease.SetReadinessAsync(new GatewayCapabilityReadinessMetadata(readiness.RegisteredAtUtc,
+                    readiness.NegotiatedCapabilities.Where(PublishedCapabilities.Contains).OrderBy(value => value, StringComparer.Ordinal).ToArray()),
+                    () => registration.IsCurrent && fileSessions.GetAvailability(session.Client)?.RegistrationId == registration.RegistrationId,
+                    admissionCancellation.Token).ConfigureAwait(false);
             }
 
             await GatewayDuplexSession.RunAsync(
@@ -91,6 +116,7 @@ public sealed class AgentFileGatewayService(
                     await responseStream.WriteAsync(CreateAccepted(session), cancellationToken).ConfigureAwait(false);
                     await WriteOutboundAsync(registration, responseStream, cancellationToken).ConfigureAwait(false);
                 },
+                capabilityLease is null ? null : capabilityLease.RenewAsync,
                 authority.Token, registration.CompletionToken, logger, context.GetHttpContext().Abort).ConfigureAwait(false);
         }
     }

@@ -32,12 +32,12 @@ internal static class GatewayDuplexSession
     public static async Task RunAsync(
         Func<CancellationToken, Task> read,
         Func<CancellationToken, Task> write,
-        Func<CancellationToken, Task> renew,
+        Func<CancellationToken, Task>? renew,
         CancellationToken callCancellation,
         CancellationToken registrationCompletion,
         ILogger logger,
         Action? abortTransport = null) =>
-        await RunAsync([read, write, renew], callCancellation, registrationCompletion, logger, abortTransport).ConfigureAwait(false);
+        await RunAsync(renew is null ? [read, write] : [read, write, renew], callCancellation, registrationCompletion, logger, abortTransport).ConfigureAwait(false);
 
     private static async Task RunAsync(
         IReadOnlyList<Func<CancellationToken, Task>> workers,

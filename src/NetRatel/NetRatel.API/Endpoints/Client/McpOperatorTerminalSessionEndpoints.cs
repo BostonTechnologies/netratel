@@ -5,6 +5,7 @@ using NetRatel.API.Gateway;
 using NetRatel.API.Middleware;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Operations;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -18,6 +19,7 @@ namespace NetRatel.API.Endpoints.Client;
 public static class McpOperatorTerminalSessionEndpoints
 {
     private const string Tool = "netratel_terminal";
+    private const string ReviewedPlanPrefix = "r1_";
     private const int MaximumInputBytes = 16 * 1024;
     private const int MaximumWindowSeconds = 15;
     private const int MaximumRecords = 100;
@@ -31,14 +33,17 @@ public static class McpOperatorTerminalSessionEndpoints
             .WithTags("MCP Operator Terminal")
             .RequireAuthorization("M2MOnly");
 
-        group.MapPost("/sessions/preview", PreviewOpenAsync);
-        group.MapPost("/sessions/confirm", ConfirmOpenAsync);
-        group.MapGet("/sessions/{sessionId}", GetAsync);
-        group.MapPost("/sessions/{sessionId}/input", SendInputAsync);
-        group.MapGet("/sessions/{sessionId}/stream-window", StreamWindowAsync);
-        group.MapPost("/sessions/{sessionId}/resize", ResizeAsync);
-        group.MapPost("/sessions/{sessionId}/close", CloseAsync);
-        group.MapGet("/sessions/{sessionId}/diagnostics", DiagnosticsAsync);
+        var readRoute = new GatewayCapabilityReadRoute(GatewayCapability.Terminal);
+        var postRoute = new GatewayCapabilityPostRoute(GatewayCapability.Terminal);
+        group.MapPost("/sessions/preview", PreviewOpenAsync).WithMetadata(postRoute);
+        group.MapPost("/sessions/confirm", ConfirmOpenAsync).WithMetadata(postRoute);
+        group.MapGet("/sessions/{sessionId}", GetAsync).WithMetadata(readRoute);
+        // A JSON escape can occupy six bytes for one byte of decoded input.
+        group.MapPost("/sessions/{sessionId}/input", SendInputAsync).WithMetadata(new GatewayCapabilityPostRoute(GatewayCapability.Terminal, 128 * 1024));
+        group.MapGet("/sessions/{sessionId}/stream-window", StreamWindowAsync).WithMetadata(readRoute);
+        group.MapPost("/sessions/{sessionId}/resize", ResizeAsync).WithMetadata(postRoute);
+        group.MapPost("/sessions/{sessionId}/close", CloseAsync).WithMetadata(postRoute);
+        group.MapGet("/sessions/{sessionId}/diagnostics", DiagnosticsAsync).WithMetadata(readRoute);
         return app;
     }
 
@@ -54,18 +59,33 @@ public static class McpOperatorTerminalSessionEndpoints
         [FromServices] IAgentTerminalSessionRegistry terminals,
         CancellationToken cancellationToken)
     {
-        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, "open", cancellationToken, "preview_open").ConfigureAwait(false);
+        var router = http.RequestServices.GetService<GatewayCapabilityRouter>();
+        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, "open",
+            cancellationToken, "preview_open", deferGatewayFacts: router is not null).ConfigureAwait(false);
         if (admitted.Failure is { } failure) return failure;
         var context = admitted.Context!;
         if (!TryNormalizeOpen(request, context.Decision, out var open, out var reason))
             return Failure(reason, context);
 
+        GatewayCapabilityLease? reviewed = null;
+        if (router is not null)
+        {
+            var client = new ClientKey(tenantId, agentId);
+            var route = await router.ResolveAsync(http, client, GatewayCapability.Terminal,
+                () => Failure("capability_unavailable", context), cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } response) return response;
+            reviewed = route.Lease;
+            if (reviewed is null || !CanOpenOn(terminals, reviewed)) return Failure("capability_unavailable", context);
+        }
+
         try
         {
             var plan = await confirmations.CreatePlanAsync(
-                new McpOperatorConfirmationPlanRequest(context.Decision, PayloadHash(open)), cancellationToken).ConfigureAwait(false);
+                new McpOperatorConfirmationPlanRequest(context.Decision, ReviewedPayloadHash(open, reviewed?.RegistrationId)),
+                cancellationToken).ConfigureAwait(false);
+            var token = GatewayReviewedPlan.Wrap(ReviewedPlanPrefix, plan.PlanToken, reviewed?.RegistrationId);
             return Results.Ok(new McpOperatorTerminalOpenPreview(
-                plan.PlanToken,
+                token,
                 plan.IdempotencyKey,
                 plan.ExpiresAtUtc,
                 plan.ConfirmationClass,
@@ -97,17 +117,40 @@ public static class McpOperatorTerminalSessionEndpoints
         [FromServices] IAgentTerminalSessionRegistry terminals,
         CancellationToken cancellationToken)
     {
-        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, "open", cancellationToken).ConfigureAwait(false);
+        var router = http.RequestServices.GetService<GatewayCapabilityRouter>();
+        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, "open",
+            cancellationToken, deferGatewayFacts: router is not null || GatewayReviewedPlan.IsWrapped(ReviewedPlanPrefix, request.PlanToken)).ConfigureAwait(false);
         if (admitted.Failure is { } failure) return failure;
         var context = admitted.Context!;
-        if (!HasPlanCredentials(request.PlanToken, request.IdempotencyKey))
+        if (!HasPlanCredentials(request.PlanToken, request.IdempotencyKey) ||
+            !GatewayReviewedPlan.TryRead(ReviewedPlanPrefix, request.PlanToken, out var planToken, out var expectedRegistration))
             return Failure("confirmation_plan_invalid", context);
         if (!TryNormalizeOpen(request, context.Decision, out var open, out var reason))
             return Failure(reason, context);
 
-        var confirmation = await confirmations.ConfirmAsync(
-            new McpOperatorConfirmationRequest(request.PlanToken, request.IdempotencyKey, PayloadHash(open), context.Decision),
-            cancellationToken).ConfigureAwait(false);
+        var confirmationRequest = new McpOperatorConfirmationRequest(
+            planToken, request.IdempotencyKey, ReviewedPayloadHash(open, expectedRegistration), context.Decision);
+        var client = new ClientKey(tenantId, agentId);
+        GatewayCapabilityLease? reviewed = null;
+        if (router is not null || expectedRegistration is not null)
+        {
+            // A completed or pending receipt survives capability movement. Only
+            // a fresh dispatch has to reach the originally reviewed registration.
+            var replay = await confirmations.ConfirmAsync(confirmationRequest with { ReplayOnly = true },
+                cancellationToken).ConfigureAwait(false);
+            if (replay.FailureCode is { } replayFailure) return Failure(replayFailure, context);
+            if (replay.IsReplay) return await ReplayOpenAsync(replay, sessions, context, cancellationToken).ConfigureAwait(false);
+            if (router is null || expectedRegistration is null) return Failure("confirmation_plan_stale", context);
+
+            var route = await router.ResolveAsync(http, client, GatewayCapability.Terminal,
+                () => Failure("capability_unavailable", context), cancellationToken, expectedRegistration,
+                () => Failure("confirmation_plan_stale", context)).ConfigureAwait(false);
+            if (route.Response is { } response) return response;
+            reviewed = route.Lease;
+            if (reviewed is null || !CanOpenOn(terminals, reviewed)) return Failure("confirmation_plan_stale", context);
+        }
+
+        var confirmation = await confirmations.ConfirmAsync(confirmationRequest, cancellationToken).ConfigureAwait(false);
         if (confirmation.FailureCode is { } confirmationFailure)
             return Failure(confirmationFailure, context);
         if (confirmation.IsReplay)
@@ -165,15 +208,22 @@ public static class McpOperatorTerminalSessionEndpoints
 
         try
         {
-            var gateway = await leasedTerminals.OpenWithSessionIdAsync(
-                new ClientKey(tenantId, agentId),
-                lease.SessionId,
-                lease.Generation,
-                open.Shell,
-                open.WorkingDirectory,
-                open.Columns,
-                open.Rows,
-                cancellationToken).ConfigureAwait(false);
+            GatewayTerminalSession gateway;
+            if (reviewed is { } current)
+            {
+                if (terminals is not IAgentTerminalRegistrationBoundLeaseRegistry bound)
+                    throw new TerminalGatewayActionException("terminal_gateway_unavailable", "Registration-bound terminal admission is unavailable.");
+                var directory = http.RequestServices.GetRequiredService<IGatewayCapabilityEnqueueFence>();
+                gateway = await directory.EnqueueOnCurrentAsync(current, token => bound.OpenOnRegistrationAsync(client,
+                    current.RegistrationId, lease.SessionId, lease.Generation, open.Shell, open.WorkingDirectory,
+                    open.Columns, open.Rows, token), cancellationToken).ConfigureAwait(false)
+                    ?? throw new TerminalGatewayActionException("confirmation_plan_stale", "The reviewed terminal registration was replaced.");
+            }
+            else
+            {
+                gateway = await leasedTerminals.OpenWithSessionIdAsync(client, lease.SessionId, lease.Generation,
+                    open.Shell, open.WorkingDirectory, open.Columns, open.Rows, cancellationToken).ConfigureAwait(false);
+            }
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, lease.SessionId, cancellationToken).ConfigureAwait(false);
             return Results.Accepted(SessionLocation(tenantId, agentId, lease.SessionId), ToSession(gateway, lease, context.CorrelationId, replayed: false));
         }
@@ -198,9 +248,12 @@ public static class McpOperatorTerminalSessionEndpoints
     {
         var resolved = await RequireOwnedAsync("get", sessionId, tenantId, agentId, http, environment, presence, admission, sessions, terminals, cancellationToken).ConfigureAwait(false);
         if (resolved.Failure is { } failure) return failure;
+        var route = await ResolveSessionRouteAsync(http, resolved.Context!, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
         try { await admission.RecordAcceptedAsync(resolved.Context!.Request, cancellationToken).ConfigureAwait(false); }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, resolved.Context!); }
-        return Results.Ok(ToSession(terminals.Get(sessionId), resolved.Lease!, resolved.Context!.CorrelationId, replayed: false));
+        return Results.Ok(ToSession(GetGatewaySession(terminals, route.Lease, resolved.Lease!), resolved.Lease!,
+            resolved.Context!.CorrelationId, replayed: false));
     }
 
     private static async Task<IResult> DiagnosticsAsync(
@@ -210,9 +263,11 @@ public static class McpOperatorTerminalSessionEndpoints
     {
         var resolved = await RequireOwnedAsync("diagnostics", sessionId, tenantId, agentId, http, environment, presence, admission, sessions, terminals, cancellationToken).ConfigureAwait(false);
         if (resolved.Failure is { } failure) return failure;
+        var route = await ResolveSessionRouteAsync(http, resolved.Context!, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
         try { await admission.RecordAcceptedAsync(resolved.Context!.Request, cancellationToken).ConfigureAwait(false); }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, resolved.Context!); }
-        var gateway = terminals.Get(sessionId);
+        var gateway = GetGatewaySession(terminals, route.Lease, resolved.Lease!);
         return Results.Ok(new McpOperatorTerminalDiagnostics(
             sessionId, resolved.Lease!.State.ToString().ToLowerInvariant(), gateway?.State ?? "not_attached",
             resolved.Lease.CreatedAtUtc, resolved.Lease.LastActivityAtUtc, resolved.Lease.IdleExpiresAtUtc,
@@ -229,8 +284,13 @@ public static class McpOperatorTerminalSessionEndpoints
         var resolved = await RequireOwnedAsync("send_input", sessionId, tenantId, agentId, http, environment, presence, admission, sessions, terminals, cancellationToken).ConfigureAwait(false);
         if (resolved.Failure is { } failure) return failure;
         var context = resolved.Context!;
-        var action = await actions.AdmitAsync(new McpOperatorTerminalActionAdmissionRequest(
-            sessionId, "send_input", context.Request.RequestId, PayloadHash(input), DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
+        var actionRequest = new McpOperatorTerminalActionAdmissionRequest(
+            sessionId, "send_input", context.Request.RequestId, PayloadHash(input), DateTimeOffset.UtcNow);
+        if (await ReplayBeforeRoutingAsync(http, actions, actionRequest, context, cancellationToken).ConfigureAwait(false) is { } replay)
+            return replay;
+        var route = await ResolveSessionRouteAsync(http, context, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
+        var action = await actions.AdmitAsync(actionRequest, cancellationToken).ConfigureAwait(false);
         if (action.FailureCode is { } actionFailure) return Failure(actionFailure, context);
         if (action.IsReplay) return ReplayAction(action, tenantId, agentId, sessionId, context);
         if (!action.IsNewDispatch || action.ActionId is not { } actionId) return Failure("idempotency_replay_unavailable", context);
@@ -245,7 +305,8 @@ public static class McpOperatorTerminalSessionEndpoints
         try
         {
             audit = await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            await terminals.SendInputAsync(sessionId, lease.Generation, input, cancellationToken).ConfigureAwait(false);
+            await EnqueueSessionActionAsync(http, terminals, route.Lease, lease,
+                token => terminals.SendInputAsync(sessionId, lease.Generation, input, token), cancellationToken).ConfigureAwait(false);
             await actions.CompleteAsync(actionId, McpOperatorIdempotencyOutcome.Succeeded, "input_queued", audit.AuditId, cancellationToken).ConfigureAwait(false);
             return Results.Accepted(SessionLocation(tenantId, agentId, sessionId), new McpOperatorTerminalAction(sessionId, "input_queued", context.CorrelationId));
         }
@@ -276,8 +337,13 @@ public static class McpOperatorTerminalSessionEndpoints
         var resolved = await RequireOwnedAsync("resize", sessionId, tenantId, agentId, http, environment, presence, admission, sessions, terminals, cancellationToken).ConfigureAwait(false);
         if (resolved.Failure is { } failure) return failure;
         var context = resolved.Context!;
-        var action = await actions.AdmitAsync(new McpOperatorTerminalActionAdmissionRequest(
-            sessionId, "resize", context.Request.RequestId, PayloadHash($"resize:{request.Columns}:{request.Rows}"), DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
+        var actionRequest = new McpOperatorTerminalActionAdmissionRequest(
+            sessionId, "resize", context.Request.RequestId, PayloadHash($"resize:{request.Columns}:{request.Rows}"), DateTimeOffset.UtcNow);
+        if (await ReplayBeforeRoutingAsync(http, actions, actionRequest, context, cancellationToken).ConfigureAwait(false) is { } replay)
+            return replay;
+        var route = await ResolveSessionRouteAsync(http, context, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
+        var action = await actions.AdmitAsync(actionRequest, cancellationToken).ConfigureAwait(false);
         if (action.FailureCode is { } actionFailure) return Failure(actionFailure, context);
         if (action.IsReplay) return ReplayAction(action, tenantId, agentId, sessionId, context);
         if (!action.IsNewDispatch || action.ActionId is not { } actionId) return Failure("idempotency_replay_unavailable", context);
@@ -292,7 +358,8 @@ public static class McpOperatorTerminalSessionEndpoints
         try
         {
             audit = await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            await terminals.ResizeAsync(sessionId, lease.Generation, request.Columns, request.Rows, cancellationToken).ConfigureAwait(false);
+            await EnqueueSessionActionAsync(http, terminals, route.Lease, lease,
+                token => terminals.ResizeAsync(sessionId, lease.Generation, request.Columns, request.Rows, token), cancellationToken).ConfigureAwait(false);
             await actions.CompleteAsync(actionId, McpOperatorIdempotencyOutcome.Succeeded, "resize_queued", audit.AuditId, cancellationToken).ConfigureAwait(false);
             return Results.Accepted(SessionLocation(tenantId, agentId, sessionId), new McpOperatorTerminalAction(sessionId, "resize_queued", context.CorrelationId));
         }
@@ -318,7 +385,8 @@ public static class McpOperatorTerminalSessionEndpoints
         [FromServices] IClientPresenceRouter presence, IMcpOperatorRouteAdmission admission, IMcpOperatorTerminalSessionStore sessions, IMcpOperatorTerminalActionStore actions,
         [FromServices] IAgentTerminalSessionRegistry terminals, CancellationToken cancellationToken)
     {
-        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, "close", cancellationToken).ConfigureAwait(false);
+        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, "close", cancellationToken,
+            deferGatewayFacts: http.RequestServices.GetService<GatewayCapabilityRouter>() is not null).ConfigureAwait(false);
         if (admitted.Failure is { } failure)
         {
             // Once an owned lease is closing, the durable expiry worker owns
@@ -368,8 +436,13 @@ public static class McpOperatorTerminalSessionEndpoints
             }
         }
 
-        var action = await actions.AdmitAsync(new McpOperatorTerminalActionAdmissionRequest(
-            sessionId, "close", context.Request.RequestId, PayloadHash($"close:{sessionId}"), DateTimeOffset.UtcNow), cancellationToken).ConfigureAwait(false);
+        var actionRequest = new McpOperatorTerminalActionAdmissionRequest(
+            sessionId, "close", context.Request.RequestId, PayloadHash($"close:{sessionId}"), DateTimeOffset.UtcNow);
+        if (await ReplayBeforeRoutingAsync(http, actions, actionRequest, context, cancellationToken).ConfigureAwait(false) is { } replay)
+            return replay;
+        var route = await ResolveSessionRouteAsync(http, context, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
+        var action = await actions.AdmitAsync(actionRequest, cancellationToken).ConfigureAwait(false);
         if (action.FailureCode is { } actionFailure) return Failure(actionFailure, context);
         if (action.IsReplay) return ReplayAction(action, tenantId, agentId, sessionId, context);
         if (!action.IsNewDispatch || action.ActionId is not { } actionId) return Failure("idempotency_replay_unavailable", context);
@@ -390,7 +463,8 @@ public static class McpOperatorTerminalSessionEndpoints
             // lease: the negotiated terminal close is idempotent, and this
             // includes the first close request after that transition.
             if (lease.State == McpOperatorTerminalSessionState.Closing)
-                await terminals.CloseAsync(lease.SessionId, lease.Generation, lease.CloseReason!, cancellationToken).ConfigureAwait(false);
+                await EnqueueSessionActionAsync(http, terminals, route.Lease, lease,
+                    token => terminals.CloseAsync(lease.SessionId, lease.Generation, lease.CloseReason!, token), cancellationToken).ConfigureAwait(false);
             await actions.CompleteAsync(actionId, McpOperatorIdempotencyOutcome.Succeeded, "close_queued", audit.AuditId, cancellationToken).ConfigureAwait(false);
             return Results.Accepted(SessionLocation(tenantId, agentId, sessionId), new McpOperatorTerminalAction(sessionId, "close_queued", context.CorrelationId));
         }
@@ -422,6 +496,8 @@ public static class McpOperatorTerminalSessionEndpoints
             return GatewayFailure("terminal_stream_invalid", MinimalContext(tenantId, agentId, "stream_window", http.TraceIdentifier));
         var resolved = await RequireOwnedAsync("stream_window", sessionId, tenantId, agentId, http, environment, presence, admission, sessions, terminals, cancellationToken).ConfigureAwait(false);
         if (resolved.Failure is { } failure) return failure;
+        var route = await ResolveSessionRouteAsync(http, resolved.Context!, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
         var lease = await sessions.TouchAsync(sessionId, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
         if (lease is null || lease.State == McpOperatorTerminalSessionState.Closing) return Failure("terminal_session_expired", resolved.Context!);
         try
@@ -429,9 +505,9 @@ public static class McpOperatorTerminalSessionEndpoints
             await admission.RecordAcceptedAsync(resolved.Context!.Request, cancellationToken).ConfigureAwait(false);
             if (terminals is not IAgentTerminalOutputReplayRegistry replay)
                 return Failure("terminal_gateway_unavailable", resolved.Context);
-            var output = await replay.ReadOutputWindowAsync(sessionId, lease.Generation, cursor, maxRecords ?? 50,
+            var output = await OnSession(terminals, route.Lease, lease, () => replay.ReadOutputWindowAsync(sessionId, lease.Generation, cursor, maxRecords ?? 50,
                 Math.Min(lease.EffectiveConstraints.MaxOutputBytes ?? 0, MaximumRecordBytes * MaximumRecords),
-                TimeSpan.FromSeconds(windowSeconds ?? 5), cancellationToken).ConfigureAwait(false);
+                TimeSpan.FromSeconds(windowSeconds ?? 5), cancellationToken)).ConfigureAwait(false);
             return Results.Ok(new McpOperatorTerminalStreamWindow(sessionId,
                 output.Records.Select(record => Encoding.UTF8.GetString(record.Content.Span)).ToArray(),
                 windowSeconds ?? 5, maxRecords ?? 50, resolved.Context.CorrelationId)
@@ -446,12 +522,66 @@ public static class McpOperatorTerminalSessionEndpoints
         catch (TerminalGatewayActionException exception) { return GatewayFailure(exception.Code, resolved.Context!); }
     }
 
+    private static Task<GatewayCapabilityRouteResolution> ResolveSessionRouteAsync(HttpContext http,
+        McpOperatorTerminalContext context, CancellationToken cancellationToken) =>
+        http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
+            ? router.ResolveAsync(http, new ClientKey(context.TenantId, context.AgentId), GatewayCapability.Terminal,
+                () => Failure("capability_unavailable", context), cancellationToken)
+            : Task.FromResult(default(GatewayCapabilityRouteResolution));
+
+    private static async Task<IResult?> ReplayBeforeRoutingAsync(HttpContext http, IMcpOperatorTerminalActionStore actions,
+        McpOperatorTerminalActionAdmissionRequest request, McpOperatorTerminalContext context, CancellationToken cancellationToken)
+    {
+        if (http.RequestServices.GetService<GatewayCapabilityRouter>() is null) return null;
+
+        var replay = await actions.AdmitAsync(request with { ReplayOnly = true }, cancellationToken).ConfigureAwait(false);
+        if (replay.FailureCode is { } failure) return Failure(failure, context);
+        return replay.IsReplay ? ReplayAction(replay, context.TenantId, context.AgentId, request.SessionId, context) : null;
+    }
+
+    private static GatewayTerminalSession? GetGatewaySession(IAgentTerminalSessionRegistry terminals,
+        GatewayCapabilityLease? owner, McpOperatorTerminalSessionLease session)
+    {
+        try { return OnSession(terminals, owner, session, () => terminals.Get(session.SessionId)); }
+        catch (TerminalGatewayActionException exception) when (exception.Code == "capability_unavailable") { return null; }
+    }
+
+    private static TResult OnSession<TResult>(IAgentTerminalSessionRegistry terminals, GatewayCapabilityLease? owner,
+        McpOperatorTerminalSessionLease session, Func<TResult> run)
+    {
+        if (owner is null) return run();
+        if (terminals is not IAgentTerminalRegistrationBoundSessionRegistry registry)
+            throw new TerminalGatewayActionException("capability_unavailable", "The gateway cannot verify the terminal attachment.");
+        return registry.OnRegistration(owner.Owner.Client, owner.RegistrationId, session.SessionId, session.Generation, run);
+    }
+
+    private static async Task EnqueueSessionActionAsync(HttpContext http, IAgentTerminalSessionRegistry terminals,
+        GatewayCapabilityLease? owner, McpOperatorTerminalSessionLease session, Func<CancellationToken, Task> enqueue,
+        CancellationToken cancellationToken)
+    {
+        if (owner is null)
+        {
+            await enqueue(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var directory = http.RequestServices.GetRequiredService<IGatewayCapabilityEnqueueFence>();
+        // Keep the owner locks through the local enqueue only. A resize can
+        // still be waiting for its agent acknowledgement afterwards.
+        var queued = await directory.EnqueueOnCurrentAsync(owner,
+            token => Task.FromResult(OnSession(terminals, owner, session, () => enqueue(token))), cancellationToken).ConfigureAwait(false);
+        if (queued is null)
+            throw new TerminalGatewayActionException("capability_unavailable", "The terminal gateway owner changed before dispatch.");
+        await queued.ConfigureAwait(false);
+    }
+
     private static async Task<McpOperatorTerminalRouteResult> RequireOwnedAsync(
         string operation, string sessionId, int tenantId, Guid agentId, HttpContext http, IHostEnvironment environment,
         [FromServices] IClientPresenceRouter presence, IMcpOperatorRouteAdmission admission, IMcpOperatorTerminalSessionStore sessions,
         [FromServices] IAgentTerminalSessionRegistry terminals, CancellationToken cancellationToken)
     {
-        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, operation, cancellationToken).ConfigureAwait(false);
+        var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, operation, cancellationToken,
+            deferGatewayFacts: http.RequestServices.GetService<GatewayCapabilityRouter>() is not null).ConfigureAwait(false);
         if (admitted.Context is not { } context)
             return new(null, null, admitted.Failure!);
         if (admitted.Failure is { } failure)
@@ -473,7 +603,7 @@ public static class McpOperatorTerminalSessionEndpoints
     private static async Task<McpOperatorTerminalContextResult> TryCreateContextAsync(
         HttpContext http, IHostEnvironment environment, [FromServices] IClientPresenceRouter presence, IMcpOperatorRouteAdmission admission,
         [FromServices] IAgentTerminalSessionRegistry terminals, int tenantId, Guid agentId,
-        string operation, CancellationToken cancellationToken, string? delegatedOperation = null)
+        string operation, CancellationToken cancellationToken, string? delegatedOperation = null, bool deferGatewayFacts = false)
     {
         var fallback = MinimalContext(tenantId, agentId, operation, http.TraceIdentifier);
         var localAgents = http.RequestServices.GetService<McpOperatorLocalAgentOptions>() ?? new McpOperatorLocalAgentOptions();
@@ -495,15 +625,17 @@ public static class McpOperatorTerminalSessionEndpoints
         {
             return new(null, Failure("delegated_identity_invalid", fallback));
         }
-        var online = (await presence.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false)).Status == ClientPresenceStatus.Online;
-        var availability = terminals.GetAvailability(new ClientKey(tenantId, agentId));
+        var online = deferGatewayFacts ||
+            (await presence.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false)).Status == ClientPresenceStatus.Online;
+        var capabilityAvailable = deferGatewayFacts ||
+            terminals.GetAvailability(new ClientKey(tenantId, agentId)) is { SupportsIdempotentClose: true };
         var request = new McpOperatorRouteAccessRequest(
             operatorEnvironment,
             new McpOperatorPrincipal(effectiveDelegation.Identity.Subject, effectiveDelegation.Identity.ClientId, effectiveDelegation.Identity.AuthorizedParty,
                 effectiveDelegation.Identity.Groups.ToHashSet(StringComparer.Ordinal), effectiveDelegation.Identity.Roles.ToHashSet(StringComparer.Ordinal), effectiveDelegation.Identity.Scopes.ToHashSet(StringComparer.Ordinal)),
             effectiveDelegation.ServicePrincipal, effectiveDelegation.Resource!, effectiveDelegation.Instance!, Tool, operation, tenantId, agentId,
             new HashSet<string>([McpOperationAccessScopeNames.Canonical(access.RequiredScope)], StringComparer.Ordinal), effectiveDelegation.CorrelationId!, effectiveDelegation.RequestId,
-            online, availability is { SupportsIdempotentClose: true });
+            online, capabilityAvailable);
         var evaluated = await admission.EvaluateAsync(request, cancellationToken).ConfigureAwait(false);
         var context = new McpOperatorTerminalContext(request, evaluated.Decision, McpOperationAccessScopeNames.Canonical(access.RequiredScope));
         return evaluated.Decision.IsAllowed
@@ -567,13 +699,21 @@ public static class McpOperatorTerminalSessionEndpoints
         catch (EncoderFallbackException) { return false; }
     }
 
+    private static string ReviewedPayloadHash(McpOperatorTerminalOpen open, Guid? registration) =>
+        GatewayReviewedPlan.Bind("terminal-open-registration/v1", PayloadHash(open), registration);
+
     private static string PayloadHash(McpOperatorTerminalOpen open) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"open:{open.Shell}:{Hash(open.WorkingDirectory)}:{open.Columns}:{open.Rows}")));
     private static string PayloadHash(string payload) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
     private static string PayloadHash(ReadOnlySpan<byte> payload) => Convert.ToHexString(SHA256.HashData(payload));
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
-    private static bool HasPlanCredentials(string? token, string? key) => IsOpaqueCredential(token) && IsOpaqueCredential(key);
-    private static bool IsOpaqueCredential(string? value) => value is { Length: >= 32 and <= 128 } && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+    private static bool CanOpenOn(IAgentTerminalSessionRegistry terminals, GatewayCapabilityLease reviewed) =>
+        terminals.GetAvailability(reviewed.Owner.Client) is { SupportsIdempotentClose: true } availability &&
+        availability.RegistrationId == reviewed.RegistrationId && availability.ConnectionId == reviewed.Owner.ConnectionId &&
+        availability.ConnectionEpoch == (ulong)reviewed.Owner.Epoch;
+
+    private static bool HasPlanCredentials(string? token, string? key) =>
+        GatewayReviewedPlan.IsOpaqueCredential(token) && GatewayReviewedPlan.IsOpaqueCredential(key);
     private static string SessionLocation(int tenantId, Guid agentId, string sessionId) => $"/api/v2/mcp/operator/agents/{tenantId}/{agentId:D}/terminal/sessions/{sessionId}";
 
     private static bool IsCloseCompleteOrPending(McpOperatorTerminalSessionLease lease) =>

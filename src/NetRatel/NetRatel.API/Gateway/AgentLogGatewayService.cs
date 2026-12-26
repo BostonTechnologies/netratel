@@ -7,6 +7,7 @@ using NetRatel.Akka.Configuration;
 using NetRatel.Akka.Observability;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.API.Gateway;
 
@@ -73,9 +74,20 @@ public sealed class AgentLogGatewayService(
                 throw new AgentGatewayRegistrationFencedException();
             }
             lifetime.Token.ThrowIfCancellationRequested();
+            var publisher = context.GetHttpContext().RequestServices.GetService<GatewayCapabilityLeasePublisher>();
+            // The legacy no-query stream remains local and is never advertised as routable.
+            await using var capabilityLease = publisher is null || queryRegistration is null ? null : await publisher.PublishAsync(
+                new OwnerKey(session.Client, session.ConnectionId, checked((long)session.ConnectionEpoch)),
+                GatewayCapability.Log, registration.RegistrationId,
+                () => registration.IsCurrent && queryRegistration.IsCurrent,
+                () => { queryRegistration.Dispose(); registration.Dispose(); }, lifetime.Token).ConfigureAwait(false);
             // Publish state last: query dispatch also requires this exact state to be active.
             if (!registration.IsCurrent || queryRegistration?.TryActivate() == false || !registration.TryActivate())
                 throw new AgentGatewayRegistrationFencedException();
+
+            if (capabilityLease is not null)
+                await capabilityLease.SetReadinessAsync(new GatewayCapabilityReadinessMetadata(DateTimeOffset.UtcNow, []),
+                    () => registration.IsCurrent && queryRegistration!.IsCurrent, lifetime.Token).ConfigureAwait(false);
 
             using var activity = StartStreamActivity(hello);
             NetRatelAkkaTelemetry.LogSessionOpened();
@@ -83,7 +95,7 @@ public sealed class AgentLogGatewayService(
             try
             {
                 await GatewayDuplexSession.RunAsync(ReadInboundAsync, WriteResponsesAsync,
-                    lifetime.Token, registration.CompletionToken,
+                    capabilityLease is null ? null : capabilityLease.RenewAsync, lifetime.Token, registration.CompletionToken,
                     logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<AgentLogGatewayService>.Instance, context.GetHttpContext().Abort).ConfigureAwait(false);
 
                 // Replacement before actual admission delivery must retain its

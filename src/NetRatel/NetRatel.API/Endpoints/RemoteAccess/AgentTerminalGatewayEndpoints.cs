@@ -11,6 +11,7 @@ using NetRatel.API.Security;
 using NetRatel.API.Security.Authorization;
 using NetRatel.Application.Secrets;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Terminals;
 
 namespace NetRatel.API.Endpoints;
@@ -26,19 +27,21 @@ public static partial class AgentTerminalGatewayEndpoints
         var agents = app.MapGroup("/api/v2/agents/{tenantId:int}/{agentId:guid}/terminal")
             .WithTags("Gateway Terminal")
             .RequireAuthorization("TerminalOperator");
-        agents.MapPost("/sessions", OpenAsync);
+        var sessionMutation = new GatewayBrowserTerminalRouteMetadata(32 * 1024);
+        var sessionRead = new GatewayBrowserTerminalRouteMetadata();
+        agents.MapPost("/sessions", OpenAsync).WithMetadata(sessionMutation);
 
         var sessions = app.MapGroup("/api/v2/gateway-terminal/{sessionId}")
             .WithTags("Gateway Terminal")
             .RequireAuthorization("TerminalSessionAccess");
-        sessions.MapGet("", GetAsync).WithMetadata(TerminalSessionAccessHandler.RestoreLookupMetadata);
-        sessions.MapPost("/close", CloseAsync);
-        sessions.MapPost("/attachment/renew", RenewAttachmentAsync);
-        sessions.MapPost("/account/switch", SwitchAccountAsync).AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync);
-        sessions.MapPost("/stdin", SendInputAsync);
-        sessions.MapGet("/stdin/ws", StreamInputWebSocketAsync);
-        sessions.MapPost("/resize", ResizeAsync);
-        sessions.MapGet("/stream", StreamAsync);
+        sessions.MapGet("", GetAsync).WithMetadata(TerminalSessionAccessHandler.RestoreLookupMetadata, sessionRead);
+        sessions.MapPost("/close", CloseAsync).WithMetadata(sessionMutation);
+        sessions.MapPost("/attachment/renew", RenewAttachmentAsync).WithMetadata(sessionMutation);
+        sessions.MapPost("/account/switch", SwitchAccountAsync).AddEndpointFilter(LocalCookieMutationFilter.InvokeAsync).WithMetadata(sessionMutation);
+        sessions.MapPost("/stdin", SendInputAsync).WithMetadata(new GatewayBrowserTerminalRouteMetadata(128 * 1024));
+        sessions.MapGet("/stdin/ws", StreamInputWebSocketAsync).WithMetadata(new GatewayBrowserTerminalRouteMetadata(AllowWebSocket: true));
+        sessions.MapPost("/resize", ResizeAsync).WithMetadata(sessionMutation);
+        sessions.MapGet("/stream", StreamAsync).WithMetadata(new GatewayBrowserTerminalRouteMetadata(Streaming: true));
         return app;
     }
 
@@ -52,14 +55,22 @@ public static partial class AgentTerminalGatewayEndpoints
     {
 
         var shell = request.ShellType?.Trim() ?? string.Empty;
-
+        var key = new ClientKey(tenantId, agentId);
+        var router = http.RequestServices.GetService<GatewayCapabilityRouter>();
+        GatewayCapabilityLease? owner = null;
+        if (router is not null)
+        {
+            var route = await router.ResolveAsync(http, key, GatewayCapability.Terminal,
+                () => GatewayFailure(new AgentTerminalSessionUnavailableException(key)), cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } response) return response;
+            owner = route.Lease;
+        }
         var columns = Math.Clamp(request.Cols ?? 120, 40, 300);
         var rows = Math.Clamp(request.Rows ?? 32, 10, 120);
         try
         {
-            var session = await OpenForCallerAsync(terminals, http, new ClientKey(tenantId, agentId), request,
-                shell, columns, rows, cancellationToken);
-            BrowserAttachments(http.RequestServices)?.Track(session);
+            var session = await OpenForCallerAsync(terminals, http, key, request, shell, columns, rows, owner, cancellationToken);
+            await TrackBrowserSessionAsync(http, terminals, session, cancellationToken).ConfigureAwait(false);
             return Results.Accepted($"/api/v2/gateway-terminal/{session.SessionId}", new TerminalOpenResponse(NewTrackingId(), session.SessionId, "Akka terminal opening."));
         }
         catch (ExecutionAccountException exception) { return AccountFailure(exception); }
@@ -173,27 +184,32 @@ public static partial class AgentTerminalGatewayEndpoints
         };
     }
 
-    private static async Task<IResult> SendInputAsync(string sessionId, TerminalInputRequest request, [FromServices] IAgentTerminalSessionRegistry terminals, CancellationToken cancellationToken)
+    private static async Task<IResult> SendInputAsync(string sessionId, TerminalInputRequest request,
+        [FromServices] IAgentTerminalSessionRegistry terminals, HttpContext http, CancellationToken cancellationToken)
     {
 
         if (string.IsNullOrEmpty(request?.Data)) return Results.BadRequest(new TerminalActionResponse(NewTrackingId(), "Input data is required.", sessionId));
         if (terminals.Get(sessionId) is not { } session) return Results.NotFound();
         try
         {
-            await terminals.SendInputAsync(sessionId, session.Generation, Encoding.UTF8.GetBytes(request.Data), cancellationToken).ConfigureAwait(false);
+            var input = Encoding.UTF8.GetBytes(request.Data);
+            await EnqueueBrowserActionAsync(http, terminals, session,
+                token => terminals.SendInputAsync(sessionId, session.Generation, input, token), cancellationToken).ConfigureAwait(false);
             return Results.Accepted($"/api/v2/gateway-terminal/{sessionId}", new TerminalActionResponse(NewTrackingId(), "Input queued.", sessionId));
         }
         catch (TerminalGatewayActionException exception) { return GatewayFailure(exception, sessionId); }
         catch (ArgumentException exception) { return Results.BadRequest(new TerminalActionResponse(NewTrackingId(), exception.Message, sessionId)); }
     }
 
-    private static async Task<IResult> ResizeAsync(string sessionId, TerminalResizeRequest request, [FromServices] IAgentTerminalSessionRegistry terminals, CancellationToken cancellationToken)
+    private static async Task<IResult> ResizeAsync(string sessionId, TerminalResizeRequest request,
+        [FromServices] IAgentTerminalSessionRegistry terminals, HttpContext http, CancellationToken cancellationToken)
     {
 
         if (terminals.Get(sessionId) is not { } session) return Results.NotFound();
         try
         {
-            await terminals.ResizeAsync(sessionId, session.Generation, request.Cols, request.Rows, cancellationToken).ConfigureAwait(false);
+            await EnqueueBrowserActionAsync(http, terminals, session,
+                token => terminals.ResizeAsync(sessionId, session.Generation, request.Cols, request.Rows, token), cancellationToken).ConfigureAwait(false);
             return Results.Accepted($"/api/v2/gateway-terminal/{sessionId}", new TerminalActionResponse(NewTrackingId(), "Resize queued.", sessionId));
         }
         catch (ArgumentOutOfRangeException exception)
@@ -261,7 +277,9 @@ public static partial class AgentTerminalGatewayEndpoints
                         }
                         nextAuthorizationAt = DateTimeOffset.UtcNow.AddSeconds(5);
                     }
-                    await terminals.SendInputAsync(sessionId, session.Generation, buffer.AsMemory(0, result.Count), cancellationToken).ConfigureAwait(false);
+                    await EnqueueBrowserActionAsync(httpContext, terminals, session,
+                        token => terminals.SendInputAsync(sessionId, session.Generation, buffer.AsMemory(0, result.Count), token),
+                        cancellationToken).ConfigureAwait(false);
                 }
                 catch (TerminalGatewayActionException exception) when (IsRecoverableTransportLoss(exception))
                 {

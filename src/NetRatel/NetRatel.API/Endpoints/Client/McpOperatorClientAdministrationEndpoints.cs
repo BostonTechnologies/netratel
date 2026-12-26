@@ -133,8 +133,22 @@ public static class McpOperatorClientAdministrationEndpoints
         try
         {
             await admission.RecordAcceptedAsync(context.Request, cancellationToken).ConfigureAwait(false);
-            var item = await presence.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false);
-            var availability = files?.GetAvailability(new ClientKey(tenantId, agentId));
+            var client = new ClientKey(tenantId, agentId);
+            var readiness = await GatewayReadinessSnapshot.ReadAsync(http.RequestServices, [client], cancellationToken).ConfigureAwait(false);
+            var item = await presence.GetSnapshotAsync(client, cancellationToken).ConfigureAwait(false);
+            if (readiness is not null)
+            {
+                var committed = GatewayReadinessSnapshot.CommittedPresence(client, item);
+                var terminal = ClientPresenceReadEndpoints.MapTerminal(committed, readiness.Terminal(client, committed));
+                return Results.Ok(new McpOperatorClientCapabilities(tenantId, agentId, item.Capabilities ?? [], item.LastReceivedAtUtc,
+                    item.OwnershipRevision ?? 0, context.CorrelationId,
+                    ClientPresenceReadEndpoints.MapFile(committed, readiness.File(client, committed)))
+                {
+                    Terminal = new(terminal.Supported, terminal.TransportReady, terminal.ReadinessReason)
+                });
+            }
+
+            var availability = files?.GetAvailability(client);
             var advertised = item.Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase) == true;
             var fenceMatchesPresence = availability is not null && item is { Status: ClientPresenceStatus.Online, ConnectionId: var connectionId, ConnectionEpoch: var epoch } &&
                 connectionId == availability.ConnectionId && epoch == checked((long)availability.ConnectionEpoch);
@@ -160,6 +174,12 @@ public static class McpOperatorClientAdministrationEndpoints
             return Results.Ok(new McpOperatorClientCapabilities(tenantId, agentId, item.Capabilities ?? [], item.LastReceivedAtUtc, item.OwnershipRevision ?? 0, context.CorrelationId, file));
         }
         catch (McpOperatorAdmissionRejectedException rejection) { return Failure(rejection.FailureCode, context); }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested && error is System.Data.Common.DbException or TimeoutException or OperationCanceledException)
+        {
+            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(McpOperatorClientAdministrationEndpoints))
+                .LogWarning("Client capability readiness lookup failed ({FailureType}).", error.GetType().Name);
+            return Failure("capability_unavailable", context);
+        }
     }
 
     private static async Task<IResult> BindingAsync(
@@ -920,7 +940,14 @@ public sealed record McpOperatorClientIdentity(string DisplayName, string? HostN
 }
 
 public sealed record McpOperatorClientPresence(int TenantId, Guid AgentId, string? Status, DateTimeOffset? LastReceivedAtUtc, string? AgentVersion, IReadOnlyList<string> Capabilities, long Revision, string CorrelationId);
-public sealed record McpOperatorClientCapabilities(int TenantId, Guid AgentId, IReadOnlyList<string> Capabilities, DateTimeOffset? LastReceivedAtUtc, long Revision, string CorrelationId, GatewayFileCapabilityDto? File = null);
+public sealed record McpOperatorClientCapabilities(int TenantId, Guid AgentId, IReadOnlyList<string> Capabilities,
+    DateTimeOffset? LastReceivedAtUtc, long Revision, string CorrelationId, GatewayFileCapabilityDto? File = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public McpOperatorTerminalReadiness? Terminal { get; init; }
+}
+
+public sealed record McpOperatorTerminalReadiness(bool Supported, bool TransportReady, string? ReadinessReason);
 public sealed record McpOperatorClientBinding(PrimaryClientAgentBindingDto? Binding, string CorrelationId)
 {
     public int TenantId { get; init; }

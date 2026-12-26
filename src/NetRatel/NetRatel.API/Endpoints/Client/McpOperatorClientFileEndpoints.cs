@@ -7,6 +7,7 @@ using NetRatel.API.Middleware;
 using NetRatel.API.Security.Authorization;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Operations;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -33,27 +34,31 @@ public static partial class McpOperatorClientFileEndpoints
             .WithTags("MCP Operator Files")
             .RequireAuthorization(McpOperatorFileAuthorization.PolicyName);
 
-        group.MapGet("/browse", BrowseAsync).WithMetadata(new McpOperatorFileOperationMetadata("browse"));
-        group.MapGet("/stat", StatAsync).WithMetadata(new McpOperatorFileOperationMetadata("stat"));
-        group.MapGet("/read", ReadAsync).WithMetadata(new McpOperatorFileOperationMetadata("read"));
-        group.MapPost("/artifacts/collect/preview", CollectArtifactPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_collect"));
-        group.MapPost("/artifacts/collect/confirm", CollectArtifactConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_collect"));
+        group.MapGet("/browse", BrowseAsync).WithMetadata(new McpOperatorFileOperationMetadata("browse"), new GatewayCapabilityReadRoute(GatewayCapability.File));
+        group.MapGet("/stat", StatAsync).WithMetadata(new McpOperatorFileOperationMetadata("stat"), new GatewayCapabilityReadRoute(GatewayCapability.File));
+        group.MapGet("/read", ReadAsync).WithMetadata(new McpOperatorFileOperationMetadata("read"), new GatewayCapabilityReadRoute(GatewayCapability.File));
+        group.MapPost("/artifacts/collect/preview", CollectArtifactPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_collect"), new GatewayCapabilityPostRoute(GatewayCapability.File, 64 * 1024));
+        group.MapPost("/artifacts/collect/confirm", CollectArtifactConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_collect"), new GatewayCapabilityPostRoute(GatewayCapability.File, 64 * 1024));
         group.MapGet("/artifacts/{artifactId:guid}", ArtifactStatusAsync).WithMetadata(new McpOperatorFileOperationMetadata("artifact_status"));
         group.MapGet("/artifacts/{artifactId:guid}/download", DownloadArtifactAsync).WithMetadata(new McpOperatorFileOperationMetadata("download"));
         group.MapPost("/artifacts/{artifactId:guid}/cleanup/preview", CleanupArtifactPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_artifact_cleanup"));
         group.MapPost("/artifacts/{artifactId:guid}/cleanup/confirm", CleanupArtifactConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_artifact_cleanup"));
-        group.MapPost("/write-text/preview", WriteTextPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_write_text"));
-        group.MapPost("/write-text/confirm", WriteTextConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_write_text"));
-        group.MapPost("/upload/preview", UploadPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_upload"));
-        group.MapPost("/upload/confirm", UploadConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_upload"));
-        group.MapPost("/create-directory/preview", CreateDirectoryPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_create_directory"));
-        group.MapPost("/create-directory/confirm", CreateDirectoryConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_create_directory"));
-        group.MapPost("/delete/preview", DeletePreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_delete"));
-        group.MapPost("/delete/confirm", DeleteConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_delete"));
-        group.MapPost("/copy/preview", CopyPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_copy"));
-        group.MapPost("/copy/confirm", CopyConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_copy"));
-        group.MapPost("/move/preview", MovePreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_move"));
-        group.MapPost("/move/confirm", MoveConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_move"));
+        // JSON can expand each encoded byte to six characters, including base64 and path text.
+        var textRoute = new GatewayCapabilityPostRoute(GatewayCapability.File, 128 * 1024);
+        var uploadRoute = new GatewayCapabilityPostRoute(GatewayCapability.File, 640 * 1024);
+        var pathRoute = new GatewayCapabilityPostRoute(GatewayCapability.File, 64 * 1024);
+        group.MapPost("/write-text/preview", WriteTextPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_write_text"), textRoute);
+        group.MapPost("/write-text/confirm", WriteTextConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_write_text"), textRoute);
+        group.MapPost("/upload/preview", UploadPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_upload"), uploadRoute);
+        group.MapPost("/upload/confirm", UploadConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_upload"), uploadRoute);
+        group.MapPost("/create-directory/preview", CreateDirectoryPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_create_directory"), pathRoute);
+        group.MapPost("/create-directory/confirm", CreateDirectoryConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_create_directory"), pathRoute);
+        group.MapPost("/delete/preview", DeletePreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_delete"), pathRoute);
+        group.MapPost("/delete/confirm", DeleteConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_delete"), pathRoute);
+        group.MapPost("/copy/preview", CopyPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_copy"), pathRoute);
+        group.MapPost("/copy/confirm", CopyConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_copy"), pathRoute);
+        group.MapPost("/move/preview", MovePreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_move"), pathRoute);
+        group.MapPost("/move/confirm", MoveConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_move"), pathRoute);
         return app;
     }
 
@@ -84,6 +89,13 @@ public static partial class McpOperatorClientFileEndpoints
         var context = admitted.Context!;
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
+        var client = new ClientKey(tenantId, agentId);
+        var route = http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
+            ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
+                cancellationToken).ConfigureAwait(false)
+            : default;
+        if (route.Response is { } response) return response;
+
         var entryLimit = pageSize ?? MaximumPageSize;
         var binding = BrowseBinding(context, path, entryLimit);
         var policyFingerprint = BrowsePolicyFingerprint(context.Decision, path);
@@ -98,12 +110,10 @@ public static partial class McpOperatorClientFileEndpoints
 
         try
         {
-            var entries = await sessions.ListAsync(
-                new ClientKey(tenantId, agentId),
-                path,
-                entryLimit,
-                accessPolicy,
-                cancellationToken).ConfigureAwait(false);
+            var entries = await (route.RegistrationId is { } registration
+                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client))
+                    .ListAsync(client, registration, path, entryLimit, accessPolicy, cancellationToken)
+                : sessions.ListAsync(client, path, entryLimit, accessPolicy, cancellationToken)).ConfigureAwait(false);
             if (await RecheckBrowseAdmissionAsync(admission, presence, context, path, policyFingerprint, cancellationToken).ConfigureAwait(false) is { } afterDispatch)
                 return BrowseAdmissionFailure(afterDispatch, context);
             if (continuation is not null && continuation.ExpiresAtUtc <= timeProvider.GetUtcNow())
@@ -187,6 +197,13 @@ public static partial class McpOperatorClientFileEndpoints
         var context = admitted.Context!;
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
+        var client = new ClientKey(tenantId, agentId);
+        var route = http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
+            ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
+                cancellationToken).ConfigureAwait(false)
+            : default;
+        if (route.Response is { } response) return response;
+
         if (await RecordAcceptedAsync(admission, context, cancellationToken).ConfigureAwait(false) is { } rejected)
             return rejected;
         if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, path, cancellationToken).ConfigureAwait(false) is { } beforeDispatch)
@@ -196,8 +213,10 @@ public static partial class McpOperatorClientFileEndpoints
         var completed = false;
         try
         {
-            operation = await sessions.ReadAsync(
-                new ClientKey(tenantId, agentId), path, accessPolicy, cancellationToken).ConfigureAwait(false);
+            operation = await (route.RegistrationId is { } registration
+                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client))
+                    .ReadAsync(client, registration, path, accessPolicy, cancellationToken)
+                : sessions.ReadAsync(client, path, accessPolicy, cancellationToken)).ConfigureAwait(false);
             await using var content = new MemoryStream(MaximumReadBytes);
             await foreach (var chunk in operation.Chunks.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -266,7 +285,7 @@ public static partial class McpOperatorClientFileEndpoints
     {
         var fallback = MinimalContext(tenantId, agentId, "collect", http.TraceIdentifier);
         var admitted = await TryCreateContextAsync(
-            http, environment, presence, admission, tenantId, agentId, "collect", cancellationToken, "preview_collect").ConfigureAwait(false);
+            http, environment, presence, admission, tenantId, agentId, "collect", cancellationToken, "preview_collect", deferGatewayFacts: http.RequestServices.GetService<GatewayCapabilityRouter>() is not null).ConfigureAwait(false);
         if (admitted.Failure is { } failure)
             return failure;
 
@@ -279,12 +298,14 @@ public static partial class McpOperatorClientFileEndpoints
         if (maximumBytes <= 0)
             return Failure("file_write_limit_exceeded", context);
 
+        var route = await ResolveArtifactCollectionRouteAsync(http, context, null, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } routed) return routed;
         try
         {
             var plan = await confirmations.CreatePlanAsync(
-                new McpOperatorConfirmationPlanRequest(context.Decision, ArtifactCollectPayloadHash(request.Path)), cancellationToken).ConfigureAwait(false);
+                new McpOperatorConfirmationPlanRequest(context.Decision, GatewayReviewedPlan.Bind(ArtifactPlanPurpose, ArtifactCollectPayloadHash(request.Path), route.RegistrationId)), cancellationToken).ConfigureAwait(false);
             return Results.Ok(new McpOperatorFileArtifactCollectPreview(
-                plan.PlanToken,
+                GatewayReviewedPlan.Wrap(ArtifactPlanPrefix, plan.PlanToken, route.RegistrationId),
                 plan.IdempotencyKey,
                 plan.ExpiresAtUtc,
                 plan.ConfirmationClass,
@@ -319,7 +340,7 @@ public static partial class McpOperatorClientFileEndpoints
             return GatewayFailure("invalid_file_query", fallback);
 
         var admitted = await TryCreateContextAsync(
-            http, environment, presence, admission, tenantId, agentId, "collect", cancellationToken, "confirm_collect").ConfigureAwait(false);
+            http, environment, presence, admission, tenantId, agentId, "collect", cancellationToken, "confirm_collect", deferGatewayFacts: http.RequestServices.GetService<GatewayCapabilityRouter>() is not null || GatewayReviewedPlan.IsWrapped(ArtifactPlanPrefix, request.PlanToken)).ConfigureAwait(false);
         if (admitted.Failure is { } failure)
             return failure;
 
@@ -332,13 +353,27 @@ public static partial class McpOperatorClientFileEndpoints
         if (maximumBytes <= 0)
             return Failure("file_write_limit_exceeded", context);
 
-        var confirmation = await confirmations.ConfirmAsync(
-            new McpOperatorConfirmationRequest(request.PlanToken, request.IdempotencyKey, ArtifactCollectPayloadHash(request.Path), context.Decision),
-            cancellationToken).ConfigureAwait(false);
+        if (!GatewayReviewedPlan.TryRead(ArtifactPlanPrefix, request.PlanToken, out var planToken, out var registration))
+            return Failure("confirmation_plan_invalid", context);
+        var confirmationRequest = new McpOperatorConfirmationRequest(planToken, request.IdempotencyKey,
+            GatewayReviewedPlan.Bind(ArtifactPlanPurpose, ArtifactCollectPayloadHash(request.Path), registration), context.Decision);
+        GatewayCapabilityLease? owner = null;
+        if (http.RequestServices.GetService<GatewayCapabilityRouter>() is not null || registration is not null)
+        {
+            var replay = await confirmations.ConfirmAsync(confirmationRequest with { ReplayOnly = true }, cancellationToken).ConfigureAwait(false);
+            if (replay.FailureCode is { } replayFailure) return Failure(replayFailure, context);
+            if (replay.IsReplay) return await ReplayArtifactCollectionAsync(replay, artifacts, confirmations, context, cancellationToken).ConfigureAwait(false);
+            if (registration is null || http.RequestServices.GetService<GatewayCapabilityRouter>() is null)
+                return Failure("confirmation_plan_stale", context);
+            var route = await ResolveArtifactCollectionRouteAsync(http, context, registration, cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } routed) return routed;
+            owner = route.Lease;
+        }
+        var confirmation = await confirmations.ConfirmAsync(confirmationRequest, cancellationToken).ConfigureAwait(false);
         if (confirmation.FailureCode is { } confirmationFailure)
             return Failure(confirmationFailure, context);
         if (confirmation.IsReplay)
-            return await ReplayArtifactCollectionAsync(confirmation, artifacts, context, cancellationToken).ConfigureAwait(false);
+            return await ReplayArtifactCollectionAsync(confirmation, artifacts, confirmations, context, cancellationToken).ConfigureAwait(false);
         if (!confirmation.IsNewDispatch || confirmation.IdempotencyId is not { } idempotencyId)
             return Failure("confirmation_plan_invalid", context);
 
@@ -356,6 +391,7 @@ public static partial class McpOperatorClientFileEndpoints
         GatewayFileReadOperation? operation = null;
         var completed = false;
         var operationEnded = false;
+        var persistenceStarted = false;
         try
         {
             var beforeDispatch = await RecheckArtifactCollectionAsync(
@@ -368,14 +404,18 @@ public static partial class McpOperatorClientFileEndpoints
                 return Failure(code, context);
             }
 
-            var metadata = await sessions.StatAsync(new ClientKey(tenantId, agentId), request.Path, accessPolicy, cancellationToken).ConfigureAwait(false);
+            var client = new ClientKey(tenantId, agentId);
+            var bound = owner is null ? null : sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client);
+            var metadata = await (owner is null ? sessions.StatAsync(client, request.Path, accessPolicy, cancellationToken) :
+                bound!.StatAsync(client, owner.RegistrationId, request.Path, accessPolicy, cancellationToken)).ConfigureAwait(false);
             if (metadata.IsDirectory || !TryGetArtifactFileName(metadata.FullPath, out var fileName))
             {
                 await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "source_not_file", cancellationToken).ConfigureAwait(false);
                 return GatewayFailure("source_not_file", context);
             }
 
-            operation = await sessions.ReadAsync(new ClientKey(tenantId, agentId), request.Path, accessPolicy, cancellationToken).ConfigureAwait(false);
+            operation = await (owner is null ? sessions.ReadAsync(client, request.Path, accessPolicy, cancellationToken) :
+                bound!.ReadAsync(client, owner.RegistrationId, request.Path, accessPolicy, cancellationToken)).ConfigureAwait(false);
             await using var content = new MemoryStream(maximumBytes);
             await foreach (var chunk in operation.Chunks.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -417,6 +457,7 @@ public static partial class McpOperatorClientFileEndpoints
 
             var bytes = content.ToArray();
             var now = DateTimeOffset.UtcNow;
+            persistenceStarted = true;
             var artifact = await artifacts.CreateOrGetAsync(new McpOperatorFileArtifactCreateRequest(
                 context.Request,
                 acceptedAudit.AuditId,
@@ -427,27 +468,28 @@ public static partial class McpOperatorClientFileEndpoints
                 bytes,
                 now,
                 now.Add(ArtifactLifetime)), cancellationToken).ConfigureAwait(false);
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, artifact.ArtifactId.ToString("D"), cancellationToken).ConfigureAwait(false);
+            using var receiptBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, artifact.ArtifactId.ToString("D"), receiptBudget.Token).ConfigureAwait(false);
             return Results.Created($"/api/v2/mcp/operator/agents/{tenantId}/{agentId:D}/files/artifacts/{artifact.ArtifactId:D}", ToArtifactMetadata(artifact, replayed: false, context.CorrelationId));
         }
-        catch (AgentFileGatewaySessionUnavailableException)
+        catch (AgentFileGatewaySessionUnavailableException) when (!persistenceStarted)
         {
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "session_unavailable", cancellationToken).ConfigureAwait(false);
             return GatewayFailure("session_unavailable", context);
         }
-        catch (AgentFileGatewayOperationException exception)
+        catch (AgentFileGatewayOperationException exception) when (!persistenceStarted)
         {
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, exception.Code, cancellationToken).ConfigureAwait(false);
             return GatewayFailure(exception.Code, context);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!persistenceStarted)
         {
             if (operation is not null && !operationEnded)
                 await operation.CancelAsync("operator_artifact_collect_cancelled", CancellationToken.None).ConfigureAwait(false);
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "dispatch_cancelled", CancellationToken.None).ConfigureAwait(false);
             throw;
         }
-        catch
+        catch when (!persistenceStarted)
         {
             await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "dispatch_failed", CancellationToken.None).ConfigureAwait(false);
             throw;
@@ -698,6 +740,13 @@ public static partial class McpOperatorClientFileEndpoints
         var context = admitted.Context!;
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
+        var client = new ClientKey(tenantId, agentId);
+        var route = http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
+            ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
+                cancellationToken).ConfigureAwait(false)
+            : default;
+        if (route.Response is { } response) return response;
+
         if (await RecordAcceptedAsync(admission, context, cancellationToken).ConfigureAwait(false) is { } rejected)
             return rejected;
         if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, path, cancellationToken).ConfigureAwait(false) is { } beforeDispatch)
@@ -705,8 +754,10 @@ public static partial class McpOperatorClientFileEndpoints
 
         try
         {
-            var metadata = await sessions.StatAsync(
-                new ClientKey(tenantId, agentId), path, accessPolicy, cancellationToken).ConfigureAwait(false);
+            var metadata = await (route.RegistrationId is { } registration
+                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client))
+                    .StatAsync(client, registration, path, accessPolicy, cancellationToken)
+                : sessions.StatAsync(client, path, accessPolicy, cancellationToken)).ConfigureAwait(false);
             if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, path, cancellationToken).ConfigureAwait(false) is { } afterDispatch)
                 return Failure(afterDispatch, context);
 
@@ -980,26 +1031,12 @@ public static partial class McpOperatorClientFileEndpoints
         if (write.Bytes.Length > WriteLimit(context.Decision, write.MaximumBytes))
             return Failure("file_write_limit_exceeded", context);
 
-        try
-        {
-            var plan = await confirmations.CreatePlanAsync(
-                new McpOperatorConfirmationPlanRequest(context.Decision, WritePayloadHash(write)), cancellationToken).ConfigureAwait(false);
-            return Results.Ok(new McpOperatorFileWritePreview(
-                plan.PlanToken,
-                plan.IdempotencyKey,
-                plan.ExpiresAtUtc,
-                plan.ConfirmationClass,
-                tenantId,
-                agentId,
-                write.Path,
-                write.Bytes.Length,
-                Convert.ToHexString(SHA256.HashData(write.Bytes)).ToLowerInvariant(),
-                context.CorrelationId));
-        }
-        catch (ArgumentException)
-        {
-            return Failure("confirmation_plan_invalid", context);
-        }
+        var review = await CreateFileMutationPlanAsync(http, context, confirmations, WritePayloadHash(write), cancellationToken).ConfigureAwait(false);
+        if (review.Response is { } response) return response;
+        var plan = review.Plan!;
+        return Results.Ok(new McpOperatorFileWritePreview(
+            plan.PlanToken, plan.IdempotencyKey, plan.ExpiresAtUtc, plan.ConfirmationClass, tenantId, agentId,
+            write.Path, write.Bytes.Length, Convert.ToHexString(SHA256.HashData(write.Bytes)).ToLowerInvariant(), context.CorrelationId));
     }
 
     private static async Task<IResult> RelocationPreviewAsync(
@@ -1022,26 +1059,13 @@ public static partial class McpOperatorClientFileEndpoints
         if (!TryCreateRelocationPolicy(context.Decision, relocation, out _))
             return Failure("file_path_not_allowed", context);
 
-        try
-        {
-            var plan = await confirmations.CreatePlanAsync(
-                new McpOperatorConfirmationPlanRequest(context.Decision, RelocationPayloadHash(relocation)), cancellationToken).ConfigureAwait(false);
-            return Results.Ok(new McpOperatorFileRelocationPreview(
-                plan.PlanToken,
-                plan.IdempotencyKey,
-                plan.ExpiresAtUtc,
-                plan.ConfirmationClass,
-                tenantId,
-                agentId,
-                relocation.SourcePath,
-                relocation.DestinationPath,
-                RelocationPayloadHash(relocation),
-                context.CorrelationId));
-        }
-        catch (ArgumentException)
-        {
-            return Failure("confirmation_plan_invalid", context);
-        }
+        var payloadHash = RelocationPayloadHash(relocation);
+        var review = await CreateFileMutationPlanAsync(http, context, confirmations, payloadHash, cancellationToken).ConfigureAwait(false);
+        if (review.Response is { } response) return response;
+        var plan = review.Plan!;
+        return Results.Ok(new McpOperatorFileRelocationPreview(
+            plan.PlanToken, plan.IdempotencyKey, plan.ExpiresAtUtc, plan.ConfirmationClass, tenantId, agentId,
+            relocation.SourcePath, relocation.DestinationPath, payloadHash, context.CorrelationId));
     }
 
     private static async Task<IResult> WriteConfirmAsync(
@@ -1059,7 +1083,8 @@ public static partial class McpOperatorClientFileEndpoints
         CancellationToken cancellationToken)
     {
         var admitted = await TryCreateContextAsync(
-            http, environment, presence, admission, tenantId, agentId, write.Operation, cancellationToken, $"confirm_{write.Operation}").ConfigureAwait(false);
+            http, environment, presence, admission, tenantId, agentId, write.Operation, cancellationToken,
+            $"confirm_{write.Operation}", deferGatewayFacts: NeedsFileOwner(http, planToken)).ConfigureAwait(false);
         if (admitted.Failure is { } failure)
             return failure;
 
@@ -1069,78 +1094,31 @@ public static partial class McpOperatorClientFileEndpoints
         if (write.Bytes.Length > WriteLimit(context.Decision, write.MaximumBytes))
             return Failure("file_write_limit_exceeded", context);
 
-        var confirmation = await confirmations.ConfirmAsync(
-            new McpOperatorConfirmationRequest(planToken, idempotencyKey, WritePayloadHash(write), context.Decision),
-            cancellationToken).ConfigureAwait(false);
-        if (confirmation.FailureCode is { } confirmationFailure)
-            return Failure(confirmationFailure, context);
-        if (confirmation.IsReplay)
-            return ReplayFileWrite(confirmation, context, write);
-        if (!confirmation.IsNewDispatch || confirmation.IdempotencyId is not { } idempotencyId)
-            return Failure("confirmation_plan_invalid", context);
+        var reviewed = await ConfirmFileMutationPlanAsync(http, context, confirmations, planToken, idempotencyKey,
+            WritePayloadHash(write), replay => ReplayFileWrite(replay, context, write), cancellationToken).ConfigureAwait(false);
+        if (reviewed.Response is { } response) return response;
 
-        try
-        {
-            await RecordFileAcceptedAuditAsync(admission, context, cancellationToken).ConfigureAwait(false);
-        }
-        catch (McpOperatorAdmissionRejectedException rejection)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, rejection.FailureCode, cancellationToken).ConfigureAwait(false);
-            return Failure(rejection.FailureCode, context);
-        }
-
-        try
-        {
-            if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, write.Path, cancellationToken, isWrite: true).ConfigureAwait(false) is { } beforeDispatch)
+        var client = new ClientKey(tenantId, agentId);
+        using var content = new MemoryStream(write.Bytes, writable: false);
+        return await ExecuteFileMutationAsync(http, context, admission, confirmations, reviewed,
+            token => RecheckAdmissionAsync(admission, presence, client, context, write.Path, token, isWrite: true),
+            token => write.Operation switch
             {
-                await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, beforeDispatch, cancellationToken).ConfigureAwait(false);
-                return Failure(beforeDispatch, context);
-            }
-
-            if (string.Equals(write.Operation, "create_directory", StringComparison.Ordinal))
+                "create_directory" => sessions.CreateDirectoryAsync(client, write.Path, accessPolicy, token),
+                "delete" => sessions.DeleteAsync(client, write.Path, accessPolicy, token),
+                _ => sessions.WriteAsync(client, write.Path, content, accessPolicy, token)
+            },
+            (bound, registration, token) => write.Operation switch
             {
-                await sessions.CreateDirectoryAsync(new ClientKey(tenantId, agentId), write.Path, accessPolicy, cancellationToken).ConfigureAwait(false);
-            }
-            else if (string.Equals(write.Operation, "delete", StringComparison.Ordinal))
+                "create_directory" => bound.CreateDirectoryAsync(client, registration, write.Path, accessPolicy, token),
+                "delete" => bound.DeleteAsync(client, registration, write.Path, accessPolicy, token),
+                _ => bound.WriteAsync(client, registration, write.Path, content, accessPolicy, token)
+            },
+            () =>
             {
-                await sessions.DeleteAsync(new ClientKey(tenantId, agentId), write.Path, accessPolicy, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await using var content = new MemoryStream(write.Bytes, writable: false);
-                await sessions.WriteAsync(new ClientKey(tenantId, agentId), write.Path, content, accessPolicy, cancellationToken).ConfigureAwait(false);
-            }
-            if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, write.Path, cancellationToken, isWrite: true).ConfigureAwait(false) is { } afterDispatch)
-            {
-                var completedAfterRevocation = ToFileWriteResult(tenantId, agentId, write, replayed: false, context.CorrelationId);
-                await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, WriteResultReference(write, completedAfterRevocation), cancellationToken).ConfigureAwait(false);
-                return Failure(afterDispatch, context);
-            }
-
-            var response = ToFileWriteResult(tenantId, agentId, write, replayed: false, context.CorrelationId);
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, WriteResultReference(write, response), cancellationToken).ConfigureAwait(false);
-            return Results.Ok(response);
-        }
-        catch (AgentFileGatewaySessionUnavailableException)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "session_unavailable", cancellationToken).ConfigureAwait(false);
-            return GatewayFailure("session_unavailable", context);
-        }
-        catch (AgentFileGatewayOperationException exception)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, exception.Code, cancellationToken).ConfigureAwait(false);
-            return GatewayFailure(exception.Code, context);
-        }
-        catch (OperationCanceledException)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "dispatch_cancelled", CancellationToken.None).ConfigureAwait(false);
-            throw;
-        }
-        catch
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "dispatch_failed", CancellationToken.None).ConfigureAwait(false);
-            throw;
-        }
+                var result = ToFileWriteResult(tenantId, agentId, write, replayed: false, context.CorrelationId);
+                return (Results.Ok(result), WriteResultReference(write, result));
+            }, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<IResult> RelocationConfirmAsync(
@@ -1162,7 +1140,8 @@ public static partial class McpOperatorClientFileEndpoints
             return GatewayFailure("invalid_file_query", fallback);
 
         var admitted = await TryCreateContextAsync(
-            http, environment, presence, admission, tenantId, agentId, relocation.Operation, cancellationToken, $"confirm_{relocation.Operation}").ConfigureAwait(false);
+            http, environment, presence, admission, tenantId, agentId, relocation.Operation, cancellationToken,
+            $"confirm_{relocation.Operation}", deferGatewayFacts: NeedsFileOwner(http, planToken)).ConfigureAwait(false);
         if (admitted.Failure is { } failure)
             return failure;
 
@@ -1170,84 +1149,46 @@ public static partial class McpOperatorClientFileEndpoints
         if (!TryCreateRelocationPolicy(context.Decision, relocation, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
 
-        var confirmation = await confirmations.ConfirmAsync(
-            new McpOperatorConfirmationRequest(planToken, idempotencyKey, RelocationPayloadHash(relocation), context.Decision),
-            cancellationToken).ConfigureAwait(false);
-        if (confirmation.FailureCode is { } confirmationFailure)
-            return Failure(confirmationFailure, context);
-        if (confirmation.IsReplay)
-            return ReplayRelocation(confirmation, context, relocation);
-        if (!confirmation.IsNewDispatch || confirmation.IdempotencyId is not { } idempotencyId)
-            return Failure("confirmation_plan_invalid", context);
+        var reviewed = await ConfirmFileMutationPlanAsync(http, context, confirmations, planToken, idempotencyKey,
+            RelocationPayloadHash(relocation), replay => ReplayRelocation(replay, context, relocation), cancellationToken).ConfigureAwait(false);
+        if (reviewed.Response is { } response) return response;
 
-        try
-        {
-            await RecordFileAcceptedAuditAsync(admission, context, cancellationToken).ConfigureAwait(false);
-        }
-        catch (McpOperatorAdmissionRejectedException rejection)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, rejection.FailureCode, cancellationToken).ConfigureAwait(false);
-            return Failure(rejection.FailureCode, context);
-        }
-
-        try
-        {
-            if (await RecheckRelocationAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, relocation, cancellationToken).ConfigureAwait(false) is { } beforeDispatch)
+        var client = new ClientKey(tenantId, agentId);
+        var copy = relocation.Operation == "copy";
+        return await ExecuteFileMutationAsync(http, context, admission, confirmations, reviewed,
+            token => RecheckRelocationAdmissionAsync(admission, presence, client, context, relocation, token),
+            token => copy
+                ? sessions.CopyAsync(client, relocation.SourcePath, relocation.DestinationPath, accessPolicy, token)
+                : sessions.MoveAsync(client, relocation.SourcePath, relocation.DestinationPath, accessPolicy, token),
+            (bound, registration, token) => copy
+                ? bound.CopyAsync(client, registration, relocation.SourcePath, relocation.DestinationPath, accessPolicy, token)
+                : bound.MoveAsync(client, registration, relocation.SourcePath, relocation.DestinationPath, accessPolicy, token),
+            () =>
             {
-                await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, beforeDispatch, cancellationToken).ConfigureAwait(false);
-                return Failure(beforeDispatch, context);
-            }
-
-            if (string.Equals(relocation.Operation, "copy", StringComparison.Ordinal))
-            {
-                await sessions.CopyAsync(new ClientKey(tenantId, agentId), relocation.SourcePath, relocation.DestinationPath, accessPolicy, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await sessions.MoveAsync(new ClientKey(tenantId, agentId), relocation.SourcePath, relocation.DestinationPath, accessPolicy, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (await RecheckRelocationAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, relocation, cancellationToken).ConfigureAwait(false) is { } afterDispatch)
-            {
-                var completedAfterRevocation = ToRelocationResult(tenantId, agentId, relocation, replayed: false, context.CorrelationId);
-                await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, RelocationResultReference(relocation, completedAfterRevocation), cancellationToken).ConfigureAwait(false);
-                return Failure(afterDispatch, context);
-            }
-
-            var response = ToRelocationResult(tenantId, agentId, relocation, replayed: false, context.CorrelationId);
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Succeeded, RelocationResultReference(relocation, response), cancellationToken).ConfigureAwait(false);
-            return Results.Ok(response);
-        }
-        catch (AgentFileGatewaySessionUnavailableException)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "session_unavailable", cancellationToken).ConfigureAwait(false);
-            return GatewayFailure("session_unavailable", context);
-        }
-        catch (AgentFileGatewayOperationException exception)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, exception.Code, cancellationToken).ConfigureAwait(false);
-            return GatewayFailure(exception.Code, context);
-        }
-        catch (OperationCanceledException)
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "dispatch_cancelled", CancellationToken.None).ConfigureAwait(false);
-            throw;
-        }
-        catch
-        {
-            await confirmations.CompleteAsync(idempotencyId, McpOperatorIdempotencyOutcome.Failed, "dispatch_failed", CancellationToken.None).ConfigureAwait(false);
-            throw;
-        }
+                var result = ToRelocationResult(tenantId, agentId, relocation, replayed: false, context.CorrelationId);
+                return (Results.Ok(result), RelocationResultReference(relocation, result));
+            }, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<IResult> ReplayArtifactCollectionAsync(
         McpOperatorConfirmationAdmission confirmation,
         IMcpOperatorFileArtifactStore artifacts,
+        IMcpOperatorConfirmationService confirmations,
         McpOperatorFileRouteContext context,
         CancellationToken cancellationToken)
     {
         if (confirmation.Outcome == McpOperatorIdempotencyOutcome.Pending)
-            return Failure("idempotency_pending", context);
+        {
+            if (confirmation.IdempotencyId is not { } id) return Failure("idempotency_pending", context);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(TimeSpan.FromSeconds(5));
+            var persisted = await artifacts.FindOwnedByIdempotencyAsync(id, context.TenantId, context.AgentId,
+                context.Request.Principal, context.Request.McpResource!, context.Request.McpInstance!, budget.Token).ConfigureAwait(false);
+            if (persisted is null) return Failure("idempotency_pending", context);
+            if (!HasCurrentArtifactReadRoots(context.Decision, persisted)) return Failure("idempotency_replay_unavailable", context);
+            await confirmations.CompleteAsync(id, McpOperatorIdempotencyOutcome.Succeeded, persisted.ArtifactId.ToString("D"), budget.Token).ConfigureAwait(false);
+            return Results.Ok(ToArtifactMetadata(persisted, replayed: true, context.CorrelationId));
+        }
         if (confirmation.Outcome != McpOperatorIdempotencyOutcome.Succeeded ||
             !TryReadArtifactReference(confirmation.ResultReference, out var artifactId))
         {
@@ -1504,7 +1445,8 @@ public static partial class McpOperatorClientFileEndpoints
         Guid agentId,
         string operation,
         CancellationToken cancellationToken,
-        string? delegatedOperation = null)
+        string? delegatedOperation = null,
+        bool deferGatewayFacts = false)
     {
         var fallback = MinimalContext(tenantId, agentId, operation, http.TraceIdentifier);
         var operatorEnvironment = environment.IsDevelopment()
@@ -1527,7 +1469,8 @@ public static partial class McpOperatorClientFileEndpoints
         if (resolved.Actor is not { } actor)
             return Rejected(resolved.FailureCode ?? "delegated_identity_invalid", fallback);
 
-        var target = await presence.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false);
+        var target = deferGatewayFacts ? null :
+            await presence.GetSnapshotAsync(new ClientKey(tenantId, agentId), cancellationToken).ConfigureAwait(false);
         var request = new McpOperatorRouteAccessRequest(
             operatorEnvironment.Value,
             new McpOperatorPrincipal(
@@ -1547,8 +1490,8 @@ public static partial class McpOperatorClientFileEndpoints
             new HashSet<string>([McpOperationAccessScopeNames.Canonical(access.RequiredScope)], StringComparer.Ordinal),
             actor.CorrelationId,
             actor.RequestId,
-            target.Status == ClientPresenceStatus.Online,
-            CapabilityAvailable: target.Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase));
+            deferGatewayFacts || target?.Status == ClientPresenceStatus.Online,
+            CapabilityAvailable: deferGatewayFacts || target?.Capabilities.Contains("file-gateway", StringComparer.OrdinalIgnoreCase) == true);
         var evaluated = await admission.EvaluateAsync(request, cancellationToken).ConfigureAwait(false);
         var failureContext = new McpOperatorFileRouteContext(request, evaluated.Decision, McpOperationAccessScopeNames.Canonical(access.RequiredScope))
         {
@@ -1776,11 +1719,7 @@ public static partial class McpOperatorClientFileEndpoints
     }
 
     private static bool HasPlanCredentials(string? planToken, string? idempotencyKey) =>
-        IsOpaqueCredential(planToken) && IsOpaqueCredential(idempotencyKey);
-
-    private static bool IsOpaqueCredential(string? value) =>
-        value is { Length: >= 32 and <= 128 } && value.All(character =>
-            char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+        GatewayReviewedPlan.IsOpaqueCredential(planToken) && GatewayReviewedPlan.IsOpaqueCredential(idempotencyKey);
 
     private static IResult ReplayFileWrite(
         McpOperatorConfirmationAdmission confirmation,
@@ -1789,6 +1728,8 @@ public static partial class McpOperatorClientFileEndpoints
     {
         if (confirmation.Outcome == McpOperatorIdempotencyOutcome.Pending)
             return Failure("idempotency_pending", context);
+        if (confirmation.Outcome == McpOperatorIdempotencyOutcome.Unknown)
+            return GatewayFailure(OutcomeUnknown, context);
         if (confirmation.Outcome != McpOperatorIdempotencyOutcome.Succeeded ||
             !TryReadFileWriteReceipt(confirmation.ResultReference, out var receipt) ||
             !string.Equals(receipt.Operation, write.Operation, StringComparison.Ordinal) ||
@@ -1816,6 +1757,8 @@ public static partial class McpOperatorClientFileEndpoints
     {
         if (confirmation.Outcome == McpOperatorIdempotencyOutcome.Pending)
             return Failure("idempotency_pending", context);
+        if (confirmation.Outcome == McpOperatorIdempotencyOutcome.Unknown)
+            return GatewayFailure(OutcomeUnknown, context);
         if (confirmation.Outcome != McpOperatorIdempotencyOutcome.Succeeded ||
             !TryReadRelocationReceipt(confirmation.ResultReference, out var receipt) ||
             !string.Equals(receipt.Operation, relocation.Operation, StringComparison.Ordinal) ||
@@ -2010,6 +1953,13 @@ public static partial class McpOperatorClientFileEndpoints
     {
         "session_unavailable" => Failure("target_offline", context),
         "capability_unavailable" => Failure("capability_unavailable", context),
+        OutcomeUnknown => Results.Problem(statusCode: StatusCodes.Status409Conflict,
+            title: "The gateway did not confirm the file mutation outcome.",
+            detail: "Check the affected paths before requesting a new change.",
+            extensions: new Dictionary<string, object?> { ["code"] = code, ["correlationId"] = context.CorrelationId }),
+        "file_gateway_backpressured" => Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "The gateway queue was full before the file request could be sent.",
+            extensions: new Dictionary<string, object?> { ["code"] = code, ["correlationId"] = context.CorrelationId }),
         "access_denied" or "protected_path" or "file_roots_not_configured" or "file_path_outside_roots" => Failure("file_access_denied", context),
         "file_too_large" or "artifact_too_large" or "file_listing_too_large" => Results.Problem(
             statusCode: StatusCodes.Status413PayloadTooLarge,

@@ -57,10 +57,12 @@ public sealed class McpOperatorClientObservabilityService(IServiceProvider servi
         return boundedWindow is >= 1 and <= 15 && boundedLimit is >= 1 and <= 20;
     }
 
-    public McpOperatorObservabilityResult<IReadOnlyList<GatewayLogSourceDescriptorDto>> GetSources(ClientKey client)
+    public McpOperatorObservabilityResult<IReadOnlyList<GatewayLogSourceDescriptorDto>> GetSources(ClientKey client, Guid? registrationId = null)
     {
         var sessions = _services.GetRequiredService<IAgentLogGatewaySessionRegistry>();
-        var sources = sessions.GetSources(client);
+        var sources = registrationId is { } registration
+            ? (sessions as IAgentLogRegistrationBoundReads)?.GetSources(client, registration) ?? []
+            : sessions.GetSources(client);
         return sources.Count == 0
             ? Failure<IReadOnlyList<GatewayLogSourceDescriptorDto>>("log_sources_unavailable")
             : Success<IReadOnlyList<GatewayLogSourceDescriptorDto>>(sources);

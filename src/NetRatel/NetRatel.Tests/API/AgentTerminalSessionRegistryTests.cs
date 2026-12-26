@@ -495,6 +495,84 @@ public sealed class AgentTerminalSessionRegistryTests
         downgraded.Reader.TryRead(out _).Should().BeFalse("a downgraded client cannot safely receive a duplicate close decision");
     }
 
+
+    [Fact]
+    public async Task SessionActionsRequireTheExactRegistrationAndAnAnnouncedSession()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentTerminalSessionRegistry(TimeProvider.System, new ThrowingRealtimeFanoutSink());
+        var bound = (IAgentTerminalRegistrationBoundSessionRegistry)registry;
+        using var first = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var session = await registry.OpenAsync(client, "bash", null, 100, 30, ct);
+        first.MarkWritten(await first.Reader.ReadAsync(ct));
+        var announcement = new TerminalSessionOpened { SessionId = session.SessionId, Generation = session.Generation };
+        Assert.True(registry.TryReceiveOpened(client, announcement));
+
+        using var replacement = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        Task Send(Guid registration, ulong generation) => bound.OnRegistration(client, registration, session.SessionId, generation,
+            () => registry.SendInputAsync(session.SessionId, session.Generation, "fixture input"u8.ToArray(), ct));
+
+        Assert.Equal("capability_unavailable", (await Assert.ThrowsAsync<TerminalGatewayActionException>(
+            () => Send(first.RegistrationId, session.Generation))).Code);
+        Assert.Equal("capability_unavailable", (await Assert.ThrowsAsync<TerminalGatewayActionException>(
+            () => Send(replacement.RegistrationId, session.Generation))).Code);
+        Assert.False(replacement.Reader.TryRead(out _));
+
+        Assert.True(registry.TryReceiveOpened(client, announcement));
+        Assert.Equal("capability_unavailable", (await Assert.ThrowsAsync<TerminalGatewayActionException>(
+            () => Send(replacement.RegistrationId, session.Generation + 1))).Code);
+        Assert.False(replacement.Reader.TryRead(out _));
+        await Send(replacement.RegistrationId, session.Generation);
+        var frame = await replacement.Reader.ReadAsync(ct);
+        Assert.Equal(GatewayTerminalFrame.PayloadOneofCase.Input, frame.PayloadCase);
+        Assert.Equal(session.SessionId, frame.Input.SessionId);
+        Assert.Equal(session.Generation, frame.Input.Generation);
+        Assert.Equal("fixture input", frame.Input.Content.ToStringUtf8());
+    }
+
+    [Fact]
+    public async Task ReviewedOpenRejectsReplacedRegistrationBeforeAnyStart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentTerminalSessionRegistry(TimeProvider.System, new ThrowingRealtimeFanoutSink());
+        using var reviewed = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        using var replacement = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var bound = (IAgentTerminalRegistrationBoundLeaseRegistry)registry;
+
+        var result = await Assert.ThrowsAsync<TerminalGatewayActionException>(() =>
+            bound.OpenOnRegistrationAsync(client, reviewed.RegistrationId, Guid.NewGuid().ToString("N"), 1, "bash", null, 100, 30, ct));
+
+        Assert.Equal("confirmation_plan_stale", result.Code);
+        Assert.False(replacement.Reader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task ReviewedOpeningQueuesCleanupAndNeverReplaysStartOnReplacement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentTerminalSessionRegistry(TimeProvider.System, new ThrowingRealtimeFanoutSink());
+        using var reviewed = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var bound = (IAgentTerminalRegistrationBoundLeaseRegistry)registry;
+        var opening = await bound.OpenOnRegistrationAsync(client, reviewed.RegistrationId, Guid.NewGuid().ToString("N"),
+            1, "bash", null, 100, 30, ct);
+        var start = await reviewed.Reader.ReadAsync(ct);
+        Assert.Equal(GatewayTerminalFrame.PayloadOneofCase.Start, start.PayloadCase);
+        reviewed.MarkWritten(start);
+
+        using var replacement = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var cleanup = await replacement.Reader.ReadAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal(GatewayTerminalFrame.PayloadOneofCase.Close, cleanup.PayloadCase);
+        Assert.Equal(opening.SessionId, cleanup.Close.SessionId);
+        Assert.Equal(opening.Generation, cleanup.Close.Generation);
+        Assert.False(replacement.Reader.TryRead(out _));
+    }
+
     [Fact]
     public async Task SamePresenceFence_ReplaysTheExactOpeningStartAfterTransportLoss()
     {

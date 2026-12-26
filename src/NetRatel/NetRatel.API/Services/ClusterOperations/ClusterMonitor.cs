@@ -30,12 +30,28 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<int, ReplicaPoint[]> _history = new();
     private ClusterSnapshot? _current;
+    private bool _localPulseExchanged;
     private PipelineCounters? _previous;
     private long _sequence;
     private int _streams;
     private DatabaseSample? _database;
     private DateTimeOffset _nextInspection;
     private int? _shards;
+
+    internal bool IsIngressReady()
+    {
+        lock (_gate)
+        {
+            return IsIngressReady(_current, time.GetUtcNow(), _localPulseExchanged);
+        }
+    }
+
+    internal static bool IsIngressReady(ClusterSnapshot? snapshot, DateTimeOffset now, bool localPulseExchanged)
+    {
+        if (snapshot is null || !localPulseExchanged) return false;
+        var local = snapshot.Replicas.FirstOrDefault(replica => replica.Id == snapshot.Observer);
+        return local is { Ready: true, DatabaseConnected: true } && local.Fresh(now);
+    }
 
     internal ClusterSnapshot? Read(int minutes, bool history)
     {
@@ -87,7 +103,11 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
         {
             try { await CollectAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception e) { logger.LogWarning("Cluster observation unavailable ({Failure})", e.GetType().Name); }
+            catch (Exception e)
+            {
+                lock (_gate) _localPulseExchanged = false;
+                logger.LogWarning("Cluster observation unavailable ({Failure})", e.GetType().Name);
+            }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
@@ -154,6 +174,7 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
             relay == null ? "Disabled" : now.ToUnixTimeSeconds() - relay.LastSuccess <= 60 ? "Forwarded recently" : "Configured",
             relay?.Failures, 0, 0, 0, null, 0, 0, null, 0, 0, null, null, null, null, null, null, null, null, work));
         ReplicaSample[] replicas;
+        var localPulseExchanged = false;
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         try
@@ -164,6 +185,7 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
             local = local with { DatabaseConnected = true, DbMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds };
             var deployment = Identity($"{_options.ActorSystemName}:{_options.Cluster.IsClustered}") + "/";
             replicas = await ClusterStore.ExchangeAsync(db, deployment, local, token);
+            localPulseExchanged = true;
             if (now >= _nextInspection)
             {
                 _nextInspection = now.AddSeconds(40);
@@ -189,10 +211,10 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
         var target = config["ClusterOperations:DesiredVersion"];
         Publish(new(++_sequence, now, _options.ActorSystemName, _options.Cluster.IsClustered, desired is > 0 ? desired : null,
             target is { Length: > 0 and <= 64 } && target.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-') ? target : null,
-            id, members, replicas, _database, []));
+            id, members, replicas, _database, []), localPulseExchanged);
     }
 
-    internal void Publish(ClusterSnapshot sample)
+    internal void Publish(ClusterSnapshot sample, bool localPulseExchanged = false)
     {
         lock (_gate)
         {
@@ -227,6 +249,7 @@ internal sealed class ClusterMonitor(IServiceScopeFactory scopes, IServiceProvid
             while (_minutes.Count > 100000 || _minutes.TryPeek(out var oldest) && oldest.At < now.AddDays(-1)) _minutes.Dequeue();
             _history.Clear();
             _current = sample with { Events = _events.Reverse().Take(32).ToArray() };
+            _localPulseExchanged = localPulseExchanged;
             _changed.TrySetResult();
             _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }

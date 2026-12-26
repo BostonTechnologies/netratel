@@ -81,13 +81,13 @@ public sealed class ClientUpdateActivityBroker
 
 public sealed class ClientUpdateActivityListener(
     IConfiguration configuration, ClientUpdateActivityBroker broker,
-    ILogger<ClientUpdateActivityListener> logger) : BackgroundService
+    ILogger<ClientUpdateActivityListener> logger, NetRatelDatabaseConfiguration? startupDatabase = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var connectionString = configuration.GetConnectionString("NetRatelDb") ?? configuration.GetConnectionString("Default");
-        if (string.IsNullOrWhiteSpace(connectionString)) return;
-        var listenerConnectionString = new NpgsqlConnectionStringBuilder(connectionString) { KeepAlive = 15 }.ConnectionString;
+        var listenerConnectionString = NetRatelDatabaseConfigurationResolver.ResolveListenerConnectionString(
+            configuration, useListenerKeepAlive: true, startupDatabase: startupDatabase);
+        if (listenerConnectionString is null) return;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -100,7 +100,10 @@ public sealed class ClientUpdateActivityListener(
                         var notification = JsonSerializer.Deserialize<ClientUpdateActivityNotification>(message.Payload);
                         if (notification is not null) broker.Publish(notification);
                     }
-                    catch (JsonException) { /* Unrecognized notification is not a history row. */ }
+                    catch (JsonException)
+                    {
+                        logger.LogDebug("Ignored a malformed client update activity notification.");
+                    }
                 };
                 await connection.OpenAsync(stoppingToken).ConfigureAwait(false);
                 await using (var command = new NpgsqlCommand("LISTEN " + ClientUpdateActivityNotifications.ChannelName, connection))

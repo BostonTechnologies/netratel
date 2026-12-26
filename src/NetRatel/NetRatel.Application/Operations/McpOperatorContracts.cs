@@ -548,7 +548,8 @@ public enum McpOperatorIdempotencyOutcome : short
 {
     Pending = 1,
     Succeeded = 2,
-    Failed = 3
+    Failed = 3,
+    Unknown = 4
 }
 
 /// <summary>
@@ -696,6 +697,9 @@ public sealed record McpOperatorFileArtifactCreateRequest(
 /// </summary>
 public interface IMcpOperatorFileArtifactStore
 {
+    Task<McpOperatorFileArtifact?> FindOwnedByIdempotencyAsync(Guid idempotencyId, int tenantId, Guid agentId,
+        McpOperatorPrincipal principal, string mcpResource, string mcpInstance, CancellationToken cancellationToken);
+
     Task<McpOperatorFileArtifact> CreateOrGetAsync(
         McpOperatorFileArtifactCreateRequest request,
         CancellationToken cancellationToken);
@@ -875,7 +879,10 @@ public sealed record McpOperatorTerminalActionAdmissionRequest(
     string Operation,
     string DelegationRequestId,
     string PayloadHash,
-    DateTimeOffset OccurredAtUtc);
+    DateTimeOffset OccurredAtUtc)
+{
+    public bool ReplayOnly { get; init; }
+}
 
 /// <summary>
 /// Durable terminal-control idempotency result. Only a newly admitted action

@@ -22,13 +22,16 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var client = new ClientKey(tenantId, agentId);
-            var interactive = IsInteractiveFileAccount(http);
-            var stat = await (interactive
-                ? sessions.StatAsync(client, path, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.StatAsync(client, path, cancellationToken));
+            var route = await ResolveFileReadAsync(http, client, cancellationToken).ConfigureAwait(false);
+            if (route.Response is { } forwarded) { await forwarded.ExecuteAsync(http).ConfigureAwait(false); return; }
+            var policy = IsInteractiveFileAccount(http) ? GatewayFileAccessPolicy.Interactive : null;
+            var stat = await (route.RegistrationId is { } registration
+                ? BoundReads(sessions, client).StatAsync(client, registration, path, policy, cancellationToken)
+                : policy is not null ? sessions.StatAsync(client, path, policy, cancellationToken)
+                    : sessions.StatAsync(client, path, cancellationToken)).ConfigureAwait(false);
             if (stat.IsDirectory) { await FileProblem("not_a_file").ExecuteAsync(http); return; }
             if (stat.ObservedVersion != expectedVersion) { await FileProblem("file_changed").ExecuteAsync(http); return; }
-            var supportsRange = sessions.GetAvailability(client)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true;
+            var supportsRange = ReadAvailability(sessions, client, route.RegistrationId)?.NegotiatedCapabilities.Contains("file-read-range-v1") == true;
             if (!supportsRange) { await FileProblem("capability_unavailable").ExecuteAsync(http); return; }
             // Only a weak metadata validator is available. If-Range cannot match
             // it; ignore Range and return the complete current representation.
@@ -51,9 +54,11 @@ public static partial class AgentFileGatewayEndpoints
                 http.Response.ContentLength = stat.SizeBytes;
                 return;
             }
-            operation = await (interactive
-                ? sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, cancellationToken));
+            operation = await (route.RegistrationId is { } rangeRegistration
+                ? BoundReads(sessions, client).ReadRangeAsync(client, rangeRegistration, path, range.Offset, range.Length,
+                    expectedVersion, policy, cancellationToken)
+                : policy is not null ? sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, policy, cancellationToken)
+                    : sessions.ReadRangeAsync(client, path, range.Offset, range.Length, expectedVersion, cancellationToken)).ConfigureAwait(false);
             await using var chunks = operation.Chunks.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
             // Await the first native result before committing HTTP headers, so
             // denied/missing/changed reads cannot masquerade as empty files.
@@ -98,26 +103,34 @@ public static partial class AgentFileGatewayEndpoints
         if (authorization is { } rejection) return rejection;
         if (replace && !await HasTargetPermissionAsync(tenantId, agentId, NetRatelPermissions.FileDelete, http, services, cancellationToken)) return FileProblem("file_permission_denied");
         if (!RemoteFilePath.TryNormalizeDirectory(path, out path) || RemoteFilePath.IsRoot(path) ||
-            (replace && string.IsNullOrEmpty(expectedVersion))) return FileProblem("invalid_dispatch");
-        const long maximumUploadBytes = 16L * 1024 * 1024 * 1024;
-        if (http.Request.ContentLength > maximumUploadBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            (replace && string.IsNullOrEmpty(expectedVersion)) || expectedVersion is { Length: > 256 }) return FileProblem("invalid_dispatch");
+        if (http.Request.ContentLength > MaximumUploadBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
         // Override only this bounded streaming route. Other API requests keep
         // their existing host limit; gRPC/SignalR frame limits are unchanged.
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
-            size.MaxRequestBodySize = maximumUploadBytes;
+            size.MaxRequestBodySize = MaximumUploadBytes;
+
+        var target = new ClientKey(tenantId, agentId);
+        var route = await ResolveFileMutationAsync(http, target, cancellationToken).ConfigureAwait(false);
+        if (route.Response is { } response) return response;
         try
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
-            var target = new ClientKey(tenantId, agentId);
-            await (IsInteractiveFileAccount(http)
-                ? sessions.WriteConditionalAsync(target, path, http.Request.Body, !replace, expectedVersion ?? string.Empty, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.WriteConditionalAsync(target, path, http.Request.Body, !replace, expectedVersion ?? string.Empty, cancellationToken));
+            var policy = IsInteractiveFileAccount(http) ? GatewayFileAccessPolicy.Interactive : null;
+            var expected = expectedVersion ?? string.Empty;
+            if (route.Lease is { } owner)
+                await DispatchOnFileOwnerAsync(http, owner, sessions, (bound, registration, token) => bound.WriteConditionalAsync(
+                    target, registration, path, http.Request.Body, !replace, expected, policy, token), cancellationToken).ConfigureAwait(false);
+            else
+                await (policy is not null
+                    ? sessions.WriteConditionalAsync(target, path, http.Request.Body, !replace, expected, policy, cancellationToken)
+                    : sessions.WriteConditionalAsync(target, path, http.Request.Body, !replace, expected, cancellationToken)).ConfigureAwait(false);
             return Results.Ok(new GatewayFileSystemWriteResponse(tenantId, agentId, path, Authority));
         }
         catch (AgentFileGatewayOperationException exception) { return FileProblem(exception.Code); }
         catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
         { return Results.StatusCode(StatusCodes.Status413PayloadTooLarge); }
         catch (Exception exception) when (exception is AgentFileGatewaySessionUnavailableException or OperationCanceledException)
-        { return Results.Problem(statusCode: 409, detail: "Upload outcome unknown. Refresh before trying again.", extensions: new Dictionary<string, object?> { ["code"] = "outcome_unknown" }); }
+        { return FileProblem(route.Lease is null ? OutcomeUnknown : "session_unavailable"); }
     }
 }

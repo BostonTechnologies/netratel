@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -15,6 +17,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -31,6 +34,7 @@ using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Contracts.Terminals;
 using NetRatel.Shared.Operations;
 using Xunit;
+using Yarp.ReverseProxy.Forwarder;
 
 namespace NetRatel.Tests.API;
 
@@ -72,6 +76,217 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
         body.RootElement.GetProperty("hasMore").GetBoolean().Should().BeTrue();
         registry.ReplayCalls.Should().ContainSingle().Which.Should().Be((sessionId, 1UL, ulong.MaxValue - 1, 2, 16 * 1024, TimeSpan.FromSeconds(1)));
         admission.Recorded.Should().ContainSingle().Which.Operation.Should().Be("netratel_terminal/stream_window");
+    }
+
+
+    [Fact]
+    public async Task ReviewedPreviewSurvivesThePeerHopButFreshConfirmRejectsReplacementAndCanReplayAnOwnedReceipt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var key = ECDsa.Create();
+        using var certificate = new CertificateRequest("CN=synthetic-terminal-peer", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var peer = new GatewayCapabilityReadRouterTests.PeerTransport(certificate);
+        var agentId = Guid.NewGuid();
+        var sessionId = Guid.NewGuid().ToString("N");
+        var target = new ClientKey(42, agentId);
+        var connection = new OwnerKey(target, Guid.NewGuid(), 53);
+        var original = new GatewayCapabilityLease(connection, GatewayCapability.Terminal, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 10);
+        var current = original;
+        var ingressId = Guid.NewGuid();
+        var ingressInstance = Guid.NewGuid();
+        var admission = new RecordingAdmission();
+        var sharedRoot = new InMemoryDatabaseRoot();
+        var databaseName = Guid.NewGuid().ToString("N");
+        var ingressPeers = new Dictionary<Guid, (Uri, HttpMessageInvoker)>
+        {
+            [original.ReplicaId] = (new Uri("https://terminal-owner.test"), new HttpMessageInvoker(peer, disposeHandler: false))
+        };
+        GatewayCapabilityRouter Router(IServiceProvider services, Guid replica, Guid instance,
+            IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> peers) =>
+            new(replica, instance, GatewayCapabilityReadRouterTests.PrivatePort, peers,
+                (client, capability, _) => Task.FromResult(client == target && capability == GatewayCapability.Terminal ? current : null),
+                services.GetRequiredService<IHttpForwarder>(), services.GetRequiredService<ILogger<GatewayCapabilityRouter>>());
+
+        using var ingress = await BuildAppAsync(agentId, admission, terminalAvailable: false,
+            routerFactory: services => Router(services, ingressId, ingressInstance, ingressPeers),
+            databaseName: databaseName, sharedRoot: sharedRoot);
+        using var owner = await BuildAppAsync(agentId, admission, sessionId,
+            routerFactory: services => Router(services, original.ReplicaId, original.InstanceId,
+                new Dictionary<Guid, (Uri, HttpMessageInvoker)>()),
+            databaseName: databaseName, sharedRoot: sharedRoot);
+        peer.Connect(owner.GetTestServer());
+        var ownerTerminal = owner.Services.GetRequiredService<AvailableTerminalRegistry>();
+        ownerTerminal.Availability = new GatewayTerminalAvailability(connection.ConnectionId, (ulong)connection.Epoch,
+            ["sh"], DateTimeOffset.UtcNow, true, original.RegistrationId);
+
+        using var client = M2mClient(ingress);
+        var tokens = ingress.Services.GetRequiredService<McpOperatorDelegationTokenService>();
+        var identity = new McpOperatorDelegationIdentity("operator@example.test", "operator-client", "operator-client",
+            ["netratel-operators"], ["Operator"], ["netratel.mcp.execute"]);
+        void Delegate(string operation)
+        {
+            client.DefaultRequestHeaders.Remove(McpOperatorDelegationOptions.HeaderName);
+            client.DefaultRequestHeaders.Add(McpOperatorDelegationOptions.HeaderName, tokens.Create(identity,
+                new McpOperatorDelegationRequest("netratel_terminal", operation, "terminal-plan-request",
+                    "https://mcp.dev.example/mcp", "dev", 42, agentId, "terminal-plan-correlation")));
+        }
+
+        var root = $"/api/v2/mcp/operator/agents/42/{agentId:D}/terminal/sessions";
+        Delegate("preview_open");
+        using var response = await client.PostAsJsonAsync(root + "/preview",
+            new McpOperatorTerminalOpenPreviewRequest("sh", "/srv/netratel", 104, 36), ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var preview = await response.Content.ReadFromJsonAsync<McpOperatorTerminalOpenPreview>(cancellationToken: ct);
+        Assert.NotNull(preview);
+        Assert.Equal(104, preview.Columns);
+        Assert.Equal(36, preview.Rows);
+        Assert.Equal(1, peer.Sends);
+
+        current = original with { ReplicaId = ingressId, InstanceId = ingressInstance, RegistrationId = Guid.NewGuid(), Generation = 11 };
+        Delegate("open");
+        var confirm = new McpOperatorTerminalOpenConfirmRequest(preview.PlanToken, preview.IdempotencyKey, "sh", "/srv/netratel", 104, 36);
+        using var stale = await client.PostAsJsonAsync(root + "/confirm", confirm, ct);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("confirmation_plan_stale", await stale.Content.ReadAsStringAsync(ct));
+
+        using var altered = await client.PostAsJsonAsync(root + "/confirm",
+            confirm with { PlanToken = preview.PlanToken[..^32] + current.RegistrationId.ToString("N") }, ct);
+        Assert.Equal(HttpStatusCode.Conflict, altered.StatusCode);
+        Assert.Contains("confirmation_plan_stale", await altered.Content.ReadAsStringAsync(ct));
+        Assert.Empty(admission.Recorded);
+        Assert.Equal(1, peer.Sends);
+
+        // Seed an already successful receipt in the actual confirmation store.
+        // A later request through the other peer must return only that owned result.
+        await using var scope = owner.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        Assert.Equal(0, await db.McpOperatorIdempotencyRecords.CountAsync(ct));
+        var plan = await db.McpOperatorConfirmationPlans.AsNoTracking().SingleAsync(ct);
+        var decision = (await admission.EvaluateAsync(admission.Evaluated.Last(), ct)).Decision;
+        var confirmations = scope.ServiceProvider.GetRequiredService<IMcpOperatorConfirmationService>();
+        var accepted = await confirmations.ConfirmAsync(
+            new(preview.PlanToken[3..^33], preview.IdempotencyKey, plan.PayloadHash, decision), ct);
+        Assert.True(accepted.IsNewDispatch);
+        await confirmations.CompleteAsync(accepted.IdempotencyId!.Value, McpOperatorIdempotencyOutcome.Succeeded, sessionId, ct);
+
+        using var replay = await client.PostAsJsonAsync(root + "/confirm", confirm, ct);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        using var content = JsonDocument.Parse(await replay.Content.ReadAsStringAsync(ct));
+        Assert.True(content.RootElement.GetProperty("replayed").GetBoolean());
+        Assert.Equal(sessionId, content.RootElement.GetProperty("sessionId").GetString());
+        Assert.Empty(admission.Recorded);
+        Assert.Equal(1, await db.McpOperatorIdempotencyRecords.CountAsync(ct));
+        Assert.Equal(1, peer.Sends);
+    }
+
+    [Fact]
+    public async Task OwnedSessionActionsReachOnlyTheAttachedPeerAndARepeatedInputIsNeverQueuedAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var key = ECDsa.Create();
+        using var certificate = new CertificateRequest("CN=synthetic-terminal-peer", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var peer = new GatewayCapabilityReadRouterTests.PeerTransport(certificate);
+        var clientKey = new ClientKey(42, Guid.NewGuid());
+        var connection = new OwnerKey(clientKey, Guid.NewGuid(), 53);
+        var ownerLease = new GatewayCapabilityLease(connection, GatewayCapability.Terminal, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 10);
+        GatewayCapabilityLease? current = ownerLease;
+        var enqueueFence = new TestEnqueueFence(() => current);
+        var admission = new RecordingAdmission();
+        var sessionId = Guid.NewGuid().ToString("N");
+        var databaseName = Guid.NewGuid().ToString("N");
+        var sharedRoot = new InMemoryDatabaseRoot();
+        GatewayCapabilityRouter Router(IServiceProvider services, Guid replica, Guid instance,
+            IReadOnlyDictionary<Guid, (Uri Address, HttpMessageInvoker Transport)> peers) =>
+            new(replica, instance, GatewayCapabilityReadRouterTests.PrivatePort, peers,
+                (target, capability, _) => Task.FromResult(target == clientKey && capability == GatewayCapability.Terminal ? current : null),
+                services.GetRequiredService<IHttpForwarder>(), services.GetRequiredService<ILogger<GatewayCapabilityRouter>>());
+
+        using var ingress = await BuildAppAsync(clientKey.AgentId, admission, terminalAvailable: false,
+            routerFactory: services => Router(services, Guid.NewGuid(), Guid.NewGuid(),
+                new Dictionary<Guid, (Uri, HttpMessageInvoker)>
+                {
+                    [ownerLease.ReplicaId] = (new Uri("https://terminal-owner.test"), new HttpMessageInvoker(peer, disposeHandler: false))
+                }), databaseName: databaseName, sharedRoot: sharedRoot, enqueueFence: enqueueFence);
+        using var owner = await BuildAppAsync(clientKey.AgentId, admission, sessionId,
+            routerFactory: services => Router(services, ownerLease.ReplicaId, ownerLease.InstanceId,
+                new Dictionary<Guid, (Uri, HttpMessageInvoker)>()), databaseName: databaseName, sharedRoot: sharedRoot,
+            enqueueFence: enqueueFence);
+        peer.Connect(owner.GetTestServer());
+        var local = ingress.Services.GetRequiredService<AvailableTerminalRegistry>();
+        var attached = owner.Services.GetRequiredService<AvailableTerminalRegistry>();
+        attached.Availability = new GatewayTerminalAvailability(connection.ConnectionId, (ulong)connection.Epoch,
+            ["sh"], DateTimeOffset.UtcNow, true, ownerLease.RegistrationId);
+        attached.OutputWindow = new([new(2, "terminal-receipt"u8.ToArray())], 2, false, false, false);
+
+        using var client = M2mClient(ingress);
+        var tokens = ingress.Services.GetRequiredService<McpOperatorDelegationTokenService>();
+        void Delegate(string operation, string requestId, string subject = "operator@example.test")
+        {
+            client.DefaultRequestHeaders.Remove(McpOperatorDelegationOptions.HeaderName);
+            client.DefaultRequestHeaders.Add(McpOperatorDelegationOptions.HeaderName, tokens.Create(
+                new McpOperatorDelegationIdentity(subject, "operator-client", "operator-client",
+                    ["netratel-operators"], ["Operator"], ["netratel.mcp.observe", "netratel.mcp.execute"]),
+                new McpOperatorDelegationRequest("netratel_terminal", operation, requestId,
+                    "https://mcp.dev.example/mcp", "dev", 42, clientKey.AgentId, requestId)));
+        }
+
+        var path = $"/api/v2/mcp/operator/agents/42/{clientKey.AgentId:D}/terminal/sessions/{sessionId}";
+        using var unsigned = await client.GetAsync(path, ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, unsigned.StatusCode);
+        Delegate("stream_window", "denied-actor", "other-operator@example.test");
+        using var denied = await client.GetAsync(path + "/stream-window", ct);
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        Assert.Equal(0, peer.Sends);
+
+        Delegate("get", "owned-get");
+        using var get = await client.GetAsync(path, ct);
+        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        Delegate("diagnostics", "owned-diagnostics");
+        using var diagnostics = await client.GetAsync(path + "/diagnostics", ct);
+        Assert.Equal(HttpStatusCode.OK, diagnostics.StatusCode);
+        Delegate("stream_window", "owned-output");
+        using var stream = await client.GetAsync(path + "/stream-window?afterSequence=1&maxRecords=2&windowSeconds=1", ct);
+        Assert.Equal(HttpStatusCode.OK, stream.StatusCode);
+        Assert.Contains("terminal-receipt", await stream.Content.ReadAsStringAsync(ct));
+        Assert.Equal((sessionId, 1UL, 1UL, 2, 16 * 1024, TimeSpan.FromSeconds(1)), Assert.Single(attached.ReplayCalls));
+
+        Delegate("send_input", "owned-input");
+        var acceptedInput = new McpOperatorTerminalInputRequest(new string('<', 16 * 1024));
+        using var input = await client.PostAsJsonAsync(path + "/input", acceptedInput, ct);
+        Assert.Equal(HttpStatusCode.Accepted, input.StatusCode);
+        Assert.Equal(acceptedInput.Input, attached.LastInput);
+        current = null;
+        using var replay = await client.PostAsJsonAsync(path + "/input", acceptedInput, ct);
+        Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+        using var collision = await client.PostAsJsonAsync(path + "/input", new McpOperatorTerminalInputRequest("different"), ct);
+        Assert.Equal(HttpStatusCode.Conflict, collision.StatusCode);
+        Assert.Equal(1, attached.InputCalls);
+        Assert.Equal(4, peer.Sends);
+
+        current = ownerLease with { RegistrationId = Guid.NewGuid(), Generation = 11 };
+        Delegate("send_input", "stale-attachment");
+        using var stale = await client.PostAsJsonAsync(path + "/input", new McpOperatorTerminalInputRequest("unattached"), ct);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, stale.StatusCode);
+        Assert.Equal(1, attached.InputCalls);
+
+        current = ownerLease;
+        Delegate("resize", "owned-resize");
+        using var resize = await client.PostAsJsonAsync(path + "/resize", new McpOperatorTerminalResizeRequest(110, 35), ct);
+        Assert.Equal(HttpStatusCode.Accepted, resize.StatusCode);
+        Assert.Equal((sessionId, 1UL, 110, 35), Assert.Single(attached.ResizeCalls));
+        Delegate("close", "owned-close");
+        using var close = await client.PostAsync(path + "/close", null, ct);
+        Assert.Equal(HttpStatusCode.Accepted, close.StatusCode);
+        Assert.Equal((sessionId, 1UL, "operator_requested_close"), Assert.Single(attached.CloseCalls));
+        current = null;
+        using var closeAgain = await client.PostAsync(path + "/close", null, ct);
+        Assert.Equal(HttpStatusCode.Accepted, closeAgain.StatusCode);
+        Assert.Single(attached.CloseCalls);
+        Assert.Equal(7, peer.Sends);
+        Assert.Equal(6, attached.BoundCalls);
+        Assert.Equal(0, local.BoundCalls);
     }
 
     [Fact]
@@ -462,9 +677,13 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
         RecordingAdmission admission,
         string? terminalSessionId = null,
         bool closeIsAbsent = false,
-        bool terminalAvailable = true)
+        bool terminalAvailable = true,
+        Func<IServiceProvider, GatewayCapabilityRouter>? routerFactory = null,
+        string? databaseName = null,
+        InMemoryDatabaseRoot? sharedRoot = null,
+        IGatewayCapabilityEnqueueFence? enqueueFence = null)
     {
-        var databaseName = Guid.NewGuid().ToString("N");
+        databaseName ??= Guid.NewGuid().ToString("N");
         var delegationOptions = new McpOperatorDelegationOptions
         {
             Enabled = true,
@@ -483,6 +702,12 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
             web.ConfigureServices(services =>
             {
                 services.AddRouting();
+                if (routerFactory is not null)
+                {
+                    services.AddHttpForwarder();
+                    services.AddSingleton(routerFactory);
+                }
+                if (enqueueFence is not null) services.AddSingleton(enqueueFence);
                 services.AddAuthentication(options =>
                 {
                     options.DefaultAuthenticateScheme = "M2M";
@@ -498,11 +723,17 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
                 services.AddSingleton(admission);
                 services.AddSingleton<IMcpOperatorRouteAdmission>(admission);
                 services.AddSingleton<IClientPresenceRouter>(new TestPresence(new ClientKey(42, agentId)));
-                services.AddSingleton<IMcpOperatorConfirmationService>(_ => throw new NotSupportedException());
-                services.AddDbContext<OrchestratorDbContext>(options => options.UseInMemoryDatabase(databaseName));
+                if (routerFactory is null) services.AddSingleton<IMcpOperatorConfirmationService>(_ => throw new NotSupportedException());
+                else services.AddScoped<IMcpOperatorConfirmationService, McpOperatorConfirmationService>();
+                services.AddDbContext<OrchestratorDbContext>(options =>
+                {
+                    if (sharedRoot is null) options.UseInMemoryDatabase(databaseName);
+                    else options.UseInMemoryDatabase(databaseName, sharedRoot);
+                });
                 services.AddScoped<IMcpOperatorTerminalSessionStore, McpOperatorTerminalSessionStore>();
                 services.AddScoped<IMcpOperatorTerminalActionStore, McpOperatorTerminalActionStore>();
                 var registry = new AvailableTerminalRegistry(agentId, closeIsAbsent, terminalAvailable);
+                registry.AttachedSessionId = terminalSessionId;
                 services.AddSingleton(registry);
                 services.AddSingleton<IAgentTerminalSessionRegistry>(registry);
             });
@@ -512,6 +743,8 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
                 app.UseAuthentication();
                 app.UseMiddleware<McpOperatorDelegationMiddleware>();
                 app.UseAuthorization();
+                if (app.ApplicationServices.GetService<GatewayCapabilityRouter>() is { } router)
+                    app.Use((http, next) => GatewayCapabilityRouter.Handles(http) ? router.InvokeAsync(http, next) : next(http));
                 app.UseEndpoints(endpoints =>
                 {
                     endpoints.MapMcpOperatorTerminalAvailabilityEndpoints();
@@ -570,6 +803,11 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
         {
             Evaluated.Add(request);
             var operation = McpOperatorOperationCatalog.Find(request.Tool, request.Operation)!;
+            var digest = request.Operation == "open" ? new string('A', 64) : "test-target-digest";
+            var constraints = request.Operation == "open" ? new McpOperatorConstraints(
+                AllowedShells: ["sh"], WorkingDirectories: ["/srv/netratel"], MaxTerminalIdleSeconds: 300,
+                MaxTerminalLifetimeSeconds: 1800, MaxConcurrentTerminalSessions: 2, MaxOutputBytes: 16 * 1024)
+                : new McpOperatorConstraints();
             var access = new McpOperatorAccessRequest(
                 request.Environment,
                 request.Principal,
@@ -582,7 +820,7 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
                 operation.ConfirmationClass,
                 request.CorrelationId,
                 request.RequestId,
-                "test-target-digest",
+                digest,
                 new HashSet<string>(["qa"], StringComparer.Ordinal),
                 request.McpResource,
                 request.McpInstance,
@@ -593,7 +831,7 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
                 ? McpOperatorDecision.Denied(access, "target_offline", McpOperatorAuthorizationLayer.Target, [PolicyId])
                 : !request.CapabilityAvailable
                     ? McpOperatorDecision.Denied(access, "capability_unavailable", McpOperatorAuthorizationLayer.Capability, [PolicyId])
-                    : new McpOperatorDecision(true, null, null, [PolicyId], new McpOperatorConstraints(), "test-target-digest", access, 1);
+                    : new McpOperatorDecision(true, null, null, [PolicyId], constraints, digest, access, 1);
             return Task.FromResult(new McpOperatorRouteAdmission(decision, operation));
         }
 
@@ -629,8 +867,18 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
         }
     }
 
-    private sealed class AvailableTerminalRegistry(Guid availableAgentId, bool closeIsAbsent = false, bool terminalAvailable = true) : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry
+    private sealed class TestEnqueueFence(Func<GatewayCapabilityLease?> current) : IGatewayCapabilityEnqueueFence
     {
+        public async Task<TResult?> EnqueueOnCurrentAsync<TResult>(GatewayCapabilityLease lease,
+            Func<CancellationToken, Task<TResult>> enqueue, CancellationToken cancellationToken) where TResult : class =>
+            current() == lease ? await enqueue(cancellationToken) : null;
+    }
+
+    private sealed class AvailableTerminalRegistry(Guid availableAgentId, bool closeIsAbsent = false, bool terminalAvailable = true)
+        : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry, IAgentTerminalRegistrationBoundSessionRegistry
+    {
+        public string? AttachedSessionId { get; set; }
+        public int BoundCalls { get; private set; }
         public GatewayTerminalOutputWindow? OutputWindow { get; set; }
         public List<(string SessionId, ulong Generation, ulong AfterSequence, int Records, int Bytes, TimeSpan Wait)> ReplayCalls { get; } = [];
         public Task<GatewayTerminalOutputWindow> ReadOutputWindowAsync(string sessionId, ulong generation, ulong afterSequence,
@@ -644,14 +892,19 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
         private readonly List<(string SessionId, ulong Generation, string Reason)> _closeCalls = [];
 
         public int InputCalls => _inputCalls;
+        public string? LastInput { get; private set; }
+        public List<(string SessionId, ulong Generation, int Columns, int Rows)> ResizeCalls { get; } = [];
         public IReadOnlyList<(string SessionId, ulong Generation, string Reason)> CloseCalls => _closeCalls;
 
         public AgentTerminalGatewayRegistration Register(ClientKey client, Guid connectionId, ulong connectionEpoch, IReadOnlyList<string> availableShells, IReadOnlyList<string>? capabilities = null) =>
             new(Channel.CreateUnbounded<GatewayTerminalFrame>().Reader, () => { });
 
+        public GatewayTerminalAvailability Availability { get; set; } =
+            new(Guid.NewGuid(), 1, ["sh"], DateTimeOffset.UtcNow, true);
+
         public GatewayTerminalAvailability? GetAvailability(ClientKey client) =>
             terminalAvailable && client.TenantId == 42 && client.AgentId == availableAgentId
-                ? new GatewayTerminalAvailability(Guid.NewGuid(), 1, ["sh"], DateTimeOffset.UtcNow, true)
+                ? Availability
                 : null;
 
         public Task<GatewayTerminalSession> OpenAsync(ClientKey client, string shellType, string? workingDirectory, int columns, int rows, CancellationToken ct) =>
@@ -659,12 +912,24 @@ public sealed class McpOperatorTerminalAvailabilityEndpointTests
 
         public Task SendInputAsync(string sessionId, ulong generation, ReadOnlyMemory<byte> content, CancellationToken ct)
         {
+            LastInput = Encoding.UTF8.GetString(content.Span);
             Interlocked.Increment(ref _inputCalls);
             return Task.CompletedTask;
         }
 
-        public Task ResizeAsync(string sessionId, ulong generation, int columns, int rows, CancellationToken ct) =>
-            throw new NotSupportedException();
+        public TResult OnRegistration<TResult>(ClientKey client, Guid registrationId, string sessionId, ulong generation, Func<TResult> run)
+        {
+            if (GetAvailability(client)?.RegistrationId != registrationId || sessionId != AttachedSessionId || generation != 1)
+                throw new TerminalGatewayActionException("capability_unavailable", "The test terminal is not attached to this registration.");
+            BoundCalls++;
+            return run();
+        }
+
+        public Task ResizeAsync(string sessionId, ulong generation, int columns, int rows, CancellationToken ct)
+        {
+            ResizeCalls.Add((sessionId, generation, columns, rows));
+            return Task.CompletedTask;
+        }
 
         public Task CloseAsync(string sessionId, ulong generation, string reason, CancellationToken ct)
         {
