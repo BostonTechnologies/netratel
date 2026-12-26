@@ -34,12 +34,12 @@ public static class McpOperatorTerminalSessionEndpoints
             .RequireAuthorization("M2MOnly");
 
         var readRoute = new GatewayCapabilityReadRoute(GatewayCapability.Terminal);
-        var postRoute = new GatewayTerminalPostRoute();
+        var postRoute = new GatewayCapabilityPostRoute(GatewayCapability.Terminal);
         group.MapPost("/sessions/preview", PreviewOpenAsync).WithMetadata(postRoute);
         group.MapPost("/sessions/confirm", ConfirmOpenAsync).WithMetadata(postRoute);
         group.MapGet("/sessions/{sessionId}", GetAsync).WithMetadata(readRoute);
         // A JSON escape can occupy six bytes for one byte of decoded input.
-        group.MapPost("/sessions/{sessionId}/input", SendInputAsync).WithMetadata(new GatewayTerminalPostRoute(128 * 1024));
+        group.MapPost("/sessions/{sessionId}/input", SendInputAsync).WithMetadata(new GatewayCapabilityPostRoute(GatewayCapability.Terminal, 128 * 1024));
         group.MapGet("/sessions/{sessionId}/stream-window", StreamWindowAsync).WithMetadata(readRoute);
         group.MapPost("/sessions/{sessionId}/resize", ResizeAsync).WithMetadata(postRoute);
         group.MapPost("/sessions/{sessionId}/close", CloseAsync).WithMetadata(postRoute);
@@ -83,7 +83,7 @@ public static class McpOperatorTerminalSessionEndpoints
             var plan = await confirmations.CreatePlanAsync(
                 new McpOperatorConfirmationPlanRequest(context.Decision, ReviewedPayloadHash(open, reviewed?.RegistrationId)),
                 cancellationToken).ConfigureAwait(false);
-            var token = reviewed is not null ? $"{ReviewedPlanPrefix}{plan.PlanToken}_{reviewed.RegistrationId:N}" : plan.PlanToken;
+            var token = GatewayReviewedPlan.Wrap(ReviewedPlanPrefix, plan.PlanToken, reviewed?.RegistrationId);
             return Results.Ok(new McpOperatorTerminalOpenPreview(
                 token,
                 plan.IdempotencyKey,
@@ -119,11 +119,11 @@ public static class McpOperatorTerminalSessionEndpoints
     {
         var router = http.RequestServices.GetService<GatewayCapabilityRouter>();
         var admitted = await TryCreateContextAsync(http, environment, presence, admission, terminals, tenantId, agentId, "open",
-            cancellationToken, deferGatewayFacts: router is not null || IsReviewedPlan(request.PlanToken)).ConfigureAwait(false);
+            cancellationToken, deferGatewayFacts: router is not null || GatewayReviewedPlan.IsWrapped(ReviewedPlanPrefix, request.PlanToken)).ConfigureAwait(false);
         if (admitted.Failure is { } failure) return failure;
         var context = admitted.Context!;
         if (!HasPlanCredentials(request.PlanToken, request.IdempotencyKey) ||
-            !TryReadReviewedPlan(request.PlanToken, out var planToken, out var expectedRegistration))
+            !GatewayReviewedPlan.TryRead(ReviewedPlanPrefix, request.PlanToken, out var planToken, out var expectedRegistration))
             return Failure("confirmation_plan_invalid", context);
         if (!TryNormalizeOpen(request, context.Decision, out var open, out var reason))
             return Failure(reason, context);
@@ -699,14 +699,8 @@ public static class McpOperatorTerminalSessionEndpoints
         catch (EncoderFallbackException) { return false; }
     }
 
-    private static string ReviewedPayloadHash(McpOperatorTerminalOpen open, Guid? registration)
-    {
-        var payload = PayloadHash(open);
-        // The durable hash binds the registration carried by the opaque plan wrapper.
-        return registration is { } id
-            ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"terminal-open-registration/v1\n{payload}\n{id:N}"))).ToLowerInvariant()
-            : payload;
-    }
+    private static string ReviewedPayloadHash(McpOperatorTerminalOpen open, Guid? registration) =>
+        GatewayReviewedPlan.Bind("terminal-open-registration/v1", PayloadHash(open), registration);
 
     private static string PayloadHash(McpOperatorTerminalOpen open) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"open:{open.Shell}:{Hash(open.WorkingDirectory)}:{open.Columns}:{open.Rows}")));
@@ -718,26 +712,8 @@ public static class McpOperatorTerminalSessionEndpoints
         availability.RegistrationId == reviewed.RegistrationId && availability.ConnectionId == reviewed.Owner.ConnectionId &&
         availability.ConnectionEpoch == (ulong)reviewed.Owner.Epoch;
 
-    private static bool IsReviewedPlan(string? token) =>
-        token is { Length: >= 68 } && token.StartsWith(ReviewedPlanPrefix, StringComparison.Ordinal);
-
-    private static bool TryReadReviewedPlan(string token, out string planToken, out Guid? registration)
-    {
-        registration = null;
-        planToken = token;
-        if (!IsReviewedPlan(token)) return true;
-
-        planToken = token[ReviewedPlanPrefix.Length..^33];
-        if (token[^33] != '_' || !IsOpaqueCredential(planToken) ||
-            !Guid.TryParseExact(token.AsSpan(token.Length - 32), "N", out var parsed) || parsed == Guid.Empty)
-            return false;
-
-        registration = parsed;
-        return true;
-    }
-
-    private static bool HasPlanCredentials(string? token, string? key) => IsOpaqueCredential(token) && IsOpaqueCredential(key);
-    private static bool IsOpaqueCredential(string? value) => value is { Length: >= 32 and <= 128 } && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+    private static bool HasPlanCredentials(string? token, string? key) =>
+        GatewayReviewedPlan.IsOpaqueCredential(token) && GatewayReviewedPlan.IsOpaqueCredential(key);
     private static string SessionLocation(int tenantId, Guid agentId, string sessionId) => $"/api/v2/mcp/operator/agents/{tenantId}/{agentId:D}/terminal/sessions/{sessionId}";
 
     private static bool IsCloseCompleteOrPending(McpOperatorTerminalSessionLease lease) =>

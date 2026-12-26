@@ -36,11 +36,11 @@ namespace NetRatel.Tests.API;
 public sealed class BrowserTerminalReplicaRoutingTests
 {
     private const int PrivatePort = 9444;
-    public static bool IsLinux => OperatingSystem.IsLinux();
 
-    [Fact(Skip = "The Linux replica fixture uses its own mutual TLS certificates.", SkipUnless = nameof(IsLinux))]
+    [Fact]
     public async Task BrowserWebSocketRelaysAcrossTwoRealReplicas()
     {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Run mutual TLS relay verification in the Linux replica fixture.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = timeout.Token;
         var target = new ClientKey(42, Guid.NewGuid());

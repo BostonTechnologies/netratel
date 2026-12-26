@@ -3,8 +3,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetRatel.API.Gateway;
+using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Infrastructure.Services;
 using Xunit;
 
 namespace NetRatel.Tests.Infrastructure;
@@ -148,6 +150,48 @@ public sealed class GatewayCapabilityDirectoryPostgresTests(PostgreSqlPersistenc
         Assert.Equal(route, await creator.FindAsync(route.SessionId, ct));
         await creator.ForgetAsync(route, ct);
         Assert.Null(await reader.FindAsync(route.SessionId, ct));
+    }
+
+    [Fact]
+    public async Task Concurrent_file_confirm_records_one_dispatch_and_replays_an_unknown_outcome()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
+        await using var provider = Provider(connection, TimeProvider.System);
+        var target = await AddClientAsync(provider, ct);
+        await using var first = provider.CreateAsyncScope();
+        await using var second = provider.CreateAsyncScope();
+        var firstDb = first.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var secondDb = second.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var creator = new McpOperatorConfirmationService(firstDb);
+        var peer = new McpOperatorConfirmationService(secondDb);
+        var operation = McpOperatorOperationCatalog.Find("netratel_files", "write_text")!;
+        var digest = new string('A', 64);
+        var scopes = new HashSet<string>(["netratel.mcp.execute"], StringComparer.Ordinal);
+        var access = new McpOperatorAccessRequest(McpOperatorEnvironment.Development,
+            new McpOperatorPrincipal("file-qa@example.test", "fixture-client", "fixture-client", new HashSet<string>(), new HashSet<string>(), scopes),
+            target.TenantId, target.AgentId, McpOperatorTargetClassification.DevelopmentSafe,
+            operation.OperationFamily, "netratel_files/write_text", scopes, operation.ConfirmationClass, "file-confirm", "file-confirm",
+            TargetSetDigest: digest, McpResource: "https://mcp.dev.example/mcp", McpInstance: "dev", Tool: "netratel_files");
+        var decision = new McpOperatorDecision(true, null, null, [Guid.NewGuid()], new McpOperatorConstraints(), digest, access, 1);
+        var payloadHash = GatewayReviewedPlan.Bind("file-mutation-registration/v1", new string('B', 64), Guid.NewGuid());
+        var plan = await creator.CreatePlanAsync(new(decision, payloadHash), ct);
+        var request = new McpOperatorConfirmationRequest(plan.PlanToken, plan.IdempotencyKey, payloadHash, decision);
+
+        var confirmations = await Task.WhenAll(creator.ConfirmAsync(request, ct), peer.ConfirmAsync(request, ct));
+        var admitted = Assert.Single(confirmations, outcome => outcome.IsNewDispatch);
+        var concurrent = Assert.Single(confirmations, outcome => outcome.IsReplay);
+        Assert.Equal(admitted.IdempotencyId, concurrent.IdempotencyId);
+        Assert.Equal(McpOperatorIdempotencyOutcome.Pending, concurrent.Outcome);
+        Assert.Equal(1, await firstDb.McpOperatorIdempotencyRecords.CountAsync(ct));
+
+        await creator.CompleteAsync(admitted.IdempotencyId!.Value, McpOperatorIdempotencyOutcome.Unknown, "outcome_unknown", ct);
+        secondDb.ChangeTracker.Clear();
+        var replay = await peer.ConfirmAsync(request with { ReplayOnly = true }, ct);
+        Assert.True(replay.IsReplay);
+        Assert.Equal(McpOperatorIdempotencyOutcome.Unknown, replay.Outcome);
+        Assert.Equal("outcome_unknown", replay.ResultReference);
+        Assert.False((await peer.ConfirmAsync(request, ct)).IsNewDispatch);
     }
 
     [Fact]

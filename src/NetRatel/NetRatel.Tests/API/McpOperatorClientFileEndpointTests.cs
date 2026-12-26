@@ -32,6 +32,7 @@ using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using NetRatel.Shared.Operations;
 using Xunit;
+using Yarp.ReverseProxy.Forwarder;
 
 namespace NetRatel.Tests.API;
 
@@ -777,7 +778,9 @@ public sealed partial class McpOperatorClientFileEndpointTests
     private static async Task<IHost> BuildAppAsync(Guid agentId, bool includeReadRoot, bool includeWriteRoot = true,
         IMcpOperatorConfirmationService? confirmations = null,
         Func<McpOperatorDelegation, McpOperatorDelegation>? configureDelegation = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Func<IServiceProvider, GatewayCapabilityRouter>? routerFactory = null,
+        IGatewayCapabilityEnqueueFence? enqueueFence = null)
     {
         var client = new ClientKey(7, agentId);
         var builder = Host.CreateDefaultBuilder();
@@ -788,6 +791,12 @@ public sealed partial class McpOperatorClientFileEndpointTests
             web.ConfigureServices(services =>
             {
                 services.AddRouting();
+                if (routerFactory is not null)
+                {
+                    services.AddHttpForwarder();
+                    services.AddSingleton(routerFactory);
+                    services.AddSingleton(enqueueFence!);
+                }
                 services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
                 services.AddSingleton(timeProvider ?? TimeProvider.System);
                 var authentication = services.AddAuthentication("M2M")
@@ -856,6 +865,8 @@ public sealed partial class McpOperatorClientFileEndpointTests
                     await next();
                 });
                 app.UseAuthorization();
+                if (app.ApplicationServices.GetService<GatewayCapabilityRouter>() is { } router)
+                    app.Use((http, next) => GatewayCapabilityRouter.Handles(http) ? router.InvokeAsync(http, next) : next(http));
                 app.UseEndpoints(endpoints => endpoints.MapMcpOperatorClientFileEndpoints());
             });
         });
@@ -970,7 +981,7 @@ public sealed partial class McpOperatorClientFileEndpointTests
             "write_text" or "upload" or "create_directory" or "delete" or "copy" or "move" or "collect" or "artifact_cleanup";
     }
 
-    private sealed class TestFileRegistry : IAgentFileGatewaySessionRegistry
+    private sealed class TestFileRegistry : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundMutations
     {
         private static readonly byte[] Content = Encoding.UTF8.GetBytes("healthy-gateway");
 
@@ -986,6 +997,26 @@ public sealed partial class McpOperatorClientFileEndpointTests
         public string? DeleteFailureCode { get; set; }
         public IReadOnlyList<GatewayFileEntry> ListedEntries { get; set; } = [new("agent.log", "/var/log/agent.log", false, Content.Length)];
         public Action? OnList { get; set; }
+        public Func<GatewayFileGatewayAvailability?>? Availability { get; set; }
+        public GatewayFileGatewayAvailability? GetAvailability(ClientKey client) => Availability?.Invoke();
+        public List<Guid> MutationRegistrations { get; } = [];
+        public TaskCompletionSource? BoundWriteQueued { get; set; }
+        public Task? BoundWriteReceipt { get; set; }
+
+        Task<Task> IAgentFileRegistrationBoundMutations.CreateDirectoryAsync(ClientKey client, Guid registrationId, string path, GatewayFileAccessPolicy policy, CancellationToken ct)
+        { MutationRegistrations.Add(registrationId); return Task.FromResult(CreateDirectoryAsync(client, path, policy, ct)); }
+        Task<Task> IAgentFileRegistrationBoundMutations.DeleteAsync(ClientKey client, Guid registrationId, string path, GatewayFileAccessPolicy policy, CancellationToken ct)
+        { MutationRegistrations.Add(registrationId); return Task.FromResult(DeleteAsync(client, path, policy, ct)); }
+        Task<Task> IAgentFileRegistrationBoundMutations.WriteAsync(ClientKey client, Guid registrationId, string path, Stream source, GatewayFileAccessPolicy policy, CancellationToken ct)
+        {
+            MutationRegistrations.Add(registrationId);
+            BoundWriteQueued?.TrySetResult();
+            return Task.FromResult(BoundWriteReceipt is null ? WriteAsync(client, path, source, policy, ct) : BoundWriteReceipt);
+        }
+        Task<Task> IAgentFileRegistrationBoundMutations.CopyAsync(ClientKey client, Guid registrationId, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken ct)
+        { MutationRegistrations.Add(registrationId); return Task.FromResult(CopyAsync(client, source, destination, policy, ct)); }
+        Task<Task> IAgentFileRegistrationBoundMutations.MoveAsync(ClientKey client, Guid registrationId, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken ct)
+        { MutationRegistrations.Add(registrationId); return Task.FromResult(MoveAsync(client, source, destination, policy, ct)); }
 
         public AgentFileGatewayRegistration Register(ClientKey client, Guid connectionId, ulong connectionEpoch) => throw new NotSupportedException();
         public Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, string path, int pageSize, CancellationToken cancellationToken) =>

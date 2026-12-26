@@ -9,7 +9,7 @@ namespace NetRatel.API.Gateway;
 
 internal sealed record GatewayCapabilityReadRoute(GatewayCapability Capability, bool AllowHead = false);
 
-internal sealed record GatewayTerminalPostRoute(int MaximumBodyBytes = 16 * 1024);
+internal sealed record GatewayCapabilityPostRoute(GatewayCapability Capability, int MaximumBodyBytes = 16 * 1024);
 
 internal sealed record GatewayBrowserTerminalRouteMetadata(int? MaximumBodyBytes = null, bool AllowWebSocket = false, bool Streaming = false);
 
@@ -68,15 +68,15 @@ internal sealed class GatewayCapabilityRouter(
 
     private static GatewayCapability? CapabilityFor(HttpContext http)
     {
-        if (GetTerminalPostRoute(http) is not null) return GatewayCapability.Terminal;
+        if (GetPostRoute(http) is { } post) return post.Capability;
         if (GetBrowserRoute(http) is not null) return GatewayCapability.Terminal;
         return http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityReadRoute>() is { } route &&
             (HttpMethods.IsGet(http.Request.Method) || route.AllowHead && HttpMethods.IsHead(http.Request.Method))
             ? route.Capability : null;
     }
 
-    private static GatewayTerminalPostRoute? GetTerminalPostRoute(HttpContext http) => HttpMethods.IsPost(http.Request.Method)
-        ? http.GetEndpoint()?.Metadata.GetMetadata<GatewayTerminalPostRoute>() : null;
+    private static GatewayCapabilityPostRoute? GetPostRoute(HttpContext http) => HttpMethods.IsPost(http.Request.Method)
+        ? http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityPostRoute>() : null;
 
     private static GatewayBrowserTerminalRouteMetadata? GetBrowserRoute(HttpContext http)
     {
@@ -95,7 +95,7 @@ internal sealed class GatewayCapabilityRouter(
             http.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
-        var bodyLimit = GetTerminalPostRoute(http)?.MaximumBodyBytes ??
+        var bodyLimit = GetPostRoute(http)?.MaximumBodyBytes ??
             (HttpMethods.IsPost(http.Request.Method) ? GetBrowserRoute(http)?.MaximumBodyBytes : null);
         if (bodyLimit is { } maximumBodyBytes)
         {
@@ -107,7 +107,7 @@ internal sealed class GatewayCapabilityRouter(
             if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize)
                 bodySize.MaxRequestBodySize = maximumBodyBytes;
             // Endpoint binding consumes the JSON before policy admission. Keep
-            // only explicitly routed terminal requests available for the owner hop.
+            // only explicitly routed bounded requests available for the owner hop.
             http.Request.EnableBuffering(maximumBodyBytes, maximumBodyBytes);
         }
 
@@ -161,7 +161,7 @@ internal sealed class GatewayCapabilityRouter(
 
         try
         {
-            if (GetTerminalPostRoute(http) is not null || HttpMethods.IsPost(http.Request.Method) && GetBrowserRoute(http)?.MaximumBodyBytes is not null)
+            if (GetPostRoute(http) is not null || HttpMethods.IsPost(http.Request.Method) && GetBrowserRoute(http)?.MaximumBodyBytes is not null)
                 http.Request.Body.Position = 0;
             var result = await forwarder.SendAsync(http, peer.Address.AbsoluteUri, peer.Transport, ForwarderConfig,
                 new OwnerTransform(FormatFence(owner)), cancellationToken).ConfigureAwait(false);

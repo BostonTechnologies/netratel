@@ -548,7 +548,8 @@ public enum McpOperatorIdempotencyOutcome : short
 {
     Pending = 1,
     Succeeded = 2,
-    Failed = 3
+    Failed = 3,
+    Unknown = 4
 }
 
 /// <summary>
