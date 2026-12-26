@@ -3,6 +3,7 @@ using NetRatel.API.Gateway;
 using NetRatel.Akka.Observability;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.FileSystem;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -18,9 +19,18 @@ public static partial class AgentFileGatewayEndpoints
         {
             var sessions = services.GetRequiredService<IAgentFileGatewaySessionRegistry>();
             var target = new ClientKey(tenantId, agentId);
-            var roots = await (IsInteractiveFileAccount(http)
-                ? sessions.RootsAsync(target, GatewayFileAccessPolicy.Interactive, cancellationToken)
-                : sessions.RootsAsync(target, cancellationToken));
+            var accessPolicy = IsInteractiveFileAccount(http) ? GatewayFileAccessPolicy.Interactive : null;
+            var route = services.GetService<GatewayCapabilityReadRouter>() is { } router
+                ? await router.ResolveAsync(http, target, GatewayCapability.File, () => FileProblem("session_unavailable"),
+                    cancellationToken).ConfigureAwait(false)
+                : default;
+            if (route.Response is { } response) return response;
+
+            var roots = await (route.RegistrationId is { } registration
+                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(target))
+                    .RootsAsync(target, registration, accessPolicy, cancellationToken)
+                : accessPolicy is not null ? sessions.RootsAsync(target, accessPolicy, cancellationToken)
+                    : sessions.RootsAsync(target, cancellationToken)).ConfigureAwait(false);
             return Results.Ok(new GatewayFileSystemListResponse(tenantId, agentId, "", Authority,
                 roots.Select(entry => new GatewayFileSystemEntryDto(entry.Name, entry.FullPath, true, 0)).ToArray()));
         }

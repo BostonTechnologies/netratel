@@ -9,6 +9,7 @@ using NetRatel.Akka.Observability;
 using NetRatel.Application.Agents;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Access;
 using NetRatel.Shared.Contracts.FileSystem;
 
@@ -36,7 +37,8 @@ public static partial class AgentFileGatewayEndpoints
         group.MapPost("/directory", CreateDirectoryAsync).RequireAuthorization("FileWriter");
         group.MapDelete("/directory", DeleteDirectoryAsync).RequireAuthorization("FileDeleter");
         group.MapGet("/stat", StatEntryAsync).RequireAuthorization("FileReader");
-        group.MapGet("/roots", RootsAsync).RequireAuthorization("FileReader");
+        group.MapGet("/roots", RootsAsync).RequireAuthorization("FileReader")
+            .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.File));
         group.MapPost("/entries", MutateEntriesAsync).RequireAuthorization(EntryMutationPolicy);
         group.MapMethods("/content", ["GET", "HEAD"], ReadContentAsync).RequireAuthorization("FileReader");
         group.MapPut("/content", WriteContentAsync).RequireAuthorization("FileWriter");

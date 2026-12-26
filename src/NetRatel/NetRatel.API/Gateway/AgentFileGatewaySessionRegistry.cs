@@ -150,6 +150,18 @@ public interface IAgentFileGatewaySessionRegistry
     bool TryFail(ClientKey client, FileRequestFailed failed);
 }
 
+internal interface IAgentFileRegistrationBoundReads
+{
+    Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(ClientKey client, Guid registration,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
+    Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, Guid registration, string path, int pageSize,
+        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken);
+    Task<GatewayFileMetadata> StatAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken);
+    Task<GatewayFileReadOperation> ReadAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken);
+}
+
 public sealed record GatewayFileEntry(string Name, string FullPath, bool IsDirectory, long SizeBytes)
 {
     public DateTimeOffset? CreatedUtc { get; init; }
@@ -226,7 +238,7 @@ public sealed class AgentFileGatewayOperationException(string code, long affecte
 }
 
 public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presenceRouter, IConfiguration? configuration = null)
-    : IAgentFileGatewaySessionRegistry
+    : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundReads
 {
     private const int MaximumPageSize = 256;
     private readonly IReadOnlyList<string> _configuredRoots = GatewayFileRootPolicy.ReadConfiguredRoots(configuration);
@@ -462,8 +474,25 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
             .OrderBy(capability => capability, StringComparer.Ordinal)
             .ToArray();
 
-    private AgentFileGatewaySession GetSession(ClientKey client) =>
-        _sessions.TryGetValue(client, out var session) && session.IsActive
+    Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.RootsAsync(ClientKey client, Guid registration,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).RootsAsync(accessPolicy, cancellationToken);
+
+    Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.ListAsync(ClientKey client, Guid registration,
+        string path, int pageSize, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).ListAsync(path, Math.Clamp(pageSize, 1, MaximumPageSize), accessPolicy, cancellationToken);
+
+    Task<GatewayFileMetadata> IAgentFileRegistrationBoundReads.StatAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).StatAsync(path, accessPolicy, cancellationToken);
+
+    Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).ReadAsync(path, accessPolicy, cancellationToken);
+
+    private AgentFileGatewaySession GetSession(ClientKey client, Guid? expectedRegistration = null) =>
+        _sessions.TryGetValue(client, out var session) && session.IsActive &&
+            (expectedRegistration is null || session.RegistrationId == expectedRegistration)
             ? session
             : throw new AgentFileGatewaySessionUnavailableException(client);
 }

@@ -775,6 +775,10 @@ public sealed class AgentFileGatewaySessionRegistryTests
         replacement.TryActivate().Should().BeTrue();
         replacement.RegistrationId.Should().NotBe(candidate.RegistrationId);
         registry.GetAvailability(client)!.RegistrationId.Should().Be(replacement.RegistrationId);
+        Action staleRoots = () => _ = ((IAgentFileRegistrationBoundReads)registry)
+            .RootsAsync(client, candidate.RegistrationId, null, CancellationToken.None);
+        staleRoots.Should().Throw<AgentFileGatewaySessionUnavailableException>();
+        replacement.Reader.TryRead(out _).Should().BeFalse();
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using NetRatel.API.Middleware;
 using NetRatel.API.Security.Authorization;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Operations;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -33,9 +34,9 @@ public static partial class McpOperatorClientFileEndpoints
             .WithTags("MCP Operator Files")
             .RequireAuthorization(McpOperatorFileAuthorization.PolicyName);
 
-        group.MapGet("/browse", BrowseAsync).WithMetadata(new McpOperatorFileOperationMetadata("browse"));
-        group.MapGet("/stat", StatAsync).WithMetadata(new McpOperatorFileOperationMetadata("stat"));
-        group.MapGet("/read", ReadAsync).WithMetadata(new McpOperatorFileOperationMetadata("read"));
+        group.MapGet("/browse", BrowseAsync).WithMetadata(new McpOperatorFileOperationMetadata("browse"), new GatewayCapabilityReadRoute(GatewayCapability.File));
+        group.MapGet("/stat", StatAsync).WithMetadata(new McpOperatorFileOperationMetadata("stat"), new GatewayCapabilityReadRoute(GatewayCapability.File));
+        group.MapGet("/read", ReadAsync).WithMetadata(new McpOperatorFileOperationMetadata("read"), new GatewayCapabilityReadRoute(GatewayCapability.File));
         group.MapPost("/artifacts/collect/preview", CollectArtifactPreviewAsync).WithMetadata(new McpOperatorFileOperationMetadata("preview_collect"));
         group.MapPost("/artifacts/collect/confirm", CollectArtifactConfirmAsync).WithMetadata(new McpOperatorFileOperationMetadata("confirm_collect"));
         group.MapGet("/artifacts/{artifactId:guid}", ArtifactStatusAsync).WithMetadata(new McpOperatorFileOperationMetadata("artifact_status"));
@@ -84,6 +85,13 @@ public static partial class McpOperatorClientFileEndpoints
         var context = admitted.Context!;
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
+        var client = new ClientKey(tenantId, agentId);
+        var route = http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+            ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
+                cancellationToken).ConfigureAwait(false)
+            : default;
+        if (route.Response is { } response) return response;
+
         var entryLimit = pageSize ?? MaximumPageSize;
         var binding = BrowseBinding(context, path, entryLimit);
         var policyFingerprint = BrowsePolicyFingerprint(context.Decision, path);
@@ -98,12 +106,10 @@ public static partial class McpOperatorClientFileEndpoints
 
         try
         {
-            var entries = await sessions.ListAsync(
-                new ClientKey(tenantId, agentId),
-                path,
-                entryLimit,
-                accessPolicy,
-                cancellationToken).ConfigureAwait(false);
+            var entries = await (route.RegistrationId is { } registration
+                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client))
+                    .ListAsync(client, registration, path, entryLimit, accessPolicy, cancellationToken)
+                : sessions.ListAsync(client, path, entryLimit, accessPolicy, cancellationToken)).ConfigureAwait(false);
             if (await RecheckBrowseAdmissionAsync(admission, presence, context, path, policyFingerprint, cancellationToken).ConfigureAwait(false) is { } afterDispatch)
                 return BrowseAdmissionFailure(afterDispatch, context);
             if (continuation is not null && continuation.ExpiresAtUtc <= timeProvider.GetUtcNow())
@@ -187,6 +193,13 @@ public static partial class McpOperatorClientFileEndpoints
         var context = admitted.Context!;
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
+        var client = new ClientKey(tenantId, agentId);
+        var route = http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+            ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
+                cancellationToken).ConfigureAwait(false)
+            : default;
+        if (route.Response is { } response) return response;
+
         if (await RecordAcceptedAsync(admission, context, cancellationToken).ConfigureAwait(false) is { } rejected)
             return rejected;
         if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, path, cancellationToken).ConfigureAwait(false) is { } beforeDispatch)
@@ -196,8 +209,10 @@ public static partial class McpOperatorClientFileEndpoints
         var completed = false;
         try
         {
-            operation = await sessions.ReadAsync(
-                new ClientKey(tenantId, agentId), path, accessPolicy, cancellationToken).ConfigureAwait(false);
+            operation = await (route.RegistrationId is { } registration
+                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client))
+                    .ReadAsync(client, registration, path, accessPolicy, cancellationToken)
+                : sessions.ReadAsync(client, path, accessPolicy, cancellationToken)).ConfigureAwait(false);
             await using var content = new MemoryStream(MaximumReadBytes);
             await foreach (var chunk in operation.Chunks.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -698,6 +713,13 @@ public static partial class McpOperatorClientFileEndpoints
         var context = admitted.Context!;
         if (!TryCreateReadPolicy(context.Decision, path, out var accessPolicy))
             return Failure("file_path_not_allowed", context);
+        var client = new ClientKey(tenantId, agentId);
+        var route = http.RequestServices.GetService<GatewayCapabilityReadRouter>() is { } router
+            ? await router.ResolveAsync(http, client, GatewayCapability.File, () => GatewayFailure("session_unavailable", context),
+                cancellationToken).ConfigureAwait(false)
+            : default;
+        if (route.Response is { } response) return response;
+
         if (await RecordAcceptedAsync(admission, context, cancellationToken).ConfigureAwait(false) is { } rejected)
             return rejected;
         if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, path, cancellationToken).ConfigureAwait(false) is { } beforeDispatch)
@@ -705,8 +727,10 @@ public static partial class McpOperatorClientFileEndpoints
 
         try
         {
-            var metadata = await sessions.StatAsync(
-                new ClientKey(tenantId, agentId), path, accessPolicy, cancellationToken).ConfigureAwait(false);
+            var metadata = await (route.RegistrationId is { } registration
+                ? (sessions as IAgentFileRegistrationBoundReads ?? throw new AgentFileGatewaySessionUnavailableException(client))
+                    .StatAsync(client, registration, path, accessPolicy, cancellationToken)
+                : sessions.StatAsync(client, path, accessPolicy, cancellationToken)).ConfigureAwait(false);
             if (await RecheckAdmissionAsync(admission, presence, new ClientKey(tenantId, agentId), context, path, cancellationToken).ConfigureAwait(false) is { } afterDispatch)
                 return Failure(afterDispatch, context);
 

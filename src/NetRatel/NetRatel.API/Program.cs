@@ -1028,6 +1028,11 @@ if (builder.Configuration.GetValue<bool>("Gateway:ReplicaRouting:Enabled"))
     if (remoteSupportPeers is null)
         throw new InvalidOperationException("Gateway replica routing requires the configured private replica listener.");
     builder.Services.AddSingleton<GatewayCapabilityDirectory>();
+    builder.Services.AddSingleton(services => new GatewayCapabilityReadRouter(
+        remoteSupportPeers.Replica, remoteSupportPeers.Instance, remoteSupportPeers.Port, remoteSupportPeers.CreateTransports(),
+        services.GetRequiredService<GatewayCapabilityDirectory>().FindAsync,
+        services.GetRequiredService<Yarp.ReverseProxy.Forwarder.IHttpForwarder>(),
+        services.GetRequiredService<ILogger<GatewayCapabilityReadRouter>>()));
     builder.Services.AddSingleton(services => new GatewayCapabilityLeasePublisher(
         services.GetRequiredService<GatewayCapabilityDirectory>(), remoteSupportPeers.Replica, remoteSupportPeers.Instance,
         services.GetRequiredService<TimeProvider>(), services.GetRequiredService<ILogger<GatewayCapabilityLeasePublisher>>()));
@@ -1170,7 +1175,10 @@ app.UseAuthorization();
 if (remoteSupportPeers is not null)
 {
     var relay = app.Services.GetRequiredService<RemoteSupportV3ReplicaRelay>();
-    app.Use(relay.InvokeAsync);
+    var gatewayReads = app.Services.GetService<GatewayCapabilityReadRouter>();
+    app.Use((http, next) => gatewayReads is not null && GatewayCapabilityReadRouter.Handles(http)
+        ? gatewayReads.InvokeAsync(http, next)
+        : relay.InvokeAsync(http, next));
 }
 var applyMigrationsOnStartup = app.Environment.IsDevelopment() ||
     app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup") ||
