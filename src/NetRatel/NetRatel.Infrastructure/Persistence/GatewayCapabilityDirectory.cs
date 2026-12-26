@@ -9,7 +9,8 @@ namespace NetRatel.Infrastructure.Persistence;
 public enum GatewayCapability : short
 {
     Terminal = 1,
-    File = 2
+    File = 2,
+    Log = 3
 }
 
 public sealed record GatewayCapabilityLease(

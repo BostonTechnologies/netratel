@@ -15,6 +15,30 @@ namespace NetRatel.Tests.Infrastructure;
 public sealed class GatewayCapabilityDirectoryPostgresTests(PostgreSqlPersistenceFixture fixture)
 {
     [Fact]
+    public async Task LogLeaseRejectsStaleSameEpochRenewalAndRelease()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connection = await fixture.CreateOrchestratorDatabaseAsync(ct);
+        await using var provider = Provider(connection, TimeProvider.System);
+        var directory = provider.GetRequiredService<GatewayCapabilityDirectory>();
+        var client = await AddClientAsync(provider, ct);
+        var owner = await ActivateAsync(provider, client, TimeProvider.System, ct);
+        var first = NewLease(owner, GatewayCapability.Log, await directory.ReserveGenerationAsync(ct));
+        var next = NewLease(owner, GatewayCapability.Log, await directory.ReserveGenerationAsync(ct));
+        Assert.True(await directory.PublishAsync(first, ct) > TimeSpan.Zero);
+        Assert.True(await directory.SetReadinessAsync(first, new(DateTimeOffset.UtcNow, []), ct));
+        Assert.True(await directory.PublishAsync(next, ct) > TimeSpan.Zero);
+        Assert.Empty(await directory.ReadAsync([client], ct));
+        Assert.Equal(TimeSpan.Zero, await directory.RenewAsync(first, ct));
+        await directory.ReleaseAsync(first, ct);
+        Assert.Equal(next, await directory.FindAsync(client, GatewayCapability.Log, ct));
+        Assert.True(await directory.SetReadinessAsync(next, new(DateTimeOffset.UtcNow, []), ct));
+        Assert.Equal(next, Assert.Single(await directory.ReadAsync([client], ct)).Lease);
+        await directory.ReleaseAsync(next, ct);
+        Assert.Null(await directory.FindAsync(client, GatewayCapability.Log, ct));
+    }
+
+    [Fact]
     public async Task ReadinessReturnsOnlyCurrentAdmittedCapabilitiesAndPreservesMetadataAcrossRenewal()
     {
         var ct = TestContext.Current.CancellationToken;

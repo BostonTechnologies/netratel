@@ -54,6 +54,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
     internal const string GatewayCapabilityLeasesMigration = "20261226120000_AddGatewayCapabilityLeases";
     internal const string GatewayBrowserTerminalRoutesMigration = "20261226121000_AddGatewayBrowserTerminalRoutes";
     internal const string GatewayCapabilityReadinessMigration = "20261226122000_AddGatewayCapabilityReadiness";
+    internal const string GatewayLogCapabilityMigration = "20261226123000_AddGatewayLogCapability";
     private const string ResourcePrefix = "NetRatel.Tests.MigrationBaselines.CommittedConnectionOwnership.";
     private const string FoundationSha256 = "432115f47c10fb74e6b68a5403fa0c9ef4fa74f63855074a212584a9aad42a8e";
     private const string ServicesSha256 = "90af775cdc7f48184d086feaedd45977fbebdeedeb997b4deedec2ce3296f6dc";
@@ -261,7 +262,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                 .Append(AddManagedRemoteAccessMigration).Append(QueueSoftwareInventoryMigration)
                 .Append(AddIncidentReportLibraryMigration).Append(AddSensorFlowAuthorityMigration).Append(PairingRecoveryMigration)
                 .Append(TenantRemoteSupportExtensionsMigration).Append(GatewayCapabilityLeasesMigration)
-                .Append(GatewayBrowserTerminalRoutesMigration).Append(GatewayCapabilityReadinessMigration),
+                .Append(GatewayBrowserTerminalRoutesMigration).Append(GatewayCapabilityReadinessMigration).Append(GatewayLogCapabilityMigration),
             "the exact historical ownership range precedes the registered additive migrations");
         // These historical Down/Up proofs explicitly stop at the shipped native-refresh range.
         // Later pairing, client metadata/offboarding, notification connector, client operation,
@@ -461,7 +462,7 @@ public sealed partial class CommittedConnectionOwnershipMigrationPostgresTests(P
                  AddManagedRemoteAccessMigration, QueueSoftwareInventoryMigration,
                  AddIncidentReportLibraryMigration, AddSensorFlowAuthorityMigration, PairingRecoveryMigration,
                  TenantRemoteSupportExtensionsMigration, GatewayCapabilityLeasesMigration,
-                 GatewayBrowserTerminalRoutesMigration, GatewayCapabilityReadinessMigration],
+                 GatewayBrowserTerminalRoutesMigration, GatewayCapabilityReadinessMigration, GatewayLogCapabilityMigration],
             "the historical range leaves exactly the subsequent migrations unapplied");
         db.Database.HasPendingModelChanges().Should().BeFalse();
     }
