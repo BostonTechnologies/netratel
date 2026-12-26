@@ -875,7 +875,10 @@ public sealed record McpOperatorTerminalActionAdmissionRequest(
     string Operation,
     string DelegationRequestId,
     string PayloadHash,
-    DateTimeOffset OccurredAtUtc);
+    DateTimeOffset OccurredAtUtc)
+{
+    public bool ReplayOnly { get; init; }
+}
 
 /// <summary>
 /// Durable terminal-control idempotency result. Only a newly admitted action

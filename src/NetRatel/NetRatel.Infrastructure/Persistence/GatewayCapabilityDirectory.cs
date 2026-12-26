@@ -20,7 +20,13 @@ public sealed record GatewayCapabilityLease(
     Guid RegistrationId,
     long Generation);
 
-public sealed class GatewayCapabilityDirectory(IServiceScopeFactory scopes, TimeProvider clock)
+public interface IGatewayCapabilityEnqueueFence
+{
+    Task<TResult?> EnqueueOnCurrentAsync<TResult>(GatewayCapabilityLease lease,
+        Func<CancellationToken, Task<TResult>> enqueue, CancellationToken cancellationToken) where TResult : class;
+}
+
+public sealed class GatewayCapabilityDirectory(IServiceScopeFactory scopes, TimeProvider clock) : IGatewayCapabilityEnqueueFence
 {
     private const string LeaseKey = """
         l."TenantId" = @tenant AND l."AgentId" = @agent AND l."Capability" = @capability

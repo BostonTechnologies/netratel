@@ -9,7 +9,7 @@ namespace NetRatel.API.Gateway;
 
 internal sealed record GatewayCapabilityReadRoute(GatewayCapability Capability, bool AllowHead = false);
 
-internal sealed record GatewayTerminalReviewRoute;
+internal sealed record GatewayTerminalPostRoute(int MaximumBodyBytes = 16 * 1024);
 
 internal readonly record struct GatewayCapabilityRouteResolution(GatewayCapabilityLease? Lease = null, IResult? Response = null)
 {
@@ -26,7 +26,6 @@ internal sealed class GatewayCapabilityRouter(
     ILogger<GatewayCapabilityRouter> logger) : IDisposable
 {
     internal const string FenceHeader = "X-NetRatel-Gateway-Peer-Fence";
-    private const int TerminalReviewBodyLimit = 16 * 1024;
     private static readonly TimeSpan LookupBudget = TimeSpan.FromSeconds(3);
     private static readonly ForwarderRequestConfig ForwarderConfig = new()
     {
@@ -40,14 +39,14 @@ internal sealed class GatewayCapabilityRouter(
 
     private static GatewayCapability? CapabilityFor(HttpContext http)
     {
-        if (IsTerminalReview(http)) return GatewayCapability.Terminal;
+        if (GetTerminalPostRoute(http) is not null) return GatewayCapability.Terminal;
         return http.GetEndpoint()?.Metadata.GetMetadata<GatewayCapabilityReadRoute>() is { } route &&
             (HttpMethods.IsGet(http.Request.Method) || route.AllowHead && HttpMethods.IsHead(http.Request.Method))
             ? route.Capability : null;
     }
 
-    private static bool IsTerminalReview(HttpContext http) => HttpMethods.IsPost(http.Request.Method) &&
-        http.GetEndpoint()?.Metadata.GetMetadata<GatewayTerminalReviewRoute>() is not null;
+    private static GatewayTerminalPostRoute? GetTerminalPostRoute(HttpContext http) => HttpMethods.IsPost(http.Request.Method)
+        ? http.GetEndpoint()?.Metadata.GetMetadata<GatewayTerminalPostRoute>() : null;
 
     public async Task InvokeAsync(HttpContext http, RequestDelegate next)
     {
@@ -58,18 +57,18 @@ internal sealed class GatewayCapabilityRouter(
             http.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
-        if (IsTerminalReview(http))
+        if (GetTerminalPostRoute(http) is { MaximumBodyBytes: var bodyLimit })
         {
-            if (http.Request.ContentLength > TerminalReviewBodyLimit)
+            if (http.Request.ContentLength > bodyLimit)
             {
                 http.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
                 return;
             }
             if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodySize)
-                bodySize.MaxRequestBodySize = TerminalReviewBodyLimit;
+                bodySize.MaxRequestBodySize = bodyLimit;
             // Endpoint binding consumes the JSON before policy admission. Keep
-            // only these small reviewed requests available for the owner hop.
-            http.Request.EnableBuffering(TerminalReviewBodyLimit, TerminalReviewBodyLimit);
+            // only explicitly routed terminal requests available for the owner hop.
+            http.Request.EnableBuffering(bodyLimit, bodyLimit);
         }
 
         await next(http).ConfigureAwait(false);
@@ -122,7 +121,7 @@ internal sealed class GatewayCapabilityRouter(
 
         try
         {
-            if (IsTerminalReview(http)) http.Request.Body.Position = 0;
+            if (GetTerminalPostRoute(http) is not null) http.Request.Body.Position = 0;
             var result = await forwarder.SendAsync(http, peer.Address.AbsoluteUri, peer.Transport, ForwarderConfig,
                 new OwnerTransform(FormatFence(owner)), cancellationToken).ConfigureAwait(false);
             if (result == ForwarderError.None || http.Response.HasStarted || cancellationToken.IsCancellationRequested)

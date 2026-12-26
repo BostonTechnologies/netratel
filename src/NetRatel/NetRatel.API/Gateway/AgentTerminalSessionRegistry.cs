@@ -123,6 +123,11 @@ public interface IAgentTerminalSessionLeaseRegistry
         CancellationToken cancellationToken);
 }
 
+internal interface IAgentTerminalRegistrationBoundSessionRegistry
+{
+    TResult OnRegistration<TResult>(ClientKey client, Guid registrationId, string sessionId, ulong generation, Func<TResult> run);
+}
+
 internal interface IAgentTerminalRegistrationBoundLeaseRegistry
 {
     Task<GatewayTerminalSession> OpenOnRegistrationAsync(ClientKey client, Guid registrationId, string sessionId,
@@ -185,7 +190,7 @@ public sealed partial class AgentTerminalSessionRegistry(
     TerminalTimingRecorder? timing = null,
     IServiceScopeFactory? scopeFactory = null,
     ILogger<AgentTerminalSessionRegistry>? logger = null)
-    : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry, IAgentTerminalSessionRecoveryRegistry, IAgentTerminalSessionRejectionRegistry, IAgentTerminalSessionLeaseRegistry, IAgentTerminalRegistrationBoundLeaseRegistry, IAgentTerminalRegistrationBoundRecoveryAdmissionRegistry
+    : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry, IAgentTerminalSessionRecoveryRegistry, IAgentTerminalSessionRejectionRegistry, IAgentTerminalSessionLeaseRegistry, IAgentTerminalRegistrationBoundLeaseRegistry, IAgentTerminalRegistrationBoundSessionRegistry, IAgentTerminalRegistrationBoundRecoveryAdmissionRegistry
 {
     public const string IdempotentCloseCapability = "idempotent-close";
     private const int FrameLimit = 16 * 1024;
@@ -456,6 +461,24 @@ public sealed partial class AgentTerminalSessionRegistry(
             session.Dispose();
             NetRatelAkkaTelemetry.RecordAuthorityFailure("terminal", "akka", "dev");
             throw;
+        }
+    }
+
+    TResult IAgentTerminalRegistrationBoundSessionRegistry.OnRegistration<TResult>(ClientKey client, Guid registrationId,
+        string sessionId, ulong generation, Func<TResult> run)
+    {
+        lock (_transportSync)
+        {
+            if (!_sessions.TryGetValue(sessionId, out var session) || session.Client != client ||
+                session.Generation != generation || session.IsSuspended ||
+                !_agents.TryGetValue(client, out var transport) || !IsCurrentTransportLocked(transport) ||
+                !transport.IsAdmitted || transport.RegistrationId != registrationId ||
+                !transport.Matches(session.ConnectionId, session.ConnectionEpoch))
+                throw new TerminalGatewayActionException("capability_unavailable", "The exact terminal session is not attached to this registration.");
+
+            // The operation selects its session or queues a frame before
+            // returning. Never keep the registry lock while awaiting delivery.
+            return run();
         }
     }
 

@@ -497,6 +497,42 @@ public sealed class AgentTerminalSessionRegistryTests
 
 
     [Fact]
+    public async Task SessionActionsRequireTheExactRegistrationAndAnAnnouncedSession()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentTerminalSessionRegistry(TimeProvider.System, new ThrowingRealtimeFanoutSink());
+        var bound = (IAgentTerminalRegistrationBoundSessionRegistry)registry;
+        using var first = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        var session = await registry.OpenAsync(client, "bash", null, 100, 30, ct);
+        first.MarkWritten(await first.Reader.ReadAsync(ct));
+        var announcement = new TerminalSessionOpened { SessionId = session.SessionId, Generation = session.Generation };
+        Assert.True(registry.TryReceiveOpened(client, announcement));
+
+        using var replacement = registry.Register(client, connection, 4, ["bash"], [AgentTerminalSessionRegistry.IdempotentCloseCapability]);
+        Task Send(Guid registration, ulong generation) => bound.OnRegistration(client, registration, session.SessionId, generation,
+            () => registry.SendInputAsync(session.SessionId, session.Generation, "fixture input"u8.ToArray(), ct));
+
+        Assert.Equal("capability_unavailable", (await Assert.ThrowsAsync<TerminalGatewayActionException>(
+            () => Send(first.RegistrationId, session.Generation))).Code);
+        Assert.Equal("capability_unavailable", (await Assert.ThrowsAsync<TerminalGatewayActionException>(
+            () => Send(replacement.RegistrationId, session.Generation))).Code);
+        Assert.False(replacement.Reader.TryRead(out _));
+
+        Assert.True(registry.TryReceiveOpened(client, announcement));
+        Assert.Equal("capability_unavailable", (await Assert.ThrowsAsync<TerminalGatewayActionException>(
+            () => Send(replacement.RegistrationId, session.Generation + 1))).Code);
+        Assert.False(replacement.Reader.TryRead(out _));
+        await Send(replacement.RegistrationId, session.Generation);
+        var frame = await replacement.Reader.ReadAsync(ct);
+        Assert.Equal(GatewayTerminalFrame.PayloadOneofCase.Input, frame.PayloadCase);
+        Assert.Equal(session.SessionId, frame.Input.SessionId);
+        Assert.Equal(session.Generation, frame.Input.Generation);
+        Assert.Equal("fixture input", frame.Input.Content.ToStringUtf8());
+    }
+
+    [Fact]
     public async Task ReviewedOpenRejectsReplacedRegistrationBeforeAnyStart()
     {
         var ct = TestContext.Current.CancellationToken;

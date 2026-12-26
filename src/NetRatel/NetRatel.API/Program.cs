@@ -1028,6 +1028,7 @@ if (builder.Configuration.GetValue<bool>("Gateway:ReplicaRouting:Enabled"))
     if (remoteSupportPeers is null)
         throw new InvalidOperationException("Gateway replica routing requires the configured private replica listener.");
     builder.Services.AddSingleton<GatewayCapabilityDirectory>();
+    builder.Services.AddSingleton<IGatewayCapabilityEnqueueFence>(services => services.GetRequiredService<GatewayCapabilityDirectory>());
     builder.Services.AddSingleton(services => new GatewayCapabilityRouter(
         remoteSupportPeers.Replica, remoteSupportPeers.Instance, remoteSupportPeers.Port, remoteSupportPeers.CreateTransports(),
         services.GetRequiredService<GatewayCapabilityDirectory>().FindAsync,
