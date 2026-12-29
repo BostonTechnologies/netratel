@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Bunit;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.JSInterop;
 using MudBlazor;
 using MudBlazor.Extensions;
 using MudBlazor.Services;
@@ -10,6 +11,7 @@ using NetRatel.Shared.Contracts.ComputerUse;
 using NetRatel.Shared.Contracts.Jobs;
 using NetRatel.Shared.Contracts.RemoteSupport;
 using NetRatel.Web.Components.Dialogs;
+using NetRatel.Web.Components.Layout;
 using NetRatel.Web.Components.Pages.Jobs;
 using NetRatel.Web.Services.Access;
 using NetRatel.Web.Services.RemoteSupport;
@@ -28,6 +30,40 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Services.AddSingleton<IHttpClientFactory>(_clients);
         Services.AddScoped<IAccessAdministrationApiService, AccessAdministrationApiService>();
         Services.AddScoped<RemoteSupportV3ApiService>();
+    }
+
+    [Fact]
+    public void Viewer_recovery_tolerates_a_tab_closing_during_module_disposal()
+    {
+        var module = new ClosingViewerModule();
+        Services.AddSingleton<IJSRuntime>(module);
+        var host = Render<RemoteSupportV3RecoveryHost>();
+        Assert.True(module.Disposed);
+        Assert.Empty(host.Markup);
+        Assert.Equal(1, module.Recoveries);
+    }
+
+    private sealed class ClosingViewerModule : IJSRuntime, IJSObjectReference
+    {
+        public int Recoveries { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) =>
+            InvokeAsync<T>(identifier, CancellationToken.None, args);
+
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        {
+            if (identifier == "import") return ValueTask.FromResult((T)(object)this);
+            Assert.Equal("recover", identifier);
+            Recoveries++;
+            return ValueTask.FromResult<T>(default!);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.FromException(new JSDisconnectedException("The tab closed during viewer recovery."));
+        }
     }
 
     [Fact]
