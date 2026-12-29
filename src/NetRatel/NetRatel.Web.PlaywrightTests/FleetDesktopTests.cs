@@ -180,7 +180,8 @@ public sealed class FleetDesktopTests(ClientsManagementBrowserFixture browser) :
             await Assertions.Expect(diagnostics).ToBeInViewportAsync(new() { Ratio = .98f });
             await Assertions.Expect(dialog.Locator(".support-footer")).ToBeInViewportAsync(new() { Ratio = .98f });
             await Assertions.Expect(display).ToBeInViewportAsync(new() { Ratio = .98f });
-            Assert.True(await display.EvaluateAsync<bool>("e => e.clientHeight > 125 && e.clientWidth > 200"));
+            var size = await display.EvaluateAsync<int[]>("e => [e.clientWidth, e.clientHeight, innerWidth, innerHeight]");
+            Assert.True(size[1] > 125 && size[0] > 200, $"Display {size[0]}×{size[1]} at {size[2]}×{size[3]}");
             await Button("Fit").ClickAsync();
             await Assertions.Expect(display).ToBeFocusedAsync();
             var screen = display.Locator(":scope > div").First;
@@ -206,7 +207,7 @@ public sealed class FleetDesktopTests(ClientsManagementBrowserFixture browser) :
             await Assertions.Expect(dialog.Locator("[data-windows-auth]")).ToHaveCountAsync(0);
         }
         await VerifyLayout();
-        foreach (var (width, height) in new[] { (1280, 800), (390, 844), (1024, 640) })
+        foreach (var (width, height) in new[] { (1280, 800), (390, 844), (700, 430), (1024, 640) })
         {
             await page.SetViewportSizeAsync(width, height);
             var normal = await dialog.EvaluateAsync<int>("d => d.clientWidth");

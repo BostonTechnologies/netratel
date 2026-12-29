@@ -1041,6 +1041,7 @@
 
     private static string Explain(string code) => code switch
     {
+        "operator_stop" => "The operator ended the session.",
         "server_disabled" => "Remote Support is disabled.",
         RemoteSupportV3Readiness.ViewPolicyDisabled => "Remote Support is disabled for this tenant or device. An instance administrator can enable attended access in Remote Support settings.",
         "unsupported_topology" => "Configure the private Remote Support replica relay for this API topology.",
