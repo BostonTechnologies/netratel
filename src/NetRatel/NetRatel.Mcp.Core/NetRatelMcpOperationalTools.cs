@@ -3922,17 +3922,20 @@ public sealed partial class NetRatelMcpOperationalTools
                         "The request was rejected before configuration was changed.", safe.Remediation) { Validation = safe }
                 }.WithFailureContext(tool, operation, correlationId: exception.CorrelationId);
             }
-            if (tool is "netratel_scripts" or "netratel_jobs" && exception.StatusCode == 400 &&
+            if (tool is "netratel_scripts" or "netratel_jobs" or "netratel_job_targets" && exception.StatusCode == 400 &&
                 exception.DefinitionValidation is { } definition &&
                 McpDefinitionValidationIssue.FromCode(definition.Code) is { } safeDefinition)
             {
+                if (tool == "netratel_job_targets")
+                    safeDefinition = safeDefinition with { Field = safeDefinition.Code == "target_filter_required" && operation == "preview"
+                        ? "data.filter" : "data." + safeDefinition.Field };
                 var code = exception.RemoteCode is "job_invalid" or "script_invalid" ? exception.RemoteCode : safeDefinition.Code;
                 return new NetRatelToolResponse(false, "invalid_request",
                     $"{safeDefinition.Field} ({safeDefinition.Code}) {safeDefinition.Remediation}",
                     Error: new NetRatelToolError(code, false, 400))
                 {
                     FailureContext = new(code, "input", false, [], "not_available", null,
-                        "Validation failed before the definition was saved.", safeDefinition.Remediation) { DefinitionValidation = safeDefinition }
+                        "The request failed validation.", safeDefinition.Remediation) { DefinitionValidation = safeDefinition }
                 }.WithFailureContext(tool, operation, correlationId: exception.CorrelationId);
             }
             if (tool == "netratel_marker_jobs" &&

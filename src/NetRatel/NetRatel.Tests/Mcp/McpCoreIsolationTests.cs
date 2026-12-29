@@ -1187,6 +1187,41 @@ public sealed class McpCoreIsolationTests
         exception.Which.Message.Should().NotContain("raw-upstream-error");
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "script_invalid", "script_content_invalid", "content")]
+    [InlineData(HttpStatusCode.BadRequest, "job_invalid", "job_name_invalid", "job.name")]
+    [InlineData(HttpStatusCode.BadRequest, "target_runtime_client_id_invalid", null, "runtimeTarget.values")]
+    [InlineData(HttpStatusCode.BadRequest, "job_invalid", "unknown", null)]
+    [InlineData(HttpStatusCode.Forbidden, "script_invalid", "script_content_invalid", null)]
+    public async Task Outbound_validation_keeps_only_known_input_diagnostics(
+        HttpStatusCode status, string code, string? issue, string? field)
+    {
+        var body = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            code, correlationId = "trace-42", detail = "raw-private",
+            validation = new { code = issue, field = "raw-private", remediation = "raw-private" }
+        });
+        var client = new NetRatelMcpOutboundClient(
+            new StaticHttpClientFactory(name => new HttpClient(new DelegateHandler(_ => Task.FromResult(
+                name == NetRatelMcpOutboundClient.TokenHttpClientName
+                    ? Json(HttpStatusCode.OK, "{\"access_token\":\"isolated-app-token\",\"expires_in\":300}")
+                    : Json(status, body))))
+            {
+                BaseAddress = new Uri("https://dev-api.example")
+            }),
+            CreateOptions("dev"),
+            new NetRatelMcpAccessTokenCache(),
+            new McpOperatorDelegationContext());
+
+        Func<Task> send = () => client.GetAsync("/api/v2/mcp/operator/jobs");
+        var error = (await send.Should().ThrowAsync<AgentClientRemoteException>()).Which;
+        error.ResponseBody.Should().BeNull();
+        error.RemoteCode.Should().Be(code);
+        error.CorrelationId.Should().Be("trace-42");
+        error.DefinitionValidation?.Remediation.Should().NotContain("raw-private");
+        (error.DefinitionValidation?.Field).Should().Be(field);
+    }
+
     [Fact]
     public async Task Outbound_client_preserves_a_safe_nested_operator_failure_code()
     {

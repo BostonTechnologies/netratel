@@ -292,13 +292,16 @@ public sealed class NetRatelMcpOutboundClient(
         if (!response.IsSuccessStatusCode)
         {
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var remoteCode = AgentClientRemoteError.ExtractSafeCode(errorBody);
             throw new AgentClientRemoteException(
                 "remote_request_failed",
                 $"NetRatel API request failed with HTTP {(int)response.StatusCode}.",
                 (int)response.StatusCode,
                 null,
-                AgentClientRemoteError.ExtractSafeCode(errorBody))
+                remoteCode)
             {
+                DefinitionValidation = response.StatusCode == System.Net.HttpStatusCode.BadRequest
+                    ? AgentClientRemoteError.ExtractDefinitionValidation(errorBody, remoteCode) : null,
                 CorrelationId = AgentClientRemoteError.ExtractSafeCorrelationId(errorBody),
                 FlowIssue = AgentClientRemoteError.ExtractFlowIssue(errorBody)
             };
