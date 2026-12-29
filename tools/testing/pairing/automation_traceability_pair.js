@@ -59,6 +59,9 @@ module.exports = async function automationTraceabilityPair(h) {
     'Read-only provider preview must render the shared five-target synthetic fixture');
   requireProof(JSON.stringify(h.counts()) === JSON.stringify(beforeBrowse), 'Catalogue and preview must have no business effects');
 
+  const failure = selectedQueue
+    ? "printf '\\033[31mNo such file or directory\\033[0m\\n' >&2; exit 2"
+    : 'ls /synthetic-automation-directory-does-not-exist';
   const name = 'Synthetic directory automation';
   const query = '?organizationId=' + encodeURIComponent(mapping.ratelDeskOrganizationId) + '&connectionId=' + mappingId;
   const created = await apiJson(rdApi, '/api/v1/admin/orchestration/catalog/request-definitions' + query,
@@ -67,7 +70,7 @@ module.exports = async function automationTraceabilityPair(h) {
   const jobId = String(created.orchestrationJobDefinitionId);
   for (let ordinal = 2; ordinal <= 6; ordinal++)
     await apiJson(nrApi, `/api/v1/jobs/${jobId}/steps`, { ordinal, type: 0, runner: 'bash',
-      command: ordinal === 6 ? "printf '\\033[31mNo such file or directory\\033[0m\\n' >&2; exit 2" : "printf '%s\\n' 'Successful preparation'",
+      command: ordinal === 6 ? failure : "printf '%s\\n' 'Successful preparation'",
       scriptId: null, payloadJson: null, enabled: true }, 'POST');
   const trigger = { id: crypto.randomUUID(), kind: 7, name: 'Directory job failed', position: { x: 0, y: 0 },
     executionTrigger: { sources: [1], outcomes: [2], scope: 2, definitionReferences: [{ sourceKind: 1, id: jobId }], aggregateCorrelatedEvents: true } };

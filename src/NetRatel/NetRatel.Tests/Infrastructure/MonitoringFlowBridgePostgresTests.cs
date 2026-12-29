@@ -492,7 +492,7 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         if (!unified) await rig.AssertOneEffectAsync();
         var key = SensorMonitoringRule.Key(definition.TenantId, new(definition.SensorId, condition.ConditionId, source));
         var occurrence = (await rig.Store.LoadSeriesAsync(key, default))!.Occurrence!;
-        Assert.Equal("bridge-incident", occurrence.FlowOutcome?.Receipt?.IncidentId);
+        Assert.Equal(unified ? "bridge-incident-2" : "bridge-incident", occurrence.FlowOutcome?.Receipt?.IncidentId);
         Assert.Equal(definition.SensorId, rig.Dispatcher.LastRequest?.Event.Data?.Sensor?.Origin.SensorId);
         Assert.Null(rig.Dispatcher.LastRequest?.Event.Data?.Sensor?.Origin.Source.AgentId);
         if (!unified) return;
@@ -503,11 +503,19 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         Assert.Contains(sensor.Context.Links, link => link.Kind == "sensor");
         Assert.DoesNotContain("health.example.test", JsonSerializer.Serialize(sensor.Context));
         Assert.Equal(2, rig.Dispatcher.Sends);
+        for (var observation = 0; observation < 50; observation++) await ScheduledAsync(false);
+        var continuing = (await rig.Store.LoadSeriesAsync(key, default))!.Occurrence!;
+        Assert.Equal(occurrence.OccurrenceId, continuing.OccurrenceId);
+        Assert.Equal(occurrence.FlowOutcome?.Receipt, continuing.FlowOutcome?.Receipt);
+        Assert.Empty(await rig.Store.ClaimOutboxAsync(new(definition.TenantId, Guid.NewGuid(), 4, TimeSpan.FromMinutes(1)), default));
         for (var observation = 0; observation < condition.RecoveryCount; observation++) await ScheduledAsync(true);
         for (var observation = 0; observation < condition.BreachCount; observation++) await ScheduledAsync(false);
         await DeliverOnceAsync();
         Assert.Equal(3, rig.Dispatcher.Sends);
         Assert.NotEqual(occurrence.OccurrenceId, rig.Dispatcher.LastRequest.Event.OccurrenceId);
+        var reopened = (await rig.Store.LoadSeriesAsync(key, default))!.Occurrence!;
+        Assert.Equal(rig.Dispatcher.LastRequest.Event.OccurrenceId, reopened.OccurrenceId);
+        Assert.Equal("bridge-incident-3", reopened.FlowOutcome?.Receipt?.IncidentId);
         await using var verification = rig.Provider.CreateAsyncScope();
         var retained = verification.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         Assert.Equal(3, await retained.FlowActions.CountAsync(action => action.Status == FlowActionStatus.Succeeded));
@@ -1489,8 +1497,9 @@ public sealed class MonitoringFlowBridgePostgresTests(PostgreSqlPersistenceFixtu
         public Task<FlowIncidentActionResult> DispatchAsync(FlowIncidentActionRequest action, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested(); Sends++; LastRequest = action;
+            var suffix = Sends == 1 ? "" : $"-{Sends}";
             return Task.FromResult(new FlowIncidentActionResult(FlowIncidentActionResultKind.Succeeded, "incident-created",
-                new("bridge-incident", "bridge-tracking", "https://fixture.example/incidents/bridge")));
+                new($"bridge-incident{suffix}", $"bridge-tracking{suffix}", $"https://fixture.example/incidents/bridge{suffix}")));
         }
     }
     private sealed class CountingIngress(IFlowEventIngress inner) : IFlowEventIngress
