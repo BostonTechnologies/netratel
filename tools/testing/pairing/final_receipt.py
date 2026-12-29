@@ -53,10 +53,14 @@ def prepare():
         require(business['stages'].get('ticketPresentation') == 'passed' and
                 any(row.get('stage') == 'ticketPresentation' and row.get('mode') == 'netratel'
                     for row in business['results']), 'Authored disk delivery and receipt proof missing')
+    if os.environ.get('PAIRING_NAMED_QUEUES') == '1':
+        require(traceability and business['stages'].get('namedQueueDelivery') == 'passed' and
+                business.get('automationTraceability', {}).get('selectedQueue', {}).get('id'),
+                'The named queue delivery proof is missing')
     if traceability:
         require(business['stages'].get('automationTraceability') == 'passed' and
                 business.get('automationTraceability', {}).get('replayStable') is True,
-                'The actual v2 source/report/relation/search/rendered acceptance is incomplete')
+                'The actual source/report/relation/search/rendered acceptance is incomplete')
         require(business['stages'].get('ticketPresentation') == 'passed',
                 'The monitoring preview and committed ticket presentation were not verified')
     require(business.get('incidentCount') == sensors + (3 if traceability else 2) and business.get('receiptCount') == sensors + (2 if traceability else 1),
@@ -136,6 +140,8 @@ def prepare():
                                       'nativeAutomationResult', 'nativeAggregateAutomationResult-explicit', 'nativeAggregateAutomationResult-ha']]}}
     if traceability:
         data['stages']['automationTraceability'] = 'passed'
+        if os.environ.get('PAIRING_NAMED_QUEUES') == '1':
+            data['stages']['namedQueueDelivery'] = 'passed'
         data['result']['automationTraceability'] = business['automationTraceability']
     if sensors or traceability:
         data['stages']['ticketPresentation'] = 'passed'
