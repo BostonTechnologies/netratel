@@ -97,7 +97,7 @@ async function runProxy(productName = 'rateldesk') {
         let result;
         if (command.action === 'arm') { armed = true; result = { armed: true }; }
         else if (command.action === 'arm-sensor') {
-          requireProof(lost && !dropSensorResponse, 'Complete the disk replay before arming Sensor delivery');
+          requireProof(!armed && !dropSensorResponse, 'Arm the Sensor response independently before the disk test');
           dropSensorResponse = true; result = { armed: true };
         }
         else if (command.action === 'arm-trace') { traceArmed = true; result = { armed: true }; }
@@ -441,6 +441,12 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   flow = await apiJson(nrApi, flowBase + '/' + flow.id);
   if (!flow.enabled) flow = await apiJson(nrApi, flowBase + '/' + flow.id + '/enabled', { expectedRevision: flow.revision, enabled: true }, 'PUT');
   requireProof(JSON.stringify(counts()) === JSON.stringify(before), 'Publication must have no delivery effects');
+  const exerciseSensor = () => require('./sensor_pair')({ nrApi, rdApi, tenant, flowBase, flow, version, sensorPin,
+    sensorQueue, control, apiJson, until, sql, literal, record, requireProof, counts, mapping: mapping.mapping });
+  // The deletion test needs the original disk request to remain current through
+  // the peer restarts. Finish the long real-time polling interval before that request.
+  const prior = sensorQueue ? await exerciseSensor() : { incidents: new Set(), runs: new Set() };
+  const beforeDisk = sensorQueue ? counts() : before;
   await control('arm');
   const monitoring = `/api/v2/tenants/${tenant}/monitoring`;
   const current = await apiJson(nrApi, monitoring + '/configuration');
@@ -458,11 +464,13 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   } }, 'PUT');
   incidentContext.ruleWriteAccepted = true;
   const original = await until('Actual monitored Flow committed incident receipt', async () => {
-    const rows = sql('rateldesk', `SELECT COALESCE(json_agg(json_build_object('id',"Id",'key',"Key",'fingerprint',"Fingerprint",'incidentId',"IncidentId",'namespaceId',"SourceNamespaceId",'accepted',"AcceptedJson")), '[]'::json) FROM "IncidentCreateReceipts" WHERE "SourceNamespaceId"=${literal(mapping.mapping.id)}::uuid`);
+    const receipts = sql('rateldesk', `SELECT COALESCE(json_agg(json_build_object('id',"Id",'key',"Key",'fingerprint',"Fingerprint",'incidentId',"IncidentId",'namespaceId',"SourceNamespaceId",'accepted',"AcceptedJson")), '[]'::json) FROM "IncidentCreateReceipts" WHERE "SourceNamespaceId"=${literal(mapping.mapping.id)}::uuid`);
+    const rows = receipts.filter(row => !prior.incidents.has(row.incidentId));
     requireProof(rows.length <= 1, 'One controlled occurrence must never create duplicate receiver receipts'); return rows.length === 1 ? rows[0] : null;
   });
   const run = await until('Actual sender original receipt recovery after lost success', async () => {
-    const rows = await apiJson(nrApi, flowBase + '/' + flow.id + '/runs');
+    const allRuns = await apiJson(nrApi, flowBase + '/' + flow.id + '/runs');
+    const rows = allRuns.filter(row => !prior.runs.has(row.id));
     requireProof(rows.length <= 1, 'One controlled monitoring occurrence must produce one Flow run');
     if (rows[0]?.status !== 4) return null;
     const detail = await apiJson(nrApi, flowBase + '/' + flow.id + '/runs/' + rows[0].id);
@@ -492,11 +500,10 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   requireProof(replayed.receipt.integrationReceipt?.incidentId === original.incidentId && JSON.stringify(replayed.receipt) === JSON.stringify(JSON.parse(original.accepted)),
     'Identical original business action must return the exact originally committed accepted response and receipt');
   if (presentation) await verifyTicketPresentation(rdApi, mapping, run.run.id, original.incidentId, presentation);
-  const after = counts(); requireProof(after.rateldesk.incidents === before.rateldesk.incidents + 1 && after.rateldesk.receipts === before.rateldesk.receipts + 1, 'Identical replay must remain exactly one incident and one receipt');
+  const after = counts(); requireProof(after.rateldesk.incidents === beforeDisk.rateldesk.incidents + 1 && after.rateldesk.receipts === beforeDisk.rateldesk.receipts + 1, 'Identical replay must remain exactly one incident and one receipt');
   receipt.incidentCount = 1; receipt.receiptCount = 1; receipt.incidentId = original.incidentId; receipt.receiptId = original.id; receipt.flowRunId = run.run.id;
   record('incidentReceiptReplay', { incidentId: original.incidentId, receiptId: original.id, key: original.key, fingerprint: original.fingerprint, mappingId: mapping.mapping.id, committedBeforeLoss: true });
-  if (authored) await require('./sensor_pair')({ nrApi, rdApi, tenant, flowBase, flow, version, sensorPin,
-    sensorQueue, control, apiJson, until, sql, literal, record, requireProof, counts, mapping: mapping.mapping });
+  if (authored && !sensorQueue) await exerciseSensor();
 }
 
 async function verifyTicketPresentation(rdApi, mapping, runId, incidentId, presentation) {

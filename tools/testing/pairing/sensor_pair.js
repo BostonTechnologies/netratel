@@ -139,6 +139,7 @@ module.exports = async function sensorPair(h) {
     if (!sensorQueue) await scheduled(2, 5);
     requireProof(incidents.size === 2, 'Recovery followed by a new outage must create a different incident');
     await apiJson(nrApi, sensor + '/pause', { expectedRevision: definition.revision }, 'POST');
+    return { incidents, runs };
   } finally {
     server.close();
     server.closeAllConnections();
