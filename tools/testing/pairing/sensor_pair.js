@@ -9,7 +9,7 @@ const { isDeepStrictEqual } = require('node:util');
 
 module.exports = async function sensorPair(h) {
   const { nrApi, rdApi, tenant, flowBase, flow, version, sensorPin, apiJson, until,
-    sql, literal, record, requireProof, counts, mapping } = h;
+    sql, literal, record, requireProof, counts, mapping, sensorQueue, control } = h;
   const address = Object.values(os.networkInterfaces()).flat().find(n => n.family === 'IPv4' && !n.internal &&
     /^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(n.address))?.address;
   requireProof(address, 'A private interface is required for the scoped synthetic probe');
@@ -27,7 +27,7 @@ module.exports = async function sensorPair(h) {
       name: 'Paired scheduled HTTP', source: { kind: 1 },
       target: { type: 'http', url: 'http://' + address + ':' + server.address().port + path },
       enabled: true, pollIntervalSeconds: 15, timeoutSeconds: 9,
-      conditions: [{ conditionId: crypto.randomUUID(), name: 'Availability', breachCount: 2, recoveryCount: 1,
+      conditions: [{ conditionId: crypto.randomUUID(), name: 'Availability', breachCount: sensorQueue ? 3 : 2, recoveryCount: 1,
         publishedFlowVersionId: version.id }]
     };
     const before = counts();
@@ -36,6 +36,7 @@ module.exports = async function sensorPair(h) {
     requireProof(review.suggestedApproval, 'Require approval of the exact isolated target');
     await apiJson(nrApi, base + '/target-policies/' + crypto.randomUUID(),
       { expectedRevision: 0, approval: review.suggestedApproval }, 'PUT');
+    if (sensorQueue) await control('arm-sensor');
     const start = new Date(Date.now() - 1000).toISOString();
     const definition = await apiJson(nrApi, base, settings, 'POST');
     const sensor = base + '/' + definition.sensorId;
@@ -43,15 +44,18 @@ module.exports = async function sensorPair(h) {
       'Both sources must execute the same approved immutable Flow version');
     record('scheduledSensorEnabled', { sensorId: definition.sensorId, flowVersionId: version.id });
 
-    async function scheduled(outcome, minimum) {
-      await until('Scheduled HTTP measurements', async () => {
-        const query = new URLSearchParams({ fromUtc: start, toExclusiveUtc: new Date().toISOString() });
+    async function scheduled(outcome, minimum, timeout = 100) {
+      return until('Scheduled HTTP measurements', async () => {
+        const query = new URLSearchParams({ limit: 100, fromUtc: start, toExclusiveUtc: new Date().toISOString() });
         const page = await apiJson(nrApi, sensor + '/history?' + query);
         const status = outcome === 1 ? 200 : 503;
         const matches = page.items.filter(row => row.trigger === 0 && row.definitionRevision === definition.revision &&
           row.result.outcome === outcome && row.result.measurements.httpStatus === status);
-        return new Set(matches.map(row => row.pollId)).size >= minimum;
-      }, 100);
+        const observed = new Set(matches.map(row => row.pollId)).size;
+        if (observed >= minimum) return observed;
+        if (minimum > 10) await new Promise(resolve => setTimeout(resolve, 5000));
+        return false;
+      }, timeout);
     }
     const incidents = new Set(), occurrences = new Set(), runs = new Set();
     async function verifyDelivery(stage) {
@@ -80,8 +84,9 @@ module.exports = async function sensorPair(h) {
       const { context, receipt } = stored;
       requireProof(receipt.contractVersion === 'rateldesk.incident-create.v4' && receipt.sourceNamespaceId === mapping.id &&
         receipt.incidentId === id && receipt.flowRunId === runId && receipt.actionId === prepared.actionNodeId &&
-        receipt.originRelation.status === 'not-applicable' && stored.queue === null,
-        'Sensor receipt must name the actual mapping, branch and incident in the Main Queue');
+        receipt.originRelation.status === 'not-applicable' && stored.queue === (sensorQueue?.id ?? null) &&
+        (receipt.assignedSupportGroupId ?? null) === stored.queue,
+        'Sensor receipt must name the actual mapping, branch, incident and intended queue');
       requireProof(isDeepStrictEqual(context, prepared.presentationPayload.context) && isDeepStrictEqual(stored.pin, sensorPin) &&
         context.sourceKind === 'sensor' && !context.monitoring && context.sensor.httpStatus === 503 &&
         context.alertSource.occurrenceId === alert.occurrenceId && context.definition.id === definition.sensorId &&
@@ -104,10 +109,26 @@ module.exports = async function sensorPair(h) {
         after.netratel.actions === before.netratel.actions + incidents.size,
         'Exactly one incident, receipt, run and action per distinct scheduled breach');
       record(stage, { incidentId: id, occurrenceId: alert.occurrenceId, runId });
+      return receipt.key;
     }
-    await scheduled(2, 3);
-    await verifyDelivery('scheduledSensorBreach');
+    const failures = await scheduled(2, 3);
+    const firstKey = await verifyDelivery('scheduledSensorBreach');
     const during = counts();
+    if (sensorQueue) {
+      // Count from the confirmed receipt, even if another poll ran during reconciliation.
+      const baseline = await scheduled(2, failures);
+      const observed = await scheduled(2, baseline + 50, 900);
+      requireProof(isDeepStrictEqual(counts(), during), 'An ongoing breach must not cause a second delivery');
+      const active = await apiJson(nrApi, sensor + '/alerts');
+      requireProof(active.length === 1 && occurrences.has(active[0].occurrenceId) && runs.has(active[0].flowRunId),
+        'One uninterrupted breach must retain its original occurrence and Flow run');
+      const attempts = (await control('observations')).observations.filter(row => row.key === firstKey);
+      requireProof(firstKey && attempts.filter(row => row.committedBeforeLoss).length === 1 &&
+        attempts.filter(row => row.method === 'POST').length === 1,
+        'The first Sensor response must be lost after commit and reconciled without another create');
+      record('scheduledSensorSustained', { initialFailures: baseline, additionalFailures: observed - baseline,
+        selectedGroup: sensorQueue.name, committedResponseLost: true, createRequests: 1 });
+    }
     responseStatus = 200;
     await scheduled(1, 1);
     await until('Sensor recovery', async () => (await apiJson(nrApi, sensor + '/alerts')).length === 0);
@@ -115,7 +136,7 @@ module.exports = async function sensorPair(h) {
     record('scheduledSensorRecovery', { httpStatus: 200 });
     responseStatus = 503;
     await verifyDelivery('scheduledSensorRecurrence');
-    await scheduled(2, 5);
+    if (!sensorQueue) await scheduled(2, 5);
     requireProof(incidents.size === 2, 'Recovery followed by a new outage must create a different incident');
     await apiJson(nrApi, sensor + '/pause', { expectedRevision: definition.revision }, 'POST');
   } finally {

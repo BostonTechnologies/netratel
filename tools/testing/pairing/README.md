@@ -60,3 +60,7 @@ Set `PAIRING_AUTHORED_REPORTS=1` or use the optional `pairing_authored` workflow
 ### Named queue delivery
 
 Choose `pairing_queues` on the optional integration workflow, or set both `PAIRING_AUTOMATION_TRACEABILITY=1` and `PAIRING_NAMED_QUEUES=1` locally. Use a RatelDesk source revision with v3 queue routing. The isolated pair creates two groups, approves both on the saved mapping, refreshes the original connector and selects one group by name. A native Job emits coloured stderr and exits with code 2. The check verifies the classified excerpt, the selected queue on the committed ticket and receipt, and exact replay after a lost response. The default traceability path continues to verify v2.
+
+### Scheduled failures in a named queue
+
+Choose `pairing_sensor_queue` with a v4 receiver. For a local disposable pair, set `PAIRING_AUTHORED_REPORTS=1` and `PAIRING_SENSOR_QUEUE=1`. The two branches of one published Flow route a disk incident to Main Queue and scheduled HTTP failures to a newly approved group. The fixture drops the first Sensor create response after the receiver commits. It requires a matching receipt without a second create request, then observes 50 more failed polls with the same occurrence and no extra delivery. A healthy reading clears the alert. The next outage must produce a new incident and receipt. These polls add about 14 minutes at the real 15-second interval. Assignment mail is disabled in this fixture.

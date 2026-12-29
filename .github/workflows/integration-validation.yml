@@ -50,6 +50,10 @@ on:
         description: Exercise the traceability journey with two approved queues and a named receiver route
         type: boolean
         default: false
+      pairing_sensor_queue:
+        description: Run the authored pair with a named Sensor queue, a lost response and 50 more scheduled failures
+        type: boolean
+        default: false
       pairing_authored:
         description: Use a published native report for the pairing suite disk occurrence and verify its v4 receipt
         type: boolean
@@ -156,7 +160,7 @@ jobs:
     name: Manual ${{ inputs.suite }} (Linux)
     if: inputs.suite != 'client-measurement' && inputs.suite != 'filesystem' && inputs.suite != 'execution-accounts' && inputs.suite != 'client-trim-windows' && inputs.suite != 'client-trim-macos' && inputs.suite != 'client-control-macos' && inputs.suite != 'client-pty-debug-macos' && inputs.suite != 'windows-mcp' && inputs.suite != 'windows-sensor' && inputs.suite != 'migrations-image' && inputs.suite != 'api-image' && inputs.suite != 'api-rid' && inputs.suite != 'cli-tool' && inputs.suite != 'candidate-images' && inputs.suite != 'vault-fixture' && inputs.suite != 'remote-support-ha'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (inputs.suite == 'native-client' || inputs.suite == 'deployment' || inputs.suite == 'upgrade-local' || inputs.suite == 'upgrade-oidc') && 45 || inputs.suite == 'release-images' && 60 || 40 }}
+    timeout-minutes: ${{ (inputs.suite == 'pairing' && inputs.pairing_sensor_queue) && 60 || (inputs.suite == 'native-client' || inputs.suite == 'deployment' || inputs.suite == 'upgrade-local' || inputs.suite == 'upgrade-oidc') && 45 || inputs.suite == 'release-images' && 60 || 40 }}
     env:
       SUITE: ${{ inputs.suite }}
       RELEASE_TAG: ${{ inputs.release_tag }}
@@ -287,7 +291,8 @@ jobs:
           RATELDESK_PAIRING_SOURCE_ROOT: ${{ runner.temp }}/pairing-sources/rateldesk
           NETRATEL_PAIRING_RUNTIME_ROOT: ${{ runner.temp }}/pairing-${{ github.run_id }}-${{ github.run_attempt }}
           PAIRING_BROWSER_WITH_DEPS: '1'
-          PAIRING_AUTHORED_REPORTS: ${{ inputs.pairing_authored && '1' || '0' }}
+          PAIRING_AUTHORED_REPORTS: ${{ (inputs.pairing_authored || inputs.pairing_sensor_queue) && '1' || '0' }}
+          PAIRING_SENSOR_QUEUE: ${{ inputs.pairing_sensor_queue && '1' || '0' }}
           PAIRING_AUTOMATION_TRACEABILITY: ${{ (inputs.pairing_traceability || inputs.pairing_queues) && '1' || '0' }}
           PAIRING_NAMED_QUEUES: ${{ inputs.pairing_queues && '1' || '0' }}
           PAIRING_REQUIRE_CLEAN_SOURCE: '1'
