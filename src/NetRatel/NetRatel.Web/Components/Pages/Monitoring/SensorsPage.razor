@@ -338,7 +338,7 @@
             var sensor = await Api.GetAsync(tenant, id, _lifetime.Token);
             if (_tenant == tenant && !_lifetime.IsCancellationRequested) await OpenEditor(sensor);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
         catch (HttpRequestException error) { if (_tenant == tenant) _error = error.Message; }
     }
 
