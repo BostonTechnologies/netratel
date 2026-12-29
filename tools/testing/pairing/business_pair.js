@@ -84,6 +84,7 @@ async function runProxy(productName = 'rateldesk') {
   const heldCallbacks = new Map();
   const admissionCounts = new Map();
   const observations = [];
+  let dropSensorResponse = false;
   const server = http.createServer(async (incoming, outgoing) => {
     try {
       const chunks = []; let size = 0;
@@ -95,6 +96,10 @@ async function runProxy(productName = 'rateldesk') {
         const command = JSON.parse(body.toString('utf8') || '{}');
         let result;
         if (command.action === 'arm') { armed = true; result = { armed: true }; }
+        else if (command.action === 'arm-sensor') {
+          requireProof(!armed && !dropSensorResponse, 'Arm the Sensor response independently before the disk test');
+          dropSensorResponse = true; result = { armed: true };
+        }
         else if (command.action === 'arm-trace') { traceArmed = true; result = { armed: true }; }
         else if (command.action === 'replay-trace') {
           requireProof(traceOriginal !== null, 'An actual committed response-loss request must exist before replay');
@@ -207,10 +212,15 @@ async function runProxy(productName = 'rateldesk') {
             '/api/v1/integrations/netratel/authored-incidents'].includes(incoming.url) && incoming.headers['idempotency-key']) {
         const key = incoming.headers['idempotency-key'];
         observations.push({ method: 'POST', status: reply.status, key, bodySha256: crypto.createHash('sha256').update(body).digest('hex') });
-        if (armed && !lost && reply.status === 201) {
+        const sensor = dropSensorResponse && incoming.url === '/api/v1/integrations/netratel/authored-incidents';
+        if (((armed && !lost) || sensor) && reply.status === 201) {
           const committed = sql('rateldesk', `SELECT json_build_object('receipts', (SELECT count(*) FROM "IncidentCreateReceipts" WHERE "Key"=${literal(key)}), 'incidents', (SELECT count(*) FROM "Tickets" t JOIN "IncidentCreateReceipts" r ON r."IncidentId"=t."Id" WHERE r."Key"=${literal(key)} AND t."Discriminator"='Incident'))`);
           requireProof(committed.receipts === 1 && committed.incidents === 1, 'Receiver must independently commit exactly one receipt/incident before its success response is lost');
-          original = { method: incoming.method, route: incoming.url, headers: { ...incoming.headers }, body }; lost = true;
+          if (sensor) dropSensorResponse = false;
+          else {
+            original = { method: incoming.method, route: incoming.url, headers: { ...incoming.headers }, body };
+            lost = true;
+          }
           observations.push({ committedBeforeLoss: true, key, receiptCount: committed.receipts, incidentCount: committed.incidents });
           outgoing.destroy(); return;
         }
@@ -226,7 +236,10 @@ async function runProxy(productName = 'rateldesk') {
   server.listen(listenPort, '127.0.0.1', () => console.log('Owned actual-business proxy ready'));
   const close = () => { original = null; callback = null; server.close(() => process.exit(0)); };
   process.on('SIGTERM', close); process.on('SIGINT', close);
-  setTimeout(close, 20 * 60 * 1000).unref();
+  // Keep both loopback helpers alive through the offline restart checks.
+  // The optional 50 extra polls and recovery add about 14 minutes of wall time.
+  const proxyMinutes = process.env.PAIRING_SENSOR_QUEUE === '1' ? 35 : 20;
+  setTimeout(close, proxyMinutes * 60 * 1000).unref();
 }
 async function control(action, productName = 'rateldesk') {
   const privateControl = JSON.parse(fs.readFileSync(path.join(fixture, productName === 'rateldesk' ? 'proxy-private.json' : 'netratel-proxy-private.json'), 'utf8'));
@@ -391,9 +404,24 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   record('sideEffectFreeTest');
   // Retain the schema-one dry run above. With both v4 pins selected, the two
   // real sources below must take opposite paths in one published schema-two Flow.
-  let sensorPin, flow, publishedGraph = graph;
+  let sensorPin, sensorQueue, flow, publishedGraph = graph;
   if (authored) {
     sensorPin = await publishReport(nrApi, tenant, 'sensor');
+    if (process.env.PAIRING_SENSOR_QUEUE === '1') {
+      const group = await apiJson(rdApi, '/api/v1/support/groups/', {
+        name: 'Synthetic Sensor Desk', owningOrganizationId: mapping.mapping.ratelDeskOrganizationId,
+        isEnabled: true, notifyMembersOnAssignment: false
+      }, 'POST');
+      const approvals = `/api/v1/admin/system-connections/${mapping.pairId}/mappings/${connector.id}/incident-queues`;
+      const directory = `${flowBase}/connectors/${connector.id}/support-groups?revision=${connector.revision}`;
+      const snapshot = await apiJson(rdApi, approvals);
+      requireProof(snapshot.candidates.some(c => c.id === group.id) &&
+        !(await apiJson(nrApi, directory)).groups.some(c => c.id === group.id),
+        'A new candidate cannot route incidents until approved');
+      await apiJson(rdApi, approvals, { expectedRevision: snapshot.revision, supportGroupIds: [group.id] }, 'PUT');
+      sensorQueue = (await apiJson(nrApi, directory)).groups.find(c => c.id === group.id);
+      requireProof(sensorQueue, 'The paired connector must discover the approved Sensor queue');
+    }
     flow = await apiJson(nrApi, flowBase + '/from-template',
       { name: 'Actual source-pair unified incident', templateId: 'unified-alert-incident' }, 'POST');
     publishedGraph = flow.draft;
@@ -403,6 +431,7 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
     for (const action of actions) {
       action.connectorId = connector.id;
       action.connectorRevision = connector.revision;
+      if (sensorQueue && action.name === 'Create sensor incident') action.supportGroup = sensorQueue;
       action.incidentPresentation = action.name === 'Create sensor incident' ? sensorPin : presentation;
     }
     requireProof((await apiJson(nrApi, flowBase + '/validate', publishedGraph, 'POST')).valid,
@@ -415,6 +444,12 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   flow = await apiJson(nrApi, flowBase + '/' + flow.id);
   if (!flow.enabled) flow = await apiJson(nrApi, flowBase + '/' + flow.id + '/enabled', { expectedRevision: flow.revision, enabled: true }, 'PUT');
   requireProof(JSON.stringify(counts()) === JSON.stringify(before), 'Publication must have no delivery effects');
+  const exerciseSensor = () => require('./sensor_pair')({ nrApi, rdApi, tenant, flowBase, flow, version, sensorPin,
+    sensorQueue, control, apiJson, until, sql, literal, record, requireProof, counts, mapping: mapping.mapping });
+  // The deletion test needs the original disk request to remain current through
+  // the peer restarts. Finish the long real-time polling interval before that request.
+  const prior = sensorQueue ? await exerciseSensor() : { incidents: new Set(), runs: new Set() };
+  const beforeDisk = sensorQueue ? counts() : before;
   await control('arm');
   const monitoring = `/api/v2/tenants/${tenant}/monitoring`;
   const current = await apiJson(nrApi, monitoring + '/configuration');
@@ -432,11 +467,13 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   } }, 'PUT');
   incidentContext.ruleWriteAccepted = true;
   const original = await until('Actual monitored Flow committed incident receipt', async () => {
-    const rows = sql('rateldesk', `SELECT COALESCE(json_agg(json_build_object('id',"Id",'key',"Key",'fingerprint',"Fingerprint",'incidentId',"IncidentId",'namespaceId',"SourceNamespaceId",'accepted',"AcceptedJson")), '[]'::json) FROM "IncidentCreateReceipts" WHERE "SourceNamespaceId"=${literal(mapping.mapping.id)}::uuid`);
+    const receipts = sql('rateldesk', `SELECT COALESCE(json_agg(json_build_object('id',"Id",'key',"Key",'fingerprint',"Fingerprint",'incidentId',"IncidentId",'namespaceId',"SourceNamespaceId",'accepted',"AcceptedJson")), '[]'::json) FROM "IncidentCreateReceipts" WHERE "SourceNamespaceId"=${literal(mapping.mapping.id)}::uuid`);
+    const rows = receipts.filter(row => !prior.incidents.has(row.incidentId));
     requireProof(rows.length <= 1, 'One controlled occurrence must never create duplicate receiver receipts'); return rows.length === 1 ? rows[0] : null;
   });
   const run = await until('Actual sender original receipt recovery after lost success', async () => {
-    const rows = await apiJson(nrApi, flowBase + '/' + flow.id + '/runs');
+    const allRuns = await apiJson(nrApi, flowBase + '/' + flow.id + '/runs');
+    const rows = allRuns.filter(row => !prior.runs.has(row.id));
     requireProof(rows.length <= 1, 'One controlled monitoring occurrence must produce one Flow run');
     if (rows[0]?.status !== 4) return null;
     const detail = await apiJson(nrApi, flowBase + '/' + flow.id + '/runs/' + rows[0].id);
@@ -466,11 +503,10 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   requireProof(replayed.receipt.integrationReceipt?.incidentId === original.incidentId && JSON.stringify(replayed.receipt) === JSON.stringify(JSON.parse(original.accepted)),
     'Identical original business action must return the exact originally committed accepted response and receipt');
   if (presentation) await verifyTicketPresentation(rdApi, mapping, run.run.id, original.incidentId, presentation);
-  const after = counts(); requireProof(after.rateldesk.incidents === before.rateldesk.incidents + 1 && after.rateldesk.receipts === before.rateldesk.receipts + 1, 'Identical replay must remain exactly one incident and one receipt');
+  const after = counts(); requireProof(after.rateldesk.incidents === beforeDisk.rateldesk.incidents + 1 && after.rateldesk.receipts === beforeDisk.rateldesk.receipts + 1, 'Identical replay must remain exactly one incident and one receipt');
   receipt.incidentCount = 1; receipt.receiptCount = 1; receipt.incidentId = original.incidentId; receipt.receiptId = original.id; receipt.flowRunId = run.run.id;
   record('incidentReceiptReplay', { incidentId: original.incidentId, receiptId: original.id, key: original.key, fingerprint: original.fingerprint, mappingId: mapping.mapping.id, committedBeforeLoss: true });
-  if (authored) await require('./sensor_pair')({ nrApi, rdApi, tenant, flowBase, flow, version, sensorPin,
-    apiJson, until, sql, literal, record, requireProof, counts, mapping: mapping.mapping });
+  if (authored && !sensorQueue) await exerciseSensor();
 }
 
 async function verifyTicketPresentation(rdApi, mapping, runId, incidentId, presentation) {

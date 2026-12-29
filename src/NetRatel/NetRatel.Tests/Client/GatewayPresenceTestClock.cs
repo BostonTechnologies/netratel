@@ -5,6 +5,7 @@ internal sealed class GatewayPresenceTestClock : TimeProvider
 {
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
+    private TaskCompletionSource? _drained;
     private DateTimeOffset _utcNow = DateTimeOffset.UtcNow;
     private long _timestamp;
     internal event Action<TimeSpan>? TimerCreated;
@@ -12,6 +13,15 @@ internal sealed class GatewayPresenceTestClock : TimeProvider
     public override DateTimeOffset GetUtcNow() { lock (_gate) return _utcNow; }
     public override long GetTimestamp() { lock (_gate) return _timestamp; }
     internal int ActiveTimerCount { get { lock (_gate) return _timers.Count; } }
+    internal Task WhenTimersDisposedAsync()
+    {
+        lock (_gate)
+        {
+            if (_timers.Count == 0) return Task.CompletedTask;
+            return (_drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
     internal void AdjustUtc(TimeSpan adjustment) { lock (_gate) _utcNow += adjustment; }
     internal bool HasTimer(TimeSpan delay)
     {
@@ -71,7 +81,11 @@ internal sealed class GatewayPresenceTestClock : TimeProvider
             lock (owner._gate)
             {
                 _disposed = true;
-                owner._timers.Remove(this);
+                if (owner._timers.Remove(this) && owner._timers.Count == 0)
+                {
+                    owner._drained?.TrySetResult();
+                    owner._drained = null;
+                }
             }
         }
         public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }

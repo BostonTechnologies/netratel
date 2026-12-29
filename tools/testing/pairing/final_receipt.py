@@ -53,6 +53,11 @@ def prepare():
         require(business['stages'].get('ticketPresentation') == 'passed' and
                 any(row.get('stage') == 'ticketPresentation' and row.get('mode') == 'netratel'
                     for row in business['results']), 'Authored disk delivery and receipt proof missing')
+    if os.environ.get('PAIRING_SENSOR_QUEUE') == '1':
+        require(sensors and business['stages'].get('scheduledSensorSustained') == 'passed' and
+                any(row.get('stage') == 'scheduledSensorSustained' and row['additionalFailures'] >= 50 and
+                    row['committedResponseLost'] and row['createRequests'] == 1 for row in business['results']),
+                'Missing sustained Sensor delivery and receipt reconciliation')
     if os.environ.get('PAIRING_NAMED_QUEUES') == '1':
         require(traceability and business['stages'].get('namedQueueDelivery') == 'passed' and
                 business.get('automationTraceability', {}).get('selectedQueue', {}).get('id'),

@@ -253,6 +253,9 @@ public sealed class AgentGatewayServicesPublisherTests
         finally { await StopAsync(stopping, run); }
         Assert.Equal(1UL, Assert.Single(gateway.Frames, item => item.Frame.Snapshot is not null).Frame.Sequence);
         Assert.Equal(peerCancelled ? 1 : 0, logs.Count(line => line.Contains("failed", StringComparison.OrdinalIgnoreCase)));
+        // WaitAsync can publish an ACK before its timeout timer finishes disposing on another thread.
+        // Keep virtual time fixed. A leaked timer must still fail the shutdown check.
+        await clock.WhenTimersDisposedAsync().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, clock.ActiveTimerCount);
     }
 

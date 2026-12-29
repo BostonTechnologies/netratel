@@ -46,7 +46,7 @@
                 await module.InvokeVoidAsync("forget", timeout.Token, recovery.SessionId);
             }
         }
-        catch (Exception error) when (error is JSException or OperationCanceledException or HttpRequestException or
+        catch (Exception error) when (error is JSException or JSDisconnectedException or OperationCanceledException or HttpRequestException or
             RemoteSupportV3ApiException or System.Text.Json.JsonException)
         {
             Logger.LogDebug("Remote Support V3 could not recover this tab's viewer ({FailureType}).", error.GetType().Name);
