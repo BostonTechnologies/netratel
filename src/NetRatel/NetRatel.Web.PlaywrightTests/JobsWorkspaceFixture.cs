@@ -266,14 +266,15 @@ internal static class JobsWorkspaceFixture
                 _job = new(43, body.Name, body.FolderPath, body.Description, body.TenantId, "gateway-agent-01", 0, 0,
                     "Visual fixture", "gateway-agent-01", ClientEnvironment.Dev,
                     body.ExpectedRuntimeSeconds ?? 1800, body.GraceSeconds ?? 0, body.HardTimeoutSeconds ?? 1800, body.Schedule, body.AgentId)
-                    { Target = body.Target, ExecutionPolicy = body.ExecutionPolicy };
+                    { Target = body.Target, ExecutionPolicy = body.ExecutionPolicy, DetailedDescriptionMarkdown = body.DetailedDescriptionMarkdown };
                 _steps = []; _parameters = [];
                 return Ok(_job);
             }
             if (request.Method == HttpMethod.Put && path.StartsWith("/api/v1/jobs/"))
             {
                 var body = (await request.Content!.ReadFromJsonAsync<UpdateJobRequest>(cancellationToken))!;
-                _job = _job with { Name = body.Name ?? _job.Name, FolderPath = body.FolderPath ?? _job.FolderPath, Schedule = body.Schedule, AgentId = body.AgentId, Target = body.Target ?? _job.Target, ExecutionPolicy = body.ExecutionPolicy ?? _job.ExecutionPolicy };
+                _job = _job with { Name = body.Name ?? _job.Name, Description = body.Description ?? _job.Description,
+                    DetailedDescriptionMarkdown = body.DetailedDescriptionMarkdown ?? _job.DetailedDescriptionMarkdown, FolderPath = body.FolderPath ?? _job.FolderPath, Schedule = body.Schedule, AgentId = body.AgentId, Target = body.Target ?? _job.Target, ExecutionPolicy = body.ExecutionPolicy ?? _job.ExecutionPolicy };
                 return Ok(_job);
             }
             return directory.Respond(request);
