@@ -236,6 +236,7 @@ internal static class AgentRemoteSupportV3Endpoints
     }
 
     private static async Task<IResult> GetHistoryAsync(int tenantId, Guid agentId, string? search, DateTimeOffset? since,
+        DateTimeOffset? before, Guid? beforeId, int? take,
         HttpContext http, RemoteSupportV3Admission admission, IEffectiveAccessService access,
         OrchestratorDbContext db, TimeProvider clock, CancellationToken ct)
     {
@@ -243,6 +244,9 @@ internal static class AgentRemoteSupportV3Endpoints
         var login = await ReadAuthorizedAsync(http, new(tenantId, agentId), admission, ct).ConfigureAwait(false);
         if (login is null) return Results.Forbid();
         if (search is { Length: > 120 }) return Failure("invalid_history_search", StatusCodes.Status400BadRequest);
+
+        if (before.HasValue != beforeId.HasValue || take is < 1 or > 50)
+            return Failure("invalid_history_page", StatusCodes.Status400BadRequest);
 
         var from = clock.GetUtcNow().Subtract(RemoteSupportV3Session.MetadataRetention);
         if (since is { } requested && requested > from) from = requested;
@@ -257,7 +261,13 @@ internal static class AgentRemoteSupportV3Endpoints
             else sessions = sessions.Where(row => row.V3RequestReason != null && row.V3RequestReason.Contains(text));
         }
 
-        var results = await sessions.OrderByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id).Take(25)
+        if (before is { } timestamp && beforeId is { } id)
+        {
+            var cutoff = timestamp.ToUniversalTime();
+            sessions = sessions.Where(row => row.CreatedAtUtc < cutoff ||
+                (row.CreatedAtUtc == cutoff && row.Id.CompareTo(id) < 0));
+        }
+        var results = await sessions.OrderByDescending(row => row.CreatedAtUtc).ThenByDescending(row => row.Id).Take(take ?? 25)
             .Select(row => new RemoteSupportV3HistoryEntry(row.Id, row.State, row.V3RequestReason, row.TerminalReasonCode,
                 row.CreatedAtUtc, row.TerminalAtUtc)).ToArrayAsync(ct).ConfigureAwait(false);
         return Results.Ok(results);

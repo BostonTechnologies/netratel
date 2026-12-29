@@ -202,7 +202,7 @@
                         <div class="support-history">
                             <MudTextField T="string" Label="Session reference or reason" @bind-Value="_historySearch" MaxLength="120"
                                           Variant="Variant.Outlined" Margin="Margin.Dense" />
-                            <MudButton Size="Size.Small" OnClick="LoadHistoryAsync" Disabled="@_historyLoading">Search</MudButton>
+                            <MudButton Size="Size.Small" OnClick="() => LoadHistoryAsync(0)" Disabled="@_historyLoading">Search</MudButton>
                             @if (_historyLoading)
                             {
                                 <MudProgressLinear Indeterminate="true" aria-label="Loading session history" />
@@ -232,6 +232,11 @@
                                         </li>
                                     }
                                 </ul>
+                            }
+                            @if (_historyCursors.Count > 0 || _hasOlderHistory)
+                            {
+                                <MudButton OnClick="() => LoadHistoryAsync(-1)" Disabled="@(_historyLoading || _historyCursors.Count == 0)">Newer sessions</MudButton>
+                                <MudButton OnClick="() => LoadHistoryAsync(1)" Disabled="@(_historyLoading || !_hasOlderHistory)">Older sessions</MudButton>
                             }
                         </div>
                     }
@@ -310,6 +315,9 @@
     private RemoteSupportV3AccessMode _accessMode;
     private string _reason = "";
     private string? _historySearch;
+    private string? _appliedHistorySearch;
+    private readonly List<RemoteSupportV3HistoryEntry> _historyCursors = [];
+    private bool _hasOlderHistory;
     private RemoteSupportV3HistoryEntry[]? _history;
     private string? _error;
     private string? _controlTicketError;
@@ -603,14 +611,31 @@
         if (_showHistory && _history is null) await LoadHistoryAsync();
     }
 
-    private async Task LoadHistoryAsync()
+    private async Task LoadHistoryAsync(int direction = 0)
     {
-        if (_historyLoading) return;
+        if (_historyLoading || (direction == 1 && !_hasOlderHistory) ||
+            (direction == -1 && _historyCursors.Count == 0)) return;
         _historyLoading = true;
         _error = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
-        try { _history = await Api.GetHistoryAsync(TenantId, AgentId, _historySearch, deadline.Token); }
+        var search = direction == 0 ? _historySearch : _appliedHistorySearch;
+        var cursor = direction switch
+        {
+            1 => _history![^1],
+            -1 when _historyCursors.Count > 1 => _historyCursors[^2],
+            _ => null
+        };
+        try
+        {
+            var rows = await Api.GetHistoryAsync(TenantId, AgentId, search, cursor, deadline.Token);
+            if (direction == 0) _historyCursors.Clear();
+            else if (direction == 1) _historyCursors.Add(cursor!);
+            else _historyCursors.RemoveAt(_historyCursors.Count - 1);
+            _appliedHistorySearch = search;
+            _hasOlderHistory = rows.Length > RemoteSupportV3ApiService.HistoryPageSize;
+            _history = _hasOlderHistory ? rows[..RemoteSupportV3ApiService.HistoryPageSize] : rows;
+        }
         catch (Exception error) when (IsRequestFailure(error))
         {
             if (!_closing.IsCancellationRequested) _error = Code(error);

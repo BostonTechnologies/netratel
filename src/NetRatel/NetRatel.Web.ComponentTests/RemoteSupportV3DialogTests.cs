@@ -122,6 +122,31 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
         Assert.False(editor.Find("button[aria-label='Save Remote Support settings']").HasAttribute("disabled"));
     }
 
+    [Fact]
+    public async Task Session_history_can_return_from_older_entries_and_explains_operator_stop()
+    {
+        _clients.TargetId = Guid.NewGuid();
+        var provider = Render<MudDialogProvider>();
+        await provider.InvokeAsync(() => Services.GetRequiredService<IDialogService>().ShowAsync<RemoteSupportV3Dialog>(
+            "Remote Support", new DialogParameters<RemoteSupportV3Dialog>
+            {
+                { dialog => dialog.TenantId, 7 },
+                { dialog => dialog.AgentId, _clients.TargetId },
+                { dialog => dialog.HostLabel, "Fixture desktop" }
+            }, RemoteSupportDialogLauncher.CreateOptions()));
+
+        Task ClickAsync(string text) => provider.FindAll("button").Single(button => button.TextContent.Trim() == text)
+            .ClickAsync(new MouseEventArgs());
+        await ClickAsync("Session history");
+        Assert.Equal(25, provider.FindAll(".support-history li").Count);
+        Assert.Contains("The operator ended the session.", provider.Markup);
+        Assert.DoesNotContain("Session 26", provider.Markup);
+        await ClickAsync("Older sessions");
+        Assert.Contains("Session 26", Assert.Single(provider.FindAll(".support-history li")).TextContent);
+        await ClickAsync("Newer sessions");
+        Assert.Equal(25, provider.FindAll(".support-history li").Count);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -430,6 +455,14 @@ public sealed class RemoteSupportV3DialogTests : AsyncBunitContext
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 var uri = request.RequestUri!;
+                if (uri.AbsolutePath.EndsWith("/history", StringComparison.Ordinal))
+                {
+                    var entries = Enumerable.Range(1, 26).Select(i => new RemoteSupportV3HistoryEntry(
+                        new Guid(27 - i, 0, 0, new byte[8]), "Ended", $"Session {i}", "operator_stop", DateTimeOffset.UnixEpoch, null)).ToArray();
+                    var older = uri.Query.Contains("beforeId=", StringComparison.Ordinal);
+                    if (older) Assert.Contains($"beforeId={entries[24].Id:D}", uri.Query);
+                    return Json(older ? entries[25..] : entries);
+                }
                 var automation = $"/api/v2/agents/7/{state.TargetId:D}/computer-use/session";
                 if (uri.AbsolutePath == automation && request.Method == HttpMethod.Get) return Json(state.Automation);
                 if (state.Automation?.Session is { } lease && request.Method == HttpMethod.Post &&
