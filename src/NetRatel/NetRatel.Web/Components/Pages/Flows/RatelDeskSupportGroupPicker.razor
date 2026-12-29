@@ -7,8 +7,8 @@
 <div class="d-flex flex-wrap align-center gap-1" data-testid="rateldesk-support-group-picker">
     <MudText Typo="Typo.caption">Assign to support group / queue</MudText>
     <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Search"
-               Disabled="@(ConnectorId is null)" OnClick="OpenAsync" aria-label="Assign to support group or queue">
-        @(_selectedName ?? Value?.Name ?? "Main Queue")
+               Disabled="@(ConnectorId is null)" OnClick="OpenAsync" aria-label="@($"Assign to support group or queue. Current selection is {SelectedName}")">
+        @SelectedName
     </MudButton>
 </div>
 
@@ -44,11 +44,12 @@
             <MudLink Typo="Typo.body2" Href="@_administrationUrl" Target="_blank" rel="noopener noreferrer">Manage approved queues in RatelDesk</MudLink>
             <MudText Typo="Typo.caption">A RatelDesk administrator can update approvals for this connection. Refresh here after saving.</MudText>
         }
+        <p role="status" data-testid="queue-selection">Selected queue · @(_staged is null ? "Main Queue" : _staged.Id == Value?.Id ? SelectedName : _staged.Name)</p>
         <div class="flow-dialog-options">
-            <MudButton Size="Size.Small" Disabled="Disabled" OnClick="() => Stage(null)" Color="@(_staged is null ? Color.Primary : Color.Default)">Main Queue</MudButton>
+            <MudButton Size="Size.Small" Disabled="Disabled" OnClick="() => Stage(null)" aria-pressed="@(_staged is null ? "true" : "false")" Color="@(_staged is null ? Color.Primary : Color.Default)">Main Queue</MudButton>
             @foreach (var group in _groups)
             {
-                <MudButton @key="group.Id" Size="Size.Small" OnClick="() => Stage(group)" Disabled="Disabled"
+                <MudButton @key="group.Id" Size="Size.Small" OnClick="() => Stage(group)" aria-pressed="@(_staged?.Id == group.Id ? "true" : "false")" Disabled="Disabled"
                            Color="@(_staged?.Id == group.Id ? Color.Primary : Color.Default)" Class="text-start">
                     @group.Name
                 </MudButton>
@@ -74,6 +75,7 @@
     [Parameter] public string? SourceContext { get; set; }
     [Parameter] public EventCallback<RatelDeskSupportGroup?> Changed { get; set; }
 
+    private string SelectedName => _selectedName ?? Value?.Name ?? "Main Queue";
     private const int PageSize = 50;
     private (int Tenant, Guid? Connector, long? Revision, string? Source, string? SelectedId, bool ReadOnly, FlowConfigurationScope? Editor) _scope;
     private FlowConfigurationDialog? _dialog;
