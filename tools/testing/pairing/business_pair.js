@@ -236,7 +236,10 @@ async function runProxy(productName = 'rateldesk') {
   server.listen(listenPort, '127.0.0.1', () => console.log('Owned actual-business proxy ready'));
   const close = () => { original = null; callback = null; server.close(() => process.exit(0)); };
   process.on('SIGTERM', close); process.on('SIGINT', close);
-  setTimeout(close, 20 * 60 * 1000).unref();
+  // Keep both loopback helpers alive through the offline restart checks.
+  // The optional 50 extra polls and recovery add about 14 minutes of wall time.
+  const proxyMinutes = process.env.PAIRING_SENSOR_QUEUE === '1' ? 35 : 20;
+  setTimeout(close, proxyMinutes * 60 * 1000).unref();
 }
 async function control(action, productName = 'rateldesk') {
   const privateControl = JSON.parse(fs.readFileSync(path.join(fixture, productName === 'rateldesk' ? 'proxy-private.json' : 'netratel-proxy-private.json'), 'utf8'));
