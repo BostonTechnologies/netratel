@@ -248,6 +248,30 @@ public sealed class FlowAuthoringFieldsTests : AsyncBunitContext
         Assert.Equal(1, _api.TargetSearchCalls); Assert.Equal(1, _api.TargetSelectionCalls); Assert.Equal(0, _api.SaveCalls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Read_only_endpoint_inspection_discards_late_availability_after_a_context_change(bool changeTenant)
+    {
+        var agent = Guid.NewGuid();
+        var node = new FlowNodeDto(Guid.NewGuid(), FlowNodeKind.ExecutionEvent, "Request", new(0, 0))
+        { ExecutionTrigger = new([FlowExecutionSourceKind.Request], [FlowExecutionOutcome.Failed], FlowExecutionScope.AllInTenant) { AgentIds = [agent] } };
+        var pending = new TaskCompletionSource<IReadOnlyList<FlowExecutionTargetSelectionDto>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _api.TargetSelections = (_, _, _, _) => pending.Task;
+        var cut = Render<FlowExecutionTriggerFields>(p => p.Add(c => c.TenantId, 17).Add(c => c.Node, node).Add(c => c.Disabled, true));
+        var open = cut.Find("[data-testid=flow-trigger-manage-endpoints]").ClickAsync();
+        await cut.WaitForAssertionAsync(() => Assert.Equal(1, _api.TargetSelectionCalls));
+        Assert.Single(cut.FindAll("[data-testid=flow-trigger-target]"));
+        Assert.Empty(cut.FindAll("[data-testid=flow-trigger-target] button, [data-testid=flow-configuration-apply]"));
+        cut.Render(p => p.Add(c => c.TenantId, changeTenant ? 23 : 17)
+            .Add(c => c.Node, changeTenant ? node : node with { Id = Guid.NewGuid() }).Add(c => c.Disabled, true));
+        pending.SetResult([new(new(agent, "Previous selection"), false)]);
+        await open;
+        Assert.Empty(cut.FindAll("[data-testid=flow-trigger-target]"));
+        Assert.DoesNotContain("Previous selection", cut.Markup, StringComparison.Ordinal);
+        Assert.Equal(0, _api.SaveCalls);
+    }
+
     [Fact]
     public async Task Trigger_dialogs_keep_the_existing_128_selection_limits_and_saved_choices()
     {

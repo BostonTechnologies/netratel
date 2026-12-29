@@ -312,6 +312,31 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         await Assertions.Expect(page.GetByTestId("flow-trigger-definition")).ToContainTextAsync("Synthetic source job");
         await page.GetByTestId("flow-configuration-apply").ClickAsync();
 
+        var endpoints = page.GetByTestId("flow-trigger-manage-endpoints");
+        await endpoints.ClickAsync();
+        var endpointDialog = page.GetByTestId("flow-trigger-endpoint-dialog");
+        foreach (var (width, height) in new[] { (390, 800), (720, 480) })
+        {
+            await page.SetViewportSizeAsync(width, height);
+            await Assertions.Expect(endpointDialog).ToBeInViewportAsync(new() { Ratio = 0.99f });
+            await Assertions.Expect(page.GetByTestId("flow-configuration-apply")).ToBeInViewportAsync();
+            await page.GetByTestId("flow-target-search").FocusAsync();
+            await page.Keyboard.PressAsync("Tab");
+            Assert.True(await endpointDialog.EvaluateAsync<bool>("dialog => dialog.contains(document.activeElement)"));
+        }
+        await page.SetViewportSizeAsync(1440, 1050);
+        await page.GetByTestId("flow-target-search").FillAsync("source.example.invalid");
+        var choice = page.GetByTestId("flow-target-choice");
+        await Assertions.Expect(choice).ToHaveCountAsync(1);
+        await choice.ClickAsync();
+        await page.GetByTestId("flow-configuration-apply").ClickAsync();
+        await endpoints.ClickAsync();
+        await page.GetByTestId("flow-endpoints-selected-only").CheckAsync();
+        await Assertions.Expect(page.GetByTestId("flow-trigger-target")).ToContainTextAsync("Source synthetic endpoint");
+        await page.GetByTestId("flow-trigger-target").GetByRole(AriaRole.Button, new() { Name = "Remove" }).ClickAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(endpoints).ToBeFocusedAsync();
+
         await page.GetByTestId("flow-add-RunJob").ClickAsync();
         await PositionSelectedAsync(page, FlowNodeKind.RunJob, 410, 90);
         await page.GetByTestId("flow-change-execution-definition").ClickAsync();
@@ -378,6 +403,7 @@ public sealed class FlowTypedAuthoringAcceptanceTests(ClientsManagementBrowserFi
         var script = saved.Draft.Nodes.Single(node => node.Kind == FlowNodeKind.RunLibraryScript);
         var mapping = saved.Draft.Nodes.Single(node => node.Kind == FlowNodeKind.MapIncident);
         Assert.Equal("42", Assert.Single(trigger.ExecutionTrigger!.DefinitionReferences!).Id);
+        Assert.Equal(metadata.SourceJob.Target!.AgentId, Assert.Single(trigger.ExecutionTrigger.AgentIds!));
         Assert.Equal("9007199254740993", job.ExecutionAction!.Definition.Id);
         Assert.Equal(metadata.Job.Target, job.ExecutionAction.Target);
         Assert.NotEqual(metadata.SourceJob.Target!.AgentId, job.ExecutionAction.Target!.AgentId);
