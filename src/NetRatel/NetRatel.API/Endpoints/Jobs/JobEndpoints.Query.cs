@@ -61,6 +61,7 @@ public static partial class JobEndpoints
             jobs = SearchDefinitionQuery(db, jobs, tenantQuery, search.Trim().ToLowerInvariant());
 
         var folders = await jobs.GroupBy(job => new { job.TenantId, job.FolderPath })
+            .OrderBy(folder => folder.Key.TenantId).ThenBy(folder => folder.Key.FolderPath)
             .Select(folder => new JobDefinitionFolderCount(folder.Key.TenantId, folder.Key.FolderPath, folder.Count()))
             .ToArrayAsync(ct);
         var items = await jobs.OrderBy(job => job.TenantId).ThenBy(job => job.FolderPath).ThenBy(job => job.Name)

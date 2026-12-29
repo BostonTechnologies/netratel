@@ -110,12 +110,61 @@ public sealed partial class ManagedOperationIngressTests
         var tenantEdit = await scenario.ConfirmDefinitionAsync("definition_update_description",
             new { jobId, expectedRevision = readback.DefinitionRevision, description = "Edited by tenant operator" }, tenantActor: true);
         Assert.Equal(jobId, tenantEdit.GetProperty("id").GetString());
+        using var finalRead = await scenario.DefinitionAsync("netratel_jobs", "definition_get", initial, client: "second-client");
+        var finalJob = Assert.IsType<JobDto>(await finalRead.Content.ReadFromJsonAsync<JobDto>());
+        Assert.Equal("Edited by tenant operator", finalJob.Description);
+        Assert.Equal(tenantEdit.GetProperty("revision").GetString(), finalJob.DefinitionRevision);
+        await using var verification = scenario.App.Services.CreateAsyncScope();
+        var db = verification.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        var receipts = await db.McpOperatorIdempotencyRecords.AsNoTracking().ToArrayAsync();
+        Assert.Equal(2, receipts.Length);
+        Assert.Equal(2, receipts.Select(row => row.Subject).Distinct().Count());
+        foreach (var receipt in receipts)
+        {
+            Assert.Equal(7, receipt.TenantId);
+            Assert.Null(receipt.AgentId);
+            Assert.Equal(McpOperatorIdempotencyOutcome.Succeeded, receipt.Outcome);
+            Assert.True(await db.McpOperatorAcceptedAudits.AnyAsync(audit => audit.TenantId == receipt.TenantId &&
+                audit.PolicyId == receipt.PolicyId && audit.Subject == receipt.Subject && audit.ClientId == receipt.ClientId));
+        }
+        Assert.Contains(receipts, row => row.ResultReference == $"definition:{jobId}:{finalJob.DefinitionRevision}");
+        Assert.Empty(await db.JobRuns.ToArrayAsync());
         using var otherTenant = await scenario.DefinitionAsync("netratel_jobs", "definition_get", new { tenantId = 8, data = new { jobId } },
             tenantActor: true, tenantId: 8);
         Assert.Equal(HttpStatusCode.Forbidden, otherTenant.StatusCode);
         using var sharedWrite = await scenario.DefinitionAsync("netratel_scripts", "shared_create",
             new { data = new { name = "Forbidden shared write", content = "printf fixture", scriptType = "Bash" } }, tenantActor: true);
         Assert.Equal(HttpStatusCode.Forbidden, sharedWrite.StatusCode);
+    }
+
+    [Fact]
+    public async Task Canonical_search_pages_have_stable_folder_totals_and_never_dispatch_inert_jobs()
+    {
+        await using var scenario = await Scenario.CreateAsync(includeDefinitions: true);
+        foreach (var (name, folder) in new[] { ("Quarterly Z", "/West/"), ("Quarterly B", "/East/"),
+            ("Quarterly A", "/East/"), ("Unrelated", "/South/") })
+            await scenario.ConfirmDefinitionAsync("definition_create", new { name, folderPath = folder }, tenantActor: true);
+
+        async Task<JobDefinitionPage> ReadPageAsync(int page)
+        {
+            using var response = await scenario.DefinitionAsync("netratel_jobs", "definition_list",
+                new { tenantId = 7, data = new JobDefinitionQuery("QUARTERLY", Page: page, PageSize: 2) }, tenantActor: true);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return Assert.IsType<JobDefinitionPage>(await response.Content.ReadFromJsonAsync<JobDefinitionPage>());
+        }
+
+        var first = await ReadPageAsync(0);
+        var second = await ReadPageAsync(1);
+        Assert.Equal(3, first.TotalCount);
+        Assert.Equal(first.TotalCount, second.TotalCount);
+        Assert.Equal(new[] { "Quarterly A", "Quarterly B" }, first.Items.Select(item => item.Name));
+        Assert.Equal("Quarterly Z", Assert.Single(second.Items).Name);
+        Assert.Equal(new[] { new JobDefinitionFolderCount(7, "/East/", 2), new JobDefinitionFolderCount(7, "/West/", 1) }, first.Folders);
+        Assert.Equal(first.Folders, second.Folders);
+        Assert.All(first.Items.Concat(second.Items), item => Assert.False(item.HasTarget));
+        await using var scope = scenario.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        Assert.Empty(await db.JobRuns.ToArrayAsync());
     }
 
     [Fact]
