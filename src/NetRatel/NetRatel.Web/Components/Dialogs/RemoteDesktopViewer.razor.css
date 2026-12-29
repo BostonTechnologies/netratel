@@ -1,11 +1,14 @@
 .support-viewer {
     --support-line: var(--mud-palette-lines-default);
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    box-sizing: border-box;
+    min-height: 0;
     width: 100%;
     height: 100%;
     min-width: 0;
-    overflow: auto;
+    overflow: hidden;
     gap: .5rem;
     padding: clamp(.45rem, 1vw, .85rem);
     color: var(--mud-palette-text-primary);
@@ -215,8 +218,7 @@
     position: fixed;
     inset: 0;
     z-index: 1;
-    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
-    overflow: auto;
+    overflow: hidden;
     background: var(--mud-palette-surface);
 }
 
@@ -312,7 +314,29 @@
 }
 .windows-auth:not([hidden]) + .windows-display { display: none; }
 
-.support-session > :not(.support-viewport) { flex-shrink: 0; }
+.support-session > * { min-width: 0; }
+.support-session > .support-viewport { min-height: 0; }
+.support-auxiliary {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+    overflow: auto;
+    max-height: 22dvh;
+    overflow-wrap: anywhere;
+}
+.support-auxiliary > * { flex: none; }
+.support-auxiliary :is(select, textarea) { max-width: 100%; }
+.support-auxiliary:focus-visible { outline: 2px solid var(--mud-palette-primary); }
+@media (min-width: 38rem) {
+    .support-session:has(.support-diagnostics:not([hidden])),
+    .support-session:has([data-paste-panel]:not([hidden])) {
+        grid-template-columns: minmax(0, 1fr) minmax(12rem, 32%);
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
+    }
+    .support-header, .support-toolbar, .support-footer { grid-column: 1 / -1; }
+    .support-auxiliary:has(.support-diagnostics:not([hidden])),
+    .support-auxiliary:has([data-paste-panel]:not([hidden])) { max-height: none; }
+}
 .support-session:fullscreen { width: 100dvw; height: 100dvh; }
 .support-tool { gap: .25rem; }
 .support-viewport:has(.windows-auth:not([hidden])) {
@@ -323,7 +347,7 @@
 .windows-auth input { min-width: 0; background: var(--mud-palette-surface); }
 .windows-auth button { min-height: 2.5rem; }
 .support-diagnostics {
-    max-height: min(24dvh, 12rem);
+    max-height: min(20dvh, 12rem);
     overflow: auto;
     overflow-wrap: anywhere;
     padding: .45rem .65rem;
@@ -336,6 +360,11 @@
 .support-metrics dd { font-size: .85rem; }
 .support-footer, .support-header, .quality-change { max-height: 12dvh; overflow: auto; }
 .support-immersive-controls { flex-wrap: wrap; max-height: 32dvh; overflow: auto; }
+@media (max-height: 30rem) {
+    .support-session { padding-block: .2rem; gap: .2rem; }
+    .support-toolbar { max-height: 20dvh; }
+    .support-header, .support-footer { font-size: .8rem; }
+}
 @media (max-width: 48rem), (max-height: 35rem) {
     .support-header { padding-bottom: .25rem; }
     .support-toolbar { gap: .3rem; }

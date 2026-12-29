@@ -616,6 +616,11 @@ public sealed partial class RemoteSupportV3GatewayTests(PostgreSqlPersistenceFix
             var entry = Assert.Single(history!);
             Assert.Equal(opened.Id, entry.Id);
             Assert.Equal("local_stop", entry.Outcome);
+            var sameTime = $"{path}/history?search={opened.Id:D}&before={entry.StartedAtUtc.UtcDateTime:O}";
+            Assert.Empty((await http.GetFromJsonAsync<RemoteSupportV3HistoryEntry[]>($"{sameTime}&beforeId={entry.Id:D}", ct))!);
+            Assert.Single((await http.GetFromJsonAsync<RemoteSupportV3HistoryEntry[]>($"{sameTime}&beforeId=ffffffff-ffff-ffff-ffff-ffffffffffff", ct))!);
+            using var incomplete = await http.GetAsync(sameTime, ct);
+            Assert.Equal(HttpStatusCode.BadRequest, incomplete.StatusCode);
             Assert.NotNull(stopped.EndedAtUtc);
             Assert.Equal(entry.EndedAtUtc, stopped.EndedAtUtc);
             using var otherTenant = await http.GetAsync($"{RemoteSupportV3Protocol.AgentPath(client.TenantId + 1, client.AgentId)}/history", ct);

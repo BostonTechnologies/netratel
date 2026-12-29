@@ -205,6 +205,9 @@ public sealed partial class IncidentDeliveryRecovery(OrchestratorDbContext db, I
         if (action.ReceiptJson is not null || receiver?.FullReceiptJson is not null || latest?.Resolution is
             IncidentDeliveryResolution.Recovered or IncidentDeliveryResolution.Discarded or IncidentDeliveryResolution.Cleared)
             return "delivery-resolved";
+        if (run.CompletedAtUtc is not null && run.LeaseToken is null &&
+            action.Status is FlowActionStatus.Pending or FlowActionStatus.Dispatching or FlowActionStatus.RetryWaiting)
+            return "delivery-parent-terminal";
         if (run.CompletedAtUtc is null || run.LeaseToken is not null ||
             action.Status is not (FlowActionStatus.Failed or FlowActionStatus.DeliveryUnknown) ||
             latest?.Resolution is IncidentDeliveryResolution.Queued or IncidentDeliveryResolution.Processing)

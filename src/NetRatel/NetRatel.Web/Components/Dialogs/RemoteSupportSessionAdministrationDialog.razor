@@ -135,6 +135,7 @@
 
     private static string Describe(RemoteSupportV3SessionAdministrationEntry session) => session.ReasonCode switch
     {
+        "operator_stop" => "Ended by the operator",
         "administrator_stop" => "Ended by an administrator",
         "consent_timeout" => "Windows consent timed out",
         "preparation_timeout" => "Windows helper did not become ready",

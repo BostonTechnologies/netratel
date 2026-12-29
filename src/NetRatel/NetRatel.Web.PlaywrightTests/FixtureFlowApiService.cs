@@ -113,7 +113,8 @@ internal sealed class FixtureFlowApiService : IFlowApiService
         RequireCatalogueTenant(tenantId); token.ThrowIfCancellationRequested();
         var targets = _executionDefinitions.Values.Where(action => action.SourceKind == sourceKind).Select(action => action.Target)
             .OfType<FlowExecutionTargetDto>().Where(target => string.IsNullOrWhiteSpace(search) ||
-                (target.DisplayName ?? target.HostName ?? "").Contains(search, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray();
+                (target.DisplayName ?? "").Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                (target.HostName ?? "").Contains(search, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray();
         return Task.FromResult(new FlowExecutionTargetsPageDto(targets));
     }
     public Task<IReadOnlyList<FlowExecutionTargetSelectionDto>> GetSelectedExecutionTargetsAsync(int tenantId,

@@ -40,7 +40,10 @@ public sealed record IncidentDeliveryRowDto(IncidentDeliveryId Id, Guid FlowId, 
     string? ConnectorName, long? CurrentRevision, string CurrentReadiness, DateTimeOffset? VerifiedAtUtc,
     RatelDeskSupportGroup? SupportGroup, FlowActionStatus DeliveryStatus, string FailureCode, string Diagnostic,
     int AttemptCount, DateTimeOffset? LastAttemptUtc, DateTimeOffset CreatedAtUtc, bool DeliveryUncertain,
-    IncidentDeliveryResolution? Resolution, string? ResolutionCode, FlowActionReceiptDto? Receipt);
+    IncidentDeliveryResolution? Resolution, string? ResolutionCode, FlowActionReceiptDto? Receipt)
+{
+    public string? TerminalParentReason { get; init; }
+}
 
 public sealed record IncidentDeliveryQuery(IncidentDeliveryFilter? Filter = null, string? Search = null,
     Guid? ConnectorId = null, int? Page = null, int? PageSize = null, bool? OldestFirst = null);
@@ -75,4 +78,6 @@ public static class IncidentDeliveryLimits
     public const int MaximumReasonLength = 256;
     public const int MaximumSearchLength = 160;
     public const int MaximumPage = 5_000;
+    public const string PageGuidance = "Use a zero-based page from 0 through 5000.";
+    public const string PageSizeGuidance = "Use a pageSize of 20, 50 or 100. The default is 20.";
 }

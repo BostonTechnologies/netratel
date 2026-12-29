@@ -3,6 +3,8 @@ using AwesomeAssertions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using NetRatel.API.Bootstrap;
 using NetRatel.API.Endpoints.Search;
@@ -136,6 +138,26 @@ public sealed class PostgreSqlProviderRegressionTests(PostgreSqlPersistenceFixtu
 
             var lifecycle = new BootstrapLifecycleService(store, configuration);
             (await lifecycle.InitializeAsync()).State.Should().Be(BootstrapState.Ready);
+            var offline = new Npgsql.NpgsqlConnectionStringBuilder(connectionString)
+            {
+                Host = "127.0.0.1", Port = 1, Timeout = 1, Pooling = false
+            };
+            configuration["ConnectionStrings:NetRatelDb"] = offline.ConnectionString;
+            var unavailable = await lifecycle.InitializeAsync();
+            unavailable.State.Should().Be(BootstrapState.RecoveryRequired);
+            unavailable.RecoveryReason.Should().Be("configured-storage-unavailable");
+            unavailable.SelectedProvider.Should().Be("PostgreSQL");
+
+            configuration["ConnectionStrings:NetRatelDb"] = connectionString;
+            using (var host = new HostBuilder().ConfigureServices(services =>
+                services.AddSingleton(lifecycle).AddHostedService<BootstrapStorageRecovery>()).Build())
+            {
+                await host.StartAsync();
+                await host.WaitForShutdownAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            var recovered = await store.LoadOrCreateAsync();
+            recovered.State.Should().Be(BootstrapState.Ready);
+            recovered.InstanceId.Should().Be(unavailable.InstanceId);
             verifyApplication.BootstrapInitializations.Remove(initialization);
             await verifyApplication.SaveChangesAsync();
             var partialReset = await lifecycle.InitializeAsync();

@@ -175,7 +175,19 @@ public static partial class NetRatelMcpToolDefinitions
                 properties["data"]!["description"] = "Use exact worklist action IDs and a stable operation ID. Request a preview with confirm false, review per-item results and pass each returned previewToken with confirm true. Keep the original operation ID for transport retries.";
             }
             if (operation.Tool == "netratel_flows" && operation.Operation == "incident_deliveries")
-                properties["data"]!["properties"]!["page"]!["description"] = "Zero-based page index. The first page is 0.";
+            {
+                var fields = properties["data"]!["properties"]!;
+                var page = fields["page"]!;
+                page["description"] = IncidentDeliveryLimits.PageGuidance;
+                page["minimum"] = 0;
+                page["maximum"] = IncidentDeliveryLimits.MaximumPage;
+                page["pattern"] = "^(?:0|[1-9][0-9]{0,2}|[1-4][0-9]{3}|5000)$";
+                page["default"] = 0;
+                var size = fields["pageSize"]!;
+                size["description"] = IncidentDeliveryLimits.PageSizeGuidance;
+                size["enum"] = new JsonArray(20, 50, 100, "20", "50", "100", null);
+                size["default"] = 20;
+            }
             if (operation.Tool == "netratel_flows" && operation.Operation == "delete")
             {
                 properties["data"]!["properties"]!["expectedRevision"]!["minimum"] = 1;

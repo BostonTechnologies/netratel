@@ -46,9 +46,12 @@ public static partial class FlowEndpoints
         var denied = await AdmitAsync(tenantId, NetRatelPermissions.FlowRead, http, access, db, ct);
         if (denied is not null) return denied;
         var status = filter ?? IncidentDeliveryFilter.Outstanding;
+        if (page is < 0 or > IncidentDeliveryLimits.MaximumPage)
+            return Results.BadRequest(new { code = "delivery-query-invalid", field = "page", detail = IncidentDeliveryLimits.PageGuidance });
+        if (pageSize is not (null or 20 or 50 or 100))
+            return Results.BadRequest(new { code = "delivery-query-invalid", field = "pageSize", detail = IncidentDeliveryLimits.PageSizeGuidance });
         if (!Enum.IsDefined(status) || search?.Length > IncidentDeliveryLimits.MaximumSearchLength ||
-            search?.Any(char.IsControl) == true || connectorId == Guid.Empty || page is < 0 or > IncidentDeliveryLimits.MaximumPage ||
-            pageSize is not (null or 20 or 50 or 100))
+            search?.Any(char.IsControl) == true || connectorId == Guid.Empty)
             return Results.BadRequest(new { code = "delivery-query-invalid" });
         var result = await queries.ListAsync(tenantId, http.User, status, search, connectorId, page ?? 0, pageSize ?? 20, oldestFirst ?? false, ct);
         return result is null ? Results.Forbid() : Results.Ok(result);

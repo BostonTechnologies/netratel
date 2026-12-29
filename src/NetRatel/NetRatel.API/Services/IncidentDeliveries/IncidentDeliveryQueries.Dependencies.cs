@@ -71,8 +71,7 @@ public sealed partial class IncidentDeliveryQueries
         }
         var deliveries = Rows(tenant, visibility, includePendingAndSuccessful: true).Where(row => row.ConnectorId == connectorId);
         return new(connectorId, connector.Revision, affected, rules.Where(rule => monitoringVersions.Contains(rule.VersionId)).ToArray(),
-            sensors.Where(sensor => sensorVersions.Contains(sensor.VersionId)).ToArray(), visibility.CanRead ? await deliveries.LongCountAsync(row =>
-                row.Status == FlowActionStatus.Pending || row.Status == FlowActionStatus.Dispatching || row.Status == FlowActionStatus.RetryWaiting, ct).ConfigureAwait(false) : null,
+            sensors.Where(sensor => sensorVersions.Contains(sensor.VersionId)).ToArray(), visibility.CanRead ? await PendingActions(deliveries).LongCountAsync(ct).ConfigureAwait(false) : null,
             visibility.CanRead ? await Filter(deliveries, IncidentDeliveryFilter.Uncertain).LongCountAsync(ct).ConfigureAwait(false) : null);
     }
 }

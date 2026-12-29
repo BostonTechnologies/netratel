@@ -13,6 +13,29 @@ public sealed class MonitoringMetricsTests : AsyncBunitContext
     private static readonly DateTimeOffset From = new(2026, 11, 18, 11, 0, 0, TimeSpan.Zero);
     private static readonly Guid Agent = Guid.Parse("11111111-1111-4111-8111-111111111111");
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Disk_alert_uses_its_original_identity_or_requires_an_explicit_choice(bool reverse)
+    {
+        var past = Description(101, "past") with { DisplayName = "/data", Kind = MetricHistoryKind.DiskUsedPercent };
+        var current = past with { Id = 202, ResourceKey = "current" };
+        var api = new MetricsApi { Disks = reverse ? [current, past] : [past, current] };
+        using var state = new MetricWorkspaceState(api);
+        var scope = new MetricWorkspaceScope(1, Agent, null, null, null, "disk:/data", From, From.AddHours(1), "past");
+        await state.RefreshAsync(scope);
+        Assert.Equal(101, Assert.Single(state.History!.Series).Series.Id);
+        await state.RefreshAsync(scope with { Disk = 202 });
+        Assert.Equal(202, Assert.Single(state.History!.Series).Series.Id);
+        foreach (var key in new string?[] { null, "missing" })
+        {
+            await state.RefreshAsync(scope with { DiskKey = key });
+            Assert.Null(state.SelectedDisk);
+            Assert.NotNull(state.DiskNotice);
+            Assert.Null(state.History);
+        }
+    }
+
     [Fact]
     public async Task Historical_only_grant_loads_retained_samples_without_general_monitoring_access()
     {
@@ -121,6 +144,7 @@ public sealed class MonitoringMetricsTests : AsyncBunitContext
 
     private sealed class MetricsApi : MonitoringTestApi, IMonitoringApiService
     {
+        public MetricSeriesDescription[]? Disks { get; init; }
         public bool? CanReadMetrics { get; init; }
         public TaskCompletionSource<CancellationToken> FirstQuery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<MetricHistoryResponse> SlowReply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -129,12 +153,13 @@ public sealed class MonitoringMetricsTests : AsyncBunitContext
             { CanReadMetrics = CanReadMetrics });
 
         public Task<MetricCatalogue> GetMetricCatalogueAsync(int tenantId, Guid agentId, string? cursor = null, CancellationToken token = default) =>
-            Task.FromResult(new MetricCatalogue([Description(1, "eth0"), Description(2, "eth1") with { RecentlyObserved = false }], null, Status()));
+            Task.FromResult(new MetricCatalogue(Disks ?? [Description(1, "eth0"), Description(2, "eth1") with { RecentlyObserved = false }], null, Status()));
 
         public Task<MetricHistoryResponse> QueryMetricsAsync(int tenantId, Guid agentId, MetricHistoryRange range, CancellationToken token = default)
         {
             if (range.ToExclusiveUtc - range.FromUtc > TimeSpan.FromDays(MetricHistoryLimits.MaximumHourlyDays))
                 throw new HttpRequestException(MetricHistoryLimits.RangeGuidance, null, System.Net.HttpStatusCode.BadRequest);
+            if (Disks is not null) return Task.FromResult(Response(Disks.Single(disk => disk.Id == range.SeriesIds.Single())));
             if (range.SeriesIds.SequenceEqual([1L]))
             {
                 FirstQuery.TrySetResult(token);

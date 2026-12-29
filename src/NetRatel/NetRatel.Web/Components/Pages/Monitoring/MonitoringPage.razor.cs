@@ -31,6 +31,7 @@ public partial class MonitoringPage
     [SupplyParameterFromQuery(Name = "metricsFrom")] public string? RequestedMetricsFrom { get; set; }
     [SupplyParameterFromQuery(Name = "metricsTo")] public string? RequestedMetricsTo { get; set; }
     [SupplyParameterFromQuery(Name = "metricsInterface")] public string? RequestedMetricsInterface { get; set; }
+    [SupplyParameterFromQuery(Name = "metricsDiskKey")] public string? RequestedMetricsDiskKey { get; set; }
     [SupplyParameterFromQuery(Name = "metricsDisk")] public long? RequestedMetricsDisk { get; set; }
     [SupplyParameterFromQuery(Name = "metricsService")] public long? RequestedMetricsService { get; set; }
     [SupplyParameterFromQuery(Name = "metricsResource")] public string? RequestedMetricsResource { get; set; }
@@ -120,7 +121,7 @@ public partial class MonitoringPage
     // Matching and ordering belong to the persistence query. Never filter a downloaded page here.
     private IEnumerable<MonitoringSeriesState> ActiveRows => State.Snapshot?.Series.Items ?? [];
     private int HistoryCount => State.Snapshot is { } snapshot ? snapshot.History.Items.Length + (snapshot.History.Audits.IsDefault ? 0 : snapshot.History.Audits.Length) : 0;
-    private int FilterCount => (State.ClientFilter is null ? 0 : 1) + (string.IsNullOrWhiteSpace(_search) ? 0 : 1) + (_severity is null ? 0 : 1) + (string.IsNullOrEmpty(_fromDate) ? 0 : 1) + (string.IsNullOrEmpty(_toDate) ? 0 : 1);
+    private int FilterCount => (State.ClientFilter is null ? 0 : 1) + (string.IsNullOrWhiteSpace(_search) ? 0 : 1) + (_severity is null ? 0 : 1) + (_sourceFilter is null ? 0 : 1) + (string.IsNullOrEmpty(_fromDate) ? 0 : 1) + (string.IsNullOrEmpty(_toDate) ? 0 : 1);
     private string QuerySignature => string.Join("|", RequestedSeverity, RequestedSource, RequestedFrom, RequestedTo, RequestedPageSize, RequestedView, RequestedTimeZone);
     private void ReadQueryFields()
     {
@@ -191,13 +192,15 @@ public partial class MonitoringPage
         if (tab != "Metrics") await LoadRequestedAlert();
     }
 
-    private string MetricsLink(int tenant, Guid agent, string resource, DateTimeOffset at)
+    private string MetricsLink(int tenant, Guid agent, string resource, MonitoringOccurrenceDto occurrence)
     {
+        var at = occurrence.RaisedAtUtc;
         var from = at.AddHours(-1);
         var to = at.AddHours(1) < DateTimeOffset.UtcNow ? at.AddHours(1) : DateTimeOffset.UtcNow;
         return Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
         {
             ["view"] = "metrics", ["tenantId"] = tenant, ["metricsClient"] = agent, ["metricsRange"] = "custom",
+            ["metricsDiskKey"] = occurrence.RaisedEvidence.DiskFacts?.Metadata?.CapacityKey,
             ["metricsResource"] = resource, ["metricsFrom"] = from.ToString("O"), ["metricsTo"] = to.ToString("O"),
             ["metricsInterface"] = null, ["metricsDisk"] = null, ["metricsService"] = null
         });
@@ -364,7 +367,7 @@ public partial class MonitoringPage
         if (_tab == "Metrics")
         {
             RequestedMetricsClient = null; RequestedMetricsInterface = null; RequestedMetricsDisk = RequestedMetricsService = null;
-            RequestedMetricsResource = RequestedMetricsFrom = RequestedMetricsTo = RequestedMetricsRange = null;
+            RequestedMetricsDiskKey = RequestedMetricsResource = RequestedMetricsFrom = RequestedMetricsTo = RequestedMetricsRange = null;
         }
         await LoadAlertWorkspaceAsync(tenant);
         PersistFilters();

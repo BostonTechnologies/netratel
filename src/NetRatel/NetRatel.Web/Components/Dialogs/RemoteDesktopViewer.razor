@@ -10,10 +10,6 @@
         <span class="support-state" data-state="@(Session.State == "Viewing" ? ViewerState : Session.State)"
               aria-live="polite" data-test="support-state">@SessionStatus</span>
     </header>
-    @if (Error is not null)
-    {
-        <MudAlert Severity="Severity.Warning" Dense="true" aria-live="polite">@Error</MudAlert>
-    }
     <div class="support-toolbar" role="group" aria-label="Viewer controls">
         @if (Capabilities.DisplaySelection)
         {
@@ -74,44 +70,6 @@
             </MudButton>
         }
     </div>
-    @if (!Ended)
-    {
-        @if (Capabilities.AttendedCall || Capabilities.RedirectMicrophone)
-        {
-            var calling = Capabilities.AttendedCall;
-            <div class="voice-tools" data-voice="@((calling ? VoiceAvailable : RedirectMicrophone) ? "enabled" : "disabled")">
-                <button type="button" class="support-tool" data-voice-start disabled>@(calling ? "Request voice call" : "Start microphone")</button>
-                <select aria-label="My microphone" data-voice-input hidden></select>
-                @if (calling)
-                {
-                    <select aria-label="My speakers" data-voice-output hidden></select>
-                }
-                <meter data-voice-level aria-label="My microphone level" min="0" max="1" hidden></meter>
-                <button type="button" class="support-tool" data-voice-mute hidden>Mute</button>
-                <button type="button" class="support-tool" data-voice-stop hidden>@(calling ? "Hang up" : "Stop microphone")</button>
-                <small data-voice-status role="status">@(!calling
-                    ? RedirectMicrophone ? "Checking microphone redirection…" : "Microphone off. Choose Use my microphone before connecting. Changing this requires a new sign-in."
-                    : VoiceAvailable ? "Voice needs a live screen and separate Windows approval. Requesting a call releases remote control." : "Voice needs a compatible Client, tenant policy and a voice grant.")</small>
-            </div>
-        }
-        else
-        {
-            <small>Microphone unavailable on an existing desktop. No isolated recording device has been verified for this logon.</small>
-        }
-        <small data-paste-result role="status">Paste requires authorized control and a compatible Client. It replaces the Windows clipboard and may remain in clipboard history.</small>
-        <div data-paste-panel hidden>
-            <textarea aria-label="Local plain text" autocomplete="off" spellcheck="false" rows="3"></textarea>
-            <button type="button" class="support-tool" data-paste-action="send">Send text</button>
-            <button type="button" class="support-tool" data-paste-action="cancel">Cancel</button>
-        </div>
-    }
-    @if (Capabilities.Reconnect && Quality != RequestedQuality && !Ended)
-    {
-        <div class="quality-change" role="status">
-            Quality changes require a new connection and fresh authorization.
-            <MudButton Size="Size.Small" Color="Color.Primary" Disabled="Busy" OnClick="ApplyQuality">Apply and reconnect</MudButton>
-        </div>
-    }
     <div class="support-viewport" tabindex="@(Capabilities.Rdp ? -1 : 0)" aria-label="Remote screen area" data-session-state="@Session.State">
         @if (Capabilities.Rdp)
         {
@@ -170,56 +128,100 @@
             </div>
         }
     </div>
-    <section class="support-diagnostics" aria-label="Session diagnostics" tabindex="0" hidden="@(!_diagnostics)">
-        <dl class="support-metrics">
-            <div><dt>Resolution</dt><dd data-windows-metric="resolution" data-support-metric="resolution">—</dd></div>
-            <div><dt>Throughput</dt><dd data-windows-metric="throughput" data-support-metric="throughput">—</dd></div>
-            <div><dt>Session duration</dt><dd data-windows-metric="duration">@SessionDuration</dd></div>
-            <div><dt>@(Capabilities.Rdp ? "Manual reconnects" : "Reconnects")</dt><dd>@(Capabilities.Rdp ? Reconnects : Math.Max(0, Session.RouteEpoch - 1))</dd></div>
+    <div class="support-auxiliary" role="region" aria-label="Session notices and tools" tabindex="0">
+        @if (Error is not null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" aria-live="polite">@Error</MudAlert>
+        }
+        <section class="support-diagnostics" aria-label="Session diagnostics" tabindex="0" hidden="@(!_diagnostics)">
+            <dl class="support-metrics">
+                <div><dt>Resolution</dt><dd data-windows-metric="resolution" data-support-metric="resolution">—</dd></div>
+                <div><dt>Throughput</dt><dd data-windows-metric="throughput" data-support-metric="throughput">—</dd></div>
+                <div><dt>Session duration</dt><dd data-windows-metric="duration">@SessionDuration</dd></div>
+                <div><dt>@(Capabilities.Rdp ? "Manual reconnects" : "Reconnects")</dt><dd>@(Capabilities.Rdp ? Reconnects : Math.Max(0, Session.RouteEpoch - 1))</dd></div>
+                @if (Capabilities.Rdp)
+                {
+                    <div><dt>Initial attempts</dt><dd data-windows-metric="attempts">0</dd></div>
+                    <div><dt>Automatic tunnel retries</dt><dd data-windows-metric="retries">0</dd></div>
+                    <div><dt>Provider</dt><dd data-windows-metric="provider">Waiting</dd></div>
+                    <div><dt>First display</dt><dd data-windows-metric="firstDisplay">—</dd></div>
+                    @if (WindowsAccessFailure.FromCode(Session.ReasonCode) is { } failure)
+                    {
+                        <div><dt>Stage</dt><dd>@failure.Stage</dd></div>
+                        <div><dt>Result</dt><dd>@failure.Code</dd></div>
+                    }
+                    <div><dt>Display updates</dt><dd data-windows-metric="updates">—</dd></div>
+                    <div><dt>Transport</dt><dd data-windows-metric="health">Waiting</dd></div>
+                    <div><dt>Average</dt><dd data-windows-metric="average">—</dd></div>
+                    <div><dt>Received</dt><dd data-windows-metric="bytes">—</dd></div>
+                    <div><dt>Last received</dt><dd data-windows-metric="activity">—</dd></div>
+                }
+                else
+                {
+                    <div><dt>Rendered FPS</dt><dd data-support-metric="fps">—</dd></div>
+                    <div><dt title="Relay send through receipt of the matching render acknowledgement">Render ACK time</dt><dd data-support-metric="renderAck">—</dd></div>
+                    <div><dt>Frame age</dt><dd data-support-metric="age">—</dd></div>
+                    <div><dt>Codec</dt><dd>JPEG</dd></div>
+                    <div><dt>Capture provider</dt><dd>Windows GDI</dd></div>
+                    <div><dt title="Elapsed time from viewer attachment through the first browser render. Includes consent on a new session.">First frame</dt><dd data-support-metric="firstFrame">—</dd></div>
+                    <div><dt title="Round trip from the relay requesting a snapshot to receiving it, including Client capture and JPEG encoding">Capture + transport</dt><dd data-support-metric="capture">—</dd></div>
+                    <div><dt>Abandoned frames on current route</dt><dd data-support-metric="abandoned">—</dd></div>
+                    <div><dt>Browser input events observed</dt><dd data-support-metric="inputObserved">—</dd></div>
+                    <div><dt>Real events sent / acknowledged</dt><dd data-support-metric="inputDelivery">—</dd></div>
+                    <div><dt>Windows accepted / no-op / unclassified</dt><dd data-support-metric="inputNative">—</dd></div>
+                    <div><dt>Discarded / coalesced / timed out</dt><dd data-support-metric="inputDiscarded">—</dd></div>
+                    <div><dt>Control grant</dt><dd data-support-metric="inputController">—</dd></div>
+                    <div><dt>Input excluded by hit testing / frame geometry</dt><dd data-support-metric="inputHitTesting">—</dd></div>
+                    <div><dt>Input excluded by focus or unsupported event</dt><dd data-support-metric="inputExcluded">—</dd></div>
+                    <div><dt>Last real input acknowledgement</dt><dd data-support-metric="inputAckAge">—</dd></div>
+                }
+            </dl>
             @if (Capabilities.Rdp)
             {
-                <div><dt>Initial attempts</dt><dd data-windows-metric="attempts">0</dd></div>
-                <div><dt>Automatic tunnel retries</dt><dd data-windows-metric="retries">0</dd></div>
-                <div><dt>Provider</dt><dd data-windows-metric="provider">Waiting</dd></div>
-                <div><dt>First display</dt><dd data-windows-metric="firstDisplay">—</dd></div>
-                @if (WindowsAccessFailure.FromCode(Session.ReasonCode) is { } failure)
-                {
-                    <div><dt>Stage</dt><dd>@failure.Stage</dd></div>
-                    <div><dt>Result</dt><dd>@failure.Code</dd></div>
-                }
-                <div><dt>Display updates</dt><dd data-windows-metric="updates">—</dd></div>
-                <div><dt>Transport</dt><dd data-windows-metric="health">Waiting</dd></div>
-                <div><dt>Average</dt><dd data-windows-metric="average">—</dd></div>
-                <div><dt>Received</dt><dd data-windows-metric="bytes">—</dd></div>
-                <div><dt>Last received</dt><dd data-windows-metric="activity">—</dd></div>
+                <small>Incoming WebSocket payload and display updates with drawing activity. Transport latency and input acknowledgement unavailable.</small>
+            }
+            <div>Session <code>@Session.Id</code></div>
+            @if (Session.ReasonCode is { } reason) { <div>Outcome <code>@reason</code></div> }
+        </section>
+        @if (!Ended)
+        {
+            @if (Capabilities.AttendedCall || Capabilities.RedirectMicrophone)
+            {
+                var calling = Capabilities.AttendedCall;
+                <div class="voice-tools" data-voice="@((calling ? VoiceAvailable : RedirectMicrophone) ? "enabled" : "disabled")">
+                    <button type="button" class="support-tool" data-voice-start disabled>@(calling ? "Request voice call" : "Start microphone")</button>
+                    <select aria-label="My microphone" data-voice-input hidden></select>
+                    @if (calling)
+                    {
+                        <select aria-label="My speakers" data-voice-output hidden></select>
+                    }
+                    <meter data-voice-level aria-label="My microphone level" min="0" max="1" hidden></meter>
+                    <button type="button" class="support-tool" data-voice-mute hidden>Mute</button>
+                    <button type="button" class="support-tool" data-voice-stop hidden>@(calling ? "Hang up" : "Stop microphone")</button>
+                    <small data-voice-status role="status">@(!calling
+                        ? RedirectMicrophone ? "Checking microphone redirection…" : "Microphone off. Choose Use my microphone before connecting. Changing this requires a new sign-in."
+                        : VoiceAvailable ? "Voice needs a live screen and separate Windows approval. Requesting a call releases remote control." : "Voice needs a compatible Client, tenant policy and a voice grant.")</small>
+                </div>
             }
             else
             {
-                <div><dt>Rendered FPS</dt><dd data-support-metric="fps">—</dd></div>
-                <div><dt title="Relay send through receipt of the matching render acknowledgement">Render ACK time</dt><dd data-support-metric="renderAck">—</dd></div>
-                <div><dt>Frame age</dt><dd data-support-metric="age">—</dd></div>
-                <div><dt>Codec</dt><dd>JPEG</dd></div>
-                <div><dt>Capture provider</dt><dd>Windows GDI</dd></div>
-                <div><dt title="Elapsed time from viewer attachment through the first browser render. Includes consent on a new session.">First frame</dt><dd data-support-metric="firstFrame">—</dd></div>
-                <div><dt title="Round trip from the relay requesting a snapshot to receiving it, including Client capture and JPEG encoding">Capture + transport</dt><dd data-support-metric="capture">—</dd></div>
-                <div><dt>Abandoned frames on current route</dt><dd data-support-metric="abandoned">—</dd></div>
-                <div><dt>Browser input events observed</dt><dd data-support-metric="inputObserved">—</dd></div>
-                <div><dt>Real events sent / acknowledged</dt><dd data-support-metric="inputDelivery">—</dd></div>
-                <div><dt>Windows accepted / no-op / unclassified</dt><dd data-support-metric="inputNative">—</dd></div>
-                <div><dt>Discarded / coalesced / timed out</dt><dd data-support-metric="inputDiscarded">—</dd></div>
-                <div><dt>Control grant</dt><dd data-support-metric="inputController">—</dd></div>
-                <div><dt>Input excluded by hit testing / frame geometry</dt><dd data-support-metric="inputHitTesting">—</dd></div>
-                <div><dt>Input excluded by focus or unsupported event</dt><dd data-support-metric="inputExcluded">—</dd></div>
-                <div><dt>Last real input acknowledgement</dt><dd data-support-metric="inputAckAge">—</dd></div>
+                <small>Microphone unavailable on an existing desktop. No isolated recording device has been verified for this logon.</small>
             }
-        </dl>
-        @if (Capabilities.Rdp)
-        {
-            <small>Incoming WebSocket payload and display updates with drawing activity. Transport latency and input acknowledgement unavailable.</small>
+            <small data-paste-result role="status">Paste requires authorized control and a compatible Client. It replaces the Windows clipboard and may remain in clipboard history.</small>
+            <div data-paste-panel hidden>
+                <textarea aria-label="Local plain text" autocomplete="off" spellcheck="false" rows="3"></textarea>
+                <button type="button" class="support-tool" data-paste-action="send">Send text</button>
+                <button type="button" class="support-tool" data-paste-action="cancel">Cancel</button>
+            </div>
         }
-        <div>Session <code>@Session.Id</code></div>
-        @if (Session.ReasonCode is { } reason) { <div>Outcome <code>@reason</code></div> }
-    </section>
+        @if (Capabilities.Reconnect && Quality != RequestedQuality && !Ended)
+        {
+            <div class="quality-change" role="status">
+                Quality changes require a new connection and fresh authorization.
+                <MudButton Size="Size.Small" Color="Color.Primary" Disabled="Busy" OnClick="ApplyQuality">Apply and reconnect</MudButton>
+            </div>
+        }
+    </div>
     <footer class="support-footer">
         @if (Capabilities.Rdp)
         {

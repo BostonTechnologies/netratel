@@ -101,6 +101,29 @@ public sealed class FlowExecutionDefinitionCatalogPostgresTests(PostgreSqlPersis
 
 
     [Fact]
+    public async Task Metadata_hostname_is_searchable_and_survives_paging_and_selection()
+    {
+        await using var db = new OrchestratorDbContext(_options);
+        var first = Guid.Parse("10000000-0000-0000-0000-000000000001");
+        var second = Guid.Parse("20000000-0000-0000-0000-000000000002");
+        db.Agents.AddRange(
+            new() { Id = first, TenantId = 7, Name = "first", CreatedAtUtc = DateTimeOffset.UtcNow },
+            new() { Id = second, TenantId = 7, Name = " ", FriendlyName = "", CreatedAtUtc = DateTimeOffset.UtcNow,
+                DeviceInfoJson = """{"hostName":"worker.example"}""" });
+        await db.SaveChangesAsync();
+        var service = Catalog(db, new Access(true));
+        var authority = new FlowExecutionAuthorityDto("operator");
+        const FlowExecutionSourceKind kind = FlowExecutionSourceKind.Job;
+        var page = await service.ListTargetsAsync(7, authority, kind, limit: 1);
+        var next = await service.ListTargetsAsync(7, authority, kind, afterId: page.NextAfterId, limit: 1);
+        var expected = new FlowExecutionTargetDto(second, "worker.example", "worker.example");
+        next.Items.Should().ContainSingle().Which.Should().Be(expected);
+        (await service.ListTargetsAsync(7, authority, kind, "WORKER.EXAMPLE")).Items.Should().ContainSingle().Which.Should().Be(expected);
+        var selection = await service.GetSelectedTargetsAsync(7, authority, kind, [second, second]);
+        selection.Should().ContainSingle().Which.Target.Should().Be(expected);
+    }
+
+    [Fact]
     public async Task Selected_target_lookup_retains_unavailable_ids_without_revealing_other_tenant_names()
     {
         await using var db = new OrchestratorDbContext(_options);

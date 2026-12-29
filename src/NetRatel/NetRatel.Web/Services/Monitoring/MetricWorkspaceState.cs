@@ -7,10 +7,10 @@ using NetRatel.Web.Services.Authentication;
 namespace NetRatel.Web.Services.Monitoring;
 
 public sealed record MetricWorkspaceScope(int Tenant, Guid? Agent, string? Interface, long? Disk, long? Service, string? AlertResource,
-    DateTimeOffset From, DateTimeOffset To);
+    DateTimeOffset From, DateTimeOffset To, string? DiskKey = null);
 
 public sealed record MetricHistorySelection(string? Range = null, string? From = null, string? To = null,
-    string? Interface = null, long? Disk = null, long? Service = null, string? AlertResource = null);
+    string? Interface = null, long? Disk = null, long? Service = null, string? AlertResource = null, string? DiskKey = null);
 
 /// <summary>Only the mounted Metrics tab owns these requests and retained results.</summary>
 public sealed class MetricWorkspaceState(IMonitoringApiService api) : IDisposable
@@ -27,6 +27,7 @@ public sealed class MetricWorkspaceState(IMonitoringApiService api) : IDisposabl
     public MetricCatalogue? Catalogue { get; private set; }
     public MetricHistoryResponse? History { get; private set; }
     public string? SelectedInterface { get; private set; }
+    public string? DiskNotice { get; private set; }
     public long? SelectedDisk { get; private set; }
     public long? SelectedService { get; private set; }
 
@@ -114,7 +115,19 @@ public sealed class MetricWorkspaceState(IMonitoringApiService api) : IDisposabl
 
         var disks = series.Where(item => item.Kind == MetricHistoryKind.DiskUsedPercent).OrderBy(item => item.DisplayName, StringComparer.Ordinal).ToArray();
         var services = series.Where(item => item.Kind == MetricHistoryKind.ServiceState).OrderBy(item => item.DisplayName, StringComparer.Ordinal).ToArray();
-        SelectedDisk = Choose(scope.Disk, disks, item => MonitoringObservationFactory.TryDiskKey(item.DisplayName) == scope.AlertResource);
+        DiskNotice = null;
+        SelectedDisk = disks.FirstOrDefault(item => item.Id == scope.Disk)?.Id;
+        if (SelectedDisk is null && (scope.DiskKey is { Length: > 0 } || scope.AlertResource?.StartsWith("disk:", StringComparison.Ordinal) == true))
+        {
+            var matching = disks.Where(item => scope.DiskKey is { Length: > 0 } key
+                ? item.ResourceKey == key
+                : MonitoringObservationFactory.TryDiskKey(item.DisplayName) == scope.AlertResource).Take(2).ToArray();
+            if (matching.Length == 1) SelectedDisk = matching[0].Id;
+            else DiskNotice = matching.Length == 0
+                ? "The disk recorded for this alert is unavailable in the retained catalogue."
+                : "Several retained disks match this alert. Select a series to view its history.";
+        }
+        else if (scope.Disk is null) SelectedDisk = disks.FirstOrDefault()?.Id;
         SelectedService = Choose(scope.Service, services, item => ServiceKey(item) == scope.AlertResource);
 
         return series.Where(item => item.Kind is MetricHistoryKind.CpuPercent or MetricHistoryKind.MemoryPercent or
@@ -145,6 +158,7 @@ public sealed class MetricWorkspaceState(IMonitoringApiService api) : IDisposabl
     {
         Catalogue = null;
         History = null;
+        DiskNotice = null;
         SelectedDisk = SelectedService = null;
         SelectedInterface = _soleInterface = null;
     }

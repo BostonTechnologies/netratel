@@ -143,6 +143,7 @@
                 <MudTd DataLabel="Delivery">
                     <strong>@DeliveryStatus(context)</strong>
                     <span class="delivery-sub"><code>@context.FailureCode</code></span>
+                    <span class="delivery-sub">Created @Time(context.CreatedAtUtc)</span>
                     <span class="delivery-sub">@context.AttemptCount attempts · last @Time(context.LastAttemptUtc)</span>
                     @if (context.Receipt is { } receipt)
                     {
@@ -261,6 +262,10 @@
             }
         }
         @if (_reviewError is not null) { <MudAlert Dense="true" Severity="Severity.Warning">@_reviewError</MudAlert> }
+        else if (!_completed && !_busy && _plan is { Items.Count: 0 })
+        {
+            <p role="status">Confirm is unavailable because no selected delivery passed preview. Review the reason beside each action.</p>
+        }
     </DialogContent>
     <DialogActions>
         <MudButton Size="Size.Small" OnClick="CloseReview" Disabled="_busy">Close</MudButton>
@@ -542,6 +547,7 @@
         IncidentDeliveryResolution.Recovered => "Recovered",
         IncidentDeliveryResolution.Discarded => row.DeliveryUncertain ? "Discarded · delivery uncertain" : "Discarded",
         IncidentDeliveryResolution.Cleared => "Discarded · alert cleared",
+        _ when row.TerminalParentReason is { } reason => $"Flow ended · {reason}",
         _ => row.DeliveryStatus switch
         {
             FlowActionStatus.Pending => "Pending",

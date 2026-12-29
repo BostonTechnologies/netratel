@@ -83,11 +83,11 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
             if (activity?.TenantId != draft.TenantId) return context;
             if (source.ParentExecutionId != activity.JobRunId?.ToString(CultureInfo.InvariantCulture))
                 throw new InvalidOperationException("incident-script-binding-invalid");
-            var error = ErrorExcerpt(activity.ResultJson) ?? activity.Error;
+            var error = PlainDiagnostic(ErrorExcerpt(activity.ResultJson) ?? activity.Error);
             var state = DiagnosticState(error);
             var step = new IncidentFailedStep(activity.Id.ToString(CultureInfo.InvariantCulture), null,
                 Bound(activity.ScriptName ?? activity.CommandLabel, 256), Bound(activity.TaskType, 128), source.Outcome.ToString(),
-                activity.ExitCode, Bound(activity.Error, 512), Bound(error, 512), state);
+                activity.ExitCode, Bound(PlainDiagnostic(activity.Error), 512), Bound(error, 512), state);
             var target = new IncidentTargetEvidence(activity.AgentId?.ToString("D") ?? activity.RequestId,
                 Bound(activity.TargetDisplayName ?? activity.TargetName, 256), Bound(activity.TargetHostName, 256),
                 activity.JobRunId?.ToString(CultureInfo.InvariantCulture), source.Outcome.ToString(), [step], 0);
@@ -217,22 +217,29 @@ public sealed class AutomationIncidentContextBuilder(OrchestratorDbContext db, I
         var steps = failures.Take(AutomationTraceContract.MaximumStepsPerTarget).Select(activity =>
         {
             var step = detail!.Steps.FirstOrDefault(x => x.TaskRequestId == activity.RequestId);
-            var error = ErrorExcerpt(activity.ResultJson) ?? activity.Error;
+            var error = PlainDiagnostic(ErrorExcerpt(activity.ResultJson) ?? activity.Error);
             var diagnosticState = DiagnosticState(error);
             return new IncidentFailedStep(activity.Id.ToString(CultureInfo.InvariantCulture), step?.Ordinal,
                 Bound(activity.ScriptName ?? activity.CommandLabel, 256), Bound(activity.TaskType, 128),
                 activity.ExitCode is not (null or 0) ? "Failed" : FlowExecutionOutcomes.FromAuthoritativeStatus(activity.Status)?.ToString() ?? "Unknown", activity.ExitCode,
-                Bound(activity.Error, 512), Bound(error, 512), diagnosticState);
+                Bound(PlainDiagnostic(activity.Error), 512), Bound(error, 512), diagnosticState);
         }).ToArray();
         var missingActivities = detail?.Steps.Where(step => step.Status is JobStepRunState.Failed or JobStepRunState.Cancelled or JobStepRunState.TimedOut or JobStepRunState.Unknown &&
             !failures.Any(activity => activity.RequestId == step.TaskRequestId)).Select(step =>
                 new IncidentFailedStep(step.Id.ToString(CultureInfo.InvariantCulture), step.Ordinal, null, null,
-                    step.Status.ToString(), null, Bound(step.Error, 512), null, "unavailable")).ToArray() ?? [];
+                    step.Status.ToString(), null, Bound(PlainDiagnostic(step.Error), 512), null, "unavailable")).ToArray() ?? [];
         var selected = steps.Concat(missingActivities).OrderBy(step => step.Ordinal ?? int.MaxValue).ThenBy(step => step.Id, StringComparer.Ordinal)
             .Take(AutomationTraceContract.MaximumStepsPerTarget).ToArray();
         return new(id, Bound(name, 256), Bound(hostname, 256), detail?.Run.Id.ToString(CultureInfo.InvariantCulture), outcome,
             selected, Math.Max(0, (detail?.FailedActivityCount ?? failures.Length) + missingActivities.Length - selected.Length));
     }
+    private static string? PlainDiagnostic(string? value)
+    {
+        if (value is null || !value.Any(char.IsControl)) return value;
+        var plain = NetRatel.Shared.Utils.AnsiConsole.StripAnsi(value);
+        return new string(plain.Where(c => !char.IsControl(c) || c is '\n' or '\r' or '\t').ToArray());
+    }
+
     private static string DiagnosticState(string? error) => error is null ? "unavailable" :
         error.Contains(NetRatel.Shared.Security.TaskOutputRedactor.Mask, StringComparison.Ordinal) ? "redacted" :
         error.Length > 512 ? "truncated" : "available";

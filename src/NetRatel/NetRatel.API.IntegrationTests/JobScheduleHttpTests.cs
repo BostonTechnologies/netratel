@@ -86,6 +86,14 @@ public sealed class JobScheduleHttpTests(ApiFactory factory)
         Assert.Equal(JobScheduleActivation.Active, stillActive.Activation);
         Assert.Equal(enabled.Revision, stillActive.Revision);
 
+        var original = (await editor.GetFromJsonAsync<JobDto>(path, ct))!;
+        Assert.Equal("Original", original.Description);
+        using var edited = await editor.PutAsJsonAsync(path, new UpdateJobRequest(null, null, "Edited short description", null, null)
+            { ExpectedDefinitionRevision = original.DefinitionRevision }, ct);
+        edited.EnsureSuccessStatusCode();
+        var reopened = await editor.GetFromJsonAsync<JobDto>(path, ct);
+        Assert.Equal("Edited short description", reopened!.Description);
+
         using var retired = await editor.DeleteAsync(path, ct);
         Assert.Equal(HttpStatusCode.NoContent, retired.StatusCode);
     }

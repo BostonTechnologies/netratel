@@ -10,7 +10,7 @@
         }
         @if (SelectedId is not null && Current is null)
         {
-            <p role="status">Saved connection unavailable@UnavailableName. Select an available connection or clear the selection.</p>
+            <p role="status">@(Summary). Select an available connection or clear the selection.</p>
         }
         <FlowConnectorOptions Items="Available" Selected="draft.Value" TenantName="@TenantName" Changed="draft.Stage" ReadOnly="ReadOnly" />
         @if (draft.Value is { } choice && Resolve(choice) is { Receiver: { } destination } reviewed)
@@ -60,8 +60,13 @@ else
     private FlowConnectorReferenceDto? Retained => TenantTargets.FirstOrDefault(target => target.Id == SelectedId);
     private FlowConnectorChoice? Selection => SelectedId is { } id ? new(id, Revision ?? Current?.Revision) : null;
     private bool NeedsReview => !ReadOnly && Revision is { } revision && Current is { } current && current.Revision != revision;
-    private string UnavailableName => Retained is { } retained ? $" ({retained.Name})" : "";
-    private string Summary => Current?.Name ?? (SelectedId is null ? "No connection selected" : $"Saved connection unavailable{UnavailableName}");
+    private string Summary => Current?.Name ?? (Retained switch
+    {
+        { Enabled: false } saved => $"Saved connection disabled ({saved.Name})",
+        { } saved => $"Saved connection unavailable ({saved.Name})",
+        null when SelectedId is null => "No connection selected",
+        _ => "Saved connection unavailable"
+    });
 
     private FlowConnectorReferenceDto? Resolve(FlowConnectorChoice choice) => Available
         .FirstOrDefault(target => target.Id == choice.Id && target.Revision == choice.Revision);

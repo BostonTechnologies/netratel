@@ -13,7 +13,7 @@ public sealed class AgentClientRemoteException(string code, string message, int 
     public string? ResponseBody { get; } = responseBody;
     public string? RemoteCode { get; } = remoteCode;
     public NetRatel.Shared.Contracts.Monitoring.MonitoringValidationIssue? Validation { get; } = statusCode == 400 ? AgentClientRemoteError.ExtractMonitoringValidation(responseBody) : null;
-    public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; } = statusCode == 400
+    public NetRatel.Shared.Operations.McpDefinitionValidationIssue? DefinitionValidation { get; internal init; } = statusCode == 400
         ? AgentClientRemoteError.ExtractDefinitionValidation(responseBody, remoteCode) : null;
     public FlowValidationIssueDto? FlowIssue { get; init; } = AgentClientRemoteError.ExtractFlowIssue(responseBody);
     public string? CorrelationId { get; init; } = AgentClientRemoteError.ExtractSafeCorrelationId(responseBody);
@@ -64,6 +64,8 @@ internal static class AgentClientRemoteError
 
     internal static NetRatel.Shared.Operations.McpDefinitionValidationIssue? ExtractDefinitionValidation(string? body, string? remoteCode)
     {
+        if (remoteCode is "target_runtime_client_id_invalid" or "target_runtime_required" or "target_runtime_cardinality" or "target_filter_required")
+            return NetRatel.Shared.Operations.McpDefinitionValidationIssue.FromCode(remoteCode);
         if (remoteCode is not ("job_invalid" or "script_invalid") || string.IsNullOrWhiteSpace(body) || body.Length > 4096)
             return null;
         try

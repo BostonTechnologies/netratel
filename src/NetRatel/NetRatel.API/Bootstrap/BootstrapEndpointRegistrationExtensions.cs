@@ -30,13 +30,9 @@ public static class BootstrapEndpointRegistrationExtensions
             .AllowAnonymous()
             .WithTags("Bootstrap");
 
-        app.MapGet("/health/ready", async (BootstrapLifecycleService lifecycle, CancellationToken cancellationToken) =>
-        {
-            var status = BootstrapLifecycleService.ToStatus(await lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false));
-            return status.IsReady
-                ? Results.Ok(new { status = "ready" })
-                : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "NetRatel setup has not completed.");
-        })
+        // Setup can be durably complete while this process still serves only restricted routes.
+        app.MapGet("/health/ready", () => Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "The operational API has not started."))
             .AllowAnonymous()
             .WithTags("Bootstrap");
 

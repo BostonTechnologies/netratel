@@ -28,7 +28,7 @@ public sealed partial class IncidentDeliveryQueries
         var counts = await CountAsync(tenant, actor, ct).ConfigureAwait(false);
         if (counts is null) return null;
         var rows = Rows(tenant, visibility, includePendingAndSuccessful: true);
-        var pending = rows.Where(row => row.Status == FlowActionStatus.Pending || row.Status == FlowActionStatus.Dispatching || row.Status == FlowActionStatus.RetryWaiting);
+        var pending = PendingActions(rows);
         var uncertain = await rows.LongCountAsync(row => row.DeliveryUncertain && row.Status != FlowActionStatus.Succeeded &&
             row.Resolution != IncidentDeliveryResolution.Discarded && row.Resolution != IncidentDeliveryResolution.Cleared &&
             row.Resolution != IncidentDeliveryResolution.Recovered, ct).ConfigureAwait(false);

@@ -15,17 +15,18 @@
     [Parameter] public string? From { get; set; }
     [Parameter] public string? To { get; set; }
     [Parameter] public string? InterfaceKey { get; set; }
+    [Parameter] public string? DiskKey { get; set; }
     [Parameter] public long? DiskId { get; set; }
     [Parameter] public long? ServiceId { get; set; }
     [Parameter] public string? AlertResource { get; set; }
     [Parameter] public TimeZoneInfo Zone { get; set; } = TimeZoneInfo.Utc;
 
-    private MetricHistorySelection Selection => new(Range, From, To, InterfaceKey, DiskId, ServiceId, AlertResource);
+    private MetricHistorySelection Selection => new(Range, From, To, InterfaceKey, DiskId, ServiceId, AlertResource, DiskKey);
 
     private void ChangeAgent(Guid? value) => Update(new()
     {
         ["metricsClient"] = value, ["metricsInterface"] = null, ["metricsDisk"] = null,
-        ["metricsService"] = null, ["metricsResource"] = null
+        ["metricsService"] = null, ["metricsResource"] = null, ["metricsDiskKey"] = null
     });
 
     private void ChangeSelection(MetricHistorySelection selection) => Update(new()

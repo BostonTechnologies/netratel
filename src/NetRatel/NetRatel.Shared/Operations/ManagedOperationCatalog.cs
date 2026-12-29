@@ -357,6 +357,13 @@ public static class ManagedOperationCatalog
                 var body = request.GetProperty("data").Deserialize(dataType, JsonOptions);
                 if (body is null)
                     return Invalid("data must contain the typed request body.", out error);
+                if (body is IncidentDeliveryQuery delivery)
+                {
+                    if (delivery.Page is < 0 or > IncidentDeliveryLimits.MaximumPage)
+                        return Invalid(IncidentDeliveryLimits.PageGuidance, out error);
+                    if (delivery.PageSize is not (null or 20 or 50 or 100))
+                        return Invalid(IncidentDeliveryLimits.PageSizeGuidance, out error);
+                }
                 if (body is IClusterQuery query && !query.IsValid())
                     return Invalid("Invalid cluster filter, time range, metric, page or observation window.", out error);
                 if (body is FlowAlertTemplateRequest starter && starter.TemplateId is not

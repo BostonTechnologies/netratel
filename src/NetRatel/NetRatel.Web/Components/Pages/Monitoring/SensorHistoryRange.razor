@@ -12,12 +12,13 @@
             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Refresh" aria-label="Refresh history" OnClick="Refresh" />
         </MudTooltip>
     </div>
-    <MudButton Class="sensor-custom-toggle" Size="Size.Small" StartIcon="@Icons.Material.Outlined.DateRange"
+    <MudButton @ref="_customToggle" Class="sensor-custom-toggle" Size="Size.Small" StartIcon="@Icons.Material.Outlined.DateRange"
                EndIcon="@(_editing ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
                aria-expanded="@Pressed(_editing)" OnClick="ToggleCustom">Custom range</MudButton>
     @if (_editing)
     {
-        <div class="sensor-range-fields">
+        <div class="sensor-range-fields" role="group" aria-label="Custom UTC range"
+             aria-describedby="@(_error is null ? null : _errorId)">
             <MudForm @ref="_form">
                 <div data-testid="sensor-custom-dates">
                     <MudDateRangePicker @bind-DateRange="_dates" Label="UTC date range" Variant="Variant.Outlined" Margin="Margin.Dense"
@@ -35,7 +36,7 @@
                 </div>
             </MudForm>
             <p>Leave the times blank to include both calendar dates in full.</p>
-            @if (_error is not null) { <MudAlert Dense="true" Severity="Severity.Error" role="alert">@_error</MudAlert> }
+            @if (_error is not null) { <MudAlert Dense="true" Severity="Severity.Error" role="alert" id="@_errorId">@_error</MudAlert> }
             <div class="sensor-range-actions">
                 <MudButton Size="Size.Small" OnClick="@(() => SelectPreset(24))">Reset</MudButton>
                 <MudButton Size="Size.Small" OnClick="ToggleCustom">Cancel</MudButton>
@@ -67,12 +68,22 @@
     private string? _error;
     private bool _editing;
     private MudForm? _form;
+    private readonly string _errorId = $"sensor-range-error-{Guid.NewGuid():N}";
+    private MudButton? _customToggle;
+    private bool _returnFocus;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_returnFocus) return;
+        _returnFocus = false;
+        if (!_editing && _customToggle is not null) await _customToggle.FocusAsync();
+    }
 
     private void ToggleCustom()
     {
         _editing = !_editing;
         _error = null;
-        if (!_editing) return;
+        if (!_editing) { _returnFocus = true; return; }
 
         var end = Window.ToExclusiveUtc.UtcDateTime;
         _dates = new(Window.FromUtc.UtcDateTime.Date, end.TimeOfDay == TimeSpan.Zero ? end.Date.AddDays(-1) : end.Date);
@@ -82,6 +93,7 @@
 
     private Task SelectPreset(int hours)
     {
+        _returnFocus = _editing;
         _editing = false;
         return ApplyPreset.InvokeAsync(hours);
     }
@@ -94,6 +106,7 @@
             if (!form.IsValid || !_editing) return;
         }
         if (!SensorHistoryWindow.TryCustom(_dates, _start, _end, out var window, out _error)) return;
+        _returnFocus = true;
         _editing = false;
         await ApplyWindow.InvokeAsync(window);
     }

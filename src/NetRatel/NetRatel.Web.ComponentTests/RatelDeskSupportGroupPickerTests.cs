@@ -22,18 +22,20 @@ public sealed class RatelDeskSupportGroupPickerTests : AsyncBunitContext
         var picker = Render<RatelDeskSupportGroupPicker>(parameters => parameters
             .Add(component => component.TenantId, 7).Add(component => component.ConnectorId, connector)
             .Add(component => component.ConnectorRevision, 3).Add(component => component.Changed, value => selected = value));
-        await picker.InvokeAsync(() => picker.Find("button[aria-label='Assign to support group or queue']").ClickAsync(new()));
+        await picker.InvokeAsync(() => picker.Find("button[aria-label*='Current selection is Main Queue']").ClickAsync(new()));
         await picker.WaitForAssertionAsync(() => Assert.Contains("Refine the search", picker.Markup));
         await picker.InvokeAsync(() => picker.Find("input").InputAsync(new() { Value = "Application 121" }));
         await picker.WaitForAssertionAsync(() => Assert.Contains("Application 121", picker.Markup));
         await picker.InvokeAsync(() => picker.FindAll("button").Single(button => button.TextContent.Trim() == "Application 121").ClickAsync(new()));
         Assert.Null(selected);
+        Assert.Equal("true", picker.FindAll("button").Single(button => button.TextContent.Trim() == "Application 121").GetAttribute("aria-pressed"));
         await picker.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         Assert.Equal(new("group-121", "Application 121"), selected);
 
         picker.Render(parameters => parameters.Add(component => component.TenantId, 7).Add(component => component.ConnectorId, connector)
             .Add(component => component.ConnectorRevision, 3).Add(component => component.Value, selected));
-        await picker.Find("button[aria-label='Assign to support group or queue']").ClickAsync();
+        await picker.Find("button[aria-label*='Current selection is Application 121']").ClickAsync();
+        Assert.Contains("Application 121", picker.Find("[data-testid=queue-selection]").TextContent);
         await picker.FindAll("button").Single(button => button.TextContent.Trim() == "Main Queue").ClickAsync();
         await picker.Find("[data-testid=flow-configuration-apply]").ClickAsync();
         Assert.Null(selected);

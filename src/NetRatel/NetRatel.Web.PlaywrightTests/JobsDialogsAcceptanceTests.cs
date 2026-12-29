@@ -225,6 +225,24 @@ public sealed class JobsDialogsAcceptanceTests(ClientsManagementBrowserFixture b
     }
 
     [Fact]
+    public async Task Editing_a_short_description_immediately_before_save_survives_reopening()
+    {
+        await using var fixture = await StartAsync(0);
+        await using var context = await ContextAsync(1366, 768, "light");
+        var page = await context.NewPageAsync();
+        await OpenAsync(page, fixture, "/jobs", 1366);
+        var edit = page.GetByRole(AriaRole.Button, new() { Name = "Edit Nightly backup", Exact = true });
+        await edit.ClickAsync();
+        var dialog = page.Locator(".jobs-edit-dialog");
+        var description = dialog.GetByLabel("Short description", new() { Exact = true });
+        await description.FillAsync("Synthetic backup description");
+        await dialog.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
+        await Assertions.Expect(dialog).ToHaveCountAsync(0);
+        await edit.ClickAsync();
+        await Assertions.Expect(description).ToHaveValueAsync("Synthetic backup description");
+    }
+
+    [Fact]
     public async Task Eight_immediate_parameter_saves_edit_and_cancel_keep_parent_draft_and_reach_run_form()
     {
         await using var fixture = await StartAsync(0);

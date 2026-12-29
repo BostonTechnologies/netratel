@@ -93,6 +93,26 @@ public sealed class MonitoringPageTests : AsyncBunitContext
         await cut.InvokeAsync(() => cut.FindComponent<MudSelect<int>>().Instance.ValueChanged.InvokeAsync(2));
         Assert.Empty(cut.FindAll("[data-testid=monitoring-detail-row]"));
     }
+    [Theory]
+    [InlineData("active", "", "1 active filter")]
+    [InlineData("history", "&search=backup", "2 active filters")]
+    public async Task Source_is_counted_and_clearable(string view, string search, string count)
+    {
+        var nav = Services.GetRequiredService<NavigationManager>();
+        nav.NavigateTo($"/monitoring?tenantId=1&view={view}&source=Sensors{search}");
+        var cut = Render<MonitoringPage>();
+        await cut.WaitForAssertionAsync(() =>
+        {
+            var chips = cut.Find("[data-testid=monitoring-filter-chips]").TextContent;
+            Assert.Contains(count, chips);
+            Assert.Contains("Source: Sensors", chips);
+        });
+        await cut.Find("[data-testid=monitoring-clear-filters]").ClickAsync(new());
+        Assert.Empty(cut.FindAll("[data-testid=monitoring-filter-chips]"));
+        Assert.DoesNotContain("source=", nav.Uri);
+        Assert.DoesNotContain("search=", nav.Uri);
+    }
+
     [Fact]
     public async Task CombinedFiltersRealSizeAndClearAreReflectedInServerQueryAndUrl()
     {

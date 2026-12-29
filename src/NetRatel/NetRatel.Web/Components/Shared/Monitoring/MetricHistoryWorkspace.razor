@@ -94,8 +94,14 @@
                         <Controls>
                             <label class="metrics-resource">Disk volume<select value="@State.SelectedDisk" @onchange="ChangeDisk" disabled="@(disks.Length == 0)" data-testid="metrics-disk">
                                 <option value="">@(disks.Length == 0 ? "No retained volumes" : "Select a volume")</option>
-                                @foreach (var disk in disks) { <option value="@disk.Id">@disk.DisplayName</option> }
+                                @foreach (var disk in disks)
+                                {
+                                    var label = disks.Any(other => other.Id != disk.Id && other.DisplayName == disk.DisplayName)
+                                        ? $"{disk.DisplayName} (series {disk.Id})" : disk.DisplayName;
+                                    <option value="@disk.Id">@label</option>
+                                }
                             </select></label>
+                            @if (State.DiskNotice is { } notice) { <p role="status">@notice</p> }
                         </Controls>
                     </MetricHistoryChart>
                     <div class="metrics-wide">
@@ -232,7 +238,7 @@
         else from = to - Ranges[Preset].Duration;
         var generation = ++_refreshGeneration;
         _needsRefresh = true;
-        await State.RefreshAsync(new(TenantId, AgentId, Selection.Interface, Selection.Disk, Selection.Service, Selection.AlertResource, from, to));
+        await State.RefreshAsync(new(TenantId, AgentId, Selection.Interface, Selection.Disk, Selection.Service, Selection.AlertResource, from, to, Selection.DiskKey));
         if (generation != _refreshGeneration || _disposed) return;
         _needsRefresh = false;
         await ReportAccessLossAsync();

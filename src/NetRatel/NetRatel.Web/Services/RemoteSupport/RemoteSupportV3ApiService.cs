@@ -74,10 +74,15 @@ public sealed class RemoteSupportV3ApiService(IHttpClientFactory factory, Naviga
         return await ReadAsync<RemoteSupportV3SessionView>(response, ct);
     }
 
-    public async Task<RemoteSupportV3HistoryEntry[]> GetHistoryAsync(int tenant, Guid agent, string? search, CancellationToken ct)
+    public const int HistoryPageSize = 25;
+
+    public async Task<RemoteSupportV3HistoryEntry[]> GetHistoryAsync(int tenant, Guid agent, string? search,
+        RemoteSupportV3HistoryEntry? before, CancellationToken ct)
     {
-        var path = $"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/history";
-        if (!string.IsNullOrWhiteSpace(search)) path += $"?search={Uri.EscapeDataString(search.Trim())}";
+        var path = $"{RemoteSupportV3Protocol.AgentPath(tenant, agent)}/history?take={HistoryPageSize + 1}";
+        if (!string.IsNullOrWhiteSpace(search)) path += $"&search={Uri.EscapeDataString(search.Trim())}";
+        if (before is not null)
+            path += $"&before={before.StartedAtUtc.UtcDateTime:O}&beforeId={before.Id:D}";
         using var response = await _http.GetAsync(path, ct);
         return await ReadAsync<RemoteSupportV3HistoryEntry[]>(response, ct);
     }
