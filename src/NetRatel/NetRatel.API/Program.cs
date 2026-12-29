@@ -181,6 +181,9 @@ if (args is [DeploymentLocalAdministratorRecoveryCommand.CommandName])
 if (bootstrapDescriptor.State != BootstrapState.Ready)
 {
     builder.Services.AddBootstrapRuntime(bootstrapOptions, builder.Configuration);
+    if (bootstrapDescriptor is { State: BootstrapState.RecoveryRequired, RecoveryReason: "configured-storage-unavailable",
+        SelectedProvider: "PostgreSQL", OperationId: null, AdoptedExistingInstallation: false })
+        builder.Services.AddHostedService<BootstrapStorageRecovery>();
     builder.ConfigureBootstrapListener();
     var bootstrapApp = builder.Build();
     bootstrapApp.UseBootstrapRuntime();

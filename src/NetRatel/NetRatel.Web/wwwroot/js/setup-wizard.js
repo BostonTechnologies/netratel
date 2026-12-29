@@ -205,7 +205,7 @@ window.netratelSetup = {
         const result = await window.netratelSetup.post("/api/v2/local-auth/login", { email, password, rememberMe });
         window.netratelSetup.clear("[data-testid='local-login-password']");
         if (!result.ok) {
-            const message = result.status === 0 || result.status >= 500
+            const message = result.status === 0 || result.status === 404 || result.status >= 500
                 ? "Sign-in is temporarily unavailable. Ask an administrator to check the API and shared session-key storage."
                 : result.status === 429
                     ? "Too many sign-in attempts. Wait a moment before trying again."
@@ -230,7 +230,7 @@ window.netratelSetup = {
         const result = await window.netratelSetup.post("/api/v2/local-auth/login/two-factor", { code });
         window.netratelSetup.clear("[data-testid='local-login-two-factor']");
         if (!result.ok) {
-            window.netratelSetup.showLoginError(result.status === 0 || result.status >= 500
+            window.netratelSetup.showLoginError(result.status === 0 || result.status === 404 || result.status >= 500
                 ? "Sign-in is temporarily unavailable. Ask an administrator to check the API and shared session-key storage."
                 : "The authenticator or recovery code was not accepted.");
             return;
