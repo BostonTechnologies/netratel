@@ -259,7 +259,16 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/ci/prepare-fast-test-containers.sh
-          dotnet test --project src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj \
+          # Only the disposable runner's test group needs Linux datagram echo sockets.
+          # The synthetic resolver binds UDP 53. Keep the test under the runner UID.
+          gid="$(id -g)"
+          original_range="$(sysctl -n net.ipv4.ping_group_range)"
+          trap 'sudo sysctl -q -w "net.ipv4.ping_group_range=$original_range"' EXIT
+          sudo sysctl -q -w "net.ipv4.ping_group_range=$gid $gid"
+          sudo setpriv --reuid="$(id -u)" --regid="$gid" --init-groups \
+            --inh-caps=+net_bind_service --ambient-caps=+net_bind_service \
+            env HOME="$HOME" PATH="$PATH" DOTNET_ROOT="$DOTNET_ROOT" \
+            dotnet test --project src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj \
             --configuration Release --no-build --no-restore --max-parallel-test-modules 1 \
             --filter-method SensorOnboardingProtocolTests.Tenant_operator_can_reuse_reviewed_endpoint_and_read_a_scheduled_measurement \
             --minimum-expected-tests 4 --results-directory TestResults/sensor-onboarding \
