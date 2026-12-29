@@ -359,6 +359,93 @@ public sealed class SensorStorePostgresTests(PostgreSqlPersistenceFixture fixtur
         Assert.Equal(2, await setup.MonitoringFlowOutbox.CountAsync());
     }
 
+    [Fact]
+    [Trait("category", "manual-integration")]
+    public async Task Bounded_scheduler_drains_a_synchronized_burst_and_fences_reassigned_work()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = await DatabaseAsync();
+        var clock = new FixtureClock();
+        await using var setup = new OrchestratorDbContext(options);
+        var starter = new SensorStore(setup, clock);
+        var budget = new SensorPollBudget(8, 4, 2, 4, 8);
+        const int count = 64;
+        var settings = new SensorSettings("Burst", new(SensorSourceKind.Server), new TcpSensorTarget("probe.example.test", 443));
+        for (var index = 0; index < count; index++)
+            await starter.CreateAsync(11 + index % 2, settings with
+            {
+                Name = $"Probe {index}", Target = new TcpSensorTarget($"probe-{index % 8}.example.test", 443)
+            }, Operator, ct);
+
+        // Align only the first due slot to simulate a restart with outstanding work.
+        await setup.Sensors.ExecuteUpdateAsync(update => update.SetProperty(row => row.NextSlotUtc, clock.Now), ct);
+        setup.ChangeTracker.Clear();
+        async Task<SensorPollLease[]> ClaimAsync()
+        {
+            await using var replica = new OrchestratorDbContext(options);
+            return await new SensorStore(replica, clock).AdmitDueAsync(budget, ct);
+        }
+        var success = new SensorProbeResult(SensorOutcome.Up, SensorFailure.None, new(TotalMilliseconds: 5, ConnectMilliseconds: 4));
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var cpu = process.TotalProcessorTime;
+        var seen = new HashSet<Guid>();
+        var peak = 0;
+        while (seen.Count < count)
+        {
+            var leases = (await Task.WhenAll(ClaimAsync(), ClaimAsync())).SelectMany(batch => batch).ToList();
+            Assert.NotEmpty(leases);
+            var more = await ClaimAsync();
+            leases.AddRange(more);
+            var active = await setup.SensorPolls.AsNoTracking().Where(row => row.CompletedAtUtc == null).ToListAsync(ct);
+            Assert.Equal(leases.Count, active.Count);
+            Assert.InRange(active.Count, 1, budget.Global);
+            Assert.All(active.GroupBy(row => row.TenantId), group => Assert.True(group.Count() <= budget.PerTenant));
+            Assert.All(active.GroupBy(row => row.TargetLabel), group => Assert.True(group.Count() <= budget.PerTarget));
+            peak = Math.Max(peak, active.Count);
+            if (active.Count == budget.Global) Assert.Empty(await ClaimAsync());
+            foreach (var lease in leases)
+            {
+                Assert.True(seen.Add(lease.SensorId));
+                await using var db = new OrchestratorDbContext(options);
+                Assert.True(await new SensorStore(db, clock).CompleteAsync(lease, success, clock.Now, ct));
+            }
+        }
+        started.Stop();
+        process.Refresh();
+        Assert.Equal(budget.Global, peak);
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"Durable scheduler, {seen.Count} samples, {peak} active, {started.Elapsed.TotalSeconds:F3} s, " +
+            $"{seen.Count / started.Elapsed.TotalSeconds:F2} samples/s, test process CPU {(process.TotalProcessorTime - cpu).TotalSeconds:F3} s, " +
+            $"peak working set {process.PeakWorkingSet64} bytes.");
+        Assert.Equal(count, await setup.SensorPolls.CountAsync(row => row.Trigger == SensorTrigger.Scheduled && row.CompletedAtUtc != null, ct));
+        var sensor = await setup.Sensors.AsNoTracking().FirstAsync(row => row.TenantId == 11, ct);
+        Assert.True(await starter.RequestRunAsync(11, sensor.SensorId, sensor.Revision, Operator, ct));
+        Assert.False(await starter.RequestRunAsync(11, sensor.SensorId, sensor.Revision, Operator, ct));
+        var manual = Assert.Single(await ClaimAsync());
+        Assert.Equal(SensorTrigger.Manual, (await setup.SensorPolls.AsNoTracking().SingleAsync(row => row.PollId == manual.PollId, ct)).Trigger);
+        Assert.Equal(sensor.NextSlotUtc, (await setup.Sensors.AsNoTracking().SingleAsync(row => row.SensorId == sensor.SensorId, ct)).NextSlotUtc);
+        await starter.UpdateAsync(11, sensor.SensorId, new(sensor.Revision, settings with
+        {
+            Source = new(SensorSourceKind.Client, Guid.NewGuid())
+        }), Operator, ct);
+        Assert.False(await starter.CompleteAsync(manual, success, clock.Now, ct));
+
+        // Exhaust the Server slots at the next tick, then let outstanding deadlines expire.
+        clock.Now = sensor.NextSlotUtc!.Value;
+        var occupied = await ClaimAsync();
+        Assert.Equal(budget.ServerSlots, occupied.Length);
+        var paused = occupied[0];
+        await starter.SetEnabledAsync(paused.TenantId, paused.SensorId, paused.Revision, false, Operator, ct);
+        Assert.False(await starter.CompleteAsync(paused, success, clock.Now, ct));
+        clock.Now = clock.Now.AddSeconds(30);
+        Assert.Empty(await ClaimAsync());
+        Assert.True(await setup.SensorScheduleGaps.AnyAsync(ct));
+        Assert.False(await starter.CompleteAsync(occupied[1], success, clock.Now, ct));
+        Assert.False(await setup.Jobs.AnyAsync(ct));
+        Assert.False(await setup.JobRuns.AnyAsync(ct));
+    }
+
     private async Task<DbContextOptions<OrchestratorDbContext>> DatabaseAsync() =>
         new DbContextOptionsBuilder<OrchestratorDbContext>().UseNpgsql(await fixture.CreateOrchestratorDatabaseAsync()).Options;
 

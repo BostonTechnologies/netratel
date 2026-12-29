@@ -20,6 +20,7 @@ using NetRatel.API.Security.Authorization;
 using NetRatel.API.Security.Integration;
 using NetRatel.Application.Flows;
 using NetRatel.Application.Operations;
+using NetRatel.Application.Presence;
 using NetRatel.Application.Tenants;
 using NetRatel.Infrastructure.Flows;
 using NetRatel.Infrastructure.Identity;
@@ -159,7 +160,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
 
     private static async Task<WebApplication> StartCredentialProtocolApiAsync(string connection, string resource,
         McpOperatorDelegationOptions options, CancellationToken ct, Action<IServiceCollection>? configure = null,
-        bool directStdio = false)
+        bool directStdio = false, Action<WebApplication>? mapRoutes = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             { EnvironmentName = directStdio ? Environments.Development : Environments.Production });
@@ -190,11 +191,10 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         builder.Services.AddScoped<IDeploymentBrandingService, DeploymentBrandingService>();
         builder.Services.AddScoped<HttpHostSetupService>();
         builder.Services.AddScoped<IApplicationPrincipalResolver, ApplicationPrincipalResolver>();
+        builder.Services.AddSingleton<IClientPresenceReadModel>(new OfflinePresence());
+        builder.Services.AddScoped<IMcpOperatorRouteAdmission, McpOperatorRouteAdmissionService>();
         configure?.Invoke(builder.Services);
-        builder.Services.AddScoped(services => new ManagedOperationAdmission(services.GetRequiredService<IEffectiveAccessService>(),
-            services.GetRequiredService<IApplicationPrincipalResolver>(),
-            services.GetRequiredService<IMcpOperatorAuthorization>(), null!, services.GetRequiredService<OrchestratorDbContext>(), null!,
-            services.GetRequiredService<IHostEnvironment>()));
+        builder.Services.AddScoped<ManagedOperationAdmission>();
         builder.Services.AddAuthentication(directStdio ? IntegrationCredentialAuthenticationHandler.SchemeName : "ReviewedTest")
             .AddScheme<AuthenticationSchemeOptions, GatewayAuthentication>("ReviewedTest", _ => { })
             .AddScheme<AuthenticationSchemeOptions, IntegrationCredentialAuthenticationHandler>(IntegrationCredentialAuthenticationHandler.SchemeName, _ => { });
@@ -207,6 +207,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         var app = builder.Build();
         app.UseAuthentication(); app.UseMiddleware<McpOperatorDelegationMiddleware>(); app.UseAuthorization();
         app.MapMcpLocalDelegationEndpoints(); app.MapManagedOperationEndpoints();
+        mapRoutes?.Invoke(app);
         app.MapMcpOperatorTenantEndpoints(); app.MapMcpOperatorAuthenticationStatusEndpoints();
         await app.StartAsync(ct);
         return app;

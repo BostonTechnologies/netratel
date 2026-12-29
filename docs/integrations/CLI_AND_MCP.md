@@ -308,6 +308,18 @@ netratel monitoring metrics-status --tenant-id 7
 
 For stdio or HTTP MCP, call `netratel_monitoring` with operation `metrics_catalog`, then `metrics_query` with a request containing `tenantId`, `agentId` and the same typed range under `data`. Follow the catalogue's `nextCursor` in the same tenant and computer. Use an increasing UTC interval spanning at most 730 days, starting no earlier than 731 days ago and ending by the current time. If you receive `invalid_metrics_range`, shorten the interval or advance the start and retry. Retention determines which samples remain available. Query at most 12 series, with two to 2,000 display points per series and a total response budget. `summary` covers the entire requested range using the retained resolution. RX/TX rates use B/s. `transferredBytes` is an exact decimal string or null when unavailable. Inspect `coveredMicroseconds` and `quality` when comparing totals. Clipped retained intervals can have estimated timing.
 
+To compare transports, start with a synthetic catalogue request and replace the example IDs with those returned for the same Client. Use a completed UTC window inside retention and send identical bounds to REST and both MCP sessions.
+
+```json
+{"operation":"metrics_catalog","request":{"tenantId":7,"agentId":"11111111-1111-4111-8111-111111111111"}}
+```
+
+```json
+{"operation":"metrics_query","request":{"tenantId":7,"agentId":"11111111-1111-4111-8111-111111111111","data":{"seriesIds":[41,42],"fromUtc":"2026-11-18T09:00:00Z","toExclusiveUtc":"2026-11-18T09:01:00Z"}}}
+```
+
+The opt-in `ReviewedMcpAccessProtocolTests.Retained_series_match_REST_across_stdio_and_streamable_HTTP` regression uses a disposable database with CPU, memory, disk, RX, TX and service observations. It compares units, sample coverage, whole-window summaries, points and service detail with the authenticated REST response. A five-second synthetic network sample at 200 B/s inbound and 400 B/s outbound gives 1,000 RX bytes and 2,000 TX bytes. Each session must reject a foreign tenant, a Client from another tenant and a series outside the selected Client.
+
 Reads use `monitoring.read`. Tenant managers use `metrics-settings` / `metrics_settings` to read the current revision, and `save-metrics-settings` / `save_metrics_settings` to submit `expectedRevision`, `enabled`, ordered `baseDays`, `fiveMinuteDays`, `hourlyDays`, exact `watches` and a reason. Inspect the preview before adding CLI `--confirm` or MCP `confirm: true`. Confirmed writes require `monitoring.manage` and the current operation and target policies.
 
 ### Service investigation and control

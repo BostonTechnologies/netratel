@@ -151,6 +151,12 @@ The duration chart plots p95 total probe duration in milliseconds per bucket. **
 
 The PostgreSQL schema separates definitions, current results, immutable admitted poll identities, compressed missed slots, approvals, and audit entries. It indexes tenant and sensor history and limits the eligible range to 30 days. Raw rows default to 30 days and an operator can lower a tenant's retention through `Sensors:TenantRetentionDays`. Sensor audit retention is 90 days. Monitoring alert, flow, and incident evidence follow their existing retention rules.
 
+## Size the polling budget
+
+Use the optional `SensorStorePostgresTests.Bounded_scheduler_drains_a_synchronized_burst_and_fences_reassigned_work` test to measure PostgreSQL admission and completion on a disposable database. It aligns 64 initial slots across two tenants and eight synthetic targets, uses competing schedulers and feeds them simulated TCP results. The test reports elapsed time, throughput, test-process CPU time and peak working set. PostgreSQL resource use and actual network latency need separate measurements.
+
+A starting point for a small two-replica trial is `Sensors:GlobalParallelism=8`, `Sensors:TenantParallelism=4`, `Sensors:TargetParallelism=2` and `Sensors:ServerParallelism=4` per replica. These are trial settings. Product defaults remain 32, 4, 2 and 8 respectively. Size against measured probe duration, the busiest tenant and the most frequently targeted endpoint. Sixty-four evenly staggered checks at 60-second intervals require about 1.07 completions per second. If every poll spends ten seconds waiting for its endpoint, eight slots can complete at most 0.8 per second. Lengthen the interval or reduce the workload before increasing concurrency. Check database headroom, missed slots and coverage after each change.
+
 ## Migrate scheduled HTTP GET jobs
 
 1. Read the job's target, approved credentials, schedule, and incident routing. Decide which location actually needs to reach the endpoint.

@@ -505,7 +505,7 @@
         principal.Email?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
         principal.ProviderName?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
         principal.Issuer.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-        principal.Subject.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+        principal.Subject.Equals(search, StringComparison.Ordinal) ||
         principal.PrincipalId.Equals(search, StringComparison.Ordinal);
 
     private RenderFragment IdentityDetail(string label, string value) => @<div class="access-identity-detail">

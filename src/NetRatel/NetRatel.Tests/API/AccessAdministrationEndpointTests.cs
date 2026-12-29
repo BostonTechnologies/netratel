@@ -50,6 +50,23 @@ public sealed class AccessAdministrationEndpointTests
         Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(issuedAt - 10), saved.ExternalLastSignInAtUtc);
         Assert.DoesNotContain("analyst@example.test", saved.ExternalAuthorityClaimsJson!, StringComparison.Ordinal);
 
+        await SeedAsync(app.Services);
+        db.TenantMemberships.AddRange(
+            new TenantMembership { PrincipalId = first!, TenantId = 1, CreatedAtUtc = DateTimeOffset.UtcNow },
+            new TenantMembership { PrincipalId = first!, TenantId = 2, CreatedAtUtc = DateTimeOffset.UtcNow },
+            new TenantMembership { PrincipalId = second!, TenantId = 2, CreatedAtUtc = DateTimeOffset.UtcNow });
+        await db.SaveChangesAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-NetRatel-Principal", "tenant-admin");
+        var results = await client.GetFromJsonAsync<AccessAdministrationEndpoints.ExternalPrincipalAccessResponse[]>(
+            "/api/v2/access/external-principals?tenantId=1");
+        var visible = Assert.Single(results!);
+        Assert.Equal(first, visible.PrincipalId);
+        Assert.Equal("Updated analyst", visible.DisplayName);
+        Assert.Equal("https://first.example.test", visible.Issuer);
+        Assert.Equal("analyst@example.test", visible.Email);
+        Assert.Equal(1, Assert.Single(visible.TenantMemberships));
+
         ClaimsPrincipal Principal(string issuer, string name, long issued) => new(new ClaimsIdentity(
         [
             new("iss", issuer), new("sub", "shared-subject"), new("iat", issued.ToString()), new("exp", (issued + 3600).ToString()),
