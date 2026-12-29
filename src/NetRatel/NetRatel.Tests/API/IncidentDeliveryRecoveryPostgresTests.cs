@@ -170,7 +170,8 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
             "Review a replacement connector", [new(items[0], new(receiver.Replacement.Id, receiver.Replacement.Revision))]);
         var ready = Assert.Single((await recovery.ReviewAsync(Tenant, Operator, retry, false, default))!);
         Assert.True(ready.Eligible, ready.Code);
-        clock.UtcNow += FlowLimits.MaximumRetryAge + TimeSpan.FromMinutes(1);
+        var created = await db.FlowRuns.Where(row => row.Id == items[0].RunId).Select(row => row.CreatedAtUtc).SingleAsync();
+        clock.UtcNow = created + FlowLimits.MaximumRetryAge + TimeSpan.FromMinutes(1);
         var expired = Assert.Single((await recovery.ReviewAsync(Tenant, Operator, retry, false, default))!);
         Assert.Equal("delivery-resend-window-expired", expired.Code);
         Assert.Equal(0, expired.AttemptCount);
@@ -219,7 +220,9 @@ public sealed class IncidentDeliveryRecoveryPostgresTests(PostgreSqlPersistenceF
         var failed = await SeedAsync(db, Tenant, FlowActionStatus.Failed, FlowRunStatus.Failed,
             "connector-revision-unavailable", new("operator-1"));
         var uncertain = await SeedAsync(db, Tenant, FlowActionStatus.DeliveryUnknown, FlowRunStatus.DeliveryUnknown, "receiver-commit-unconfirmed");
-        clock.UtcNow += FlowLimits.MaximumRetryAge + TimeSpan.FromMinutes(1);
+        // Database initialization can take longer than the one-minute margin on a cold runner.
+        var created = await db.FlowRuns.Where(row => row.Id == failed.Id.RunId).Select(row => row.CreatedAtUtc).SingleAsync();
+        clock.UtcNow = created + FlowLimits.MaximumRetryAge + TimeSpan.FromMinutes(1);
         var recovery = scope.ServiceProvider.GetRequiredService<IncidentDeliveryRecovery>();
         var pin = new IncidentDeliveryConnectorPin(failed.Draft.ConnectorId, 4);
         var retry = new IncidentDeliveryResolutionRequest(Guid.NewGuid(), IncidentDeliveryDecision.Retry,
