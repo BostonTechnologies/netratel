@@ -168,7 +168,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             var store = services.GetRequiredService<SensorStore>();
             SensorDefinition definition;
             using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
-            await using (var mcp = http is null ? await ConnectStdioSensorAsync(api, bearer, ct) : await ConnectAsync(http, ct))
+            await using (var mcp = http is null ? await ConnectStdioApiAsync(api, bearer, ct) : await ConnectAsync(http, ct))
             {
                 var rights = await SensorCallAsync<SensorPermissions>(mcp, "permissions", new { tenantId = tenant }, ct);
                 Assert.True(rights.CanRun && rights.CanApproveTargets);
@@ -209,13 +209,13 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             await policies.ReplaceAsync(schedulePolicy.PolicyId, schedulePolicy.Version, draftPolicy with
                 { Name = "Reviewed synthetic monitoring" }, owner, ct);
             using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
-            await using (var mcp = http is null ? await ConnectStdioSensorAsync(api, bearer, ct) : await ConnectAsync(http, ct))
+            await using (var mcp = http is null ? await ConnectStdioApiAsync(api, bearer, ct) : await ConnectAsync(http, ct))
                 await ExerciseStoredSensorAsync(mcp, definition, now.AddMinutes(-1), ct);
 
             var renewalExpiry = DateTime.UtcNow.AddSeconds(25);
             if (groupPolicy) bearer = AccessToken(DateTimeOffset.UtcNow, renewalExpiry);
             using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
-            await using (var mcp = http is null ? await ConnectStdioSensorAsync(api, bearer, ct) : await ConnectAsync(http, ct))
+            await using (var mcp = http is null ? await ConnectStdioApiAsync(api, bearer, ct) : await ConnectAsync(http, ct))
             {
                 var change = new SensorWrite(definition.Revision, definition.Settings with
                     { Conditions = [definition.Settings.Conditions.Single() with { PublishedFlowVersionId = replacement }] });
@@ -276,7 +276,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         Assert.False(paused.Settings.Enabled);
     }
 
-    private static Task<McpClient> ConnectStdioSensorAsync(WebApplication api, string credential, CancellationToken ct)
+    private static Task<McpClient> ConnectStdioApiAsync(WebApplication api, string credential, CancellationToken ct)
     {
         var environment = StdioClientTransportOptions.GetDefaultEnvironmentVariables();
         environment["NETRATEL_MCP_OUTBOUND_API_BASE_URL"] = api.Urls.Single();
