@@ -111,6 +111,57 @@ public sealed class SensorOnboardingProtocolTests(ApiFactory factory)
         Assert.Contains((await administrator.GetFromJsonAsync<SensorHistoryPage>(history, ct))!.Items, row => row.PollId == sample.PollId);
     }
 
+    [Theory]
+    [InlineData(SensorProtocol.Tcp)]
+    [InlineData(SensorProtocol.Dns)]
+    [InlineData(SensorProtocol.Icmp)]
+    [InlineData(SensorProtocol.Tls)]
+    public async Task Tenant_operator_can_reuse_reviewed_endpoint_and_read_a_scheduled_measurement(SensorProtocol protocol)
+    {
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        var ct = lifetime.Token;
+        await using var destination = new SensorProtocolFixture();
+        await destination.StartAsync(protocol, ct);
+        await using var branded = factory.CreateRuntimeSibling(new Dictionary<string, string?>
+        { ["Branding:SiteUrl"] = "https://" + SensorProtocolFixture.QueryHost });
+        string[] grants = [NetRatelPermissions.SensorRead, NetRatelPermissions.SensorRun, NetRatelPermissions.SensorManage];
+        await using var authority = await CurrentPermissionApiFixture.CreateAsync(branded, grants, grants, ct: ct);
+        using var administrator = await authority.Host.CreateLocalAdministratorClientAsync();
+        var tenantOperator = authority.LocalAccount;
+        var route = $"/api/v2/tenants/{authority.TenantId}/sensors";
+        var settings = new SensorSettings("Scheduled fixture", new(SensorSourceKind.Server), destination.Target,
+            PollIntervalSeconds: 15, TimeoutSeconds: 9) { Conditions = [] };
+        var reviewPath = $"{route}/target-approval?privateNetworks={Uri.EscapeDataString(destination.Network)}";
+        using var blocked = await tenantOperator.PostAsJsonAsync(reviewPath, settings, ct);
+        var review = await ReplyAsync<SensorTargetReview>(blocked, ct);
+        Assert.False(review.Approved);
+        Assert.Null(review.SuggestedApproval);
+        Assert.Equal("sensor_target_approval_permission_required", review.Reason);
+        using var proposal = await administrator.PostAsJsonAsync(reviewPath, settings, ct);
+        var approval = Assert.IsType<SensorTargetApproval>((await ReplyAsync<SensorTargetReview>(proposal, ct)).SuggestedApproval);
+        Assert.False(destination.ReceivedRequest);
+        Assert.Equal(destination.Network, Assert.Single(approval.PrivateNetworks));
+        using var approved = await administrator.PutAsJsonAsync($"{route}/target-policies/{Guid.NewGuid():D}",
+            new SensorTargetPolicyWrite(0, approval), ct);
+        approved.EnsureSuccessStatusCode();
+        using var accepted = await tenantOperator.PostAsJsonAsync(route + "/target-approval", settings, ct);
+        Assert.True((await ReplyAsync<SensorTargetReview>(accepted, ct)).Approved);
+        using var test = await tenantOperator.PostAsJsonAsync(route + "/test", settings, ct);
+        AssertMeasurements(protocol, await ReplyAsync<SensorProbeResult>(test, ct));
+
+        using var saved = await administrator.PostAsJsonAsync(route, settings, ct);
+        var created = await ReplyAsync<SensorDefinition>(saved, ct);
+        Assert.Equal(settings.Target, created.Settings.Target);
+        var from = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddMinutes(-1).ToString("O"));
+        var to = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddMinutes(2).ToString("O"));
+        var history = $"{route}/{created.SensorId:D}/history?fromUtc={from}&toExclusiveUtc={to}";
+        var sample = await WaitAsync(async () => (await tenantOperator.GetFromJsonAsync<SensorHistoryPage>(history, ct))!
+            .Items.FirstOrDefault(row => row.Trigger == SensorTrigger.Scheduled), ct);
+        Assert.Equal(settings.Source, sample.Source);
+        Assert.Equal(created.Revision, sample.DefinitionRevision);
+        AssertMeasurements(protocol, sample.Result);
+    }
+
     [Fact]
     public async Task Tls_fixture_rejects_an_untrusted_chain_and_records_expiry()
     {
