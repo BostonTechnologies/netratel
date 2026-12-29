@@ -16,6 +16,22 @@ namespace NetRatel.Tests.Mcp;
 public sealed partial class ManagedOperationsMcpTests
 {
     [Theory]
+    [InlineData("{}", null)]
+    [InlineData("""{"page":5000,"pageSize":"20"}""", null)]
+    [InlineData("""{"page":"1","pageSize":50}""", null)]
+    [InlineData("""{"page":0,"pageSize":100}""", null)]
+    [InlineData("""{"page":-1}""", "page")]
+    [InlineData("""{"page":"5001"}""", "page")]
+    [InlineData("""{"pageSize":21}""", "pageSize")]
+    public void Incident_worklist_checks_each_paging_field(string data, string? invalidField)
+    {
+        var operation = ManagedOperationCatalog.Find("netratel_flows", "incident_deliveries")!;
+        var payload = JsonSerializer.SerializeToElement(new { tenantId = 7, data = JsonNode.Parse(data) });
+        Assert.Equal(invalidField is null, ManagedOperationCatalog.TryValidate(operation, payload, out var message));
+        if (invalidField is not null) Assert.Contains(invalidField, message);
+    }
+
+    [Theory]
     [InlineData(NetRatelMcpTransport.Stdio)]
     [InlineData(NetRatelMcpTransport.StreamableHttp)]
     public async Task Source_diagnostic_reports_only_the_selected_action_and_allowlisted_source(NetRatelMcpTransport transport)

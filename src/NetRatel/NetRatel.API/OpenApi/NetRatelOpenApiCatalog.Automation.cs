@@ -233,7 +233,7 @@ public static partial class NetRatelOpenApiCatalog
                 new("POST", "/from-template", "Create a Flow draft from a template",
                     "Creates an unpublished, disabled draft at revision one using the chosen template key and name."),
                 new("GET", "/incident-deliveries", "List RatelDesk incident delivery failures",
-                    "Returns action deliveries under tenant flow and source permissions. Filter by status, connector or search text. Use a zero-based page and a pageSize of 20, 50 or 100."),
+                    "Returns action deliveries under tenant flow and source permissions. Filter by status, connector or search text. Use pages 0 through 5000 (default 0) and a pageSize of 20, 50 or 100 (default 20)."),
                 new("GET", "/incident-deliveries/health", "Read incident delivery and monitoring route health",
                     "Returns pending and uncertain action counts, receipt timestamps and current blocked monitoring routes within the caller's tenant and source permissions."),
                 new("GET", "/incident-deliveries/{runId:guid}/{actionId:guid}", "Read an incident delivery and its audit",

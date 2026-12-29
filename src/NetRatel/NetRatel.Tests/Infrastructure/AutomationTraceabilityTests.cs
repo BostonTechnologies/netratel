@@ -96,12 +96,13 @@ public sealed class AutomationTraceabilityTests
             i == 6 ? JobStepRunState.Failed : JobStepRunState.Succeeded, i, "activity-" + i, null, now, now)).ToArray();
         var activities = Enumerable.Range(1, 6).Select(i => new JobTaskActivityInfo((ulong)i, "activity-" + i, run.Id, null, "", 71,
             "exec-library-script", i == 6 ? "Failed" : "Succeeded", i == 6 ? "Directory not found" : null, now, now,
-            ResultJson: i == 6 ? "{\"stderr\":[\"No such file or directory\"],\"exitCode\":2}" : "{\"stdout\":[\"success\"]}",
+            ResultJson: i == 6 ? "{\"stderr\":[\"\\u001b[31mNo such file or directory\\u001b[0m\",\"café\"],\"exitCode\":2}" : "{\"stdout\":[\"success\"]}",
             ExitCode: i == 6 ? 2 : 0, ScriptName: i == 6 ? "List requested directory" : "Earlier successful step")).ToArray();
         var result = AutomationIncidentContextBuilder.Evidence(new(run, steps, activities), "node-1", "Demo node", "demo-1.example.test", "Failed");
         var failure = Assert.Single(result.FailedSteps);
         Assert.Equal(6, failure.Ordinal); Assert.Equal("List requested directory", failure.Name); Assert.Equal(2, failure.ExitCode);
-        Assert.Contains("No such file", failure.ErrorExcerpt); Assert.Equal("639300000000000002", result.ChildRunId);
+        Assert.Equal("No such file or directory\ncafé", failure.ErrorExcerpt);
+        Assert.Contains("\\u001b", activities[^1].ResultJson); Assert.Equal("639300000000000002", result.ChildRunId);
         Assert.DoesNotContain(result.FailedSteps, x => x.Name == "Earlier successful step");
     }
 

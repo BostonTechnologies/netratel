@@ -20,6 +20,7 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
     public async Task<FlowReceiverPreparationResult> PrepareReceiverAsync(FlowIncidentActionDraft draft,
         DateTimeOffset originalCreatedAtUtc, FlowExecutionAuthorityDto authority, CancellationToken ct)
     {
+        var invalidStage = "receiver-preparation-invalid";
         try
         {
             if (!FlowContractValidation.ValidEnvelope(draft.Event) || draft.TenantId != draft.Event.TenantId ||
@@ -32,12 +33,14 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
             var capability = await receiver.CapabilitiesAsync(peer, readBearer, ct);
             var targetBearer = await credentials.GetBearerAsync(connector, peer, "rateldesk.incident-targets.read", ct);
             await receiver.ValidateTargetsAsync(peer, capability, targetBearer, ct);
+            invalidStage = "receiver-queue-check-invalid";
             var queueCapability = draft.SupportGroup is { } selected
                 ? await RatelDeskSupportGroupService.RequireRouteAsync(QueueTransport(), peer,
                     await credentials.GetBearerAsync(connector, peer, RatelDeskSupportGroupService.CreateScope, ct), selected.Id, ct)
                 : null;
             // Reuse the historical stable description mapping exactly, rather than regenerate
             // old work from current labels/Flow versions. See captured RatelDeskFlowConnector.
+            invalidStage = "invalid-incident-payload";
             var description = FlowIncidentSourcePresentation.Description(draft);
             var priority = FlowIncidentSourcePresentation.Priority(draft, connector.Configuration.Priorities);
             var body = RatelDeskPayload.Create(connector.Configuration, draft.Fields.Title, description, priority);
@@ -55,6 +58,7 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
             }
             if (presentation is not null)
             {
+                invalidStage = "receiver-presentation-invalid";
                 if (presentationScopes is null) return new(FlowIncidentPreparationStatus.Unavailable, Code: "incident-presentation-unavailable");
                 // Resolve new presentation dependencies only for explicitly opted-in actions. Legacy adapters retain their original dependency path.
                 await using var presentationScope = presentationScopes.CreateAsyncScope();
@@ -77,6 +81,7 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
                         new(peer.OrganizationId, peer.CustomerId, peer.AssignedToId, peer.CategoryIds, priority), presentation, context) };
                 }
             }
+            invalidStage = "receiver-payload-binding-invalid";
             action = action with { SemanticFingerprint = FlowContractValidation.Fingerprint(action) };
             if (!FlowContractValidation.ValidPrepared(action, draft))
                 return new(FlowIncidentPreparationStatus.Invalid, Code: "invalid-incident-payload");
@@ -113,7 +118,7 @@ public sealed class RatelDeskFlowReceiverAdapter(IRatelDeskConnectorStore connec
         catch (InvalidOperationException error) when (error.Message == "managed-origin-context-unavailable")
         { return new(FlowIncidentPreparationStatus.Invalid, Code: "managed-origin-context-unavailable"); }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.Text.Json.JsonException or InvalidDataException)
-        { return new(FlowIncidentPreparationStatus.Invalid, Code: "receiver-preparation-invalid"); }
+        { return new(FlowIncidentPreparationStatus.Invalid, Code: invalidStage); }
     }
 
     public Task<RatelDeskReceiverObservation> DispatchReceiverAsync(FlowRunLease lease, Guid nodeId,

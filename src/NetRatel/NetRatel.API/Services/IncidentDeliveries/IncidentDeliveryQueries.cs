@@ -101,13 +101,17 @@ public sealed partial class IncidentDeliveryQueries(OrchestratorDbContext db, IE
             connector.Readiness?.ConnectorRevision == connector.Revision ? connector.Readiness.TargetValidatedAtUtc : null);
     }
 
+    private static IQueryable<IncidentDeliveryProjection> PendingActions(IQueryable<IncidentDeliveryProjection> rows) =>
+        rows.Where(row => !row.StoppedWithParent &&
+            (row.Status == FlowActionStatus.Pending || row.Status == FlowActionStatus.Dispatching || row.Status == FlowActionStatus.RetryWaiting));
+
     private static IQueryable<IncidentDeliveryProjection> Filter(IQueryable<IncidentDeliveryProjection> rows, IncidentDeliveryFilter filter) => filter switch
     {
-        IncidentDeliveryFilter.Outstanding => rows.Where(row => row.Status != FlowActionStatus.RetryWaiting &&
+        IncidentDeliveryFilter.Outstanding => rows.Where(row => !row.StoppedWithParent && row.Status != FlowActionStatus.RetryWaiting &&
             row.Resolution != IncidentDeliveryResolution.Recovered && row.Resolution != IncidentDeliveryResolution.Discarded &&
             row.Resolution != IncidentDeliveryResolution.Cleared),
-        IncidentDeliveryFilter.AutomaticRetry => rows.Where(row => row.Status == FlowActionStatus.RetryWaiting),
-        IncidentDeliveryFilter.Pending => rows.Where(row => row.Status == FlowActionStatus.Pending || row.Status == FlowActionStatus.Dispatching),
+        IncidentDeliveryFilter.AutomaticRetry => rows.Where(row => !row.StoppedWithParent && row.Status == FlowActionStatus.RetryWaiting),
+        IncidentDeliveryFilter.Pending => rows.Where(row => !row.StoppedWithParent && (row.Status == FlowActionStatus.Pending || row.Status == FlowActionStatus.Dispatching)),
         IncidentDeliveryFilter.Uncertain => rows.Where(row => row.DeliveryUncertain && row.Resolution != IncidentDeliveryResolution.Recovered &&
             row.Resolution != IncidentDeliveryResolution.Discarded && row.Resolution != IncidentDeliveryResolution.Cleared),
         IncidentDeliveryFilter.Recovered => rows.Where(row => row.Resolution == IncidentDeliveryResolution.Recovered),
@@ -131,6 +135,8 @@ public sealed partial class IncidentDeliveryQueries(OrchestratorDbContext db, IE
             c."ConfigurationJson" ->> 'Name' AS "ConnectorName",
             a."DraftJson" #>> ARRAY['supportGroup','id'] AS "GroupId",
             a."DraftJson" #>> ARRAY['supportGroup','name'] AS "GroupName",
+            (r."CompletedAtUtc" IS NOT NULL AND a."Status" IN (1, 2, 3)) AS "StoppedWithParent",
+            r."Code" AS "ParentCode", r."Status" AS "ParentStatus",
             a."Status", a."Code" AS "FailureCode", r."CreatedAtUtc", COALESCE(m."FinishedAtUtc", r."CompletedAtUtc") AS "CompletedAtUtc",
             CASE WHEN {visibility.Receipt} THEN COALESCE(m."ReceiptJson" ->> 'committedAtUtc', e."FullReceiptJson" ->> 'committedAtUtc')::timestamptz END AS "ReceiptAtUtc",
             COALESCE(m."PreviousAttempts" + m."PostAttempts", a."Attempts") AS "AttemptCount",
@@ -155,7 +161,7 @@ public sealed partial class IncidentDeliveryQueries(OrchestratorDbContext db, IE
             WHERE resolution."TenantId" = a."TenantId" AND resolution."RunId" = a."RunId" AND resolution."NodeId" = a."NodeId"
             ORDER BY resolution."Id" DESC LIMIT 1
         ) m ON true
-        WHERE a."TenantId" = {tenant} AND (a."Status" IN (3, 5, 6) OR ({includePendingAndSuccessful} AND a."Status" IN (1, 2, 4)))
+        WHERE a."TenantId" = {tenant} AND (a."Status" IN (3, 5, 6) OR (r."CompletedAtUtc" IS NOT NULL AND a."Status" IN (1, 2)) OR ({includePendingAndSuccessful} AND a."Status" IN (1, 2, 4)))
           AND COALESCE(a."DraftJson" ->> 'kind', '0') = '0'
           AND (CASE r."EventJson" #>> ARRAY['executionEvent','sourceKind']
                WHEN '1' THEN {visibility.Jobs} WHEN '2' THEN {visibility.Scripts} WHEN '3' THEN {visibility.Jobs}
@@ -164,7 +170,7 @@ public sealed partial class IncidentDeliveryQueries(OrchestratorDbContext db, IE
 
     private static IncidentDeliveryRowDto Map(IncidentDeliveryProjection row, CurrentConnector connector)
     {
-        var failure = IncidentDeliveryDiagnostic.SafeCode(row.FailureCode);
+        var failure = row.StoppedWithParent ? "delivery-parent-terminal" : IncidentDeliveryDiagnostic.SafeCode(row.FailureCode);
         return new(new(row.RunId, row.ActionId), row.FlowId, row.FlowName, row.FlowVersionId, row.FlowVersion,
             row.CurrentPublishedVersionId, row.CurrentPublishedVersion, row.DraftRevision, row.EventId, row.OccurrenceId, row.RuleId, row.AgentId,
             row.ClientName, row.SourceName, row.SourceKind, row.ExecutionId, row.ConnectorId, row.PinnedRevision ?? 0,
@@ -173,7 +179,11 @@ public sealed partial class IncidentDeliveryQueries(OrchestratorDbContext db, IE
             failure, IncidentDeliveryDiagnostic.Explain(failure), row.AttemptCount, row.LastAttemptUtc, row.CreatedAtUtc,
             row.DeliveryUncertain, row.Resolution, row.ResolutionCode, row.IncidentId is null ? null : new(row.IncidentId, row.TrackingId,
                 Uri.TryCreate(row.IncidentLink, UriKind.Absolute, out var link) && link.Scheme == "https" && link.UserInfo.Length == 0 &&
-                link.Query.Length == 0 && link.Fragment.Length == 0 ? row.IncidentLink : null));
+                link.Query.Length == 0 && link.Fragment.Length == 0 ? row.IncidentLink : null))
+        {
+            TerminalParentReason = row.StoppedWithParent
+                ? IncidentDeliveryDiagnostic.SafeCode(row.ParentCode ?? row.ParentStatus.ToString()) : null
+        };
     }
 
     internal sealed record Visibility(bool Monitoring, bool Jobs, bool Scripts, bool Receipt, bool Resolve)
@@ -215,6 +225,9 @@ internal sealed class IncidentDeliveryProjection
     public string? ConnectorName { get; set; }
     public string? GroupId { get; set; }
     public string? GroupName { get; set; }
+    public bool StoppedWithParent { get; set; }
+    public string? ParentCode { get; set; }
+    public FlowRunStatus ParentStatus { get; set; }
     public FlowActionStatus Status { get; set; }
     public string? FailureCode { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
