@@ -861,7 +861,7 @@ jobs:
           retention-days: 14
 
   client-measurement:
-    name: Client ${{ inputs.suite == 'client-pty-debug-macos' && 'native PTY Debug comparison' || inputs.suite == 'client-control-macos' && 'untrimmed control' || inputs.suite != 'client-measurement' && 'trim assessment' || inputs.measurement_verify_run != '' && 'archive verification' || inputs.assessment_only && 'trim assessment' || 'A/B measurement' }} (${{ matrix.runtime }})
+    name: Client measurement (${{ matrix.runtime }})
     if: inputs.suite == 'client-measurement' || inputs.suite == 'client-trim-windows' || inputs.suite == 'client-trim-macos' || inputs.suite == 'client-control-macos' || inputs.suite == 'client-pty-debug-macos'
     permissions:
       contents: read
@@ -965,7 +965,7 @@ jobs:
             --runtime win-x64 --mode untrimmed --state-root "$RUNNER_TEMP/client-archive-verification/head" --verify-content \
             --verify-existing downloaded-client-measurement/head/win-x64 \
             --evidence TestResults/client-measurement/verification-head/win-x64
-      - name: Summarize measured inputs and outcomes
+      - name: Summarize measured inputs and outcomes — ${{ inputs.suite == 'client-pty-debug-macos' && 'native PTY Debug comparison' || inputs.suite == 'client-control-macos' && 'untrimmed control' || inputs.suite != 'client-measurement' && 'trim assessment' || inputs.measurement_verify_run != '' && 'archive verification' || inputs.assessment_only && 'trim assessment' || 'A/B measurement' }}
         if: always()
         shell: bash
         env:
