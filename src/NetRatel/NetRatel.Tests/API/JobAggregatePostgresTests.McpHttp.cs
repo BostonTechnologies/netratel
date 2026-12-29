@@ -547,6 +547,31 @@ public sealed partial class JobAggregatePostgresTests
         Assert.Equal(runs.Count, final.EnumerateArray().Count(row => row.GetProperty("parentRunId").ValueKind == JsonValueKind.String));
         TestContext.Current.TestOutputHelper?.WriteLine($"Read revision {revision}, updated {updatedRevision}, disabled {disabledRevision}; no new admissions after disable.");
 
+        // An accelerated execution proves dispatch. Persist the operator's daily schedule as a separate revision.
+        var dailySaved = Success(await InvokeAsync("schedule_update", new
+        {
+            jobId, expectedRevision = disabledRevision,
+            schedule = new { enabled = true, timeZoneId = "Africa/Johannesburg", cronExpression = "0 6 * * *" }
+        }, confirm: true));
+        var dailyActive = Success(await InvokeAsync("schedule_activate", new
+        {
+            jobId, expectedRevision = dailySaved.GetProperty("revision").GetInt64(), reauthorize = true
+        }, confirm: true));
+        var dailyRevision = dailyActive.GetProperty("revision").GetInt64();
+        var dailyRead = Success(await InvokeAsync("schedule_get", target));
+        Assert.Equal(dailyRevision, dailyRead.GetProperty("revision").GetInt64());
+        Assert.Equal("Active", dailyRead.GetProperty("activation").GetString());
+        Assert.Equal("0 6 * * *", dailyRead.GetProperty("cronExpression").GetString());
+        Assert.Equal("Africa/Johannesburg", dailyRead.GetProperty("timeZoneId").GetString());
+        Assert.Equal(TimeSpan.FromHours(4), dailyRead.GetProperty("nextScheduledAtUtc").GetDateTimeOffset().UtcDateTime.TimeOfDay);
+        Assert.Equal("Skip", dailyRead.GetProperty("misfirePolicy").GetString());
+        Assert.Equal("Skip", dailyRead.GetProperty("overlapPolicy").GetString());
+        var stopped = Success(await InvokeAsync("schedule_update", new
+        {
+            jobId, expectedRevision = dailyRevision, schedule = new { enabled = false }
+        }, confirm: true));
+        Assert.False(stopped.GetProperty("enabled").GetBoolean());
+
         async Task VerifyCompetingStartAsync()
         {
             var competing = await tryManualStart();
