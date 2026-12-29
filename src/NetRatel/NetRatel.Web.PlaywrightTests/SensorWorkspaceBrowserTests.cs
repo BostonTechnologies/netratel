@@ -528,7 +528,12 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         page.SetDefaultTimeout(15000);
         await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17&sensorId=" + SensorFixtureFactory.SensorId);
         var toggle = page.GetByRole(AriaRole.Button, new() { Name = "Custom range", Exact = true });
-        await toggle.ClickAsync();
+        await toggle.PressAsync("Enter");
+        var initialReads = sensors.HistoryRequests.Count;
+        await page.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).PressAsync("Enter");
+        await Assertions.Expect(toggle).ToBeFocusedAsync();
+        Assert.Equal(initialReads, sensors.HistoryRequests.Count);
+        await toggle.PressAsync("Enter");
         var dates = page.GetByTestId("sensor-custom-dates").Locator("input");
         await dates.First.FillAsync("2026-11-26");
         await dates.Last.FillAsync("2026-11-27");
@@ -538,7 +543,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await start.FillAsync("23:00");
         await end.FillAsync("00:00");
         await end.PressAsync("Tab");
-        await page.GetByRole(AriaRole.Button, new() { Name = "Apply", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Apply", Exact = true }).PressAsync("Enter");
+        await Assertions.Expect(toggle).ToBeFocusedAsync();
         await Assertions.Expect(page.GetByText("26 Nov 2026 23:00:00 – 27 Nov 2026 00:00:00 UTC")).ToBeVisibleAsync();
         var window = new SensorRangeQuery(new(2026, 11, 26, 23, 0, 0, TimeSpan.Zero), new(2026, 11, 27, 0, 0, 0, TimeSpan.Zero));
         Assert.Equal(window, sensors.HistoryRequests.Last());

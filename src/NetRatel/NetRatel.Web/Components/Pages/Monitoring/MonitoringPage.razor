@@ -45,7 +45,7 @@
     @if (_tab == "Metrics" && TabAvailable("Metrics", VisiblePermissions) && _startupError is null)
     {
         <MonitoringMetricsWorkspace @key="State.TenantId" TenantId="State.TenantId" AgentId="RequestedMetricsClient" Range="@RequestedMetricsRange"
-            From="@RequestedMetricsFrom" To="@RequestedMetricsTo" InterfaceKey="@RequestedMetricsInterface" DiskId="RequestedMetricsDisk"
+            From="@RequestedMetricsFrom" To="@RequestedMetricsTo" InterfaceKey="@RequestedMetricsInterface" DiskId="RequestedMetricsDisk" DiskKey="@RequestedMetricsDiskKey"
             ServiceId="RequestedMetricsService" AlertResource="@RequestedMetricsResource" Zone="_timeZone" />
     }
     else
@@ -55,7 +55,8 @@
     @if (_tab is "Active" or "History" && FilterCount > 0)
     {
         <div class="monitoring-filter-chips" aria-label="Active filters" data-testid="monitoring-filter-chips">
-            <span>@FilterCount active filters</span>
+            <span>@FilterCount active @(FilterCount == 1 ? "filter" : "filters")</span>
+            @if (_sourceFilter is not null) { <MudChip T="string" Size="Size.Small">Source: @_sourceFilter</MudChip> }
             @if (!string.IsNullOrWhiteSpace(_search)) { <MudChip T="string" Size="Size.Small">Search: @_search</MudChip> }
             @if (_severity is not null) { <MudChip T="string" Size="Size.Small">@_severity</MudChip> }
             @if (State.ClientFilter is { } client) { <MudChip T="string" Size="Size.Small">Computer: @ClientName(client)</MudChip> }
@@ -86,7 +87,7 @@
             @if (selected.Occurrence.FlowOutcome?.FlowRunId is { } runId) { <a class="monitoring-detail-button" href="@($"/flows?tenantId={selected.TenantId}&run={runId:D}")">Open flow run</a> }
             @if (selected.AgentId != Guid.Empty && CanOpenMetrics(selected.Occurrence.OccurrenceId))
             {
-                <a class="monitoring-detail-button" href="@MetricsLink(selected.TenantId, selected.AgentId, selected.Resource, selected.Occurrence.RaisedAtUtc)">Open metrics</a>
+                <a class="monitoring-detail-button" href="@MetricsLink(selected.TenantId, selected.AgentId, selected.Resource, selected.Occurrence)">Open metrics</a>
             }
             <MudButton OnClick="CloseSelectedAlert">Close alert details</MudButton>
         </MudPaper>
@@ -175,7 +176,7 @@
                                 @if (row.Series.Sensor is null && !MonitoringOfflinePresentation.IsSeries(row.Series))
                                 {
                                     var metricsHref = row.Occurrence is { } occurrence && CanOpenMetrics(occurrence.OccurrenceId)
-                                        ? MetricsLink(row.Series.TenantId, row.Series.AgentId, row.Series.ResourceKey, occurrence.RaisedAtUtc)
+                                        ? MetricsLink(row.Series.TenantId, row.Series.AgentId, row.Series.ResourceKey, occurrence)
                                         : null;
                                     <ClientToolsLauncher @key="(row.Series, 0)" TenantId="row.Series.TenantId" AgentId="row.Series.AgentId"
                                                          HostLabel="@ClientName(row.Series.AgentId)" TenantLabel="@TenantName"
