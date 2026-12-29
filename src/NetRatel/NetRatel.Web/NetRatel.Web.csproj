@@ -38,6 +38,7 @@
       <PackageReference Include="QRCoder" Version="1.9.0" />
       <PackageReference Include="Scalar.AspNetCore" Version="3.3.0" />
     <PackageReference Include="XtermBlazor" Version="2.4.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
   </ItemGroup>
 
