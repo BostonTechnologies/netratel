@@ -272,7 +272,53 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
         await page.ScreenshotAsync(new() { Path = Path.Combine(directory, name + ".png"), Animations = ScreenshotAnimations.Disabled });
     }
 
-    private sealed class SampleAccessApi(bool instanceWide = false) : IAccessAdministrationApiService
+    [Theory]
+    [InlineData(1366, 900, "light")]
+    [InlineData(390, 844, "dark")]
+    public async Task Directories_page_independently_and_keep_the_selected_issuer_when_profiles_overlap(int width, int height, string theme)
+    {
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IAccessAdministrationApiService>(new SampleAccessApi(populated: true));
+            services.AddScoped<IMcpOperatorPolicyApiService, McpOperatorPolicyApiService>();
+        });
+        await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = width, Height = height } });
+        var page = await context.NewPageAsync();
+        await page.AddInitScriptAsync($"localStorage.setItem('netratel.theme.preference', '{theme}');");
+        await page.GotoAsync(host.BaseAddress + "/admin/access", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
+        await page.GetByTestId("access-administration-client-ready").WaitForAsync(new() { State = WaitForSelectorState.Attached });
+        var users = page.GetByTestId("access-users-tabs");
+        await users.GetByRole(AriaRole.Button, new() { Name = "Next page", Exact = true }).ClickAsync();
+        await Assertions.Expect(users.GetByText("Local 10", new() { Exact = true })).ToBeVisibleAsync();
+        await page.GetByLabel("Find a local user").FillAsync("analyst");
+        await Assertions.Expect(users.GetByText("Example analyst", new() { Exact = true })).ToBeVisibleAsync();
+        await users.GetByRole(AriaRole.Tab, new() { Name = "OIDC accounts" }).ClickAsync();
+        var directory = page.GetByTestId("access-oidc-users");
+        await directory.GetByRole(AriaRole.Button, new() { Name = "Next page", Exact = true }).ClickAsync();
+        await Assertions.Expect(directory.GetByText("Generic 10", new() { Exact = true })).ToBeVisibleAsync();
+        var search = page.GetByLabel("Search OIDC accounts");
+        await search.FillAsync("profile-missing");
+        await Assertions.Expect(directory.Locator("tbody tr")).ToHaveCountAsync(1);
+        await CaptureAsync(page, $"directory-missing-{width}-{theme}");
+        await Assertions.Expect(directory).ToContainTextAsync("Profile details unavailable");
+        await Assertions.Expect(directory).ToContainTextAsync("…987654");
+        await directory.Locator("summary").ClickAsync();
+        await Assertions.Expect(directory.GetByText("subject-12345678987654", new() { Exact = true })).ToBeVisibleAsync();
+        await search.FillAsync("shared@example.test");
+        var rows = directory.Locator("tbody tr");
+        await Assertions.Expect(rows).ToHaveCountAsync(2);
+        await Assertions.Expect(rows.Filter(new() { HasText = "Authentik" })).ToContainTextAsync("Shared operator");
+        var second = rows.Filter(new() { HasText = "Entra" });
+        await Assertions.Expect(second).ToContainTextAsync("Shared operator");
+        await CaptureAsync(page, $"directory-shared-{width}-{theme}");
+        Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= window.innerWidth + 1"));
+        await second.GetByRole(AriaRole.Button, new() { Name = "Manage assignments" }).ClickAsync();
+        await page.GetByLabel("Find an OIDC user").FillAsync("shared@example.test");
+        await Assertions.Expect(page.GetByTestId("access-user-entra")).ToHaveAttributeAsync("aria-pressed", "true");
+        await Assertions.Expect(page.GetByTestId("access-user-authentik")).ToHaveAttributeAsync("aria-pressed", "false");
+    }
+
+    private sealed class SampleAccessApi(bool instanceWide = false, bool populated = false) : IAccessAdministrationApiService
     {
         private static readonly AccessResourceOption[] Clients =
         [
@@ -299,7 +345,9 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
             Task.FromResult<IReadOnlyList<LocalUserAccessDto>>([
                 new("example-user", "example-principal", "analyst@example.test", "Example analyst", true, false) { TenantMemberships = [42] },
                 new("example-reviewer", "example-reviewer-principal", "reviewer@example.test", "Example reviewer", false, false)
-                    { TenantMemberships = [42], ActivationPending = true }
+                    { TenantMemberships = [42], ActivationPending = true },
+                .. Enumerable.Range(1, populated ? 10 : 0).Select(i => new LocalUserAccessDto(
+                    $"user-{i}", $"local-{i}", $"operator{i}@example.test", $"Local {i}", true, false) { TenantMemberships = [42] })
             ]);
 
         public Task<IReadOnlyList<ExternalPrincipalAccessDto>> GetExternalPrincipalsAsync(int? tenantId, CancellationToken cancellationToken = default) =>
@@ -307,8 +355,20 @@ public sealed class AccessAdministrationBrowserTests(ClientsManagementBrowserFix
                 new("example-oidc", "https://login.example.test", "example-subject", "Example OIDC operator", "operator@example.test")
                     { TenantMemberships = [42] },
                 new("example-oidc-long", "https://login.example.test", "long-subject", "Synthetic support account with a long identity name",
-                    "long.synthetic.identity.for.rendered.mobile.wrapping@example.test") { TenantMemberships = [42] }
+                    "long.synthetic.identity.for.rendered.mobile.wrapping@example.test") { TenantMemberships = [42] },
+                .. populated ? SampleProviders() : Array.Empty<ExternalPrincipalAccessDto>()
             ]);
+
+        private static ExternalPrincipalAccessDto[] SampleProviders() =>
+        [
+            new("profile-missing", "https://generic.example.test", "subject-12345678987654") { TenantMemberships = [42] },
+            new("authentik", "https://first.example.test", "same-subject", "Shared operator", "shared@example.test")
+                { ProviderName = "Authentik", TenantMemberships = [42] },
+            new("entra", "https://other.example.test", "same-subject", "Shared operator", "shared@example.test")
+                { ProviderName = "Entra", TenantMemberships = [42] },
+            .. Enumerable.Range(1, 10).Select(i => new ExternalPrincipalAccessDto(
+                $"generic-{i}", "https://generic.example.test", $"generic-subject-{i}", $"Generic {i}") { TenantMemberships = [42] })
+        ];
 
         public Task<IReadOnlyList<AccessRoleDto>> GetRolesAsync(int? tenantId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AccessRoleDto>>(instanceWide

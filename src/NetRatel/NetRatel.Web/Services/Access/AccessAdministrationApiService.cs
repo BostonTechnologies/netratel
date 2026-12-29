@@ -175,7 +175,20 @@ public sealed record LocalUserAccessDto(string UserId, string PrincipalId, strin
 public sealed record ExternalPrincipalAccessDto(string PrincipalId, string Issuer, string Subject,
     string? DisplayName = null, string? Email = null)
 {
-    public string Label => DisplayName ?? PreferredUsername ?? Email ?? "OIDC profile unavailable";
+    public string Label
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(DisplayName)) return DisplayName;
+            if (!string.IsNullOrWhiteSpace(PreferredUsername)) return PreferredUsername;
+            if (!string.IsNullOrWhiteSpace(Email)) return Email;
+            const string missing = "Profile details unavailable";
+            if (string.IsNullOrWhiteSpace(Subject)) return missing;
+            var subject = new System.Globalization.StringInfo(Subject);
+            var suffix = subject.SubstringByTextElements(Math.Max(0, subject.LengthInTextElements - 6));
+            return $"{missing} · …{suffix}";
+        }
+    }
     public string? PreferredUsername { get; init; }
     public string? ProviderName { get; init; }
     public DateTimeOffset? LastSignInAtUtc { get; init; }
