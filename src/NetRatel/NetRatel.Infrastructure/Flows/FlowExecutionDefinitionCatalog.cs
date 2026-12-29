@@ -96,15 +96,16 @@ public sealed class FlowExecutionDefinitionCatalog(OrchestratorDbContext db, IFl
         var term = search?.Trim().ToLowerInvariant();
         var query = afterId is null ? db.Agents.AsQueryable() :
             db.Agents.FromSqlInterpolated($"SELECT * FROM \"Agents\" WHERE \"TenantId\" = {tenantId} AND \"Id\" > {Guid.Parse(afterId)}");
-        var rows = await query.AsNoTracking().Where(agent => agent.TenantId == tenantId &&
-                agent.IsEnabled && agent.Status == AgentStatus.Active && agent.DeletedAtUtc == null &&
-                agent.RevokedAtUtc == null && agent.SupersededAtUtc == null && agent.SupersededByAgentId == null &&
-                (term == null || term == "" || (agent.Name ?? "").ToLower().Contains(term) ||
-                    (agent.FriendlyName ?? "").ToLower().Contains(term)))
-            .OrderBy(agent => agent.Id).Take(limit + 1)
-            .Select(agent => new FlowExecutionTargetDto(agent.Id, agent.FriendlyName ?? agent.Name, agent.Name))
-            .ToArrayAsync(cancellationToken);
-        return new(rows.Take(limit).ToArray(), rows.Length > limit ? rows[limit - 1].AgentId!.Value.ToString("D") : null);
+        var rows = await (from agent in query.AsNoTracking()
+                          join name in db.ClientNames(tenantId) on agent.Id equals name.AgentId
+                          where agent.TenantId == tenantId && agent.IsEnabled && agent.Status == AgentStatus.Active &&
+                              agent.DeletedAtUtc == null && agent.RevokedAtUtc == null && agent.SupersededAtUtc == null &&
+                              agent.SupersededByAgentId == null &&
+                              (term == null || term == "" || (name.Name ?? "").ToLower().Contains(term) ||
+                               (name.FriendlyName ?? "").ToLower().Contains(term) || (name.HostName ?? "").ToLower().Contains(term))
+                          orderby agent.Id
+                          select name).Take(limit + 1).ToArrayAsync(cancellationToken);
+        return new(rows.Take(limit).Select(Target).ToArray(), rows.Length > limit ? rows[limit - 1].AgentId.ToString("D") : null);
     }
 
 
@@ -117,14 +118,18 @@ public sealed class FlowExecutionDefinitionCatalog(OrchestratorDbContext db, IFl
             throw new ArgumentException("Selected target identifiers exceed their bound.");
         var selected = ids.Distinct().ToArray();
         var found = await db.Agents.AsNoTracking().Where(agent => agent.TenantId == tenantId && selected.Contains(agent.Id))
-            .Select(agent => new { agent.Id, agent.Name, agent.FriendlyName, Eligible = agent.IsEnabled &&
+            .Join(db.ClientNames(tenantId), agent => agent.Id, name => name.AgentId,
+                (agent, name) => new { agent.Id, Name = name, Eligible = agent.IsEnabled &&
                 agent.Status == AgentStatus.Active && agent.DeletedAtUtc == null && agent.RevokedAtUtc == null &&
                 agent.SupersededAtUtc == null && agent.SupersededByAgentId == null })
             .ToDictionaryAsync(agent => agent.Id, cancellationToken);
         return selected.Select(id => found.TryGetValue(id, out var agent)
-            ? new FlowExecutionTargetSelectionDto(new(id, agent.FriendlyName ?? agent.Name, agent.Name), agent.Eligible)
+            ? new FlowExecutionTargetSelectionDto(Target(agent.Name), agent.Eligible)
             : new(new(id), false)).ToArray();
     }
+
+    private static FlowExecutionTargetDto Target(ClientNameQueries.ClientName name) =>
+        new(name.AgentId, name.FriendlyName ?? name.Name ?? name.HostName, name.HostName ?? name.Name);
 
     private async Task RequireAsync(int tenantId, FlowExecutionAuthorityDto authority, FlowExecutionSourceKind kind, CancellationToken ct)
     {
