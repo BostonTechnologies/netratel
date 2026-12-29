@@ -57,14 +57,27 @@ public sealed class PairingLifecycleTests
         {
             Assert.Equal("netratel", result.GetProperty("ticketPresentation").GetProperty("mode").GetString());
             var journey = result.GetProperty("scheduledSensor").EnumerateArray().ToArray();
-            Assert.Equal(new[] { "scheduledSensorEnabled", "scheduledSensorBreach", "scheduledSensorRecovery",
-                "scheduledSensorRecurrence" }, journey.Select(row => row.GetProperty("stage").GetString()));
+            var sustained = Environment.GetEnvironmentVariable("PAIRING_SENSOR_QUEUE") == "1";
+            var expected = new List<string> { "scheduledSensorEnabled", "scheduledSensorBreach" };
+            if (sustained) expected.Add("scheduledSensorSustained");
+            expected.Add("scheduledSensorRecovery");
+            expected.Add("scheduledSensorRecurrence");
+            Assert.Equal(expected, journey.Select(row => row.GetProperty("stage").GetString()));
             Assert.All(journey, row => Assert.Equal("passed", row.GetProperty("status").GetString()));
-            Assert.Equal(200, journey[2].GetProperty("httpStatus").GetInt32());
+            if (sustained)
+            {
+                var delivery = journey[2];
+                Assert.True(delivery.GetProperty("initialFailures").GetInt32() >= 3);
+                Assert.True(delivery.GetProperty("additionalFailures").GetInt32() >= 50);
+                Assert.Equal("Synthetic Sensor Desk", delivery.GetProperty("selectedGroup").GetString());
+                Assert.True(delivery.GetProperty("committedResponseLost").GetBoolean());
+                Assert.Equal(1, delivery.GetProperty("createRequests").GetInt32());
+            }
+            Assert.Equal(200, journey[^2].GetProperty("httpStatus").GetInt32());
             foreach (var key in new[] { "incidentId", "occurrenceId", "runId" })
             {
                 var first = journey[1].GetProperty(key).GetString();
-                var next = journey[3].GetProperty(key).GetString();
+                var next = journey[^1].GetProperty(key).GetString();
                 Assert.False(string.IsNullOrWhiteSpace(first));
                 Assert.False(string.IsNullOrWhiteSpace(next));
                 Assert.NotEqual(first, next);
