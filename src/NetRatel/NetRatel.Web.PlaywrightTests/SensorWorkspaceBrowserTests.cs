@@ -20,6 +20,7 @@ namespace NetRatel.Web.PlaywrightTests;
 public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture browser) : IClassFixture<ClientsManagementBrowserFixture>
 {
     [Theory]
+    [InlineData(1920, 1080, "dark", 1)]
     [InlineData(1366, 920, "light", 1)]
     [InlineData(390, 844, "dark", 1)]
     [InlineData(1280, 888, "light", 2)]
@@ -147,6 +148,37 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
     }
 
     [Fact]
+    public async Task Deleting_the_only_sensor_on_the_last_page_returns_to_the_filtered_results()
+    {
+        var settings = new SensorSettings("Warehouse TLS", new(SensorSourceKind.Server),
+            new TlsSensorTarget("warehouse.example.test", 443));
+        var sensors = new SensorFixtureFactory(initialSettings: settings) { FillFirstPage = true };
+        await using var fixture = await StartSensorsAsync(sensors);
+        await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = 1920, Height = 1080 } });
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15000);
+        await page.GotoAsync(fixture.BaseAddress + "/sensors?tenantId=17");
+        var search = page.GetByRole(AriaRole.Searchbox);
+        var rows = page.Locator(".sensor-table tbody tr");
+        await search.FillAsync("no match");
+        await search.PressAsync("Enter");
+        await Assertions.Expect(page.GetByText("No sensors match the current filters.")).ToBeVisibleAsync();
+        await search.FillAsync("Warehouse");
+        await search.PressAsync("Enter");
+        await Assertions.Expect(rows).ToHaveCountAsync(20);
+        var next = page.GetByRole(AriaRole.Button, new() { Name = "Next page" });
+        await next.ClickAsync();
+        await Assertions.Expect(rows).ToHaveCountAsync(1);
+        await rows.GetByRole(AriaRole.Button, new() { Name = "Delete sensor" }).ClickAsync();
+        await page.Locator("button").Filter(new() { HasText = "Delete sensor" }).ClickAsync();
+        await Assertions.Expect(rows).ToHaveCountAsync(20);
+        await Assertions.Expect(search).ToHaveValueAsync("Warehouse");
+        await Assertions.Expect(next).ToBeDisabledAsync();
+        Assert.Null(sensors.Created);
+        await AssertFitsAsync(page);
+    }
+
+    [Fact]
     public async Task Wizard_selects_named_clients_and_saves_a_poll_only_server_sensor_before_linking_a_flow()
     {
         var sensors = new SensorFixtureFactory();
@@ -167,6 +199,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         await Button("Next").ClickAsync();
         await SelectAsync(page, dialog, "Execution location", "Client");
         var search = dialog.GetByLabel("Find a Client");
+        await search.FillAsync("legacy");
+        await Assertions.Expect(page.GetByText("Sensor type unsupported", new() { Exact = false })).ToBeVisibleAsync();
         await search.FillAsync("app");
         await page.GetByText("APP-01", new() { Exact = true }).ClickAsync();
         await Assertions.Expect(search).ToHaveValueAsync("APP-01");
@@ -332,6 +366,11 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         Assert.Equal(saved.Revision + 1, updated.Revision);
         Assert.Equal(target, updated.Settings.Target);
         Assert.Null(updated.Settings.FreshnessSeconds);
+        await page.GetByRole(AriaRole.Link, new() { Name = "Back to sensors", Exact = true }).ClickAsync();
+        await row.GetByRole(AriaRole.Button, new() { Name = "Delete sensor" }).ClickAsync();
+        await page.Locator("button").Filter(new() { HasText = "Delete sensor" }).ClickAsync();
+        await Assertions.Expect(row).ToHaveCountAsync(0);
+        Assert.Null(sensors.Created);
     }
 
     [Fact]
@@ -608,6 +647,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
         private static readonly Guid AvailabilityId = new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a34");
         private static readonly Guid DurationId = new("0aa0cb51-00a0-472a-a01a-8bf27a2a3a35");
         private readonly SyntheticSensors _handler = new(initialApproval, initialSettings, readOnly, dnsResolverOptions);
+        public bool FillFirstPage { init => _handler.FillFirstPage = value; }
         public SensorDefinition? Created => _handler.Created;
         public SensorSettings? Tested => _handler.Tested;
         public SensorTargetApproval? Approval => _handler.Approval;
@@ -621,6 +661,7 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
             private static readonly SensorSource Server = new(SensorSourceKind.Server);
             private static readonly SensorSource Client = new(SensorSourceKind.Client, new Guid("d82c2787-2d74-4695-a24d-c60d64e82c14"));
             private static readonly Guid CreatedId = new("d1153ccd-2342-4f3c-863b-e5de3c9ae634");
+            public bool FillFirstPage { get; set; }
             public SensorDefinition? Created { get; private set; } = initialSettings is { } settings
                 ? new SensorDefinition(17, CreatedId, 1, 1, settings, SensorValidation.Endpoint(settings.Target).Label, Time, Time)
                     { ClientName = settings.Source.Kind == SensorSourceKind.Client ? "Fixture Client" : null } : null;
@@ -704,6 +745,8 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 else if (path.EndsWith("/clients", StringComparison.Ordinal))
                 {
                     var term = QueryHelpers.ParseQuery(uri.Query)["search"].ToString();
+                    if (term == "legacy")
+                        return Json(new SensorClientOption[] { new(Guid.NewGuid(), "Legacy client", "old", Time, true, 0) });
                     value = term.Contains("app", StringComparison.OrdinalIgnoreCase) || term == Client.AgentId!.Value.ToString("D")
                         ? new SensorClientOption[] { new(Client.AgentId!.Value, "APP-01", "fixture-version", Time, true,
                             SensorLimits.AllKinds) { HostName = "APP-01" } } : Array.Empty<SensorClientOption>();
@@ -771,6 +814,13 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                 }
                 else if (path.EndsWith("/" + CreatedId.ToString("D"), StringComparison.Ordinal))
                 {
+                    if (request.Method == HttpMethod.Delete)
+                    {
+                        var revision = await request.Content!.ReadFromJsonAsync<SensorRevision>(cancellationToken);
+                        Assert.Equal(Created!.Revision, revision!.ExpectedRevision);
+                        Created = null;
+                        return Json(true);
+                    }
                     if (request.Method == HttpMethod.Put)
                     {
                         var update = (await request.Content!.ReadFromJsonAsync<SensorWrite>(cancellationToken))!;
@@ -809,16 +859,21 @@ public sealed class SensorWorkspaceBrowserTests(ClientsManagementBrowserFixture 
                         return Json(Created);
                     }
                     var query = QueryHelpers.ParseQuery(uri.Query);
-                    var candidates = Rows;
+                    var candidates = FillFirstPage
+                        ? Rows.Concat(Enumerable.Range(1, 19).Select(index => Rows[1] with
+                            { SensorId = new Guid(index, 0, 0, new byte[8]), Name = $"Warehouse {index}" })).ToArray()
+                        : Rows;
                     if (Created is { } created)
                     {
                         var kind = SensorValidation.Endpoint(created.Settings.Target).Kind;
-                        candidates = [..Rows, new(created.SensorId, created.Revision, created.Settings.Name, kind, created.Settings.Source,
+                        candidates = [..candidates, new(created.SensorId, created.Revision, created.Settings.Name, kind, created.Settings.Source,
                             created.TargetLabel, SensorState.Unknown, [], null, null, null, null, null, created.ClientName)];
                     }
                     var rows = query.TryGetValue("search", out var search)
                         ? candidates.Where(row => row.Name.Contains(search.ToString(), StringComparison.OrdinalIgnoreCase)).ToArray() : candidates;
-                    value = new SensorListPage(rows, rows.Length, 0, 20);
+                    var offset = int.Parse(query["offset"].ToString(), CultureInfo.InvariantCulture);
+                    var size = int.Parse(query["pageSize"].ToString(), CultureInfo.InvariantCulture);
+                    value = new SensorListPage(rows.Skip(offset).Take(size).ToArray(), rows.Length, offset, size);
                 }
                 else value = null;
                 return value is null ? new HttpResponseMessage(HttpStatusCode.NotFound) : Json(value);
