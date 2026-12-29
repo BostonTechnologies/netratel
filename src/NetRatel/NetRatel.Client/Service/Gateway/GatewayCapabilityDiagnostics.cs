@@ -74,6 +74,7 @@ internal sealed class GatewayCapabilityDiagnostics(TimeProvider clock)
             if (outage.Key == key && clock.GetElapsedTime(outage.LastReport, now) < TimeSpan.FromSeconds(30))
             {
                 outage.Suppressed++;
+                outage.TotalSuppressed++;
                 return;
             }
             var delay = retry is { } interval ? $"{interval.TotalSeconds:0.###}s" : "none";
@@ -97,7 +98,7 @@ internal sealed class GatewayCapabilityDiagnostics(TimeProvider clock)
             if (!Current(session) || !_pending.Remove(capability, out var outage)) return;
             message = $"Gateway capability recovered. capability={capability}, {Owner(session)}, " +
                 $"durationSeconds={clock.GetElapsedTime(outage.Start).TotalSeconds:0.###}, attempts={outage.Attempts}, " +
-                $"suppressed={outage.Suppressed}, unconfirmed={outage.Unconfirmed}.";
+                $"suppressed={outage.TotalSuppressed}, unconfirmed={outage.Unconfirmed}.";
         }
         log(message);
     }
@@ -133,6 +134,7 @@ internal sealed class GatewayCapabilityDiagnostics(TimeProvider clock)
         internal long LastReport;
         internal long Attempts;
         internal long Suppressed;
+        internal long TotalSuppressed;
         internal long Unconfirmed;
     }
 }

@@ -227,6 +227,8 @@
         {
             _tenant = tenant;
             _query = new();
+            _feedback = null;
+            _error = null;
             _permissions = new(false, false, false);
             _page = null;
             _summary = [];
@@ -268,6 +270,15 @@
                 return;
             }
             var page = await Api.ListAsync(tenant, _query, ct);
+            ct.ThrowIfCancellationRequested();
+            if (page.Items.Count == 0 && page.Offset > 0 && page.Offset >= page.TotalCount)
+            {
+                // Deletion or a state change can remove the last row on a filtered page.
+                var lastOffset = Math.Max(0, page.TotalCount - 1) / _query.PageSize * _query.PageSize;
+                _query = _query with { Offset = lastOffset };
+                if (page.TotalCount > 0)
+                    page = await Api.ListAsync(tenant, _query, ct);
+            }
             var summary = await Api.SummaryAsync(tenant, ct);
             ct.ThrowIfCancellationRequested();
             _page = page;
@@ -325,9 +336,10 @@
         try
         {
             var sensor = await Api.GetAsync(tenant, id, _lifetime.Token);
-            if (_tenant == tenant) await OpenEditor(sensor);
+            if (_tenant == tenant && !_lifetime.IsCancellationRequested) await OpenEditor(sensor);
         }
-        catch (HttpRequestException error) { _error = error.Message; }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+        catch (HttpRequestException error) { if (_tenant == tenant) _error = error.Message; }
     }
 
     private async Task Act(SensorListItem item, string? action)
@@ -349,7 +361,7 @@
         finally { _working = false; }
     }
 
-    private Task ChangeQuery(SensorListQuery query) { _query = query with { Offset = 0 }; return Refresh(); }
+    private Task ChangeQuery(SensorListQuery query) { _delete = null; _query = query with { Offset = 0 }; return Refresh(); }
     private Task ChangeState(SensorState? state) => ChangeQuery(_query with { State = state });
     private Task SearchChanged(ChangeEventArgs args) => ChangeQuery(_query with { Search = args.Value?.ToString() });
     private Task TagChanged(ChangeEventArgs args) => ChangeQuery(_query with { Tag = args.Value?.ToString() });
@@ -357,7 +369,7 @@
     private Task SourceChanged(ChangeEventArgs args) => ChangeQuery(_query with { Source = Enum.TryParse<SensorSourceKind>(args.Value?.ToString(), out var source) ? source : null });
     private Task SortChanged(ChangeEventArgs args) => ChangeQuery(_query with { Sort = Enum.TryParse<SensorSort>(args.Value?.ToString(), out var sort) ? sort : SensorSort.Name });
     private Task PageSizeChanged(ChangeEventArgs args) => ChangeQuery(_query with { PageSize = int.TryParse(args.Value?.ToString(), out var size) ? size : 20 });
-    private Task PageBy(int direction) { _query = _query with { Offset = Math.Max(0, _query.Offset + direction * _query.PageSize) }; return Refresh(); }
+    private Task PageBy(int direction) { _delete = null; _query = _query with { Offset = Math.Max(0, _query.Offset + direction * _query.PageSize) }; return Refresh(); }
     private static string DisplayTime(DateTimeOffset? value) => value?.UtcDateTime.ToString("dd MMM HH:mm 'UTC'") ?? "—";
     public void Dispose() { _lifetime.Cancel(); _lifetime.Dispose(); _read?.Dispose(); }
 }

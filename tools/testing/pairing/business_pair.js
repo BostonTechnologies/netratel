@@ -77,6 +77,8 @@ async function runProxy(productName = 'rateldesk') {
   safeJson(path.join(fixture, productName === 'rateldesk' ? 'proxy-private.json' : 'netratel-proxy-private.json'), { controlToken });
   let armed = false, lost = false, original = null, callback = null, alertPreview = null;
   let traceArmed = false, traceOriginal = null;
+  const tracePath = process.env.PAIRING_NAMED_QUEUES === '1'
+    ? '/api/v1/integrations/netratel/queued-incidents' : '/api/v1/integrations/netratel/incidents';
   let holdCallbacks = false, blockReads = false, blockedReads = 0;
   let ingestGate = null;
   const heldCallbacks = new Map();
@@ -95,7 +97,7 @@ async function runProxy(productName = 'rateldesk') {
         if (command.action === 'arm') { armed = true; result = { armed: true }; }
         else if (command.action === 'arm-trace') { traceArmed = true; result = { armed: true }; }
         else if (command.action === 'replay-trace') {
-          requireProof(traceOriginal !== null, 'An actual committed v2 response-loss request must exist before replay');
+          requireProof(traceOriginal !== null, 'An actual committed response-loss request must exist before replay');
           const reply = await upstream(traceOriginal.method, traceOriginal.route, traceOriginal.headers, traceOriginal.body);
           requireProof(reply.status === 200, 'Identical v2 incident replay must return its original acceptance');
           result = { status: reply.status, receipt: JSON.parse(reply.body.toString('utf8')) };
@@ -187,12 +189,12 @@ async function runProxy(productName = 'rateldesk') {
         if (request.context.alertSource) alertPreview = { context: request.context, report: JSON.parse(reply.body.toString('utf8')) };
       }
       if (productName === 'rateldesk' && traceArmed && traceOriginal === null && incoming.method === 'POST' &&
-          incoming.url === '/api/v1/integrations/netratel/incidents' && reply.status === 201) {
+          incoming.url === tracePath && reply.status === 201) {
         const value = JSON.parse(reply.body.toString('utf8'));
         const incidentId = value.integrationReceipt.incidentId;
         const committed = sql('rateldesk', `SELECT json_build_object('receipts', (SELECT count(*) FROM "IncidentCreateReceipts" WHERE "IncidentId"=${literal(incidentId)}), 'reports', (SELECT count(*) FROM "AutomationIncidentReports" WHERE "IncidentId"=${literal(incidentId)}), 'relations', (SELECT count(*) FROM "TicketRelations" WHERE "Id"=${literal(value.integrationReceipt.originRelation.relationId)}::uuid))`);
         requireProof(committed.receipts === 1 && committed.reports === 1 && committed.relations === 1,
-          'V2 response loss must follow one atomic committed incident/report/relation/receipt');
+          'Trace response loss must follow one atomic committed incident/report/relation/receipt');
         traceOriginal = { method: incoming.method, route: incoming.url, headers: { ...incoming.headers }, body };
         outgoing.destroy(); return;
       }

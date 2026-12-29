@@ -19,6 +19,14 @@ Grant `job.read` in an existing tenant-scoped role to allow inspection of canoni
 
 In the job editor, keep the summary in **Short description** and put operator documentation in **Detailed description (Markdown)**. The full description of older multiline jobs remains visible. The detailed field is optional and limited to 16,384 characters. The API accepts `detailedDescriptionMarkdown` on create and update. An omitted property or `null` preserves the current text on update. Send `""` to clear it. Include the field when transferring a job definition with the REST or CLI JSON contracts.
 
+## Manage a tenant definition across Web and MCP
+
+Use the tenant ID and the Job ID from Job View. An authorized integration can read the same definition through `netratel_jobs/definition_get`. The tenant-scoped `definition_list` query returns matching folder counts for the whole search and a page of rows ordered by tenant, folder, name and ID. Page numbers start at zero. `definition_list_accessible` is a control-plane query. Choose one explicit tenant before a write.
+
+For a description edit, read `definitionRevision` from the Job. Preview `definition_update_description` with that value as `expectedRevision`. Use the same caller to confirm that exact change. A second editor must read the new revision and obtain a separate preview. If a response is lost, repeat the original confirmation with its idempotency key to retrieve its stored result. See the [CLI and MCP guide](../integrations/CLI_AND_MCP.md) for the request format.
+
+A definition can be created with no online Client. A duplicate starts without a target or schedule. Choose the target, review the source revision and authorize the run or schedule separately. Run history stays with its original Job. Existing agent-bound integrations retain their ownership restrictions. An unassigned legacy Job needs an explicit tenant before it can appear in the canonical list. Its folder does not decide ownership.
+
 ## Select an execution engine
 
 Choose **Windows PowerShell (5.1)** for `powershell.exe` or **PowerShell 7 (pwsh)**

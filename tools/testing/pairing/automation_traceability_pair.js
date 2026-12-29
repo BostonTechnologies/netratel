@@ -15,6 +15,34 @@ module.exports = async function automationTraceabilityPair(h) {
   const flowBase = `/api/v1/tenants/${tenant}/flows`;
   const connector = await until('Both directions share one approved mapping', async () =>
     (await apiJson(nrApi, flowBase + '/connectors')).find(x => x.id === mappingId && x.canExecute));
+  let selectedQueue;
+  if (process.env.PAIRING_NAMED_QUEUES === '1') {
+    const approvals = `/api/v1/admin/system-connections/${connection.pairId}/mappings/${mappingId}/incident-queues`;
+    const directory = `${flowBase}/connectors/${mappingId}/support-groups?revision=${connector.revision}`;
+    const groups = [];
+    for (const name of ['Synthetic North', 'Synthetic South']) {
+      const group = await apiJson(rdApi, '/api/v1/support/groups/', {
+        name, owningOrganizationId: mapping.ratelDeskOrganizationId, isEnabled: true, notifyMembersOnAssignment: false
+      }, 'POST');
+      groups.push({ id: group.id, name });
+    }
+    const before = await apiJson(nrApi, directory);
+    requireProof(before.groups.length === 0, 'New groups must not be offered before approval');
+    const snapshot = await apiJson(rdApi, approvals);
+    requireProof(groups.every(group => snapshot.candidates.some(candidate => candidate.id === group.id)),
+      'Both queues must be eligible for this mapping');
+    await apiJson(rdApi, approvals, { expectedRevision: snapshot.revision, supportGroupIds: groups.map(x => x.id) }, 'PUT');
+    const approved = await apiJson(rdApi, approvals);
+    requireProof(approved.approved.length === 2 && approved.approved.every(item => item.eligible),
+      'The saved mapping must have two eligible approvals');
+    const refreshed = await apiJson(nrApi, directory);
+    requireProof(refreshed.groups.length === 2 && groups.every(group =>
+      refreshed.groups.some(candidate => candidate.id === group.id && candidate.name === group.name)),
+      'The unchanged connector must discover both approved groups after refresh');
+    const found = await apiJson(nrApi, directory + '&q=South');
+    requireProof(found.groups.length === 1 && found.groups[0].id === groups[1].id, 'Search must resolve one approved group');
+    selectedQueue = found.groups[0];
+  }
   const defaults = await apiJson(rdApi, '/api/v1/internal-incident-templates/defaults/system-job-failure/draft');
   const saved = await apiJson(rdApi, '/api/v1/internal-incident-templates/', {
     ...defaults, name: 'Synthetic internal directory failure', organizationId: mapping.ratelDeskOrganizationId
@@ -31,6 +59,9 @@ module.exports = async function automationTraceabilityPair(h) {
     'Read-only provider preview must render the shared five-target synthetic fixture');
   requireProof(JSON.stringify(h.counts()) === JSON.stringify(beforeBrowse), 'Catalogue and preview must have no business effects');
 
+  const failure = selectedQueue
+    ? "printf '\\033[31mNo such file or directory\\033[0m\\n' >&2; exit 2"
+    : 'ls /synthetic-automation-directory-does-not-exist';
   const name = 'Synthetic directory automation';
   const query = '?organizationId=' + encodeURIComponent(mapping.ratelDeskOrganizationId) + '&connectionId=' + mappingId;
   const created = await apiJson(rdApi, '/api/v1/admin/orchestration/catalog/request-definitions' + query,
@@ -39,15 +70,15 @@ module.exports = async function automationTraceabilityPair(h) {
   const jobId = String(created.orchestrationJobDefinitionId);
   for (let ordinal = 2; ordinal <= 6; ordinal++)
     await apiJson(nrApi, `/api/v1/jobs/${jobId}/steps`, { ordinal, type: 0, runner: 'bash',
-      command: ordinal === 6 ? 'ls /synthetic-automation-directory-does-not-exist' : "printf '%s\\n' 'Successful preparation'",
+      command: ordinal === 6 ? failure : "printf '%s\\n' 'Successful preparation'",
       scriptId: null, payloadJson: null, enabled: true }, 'POST');
   const trigger = { id: crypto.randomUUID(), kind: 7, name: 'Directory job failed', position: { x: 0, y: 0 },
     executionTrigger: { sources: [1], outcomes: [2], scope: 2, definitionReferences: [{ sourceKind: 1, id: jobId }], aggregateCorrelatedEvents: true } };
   const action = { id: crypto.randomUUID(), kind: 4, name: 'Create internal directory report', position: { x: 250, y: 0 },
-    connectorId: mappingId, connectorRevision: connector.revision, incidentPresentation: presentation };
+    connectorId: mappingId, connectorRevision: connector.revision, incidentPresentation: presentation, supportGroup: selectedQueue };
   const graph = { schemaVersion: 2, nodes: [trigger, action], edges: [{ id: crypto.randomUUID(),
     sourceNodeId: trigger.id, sourcePort: 'event', targetNodeId: action.id, targetPort: 'in' }], viewport: { scale: 1 } };
-  requireProof((await apiJson(nrApi, flowBase + '/validate', graph, 'POST')).valid, 'Explicit v2 action must validate before publication');
+  requireProof((await apiJson(nrApi, flowBase + '/validate', graph, 'POST')).valid, 'Explicit incident action must validate before publication');
   let flow = await apiJson(nrApi, flowBase, { name: 'Synthetic directory incident', useTemplate: false }, 'POST');
   flow = await apiJson(nrApi, `${flowBase}/${flow.id}/draft`, { expectedRevision: flow.revision, name: flow.name, graph }, 'PUT');
   await apiJson(nrApi, `${flowBase}/${flow.id}/publish`, { expectedRevision: flow.revision }, 'POST');
@@ -67,7 +98,7 @@ module.exports = async function automationTraceabilityPair(h) {
   await control('hold-terminal-callbacks');
   const submitted = await apiJson(rdApi, '/api/v1/self-service/requests', { requestFormId: form.id, title: name,
     description: 'Deliberate disposable directory failure', payloadJson: '{}' }, 'POST');
-  const accepted = await until('Original v2 incident commits and sender recovers the lost success', async () => {
+  const accepted = await until('Original incident commits and sender recovers the lost success', async () => {
     const rows = sql('rateldesk', `SELECT COALESCE(json_agg(json_build_object('incidentId',r."IncidentId",'accepted',r."AcceptedJson",'plainText',p."PlainText",'context',p."ContextJson")), '[]'::json) FROM "IncidentCreateReceipts" r JOIN "AutomationIncidentReports" p ON p."IncidentId"=r."IncidentId" WHERE r."SourceNamespaceId"=${literal(mappingId)}::uuid`);
     requireProof(rows.length <= 1, 'One aggregate action must retain one incident/report');
     if (rows.length === 0) return null;
@@ -78,20 +109,27 @@ module.exports = async function automationTraceabilityPair(h) {
     return { ...rows[0], flowRunId: runs[0].id };
   }, 120);
   const wire = JSON.parse(accepted.accepted), context = JSON.parse(accepted.context), receipt = wire.integrationReceipt;
-  requireProof(receipt.contractVersion === 'rateldesk.incident-create.v2' && receipt.originRelation.status === 'linked' &&
+  requireProof(receipt.contractVersion === (selectedQueue ? 'rateldesk.incident-create.v3' : 'rateldesk.incident-create.v2') && receipt.originRelation.status === 'linked' &&
     receipt.originRelation.sourceRequestId === submitted.requestId && receipt.presentation.contentDigest === presentation.contentDigest,
     'Accepted receipt must bind the exact native action, pinned revision and trusted source request');
   requireProof(context.origin.request.reference === submitted.trackingId && context.origin.submittedBy?.displayName &&
     context.origin.requestedFor?.displayName && context.origin.service.name === service.name,
     'Authoritative source and separate human identities must survive admission and delivery without a submission key');
   requireProof(context.targets.length === 1 && context.targets[0].failedSteps.some(s => s.ordinal === 6 && s.exitCode === 2 &&
-    s.errorExcerpt?.includes('No such file or directory')), 'A later native failed activity must retain its own exit code and permitted stderr');
+    s.errorExcerpt?.includes('No such file or directory') && !s.errorExcerpt.includes('\u001b')), 'A later native failed activity must retain its own exit code and permitted stderr');
   requireProof(accepted.plainText.includes('1 of 1 targets failed') && accepted.plainText.includes(submitted.trackingId) &&
     !wire.subject.includes('No such file'), 'Internal diagnostics and the customer-safe subject must remain separate');
+  if (selectedQueue) {
+    const stored = sql('rateldesk', `SELECT json_build_object('ticket',t."AssignedSupportGroupId",'receipt',r."AssignedSupportGroupId")
+      FROM "Tickets" t JOIN "IncidentCreateReceipts" r ON r."IncidentId"=t."Id" WHERE t."Id"=${literal(accepted.incidentId)}`);
+    requireProof(stored.ticket === selectedQueue.id && stored.receipt === selectedQueue.id &&
+      receipt.assignedSupportGroupId === selectedQueue.id, 'The selected queue must match the ticket and both receipts');
+    record('namedQueueDelivery', { approved: 2, selected: selectedQueue.id, incidentId: accepted.incidentId });
+  }
   const beforeReplay = h.counts();
   const replay = await control('replay-trace');
   requireProof(JSON.stringify(replay.receipt) === JSON.stringify(wire) && JSON.stringify(beforeReplay) === JSON.stringify(h.counts()),
-    'Original v2 replay must return the exact stored acceptance without duplicate effects');
+    'Original incident replay must return the exact stored acceptance without duplicate effects');
   await control('release-terminal-callbacks');
   const task = await until('Original failed source outcome remains failed after successful delivery', async () => {
     const tasks = await apiJson(rdApi, '/api/v1/request-tasks/?requestId=' + submitted.requestId);
@@ -119,7 +157,7 @@ module.exports = async function automationTraceabilityPair(h) {
   const proof = { sourceRequestId: submitted.requestId, sourceReference: submitted.trackingId, nativeRequestId: context.nativeRequestId,
     jobId, runId, flowRunId: accepted.flowRunId, incidentId: accepted.incidentId, incidentReference: receipt.trackingId,
     sourceOutcome: 'Failed', deliveryOutcome: 'Succeeded', nativeTargets: 1, syntheticPreviewTargets: 5, failedOrdinal: 6, childExitCode: 2,
-    presentation, fingerprint: receipt.fingerprint, replayStable: true, linked: true, resourcesPerReference: 3 };
+    selectedQueue, presentation, fingerprint: receipt.fingerprint, replayStable: true, linked: true, resourcesPerReference: 3 };
   record('automationTraceabilityHttp', proof);
   await rendered(h, { tenant, jobId, runId, flowId: flow.id, actionId: action.id, flowRunId: accepted.flowRunId,
     sourceRequestId: submitted.requestId, sourceReference: submitted.trackingId, incidentId: accepted.incidentId,

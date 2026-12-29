@@ -35,6 +35,29 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
     }
 
     [Fact]
+    public async Task Review_shows_the_delivery_time_and_blocking_reason_without_enabling_confirmation()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddSingleton<IFlowApiService>(new FakeFlowApi());
+        Services.AddSingleton<IHttpClientFactory>(new DeliveryTransport());
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        var dialogs = Render<MudDialogProvider>();
+        var page = Render<IncidentDeliveriesPage>();
+
+        await page.WaitForAssertionAsync(() => Assert.Contains("Created 08 Dec 2026 09:01:02 UTC", page.Markup));
+        await page.Find("[aria-label='Discard delivery']").ClickAsync(new MouseEventArgs());
+        await dialogs.WaitForAssertionAsync(() => Assert.Contains("Audit reason", dialogs.Markup));
+        await dialogs.Find("input").InputAsync(new ChangeEventArgs { Value = "Resolve the reviewed failure" });
+        await dialogs.FindAll("button").Single(button => button.TextContent.Trim() == "Preview").ClickAsync(new MouseEventArgs());
+        await dialogs.WaitForAssertionAsync(() =>
+        {
+            Assert.Contains("Delivery already resolved by another operator", dialogs.Markup);
+            Assert.Contains("Confirm is unavailable", dialogs.Markup);
+            Assert.True(dialogs.FindAll("button").Single(button => button.TextContent.Trim() == "Confirm").HasAttribute("disabled"));
+        });
+    }
+
+    [Fact]
     public async Task Evidence_and_blocked_route_counts_use_compact_controls()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
@@ -87,6 +110,7 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
 
     private sealed class DeliveryTransport : HttpMessageHandler, IHttpClientFactory
     {
+        private readonly IncidentDeliveryId _id = new(Guid.NewGuid(), Guid.NewGuid());
         public HttpMethod? ProbeMethod { get; private set; }
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { BaseAddress = new("https://lab.example") };
 
@@ -106,12 +130,17 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
                 return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new RatelDeskConnectionTestResult(
                     RatelDeskConnectionTestStatus.MappingValidated, "receiver-mapping-verified")) });
             }
-            var row = new IncidentDeliveryRowDto(new(Guid.NewGuid(), Guid.NewGuid()), Guid.NewGuid(), "Disk warning",
+            if (request.RequestUri.AbsolutePath.EndsWith("/preview", StringComparison.Ordinal))
+            {
+                var blocked = new IncidentDeliveryItemOutcome(_id, false, "delivery-resolved", "Delivery already resolved by another operator");
+                return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new[] { blocked }) });
+            }
+            var row = new IncidentDeliveryRowDto(_id, Guid.NewGuid(), "Disk warning",
                 Guid.NewGuid(), 1, Guid.NewGuid(), 6, 9, Guid.NewGuid(), Guid.Parse("12345678-1234-1234-1234-123456789abc"),
                 null, Guid.Parse("87654321-1234-1234-1234-123456789abc"), null, "Lab disk",
                 null, null, Guid.NewGuid(), 1, "Lab connector", 2, "receiver-ready", null, null, FlowActionStatus.Failed,
-                "connector-disabled", "Connector disabled", 0, null, DateTimeOffset.UtcNow, false, null, null, null);
-            return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new IncidentDeliveryPageDto([row], 1, 0, 20, false, false)) });
+                "connector-disabled", "Connector disabled", 0, null, new DateTimeOffset(2026, 12, 8, 9, 1, 2, TimeSpan.Zero), false, null, null, null);
+            return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new IncidentDeliveryPageDto([row], 1, 0, 20, true, false)) });
         }
     }
 }

@@ -87,20 +87,27 @@ public sealed class GatewayPresenceExtensionSupervisorTests
         Assert.Equal("Error", error.Severity);
         Assert.Contains("retry=4s", error.Message);
         Assert.DoesNotContain("sensitive", error.Message);
+        // A long outage spans multiple log intervals. Each error reports its own
+        // interval, while recovery must account for all omitted observations.
+        clock.Advance(TimeSpan.FromSeconds(31));
+        session.Diagnostics.Failed(session, "control", unknown, TimeSpan.FromSeconds(4), Publish);
+        Assert.Contains("attempt=13, retry=4s, suppressed=11", Assert.Single(live.Last().Records).Message);
+        session.Diagnostics.Failed(session, "control", unknown, TimeSpan.FromSeconds(4), Publish);
         clock.Advance(TimeSpan.FromSeconds(6));
         var next = session with { ConnectionId = Guid.NewGuid(), ConnectionEpoch = 8 };
         next.Diagnostics.Bind(next, new GatewaySessionDiagnostics("https://test.example", clock));
         session.Diagnostics.Recovered(session, "control", Publish);
         next.Diagnostics.Recovered(next, "command", Publish);
-        Assert.Single(live);
-        next.Diagnostics.Recovered(next, "control", Publish);
-        next.Diagnostics.Recovered(next, "control", Publish);
         Assert.Equal(2, live.Count);
+        next.Diagnostics.Recovered(next, "control", Publish);
+        next.Diagnostics.Recovered(next, "control", Publish);
+        Assert.Equal(3, live.Count);
         var resumed = Assert.Single(live.Last().Records);
         Assert.Equal("Information", resumed.Severity);
-        Assert.Contains("durationSeconds=6, attempts=12, suppressed=11", resumed.Message);
+        Assert.Contains("durationSeconds=37, attempts=14, suppressed=12", resumed.Message);
         var history = registry.Query(client, new(runtime, null, 50, null, null, ["Error"], ["Gateway"], "grpc-Cancelled"));
-        Assert.Equal(error, Assert.Single(history.Records));
+        Assert.Equal(2, history.Records.Count);
+        Assert.Contains(error, history.Records);
         Assert.Empty(registry.Query(new(4, session.AgentId), new(runtime, null, 50, null, null, null, null, null)).Records);
     }
 

@@ -7,7 +7,7 @@ on:
         description: Run only this optional suite (client measurements use matching hosted OS runners)
         type: choice
         required: true
-        options: [pairing, gateway, remote-support-ha, mcp-campaign, stdio-assessment, browser, vault-fixture, filesystem, execution-accounts, deployment, release-images, candidate-images, native-client, upgrade-local, upgrade-oidc, client-measurement, client-trim-windows, client-trim-macos, client-control-macos, client-pty-debug-macos, windows-mcp, windows-sensor, migrations-image, api-image, api-rid, cli-tool]
+        options: [pairing, sensor-onboarding, gateway, remote-support-ha, mcp-campaign, stdio-assessment, browser, vault-fixture, filesystem, execution-accounts, deployment, release-images, candidate-images, native-client, upgrade-local, upgrade-oidc, client-measurement, client-trim-windows, client-trim-macos, client-control-macos, client-pty-debug-macos, windows-mcp, windows-sensor, migrations-image, api-image, api-rid, cli-tool]
       source_ref:
         description: Source ref to test. Published-image and upgrade suites use release_tag. Vault, Windows sensor and Remote Support HA use the workflow ref.
         default: main
@@ -46,6 +46,10 @@ on:
         type: boolean
         default: false
         required: false
+      pairing_queues:
+        description: Exercise the traceability journey with two approved queues and a named receiver route
+        type: boolean
+        default: false
       pairing_authored:
         description: Use a published native report for the pairing suite disk occurrence and verify its v4 receipt
         type: boolean
@@ -208,7 +212,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$SUITE" in pairing|gateway|mcp-campaign|stdio-assessment|browser|deployment|release-images|native-client|upgrade-local|upgrade-oidc) ;; *) exit 2 ;; esac
+          case "$SUITE" in pairing|sensor-onboarding|gateway|mcp-campaign|stdio-assessment|browser|deployment|release-images|native-client|upgrade-local|upgrade-oidc) ;; *) exit 2 ;; esac
           source_sha="$(git rev-parse HEAD)"
           version="$(python3 tools/ci/product-version.py)"
           export NETRATEL_DOTNET_SDK_VERSION="$(dotnet --version)"
@@ -238,17 +242,38 @@ jobs:
           python3 tools/ci/measure-stdio-publish.py --source . \
             --state-root "$RUNNER_TEMP/stdio-assessment" --evidence TestResults/stdio-assessment
       - name: Restore and build selected test assembly
-        if: inputs.suite == 'pairing' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
+        if: inputs.suite == 'pairing' || inputs.suite == 'sensor-onboarding' || inputs.suite == 'gateway' || inputs.suite == 'mcp-campaign' || inputs.suite == 'browser'
         shell: bash
         run: |
           set -euo pipefail
           case "$SUITE" in
-            pairing) project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj ;;
+            pairing|sensor-onboarding) project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj ;;
             gateway|mcp-campaign) project=src/NetRatel/NetRatel.Tests/NetRatel.Tests.csproj ;;
             browser) project=src/NetRatel/NetRatel.Web.PlaywrightTests/NetRatel.Web.PlaywrightTests.csproj ;;
           esac
           dotnet restore "$project"
           dotnet build "$project" --configuration Release --no-restore
+      - name: Verify reviewed Sensor targets and scheduled measurements against disposable endpoints
+        if: inputs.suite == 'sensor-onboarding'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/ci/prepare-fast-test-containers.sh
+          # Only the disposable runner's test group needs Linux datagram echo sockets.
+          # The synthetic resolver binds UDP 53. Keep the test under the runner UID.
+          gid="$(id -g)"
+          original_range="$(sysctl -n net.ipv4.ping_group_range)"
+          trap 'sudo sysctl -q -w "net.ipv4.ping_group_range=$original_range"' EXIT
+          sudo sysctl -q -w "net.ipv4.ping_group_range=$gid $gid"
+          sudo setpriv --reuid="$(id -u)" --regid="$gid" --init-groups \
+            --inh-caps=+net_bind_service --ambient-caps=+net_bind_service \
+            env HOME="$HOME" PATH="$PATH" DOTNET_ROOT="$DOTNET_ROOT" \
+            dotnet test --project src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj \
+            --configuration Release --no-build --no-restore --max-parallel-test-modules 1 \
+            --filter-method SensorOnboardingProtocolTests.Tenant_operator_can_reuse_reviewed_endpoint_and_read_a_scheduled_measurement \
+            --minimum-expected-tests 4 --results-directory TestResults/sensor-onboarding \
+            --report-trx --report-trx-filename scheduled.trx
+          python3 tools/ci/verify-mtp-trx.py TestResults/sensor-onboarding/scheduled.trx --expected-executed 4
       - name: Install isolated Chromium trust store tooling
         if: inputs.suite == 'pairing'
         run: |
@@ -263,7 +288,8 @@ jobs:
           NETRATEL_PAIRING_RUNTIME_ROOT: ${{ runner.temp }}/pairing-${{ github.run_id }}-${{ github.run_attempt }}
           PAIRING_BROWSER_WITH_DEPS: '1'
           PAIRING_AUTHORED_REPORTS: ${{ inputs.pairing_authored && '1' || '0' }}
-          PAIRING_AUTOMATION_TRACEABILITY: ${{ inputs.pairing_traceability && '1' || '0' }}
+          PAIRING_AUTOMATION_TRACEABILITY: ${{ (inputs.pairing_traceability || inputs.pairing_queues) && '1' || '0' }}
+          PAIRING_NAMED_QUEUES: ${{ inputs.pairing_queues && '1' || '0' }}
           PAIRING_REQUIRE_CLEAN_SOURCE: '1'
         shell: bash
         run: |
