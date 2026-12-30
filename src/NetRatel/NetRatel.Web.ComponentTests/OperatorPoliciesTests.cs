@@ -52,6 +52,25 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
     }
 
     [Fact]
+    public void Revoked_child_link_inspects_the_exact_historical_version_without_enabling_edits()
+    {
+        var api = new PolicyApi();
+        var child = api.Policy with
+        {
+            PolicyId = Guid.NewGuid(), ParentPolicyId = api.Policy.PolicyId, Version = 4,
+            LifecycleState = McpOperatorPolicyLifecycleState.Revoked
+        };
+        api.ExtraPolicies = [child];
+        var page = RenderPage(api,
+            $"/admin/operator-policies?policyId={child.PolicyId:D}&policyTenant=42&policyEnvironment=Production&policyVersion=4");
+        page.WaitForAssertion(() => _dialogs.Find("[data-testid='selected-policy']").TextContent.Should().Contain(child.PolicyId.ToString()));
+        foreach (var action in new[] { "edit", "disable", "revoke" })
+            _dialogs.Find($"[data-testid='policy-{action}']").HasAttribute("disabled").Should().BeTrue();
+        api.Previewed.Should().BeEmpty();
+        api.Confirmed.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Empty_restricted_client_scope_does_not_become_tenant_wide()
     {
         var editor = OperatorPolicyDraftEditor.From(new PolicyApi().Policy);
