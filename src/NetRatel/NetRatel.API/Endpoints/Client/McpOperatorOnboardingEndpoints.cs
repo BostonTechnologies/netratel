@@ -24,8 +24,9 @@ public static class McpOperatorOnboardingEndpoints
     private const int MaximumPageSize = 100;
     private const int MaximumCollateralDownloadBytes = 64 * 1024;
     private const string ProductionMarkerPrefix = "mcp-operator-onboarding:prod:";
-    private const string LinuxMarker = ProductionMarkerPrefix + "linux-x64";
-    private const string WindowsMarker = ProductionMarkerPrefix + "win-x64";
+    private const string LinuxMarker = ProductionMarkerPrefix + OnboardingRuntime.Linux;
+    private const string AlpineMarker = ProductionMarkerPrefix + OnboardingRuntime.Alpine;
+    private const string WindowsMarker = ProductionMarkerPrefix + OnboardingRuntime.Windows;
 
     public static IEndpointRouteBuilder MapMcpOperatorOnboardingEndpoints(this IEndpointRouteBuilder app)
     {
@@ -46,7 +47,7 @@ public static class McpOperatorOnboardingEndpoints
     private static async Task<IResult> CollateralAsync(int tenantId, string runtime, HttpContext http, IHostEnvironment environment,
         IMcpOperatorAuthorization authorization, IClientArtifactsService artifacts, CancellationToken cancellationToken)
     {
-        if (!IsRuntime(runtime)) return Results.BadRequest(new { code = "onboarding_runtime_invalid" });
+        if (!OnboardingRuntime.IsSupported(runtime)) return Results.BadRequest(new { code = "onboarding_runtime_invalid" });
         var admitted = await TryContextAsync("collateral", tenantId, http, environment, authorization, cancellationToken).ConfigureAwait(false);
         if (admitted.Failure is { } failure) return failure;
         var context = admitted.Context!;
@@ -72,7 +73,7 @@ public static class McpOperatorOnboardingEndpoints
             var take = limit ?? 25;
             var now = DateTimeOffset.UtcNow;
             var codes = db.EnrollmentCodes.AsNoTracking()
-                .Where(code => code.TenantId == tenantId && (code.Notes == LinuxMarker || code.Notes == WindowsMarker));
+                .Where(code => code.TenantId == tenantId && (code.Notes == LinuxMarker || code.Notes == AlpineMarker || code.Notes == WindowsMarker));
             codes = status switch
             {
                 "active" => codes.Where(code => code.RevokedAtUtc == null && code.ValidFromUtc <= now && code.ValidToUtc > now && (!code.MaxUses.HasValue || code.Uses < code.MaxUses.Value)),
@@ -150,7 +151,7 @@ public static class McpOperatorOnboardingEndpoints
     private static async Task<IResult> DownloadCollateralAsync(int tenantId, string runtime, HttpContext http, IHostEnvironment environment,
         IMcpOperatorAuthorization authorization, IClientArtifactsService artifacts, CancellationToken cancellationToken)
     {
-        if (!IsRuntime(runtime)) return Results.BadRequest(new { code = "onboarding_runtime_invalid" });
+        if (!OnboardingRuntime.IsSupported(runtime)) return Results.BadRequest(new { code = "onboarding_runtime_invalid" });
         var admitted = await TryContextAsync("collateral_download", tenantId, http, environment, authorization, cancellationToken).ConfigureAwait(false);
         if (admitted.Failure is { } failure) return failure;
         var context = admitted.Context!;
@@ -271,17 +272,16 @@ public static class McpOperatorOnboardingEndpoints
     private static async Task<McpOperatorEnrollmentMetadata?> GetMetadataAsync(OrchestratorDbContext db, int tenantId, Guid enrollmentCodeId, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
-        return await db.EnrollmentCodes.AsNoTracking().Where(code => code.Id == enrollmentCodeId && code.TenantId == tenantId && (code.Notes == LinuxMarker || code.Notes == WindowsMarker))
+        return await db.EnrollmentCodes.AsNoTracking().Where(code => code.Id == enrollmentCodeId && code.TenantId == tenantId && (code.Notes == LinuxMarker || code.Notes == AlpineMarker || code.Notes == WindowsMarker))
             .Select(code => ToMetadata(code, now)).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static McpOperatorEnrollmentMetadata ToMetadata(EnrollmentCode code, DateTimeOffset now) => new(code.Id, code.TenantId, RuntimeFromMarker(code.Notes!), code.CreatedAtUtc, code.ValidFromUtc, code.ValidToUtc,
         code.MaxUses ?? 1, code.Uses, code.RevokedAtUtc, code.RevokedBy, code.RevokedAtUtc is null && code.ValidFromUtc <= now && code.ValidToUtc > now && (!code.MaxUses.HasValue || code.Uses < code.MaxUses.Value));
     private static McpOperatorOnboardingCollateral ToCollateral(ClientArtifactSummaryDto artifact) => new(artifact.Rid, artifact.Version, artifact.FileName, artifact.Size, artifact.Sha256, artifact.UploadedAt);
-    private static bool IsCreateValid(McpOperatorEnrollmentCreateRequest request, McpOperatorConstraints? constraints) => IsRuntime(request.Runtime) && request.ValidForMinutes is >= EnrollmentCodeLimits.MinimumValidityMinutes and <= EnrollmentCodeLimits.MaximumValidityMinutes && request.MaxUses is >= 1 &&
+    private static bool IsCreateValid(McpOperatorEnrollmentCreateRequest request, McpOperatorConstraints? constraints) => OnboardingRuntime.IsSupported(request.Runtime) && request.ValidForMinutes is >= EnrollmentCodeLimits.MinimumValidityMinutes and <= EnrollmentCodeLimits.MaximumValidityMinutes && request.MaxUses is >= 1 &&
         (constraints?.MaxOnboardingCodeLifetimeSeconds is not { } maximumLifetime || request.ValidForMinutes.Value * 60 <= maximumLifetime) &&
         (constraints?.MaxOnboardingCodeUses is not { } maximumUses || request.MaxUses.Value <= maximumUses);
-    private static bool IsRuntime(string? runtime) => runtime is "linux-x64" or "win-x64";
     private static bool IsStatus(string? status) => status is null or "active" or "expired" or "revoked" or "all";
     private static string ProductionMarker(string runtime) => ProductionMarkerPrefix + runtime;
     private static string RuntimeFromMarker(string marker) => marker[ProductionMarkerPrefix.Length..];

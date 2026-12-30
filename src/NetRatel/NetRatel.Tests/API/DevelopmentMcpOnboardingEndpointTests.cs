@@ -26,15 +26,17 @@ namespace NetRatel.Tests.API;
 
 public sealed class DevelopmentMcpOnboardingEndpointTests
 {
-    [Fact]
-    public async Task OnboardingWorkflow_IsTargetOwned_AndOnlyCreationReturnsTheRawCode()
+    [Theory]
+    [InlineData("linux-x64")]
+    [InlineData("linux-musl-x64")]
+    public async Task OnboardingWorkflow_IsTargetOwned_AndOnlyCreationReturnsTheRawCode(string runtime)
     {
         var agentId = Guid.NewGuid();
         using var app = await BuildAppAsync(agentId);
         var client = AuthorizedClient(app);
         var root = $"/api/v2/development/mcp/agents/3/{agentId:D}/onboarding";
 
-        var collateral = await client.GetFromJsonAsync<DevelopmentMcpOnboardingCollateralDto>($"{root}/collateral/linux-x64");
+        var collateral = await client.GetFromJsonAsync<DevelopmentMcpOnboardingCollateralDto>($"{root}/collateral/{runtime}");
         var create = await client.PostAsJsonAsync($"{root}/enrollment-codes", new CreateDevelopmentMcpEnrollmentCodeRequest(5, "MCP-QA-onboarding-001"));
         var created = await create.Content.ReadFromJsonAsync<DevelopmentMcpCreatedEnrollmentCodeDto>();
         var metadata = await client.GetAsync($"{root}/enrollment-codes/{created!.EnrollmentCodeId:D}");
@@ -42,7 +44,7 @@ public sealed class DevelopmentMcpOnboardingEndpointTests
         var revoked = await client.PostAsync($"{root}/enrollment-codes/{created.EnrollmentCodeId:D}/revoke", null);
         var revokedMetadata = await revoked.Content.ReadFromJsonAsync<DevelopmentMcpEnrollmentMetadataDto>();
 
-        collateral!.Runtime.Should().Be("linux-x64");
+        collateral!.Runtime.Should().Be(runtime);
         collateral.Version.Should().Be("1.2.3-test");
         create.StatusCode.Should().Be(HttpStatusCode.Created);
         created.EnrollmentCode.Should().NotBeNullOrWhiteSpace();

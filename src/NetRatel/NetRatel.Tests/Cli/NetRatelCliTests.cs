@@ -832,14 +832,16 @@ public sealed partial class NetRatelCliTests
             ["collateral", "download", "list", "get", "preview-create", "create", "preview-revoke", "revoke"]);
     }
 
-    [Fact]
-    public async Task OnboardingV2ConfirmCreate_Uses_TenantOnly_Production_Endpoint()
+    [Theory]
+    [InlineData("linux-x64")]
+    [InlineData("linux-musl-x64")]
+    public async Task OnboardingV2ConfirmCreate_Uses_TenantOnly_Production_Endpoint(string runtime)
     {
         string? posted = null;
         var code = await RunCliAsync([
             "onboarding-v2", "create",
             "--tenant-id", "7",
-            "--runtime", "linux-x64",
+            "--runtime", runtime,
             "--valid-for-minutes", "5",
             "--max-uses", "1",
             "--plan-token", "1niCnzRgqsyDqbqxq4hoYMfGMrmadawRXxEewjFSTko",
@@ -858,7 +860,7 @@ public sealed partial class NetRatelCliTests
 
         code.Should().Be(CliExitCodes.Success);
         using var body = JsonDocument.Parse(posted!);
-        body.RootElement.GetProperty("runtime").GetString().Should().Be("linux-x64");
+        body.RootElement.GetProperty("runtime").GetString().Should().Be(runtime);
         body.RootElement.GetProperty("maxUses").GetInt32().Should().Be(1);
         body.RootElement.TryGetProperty("agentId", out _).Should().BeFalse();
     }

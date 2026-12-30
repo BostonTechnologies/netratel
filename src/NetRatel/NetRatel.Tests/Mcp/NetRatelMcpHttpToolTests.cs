@@ -2126,8 +2126,10 @@ public sealed class NetRatelMcpHttpToolTests
         client.Mutations.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task Production_onboarding_uses_tenant_scoped_policy_bound_routes_and_preview_credentials()
+    [Theory]
+    [InlineData("linux-x64")]
+    [InlineData("linux-musl-x64")]
+    public async Task Production_onboarding_uses_tenant_scoped_policy_bound_routes_and_preview_credentials(string runtime)
     {
         var client = new RecordingApiClient(data: new JsonObject { ["result"] = "ok" });
         var host = new NetRatelMcpHostContext(
@@ -2138,7 +2140,7 @@ public sealed class NetRatelMcpHttpToolTests
         var enrollmentCodeId = Guid.Parse("10d5f8a2-4d9b-41e8-8a16-b0b7f230a525");
         const string planToken = "1niCnzRgqsyDqbqxq4hoYMfGMrmadawRXxEewjFSTko";
         const string idempotencyKey = "M79he2GLdw5Xti4pOm8Dvo2MyYp8TtxFCIWfdceS3m0";
-        var create = new JsonObject { ["tenantId"] = 7, ["runtime"] = "linux-x64", ["validForMinutes"] = 5, ["maxUses"] = 1 };
+        var create = new JsonObject { ["tenantId"] = 7, ["runtime"] = runtime, ["validForMinutes"] = 5, ["maxUses"] = 1 };
         var confirmedCreate = create.DeepClone().AsObject();
         confirmedCreate["planToken"] = planToken;
         confirmedCreate["idempotencyKey"] = idempotencyKey;
@@ -2147,15 +2149,15 @@ public sealed class NetRatelMcpHttpToolTests
         confirmedRevoke["planToken"] = planToken;
         confirmedRevoke["idempotencyKey"] = idempotencyKey;
 
-        var collateral = await tools.netratel_onboarding("collateral", Request(new JsonObject { ["tenantId"] = 7, ["runtime"] = "linux-x64" }));
-        var download = await tools.netratel_onboarding("collateral_download", Request(new JsonObject { ["tenantId"] = 7, ["runtime"] = "linux-x64" }));
+        var collateral = await tools.netratel_onboarding("collateral", Request(new JsonObject { ["tenantId"] = 7, ["runtime"] = runtime }));
+        var download = await tools.netratel_onboarding("collateral_download", Request(new JsonObject { ["tenantId"] = 7, ["runtime"] = runtime }));
         var metadata = await tools.netratel_onboarding("get_enrollment", Request(revoke));
         var list = await tools.netratel_onboarding("list_enrollments", Request(new JsonObject { ["tenantId"] = 7, ["status"] = "active", ["cursor"] = 123L, ["limit"] = 25 }));
         var createPreview = await tools.netratel_onboarding("create_enrollment", Request(create));
         var createConfirm = await tools.netratel_onboarding("create_enrollment", Request(confirmedCreate), confirm: true);
         var revokePreview = await tools.netratel_onboarding("revoke_enrollment", Request(revoke));
         var revokeConfirm = await tools.netratel_onboarding("revoke_enrollment", Request(confirmedRevoke), confirm: true);
-        var targetBound = await tools.netratel_onboarding("collateral", Request(new JsonObject { ["tenantId"] = 7, ["agentId"] = Guid.NewGuid().ToString("D"), ["runtime"] = "linux-x64" }));
+        var targetBound = await tools.netratel_onboarding("collateral", Request(new JsonObject { ["tenantId"] = 7, ["agentId"] = Guid.NewGuid().ToString("D"), ["runtime"] = runtime }));
 
         collateral.Success.Should().BeTrue();
         download.Success.Should().BeTrue();
@@ -2167,13 +2169,13 @@ public sealed class NetRatelMcpHttpToolTests
         revokeConfirm.Success.Should().BeTrue();
         targetBound.Status.Should().Be("invalid_request");
         client.Paths.Should().Equal(
-            "/api/v2/mcp/operator/tenants/7/onboarding/collateral/linux-x64",
-            "/api/v2/mcp/operator/tenants/7/onboarding/collateral/linux-x64/download",
+            $"/api/v2/mcp/operator/tenants/7/onboarding/collateral/{runtime}",
+            $"/api/v2/mcp/operator/tenants/7/onboarding/collateral/{runtime}/download",
             "/api/v2/mcp/operator/tenants/7/onboarding/enrollments/10d5f8a2-4d9b-41e8-8a16-b0b7f230a525",
             "/api/v2/mcp/operator/tenants/7/onboarding/enrollments?status=active&cursor=123&limit=25");
         client.Mutations.Select(mutation => (mutation.Method, mutation.Path, Body: mutation.Body?.ToJsonString())).Should().Equal(
-            (HttpMethod.Post, "/api/v2/mcp/operator/tenants/7/onboarding/preview/create-enrollment", "{\"runtime\":\"linux-x64\",\"validForMinutes\":5,\"maxUses\":1}"),
-            (HttpMethod.Post, "/api/v2/mcp/operator/tenants/7/onboarding/confirm/create-enrollment", "{\"runtime\":\"linux-x64\",\"validForMinutes\":5,\"maxUses\":1,\"planToken\":\"1niCnzRgqsyDqbqxq4hoYMfGMrmadawRXxEewjFSTko\",\"idempotencyKey\":\"M79he2GLdw5Xti4pOm8Dvo2MyYp8TtxFCIWfdceS3m0\"}"),
+            (HttpMethod.Post, "/api/v2/mcp/operator/tenants/7/onboarding/preview/create-enrollment", "{\"runtime\":\"" + runtime + "\",\"validForMinutes\":5,\"maxUses\":1}"),
+            (HttpMethod.Post, "/api/v2/mcp/operator/tenants/7/onboarding/confirm/create-enrollment", "{\"runtime\":\"" + runtime + "\",\"validForMinutes\":5,\"maxUses\":1,\"planToken\":\"1niCnzRgqsyDqbqxq4hoYMfGMrmadawRXxEewjFSTko\",\"idempotencyKey\":\"M79he2GLdw5Xti4pOm8Dvo2MyYp8TtxFCIWfdceS3m0\"}"),
             (HttpMethod.Post, "/api/v2/mcp/operator/tenants/7/onboarding/preview/revoke-enrollment", "{\"enrollmentCodeId\":\"10d5f8a2-4d9b-41e8-8a16-b0b7f230a525\"}"),
             (HttpMethod.Post, "/api/v2/mcp/operator/tenants/7/onboarding/confirm/revoke-enrollment", "{\"enrollmentCodeId\":\"10d5f8a2-4d9b-41e8-8a16-b0b7f230a525\",\"planToken\":\"1niCnzRgqsyDqbqxq4hoYMfGMrmadawRXxEewjFSTko\",\"idempotencyKey\":\"M79he2GLdw5Xti4pOm8Dvo2MyYp8TtxFCIWfdceS3m0\"}"));
     }
