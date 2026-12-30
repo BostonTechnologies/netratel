@@ -36,6 +36,37 @@ public sealed class AgentJobGatewayClientTests
     }
 
     [Fact]
+    public void Unsupported_account_dispatch_stops_before_job_registration()
+    {
+        var now = DateTimeOffset.Parse("2026-11-28T17:00:00Z");
+        var clock = new JobClock(now);
+        using var writer = NewWriter(clock);
+        using var manager = new ClientTaskManager(writer.PublishTaskStatusAsync, _ => { });
+        var client = new AgentJobGatewayClient(new(), _ => { });
+        var step = Dispatch(now);
+        step.TaskType = TaskKinds.ExecShellCommand;
+        var credential = new RunAsCredential
+        {
+            ProfileId = Guid.NewGuid().ToString("D"),
+            Mode = RunAsCredential.Types.Mode.UnixPrivilegedLocal,
+            Username = "fixture"
+        };
+        var envelope = new ProtectedJobStepDispatch
+        {
+            Step = step, Credential = credential, ExpiresAtUtc = Timestamp.FromDateTimeOffset(now.AddMinutes(1))
+        };
+
+        Assert.True(NetRatel.Client.Service.Shells.NativeExecutionAccounts.IsValid(credential));
+        var error = Assert.Throws<RpcException>(() => client.HandleProtectedDispatch(
+            envelope, manager, writer, new HashSet<string>(), clock, now, 0, TestContext.Current.CancellationToken));
+
+        Assert.Equal(StatusCode.FailedPrecondition, error.StatusCode);
+        Assert.Null(envelope.Credential);
+        Assert.Empty(credential.Username);
+        Assert.True(writer.TryRegisterDispatch(step));
+    }
+
+    [Fact]
     public async Task ExpiredProtectedDispatchReportsTerminalFailureAndKeepsTheGatewayUsable()
     {
         var now = DateTimeOffset.Parse("2026-11-28T17:00:00Z");
