@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http.Json;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -222,6 +224,8 @@ public sealed partial class ReviewedMcpAccessProtocolTests
                 definition = await SensorCallAsync<SensorDefinition>(mcp, "update",
                     new { tenantId = tenant, sensorId = definition.SensorId, data = change }, ct);
             }
+            if (directStdio)
+                await VerifySensorReadbackAsync(api, bearer, definition, ct);
             await successor.StartAsync(ct);
             Assert.Equal(replacement, Assert.Single(definition.Settings.Conditions).PublishedFlowVersionId);
             Assert.Equal(original.Execution, (await store.GetBindingsAsync(tenant, definition.SensorId, ct)).Execution);
@@ -274,6 +278,56 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         Assert.True(await SensorCallAsync<bool>(mcp, "run", Revision(resumed), ct));
         var paused = await SensorCallAsync<SensorDefinition>(mcp, "pause", Revision(resumed), ct);
         Assert.False(paused.Settings.Enabled);
+    }
+
+    // Use the exact revision returned by the native stdio write. Each process opens
+    // a new connection so cached discovery or an earlier page cannot satisfy this check.
+    private static async Task VerifySensorReadbackAsync(WebApplication api, string credential, SensorDefinition expected, CancellationToken ct)
+    {
+        var address = api.Urls.Single();
+        var request = new { tenantId = expected.TenantId, sensorId = expected.SensorId };
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+        http.DefaultRequestHeaders.Authorization = new("Bearer", credential);
+        using var response = await http.PostAsJsonAsync("/api/v2/mcp/operator/application/netratel_sensors/get",
+            new { request, confirm = false }, ct);
+        response.EnsureSuccessStatusCode();
+        var rest = await response.Content.ReadFromJsonAsync<SensorDefinition>(ManagedOperationCatalog.JsonOptions, ct);
+        Assert.NotNull(rest);
+
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            ArgumentList =
+            {
+                typeof(NetRatelCli).Assembly.Location, "--api-base-url", address,
+                "sensors", "get", "--tenant-id", expected.TenantId.ToString(CultureInfo.InvariantCulture),
+                "--sensor-id", expected.SensorId.ToString("D")
+            }
+        };
+        start.Environment.Clear();
+        foreach (var pair in StdioClientTransportOptions.GetDefaultEnvironmentVariables())
+            start.Environment[pair.Key] = pair.Value;
+        start.Environment[CliConfig.IntegrationCredentialEnvironmentVariable] = credential;
+        using var cli = Process.Start(start) ?? throw new InvalidOperationException("CLI did not start.");
+        var output = cli.StandardOutput.ReadToEndAsync(ct);
+        var errors = cli.StandardError.ReadToEndAsync(ct);
+        try { await cli.WaitForExitAsync(ct); }
+        finally { if (!cli.HasExited) cli.Kill(entireProcessTree: true); }
+        await errors;
+        Assert.Equal(0, cli.ExitCode);
+        var actual = JsonSerializer.Deserialize<SensorDefinition>(await output, ManagedOperationCatalog.JsonOptions);
+        Assert.NotNull(actual);
+
+        await using var reconnected = await ConnectStdioApiAsync(api, credential, ct);
+        var stored = await SensorCallAsync<SensorDefinition>(reconnected, "get", request, ct);
+        foreach (var item in new[] { rest, actual, stored })
+        {
+            Assert.Equal(expected.TenantId, item.TenantId);
+            Assert.Equal(expected.SensorId, item.SensorId);
+            Assert.Equal(expected.Revision, item.Revision);
+            Assert.Equal(JsonSerializer.Serialize(expected.Settings, SensorRequestJson),
+                JsonSerializer.Serialize(item.Settings, SensorRequestJson));
+        }
     }
 
     private static Task<McpClient> ConnectStdioApiAsync(WebApplication api, string credential, CancellationToken ct)
