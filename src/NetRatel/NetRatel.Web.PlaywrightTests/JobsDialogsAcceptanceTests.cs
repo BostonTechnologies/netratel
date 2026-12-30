@@ -126,7 +126,7 @@ public sealed class JobsDialogsAcceptanceTests(ClientsManagementBrowserFixture b
         await parent.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Run Nightly backup", Exact = true }).ClickAsync();
         var run = page.GetByRole(AriaRole.Dialog).Last;
-        await Assertions.Expect(run.GetByText("902 · Latest at execution", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(run.GetByText("Canary job secret · 902 · Latest at execution", new() { Exact = true })).ToBeVisibleAsync();
         await WaitForDialogAnimationAsync(run);
         var bounds = await run.BoundingBoxAsync();
         Assert.NotNull(bounds);
@@ -137,6 +137,8 @@ public sealed class JobsDialogsAcceptanceTests(ClientsManagementBrowserFixture b
         await Assertions.Expect(run.GetByRole(AriaRole.Button, new() { Name = "Start Run", Exact = true })).ToBeInViewportAsync(new() { Ratio = 1 });
         await page.SetViewportSizeAsync(390, 844);
         await PickAsync("Choose secret for Token");
+        await Assertions.Expect(page.GetByRole(AriaRole.Dialog)).ToHaveCountAsync(1);
+        await Assertions.Expect(run.GetByText("Canary job secret · 902 · Latest at execution", new() { Exact = true })).ToBeVisibleAsync();
         await run.GetByRole(AriaRole.Button, new() { Name = "Start Run", Exact = true }).ClickAsync();
         var submitted = await accepted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         var input = Assert.Single(submitted.ProviderInputs!);

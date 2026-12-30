@@ -85,7 +85,8 @@ public sealed class TenantSecretVaultBrowserTests(ClientsManagementBrowserFixtur
             var referenceDialog = page.GetByRole(AriaRole.Dialog).Last;
             await referenceDialog.GetByRole(AriaRole.Button, new() { Name = "Use reference", Exact = true }).PressAsync("Enter");
             await Assertions.Expect(page.GetByRole(AriaRole.Dialog)).ToHaveCountAsync(2);
-            await Assertions.Expect(profile.GetByText("22 · Latest at execution", new() { Exact = true })).ToBeVisibleAsync();
+            var caption = $"{VaultFixtureFactory.LongSecret} · 22 · Latest at execution";
+            await Assertions.Expect(profile.GetByText(caption, new() { Exact = true })).ToBeVisibleAsync();
             await profile.GetByLabel("Display name", new() { Exact = true }).FillAsync("Test Windows credential");
             await profile.GetByLabel("Public username", new() { Exact = true }).FillAsync("test-operator");
             var nodes = profile.GetByTestId("job-node-picker");
@@ -107,6 +108,13 @@ public sealed class TenantSecretVaultBrowserTests(ClientsManagementBrowserFixtur
             await saveProfile.PressAsync("Enter");
             await Assertions.Expect(page.GetByRole(AriaRole.Dialog)).ToHaveCountAsync(1);
             await Assertions.Expect(tenant.GetByText("Test Windows credential", new() { Exact = true })).ToBeVisibleAsync();
+            await tenant.GetByRole(AriaRole.Button, new() { Name = "Edit credential profile", Exact = true }).PressAsync("Enter");
+            var retained = profile.GetByText(caption, new() { Exact = true });
+            await Assertions.Expect(retained).ToBeVisibleAsync();
+            await AssertFitsAsync(page, retained, width);
+            await page.ScreenshotAsync(new() { Path = Path.Combine(screenshots, $"retained-reference-{width}-{theme}.png") });
+            await profile.GetByRole(AriaRole.Button, new() { Name = "Cancel", Exact = true }).PressAsync("Enter");
+            await Assertions.Expect(page.GetByRole(AriaRole.Dialog)).ToHaveCountAsync(1);
             Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
         }
     }
@@ -182,6 +190,7 @@ public sealed class TenantSecretVaultBrowserTests(ClientsManagementBrowserFixtur
             {
                 var saved = (await request.Content!.ReadFromJsonAsync<SaveCredentialProfileRequest>(ct))!;
                 Assert.Null(saved.Scope.AccountId);
+                Assert.Equal("22", saved.PasswordReference?.Locator);
                 Assert.Equal(Nodes.Where(node => node.OperatingSystem == "Windows").Select(node => node.AgentId).Order(),
                     saved.Scope.AgentIds.Order());
                 return fixture._profile = new(Guid.NewGuid(), saved.DisplayName, 1, 1, saved.Mode, saved.PublicUsername,
