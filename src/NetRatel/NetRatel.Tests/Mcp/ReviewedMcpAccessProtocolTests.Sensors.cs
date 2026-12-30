@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Globalization;
-using System.Net.Http.Json;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -15,6 +13,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Client;
+using NetRatel.API.Endpoints.Monitoring;
+using NetRatel.API.Security.Integration;
 using NetRatel.API.Services.Jobs;
 using NetRatel.API.Services.Monitoring;
 using NetRatel.API.Services.Sensors;
@@ -85,7 +85,16 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             services.AddScoped<IMonitoringPublishedFlowProvider, PublishedMonitoringFlowProvider>();
             services.AddScoped<IFlowExecutionAuthorityVerifier, FlowCurrentAuthorityVerifier>();
             services.AddSingleton<IFlowConnectorCatalog>(new SensorConnectorCatalog(tenant));
-        }, directStdio);
+            if (directStdio)
+            {
+                services.AddAuthentication().AddPolicyScheme("Bearer", null,
+                    options => options.ForwardDefault = IntegrationCredentialAuthenticationHandler.SchemeName);
+                services.AddAuthorization(SensorEndpoints.AddSensorPolicies);
+            }
+        }, directStdio, app =>
+        {
+            if (directStdio) app.MapSensorEndpoints();
+        });
         await using var scope = api.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var identity = services.GetRequiredService<NetRatelIdentityDbContext>();
@@ -93,6 +102,7 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         await db.Database.MigrateAsync(ct);
         await identity.Database.MigrateAsync(ct);
         db.Tenants.Add(new Tenant { Id = tenant, Name = "Synthetic monitoring" });
+        db.Tenants.Add(new Tenant { Id = tenant + 1, Name = "Unassigned monitoring" });
         await db.SaveChangesAsync(ct);
         var (principal, _) = await SeedCredentialOwnerAsync(services, identity, groupPolicy, ct);
         var owner = principal.FindFirstValue("netratel_principal_id")!;
@@ -219,10 +229,16 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             using (var http = gateway is null ? null : CredentialTransport(gateway.Application, bearer, out _))
             await using (var mcp = http is null ? await ConnectStdioApiAsync(api, bearer, ct) : await ConnectAsync(http, ct))
             {
+                var denied = await OperationAsync(mcp, "netratel_sensors", "get",
+                    new { tenantId = tenant + 1, sensorId = definition.SensorId }, ct);
+                Assert.False(denied.GetProperty("success").GetBoolean());
                 var change = new SensorWrite(definition.Revision, definition.Settings with
                     { Conditions = [definition.Settings.Conditions.Single() with { PublishedFlowVersionId = replacement }] });
                 definition = await SensorCallAsync<SensorDefinition>(mcp, "update",
                     new { tenantId = tenant, sensorId = definition.SensorId, data = change }, ct);
+                var stored = await SensorCallAsync<SensorDefinition>(mcp, "get",
+                    new { tenantId = tenant, sensorId = definition.SensorId }, ct);
+                AssertSameSensor(definition, stored);
             }
             if (directStdio)
                 await VerifySensorReadbackAsync(api, bearer, definition, ct);
@@ -278,56 +294,6 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         Assert.True(await SensorCallAsync<bool>(mcp, "run", Revision(resumed), ct));
         var paused = await SensorCallAsync<SensorDefinition>(mcp, "pause", Revision(resumed), ct);
         Assert.False(paused.Settings.Enabled);
-    }
-
-    // Use the exact revision returned by the native stdio write. Each process opens
-    // a new connection so cached discovery or an earlier page cannot satisfy this check.
-    private static async Task VerifySensorReadbackAsync(WebApplication api, string credential, SensorDefinition expected, CancellationToken ct)
-    {
-        var address = api.Urls.Single();
-        var request = new { tenantId = expected.TenantId, sensorId = expected.SensorId };
-        using var http = new HttpClient { BaseAddress = new Uri(address) };
-        http.DefaultRequestHeaders.Authorization = new("Bearer", credential);
-        using var response = await http.PostAsJsonAsync("/api/v2/mcp/operator/application/netratel_sensors/get",
-            new { request, confirm = false }, ct);
-        response.EnsureSuccessStatusCode();
-        var rest = await response.Content.ReadFromJsonAsync<SensorDefinition>(ManagedOperationCatalog.JsonOptions, ct);
-        Assert.NotNull(rest);
-
-        var start = new ProcessStartInfo("dotnet")
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            ArgumentList =
-            {
-                typeof(NetRatelCli).Assembly.Location, "--api-base-url", address,
-                "sensors", "get", "--tenant-id", expected.TenantId.ToString(CultureInfo.InvariantCulture),
-                "--sensor-id", expected.SensorId.ToString("D")
-            }
-        };
-        start.Environment.Clear();
-        foreach (var pair in StdioClientTransportOptions.GetDefaultEnvironmentVariables())
-            start.Environment[pair.Key] = pair.Value;
-        start.Environment[CliConfig.IntegrationCredentialEnvironmentVariable] = credential;
-        using var cli = Process.Start(start) ?? throw new InvalidOperationException("CLI did not start.");
-        var output = cli.StandardOutput.ReadToEndAsync(ct);
-        var errors = cli.StandardError.ReadToEndAsync(ct);
-        try { await cli.WaitForExitAsync(ct); }
-        finally { if (!cli.HasExited) cli.Kill(entireProcessTree: true); }
-        await errors;
-        Assert.Equal(0, cli.ExitCode);
-        var actual = JsonSerializer.Deserialize<SensorDefinition>(await output, ManagedOperationCatalog.JsonOptions);
-        Assert.NotNull(actual);
-
-        await using var reconnected = await ConnectStdioApiAsync(api, credential, ct);
-        var stored = await SensorCallAsync<SensorDefinition>(reconnected, "get", request, ct);
-        foreach (var item in new[] { rest, actual, stored })
-        {
-            Assert.Equal(expected.TenantId, item.TenantId);
-            Assert.Equal(expected.SensorId, item.SensorId);
-            Assert.Equal(expected.Revision, item.Revision);
-            Assert.Equal(JsonSerializer.Serialize(expected.Settings, SensorRequestJson),
-                JsonSerializer.Serialize(item.Settings, SensorRequestJson));
-        }
     }
 
     private static Task<McpClient> ConnectStdioApiAsync(WebApplication api, string credential, CancellationToken ct)
