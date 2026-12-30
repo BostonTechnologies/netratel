@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using VeloxDev.WorkflowSystem.AttachedBehaviors;
 
@@ -6,6 +7,8 @@ namespace NetRatel.Web.Components.Pages.Flows;
 /// <summary>Keep the installed native surface's JS initialization alive until its teardown can safely run.</summary>
 public sealed class FlowSurfaceBehavior : WorkflowSurfaceBehavior, IAsyncDisposable
 {
+    [Inject] private ILogger<FlowSurfaceBehavior> Logger { get; set; } = default!;
+
     private Task _render = Task.CompletedTask;
     private bool _disposing;
 
@@ -20,7 +23,7 @@ public sealed class FlowSurfaceBehavior : WorkflowSurfaceBehavior, IAsyncDisposa
         try { await base.OnAfterRenderAsync(firstRender); }
         catch (Exception error) when (_disposing && IsInterruptedInterop(error))
         {
-            // Closing a tab can interrupt an import that teardown is waiting for.
+            Logger.LogDebug(error, "Flow surface initialization interrupted while closing the editor.");
         }
     }
 
@@ -34,7 +37,7 @@ public sealed class FlowSurfaceBehavior : WorkflowSurfaceBehavior, IAsyncDisposa
         }
         catch (Exception error) when (IsInterruptedInterop(error))
         {
-            // The browser may have gone away just before teardown began.
+            Logger.LogDebug(error, "Flow surface browser interop ended during disposal.");
         }
     }
 
