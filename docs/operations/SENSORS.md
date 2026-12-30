@@ -68,6 +68,21 @@ The default interval is 60 seconds and timeout is 10 seconds. The product floor 
 
 From **Alert conditions**, select **View sensor alerts** to open Monitoring in the selected tenant. Use **History** to find recovered occurrences. Each active occurrence can link to its NetRatel alert and Flow run. Operators with Monitoring and Flows read access also see the confirmed RatelDesk tracking number or incident link when available. Recovery resolves the NetRatel occurrence. The RatelDesk incident remains open until handled there. See [Flows](FLOWS.md) and [RatelDesk pairing](../integrations/rateldesk-pairing.md).
 
+## Client versions and private probes
+
+The first Client with sensor gateway protocol v1 was 0.1.7-beta.13. Install the current Client with its matching API for the latest gateway recovery and policy fixes. A version number alone cannot confirm availability. Select the intended tenant, check the last heartbeat in Fleet, then check the advertised probe types in **Sensors**. A Client without the sensor handshake keeps its existing telemetry and Jobs. Its presence alone cannot accept a probe.
+
+| Executor | HTTP, HTTPS, TCP, DNS and TLS | ICMP |
+| --- | --- | --- |
+| Windows x64 Client | Supported | Windows ICMP API |
+| Linux x64 Client, including musl | Supported | Requires usable ping sockets for the monitored address family |
+| macOS arm64 Client | Supported | Unavailable |
+| Server in the standard Linux bundle | Supported | Check the API container ping group as described above |
+
+The Server chooses each due slot. The Client requests work over its authenticated gateway connection and runs one typed lease at a time. The maximum offer is 64 KiB and the Client caps outbound messages at 4 KiB. A result must match the tenant, Client, connection epoch, poll, definition revision and unexpired lease. A reconnect establishes a new connection. There is no offline result replay or automatic Server fallback.
+
+For a private TCP example, use a disposable listener at `10.23.4.8:8091` on a network reachable only by a test Client. Substitute your fixture address and select that Client. Approve just `10.23.4.8/32` and port `8091`, use a 60-second interval and 10-second timeout, and leave conditions empty. Verify a scheduled **Up** result and connect latency in history. Stop the test Client for a full poll and timeout. Check **Unknown**, the unavailable executor reason and the retained last known result. Restart it and check for a new scheduled poll ID on the same definition. To move the sensor to Server, select a Server-reachable fixture and review a separate approval. Confirm the new revision and location in history.
+
 ## Unattended execution and repair
 
 The editor is recorded in the audit log. An edit or resume keeps the saved execution account, integration credential and MCP binding. The API checks the editor and preflights the actual saved account before accepting an enabled definition. A different account or OAuth client must rebind before changing the executor or outbound request. A Flow-only change or an authority repair leaves an open occurrence on its original published version and delivery key. The next occurrence uses the reviewed version. Pause, removal or a change to the evaluated probe or condition can close the old occurrence.

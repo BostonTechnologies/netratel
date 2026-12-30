@@ -100,6 +100,9 @@ public sealed class SavedAccountExecutionTests(ITestOutputHelper output)
         try
         {
             Assert.Equal(expectedId, host.ObservedIdentity?.AccountId);
+            var resized = await host.ResizeAsync(103, 37, deadline.Token);
+            Assert.Equal(TerminalResizeResult.Applied(103, 37), resized);
+            await VerifyCancellationIsolationAsync(runner, observer, expectedId!, windows, ct);
             // The native observation verifies the SID. The short whoami output also verifies
             // that the child inherits the same account and sends its output through ConPTY.
             await host.WriteInputAsync(windows ? "whoami\r" : "printf 'netratel-id=%s\\n' \"$(id -u)\"\n", deadline.Token);
@@ -114,6 +117,52 @@ public sealed class SavedAccountExecutionTests(ITestOutputHelper output)
         var unchanged = await runner.RunShellCommandAsync(payload, ct);
         Assert.True(unchanged.Success);
         Assert.Contains(unchanged.Output, line => IsObservedId(line, windows ? "S-1-5-18" : "0", windows));
+    }
+
+    private static async Task VerifyCancellationIsolationAsync(ExternalShellRunner runner,
+        ExternalShellRunner.ExecutionObserver observer, string expectedId, bool windows, CancellationToken ct)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var selected = new ExecShellCommandPayload
+        {
+            Preferred = windows ? ShellExecutor.Cmd : ShellExecutor.Bash,
+            Command = windows ? "whoami /user /fo csv /nh & powershell.exe -NoProfile -Command Start-Sleep -Seconds 60"
+                : "id -u; sleep 60 & wait",
+            TimeoutSeconds = 45
+        };
+        var job = runner.RunShellCommandAsync(selected, cancellation.Token, observer with
+        {
+            Output = (_, line) =>
+            {
+                if (IsObservedId(line, expectedId, windows)) running.TrySetResult();
+                return Task.CompletedTask;
+            }
+        });
+        try
+        {
+            await running.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            var service = await runner.RunShellCommandAsync(new ExecShellCommandPayload
+            {
+                Preferred = selected.Preferred,
+                Command = windows ? "whoami /user /fo csv /nh" : "id -u",
+                TimeoutSeconds = 10
+            }, ct);
+            Assert.True(service.Success);
+            Assert.Contains(service.Output, line => IsObservedId(line, windows ? "S-1-5-18" : "0", windows));
+            Assert.False(job.IsCompleted);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await job.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        }
+        var stopped = await job;
+        Assert.True(stopped.Cancelled);
+        Assert.False(stopped.OutcomeUnknown);
+        Assert.Null(stopped.ExitCode);
+        Assert.Equal(expectedId, stopped.ObservedIdentity?.AccountId);
+        // The caller checks that the independently running terminal still accepts input.
     }
 
     private async Task VerifyPowerShellAsync(ExternalShellRunner runner, ExternalShellRunner.ExecutionObserver? observer,

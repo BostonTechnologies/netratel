@@ -109,8 +109,11 @@ default bridge, an available HTTPS port 443 on its gateway, access to
 Alpine package repositories and a host CA bundle at
 `/etc/ssl/certs/ca-certificates.crt`. The test starts a temporary PostgreSQL
 database and API, issues a private test certificate, and installs the
-approved client in a fresh Alpine container. Use the version, source commit
-and archive digest from the same verified publication record.
+approved Client in a fresh Alpine container. Use Docker Engine 28 or newer
+with isolated internal bridge support, a private IPv4 interface for the Server
+fixture and the SDK selected by `global.json`. From a shell at the repository
+root, use the version, source commit and archive digest from the same verified
+publication record.
 
 ```sh
 export NETRATEL_ALPINE_ARCHIVE='/absolute/path/to/verified-client.tar.gz'
@@ -118,13 +121,25 @@ export NETRATEL_ALPINE_VERSION='<version>'
 export NETRATEL_ALPINE_SOURCE='<40-character source commit>'
 export NETRATEL_ALPINE_SHA256='<lowercase archive SHA-256>'
 dotnet test --project src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj \
-  --filter-class AlpineOpenRcAcceptanceTests --minimum-expected-tests 1
+  --filter-method AlpineOpenRcAcceptanceTests.FreshAlpineServiceEnrollsOnceAndRejoinsAfterServiceAndContainerRestart \
+  --minimum-expected-tests 1
 ```
 
 The test verifies a single enrollment and fresh authenticated heartbeats
 for the same agent after a service restart and after restarting the container
-with a fresh `/run` and entering the default runlevel. Verify actual guest
-boot and managed updates on a disposable native OpenRC installation. Reboot
+with a fresh `/run` and entering the default runlevel. A scheduled TCP probe
+must reach a private listener from the Client before and after the service
+restart. The test also checks that the Server cannot reach that listener, then
+assigns the same sensor to a separately approved Server fixture.
+
+For a compatibility run, repeat the four exports using the verified archive
+and publication metadata of a Client predating the sensor protocol. Use
+`--filter-method AlpineOpenRcAcceptanceTests.PreSensorClientKeepsPresenceWithoutAdvertisingProbes`
+in the same command. The Client must reconnect and remain unavailable for
+sensor work.
+
+Verify actual guest boot and managed updates on a disposable native OpenRC
+installation. Reboot
 the guest, confirm the same Fleet identity, then exercise an approved upgrade
 and a controlled candidate that fails readiness. Check the rollback result
 and confirm the same agent reconnects on the prior version.

@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NetRatel.API.Services;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Shared.Contracts.Sensors;
 using Xunit;
 
 // Opt-in Linux Docker test. Uses a verified published archive, a disposable
@@ -19,13 +20,20 @@ using Xunit;
 // This is a container restart, not a Proxmox guest or host reboot.
 [Trait("category", "manual-integration")]
 [Collection(ApiIntegrationCollection.Name)]
-public sealed class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
+public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
 {
     private const string Host = "alpine-fleet.example.test";
     private const string Runtime = "linux-musl-x64";
 
     [Fact]
-    public async Task FreshAlpineServiceEnrollsOnceAndRejoinsAfterServiceAndContainerRestart()
+    public Task FreshAlpineServiceEnrollsOnceAndRejoinsAfterServiceAndContainerRestart() =>
+        ExercisePublishedClientAsync(expectSensors: true);
+
+    [Fact]
+    public Task PreSensorClientKeepsPresenceWithoutAdvertisingProbes() =>
+        ExercisePublishedClientAsync(expectSensors: false);
+
+    private async Task ExercisePublishedClientAsync(bool expectSensors)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromMinutes(6));
@@ -57,6 +65,8 @@ public sealed class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
         var tenant = new Tenant { Name = "OpenRC " + Guid.NewGuid().ToString("N") };
         db.Tenants.Add(tenant);
         await db.SaveChangesAsync(ct);
+        // Schema installation must precede the very first Client connection.
+        Assert.False(await db.AgentTokenEvents.AnyAsync(row => row.TenantId == tenant.Id, ct));
         var root = Directory.CreateTempSubdirectory("openrc-");
         try
         {
@@ -134,13 +144,32 @@ public sealed class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
                 }
                 var first = await ConnectedAfter(0);
                 Assert.StartsWith(version, first.AgentVersion);
-                await Docker(["exec", container, "rc-service", "netratel-client", "restart"], ct);
+                Assert.True(await db.AgentTokenEvents.AsNoTracking().AnyAsync(row => row.TenantId == tenant.Id &&
+                    row.AgentId == first.Client.AgentId && row.EventType == "TokenIssued", ct));
+                if (expectSensors)
+                {
+                    using var sensorDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    sensorDeadline.CancelAfter(TimeSpan.FromMinutes(3));
+                    await VerifyDistributedSensorAsync(admin, container, first.Client, sensorDeadline.Token);
+                }
+                else
+                {
+                    await Docker(["exec", container, "rc-service", "netratel-client", "restart"], ct);
+                }
                 var restarted = await ConnectedAfter(first.ConnectionEpoch!.Value);
                 Assert.Equal(first.Client, restarted.Client);
                 await Docker(["restart", container], ct);
                 await Docker(["exec", container, "openrc", "default"], ct);
                 var booted = await ConnectedAfter(restarted.ConnectionEpoch!.Value);
                 Assert.Equal(first.Client, booted.Client);
+                if (!expectSensors)
+                {
+                    var route = $"/api/v2/tenants/{tenant.Id}/sensors/clients?search={first.Client.AgentId:D}";
+                    var legacy = Assert.Single((await admin.GetFromJsonAsync<SensorClientOption[]>(route, ct))!);
+                    Assert.Equal(first.Client.AgentId, legacy.AgentId);
+                    Assert.False(legacy.Available);
+                    Assert.Equal(0u, legacy.SupportedKinds);
+                }
                 Assert.Equal(1, await db.ClientInstallGrants.AsNoTracking().Where(g => g.Id == link.Id)
                     .Select(g => g.EnrollmentCode.Uses).SingleAsync(ct));
             }

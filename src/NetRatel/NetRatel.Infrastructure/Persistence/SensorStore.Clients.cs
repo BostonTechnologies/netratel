@@ -33,10 +33,18 @@ public sealed partial class SensorStore
     public Task<bool> HasEnabledClientSensorAsync(int tenantId, Guid agentId, CancellationToken ct) =>
         ActiveDefinitions(tenantId).AnyAsync(row => row.Enabled && row.SourceKind == SensorSourceKind.Client && row.AgentId == agentId, ct);
 
+    // Retain the last capability while that Client is offline. A replacement
+    // connection (including a downgrade) must announce its own protocol first.
+    private IQueryable<SensorClientCapabilityRecord> CurrentCapabilities() =>
+        db.SensorClientCapabilities.AsNoTracking().Where(capability =>
+            !db.ClientConnectionOwners.Any(owner => owner.TenantId == capability.TenantId &&
+                owner.AgentId == capability.AgentId && owner.Active && owner.AcceptanceGuardAtUtc != null &&
+                (owner.ConnectionEpoch != capability.ConnectionEpoch || owner.ConnectionId != capability.ConnectionId)));
+
     public Task<bool> SupportsClientSensorAsync(int tenantId, Guid agentId, SensorKind kind, CancellationToken ct)
     {
         var capability = (long)SensorLimits.Capability(kind);
-        return db.SensorClientCapabilities.AsNoTracking().AnyAsync(row =>
+        return CurrentCapabilities().AnyAsync(row =>
             row.TenantId == tenantId && row.AgentId == agentId && (row.SupportedKinds & capability) != 0, ct);
     }
 
@@ -65,7 +73,7 @@ public sealed partial class SensorStore
 
         var options = from client in directory
             let agent = client.Agent
-            join capabilities in db.SensorClientCapabilities.AsNoTracking() on new { agent.TenantId, AgentId = agent.Id }
+            join capabilities in CurrentCapabilities() on new { agent.TenantId, AgentId = agent.Id }
                 equals new { capabilities.TenantId, capabilities.AgentId } into known
             from capability in known.DefaultIfEmpty()
             join connections in db.ClientConnectionOwners.AsNoTracking() on new { agent.TenantId, AgentId = agent.Id }

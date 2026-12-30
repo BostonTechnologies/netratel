@@ -77,7 +77,7 @@ public sealed class SecretVaultApi(IHttpClientFactory factory)
         }
 
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            throw new SecretVaultUiException("Your account cannot perform this operation in this tenant.");
+            throw new SecretVaultUiException("Your account cannot perform this operation in this tenant.", accessDenied: true);
         if (response.Content.Headers.ContentType?.MediaType == "application/json")
         {
             try
@@ -92,4 +92,7 @@ public sealed class SecretVaultApi(IHttpClientFactory factory)
     }
 }
 
-public sealed class SecretVaultUiException(string message) : Exception(message);
+public sealed class SecretVaultUiException(string message, bool accessDenied = false) : Exception(message)
+{
+    public bool AccessDenied { get; } = accessDenied;
+}
