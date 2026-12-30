@@ -2385,6 +2385,13 @@ internal sealed class ClientDirectoryFixtureData
 
     public HttpResponseMessage Respond(HttpRequestMessage request)
     {
+        if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath is { } associationPath &&
+            associationPath.StartsWith("/api/v1/tenants/1/automation-resources/flow-run/", StringComparison.Ordinal))
+        {
+            return associationPath.EndsWith("/origins", StringComparison.Ordinal)
+                ? Json(HttpStatusCode.OK, Array.Empty<AutomationTrace.Contracts.AutomationOriginContext>())
+                : Json(HttpStatusCode.OK, new PagedResult<AutomationResourceSearchDto>([], 1, 25, 0));
+        }
         if (request.RequestUri?.AbsolutePath == "/api/v2/software-inventory/tenants")
             return new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(new { items = Array.Empty<object>(), total = 0, page = 0, pageSize = 26 }) };
         if (request.RequestUri?.AbsolutePath == "/api/v2/client-presence")
