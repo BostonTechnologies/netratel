@@ -404,23 +404,29 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   record('sideEffectFreeTest');
   // Retain the schema-one dry run above. With both v4 pins selected, the two
   // real sources below must take opposite paths in one published schema-two Flow.
-  let sensorPin, sensorQueue, flow, publishedGraph = graph;
+  let sensorPin, sensorQueue, diskQueue, flow, publishedGraph = graph;
   if (authored) {
     sensorPin = await publishReport(nrApi, tenant, 'sensor');
     if (process.env.PAIRING_SENSOR_QUEUE === '1') {
-      const group = await apiJson(rdApi, '/api/v1/support/groups/', {
-        name: 'Synthetic Sensor Desk', owningOrganizationId: mapping.mapping.ratelDeskOrganizationId,
-        isEnabled: true, notifyMembersOnAssignment: false
-      }, 'POST');
+      const groups = [];
+      for (const name of ['Synthetic Sensor Desk', 'Synthetic Disk Desk']) {
+        groups.push(await apiJson(rdApi, '/api/v1/support/groups/', {
+          name, owningOrganizationId: mapping.mapping.ratelDeskOrganizationId,
+          isEnabled: true, notifyMembersOnAssignment: false
+        }, 'POST'));
+      }
       const approvals = `/api/v1/admin/system-connections/${mapping.pairId}/mappings/${connector.id}/incident-queues`;
       const directory = `${flowBase}/connectors/${connector.id}/support-groups?revision=${connector.revision}`;
       const snapshot = await apiJson(rdApi, approvals);
-      requireProof(snapshot.candidates.some(c => c.id === group.id) &&
-        !(await apiJson(nrApi, directory)).groups.some(c => c.id === group.id),
-        'A new candidate cannot route incidents until approved');
-      await apiJson(rdApi, approvals, { expectedRevision: snapshot.revision, supportGroupIds: [group.id] }, 'PUT');
-      sensorQueue = (await apiJson(nrApi, directory)).groups.find(c => c.id === group.id);
-      requireProof(sensorQueue, 'The paired connector must discover the approved Sensor queue');
+      const initial = await apiJson(nrApi, directory);
+      requireProof(groups.every(group => snapshot.candidates.some(c => c.id === group.id) &&
+        !initial.groups.some(c => c.id === group.id)), 'Neither new queue can receive incidents before approval');
+      await apiJson(rdApi, approvals, { expectedRevision: snapshot.revision, supportGroupIds: groups.map(g => g.id) }, 'PUT');
+      const refreshed = await apiJson(nrApi, directory);
+      [sensorQueue, diskQueue] = groups.map(group =>
+        refreshed.groups.find(c => c.id === group.id && c.name === group.name));
+      requireProof(sensorQueue && diskQueue && sensorQueue.id !== diskQueue.id,
+        'One unchanged connector must discover two distinct approved queues');
     }
     flow = await apiJson(nrApi, flowBase + '/from-template',
       { name: 'Actual source-pair unified incident', templateId: 'unified-alert-incident' }, 'POST');
@@ -431,7 +437,7 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
     for (const action of actions) {
       action.connectorId = connector.id;
       action.connectorRevision = connector.revision;
-      if (sensorQueue && action.name === 'Create sensor incident') action.supportGroup = sensorQueue;
+      if (sensorQueue) action.supportGroup = action.name === 'Create sensor incident' ? sensorQueue : diskQueue;
       action.incidentPresentation = action.name === 'Create sensor incident' ? sensorPin : presentation;
     }
     requireProof((await apiJson(nrApi, flowBase + '/validate', publishedGraph, 'POST')).valid,
@@ -486,15 +492,16 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   if (authored) {
     // A monitoring occurrence has no RatelDesk service request. The typed alert
     // source and staff links must point to the original NetRatel run and client.
-    requireProof(accepted.contractVersion === 'rateldesk.incident-create.v4' && !accepted.assignedSupportGroupId &&
+    requireProof(accepted.contractVersion === 'rateldesk.incident-create.v4' &&
+      (accepted.assignedSupportGroupId ?? null) === (diskQueue?.id ?? null) &&
       accepted.originRelation?.status === 'not-applicable' && !accepted.originRelation.relationId &&
       !accepted.originRelation.sourceRequestId && accepted.flowRunId === run.run.id,
-      'The disk incident must retain the v4 contract and default queue without inventing a service request');
+      'The disk incident must retain the v4 contract and selected queue without inventing a service request');
     const relation = sql('rateldesk', `SELECT json_build_object('count',count(*)) FROM "AutomationIncidentReports" p
       JOIN "Tickets" t ON t."Id"=p."IncidentId" WHERE p."IncidentId"=${literal(original.incidentId)}
       AND p."FlowRunId"=${literal(accepted.flowRunId)} AND p."ActionId"=${literal(accepted.actionId)}
-      AND p."SourceRequestId" IS NULL AND t."AssignedSupportGroupId" IS NULL`);
-    requireProof(relation.count === 1, 'Exactly one report must retain the accepted run, action and Main Queue');
+      AND p."SourceRequestId" IS NULL AND t."AssignedSupportGroupId" IS NOT DISTINCT FROM ${diskQueue ? literal(diskQueue.id) : 'NULL'}`);
+    requireProof(relation.count === 1, 'Exactly one report must retain the accepted run, action and intended queue');
   }
   const observations = await control('observations');
   requireProof(observations.lost && observations.observations.filter(r => r.committedBeforeLoss && r.key === original.key).length === 1,
@@ -505,7 +512,7 @@ async function actualIncident(nrApi, rdApi, mapping, sample) {
   if (presentation) await verifyTicketPresentation(rdApi, mapping, run.run.id, original.incidentId, presentation);
   const after = counts(); requireProof(after.rateldesk.incidents === beforeDisk.rateldesk.incidents + 1 && after.rateldesk.receipts === beforeDisk.rateldesk.receipts + 1, 'Identical replay must remain exactly one incident and one receipt');
   receipt.incidentCount = 1; receipt.receiptCount = 1; receipt.incidentId = original.incidentId; receipt.receiptId = original.id; receipt.flowRunId = run.run.id;
-  record('incidentReceiptReplay', { incidentId: original.incidentId, receiptId: original.id, key: original.key, fingerprint: original.fingerprint, mappingId: mapping.mapping.id, committedBeforeLoss: true });
+  record('incidentReceiptReplay', { selectedGroup: diskQueue?.name, incidentId: original.incidentId, receiptId: original.id, key: original.key, fingerprint: original.fingerprint, mappingId: mapping.mapping.id, committedBeforeLoss: true });
   if (authored && !sensorQueue) await exerciseSensor();
 }
 

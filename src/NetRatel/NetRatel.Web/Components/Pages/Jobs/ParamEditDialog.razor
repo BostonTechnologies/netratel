@@ -33,7 +33,7 @@
                 }
                 @if (_defaultReference is { } reference)
                 {
-                    <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere">@SecretVaultPresentation.Reference(reference)</MudText>
+                    <SecretReferenceCaption TenantId="TenantId" Reference="reference" />
                 }
                 else if (ExistingParam?.HasProviderDefault == true)
                 {

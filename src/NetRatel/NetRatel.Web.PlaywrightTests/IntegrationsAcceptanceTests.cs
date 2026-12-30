@@ -6,6 +6,7 @@ using NetRatel.Application.Operations;
 using NetRatel.Shared.Connectivity;
 using NetRatel.Shared.SystemPairing;
 using NetRatel.Web.Services.Pairing;
+using NetRatel.Web.Services.OperatorPolicy;
 using NetRatel.Web.Services.Access;
 using NetRatel.Infrastructure.Identity.Authorization;
 
@@ -269,10 +270,54 @@ public sealed class IntegrationsAcceptanceTests(ClientsManagementBrowserFixture 
         Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
     }
 
+    [Fact]
+    public async Task Returning_from_a_linked_policy_refreshes_its_state_and_restores_the_exact_Inspect_link()
+    {
+        var policies = new OperatorPolicyDialogFocusTests.PolicyFixture();
+        using var api = new IntegrationBrowserApi { LinkedPolicies = policies.Policies };
+        await using var host = await ClientsManagementFixtureHost.StartAsync(services =>
+        {
+            services.AddSingleton<IHttpClientFactory>(api);
+            services.AddSingleton<IPairingApiClient>(new SystemConnections());
+            services.AddSingleton<IMcpOperatorPolicyApiService>(policies);
+        });
+        await using var context = await browser.Browser.NewContextAsync();
+        var page = await context.NewPageAsync();
+        page.SetDefaultTimeout(15_000);
+        await page.GotoAsync(host.BaseAddress + "/account/integration-credentials?tab=credentials&credentialId=credential-01");
+        var policy = policies.Policies[1];
+        var row = page.GetByTestId("credential-linked-policies").GetByRole(AriaRole.Row)
+            .Filter(new() { HasText = policy.Name });
+        var link = row.GetByRole(AriaRole.Link);
+        await link.WaitForAsync(new() { State = WaitForSelectorState.Visible });
+        await link.ScrollIntoViewIfNeededAsync();
+        await link.FocusAsync();
+        await Assertions.Expect(link).ToBeFocusedAsync();
+        await link.PressAsync("Enter");
+        await page.WaitForURLAsync($"**/admin/operator-policies?policyId={policy.PolicyId}*");
+        await Assertions.Expect(page.GetByTestId("selected-policy")).ToContainTextAsync(policy.PolicyId.ToString());
+        await page.GetByTestId("policy-disable").ClickAsync();
+        await page.GetByRole(AriaRole.Checkbox, new() { Name = "I reviewed the exact principal, target, bounds and expiry above.", Exact = true }).CheckAsync();
+        await page.GetByTestId("policy-confirm").ClickAsync();
+        await Assertions.Expect(page.GetByTestId("policy-success")).ToContainTextAsync("readback and retained change audit match");
+        await page.GoBackAsync();
+        await Assertions.Expect(row).ToContainTextAsync("Disabled");
+        await Assertions.Expect(row).ToContainTextAsync("v2");
+        await Assertions.Expect(row).ToContainTextAsync("This credential");
+        await Assertions.Expect(page.GetByTestId("credential-admission")).ToContainTextAsync("Authorization admitted");
+        await Assertions.Expect(link).ToBeFocusedAsync();
+        if (Environment.GetEnvironmentVariable("NETRATEL_PLAYWRIGHT_ARTIFACT_ROOT") is { } root)
+            await page.ScreenshotAsync(new() { Path = Path.Combine(root, "policy-return.png") });
+        Assert.Equal(1, policies.Writes);
+        Assert.Empty(api.Deleted);
+        Assert.False(await page.Locator("#blazor-error-ui").IsVisibleAsync());
+    }
+
     private sealed class IntegrationBrowserApi : HttpMessageHandler, IHttpClientFactory
     {
         private static readonly DateTimeOffset CredentialExpiry = DateTimeOffset.Parse("2030-04-01T10:11:12Z");
         private static readonly Guid PolicyId = Guid.Parse("be1c136e-1cd2-44d8-8043-d047d16983ad");
+        public IReadOnlyList<McpOperatorPolicy> LinkedPolicies { get; init; } = [];
         public List<string> Deleted { get; } = [];
         public HttpClient CreateClient(string name) => new(this, false) { BaseAddress = new("https://fixture.example.test") };
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -286,7 +331,16 @@ public sealed class IntegrationsAcceptanceTests(ClientsManagementBrowserFixture 
                 [new(7, "flow.read")], ["mcp.discovery.read"],
                 [new(new(7, "netratel_flows", "list"), "netratel.mcp.observe", ["Operator"], true, true, true, null, [PolicyId])
                     { OwnerPermissionGranted = true, AuthorizationAdmitted = true }], [], "Review the intended operation before dispatch.")
-                { MatchingPolicies = [new(PolicyId, "Production", 7, null, "netratel_flows/list", "Allow", CredentialExpiry, CredentialExpiry, 1)] };
+                {
+                    LinkedPolicies = LinkedPolicies.Take(2).Select(p => new CredentialMcpPolicy(p.PolicyId,
+                        p.Environment.ToString(), p.TargetSelector.TenantId, null, null, p.Effect.ToString(), p.ExpiresAtUtc,
+                        p.ReviewByUtc, p.Version)
+                    {
+                        Name = p.Name, LifecycleState = p.LifecycleState.ToString(), TenantName = "Synthetic operations",
+                        TargetScope = "Tenant", MatchesCredentialIdentity = true, BindsExecutionIdentity = false
+                    }).ToArray(),
+                    MatchingPolicies = [new(PolicyId, "Production", 7, null, "netratel_flows/list", "Allow", CredentialExpiry, CredentialExpiry, 1)]
+                };
             else if (path == "/api/v2/access/self") response = new { principalId = "synthetic-admin", isInstanceAdministrator = true, permissions = Array.Empty<string>(), workspace = new { searchSections = Array.Empty<string>(), integrationAdministration = true, netclawConfiguration = true, hostSetupApproval = true } };
             else if (path.EndsWith("/base-policies")) response = Array.Empty<McpIntegrationPolicy>();
             else if (path.EndsWith("/authority")) response = new

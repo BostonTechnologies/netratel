@@ -4,6 +4,8 @@ using System.Text.Json.Nodes;
 using AutomationTrace;
 using AutomationTrace.Contracts;
 using NetRatel.Application.Flows;
+using NetRatel.Application.RatelDesk;
+using NetRatel.Shared.Contracts.RatelDesk;
 using NetRatel.Infrastructure.RatelDesk;
 using Xunit;
 
@@ -45,6 +47,55 @@ public sealed class RatelDeskQueueProtocolTests
             Receipt(prepared, action.PresentationPayload!, "other-vendor"), RatelDeskReceiverFixture.Location, prepared));
         Assert.False(ReceiverPreparedBinding.Valid(prepared with { AssignedSupportGroupId = "other-vendor" },
             action, draft, RatelDeskReceiverFixture.Now, new RatelDeskReceiverFingerprint()));
+    }
+
+    [Fact]
+    public void An_older_receiver_cannot_silently_downgrade_a_named_action_to_main()
+    {
+        var (draft, action, prepared) = Prepare();
+        var builder = new ReceiverPreparationBuilder(new RatelDeskReceiverFingerprint());
+        var v2 = prepared.Capability;
+        var v1 = v2 with { AutomationPresentation = null };
+        Assert.Equal("incident-presentation-unverified", Assert.Throws<InvalidOperationException>(() =>
+            builder.Build(draft, action, prepared.Peer, v1, RatelDeskReceiverFixture.Now, null)).Message);
+        Assert.Equal("incident-queue-unverified", Assert.Throws<InvalidOperationException>(() =>
+            builder.Build(draft, action, prepared.Peer, v2, RatelDeskReceiverFixture.Now, null)).Message);
+        var unsupported = RatelDeskSupportGroupService.LookupFailure(
+            new RatelDeskReceiverReadException("receiver-queue-capability-unsupported", 404, null));
+        Assert.Equal(RatelDeskSupportGroupStatus.Unsupported, unsupported.Status);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("different-group")]
+    public async Task A_missing_or_different_queue_id_stops_dispatch_even_when_the_name_matches(string? returnedId)
+    {
+        var (_, action, prepared) = Prepare();
+        var transport = new QueueLookup(prepared.QueueCapability!, returnedId);
+        var error = await Assert.ThrowsAsync<RatelDeskReceiverReadException>(() =>
+            RatelDeskSupportGroupService.RequireRouteAsync(transport, prepared.Peer, "fixture",
+                action.AssignedSupportGroupId!, TestContext.Current.CancellationToken));
+        Assert.Equal("queue-not-authorized", error.Code);
+        Assert.Equal(1, transport.Lookups);
+    }
+
+    private sealed class QueueLookup(RatelDeskQueueCapability capability, string? returnedId) : IRatelDeskQueueTransport
+    {
+        public int Lookups { get; private set; }
+        public Task<RatelDeskQueueCapability> QueueCapabilitiesAsync(RatelDeskSemanticPeer peer, string bearer, CancellationToken ct) =>
+            Task.FromResult(capability);
+
+        public Task<IReadOnlyList<RatelDeskSupportGroup>> SearchQueuesAsync(RatelDeskSemanticPeer peer,
+            RatelDeskQueueCapability current, string bearer, string? query, string? id, int take, CancellationToken ct)
+        {
+            Lookups++;
+            Assert.Same(capability, current);
+            Assert.Equal("app-vendor", id);
+            Assert.Null(query);
+            Assert.Equal(1, take);
+            return Task.FromResult<IReadOnlyList<RatelDeskSupportGroup>>(
+                returnedId is null ? [] : [new(returnedId, "Application support")]);
+        }
     }
 
     [Fact]

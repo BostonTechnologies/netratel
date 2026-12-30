@@ -958,11 +958,11 @@ public static partial class NetRatelMcpToolDefinitions
         var development = RequiredRequest([
             PositiveIntIdentifier("tenantId", "Positive Development tenant identifier."),
             Uuid("agentId", "Persisted Development V2 agent identifier.", true),
-            RequiredEnum("runtime", "Installer platform runtime.", "linux-x64", "win-x64")
+            RequiredEnum("runtime", "Installer platform runtime.", OnboardingRuntime.Linux, OnboardingRuntime.Alpine, OnboardingRuntime.Windows)
         ]).Schema;
         var production = RequiredRequest([
             PositiveIntIdentifier("tenantId", "Positive tenant identifier."),
-            RequiredEnum("runtime", "Installer platform runtime.", "linux-x64", "win-x64")
+            RequiredEnum("runtime", "Installer platform runtime.", OnboardingRuntime.Linux, OnboardingRuntime.Alpine, OnboardingRuntime.Windows)
         ]).Schema;
         return OneOfRequest("Use the target-owned Development form or the tenant-scoped pre-enrollment form; do not mix them.", development, production);
     }
@@ -1007,7 +1007,7 @@ public static partial class NetRatelMcpToolDefinitions
         ]).Schema;
         var production = RequiredRequest([
             PositiveIntIdentifier("tenantId", "Positive tenant identifier."),
-            RequiredEnum("runtime", "installer platform runtime.", "linux-x64", "win-x64"),
+            RequiredEnum("runtime", "installer platform runtime.", OnboardingRuntime.Linux, OnboardingRuntime.Alpine, OnboardingRuntime.Windows),
             RequiredInteger("validForMinutes", "Application enrollment-code lifetime in minutes, further bounded by custom tenant policy.", EnrollmentCodeLimits.MinimumValidityMinutes, EnrollmentCodeLimits.MaximumValidityMinutes),
             RequiredInteger("maxUses", "Enrollment-code maximum uses, further bounded by custom tenant policy.", 1, EnrollmentCodeLimits.MaximumUses),
             OpaquePlanToken("planToken", "Opaque credential returned by the preview."),

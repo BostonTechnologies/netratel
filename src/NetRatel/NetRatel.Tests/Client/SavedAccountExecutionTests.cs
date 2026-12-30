@@ -38,6 +38,21 @@ public sealed class SavedAccountExecutionTests(ITestOutputHelper output)
         Assert.Equal(expectedId, result.ObservedIdentity?.AccountId);
         Assert.Contains(result.Output, line => IsObservedId(line, expectedId!, windows));
 
+        var missingUser = credential.Clone();
+        missingUser.Username = "nr-ci-absent";
+        if (windows)
+        {
+            Assert.Equal(("fixture", "EXAMPLE"), WindowsExecutionAccount.Qualify(@"EXAMPLE\fixture", ""));
+            Assert.Equal(("fixture@example.test", (string?)null), WindowsExecutionAccount.Qualify("fixture@example.test", ""));
+            await Assert.ThrowsAsync<WindowsExecutionAccount.LogonRejectedException>(() =>
+                runner.RunShellCommandAsync(payload, ct, observer with { Credential = missingUser }));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                runner.RunShellCommandAsync(payload, ct, observer with { Credential = missingUser }));
+        }
+
         var wrongPin = credential.Clone();
         wrongPin.ExpectedAccountId = windows ? "S-1-5-18" : "0";
         await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunShellCommandAsync(payload, ct, observer with { Credential = wrongPin }));
@@ -59,9 +74,13 @@ public sealed class SavedAccountExecutionTests(ITestOutputHelper output)
             await VerifyPowerShellRequirementAsync(runner, observer, ShellExecutor.Pwsh, "#requires -Version 99", ct);
         }
 
+        var open = new NetRatel.Client.Service.Terminal.Terminal.TerminalOpenPayload { ShellType = windows ? "cmd" : "bash" };
+        var redirected = new TerminalHostFactory(new() { BackendPreference = TerminalBackendPreference.Redirected });
+        Assert.Empty(redirected.ExecutionAccountModes);
+        Assert.Throws<InvalidOperationException>(() => redirected.CreateCandidates(open, credential));
+
         var factory = new TerminalHostFactory(new());
-        using var host = Assert.Single(factory.CreateCandidates(new NetRatel.Client.Service.Terminal.Terminal.TerminalOpenPayload
-            { ShellType = windows ? "cmd" : "bash" }, credential));
+        using var host = Assert.Single(factory.CreateCandidates(open, credential));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
         var identityPrinted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

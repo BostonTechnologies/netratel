@@ -65,22 +65,24 @@ public sealed partial class McpOperatorOnboardingEndpointTests
             .Any(metadata => metadata.Policy == "M2MOnly"));
     }
 
-    [Fact]
-    public async Task Production_onboarding_is_tenant_authorized_policy_bounded_and_never_replays_the_raw_code()
+    [Theory]
+    [InlineData("linux-x64")]
+    [InlineData("linux-musl-x64")]
+    public async Task Production_onboarding_is_tenant_authorized_policy_bounded_and_never_replays_the_raw_code(string runtime)
     {
         var admission = new RecordingAuthorization(new McpOperatorConstraints(MaxOnboardingCodeLifetimeSeconds: 300, MaxOnboardingCodeUses: 1));
         using var app = await BuildAppAsync(admission);
         const int tenantId = 42;
         var root = $"/api/v2/mcp/operator/tenants/{tenantId}/onboarding";
 
-        var collateral = await ClientFor(app, "collateral", tenantId).GetFromJsonAsync<McpOperatorOnboardingCollateral>($"{root}/collateral/linux-x64");
-        var download = await ClientFor(app, "collateral_download", tenantId).GetFromJsonAsync<McpOperatorOnboardingCollateralDownload>($"{root}/collateral/linux-x64/download");
-        var rejected = await ClientFor(app, "create_enrollment", tenantId).PostAsJsonAsync($"{root}/preview/create-enrollment", new { runtime = "linux-x64", validForMinutes = 6, maxUses = 1 });
-        var previewResponse = await ClientFor(app, "create_enrollment", tenantId).PostAsJsonAsync($"{root}/preview/create-enrollment", new { runtime = "linux-x64", validForMinutes = 5, maxUses = 1 });
+        var collateral = await ClientFor(app, "collateral", tenantId).GetFromJsonAsync<McpOperatorOnboardingCollateral>($"{root}/collateral/{runtime}");
+        var download = await ClientFor(app, "collateral_download", tenantId).GetFromJsonAsync<McpOperatorOnboardingCollateralDownload>($"{root}/collateral/{runtime}/download");
+        var rejected = await ClientFor(app, "create_enrollment", tenantId).PostAsJsonAsync($"{root}/preview/create-enrollment", new { runtime, validForMinutes = 6, maxUses = 1 });
+        var previewResponse = await ClientFor(app, "create_enrollment", tenantId).PostAsJsonAsync($"{root}/preview/create-enrollment", new { runtime, validForMinutes = 5, maxUses = 1 });
         var preview = await previewResponse.Content.ReadFromJsonAsync<McpOperatorEnrollmentPreview>();
         var confirmed = await ClientFor(app, "create_enrollment", tenantId).PostAsJsonAsync($"{root}/confirm/create-enrollment", new
         {
-            runtime = "linux-x64",
+            runtime,
             validForMinutes = 5,
             maxUses = 1,
             planToken = preview!.PlanToken,
@@ -89,7 +91,7 @@ public sealed partial class McpOperatorOnboardingEndpointTests
         var created = await confirmed.Content.ReadFromJsonAsync<McpOperatorEnrollmentCreateResult>();
         var replayed = await ClientFor(app, "create_enrollment", tenantId).PostAsJsonAsync($"{root}/confirm/create-enrollment", new
         {
-            runtime = "linux-x64",
+            runtime,
             validForMinutes = 5,
             maxUses = 1,
             planToken = preview.PlanToken,
@@ -99,8 +101,8 @@ public sealed partial class McpOperatorOnboardingEndpointTests
         var metadata = await ClientFor(app, "get_enrollment", tenantId).GetAsync($"{root}/enrollments/{created!.EnrollmentCodeId:D}");
         var page = await ClientFor(app, "list_enrollments", tenantId).GetFromJsonAsync<McpOperatorEnrollmentPage>($"{root}/enrollments?status=active");
 
-        collateral.Should().BeEquivalentTo(new McpOperatorOnboardingCollateral("linux-x64", "1.2.3-test", "netratel-client.zip", 4096, "test-sha", collateral!.UploadedAtUtc));
-        download!.Collateral.Runtime.Should().Be("linux-x64");
+        collateral.Should().BeEquivalentTo(new McpOperatorOnboardingCollateral(runtime, "1.2.3-test", "netratel-client.zip", 4096, "test-sha", collateral!.UploadedAtUtc));
+        download!.Collateral.Runtime.Should().Be(runtime);
         Convert.FromBase64String(download.ContentBase64).Should().Equal(Encoding.UTF8.GetBytes("bounded-installer"));
         rejected.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         previewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -110,7 +112,7 @@ public sealed partial class McpOperatorOnboardingEndpointTests
         replay!.Replay.Should().BeTrue();
         replay.EnrollmentCode.Should().BeNull();
         (await metadata.Content.ReadAsStringAsync()).Should().NotContain(created.EnrollmentCode!);
-        page!.Items.Should().ContainSingle(item => item.EnrollmentCodeId == created.EnrollmentCodeId && item.Runtime == "linux-x64");
+        page!.Items.Should().ContainSingle(item => item.EnrollmentCodeId == created.EnrollmentCodeId && item.Runtime == runtime);
         admission.Requests.Should().NotBeEmpty();
         admission.Requests.All(request => request.TenantId == tenantId && request.AgentId is null && request.OperationFamily == McpOperatorOperationFamily.Onboarding).Should().BeTrue();
         admission.Requests.All(request => request.RequiredScopes.SetEquals(new[] { "netratel.mcp.onboarding" })).Should().BeTrue();

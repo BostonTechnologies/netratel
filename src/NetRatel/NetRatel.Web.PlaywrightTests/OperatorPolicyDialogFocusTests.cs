@@ -135,7 +135,7 @@ public sealed class OperatorPolicyDialogFocusTests(ClientsManagementBrowserFixtu
         if (_host is not null) await _host.DisposeAsync();
     }
 
-    private sealed class PolicyFixture : IMcpOperatorPolicyApiService
+    internal sealed class PolicyFixture : IMcpOperatorPolicyApiService
     {
         public List<McpOperatorPolicy> Policies { get; } = Enumerable.Range(0, 25).Select(index => new McpOperatorPolicy(
             Guid.NewGuid(), $"Reviewed grant {index:D2}", McpOperatorEnvironment.Production, McpOperatorPolicyEffect.Allow,

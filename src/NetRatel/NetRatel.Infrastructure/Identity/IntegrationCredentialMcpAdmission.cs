@@ -91,7 +91,13 @@ public sealed partial class IntegrationPairingService
             TenantName = policy.TenantId == 0 ? "Server / instance" : tenantNames.GetValueOrDefault(policy.TenantId),
             LifecycleState = policy.LifecycleState.ToString(),
             ParentPolicyId = policy.ParentPolicyId,
-            TargetScope = DescribePolicyTarget(policy)
+            TargetScope = DescribePolicyTarget(policy),
+            MatchesCredentialIdentity = string.IsNullOrWhiteSpace(policy.PrincipalSelectorValue)
+                ? null
+                : policy.PrincipalSelectorKind == McpOperatorPrincipalSelectorKind.OAuthClientId &&
+                  policy.PrincipalSelectorValue == credential.Id,
+            // The current policy model selects a caller and execution limits, never an OS account.
+            BindsExecutionIdentity = false
         };
         missing.Add("This bounded view covers only its named operations. Dispatch rechecks current authority, tenant policy, readiness and capability.");
         return new CredentialMcpAdmission(credential.Id, clock.GetUtcNow(), state, authentication, credential.Resource!, instance, environment.ToString(),

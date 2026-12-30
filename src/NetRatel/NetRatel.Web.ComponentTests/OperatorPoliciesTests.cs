@@ -23,10 +23,11 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
     public void Missing_administration_authority_hides_policy_data_and_mutations()
     {
         var api = new PolicyApi { Authorized = false };
-        var page = RenderPage(api);
+        var page = RenderPage(api, $"/admin/operator-policies?policyId={api.Policy.PolicyId:D}&policyTenant=42");
         page.WaitForAssertion(() => page.FindAll("[data-testid='policy-access-denied']").Should().HaveCount(1));
         page.FindAll("[data-testid='policy-create'], [data-testid='policy-list'], [data-testid='policy-confirm']").Should().BeEmpty();
         api.ListCalls.Should().Be(0);
+        _dialogs.FindAll("[data-testid='selected-policy']").Should().BeEmpty();
         api.Confirmed.Should().BeEmpty();
     }
 
@@ -48,6 +49,25 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
         _dialogs.Find("[data-testid='policy-readback-warning']").TextContent.Should().Contain("version 2");
         api.ListScopes.Should().ContainSingle().Which.Tenant.Should().Be(54);
         api.Previewed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Revoked_child_link_inspects_the_exact_historical_version_without_enabling_edits()
+    {
+        var api = new PolicyApi();
+        var child = api.Policy with
+        {
+            PolicyId = Guid.NewGuid(), ParentPolicyId = api.Policy.PolicyId, Version = 4,
+            LifecycleState = McpOperatorPolicyLifecycleState.Revoked
+        };
+        api.ExtraPolicies = [child];
+        var page = RenderPage(api,
+            $"/admin/operator-policies?policyId={child.PolicyId:D}&policyTenant=42&policyEnvironment=Production&policyVersion=4");
+        page.WaitForAssertion(() => _dialogs.Find("[data-testid='selected-policy']").TextContent.Should().Contain(child.PolicyId.ToString()));
+        foreach (var action in new[] { "edit", "disable", "revoke" })
+            _dialogs.Find($"[data-testid='policy-{action}']").HasAttribute("disabled").Should().BeTrue();
+        api.Previewed.Should().BeEmpty();
+        api.Confirmed.Should().BeEmpty();
     }
 
     [Fact]

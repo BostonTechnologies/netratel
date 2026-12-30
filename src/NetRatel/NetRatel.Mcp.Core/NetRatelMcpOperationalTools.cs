@@ -3111,9 +3111,9 @@ public sealed partial class NetRatelMcpOperationalTools
         if (!TryObject(request, out var payload) ||
             !ContainsOnly(payload, "tenantId", "agentId", "runtime") ||
             !TryDevelopmentOnboardingTarget(payload, out var tenantId, out var agentId) ||
-            !TryRequiredShellRuntime(payload, out var runtime))
+            !TryOnboardingRuntime(payload, out var runtime))
         {
-            return Task.FromResult(Invalid("request requires a positive tenantId, persisted Development agentId, and runtime linux-x64 or win-x64."));
+            return Task.FromResult(Invalid("request requires a positive tenantId, persisted Development agentId, and runtime " + OnboardingRuntime.Choices + "."));
         }
 
         return GetAsync("netratel_onboarding", "collateral", DevelopmentOnboardingReadOperations,
@@ -3175,9 +3175,9 @@ public sealed partial class NetRatelMcpOperationalTools
 
         return operation switch
         {
-            "collateral" when ContainsOnly(payload, "tenantId", "runtime") && TryRequiredShellRuntime(payload, out var runtime) =>
+            "collateral" when ContainsOnly(payload, "tenantId", "runtime") && TryOnboardingRuntime(payload, out var runtime) =>
                 GetAsync(ToolName(), operation, ProductionOnboardingReadOperations, $"{ProductionOnboardingPath(tenantId)}/collateral/{runtime}", cancellationToken),
-            "collateral_download" when ContainsOnly(payload, "tenantId", "runtime") && TryRequiredShellRuntime(payload, out var downloadRuntime) =>
+            "collateral_download" when ContainsOnly(payload, "tenantId", "runtime") && TryOnboardingRuntime(payload, out var downloadRuntime) =>
                 GetAsync(ToolName(), operation, ProductionOnboardingReadOperations, $"{ProductionOnboardingPath(tenantId)}/collateral/{downloadRuntime}/download", cancellationToken),
             "get_enrollment" when ContainsOnly(payload, "tenantId", "enrollmentCodeId") && TryRequiredGuid(payload, "enrollmentCodeId", out var enrollmentCodeId) =>
                 GetAsync(ToolName(), operation, ProductionOnboardingReadOperations, $"{ProductionOnboardingPath(tenantId)}/enrollments/{enrollmentCodeId:D}", cancellationToken),
@@ -3212,7 +3212,7 @@ public sealed partial class NetRatelMcpOperationalTools
         };
         if (allowed.Length == 0 || !ContainsOnly(payload, allowed)) return false;
         var valid = operation == "create_enrollment"
-            ? TryRequiredShellRuntime(payload, out _) && TryRequiredInt(payload, "validForMinutes", 5, 10, out _) && TryRequiredInt(payload, "maxUses", 1, 10, out _)
+            ? TryOnboardingRuntime(payload, out _) && TryRequiredInt(payload, "validForMinutes", 5, 10, out _) && TryRequiredInt(payload, "maxUses", 1, 10, out _)
             : TryRequiredGuid(payload, "enrollmentCodeId", out _);
         if (!valid || !TryOptionalString(payload, "planToken", 128, out _) || !TryOptionalString(payload, "idempotencyKey", 128, out _)) return false;
         body = payload!.DeepClone().AsObject();
@@ -3760,11 +3760,11 @@ public sealed partial class NetRatelMcpOperationalTools
                TryRequiredGuid(payload, "enrollmentCodeId", out enrollmentCodeId);
     }
 
-    private static bool TryRequiredShellRuntime(JsonObject? payload, out string runtime)
+    private static bool TryOnboardingRuntime(JsonObject? payload, out string runtime)
     {
         runtime = string.Empty;
         return TryRequiredString(payload, "runtime", 16, out runtime) &&
-               runtime is "linux-x64" or "win-x64";
+               OnboardingRuntime.IsSupported(runtime);
     }
 
     private static bool TryCampaignMarker(JsonObject? payload, out string marker)

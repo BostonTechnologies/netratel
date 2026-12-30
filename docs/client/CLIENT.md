@@ -23,6 +23,12 @@ service.
 
 ## Fleet installation on Alpine x86-64
 
+For Alpine x86_64, choose `linux-musl-x64` in Fleet, pass `--runtime linux-musl-x64`
+to `netratel onboarding-v2` commands that accept a runtime, or set `runtime` to
+`linux-musl-x64` in the `netratel_onboarding` request. Use the same runtime for
+the installer download and enrollment. Reconnect MCP clients after an upgrade
+to refresh the advertised runtime list.
+
 Use `linux-musl-x64` on Alpine x86_64 with musl and a running OpenRC
 installation. Use `linux-x64` on glibc x86_64 with systemd. The release
 archive checks run on Alpine 3.24. The OpenRC integration fixture uses

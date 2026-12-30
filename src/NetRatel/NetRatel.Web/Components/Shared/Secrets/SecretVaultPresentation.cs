@@ -25,7 +25,8 @@ internal static class SecretVaultPresentation
         _ => "Agent service account"
     };
 
-    public static string Reference(SecretReference reference) => reference.Locator +
+    public static string Reference(SecretReference reference, string? label) =>
+        (label is null || label == reference.Locator ? reference.Locator : $"{label} · {reference.Locator}") +
         (reference.Field is null ? "" : $" · {reference.Field}") +
         (reference.VersionMode == SecretVersionMode.Pinned ? $" · {reference.Version}" : " · Latest at execution");
 

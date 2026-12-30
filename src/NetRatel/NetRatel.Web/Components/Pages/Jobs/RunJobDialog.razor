@@ -92,7 +92,7 @@
                                                aria-label="@($"Choose secret for {p.Name}")">Choose secret</MudButton>
                                     @if ((_providerInputs.GetValueOrDefault(p.Name) ?? p.DefaultSecretReference) is { } reference)
                                     {
-                                        <MudText Typo="Typo.caption" Style="overflow-wrap:anywhere">@SecretVaultPresentation.Reference(reference)</MudText>
+                                        <SecretReferenceCaption TenantId="Job.TenantId" Reference="reference" />
                                     }
                                     else if (p.HasProviderDefault) { <MudText Typo="Typo.caption">Saved provider reference</MudText> }
                                 </MudStack>

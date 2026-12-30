@@ -1,3 +1,4 @@
+using NetRatel.Shared.Operations;
 using Microsoft.AspNetCore.Mvc;
 using NetRatel.API.Gateway;
 using NetRatel.API.Models;
@@ -39,7 +40,7 @@ public static class DevelopmentMcpOnboardingEndpoints
         IDevelopmentOperatorTargetAuthority targets,
         CancellationToken cancellationToken)
     {
-        if (!IsSupportedRuntime(runtime)) return Results.BadRequest(new { code = "onboarding_runtime_invalid" });
+        if (!OnboardingRuntime.IsSupported(runtime)) return Results.BadRequest(new { code = "onboarding_runtime_invalid" });
         if (await RequireAcceptedAsync(http, tenantId, agentId, DevelopmentOperatorOperation.OnboardingCollateralRead, correlation, targets, cancellationToken).ConfigureAwait(false) is { } rejection)
         {
             return rejection;
@@ -149,8 +150,6 @@ public static class DevelopmentMcpOnboardingEndpoints
                marker.Length <= 128 &&
                marker.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
     }
-
-    private static bool IsSupportedRuntime(string runtime) => runtime is "linux-x64" or "win-x64";
 
     private static DevelopmentMcpOnboardingCollateralDto ToCollateralDto(ClientArtifactSummaryDto artifact) => new(
         artifact.Rid,

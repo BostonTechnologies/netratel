@@ -1,3 +1,4 @@
+using NetRatel.Shared.Operations;
 using NetRatel.AgentClient;
 using System.CommandLine;
 using System.CommandLine.Invocation;
@@ -949,7 +950,7 @@ internal static partial class NetRatelCli
 
         var collateral = new Command("collateral", "Get the current installer collateral metadata for one tenant and runtime.");
         var collateralTenant = RequiredTenantIdOption();
-        var collateralRuntime = RequiredOption("--runtime", "Installer runtime: linux-x64 or win-x64.");
+        var collateralRuntime = RequiredOption("--runtime", "Installer runtime: " + OnboardingRuntime.Choices + ".");
         collateral.AddOption(collateralTenant); collateral.AddOption(collateralRuntime);
         collateral.SetHandler(ctx => SendAsync(runtime, globals, ctx, HttpMethod.Get,
             $"{OnboardingV2Path(ctx.ParseResult.GetValueForOption(collateralTenant))}/collateral/{Escape(RequiredRuntime(ctx.ParseResult.GetValueForOption(collateralRuntime)))}"));
@@ -957,7 +958,7 @@ internal static partial class NetRatelCli
 
         var download = new Command("download", "Download bounded collateral as base64 JSON; the tenant policy and 64 KiB MCP transfer cap both apply.");
         var downloadTenant = RequiredTenantIdOption();
-        var downloadRuntime = RequiredOption("--runtime", "Installer runtime: linux-x64 or win-x64.");
+        var downloadRuntime = RequiredOption("--runtime", "Installer runtime: " + OnboardingRuntime.Choices + ".");
         download.AddOption(downloadTenant); download.AddOption(downloadRuntime);
         download.SetHandler(ctx => SendAsync(runtime, globals, ctx, HttpMethod.Get,
             $"{OnboardingV2Path(ctx.ParseResult.GetValueForOption(downloadTenant))}/collateral/{Escape(RequiredRuntime(ctx.ParseResult.GetValueForOption(downloadRuntime)))}/download"));
@@ -1039,7 +1040,7 @@ internal static partial class NetRatelCli
     private static OnboardingCreateOptions AddOnboardingCreateOptions(Command command, bool includeConfirmation)
     {
         var tenantId = RequiredTenantIdOption();
-        var runtime = RequiredOption("--runtime", "Installer runtime: linux-x64 or win-x64.");
+        var runtime = RequiredOption("--runtime", "Installer runtime: " + OnboardingRuntime.Choices + ".");
         var validForMinutes = new Option<int>("--valid-for-minutes") { Description = "Lifetime from 5 through 10 minutes, further bounded by policy.",  Required = true };
         var maxUses = new Option<int>("--max-uses") { Description = "Maximum uses from 1 through 10, further bounded by policy.",  Required = true };
         command.AddOption(tenantId); command.AddOption(runtime); command.AddOption(validForMinutes); command.AddOption(maxUses);
@@ -1098,9 +1099,9 @@ internal static partial class NetRatelCli
     }
 
     private static Option<int> RequiredTenantIdOption() => new("--tenant-id") { Description = "Positive tenant identifier.", Required = true };
-    private static string RequiredRuntime(string? runtime) => runtime is "linux-x64" or "win-x64"
-        ? runtime
-        : throw new CliValidationException("--runtime must be linux-x64 or win-x64.");
+    private static string RequiredRuntime(string? runtime) => OnboardingRuntime.IsSupported(runtime)
+        ? runtime!
+        : throw new CliValidationException("--runtime must be " + OnboardingRuntime.Choices + ".");
     private static string OnboardingV2Path(int tenantId) => tenantId > 0
         ? $"{TenantV2Path}/{tenantId.ToString(CultureInfo.InvariantCulture)}/onboarding"
         : throw new CliValidationException("--tenant-id must be positive.");
