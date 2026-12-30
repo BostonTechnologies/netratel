@@ -54,19 +54,23 @@ public sealed partial class ReviewedMcpAccessProtocolTests
             JsonSerializer.Serialize(actual.Settings, SensorRequestJson));
     }
 
-    private static async Task<(int ExitCode, string Output)> ReadSensorCliAsync(string address, string credential,
+    private static Task<(int ExitCode, string Output, string Errors)> ReadSensorCliAsync(string address, string credential,
         int tenantId, Guid sensorId, CancellationToken ct)
+    {
+        return RunNativeCliAsync(address, credential, ["sensors", "get", "--tenant-id",
+            tenantId.ToString(CultureInfo.InvariantCulture), "--sensor-id", sensorId.ToString("D")], ct);
+    }
+
+    private static async Task<(int ExitCode, string Output, string Errors)> RunNativeCliAsync(string address, string credential,
+        string[] arguments, CancellationToken ct, string? input = null)
     {
         var start = new ProcessStartInfo("dotnet")
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            ArgumentList =
-            {
-                typeof(NetRatelCli).Assembly.Location, "--api-base-url", address,
-                "sensors", "get", "--tenant-id", tenantId.ToString(CultureInfo.InvariantCulture),
-                "--sensor-id", sensorId.ToString("D")
-            }
+            RedirectStandardInput = input is not null,
+            ArgumentList = { typeof(NetRatelCli).Assembly.Location, "--api-base-url", address }
         };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         start.Environment.Clear();
         foreach (var pair in StdioClientTransportOptions.GetDefaultEnvironmentVariables())
             start.Environment[pair.Key] = pair.Value;
@@ -74,9 +78,16 @@ public sealed partial class ReviewedMcpAccessProtocolTests
         using var cli = Process.Start(start) ?? throw new InvalidOperationException("CLI did not start.");
         var output = cli.StandardOutput.ReadToEndAsync(ct);
         var errors = cli.StandardError.ReadToEndAsync(ct);
-        try { await cli.WaitForExitAsync(ct); }
+        try
+        {
+            if (input is not null)
+            {
+                await cli.StandardInput.WriteAsync(input.AsMemory(), ct);
+                cli.StandardInput.Close();
+            }
+            await cli.WaitForExitAsync(ct);
+        }
         finally { if (!cli.HasExited) cli.Kill(entireProcessTree: true); }
-        await errors;
-        return (cli.ExitCode, await output);
+        return (cli.ExitCode, await output, await errors);
     }
 }

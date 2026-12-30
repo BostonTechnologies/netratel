@@ -96,6 +96,8 @@ public sealed partial class TenantSecretVaultPostgresTests
         Assert.Equal("synthetic first", (await vault.RevealAsync(tenant.Id, pinned, ct)).Value);
         Assert.Equal("synthetic rotation", (await vault.RevealAsync(tenant.Id, latest, ct)).Value);
         await CheckExternalProfileAsync(db, vault, tenant.Id, SecretProviderKind.Infisical, latest, "synthetic rotation", ct);
+        await Mcp.ReviewedMcpAccessProtocolTests.VerifyProviderMetadataAsync(scope.ServiceProvider,
+            tenant.Id, rotated.Id, updated, ct);
         var deletion = await vault.DeleteAsync(tenant.Id, rotated.Id, rotated.Revision, new(updated.Locator, updated.Revision!, updated.Version!), ct);
         Assert.Equal(SecretDeletionMode.RemoveEntry, deletion.Mode);
         Assert.Empty((await vault.BrowseAsync(tenant.Id, connection.Id, new(), ct)).Entries);

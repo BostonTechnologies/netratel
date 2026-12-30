@@ -182,6 +182,34 @@ public sealed partial class TenantSecretVaultPostgresTests(PostgreSqlPersistence
             vault.RevealAsync(tenant.Id, pinned, ct))).Reason);
         Assert.Equal(1, handler.LoginCount);
         Assert.Equal(1, handler.ListCount);
+
+        // A provider may return a large folder or a stale object from another scope.
+        // Neither can be presented as a complete, authorized result.
+        handler.EntryCount = 1001;
+        var limited = await vault.BrowseAsync(tenant.Id, connection.Id, new("jobs", Search: "KEY1001"), ct);
+        Assert.Empty(limited.Entries);
+        Assert.True(limited.Truncated);
+        Assert.Null(limited.NextCursor);
+        handler.EntryCount = 1;
+        foreach (var mismatch in new[] { "workspace", "environment", "secretPath" })
+        {
+            handler.Mismatch = mismatch;
+            var refused = await Assert.ThrowsAsync<SecretProviderException>(() =>
+                vault.BrowseAsync(tenant.Id, connection.Id, new("jobs"), ct));
+            Assert.Equal(SecretProviderFailure.Unavailable, refused.Reason);
+            Assert.DoesNotContain(InfisicalMetadataFixture.CanaryValue, refused.Message);
+        }
+        handler.Mismatch = null;
+        handler.LoginExpired = true;
+        var expired = await Assert.ThrowsAsync<SecretProviderException>(() =>
+            vault.BrowseAsync(tenant.Id, connection.Id, new("jobs"), ct));
+        Assert.Equal(SecretProviderFailure.Authentication, expired.Reason);
+        Assert.DoesNotContain(InfisicalMetadataFixture.CanaryValue, expired.Message);
+        handler.LoginExpired = false;
+        Assert.Single((await vault.BrowseAsync(tenant.Id, connection.Id, new("jobs"), ct)).Entries);
+        Assert.Equal(2, handler.LoginCount);
+        Assert.Equal(SecretProviderFailure.NotFound, (await Assert.ThrowsAsync<SecretProviderException>(() =>
+            vault.BrowseAsync(tenant.Id + 1, connection.Id, new("jobs"), ct))).Reason);
     }
 
     [Fact]
@@ -320,6 +348,9 @@ public sealed partial class TenantSecretVaultPostgresTests(PostgreSqlPersistence
         public const string CanaryValue = "synthetic provider response value";
         public int LoginCount { get; private set; }
         public int ListCount { get; private set; }
+        public int EntryCount { get; set; } = 1;
+        public string? Mismatch { get; set; }
+        public bool LoginExpired { get; set; }
         private readonly Dictionary<int, string> _versions = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -343,8 +374,17 @@ public sealed partial class TenantSecretVaultPostgresTests(PostgreSqlPersistence
                     foreach (var expected in new[] { "projectId=fixture-project", "environment=stage", "secretPath=/tools/jobs", "viewSecretValue=false",
                         "includeImports=false", "expandSecretReferences=false", "includePersonalOverrides=false", "recursive=false" })
                         Assert.Contains(expected, query);
-                    return Respond(new { secrets = new[] { new { _id = "fixture", workspace = "fixture-project", environment = "stage", version = 1,
-                        type = "shared", secretKey = "KEY", secretPath = "/tools/jobs", secretValue = CanaryValue } } });
+                    if (LoginExpired)
+                        return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent(CanaryValue) };
+                    var entries = Enumerable.Range(1, EntryCount).Select(index => new
+                    {
+                        _id = $"fixture-{index}", version = 1, type = "shared",
+                        workspace = Mismatch == "workspace" ? "another-project" : "fixture-project",
+                        environment = Mismatch == "environment" ? "other" : "stage",
+                        secretPath = Mismatch == "secretPath" ? "/other" : "/tools/jobs",
+                        secretKey = EntryCount == 1 ? "KEY" : $"KEY{index}", secretValue = CanaryValue
+                    });
+                    return Respond(new { secrets = entries });
                 case "/api/v4/secrets/NEW":
                     Assert.Equal("fixture-token", request.Headers.Authorization?.Parameter);
                     if (request.Method == HttpMethod.Get)
