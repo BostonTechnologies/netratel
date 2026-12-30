@@ -1,3 +1,4 @@
+using Microsoft.JSInterop;
 using VeloxDev.WorkflowSystem.AttachedBehaviors;
 
 namespace NetRatel.Web.Components.Pages.Flows;
@@ -15,13 +16,27 @@ public sealed class FlowSurfaceBehavior : WorkflowSurfaceBehavior, IAsyncDisposa
     private async Task RenderAsync(Task previous, bool firstRender)
     {
         await previous;
-        if (!_disposing) await base.OnAfterRenderAsync(firstRender);
+        if (_disposing) return;
+        try { await base.OnAfterRenderAsync(firstRender); }
+        catch (Exception error) when (_disposing && IsInterruptedInterop(error))
+        {
+            // Closing a tab can interrupt an import that teardown is waiting for.
+        }
     }
 
     public new async ValueTask DisposeAsync()
     {
         _disposing = true;
-        try { await _render; }
-        finally { await base.DisposeAsync(); }
+        try
+        {
+            try { await _render; }
+            finally { await base.DisposeAsync(); }
+        }
+        catch (Exception error) when (IsInterruptedInterop(error))
+        {
+            // The browser may have gone away just before teardown began.
+        }
     }
+
+    private static bool IsInterruptedInterop(Exception error) => error is OperationCanceledException or JSDisconnectedException;
 }
