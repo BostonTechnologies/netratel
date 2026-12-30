@@ -108,7 +108,7 @@ module.exports = async function sensorPair(h) {
         after.netratel.flows === before.netratel.flows + incidents.size &&
         after.netratel.actions === before.netratel.actions + incidents.size,
         'Exactly one incident, receipt, run and action per distinct scheduled breach');
-      record(stage, { incidentId: id, occurrenceId: alert.occurrenceId, runId });
+      record(stage, { selectedGroup: sensorQueue?.name, incidentId: id, occurrenceId: alert.occurrenceId, runId });
       return receipt.key;
     }
     const failures = await scheduled(2, 3);

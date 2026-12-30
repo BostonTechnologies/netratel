@@ -58,6 +58,10 @@ def prepare():
                 any(row.get('stage') == 'scheduledSensorSustained' and row['additionalFailures'] >= 50 and
                     row['committedResponseLost'] and row['createRequests'] == 1 for row in business['results']),
                 'Missing sustained Sensor delivery and receipt reconciliation')
+        routes = {row['stage']: row.get('selectedGroup') for row in business['results']}
+        require(routes.get('incidentReceiptReplay') == 'Synthetic Disk Desk' and
+                routes.get('scheduledSensorBreach') == routes.get('scheduledSensorRecurrence') == 'Synthetic Sensor Desk',
+                'Both authored actions must retain their distinct approved queues through recovery and replay')
     if os.environ.get('PAIRING_NAMED_QUEUES') == '1':
         require(traceability and business['stages'].get('namedQueueDelivery') == 'passed' and
                 business.get('automationTraceability', {}).get('selectedQueue', {}).get('id'),
