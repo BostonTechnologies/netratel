@@ -296,6 +296,7 @@
     private IncidentDeliveryId[] _reviewIds = [];
     private readonly HashSet<IncidentDeliveryId> _selection = [];
     private int _tenant, _index, _pageSize = 20;
+    private long _scopeGeneration;
     private IncidentDeliveryFilter _filter;
     private IncidentDeliveryDecision _decision;
     private Guid? _operation, _corrected, _connectorFilter;
@@ -321,8 +322,7 @@
         var selected = RequestedTenant is { } tenant ? _tenants.FirstOrDefault(item => item.TenantId == tenant) : _tenants.FirstOrDefault();
         if (selected?.TenantId == _tenant) return;
         _listRequest?.Cancel();
-        _healthRequest?.Cancel();
-        _page = null; _detail = null; _operation = null; _notice = null; _connectorFilter = null; _health = null; _healthUnavailable = false;
+        ClearScope();
         _tenant = selected?.TenantId ?? 0;
         _index = 0;
         await RefreshAsync();
@@ -338,7 +338,20 @@
     private Task ClearConnectorFilterAsync() { _connectorFilter = null; return ResetPageAsync(); }
     private Task FilterConnectorAsync() { _connectorFilter = _detail?.Delivery.ConnectorId; _detail = null; return ResetPageAsync(); }
 
-    private Task RefreshAsync() => Task.WhenAll(RefreshListAsync(), RefreshHealthAsync());
+    private void ClearScope()
+    {
+        _scopeGeneration++;
+        _healthRequest?.Cancel();
+        _health = null; _healthUnavailable = false; _connectorFilter = null;
+        _page = null; _detail = null; _notice = null; _error = null;
+        _selection.Clear();
+        CloseReview();
+        _reviewIds = []; _outcomes = []; _connectors = [];
+        _reason = ""; _reviewError = null; _corrected = null; _completed = false;
+    }
+
+    // Start health first so a synchronous list denial can also invalidate that request.
+    private Task RefreshAsync() => Task.WhenAll(RefreshHealthAsync(), RefreshListAsync());
 
     private async Task RefreshHealthAsync()
     {
@@ -373,9 +386,13 @@
         catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
         catch (HttpRequestException error)
         {
-            if (!request.IsCancellationRequested)
-                _error = error.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized
-                    ? "You do not have access to this tenant's incident deliveries." : "Incident deliveries could not be loaded. Refresh to try again.";
+            if (request.IsCancellationRequested) return;
+            if (error.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized)
+            {
+                ClearScope();
+                _error = "You do not have access to this tenant's incident deliveries.";
+            }
+            else _error = "Incident deliveries could not be loaded. Refresh to try again.";
         }
         finally
         {
@@ -396,42 +413,45 @@
 
     private async Task DetailsAsync(IncidentDeliveryId id)
     {
-        var tenant = _tenant;
+        var generation = _scopeGeneration;
         try
         {
             var detail = await SendAsync<IncidentDeliveryDetailsDto>(HttpMethod.Get, $"{Root}/{id.RunId:D}/{id.ActionId:D}", null, _lifetime.Token);
-            if (_tenant == tenant) _detail = detail;
+            if (generation == _scopeGeneration) _detail = detail;
         }
-        catch (HttpRequestException) { _notice = "The delivery details are unavailable."; }
+        catch (HttpRequestException) { if (generation == _scopeGeneration) _notice = "The delivery details are unavailable."; }
     }
 
     private void DetailVisibility(bool visible) { if (!visible) _detail = null; }
 
     private async Task ProbeAsync(Guid id)
     {
-        var tenant = _tenant;
+        var generation = _scopeGeneration;
         _busy = true;
         try
         {
             var result = await SendAsync<RatelDeskConnectionTestResult>(HttpMethod.Get,
-                $"/api/v1/tenants/{tenant}/flows/connectors/{id:D}/verification", null, _lifetime.Token);
-            if (_tenant == tenant) _notice = $"Connector probe · {result.Code} {result.QueueRouting?.Description}".TrimEnd();
+                $"/api/v1/tenants/{_tenant}/flows/connectors/{id:D}/verification", null, _lifetime.Token);
+            if (generation == _scopeGeneration) _notice = $"Connector probe · {result.Code} {result.QueueRouting?.Description}".TrimEnd();
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
-        catch (HttpRequestException) { if (_tenant == tenant) _notice = "The connector probe is unavailable. Check your connector execution permission."; }
+        catch (HttpRequestException) { if (generation == _scopeGeneration) _notice = "The connector probe is unavailable. Check your connector execution permission."; }
         finally { _busy = false; }
     }
 
     private async Task ReviewAsync(IncidentDeliveryDecision decision, IEnumerable<IncidentDeliveryId> ids)
     {
         _reviewIds = ids.ToArray();
-        _operation = Guid.NewGuid(); _decision = decision; _reason = DefaultReason(decision); _corrected = null;
+        var operation = Guid.NewGuid();
+        _operation = operation; _decision = decision; _reason = DefaultReason(decision); _corrected = null;
         _plan = null; _outcomes = []; _reviewError = null; _connectors = []; _completed = false;
         if (decision != IncidentDeliveryDecision.Retry) return;
         _busy = true;
         try
         {
-            _connectors = (await Flows.GetConnectorsAsync(_tenant, _lifetime.Token)).Where(connector =>
+            var connectors = await Flows.GetConnectorsAsync(_tenant, _lifetime.Token);
+            if (_operation != operation) return;
+            _connectors = connectors.Where(connector =>
                 connector.Kind == FlowActionKind.RatelDeskIncident && connector.Enabled && connector.CanExecute).ToArray();
             var only = _reviewIds.Length == 1 ? _page?.Items.SingleOrDefault(item => item.Id == _reviewIds[0]) : null;
             if (only is { AttemptCount: 0 } && _connectors.Any(connector => connector.Id == only.ConnectorId))
@@ -464,7 +484,9 @@
         _busy = true; InvalidateReview();
         try
         {
-            _outcomes = await SendAsync<IncidentDeliveryItemOutcome[]>(HttpMethod.Post, $"{Root}/preview", request, _lifetime.Token);
+            var outcomes = await SendAsync<IncidentDeliveryItemOutcome[]>(HttpMethod.Post, $"{Root}/preview", request, _lifetime.Token);
+            if (_operation != operation) return;
+            _outcomes = outcomes;
             var tokens = _outcomes.Where(item => item.Eligible && item.PreviewToken is not null).ToDictionary(item => item.Id, item => item.PreviewToken);
             _plan = request with { Items = request.Items.Where(item => tokens.ContainsKey(item.Id))
                 .Select(item => item with { PreviewToken = tokens[item.Id] }).ToArray() };
@@ -480,6 +502,7 @@
         try
         {
             var applied = await SendAsync<IncidentDeliveryItemOutcome[]>(HttpMethod.Post, $"{Root}/resolve", plan, _lifetime.Token);
+            if (!ReferenceEquals(_plan, plan)) return;
             var byId = applied.ToDictionary(item => item.Id);
             _outcomes = _outcomes.Select(item => byId.GetValueOrDefault(item.Id, item)).ToArray();
             _completed = true;

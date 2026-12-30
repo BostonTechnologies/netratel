@@ -108,9 +108,47 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
         await page.WaitForAssertionAsync(() => Assert.Contains("receiver-mapping-verified", page.Markup));
     }
 
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.Forbidden)]
+    [InlineData(System.Net.HttpStatusCode.Unauthorized)]
+    public async Task A_denied_refresh_removes_deliveries_health_and_details_until_a_new_read_succeeds(System.Net.HttpStatusCode denial)
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        var transport = new DeliveryTransport();
+        Services.AddSingleton<IFlowApiService>(new FakeFlowApi());
+        Services.AddSingleton<IHttpClientFactory>(transport);
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        var dialogs = Render<MudDialogProvider>();
+        var page = Render<IncidentDeliveriesPage>();
+        const string link = "a[href^='/monitoring?']";
+        const string health = "[aria-label='Tenant incident delivery health']";
+        const string refresh = "[aria-label='Refresh deliveries']";
+        await page.WaitForAssertionAsync(() => Assert.Single(page.FindAll(link)));
+        Assert.Single(page.FindAll(health));
+        await page.Find("input[aria-label^='Select Disk warning']").ChangeAsync(new ChangeEventArgs { Value = true });
+        await page.Find("[aria-label='View failure and audit']").ClickAsync(new MouseEventArgs());
+        await dialogs.WaitForAssertionAsync(() => Assert.Contains("Incident delivery details", dialogs.Markup));
+
+        transport.ListError = denial;
+        await page.Find(refresh).ClickAsync(new MouseEventArgs());
+        await page.WaitForAssertionAsync(() => Assert.Contains("You do not have access", page.Markup));
+        Assert.Empty(page.FindAll(link));
+        Assert.Empty(page.FindAll(health));
+        Assert.DoesNotContain("Disk warning", page.Markup);
+        await dialogs.WaitForAssertionAsync(() => Assert.DoesNotContain("Incident delivery details", dialogs.Markup));
+
+        transport.ListError = null;
+        await page.Find(refresh).ClickAsync(new MouseEventArgs());
+        await page.WaitForAssertionAsync(() => Assert.Single(page.FindAll(link)));
+        Assert.Single(page.FindAll(health));
+        Assert.False(page.Find("input[aria-label^='Select Disk warning']").HasAttribute("checked"));
+        Assert.DoesNotContain("You do not have access", page.Markup);
+    }
+
     private sealed class DeliveryTransport : HttpMessageHandler, IHttpClientFactory
     {
         private readonly IncidentDeliveryId _id = new(Guid.NewGuid(), Guid.NewGuid());
+        public System.Net.HttpStatusCode? ListError { get; set; }
         public HttpMethod? ProbeMethod { get; private set; }
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { BaseAddress = new("https://lab.example") };
 
@@ -140,6 +178,9 @@ public sealed class IncidentDeliveriesPageTests : AsyncBunitContext
                 null, Guid.Parse("87654321-1234-1234-1234-123456789abc"), null, "Lab disk",
                 null, null, Guid.NewGuid(), 1, "Lab connector", 2, "receiver-ready", null, null, FlowActionStatus.Failed,
                 "connector-disabled", "Connector disabled", 0, null, new DateTimeOffset(2026, 12, 8, 9, 1, 2, TimeSpan.Zero), false, null, null, null);
+            if (request.RequestUri.AbsolutePath.EndsWith($"/{_id.ActionId:D}", StringComparison.Ordinal))
+                return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new IncidentDeliveryDetailsDto(row, [])) });
+            if (ListError is { } status) return Task.FromResult(new HttpResponseMessage(status));
             return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new IncidentDeliveryPageDto([row], 1, 0, 20, true, false)) });
         }
     }
