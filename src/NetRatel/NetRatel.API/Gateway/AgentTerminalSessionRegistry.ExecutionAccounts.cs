@@ -9,8 +9,10 @@ public sealed partial class AgentTerminalSessionRegistry
     private static readonly TimeSpan AccountSwitchDeadline = TimeSpan.FromSeconds(70);
 
     internal Task<GatewayTerminalSession> OpenWithAccountAsync(ClientKey client, string shell, string? directory,
-        int columns, int rows, ExecutionIdentitySetting requested, RunAsCredential? credential, string owner, CancellationToken ct) =>
-        OpenCoreAsync(client, Guid.NewGuid().ToString("N"), 1, shell, directory, columns, rows, ct, requested, credential, owner);
+        int columns, int rows, ExecutionIdentitySetting requested, RunAsCredential? credential, string owner, CancellationToken ct,
+        Guid? registrationId = null) =>
+        OpenCoreAsync(client, Guid.NewGuid().ToString("N"), 1, shell, directory, columns, rows, ct, requested, credential, owner,
+            startRegistration: registrationId);
 
     internal async Task<GatewayTerminalSession> BeginAccountSwitchAsync(string sessionId, ulong generation, Guid switchId,
         ExecutionIdentitySetting requested, string owner, Func<ClientKey, CancellationToken, Task<RunAsCredential?>> resolveCredential,
@@ -20,7 +22,8 @@ public sealed partial class AgentTerminalSessionRegistry
     internal async Task<GatewayTerminalSession> BeginAccountSwitchWithMappingAsync(string sessionId, ulong generation, Guid switchId,
         ExecutionIdentitySetting requested, string owner,
         Func<ClientKey, CancellationToken, Task<(RunAsCredential? Credential, long? MappingRevision)>> resolveCredential,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<Func<Guid?, CancellationToken, Task<GatewayTerminalSession>>, CancellationToken, Task<GatewayTerminalSession>>? enqueue = null)
     {
         var started = timeProvider.GetTimestamp();
         TerminalSession original;
@@ -59,9 +62,10 @@ public sealed partial class AgentTerminalSessionRegistry
                 throw new TerminalGatewayActionException("terminal_account_switch_unavailable", "The original terminal closed during the account switch.");
             var grid = original.Snapshot();
             var launchStarted = timeProvider.GetTimestamp();
-            var replacement = await OpenCoreAsync(original.Client, handover.Replacement, checked(generation + 1),
-                original.ShellType, original.WorkingDirectory, grid.Columns, grid.Rows, ct,
-                requested with { BoundMappingRevision = resolved.MappingRevision }, credential, owner, handover);
+            Task<GatewayTerminalSession> Start(Guid? registrationId, CancellationToken token) => OpenCoreAsync(original.Client, handover.Replacement,
+                checked(generation + 1), original.ShellType, original.WorkingDirectory, grid.Columns, grid.Rows, token,
+                requested with { BoundMappingRevision = resolved.MappingRevision }, credential, owner, handover, registrationId);
+            var replacement = await (enqueue is null ? Start(null, ct) : enqueue(Start, ct)).ConfigureAwait(false);
             RecordAccountSwitchStage(replacement.SessionId, "api.terminal.account.open_request", launchStarted);
             lock (_transportSync)
             {

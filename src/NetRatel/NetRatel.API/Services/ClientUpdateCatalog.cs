@@ -172,7 +172,7 @@ public sealed class ClientUpdateCatalog(IServiceScopeFactory scopes, TimeProvide
 public sealed class ClientUpdateCatalogRefreshService(
     IClientUpdateCatalog catalog,
     IConfiguration configuration,
-    ILogger<ClientUpdateCatalogRefreshService> logger) : BackgroundService
+    ILogger<ClientUpdateCatalogRefreshService> logger, NetRatelDatabaseConfiguration? startupDatabase = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -193,9 +193,8 @@ public sealed class ClientUpdateCatalogRefreshService(
 
     private async Task RunListenerAsync(CancellationToken stoppingToken)
     {
-        var connectionString = configuration.GetConnectionString("NetRatelDb")
-            ?? configuration.GetConnectionString("Default");
-        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        var connectionString = NetRatelDatabaseConfigurationResolver.ResolveListenerConnectionString(configuration, startupDatabase: startupDatabase);
+        if (connectionString is null) return;
 
         while (!stoppingToken.IsCancellationRequested)
         {

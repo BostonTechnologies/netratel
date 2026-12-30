@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Threading.Channels;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Infrastructure.Services;
 using Npgsql;
 
@@ -70,13 +71,13 @@ public sealed class ExecutionActivityBroker
 
 public sealed class ExecutionActivityListener(
     IConfiguration configuration, ExecutionActivityBroker broker,
-    ILogger<ExecutionActivityListener> logger) : BackgroundService
+    ILogger<ExecutionActivityListener> logger, NetRatelDatabaseConfiguration? startupDatabase = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var connectionString = configuration.GetConnectionString("NetRatelDb") ?? configuration.GetConnectionString("Default");
-        if (string.IsNullOrWhiteSpace(connectionString)) return;
-        var listenerConnectionString = new NpgsqlConnectionStringBuilder(connectionString) { KeepAlive = 15 }.ConnectionString;
+        var listenerConnectionString = NetRatelDatabaseConfigurationResolver.ResolveListenerConnectionString(
+            configuration, useListenerKeepAlive: true, startupDatabase: startupDatabase);
+        if (listenerConnectionString is null) return;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -89,7 +90,10 @@ public sealed class ExecutionActivityListener(
                         var notification = JsonSerializer.Deserialize<ExecutionActivityNotification>(message.Payload);
                         if (notification is not null) broker.Publish(notification);
                     }
-                    catch (JsonException) { /* Unrecognized notification is not a history row. */ }
+                    catch (JsonException)
+                    {
+                        logger.LogDebug("Ignored a malformed execution activity notification.");
+                    }
                 };
                 await connection.OpenAsync(stoppingToken).ConfigureAwait(false);
                 await using (var command = new NpgsqlCommand("LISTEN " + ExecutionActivityNotifications.ChannelName, connection))

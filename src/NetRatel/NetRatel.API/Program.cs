@@ -125,7 +125,8 @@ if (BootstrapOperatorCommand.IsSupported(args))
     return;
 }
 
-var bootstrapLifecycle = new BootstrapLifecycleService(new BootstrapStateStore(bootstrapOptions), builder.Configuration);
+var startupDatabase = new Lazy<NetRatelDatabaseConfiguration>(() => NetRatelDatabaseConfigurationResolver.Resolve(builder.Configuration));
+var bootstrapLifecycle = new BootstrapLifecycleService(new BootstrapStateStore(bootstrapOptions), builder.Configuration, startupDatabase);
 var bootstrapDescriptor = await bootstrapLifecycle.InitializeAsync();
 if (args is [UnattendedBootstrapCommand.CommandName])
 {
@@ -950,10 +951,11 @@ builder.Services.AddHostedService<OutboxProcessor>();
 builder.Services.AddHostedService<NetRatel.Infrastructure.Flows.FlowRunWorker>();
 builder.Services.AddHostedService<GlobalSearchQueryWarmupService>();
 builder.Services.AddNetRatelApplication();
-builder.Services.AddNetRatelInfrastructure(builder.Configuration);
+builder.Services.AddNetRatelInfrastructure(startupDatabase.Value);
 builder.Services.AddScoped<NetRatel.API.Services.SoftwareInventoryService>();
 var inventoryLimits = builder.Configuration.GetSection("SoftwareInventory").Get<InventoryLimits>() ?? new();
-var poolSize = new Npgsql.NpgsqlConnectionStringBuilder(NetRatelDatabaseConfigurationResolver.Resolve(builder.Configuration).ConnectionString).MaxPoolSize;
+var inventoryDatabase = startupDatabase.Value;
+var poolSize = new Npgsql.NpgsqlConnectionStringBuilder(inventoryDatabase.ConnectionString).MaxPoolSize - inventoryDatabase.PooledListenerSlots;
 inventoryLimits = inventoryLimits.Budget(poolSize);
 builder.Services.AddSingleton(inventoryLimits);
 builder.Services.AddSingleton<InventoryPipeline>();
@@ -1026,6 +1028,23 @@ builder.Services.Configure<FormOptions>(o =>
 });
 
 var remoteSupportPeers = RemoteSupportV3ReplicaPeers.Read(builder.Configuration);
+if (builder.Configuration.GetValue<bool>("Gateway:ReplicaRouting:Enabled"))
+{
+    if (remoteSupportPeers is null)
+        throw new InvalidOperationException("Gateway replica routing requires the configured private replica listener.");
+    builder.Services.AddSingleton<GatewayCapabilityDirectory>();
+    builder.Services.AddSingleton<IGatewayCapabilityReadinessReader>(services => services.GetRequiredService<GatewayCapabilityDirectory>());
+    builder.Services.AddSingleton<IGatewayCapabilityEnqueueFence>(services => services.GetRequiredService<GatewayCapabilityDirectory>());
+    builder.Services.AddSingleton<IGatewayBrowserTerminalDirectory, GatewayBrowserTerminalDirectory>();
+    builder.Services.AddSingleton(services => new GatewayCapabilityRouter(
+        remoteSupportPeers.Replica, remoteSupportPeers.Instance, remoteSupportPeers.Port, remoteSupportPeers.CreateTransports(),
+        services.GetRequiredService<GatewayCapabilityDirectory>().FindAsync,
+        services.GetRequiredService<Yarp.ReverseProxy.Forwarder.IHttpForwarder>(),
+        services.GetRequiredService<ILogger<GatewayCapabilityRouter>>()));
+    builder.Services.AddSingleton(services => new GatewayCapabilityLeasePublisher(
+        services.GetRequiredService<GatewayCapabilityDirectory>(), remoteSupportPeers.Replica, remoteSupportPeers.Instance,
+        services.GetRequiredService<TimeProvider>(), services.GetRequiredService<ILogger<GatewayCapabilityLeasePublisher>>()));
+}
 if (remoteSupportPeers is not null)
 {
     builder.Services.AddSingleton(_ => remoteSupportPeers);
@@ -1033,6 +1052,8 @@ if (remoteSupportPeers is not null)
     builder.Services.AddSingleton<RemoteSupportV3ReplicaRelay>();
     builder.Services.AddHttpForwarder();
 }
+
+var ingressReadiness = IngressReadinessProbe.Read(builder.Configuration);
 
 // If hosting behind Kestrel and you need more:
 builder.WebHost.ConfigureKestrel(k =>
@@ -1069,6 +1090,7 @@ builder.WebHost.ConfigureKestrel(k =>
         });
     }
     remoteSupportPeers?.Listen(k, httpPort, akkaGrpcPort);
+    ingressReadiness?.Listen(k, httpPort, akkaGrpcPort, remoteSupportPeers?.Port);
 });
 
 var app = builder.Build();
@@ -1082,6 +1104,8 @@ await using (var keyScope = app.Services.CreateAsyncScope())
 var storageInit = app.Services.GetRequiredService<StorageInitializer>();
 storageInit.EnsureCreated();
 
+ingressReadiness?.Use(app, () => !app.Lifetime.ApplicationStopping.IsCancellationRequested &&
+    app.Services.GetRequiredService<ClusterMonitor>().IsIngressReady());
 app.UseForwardedHeaders();
 app.UseWebSockets();
 app.UseResponseCompression();
@@ -1164,7 +1188,10 @@ app.UseAuthorization();
 if (remoteSupportPeers is not null)
 {
     var relay = app.Services.GetRequiredService<RemoteSupportV3ReplicaRelay>();
-    app.Use(relay.InvokeAsync);
+    var gatewayReads = app.Services.GetService<GatewayCapabilityRouter>();
+    app.Use((http, next) => gatewayReads is not null && GatewayCapabilityRouter.Handles(http)
+        ? gatewayReads.InvokeAsync(http, inner => BrowserTerminalRoutingMiddleware.InvokeAsync(inner, next))
+        : relay.InvokeAsync(http, next));
 }
 var applyMigrationsOnStartup = app.Environment.IsDevelopment() ||
     app.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup") ||

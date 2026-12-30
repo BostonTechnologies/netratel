@@ -20,7 +20,12 @@ public interface IAgentLogGatewaySessionRegistry
     GatewayLogPageDto Query(ClientKey client, GatewayLogPageRequest request);
 }
 
-public sealed class AgentLogGatewaySessionRegistry : IAgentLogGatewaySessionRegistry
+internal interface IAgentLogRegistrationBoundReads
+{
+    IReadOnlyList<GatewayLogSourceDescriptorDto> GetSources(ClientKey client, Guid registrationId);
+}
+
+public sealed class AgentLogGatewaySessionRegistry : IAgentLogGatewaySessionRegistry, IAgentLogRegistrationBoundReads
 {
     private const int MaximumRecords = 2_000;
     private const int MaximumBytes = 4 * 1024 * 1024;
@@ -45,6 +50,7 @@ public sealed class AgentLogGatewaySessionRegistry : IAgentLogGatewaySessionRegi
             batch => TryAppend(client, state, batch),
             () => GetSources(client, state),
             action => UseCurrent(client, state, action));
+        state.RegistrationId = registration.RegistrationId;
         while (true)
         {
             if (!_states.TryGetValue(client, out var previous))
@@ -179,6 +185,13 @@ public sealed class AgentLogGatewaySessionRegistry : IAgentLogGatewaySessionRegi
     {
         if (!_states.TryGetValue(client, out var state)) return [];
         return GetSources(client, state);
+    }
+
+    IReadOnlyList<GatewayLogSourceDescriptorDto> IAgentLogRegistrationBoundReads.GetSources(ClientKey client, Guid registrationId)
+    {
+        if (!_states.TryGetValue(client, out var state)) return [];
+        lock (state.Gate)
+            return IsCurrent(client, state) && state.Active && state.RegistrationId == registrationId ? state.Sources.ToArray() : [];
     }
 
     private IReadOnlyList<GatewayLogSourceDescriptorDto> GetSources(ClientKey client, AgentLogState state)
@@ -347,6 +360,7 @@ public sealed class AgentLogGatewaySessionRegistry : IAgentLogGatewaySessionRegi
         }
         public CancellationToken CompletionToken { get; }
         public bool Active { get; set; }
+        public Guid RegistrationId { get; set; }
         public void Complete()
         {
             if (CompletionToken.IsCancellationRequested) return;

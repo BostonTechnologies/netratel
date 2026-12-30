@@ -2,6 +2,7 @@ using NetRatel.API.Gateway;
 using NetRatel.API.Middleware;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Operations;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -35,8 +36,28 @@ public static class McpOperatorTerminalAvailabilityEndpoints
             if (!TryCreateRequest(http, environment, tenantId, agentId, out var request, out var failure))
                 return Failure(failure!, tenantId, agentId, http.TraceIdentifier);
 
+            var client = new ClientKey(tenantId, agentId);
+            Guid? expectedRegistration = null;
+            if (http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router)
+            {
+                // Check policy without consulting the local gateway. The receiving
+                // endpoint evaluates actual readiness and owns the accepted audit.
+                var routingAdmission = await admission.EvaluateAsync(
+                    request! with { TargetOnline = true, CapabilityAvailable = true }, cancellationToken).ConfigureAwait(false);
+                if (!routingAdmission.Decision.IsAllowed)
+                    return Failure(routingAdmission.Decision.FailureCode ?? "target_policy_missing", tenantId, agentId, request!.CorrelationId);
+
+                var route = await router.ResolveAsync(http, client, GatewayCapability.Terminal,
+                    () => Failure("capability_unavailable", tenantId, agentId, request!.CorrelationId),
+                    cancellationToken).ConfigureAwait(false);
+                if (route.Response is { } response) return response;
+                expectedRegistration = route.RegistrationId;
+            }
+
             var terminals = http.RequestServices.GetService<IAgentTerminalSessionRegistry>();
-            var availability = terminals?.GetAvailability(new ClientKey(tenantId, agentId));
+            var availability = terminals?.GetAvailability(client);
+            if (expectedRegistration is { } registration && availability?.RegistrationId != registration)
+                availability = null;
             var readyRequest = request! with
             {
                 TargetOnline = availability is not null,
@@ -66,6 +87,7 @@ public static class McpOperatorTerminalAvailabilityEndpoints
                 audit.AuditId,
                 readyRequest.CorrelationId));
         })
+        .WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.Terminal))
         .Produces<McpOperatorTerminalAvailabilityResponse>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status403Forbidden)

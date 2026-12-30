@@ -28,11 +28,33 @@ using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts;
 using NetRatel.Shared.Operations;
 using Xunit;
+using Yarp.ReverseProxy.Forwarder;
 
 namespace NetRatel.Tests.API;
 
-public sealed class McpOperatorClientObservabilityEndpointTests
+public sealed partial class McpOperatorClientObservabilityEndpointTests
 {
+    [Fact]
+    public void LogSources_BoundReadRejectsProvisionalReplacedAndWrongTenantRegistrations()
+    {
+        var client = new ClientKey(7, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentLogGatewaySessionRegistry();
+        var bound = (IAgentLogRegistrationBoundReads)registry;
+        var hello = new AgentLogHello
+        {
+            Sources = { new LogSourceDescriptor { SourceId = "runtime", Kind = "runtime", DisplayName = "Runtime", Platform = "windows", Available = true } }
+        };
+        using var first = registry.Register(client, connection, 5, hello, provisional: true);
+        bound.GetSources(client, first.RegistrationId).Should().BeEmpty();
+        first.TryActivate().Should().BeTrue();
+        bound.GetSources(client, first.RegistrationId).Should().ContainSingle();
+        bound.GetSources(new ClientKey(8, client.AgentId), first.RegistrationId).Should().BeEmpty();
+        using var replacement = registry.Register(client, connection, 5, hello);
+        bound.GetSources(client, first.RegistrationId).Should().BeEmpty();
+        bound.GetSources(client, replacement.RegistrationId).Should().ContainSingle();
+    }
+
     [Fact]
     public async Task Client_state_uses_committed_owner_even_without_a_local_projection()
     {
@@ -703,9 +725,11 @@ public sealed class McpOperatorClientObservabilityEndpointTests
         return client;
     }
 
-    private static async Task<IHost> BuildAppAsync(Guid agentId, bool allowed, bool initiallyEnabled = true)
+    private static async Task<IHost> BuildAppAsync(Guid agentId, bool allowed, bool initiallyEnabled = true,
+        Func<IServiceProvider, GatewayCapabilityRouter>? routerFactory = null, IAgentLogGatewaySessionRegistry? logRegistry = null)
     {
         var client = new ClientKey(7, agentId);
+        var databaseName = $"mcp-operator-client-{agentId:N}-{Guid.NewGuid():N}";
         var builder = Host.CreateDefaultBuilder();
         builder.ConfigureWebHost(web =>
         {
@@ -714,10 +738,15 @@ public sealed class McpOperatorClientObservabilityEndpointTests
             web.ConfigureServices(services =>
             {
                 services.AddRouting();
+                if (routerFactory is not null)
+                {
+                    services.AddHttpForwarder();
+                    services.AddSingleton(routerFactory);
+                }
                 services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>("Test", _ => { });
                 services.AddAuthorization(policyOptions => policyOptions.AddPolicy("M2MOnly", policy => policy.RequireAuthenticatedUser()));
                 services.AddScoped<McpOperatorClientObservabilityService>();
-                services.AddDbContext<OrchestratorDbContext>(db => db.UseInMemoryDatabase($"mcp-operator-client-{agentId:N}"));
+                services.AddDbContext<OrchestratorDbContext>(db => db.UseInMemoryDatabase(databaseName));
                 services.AddSingleton<McpOperatorLocalAgentOptions>();
                 services.AddSingleton(new TestAgentManagement(client, initiallyEnabled));
                 services.AddSingleton<IAgentManagementService>(provider => provider.GetRequiredService<TestAgentManagement>());
@@ -727,7 +756,7 @@ public sealed class McpOperatorClientObservabilityEndpointTests
                 services.AddScoped<IPrimaryClientAgentBindingService, NetRatel.Infrastructure.Services.PrimaryClientAgentBindingService>();
                 services.AddSingleton(new TestPresence(client));
                 services.AddSingleton<IClientPresenceRouter>(provider => provider.GetRequiredService<TestPresence>());
-                services.AddSingleton<IAgentLogGatewaySessionRegistry>(new TestLogRegistry(client));
+                services.AddSingleton<IAgentLogGatewaySessionRegistry>(logRegistry ?? new TestLogRegistry(client));
                 services.AddSingleton(new TestLogDispatcher());
                 services.AddSingleton<IAgentLogGatewayQueryDispatcher>(provider => provider.GetRequiredService<TestLogDispatcher>());
                 services.AddSingleton(new TestTelemetry(client));
@@ -787,6 +816,11 @@ public sealed class McpOperatorClientObservabilityEndpointTests
                     await next();
                 });
                 app.UseAuthorization();
+                if (routerFactory is not null)
+                {
+                    var router = app.ApplicationServices.GetRequiredService<GatewayCapabilityRouter>();
+                    app.Use((http, next) => GatewayCapabilityRouter.Handles(http) ? router.InvokeAsync(http, next) : next(http));
+                }
                 app.UseEndpoints(endpoints =>
                 {
                     endpoints.MapMcpOperatorClientObservabilityEndpoints();

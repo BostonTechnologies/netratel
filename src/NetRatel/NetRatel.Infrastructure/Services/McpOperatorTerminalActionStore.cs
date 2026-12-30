@@ -40,6 +40,8 @@ public sealed class McpOperatorTerminalActionStore(OrchestratorDbContext db)
         if (existing is not null)
             return ToAdmission(existing, request.PayloadHash);
 
+        if (request.ReplayOnly) return new(null, false, false, null, null, null);
+
         var record = new McpOperatorTerminalActionRecord
         {
             Id = Guid.NewGuid(),

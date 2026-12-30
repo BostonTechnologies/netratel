@@ -20,6 +20,64 @@ public sealed class AgentFileGatewaySessionRegistryTests
     };
 
     [Fact]
+    public async Task BoundRecursiveDeleteReturnsNativeAffectedCountAndRejectsReplacedRegistration()
+    {
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentFileGatewaySessionRegistry(new CurrentPresenceRouter(client, connection, 2), FileConfiguration);
+        var capabilities = new HashSet<string>([FileGatewaySecurityCapabilities.ProtectedPaths, "file-policy-roots-v1", "file-delete-recursive-v1"], StringComparer.Ordinal);
+        using var old = registry.Register(client, connection, 2, capabilities);
+        using var current = registry.Register(client, connection, 2, capabilities);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bound = (IAgentFileRegistrationBoundMutations)registry;
+        Task<Task<long>> Start(Guid registration) => bound.MutateEntryAsync(client, registration, "delete_recursive",
+            "/data/folder", null, new GatewayFileAccessPolicy(["/data"]), null, deadline.Token);
+
+        await ((Func<Task>)(async () => _ = await Start(old.RegistrationId))).Should().ThrowAsync<AgentFileGatewaySessionUnavailableException>();
+        current.Reader.TryRead(out _).Should().BeFalse();
+        var receipt = await Start(current.RegistrationId);
+        var frame = await current.Reader.ReadAsync(deadline.Token);
+        frame.Dispatch.Operation.Should().Be("delete_recursive");
+        current.Reader.TryRead(out _).Should().BeFalse();
+        registry.TryAccept(client, new FileRequestAccepted { RequestId = frame.Dispatch.RequestId, AttemptId = frame.Dispatch.AttemptId }).Should().BeTrue();
+        registry.TryComplete(client, new FileRequestCompleted { RequestId = frame.Dispatch.RequestId, AttemptId = frame.Dispatch.AttemptId, AffectedEntries = 7 }).Should().BeTrue();
+        (await receipt.WaitAsync(deadline.Token)).Should().Be(7);
+    }
+
+    [Theory]
+    [InlineData("create_directory")]
+    [InlineData("move")]
+    public async Task BoundMutationRejectsReplacedRegistrationAndSeparatesEnqueueFromReceipt(string operation)
+    {
+        var client = new ClientKey(3, Guid.NewGuid());
+        var connection = Guid.NewGuid();
+        var registry = new AgentFileGatewaySessionRegistry(new CurrentPresenceRouter(client, connection, 2), FileConfiguration);
+        var capabilities = new HashSet<string>([FileGatewaySecurityCapabilities.ProtectedPaths, "file-policy-roots-v1", "file-create-directory-v1", "file-move-v1"], StringComparer.Ordinal);
+        using var old = registry.Register(client, connection, 2, capabilities);
+        using var current = registry.Register(client, connection, 2, capabilities);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var bound = (IAgentFileRegistrationBoundMutations)registry;
+        Task<Task> Start(Guid registration) => operation == "move"
+            ? bound.MoveAsync(client, registration, "/data/source", "/data/destination", new GatewayFileMoveCopyAccessPolicy(["/data"], ["/data"]), deadline.Token)
+            : bound.CreateDirectoryAsync(client, registration, "/data/new", new GatewayFileAccessPolicy(["/data"]), deadline.Token);
+
+        var stale = () => Start(old.RegistrationId);
+        await stale.Should().ThrowAsync<AgentFileGatewaySessionUnavailableException>();
+        old.Reader.TryRead(out _).Should().BeFalse();
+        current.Reader.TryRead(out _).Should().BeFalse();
+
+        var receipt = await Start(current.RegistrationId);
+        receipt.IsCompleted.Should().BeFalse("enqueue is complete but the agent has not acknowledged the operation");
+        var frame = await current.Reader.ReadAsync(deadline.Token);
+        frame.Dispatch.Operation.Should().Be(operation);
+        current.Reader.TryRead(out _).Should().BeFalse();
+        registry.TryAccept(client, new FileRequestAccepted { RequestId = frame.Dispatch.RequestId, AttemptId = frame.Dispatch.AttemptId }).Should().BeTrue();
+        receipt.IsCompleted.Should().BeFalse("acceptance is not the final operation receipt");
+        registry.TryComplete(client, new FileRequestCompleted { RequestId = frame.Dispatch.RequestId, AttemptId = frame.Dispatch.AttemptId }).Should().BeTrue();
+        await receipt.WaitAsync(deadline.Token);
+    }
+
+    [Fact]
     public async Task Missing_instance_roots_deny_requests_even_with_a_reviewed_root()
     {
         var client = new ClientKey(3, Guid.NewGuid());
@@ -773,7 +831,12 @@ public sealed class AgentFileGatewaySessionRegistryTests
         using var replacement = registry.Register(client, connection, 5, new HashSet<string>(), provisional: true);
         candidate.TryActivate().Should().BeFalse();
         replacement.TryActivate().Should().BeTrue();
-        registry.GetAvailability(client).Should().NotBeNull();
+        replacement.RegistrationId.Should().NotBe(candidate.RegistrationId);
+        registry.GetAvailability(client)!.RegistrationId.Should().Be(replacement.RegistrationId);
+        Action staleRoots = () => _ = ((IAgentFileRegistrationBoundReads)registry)
+            .RootsAsync(client, candidate.RegistrationId, null, CancellationToken.None);
+        staleRoots.Should().Throw<AgentFileGatewaySessionUnavailableException>();
+        replacement.Reader.TryRead(out _).Should().BeFalse();
     }
 
     [Fact]

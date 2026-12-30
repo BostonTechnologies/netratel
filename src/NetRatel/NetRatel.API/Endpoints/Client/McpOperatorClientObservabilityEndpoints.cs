@@ -2,10 +2,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using NetRatel.API.Gateway;
 using NetRatel.API.Middleware;
 using NetRatel.API.Services;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Operations;
 
 namespace NetRatel.API.Endpoints.Client;
@@ -27,7 +29,7 @@ public static class McpOperatorClientObservabilityEndpoints
             .WithTags("MCP Operator")
             .RequireAuthorization("M2MOnly");
 
-        group.MapGet("/logs/sources", SourcesAsync);
+        group.MapGet("/logs/sources", SourcesAsync).WithMetadata(new GatewayCapabilityReadRoute(GatewayCapability.Log));
         group.MapGet("/logs/history", HistoryAsync);
         group.MapGet("/logs/search", SearchAsync);
         group.MapGet("/logs/tail", TailAsync);
@@ -54,10 +56,15 @@ public static class McpOperatorClientObservabilityEndpoints
             return failure;
 
         var context = admitted.Context!;
+        var client = new ClientKey(tenantId, agentId);
+        var route = http.RequestServices.GetService<GatewayCapabilityRouter>() is { } router
+            ? await router.ResolveAsync(http, client, GatewayCapability.Log, () => GatewayFailure("log_sources_unavailable", context), cancellationToken).ConfigureAwait(false)
+            : default;
+        if (route.Response is { } response) return response;
         if (await RecordAcceptedAsync(admission, context, cancellationToken).ConfigureAwait(false) is { } rejected)
             return rejected;
 
-        var result = observability.GetSources(new ClientKey(tenantId, agentId));
+        var result = observability.GetSources(client, route.RegistrationId);
         return result.IsSuccess
             ? Results.Ok(new { tenantId, agentId, sources = result.Value, authority = "mcp-operator-policy", correlationId = context.CorrelationId })
             : GatewayFailure(result.FailureCode!, context);

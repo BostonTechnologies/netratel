@@ -31,6 +31,14 @@ public sealed class McpOperatorFileArtifactStoreTests
         replay.ArtifactId.Should().Be(created.ArtifactId);
         owned!.Content.Should().Equal(request.Content);
         hidden.Should().BeNull();
+        var reconciled = await store.FindOwnedByIdempotencyAsync(request.IdempotencyId, 42, request.Access.AgentId,
+            request.Access.Principal, request.Access.McpResource, request.Access.McpInstance, CancellationToken.None);
+        reconciled!.ArtifactId.Should().Be(created.ArtifactId);
+        reconciled.Content.Should().BeNull();
+        (await store.FindOwnedByIdempotencyAsync(request.IdempotencyId, 42, request.Access.AgentId,
+            otherCaller, request.Access.McpResource, request.Access.McpInstance, CancellationToken.None)).Should().BeNull();
+        (await store.FindOwnedByIdempotencyAsync(request.IdempotencyId, 42, request.Access.AgentId,
+            request.Access.Principal, request.Access.McpResource, "other-instance", CancellationToken.None)).Should().BeNull();
         await createConflictingReplay.Should().ThrowAsync<InvalidOperationException>();
 
         var cleaned = await store.CleanupOwnedAsync(created.ArtifactId, 42, request.Access.AgentId, request.Access.Principal,

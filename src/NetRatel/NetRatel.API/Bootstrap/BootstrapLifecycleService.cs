@@ -15,11 +15,19 @@ public sealed class BootstrapLifecycleService
 {
     private readonly BootstrapStateStore _store;
     private readonly IConfiguration _configuration;
+    private readonly Lazy<NetRatelDatabaseConfiguration>? _startupDatabase;
 
     public BootstrapLifecycleService(BootstrapStateStore store, IConfiguration configuration)
+        : this(store, configuration, null)
+    {
+    }
+
+    internal BootstrapLifecycleService(BootstrapStateStore store, IConfiguration configuration,
+        Lazy<NetRatelDatabaseConfiguration>? startupDatabase)
     {
         _store = store;
         _configuration = configuration;
+        _startupDatabase = startupDatabase;
     }
 
     public async Task<BootstrapDescriptor> InitializeAsync(CancellationToken cancellationToken = default)
@@ -41,7 +49,7 @@ public sealed class BootstrapLifecycleService
             return descriptor;
         }
 
-        var database = NetRatelDatabaseConfigurationResolver.Resolve(_configuration);
+        var database = _startupDatabase?.Value ?? NetRatelDatabaseConfigurationResolver.Resolve(_configuration);
 
         if (descriptor.State == BootstrapState.Ready && !descriptor.AdoptedExistingInstallation && authenticationMode != "Oidc")
         {

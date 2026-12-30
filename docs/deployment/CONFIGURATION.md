@@ -136,6 +136,21 @@ schedule. Restrict access to the Data Protection key ring separately from the
 database and database backups. Replacing the key ring invalidates cookies and
 protected state.
 
+### PostgreSQL API connection budget
+
+To enable a shared per-process pool, set these keys on every participating API replica:
+
+| Configuration key | Meaning |
+| --- | --- |
+| `Database:ConnectionBudget:MaxPoolSize` | Maximum pooled connections per API process. An explicit lower maximum in the connection string takes precedence. The effective minimum is seven, which leaves four operation slots after the three notification listeners. |
+| `Database:ConnectionBudget:MaxSimultaneousApiProcesses` | Peak API process count, including overlapping old and new replicas during a rolling deployment. |
+| `Database:ConnectionBudget:AggregateApiSlots` | Server connection allowance allocated to those API processes after excluding migration, other clients and operator headroom. |
+| `Database:ConnectionBudget:ReplicaApplicationName` | Distinct nonsecret PostgreSQL application label for each API instance. |
+
+Translate `:` to `__` for environment variables. Startup checks that `(effective pooled maximum + 1) × MaxSimultaneousApiProcesses` fits `AggregateApiSlots`. The extra slot covers the Netclaw advisory-lock owner, which keeps its dedicated unpooled connection. All three notification listeners and both EF contexts share the same pool. The replica label sets PostgreSQL `Application Name`. An existing positive keepalive interval and the other connection settings, including Npgsql `Timeout` for connection acquisition, are preserved. Without a positive keepalive the shared pool uses 15 seconds. The budget requires a single PostgreSQL host with pooling enabled and multiplexing disabled. Omit the section to retain legacy connection behavior.
+
+Measure the real server capacity and inventory, monitoring, control and startup traffic before choosing limits. Budget independent migration processes and any API replicas still running unbounded settings separately. PostgreSQL's superuser-reserved connections protect administrative headroom only when application traffic is non-superuser. The API captures its database settings at startup. Roll out changes with a verified restart plan for mixed old and new processes, even if they share the same server.
+
 ### General secrets and event delivery
 
 Apply the database migrations before starting the updated API. During an
@@ -1146,6 +1161,10 @@ alias-capable API before or with MCP. Existing monitoring clients may retain the
 root routes. Use a deployment identity authorized by `HealthRead` for authenticated
 monitoring. API health, the private MCP listener's host health and delegated
 business admission remain separate observations.
+
+For an HTTP reverse proxy that cannot authenticate health checks, operators can enable a separate private readiness listener. Set `IngressReadiness:Port` to an unused TCP port and `IngressReadiness:ProxyAddresses` to the proxy's transport IP addresses. With environment configuration, use `IngressReadiness__Port` and indexed keys such as `IngressReadiness__ProxyAddresses__0`. Permit only those proxies to reach the port on the deployment network. Keep it off public ingress and separate from the API, gRPC and replica relay ports.
+
+Configure the proxy to use `GET /internal/ingress/ready` on the private probe port while forwarding application requests to the normal API port. The probe returns an empty `200` for a fresh local observation with ready dependencies and a successful replica pulse write and read. It returns an empty `503` during startup, dependency failure, stale observation or shutdown. Polling uses the API's existing local observation without issuing another database query. The setup-status route still describes installation state, and both operational `HealthRead` routes retain their authentication.
 
 ## Web gateway and operator tooling
 

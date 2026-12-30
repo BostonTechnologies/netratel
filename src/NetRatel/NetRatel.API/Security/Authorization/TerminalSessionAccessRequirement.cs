@@ -4,7 +4,9 @@ using NetRatel.API.Gateway;
 using NetRatel.API.Services.Secrets;
 using NetRatel.Application.Presence;
 using NetRatel.Infrastructure.Identity.Authorization;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Access;
+using Npgsql;
 
 namespace NetRatel.API.Security.Authorization;
 
@@ -41,12 +43,40 @@ public sealed class TerminalSessionAccessHandler(
             return;
         }
 
-        var session = terminals.Get(sessionId);
-        var foreignAccount = session?.AccountOwner is { } owner &&
+        var router = http.RequestServices.GetService<GatewayCapabilityRouter>();
+        GatewayBrowserTerminalRoute? route = null;
+        if (router is not null)
+        {
+            try
+            {
+                using var lookup = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
+                lookup.CancelAfter(TimeSpan.FromSeconds(3));
+                route = await http.RequestServices.GetRequiredService<IGatewayBrowserTerminalDirectory>()
+                    .FindAsync(sessionId, lookup.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!http.RequestAborted.IsCancellationRequested && error is NpgsqlException or TimeoutException or OperationCanceledException)
+            {
+                http.RequestServices.GetRequiredService<ILogger<TerminalSessionAccessHandler>>()
+                    .LogWarning("Browser terminal session lookup failed ({FailureType}).", error.GetType().Name);
+                return;
+            }
+        }
+
+        var remoteSession = router is not null && route is not null && !BrowserTerminalRoutingMiddleware.IsLocal(router, route);
+        var session = remoteSession ? null : terminals.Get(sessionId);
+        var missingLocalOwner = route is not null && !remoteSession && !BrowserTerminalRoutingMiddleware.Matches(route, session);
+        if (missingLocalOwner)
+        {
+            route = null;
+            session = null;
+        }
+        ClientKey? target = route?.Client ?? (session is null ? null : new ClientKey(session.TenantId, session.AgentId));
+        var accountOwner = remoteSession ? route?.AccountOwner : session?.AccountOwner;
+        var requestedRunAs = remoteSession ? BrowserTerminalRoutingMiddleware.RunAs(route!) : session?.RequestedRunAs;
+        var foreignAccount = accountOwner is { } owner &&
             ExecutionAccountService.PrincipalKey(context.User) != owner;
         if (TryGetRestoreTarget(http, out var restoreTarget, out var shell) &&
-            (session is null || new ClientKey(session.TenantId, session.AgentId) != restoreTarget ||
-             !string.Equals(session.ShellType, shell, StringComparison.OrdinalIgnoreCase) || foreignAccount))
+            (target != restoreTarget || !string.Equals(route?.Shell ?? session?.ShellType, shell, StringComparison.OrdinalIgnoreCase) || foreignAccount))
         {
             // A caller with access to the expected client receives the same
             // result for an expired, foreign or mismatched handle.
@@ -59,16 +89,18 @@ public sealed class TerminalSessionAccessHandler(
             return;
         }
 
-        if (session?.AccountOwner is not null &&
+        if (missingLocalOwner) return;
+        if (accountOwner is not null && target is { } accountTarget &&
             (foreignAccount ||
                 !await http.RequestServices.GetRequiredService<ExecutionAccountService>()
-                    .MayContinueTerminalAsync(context.User, new(session.TenantId, session.AgentId), session.RequestedRunAs, http.RequestAborted))) return;
-        var permitted = session?.AccountOwner is not null
-            ? await access.AuthorizeResourceAsync(context.User, NetRatelPermissions.TerminalAccess, session.TenantId,
-                new(AccessResourceKind.Client, session.AgentId), http.RequestAborted).ConfigureAwait(false)
-            : await access.AuthorizeAsync(context.User, NetRatelPermissions.TerminalAccess, session?.TenantId, http.RequestAborted).ConfigureAwait(false);
+                    .MayContinueTerminalAsync(context.User, accountTarget, requestedRunAs, http.RequestAborted))) return;
+        var permitted = accountOwner is not null && target is { } client
+            ? await access.AuthorizeResourceAsync(context.User, NetRatelPermissions.TerminalAccess, client.TenantId,
+                new(AccessResourceKind.Client, client.AgentId), http.RequestAborted).ConfigureAwait(false)
+            : await access.AuthorizeAsync(context.User, NetRatelPermissions.TerminalAccess, target?.TenantId, http.RequestAborted).ConfigureAwait(false);
         if (permitted)
         {
+            if (route is not null) BrowserTerminalRoutingMiddleware.SetAuthorizedRoute(http, route);
             context.Succeed(requirement);
         }
     }

@@ -6,6 +6,7 @@ using NetRatel.AgentGateway.Contracts.V1;
 using NetRatel.Akka.Configuration;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 
 namespace NetRatel.API.Gateway;
 
@@ -48,8 +49,23 @@ public sealed class AgentTerminalGatewayService(
         {
             throw new RpcException(new Status(StatusCode.Aborted, "The terminal gateway registration has been replaced."));
         }
+        var publisher = context.GetHttpContext().RequestServices.GetService<GatewayCapabilityLeasePublisher>();
+        await using var capabilityLease = publisher is null ? null : await publisher.PublishAsync(
+            new OwnerKey(session.Client, session.ConnectionId, checked((long)session.ConnectionEpoch)),
+            GatewayCapability.Terminal, registration.RegistrationId, () => registration.IsCurrent, registration.Dispose,
+            streamCancellation.Token).ConfigureAwait(false);
         if (!registration.IsCurrent || !registration.TryActivate())
             throw new RpcException(new Status(StatusCode.Aborted, "The terminal gateway registration has been replaced."));
+        if (capabilityLease is not null)
+        {
+            var readiness = terminals.GetAvailability(session.Client);
+            if (readiness is null || readiness.RegistrationId != registration.RegistrationId || !registration.IsCurrent)
+                throw new RpcException(new Status(StatusCode.Aborted, "The terminal gateway registration has been replaced."));
+            await capabilityLease.SetReadinessAsync(new GatewayCapabilityReadinessMetadata(readiness.RegisteredAtUtc,
+                readiness.AvailableShells, readiness.SupportsIdempotentClose, readiness.WindowsSavedAccounts, readiness.UnixSavedAccounts),
+                () => registration.IsCurrent && terminals.GetAvailability(session.Client)?.RegistrationId == registration.RegistrationId,
+                streamCancellation.Token).ConfigureAwait(false);
+        }
         logger.LogInformation(
             "api.terminal.transport.registration.created tenantId={TenantId} agentId={AgentId} connectionId={ConnectionId} connectionEpoch={ConnectionEpoch}",
             session.Client.TenantId,
@@ -72,6 +88,7 @@ public sealed class AgentTerminalGatewayService(
                     cancellationToken.ThrowIfCancellationRequested();
                     await WriteAsync(registration, responseStream, cancellationToken, session).ConfigureAwait(false);
                 },
+                capabilityLease is null ? null : capabilityLease.RenewAsync,
                 streamCancellation.Token, registration.CompletionToken, logger,
                 context.GetHttpContext().Abort).ConfigureAwait(false);
         }

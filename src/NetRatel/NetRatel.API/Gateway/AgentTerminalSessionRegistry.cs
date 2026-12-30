@@ -10,8 +10,10 @@ using NetRatel.API.Services.Terminal;
 using NetRatel.Application.Fanout;
 using NetRatel.Application.Operations;
 using NetRatel.Application.Presence;
+using NetRatel.Infrastructure.Persistence;
 using NetRatel.Shared.Contracts.Secrets;
 using NetRatel.Shared.Contracts.Terminals;
+using Npgsql;
 
 namespace NetRatel.API.Gateway;
 
@@ -123,6 +125,17 @@ public interface IAgentTerminalSessionLeaseRegistry
         CancellationToken cancellationToken);
 }
 
+internal interface IAgentTerminalRegistrationBoundSessionRegistry
+{
+    TResult OnRegistration<TResult>(ClientKey client, Guid registrationId, string sessionId, ulong generation, Func<TResult> run);
+}
+
+internal interface IAgentTerminalRegistrationBoundLeaseRegistry
+{
+    Task<GatewayTerminalSession> OpenOnRegistrationAsync(ClientKey client, Guid registrationId, string sessionId,
+        ulong generation, string shellType, string? workingDirectory, int columns, int rows, CancellationToken cancellationToken);
+}
+
 public sealed record GatewayTerminalAvailability(
     Guid ConnectionId,
     ulong ConnectionEpoch,
@@ -179,7 +192,7 @@ public sealed partial class AgentTerminalSessionRegistry(
     TerminalTimingRecorder? timing = null,
     IServiceScopeFactory? scopeFactory = null,
     ILogger<AgentTerminalSessionRegistry>? logger = null)
-    : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry, IAgentTerminalSessionRecoveryRegistry, IAgentTerminalSessionRejectionRegistry, IAgentTerminalSessionLeaseRegistry, IAgentTerminalRegistrationBoundRecoveryAdmissionRegistry
+    : IAgentTerminalSessionRegistry, IAgentTerminalOutputReplayRegistry, IAgentTerminalSessionRecoveryRegistry, IAgentTerminalSessionRejectionRegistry, IAgentTerminalSessionLeaseRegistry, IAgentTerminalRegistrationBoundLeaseRegistry, IAgentTerminalRegistrationBoundSessionRegistry, IAgentTerminalRegistrationBoundRecoveryAdmissionRegistry
 {
     public const string IdempotentCloseCapability = "idempotent-close";
     private const int FrameLimit = 16 * 1024;
@@ -337,10 +350,28 @@ public sealed partial class AgentTerminalSessionRegistry(
         int rows,
         CancellationToken cancellationToken)
     {
-        if (sessionId is not { Length: 32 } || !sessionId.All(char.IsAsciiHexDigit) || generation == 0)
-            throw new ArgumentException("A fixed terminal open requires a canonical session ID and positive generation.");
+        ValidateFixedOpen(sessionId, generation);
         return OpenCoreAsync(client, sessionId, generation, shellType, workingDirectory, columns, rows, cancellationToken);
     }
+
+    Task<GatewayTerminalSession> IAgentTerminalRegistrationBoundLeaseRegistry.OpenOnRegistrationAsync(ClientKey client,
+        Guid registrationId, string sessionId, ulong generation, string shellType, string? workingDirectory, int columns,
+        int rows, CancellationToken cancellationToken)
+    {
+        ValidateFixedOpen(sessionId, generation);
+        if (registrationId == Guid.Empty) throw new ArgumentException("A reviewed terminal open requires a gateway registration.");
+        return OpenCoreAsync(client, sessionId, generation, shellType, workingDirectory, columns, rows, cancellationToken,
+            startRegistration: registrationId);
+    }
+
+    private static void ValidateFixedOpen(string sessionId, ulong generation)
+    {
+        if (sessionId is not { Length: 32 } || !sessionId.All(char.IsAsciiHexDigit) || generation == 0)
+            throw new ArgumentException("A fixed terminal open requires a canonical session ID and positive generation.");
+    }
+
+    private static TerminalGatewayActionException StaleReview() =>
+        new("confirmation_plan_stale", "The reviewed terminal registration was replaced. Review a new plan.");
 
     private async Task<GatewayTerminalSession> OpenCoreAsync(
         ClientKey client,
@@ -354,16 +385,19 @@ public sealed partial class AgentTerminalSessionRegistry(
         ExecutionIdentitySetting? runAs = null,
         RunAsCredential? credential = null,
         string? accountOwner = null,
-        AccountSwitch? handover = null)
+        AccountSwitch? handover = null,
+        Guid? startRegistration = null)
     {
         AgentTerminalTransport transport;
         TerminalSession session;
         var shell = NormalizeShell(shellType) ?? throw new TerminalGatewayActionException("terminal_not_supported", $"Unsupported shell '{shellType}'.");
         lock (_transportSync)
         {
-            transport = _agents.TryGetValue(client, out var current) && current.IsAdmitted
-                ? current
-                : throw new AgentTerminalSessionUnavailableException(client);
+            _agents.TryGetValue(client, out var current);
+            if (startRegistration is { } expected &&
+                (current is null || !current.IsAdmitted || current.RegistrationId != expected))
+                throw StaleReview();
+            transport = current is { IsAdmitted: true } ? current : throw new AgentTerminalSessionUnavailableException(client);
             if (!transport.AvailableShells.Contains(shell, StringComparer.OrdinalIgnoreCase))
             {
                 throw new TerminalGatewayActionException("terminal_shell_unavailable", $"Shell '{shell}' is not available on this agent.");
@@ -390,7 +424,7 @@ public sealed partial class AgentTerminalSessionRegistry(
                 generation)
             {
                 RequestedRunAs = runAs, AccountOwner = accountOwner, ExpectedAccountId = credential?.ExpectedAccountId,
-                IncomingSwitch = handover
+                IncomingSwitch = handover, StartRegistration = startRegistration
             };
             if (!_sessions.TryAdd(session.Id, session)) throw new TerminalGatewayActionException("terminal_session_collision", "The terminal session identifier is already active.");
         }
@@ -415,7 +449,8 @@ public sealed partial class AgentTerminalSessionRegistry(
             NetRatelAkkaTelemetry.SetTerminalActiveSessions(ActiveSessionCount());
             return session.Snapshot();
         }
-        catch (TerminalGatewayActionException exception) when (credential is null && (exception.Code is "terminal_transport_reconnecting" or "terminal_transport_backpressured"))
+        catch (TerminalGatewayActionException exception) when (startRegistration is null && credential is null &&
+            exception.Code is "terminal_transport_reconnecting" or "terminal_transport_backpressured")
         {
             // The immutable Start stays on the session. A lost transport
             // replays it on the next matching registration; a saturated but
@@ -428,6 +463,24 @@ public sealed partial class AgentTerminalSessionRegistry(
             session.Dispose();
             NetRatelAkkaTelemetry.RecordAuthorityFailure("terminal", "akka", "dev");
             throw;
+        }
+    }
+
+    TResult IAgentTerminalRegistrationBoundSessionRegistry.OnRegistration<TResult>(ClientKey client, Guid registrationId,
+        string sessionId, ulong generation, Func<TResult> run)
+    {
+        lock (_transportSync)
+        {
+            if (!_sessions.TryGetValue(sessionId, out var session) || session.Client != client ||
+                session.Generation != generation || session.IsSuspended ||
+                !_agents.TryGetValue(client, out var transport) || !IsCurrentTransportLocked(transport) ||
+                !transport.IsAdmitted || transport.RegistrationId != registrationId ||
+                !transport.Matches(session.ConnectionId, session.ConnectionEpoch))
+                throw new TerminalGatewayActionException("capability_unavailable", "The exact terminal session is not attached to this registration.");
+
+            // The operation selects its session or queues a frame before
+            // returning. Never keep the registry lock while awaiting delivery.
+            return run();
         }
     }
 
@@ -1110,6 +1163,13 @@ public sealed partial class AgentTerminalSessionRegistry(
             {
                 if (session.NeedsStartReplay)
                 {
+                    if (session.StartRegistration is { } expected && expected != transport.RegistrationId)
+                    {
+                        HandleOpeningTimeout(session, dispatchAttempt: null, "terminal_reviewed_transport_lost",
+                            "The reviewed terminal transport was replaced during opening.");
+                        continue;
+                    }
+
                     NetRatelAkkaTelemetry.TerminalStartReplayed();
                     logger?.LogInformation(
                         "api.terminal.start.replayed tenantId={TenantId} agentId={AgentId} sessionId={SessionId} generation={Generation} registrationId={RegistrationId}",
@@ -1172,13 +1232,40 @@ public sealed partial class AgentTerminalSessionRegistry(
         }
     }
 
+    internal bool TrackBrowserRoute(GatewayBrowserTerminalRoute route)
+    {
+        lock (_transportSync)
+        {
+            if (!_sessions.TryGetValue(route.SessionId, out var session) || !BrowserTerminalRoutingMiddleware.Matches(route, session.Snapshot()))
+                return false;
+            session.BrowserRoute = route;
+            return true;
+        }
+    }
+
     private void ScheduleRemoval(TerminalSession session) => _ = Task.Run(async () =>
     {
         await Task.Delay(TerminalTombstoneLifetime, timeProvider, CancellationToken.None).ConfigureAwait(false);
-        if (_sessions.TryGetValue(session.Id, out var current) && ReferenceEquals(current, session) && current.IsTerminal)
+        GatewayBrowserTerminalRoute? route;
+        lock (_transportSync)
         {
+            if (!_sessions.TryGetValue(session.Id, out var current) || !ReferenceEquals(current, session) || !current.IsTerminal)
+                return;
             _sessions.TryRemove(session.Id, out _);
-            current.Dispose();
+            route = current.BrowserRoute;
+        }
+        session.Dispose();
+        if (route is null || scopeFactory is null) return;
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await scope.ServiceProvider.GetRequiredService<IGatewayBrowserTerminalDirectory>()
+                .ForgetAsync(route, deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            logger?.LogWarning("Browser terminal route removal failed ({FailureType}).", error.GetType().Name);
         }
     });
 
@@ -1190,6 +1277,10 @@ public sealed partial class AgentTerminalSessionRegistry(
         cancellationToken.ThrowIfCancellationRequested();
         lock (_transportSync)
         {
+            if (session.StartRegistration is { } expected &&
+                (!IsCurrentTransportLocked(transport) || !transport.IsAdmitted || transport.RegistrationId != expected))
+                throw StaleReview();
+
             if (session.RequestedRunAs is { CredentialProfileId: not null } && credential is null)
             {
                 Fail(session, "terminal_run_as_transport_lost", "The protected terminal launch was interrupted. Open a new session.");
@@ -1260,12 +1351,13 @@ public sealed partial class AgentTerminalSessionRegistry(
         if (enqueue == TerminalTransportEnqueueResult.Closed)
         {
             RemoveTransport(transport);
+            if (session.StartRegistration is not null) throw StaleReview();
             throw TransportReconnecting(session.Client);
         }
 
         if (enqueue == TerminalTransportEnqueueResult.Backpressured)
         {
-            if (credential is null) ScheduleStartRetry(session, transport);
+            if (credential is null && session.StartRegistration is null) ScheduleStartRetry(session, transport);
             throw TransportBackpressured(session.Client);
         }
 
@@ -1722,7 +1814,9 @@ public sealed partial class AgentTerminalSessionRegistry(
         private string? _failureMessage;
         private string? _pendingCloseReason;
         private ObservedExecutionIdentity? _observedIdentity;
+        public Guid? StartRegistration { get; init; }
         public ExecutionIdentitySetting? RequestedRunAs { get; init; }
+        public GatewayBrowserTerminalRoute? BrowserRoute { get; set; }
         public string? ExpectedAccountId { get; init; }
         public string? AccountOwner { get; init; }
         public volatile AccountSwitch? OutgoingSwitch;

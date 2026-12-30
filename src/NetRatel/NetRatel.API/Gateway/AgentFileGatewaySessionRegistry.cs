@@ -150,6 +150,35 @@ public interface IAgentFileGatewaySessionRegistry
     bool TryFail(ClientKey client, FileRequestFailed failed);
 }
 
+internal interface IAgentFileRegistrationBoundReads
+{
+    GatewayFileGatewayAvailability GetAvailability(ClientKey client, Guid registration);
+    Task<IReadOnlyList<GatewayFileEntry>> RootsAsync(ClientKey client, Guid registration,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
+    Task<IReadOnlyList<GatewayFileEntry>> ListAsync(ClientKey client, Guid registration, string path, int pageSize,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
+    Task<GatewayFileMetadata> StatAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
+    Task<GatewayFileReadOperation> ReadAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
+    Task<GatewayFileReadOperation> ReadRangeAsync(ClientKey client, Guid registration, string path, long offset, long length,
+        string expectedVersion, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken);
+}
+
+// Call under the current shared lease fence. The outer task admits the native
+// request; the inner task completes after the agent reports its outcome.
+internal interface IAgentFileRegistrationBoundMutations
+{
+    Task<Task> CreateDirectoryAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy policy, CancellationToken token);
+    Task<Task> DeleteAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy policy, CancellationToken token);
+    Task<Task> WriteAsync(ClientKey client, Guid registration, string path, Stream source, GatewayFileAccessPolicy? policy, CancellationToken token);
+    Task<Task> CopyAsync(ClientKey client, Guid registration, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken token);
+    Task<Task> MoveAsync(ClientKey client, Guid registration, string source, string destination, GatewayFileMoveCopyAccessPolicy policy, CancellationToken token);
+    Task<Task<long>> MutateEntryAsync(ClientKey client, Guid registration, string operation, string path, string? destinationPath, GatewayFileAccessPolicy policy, GatewayFileMoveCopyAccessPolicy? movePolicy, CancellationToken token);
+    Task<Task> DeleteDirectoryAsync(ClientKey client, Guid registration, string path, GatewayFileAccessPolicy policy, CancellationToken token);
+    Task<Task> WriteConditionalAsync(ClientKey client, Guid registration, string path, Stream source, bool createOnly, string expectedVersion, GatewayFileAccessPolicy? policy, CancellationToken token);
+}
+
 public sealed record GatewayFileEntry(string Name, string FullPath, bool IsDirectory, long SizeBytes)
 {
     public DateTimeOffset? CreatedUtc { get; init; }
@@ -193,7 +222,10 @@ public sealed record GatewayFileGatewayAvailability(
     Guid ConnectionId,
     ulong ConnectionEpoch,
     IReadOnlyList<string> NegotiatedCapabilities,
-    DateTimeOffset RegisteredAtUtc);
+    DateTimeOffset RegisteredAtUtc)
+{
+    public Guid? RegistrationId { get; init; }
+}
 
 /// <summary>
 /// Server-issued, independently constrained roots for a dual-path operation.
@@ -223,11 +255,12 @@ public sealed class AgentFileGatewayOperationException(string code, long affecte
 }
 
 public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presenceRouter, IConfiguration? configuration = null)
-    : IAgentFileGatewaySessionRegistry
+    : IAgentFileGatewaySessionRegistry, IAgentFileRegistrationBoundReads, IAgentFileRegistrationBoundMutations
 {
     private const int MaximumPageSize = 256;
     private readonly IReadOnlyList<string> _configuredRoots = GatewayFileRootPolicy.ReadConfiguredRoots(configuration);
     private readonly ConcurrentDictionary<ClientKey, AgentFileGatewaySession> _sessions = new();
+    private readonly object _registrationGate = new();
 
     public AgentFileGatewayRegistration Register(ClientKey client, Guid connectionId, ulong connectionEpoch) =>
         Register(client, connectionId, connectionEpoch, new HashSet<string>(StringComparer.Ordinal));
@@ -259,6 +292,7 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
         // A transport reconnect can overlap a server-side stream teardown.
         // Replace the old instance atomically, fail only its pending work, and
         // never let its eventual Dispose remove the newer registration.
+        lock (_registrationGate)
         while (true)
         {
             if (_sessions.TryAdd(client, session))
@@ -440,13 +474,17 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
             failed => IsCurrent(client, session) && session.TryFail(failed),
             () =>
             {
-                ((ICollection<KeyValuePair<ClientKey, AgentFileGatewaySession>>)_sessions)
-                    .Remove(new KeyValuePair<ClientKey, AgentFileGatewaySession>(client, session));
-                session.Complete("file_gateway_session_ended");
+                lock (_registrationGate)
+                {
+                    ((ICollection<KeyValuePair<ClientKey, AgentFileGatewaySession>>)_sessions)
+                        .Remove(new KeyValuePair<ClientKey, AgentFileGatewaySession>(client, session));
+                    session.Complete("file_gateway_session_ended");
+                }
             },
             () => IsCurrent(client, session),
             () => IsCurrent(client, session) && session.Activate() && IsCurrent(client, session),
-            session.CompletionToken);
+            session.CompletionToken,
+            session.RegistrationId);
 
     private bool IsCurrent(ClientKey client, AgentFileGatewaySession session) =>
         _sessions.TryGetValue(client, out var current) && ReferenceEquals(current, session) && !session.CompletionToken.IsCancellationRequested;
@@ -458,10 +496,100 @@ public sealed class AgentFileGatewaySessionRegistry(IClientPresenceRouter presen
             .OrderBy(capability => capability, StringComparer.Ordinal)
             .ToArray();
 
-    private AgentFileGatewaySession GetSession(ClientKey client) =>
-        _sessions.TryGetValue(client, out var session) && session.IsActive
+    GatewayFileGatewayAvailability IAgentFileRegistrationBoundReads.GetAvailability(ClientKey client, Guid registration) =>
+        GetSession(client, registration).Availability;
+
+    Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.RootsAsync(ClientKey client, Guid registration,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).RootsAsync(accessPolicy, cancellationToken);
+
+    Task<IReadOnlyList<GatewayFileEntry>> IAgentFileRegistrationBoundReads.ListAsync(ClientKey client, Guid registration,
+        string path, int pageSize, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).ListAsync(path, Math.Clamp(pageSize, 1, MaximumPageSize), accessPolicy, cancellationToken);
+
+    Task<GatewayFileMetadata> IAgentFileRegistrationBoundReads.StatAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).StatAsync(path, accessPolicy, cancellationToken);
+
+    Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken) =>
+        GetSession(client, registration).ReadAsync(path, accessPolicy, cancellationToken);
+
+    Task<GatewayFileReadOperation> IAgentFileRegistrationBoundReads.ReadRangeAsync(ClientKey client, Guid registration,
+        string path, long offset, long length, string expectedVersion, GatewayFileAccessPolicy? accessPolicy,
+        CancellationToken cancellationToken) =>
+        GetSession(client, registration).ReadRangeAsync(path, offset, length, expectedVersion, accessPolicy, cancellationToken);
+
+    private async Task<TTask> StartMutationAsync<TTask>(ClientKey client, Guid registration,
+        Func<AgentFileGatewaySession, FileDispatchAdmission, TTask> start) where TTask : Task
+    {
+        var session = GetSession(client, registration);
+        var admitted = new FileDispatchAdmission(frame =>
+        {
+            lock (_registrationGate)
+            {
+                if (!IsCurrent(client, session) || !session.IsActive || session.RegistrationId != registration)
+                    throw new AgentFileGatewaySessionUnavailableException(client);
+                if (!session.TryEnqueueDispatch(frame))
+                    throw new AgentFileGatewayOperationException("file_gateway_backpressured");
+            }
+        });
+        var operation = start(session, admitted);
+        await Task.WhenAny(admitted.Started.Task, operation).ConfigureAwait(false);
+        if (!admitted.Started.Task.IsCompletedSuccessfully) await operation.ConfigureAwait(false);
+        return operation;
+    }
+
+    Task<Task> IAgentFileRegistrationBoundMutations.CreateDirectoryAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy policy, CancellationToken token) => StartMutationAsync(client, registration,
+            (session, admission) => session.CreateDirectoryAsync(path, policy, token, admission));
+    Task<Task> IAgentFileRegistrationBoundMutations.DeleteAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy policy, CancellationToken token) => StartMutationAsync(client, registration,
+            (session, admission) => session.DeletePathAsync("delete", path, policy, token, admission));
+    Task<Task> IAgentFileRegistrationBoundMutations.WriteAsync(ClientKey client, Guid registration, string path, Stream source,
+        GatewayFileAccessPolicy? policy, CancellationToken token) => StartMutationAsync(client, registration,
+            (session, admission) => session.WriteAsync(path, source, policy, token, null, admission));
+    Task<Task> IAgentFileRegistrationBoundMutations.CopyAsync(ClientKey client, Guid registration, string source, string destination,
+        GatewayFileMoveCopyAccessPolicy policy, CancellationToken token) => StartMutationAsync(client, registration,
+            (session, admission) => session.MoveCopyBoundAsync("copy", source, destination, policy, token, admission));
+    Task<Task> IAgentFileRegistrationBoundMutations.MoveAsync(ClientKey client, Guid registration, string source, string destination,
+        GatewayFileMoveCopyAccessPolicy policy, CancellationToken token) => StartMutationAsync(client, registration,
+            (session, admission) => session.MoveCopyBoundAsync("move", source, destination, policy, token, admission));
+
+    Task<Task<long>> IAgentFileRegistrationBoundMutations.MutateEntryAsync(ClientKey client, Guid registration,
+        string operation, string path, string? destinationPath, GatewayFileAccessPolicy policy,
+        GatewayFileMoveCopyAccessPolicy? movePolicy, CancellationToken token) => StartMutationAsync(client, registration,
+            (session, admission) => session.MutateEntryAsync(operation, path, destinationPath, policy, movePolicy, token, admission));
+
+    Task<Task> IAgentFileRegistrationBoundMutations.DeleteDirectoryAsync(ClientKey client, Guid registration, string path,
+        GatewayFileAccessPolicy policy, CancellationToken token) => StartMutationAsync(client, registration,
+            (session, admission) => session.DeleteDirectoryAsync(path, policy, token, admission));
+
+    Task<Task> IAgentFileRegistrationBoundMutations.WriteConditionalAsync(ClientKey client, Guid registration, string path,
+        Stream source, bool createOnly, string expectedVersion, GatewayFileAccessPolicy? policy, CancellationToken token)
+    {
+        if (!RemoteFilePath.TryGetDirectoryParent(path, out var parent))
+            throw new AgentFileGatewayOperationException("protected_path");
+        return StartMutationAsync(client, registration, (session, admission) => session.WriteAsync(path, source,
+            new([parent]) { UseNativeRoots = policy?.UseNativeRoots == true }, token,
+            new FileRequestDispatch { CreateOnly = createOnly, ExpectedVersion = expectedVersion }, admission));
+    }
+
+    private AgentFileGatewaySession GetSession(ClientKey client, Guid? expectedRegistration = null) =>
+        _sessions.TryGetValue(client, out var session) && session.IsActive &&
+            (expectedRegistration is null || session.RegistrationId == expectedRegistration)
             ? session
             : throw new AgentFileGatewaySessionUnavailableException(client);
+}
+
+internal sealed class FileDispatchAdmission(Action<GatewayFileFrame> enqueue)
+{
+    public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public void Enqueue(GatewayFileFrame frame)
+    {
+        enqueue(frame);
+        Started.TrySetResult();
+    }
 }
 
 public sealed class AgentFileGatewayRegistration(
@@ -475,11 +603,12 @@ public sealed class AgentFileGatewayRegistration(
     Action unregister,
     Func<bool>? isCurrent = null,
     Func<bool>? tryActivate = null,
-    CancellationToken completionToken = default) : IDisposable
+    CancellationToken completionToken = default,
+    Guid? registrationId = null) : IDisposable
 {
     private int _disposed;
 
-    public Guid RegistrationId { get; } = Guid.NewGuid();
+    public Guid RegistrationId { get; } = registrationId ?? Guid.NewGuid();
     public bool IsCurrent => Volatile.Read(ref _disposed) == 0 && (isCurrent?.Invoke() ?? true);
     public bool TryActivate() => IsCurrent && (tryActivate?.Invoke() ?? true);
     public CancellationToken CompletionToken => completionToken;
@@ -558,7 +687,11 @@ internal sealed class AgentFileGatewaySession(
         LazyInitializer.EnsureInitialized(ref _reader, () => new SequencedFileFrameReader(_outbound.Reader));
     public Guid ConnectionId => connectionId;
     public ulong ConnectionEpoch => connectionEpoch;
-    public GatewayFileGatewayAvailability Availability => new(connectionId, connectionEpoch, negotiatedCapabilities, _registeredAtUtc);
+    public Guid RegistrationId { get; } = Guid.NewGuid();
+    public GatewayFileGatewayAvailability Availability => new(connectionId, connectionEpoch, negotiatedCapabilities, _registeredAtUtc)
+    {
+        RegistrationId = RegistrationId
+    };
 
     public async Task<IReadOnlyList<GatewayFileEntry>> ListAsync(string path, int pageSize, CancellationToken cancellationToken) =>
         await ListAsync(path, pageSize, null, cancellationToken).ConfigureAwait(false);
@@ -647,14 +780,15 @@ internal sealed class AgentFileGatewaySession(
     }
 
     public async Task<long> MutateEntryAsync(string operation, string path, string? destinationPath,
-        GatewayFileAccessPolicy accessPolicy, GatewayFileMoveCopyAccessPolicy? movePolicy, CancellationToken cancellationToken)
+        GatewayFileAccessPolicy accessPolicy, GatewayFileMoveCopyAccessPolicy? movePolicy, CancellationToken cancellationToken,
+        FileDispatchAdmission? admission = null)
     {
         RequireCapability(operation switch
         {
             "create_file" => "file-create-v1", "move_entry" => "file-move-entry-v1",
             "delete_recursive" => "file-delete-recursive-v1", _ => throw new AgentFileGatewayOperationException("invalid_dispatch")
         });
-        var pending = await BeginAsync(operation, path, destinationPath, 0, accessPolicy, movePolicy, cancellationToken).ConfigureAwait(false);
+        var pending = await BeginAsync(operation, path, destinationPath, 0, accessPolicy, movePolicy, cancellationToken, admission: admission).ConfigureAwait(false);
         try
         {
             await pending.Accepted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -713,14 +847,15 @@ internal sealed class AgentFileGatewaySession(
     public async Task CreateDirectoryAsync(
         string path,
         GatewayFileAccessPolicy? accessPolicy,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        FileDispatchAdmission? admission = null)
     {
         if (!supportsCreateDirectory)
         {
             throw new AgentFileGatewayOperationException("capability_unavailable");
         }
 
-        var pending = await BeginAsync("create_directory", path, 0, accessPolicy, cancellationToken).ConfigureAwait(false);
+        var pending = await BeginAsync("create_directory", path, null, 0, accessPolicy, null, cancellationToken, admission: admission).ConfigureAwait(false);
         try
         {
             await pending.Accepted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -745,21 +880,22 @@ internal sealed class AgentFileGatewaySession(
         GatewayFileAccessPolicy? accessPolicy,
         CancellationToken cancellationToken) => DeletePathAsync("delete", path, accessPolicy, cancellationToken);
 
-    public Task DeleteDirectoryAsync(string path, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken)
+    public Task DeleteDirectoryAsync(string path, GatewayFileAccessPolicy accessPolicy, CancellationToken cancellationToken,
+        FileDispatchAdmission? admission = null)
     {
         if (!negotiatedCapabilities.Contains("file-delete-directory-v1", StringComparer.Ordinal))
             return Task.FromException(new AgentFileGatewayOperationException("capability_unavailable"));
-        return DeletePathAsync("delete_directory", path, accessPolicy, cancellationToken);
+        return DeletePathAsync("delete_directory", path, accessPolicy, cancellationToken, admission);
     }
 
-    private async Task DeletePathAsync(string operation, string path, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken)
+    internal async Task DeletePathAsync(string operation, string path, GatewayFileAccessPolicy? accessPolicy, CancellationToken cancellationToken, FileDispatchAdmission? admission = null)
     {
         if (!supportsDelete)
         {
             throw new AgentFileGatewayOperationException("capability_unavailable");
         }
 
-        var pending = await BeginAsync(operation, path, 0, accessPolicy, cancellationToken).ConfigureAwait(false);
+        var pending = await BeginAsync(operation, path, null, 0, accessPolicy, null, cancellationToken, admission: admission).ConfigureAwait(false);
         try
         {
             await pending.Accepted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -812,10 +948,11 @@ internal sealed class AgentFileGatewaySession(
         Stream source,
         GatewayFileAccessPolicy? accessPolicy,
         CancellationToken cancellationToken,
-        FileRequestDispatch? options = null)
+        FileRequestDispatch? options = null,
+        FileDispatchAdmission? admission = null)
     {
         if (options is not null) RequireCapability("file-write-conditional-v1");
-        var pending = await BeginAsync("write", path, null, 0, accessPolicy, null, cancellationToken, options).ConfigureAwait(false);
+        var pending = await BeginAsync("write", path, null, 0, accessPolicy, null, cancellationToken, options, admission).ConfigureAwait(false);
         try
         {
             await pending.Accepted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1080,14 +1217,23 @@ internal sealed class AgentFileGatewaySession(
         CancellationToken cancellationToken) =>
         await BeginAsync(operation, path, null, pageSize, accessPolicy, null, cancellationToken).ConfigureAwait(false);
 
+    internal Task MoveCopyBoundAsync(string operation, string source, string destination,
+        GatewayFileMoveCopyAccessPolicy policy, CancellationToken token, FileDispatchAdmission admission)
+    {
+        if (operation == "copy" && !supportsCopy || operation == "move" && !supportsMove)
+            throw new AgentFileGatewayOperationException("capability_unavailable");
+        return MoveCopyAsync(operation, source, destination, policy, token, admission);
+    }
+
     private async Task MoveCopyAsync(
         string operation,
         string sourcePath,
         string destinationPath,
         GatewayFileMoveCopyAccessPolicy accessPolicy,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        FileDispatchAdmission? admission = null)
     {
-        var pending = await BeginAsync(operation, sourcePath, destinationPath, 0, null, accessPolicy, cancellationToken).ConfigureAwait(false);
+        var pending = await BeginAsync(operation, sourcePath, destinationPath, 0, null, accessPolicy, cancellationToken, admission: admission).ConfigureAwait(false);
         try
         {
             await pending.Accepted.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1112,7 +1258,8 @@ internal sealed class AgentFileGatewaySession(
         GatewayFileAccessPolicy? accessPolicy,
         GatewayFileMoveCopyAccessPolicy? moveCopyAccessPolicy,
         CancellationToken cancellationToken,
-        FileRequestDispatch? options = null)
+        FileRequestDispatch? options = null,
+        FileDispatchAdmission? admission = null)
     {
         RequireCapability(FileGatewaySecurityCapabilities.ProtectedPaths);
         if (!supportsPolicyRoots)
@@ -1142,7 +1289,7 @@ internal sealed class AgentFileGatewaySession(
                 ? "file_path_outside_roots" : "access_denied");
         }
 
-        await EnsurePresenceLeaseAsync(cancellationToken).ConfigureAwait(false);
+        if (admission is null) await EnsurePresenceLeaseAsync(cancellationToken).ConfigureAwait(false);
         CompletionToken.ThrowIfCancellationRequested();
         var pending = new PendingFileRequest(operation);
         if (!_requests.TryAdd(pending.RequestId, pending))
@@ -1162,7 +1309,7 @@ internal sealed class AgentFileGatewaySession(
             dispatch.DestinationPath = destinationPath ?? string.Empty;
             dispatch.SourceAllowedRoots.Add(sourceRoots);
             dispatch.DestinationAllowedRoots.Add(destinationRoots);
-            await WriteOutboundAsync(new GatewayFileFrame
+            var frame = new GatewayFileFrame
             {
                 ProtocolVersion = "1.0",
                 TenantId = client.TenantId,
@@ -1170,7 +1317,13 @@ internal sealed class AgentFileGatewaySession(
                 ConnectionEpoch = connectionEpoch,
                 ConnectionId = connectionId.ToString("D"),
                 Dispatch = dispatch
-            }, cancellationToken).ConfigureAwait(false);
+            };
+            if (admission is null) await WriteOutboundAsync(frame, cancellationToken).ConfigureAwait(false);
+            else
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                admission.Enqueue(frame);
+            }
             return pending;
         }
         catch
@@ -1234,6 +1387,8 @@ internal sealed class AgentFileGatewaySession(
             throw new AgentFileGatewaySessionUnavailableException(client);
         }
     }
+
+    internal bool TryEnqueueDispatch(GatewayFileFrame frame) => _outbound.Writer.TryWrite(frame);
 
     private async ValueTask WriteOutboundAsync(GatewayFileFrame frame, CancellationToken cancellationToken)
     {
