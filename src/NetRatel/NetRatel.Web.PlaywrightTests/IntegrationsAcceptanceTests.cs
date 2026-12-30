@@ -289,7 +289,7 @@ public sealed class IntegrationsAcceptanceTests(ClientsManagementBrowserFixture 
         var row = page.GetByTestId("credential-linked-policies").GetByRole(AriaRole.Row)
             .Filter(new() { HasText = policy.Name });
         var link = row.GetByRole(AriaRole.Link);
-        await Assertions.Expect(page.GetByRole(AriaRole.Dialog)).ToBeVisibleAsync();
+        await link.WaitForAsync(new() { State = WaitForSelectorState.Visible });
         await link.ScrollIntoViewIfNeededAsync();
         await link.FocusAsync();
         await Assertions.Expect(link).ToBeFocusedAsync();
