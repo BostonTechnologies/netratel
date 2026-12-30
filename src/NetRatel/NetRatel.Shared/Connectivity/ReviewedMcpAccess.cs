@@ -84,6 +84,10 @@ public sealed record CredentialMcpPolicy(Guid PolicyId, string Environment, int 
     public string? LifecycleState { get; init; }
     public Guid? ParentPolicyId { get; init; }
     public string? TargetScope { get; init; }
+    /// <summary>True only for the inspected credential's own client selector. Null means the binding is unknown.</summary>
+    public bool? MatchesCredentialIdentity { get; init; }
+    /// <summary>Whether this policy selects an execution account. Independent of caller identity and runtime admission.</summary>
+    public bool? BindsExecutionIdentity { get; init; }
 }
 
 /// <summary>The credential authority persists UTC instants at microsecond resolution. Submitted instants are never rounded.</summary>

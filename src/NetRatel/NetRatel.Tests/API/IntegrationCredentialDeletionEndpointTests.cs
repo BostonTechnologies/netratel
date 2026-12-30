@@ -19,6 +19,7 @@ using NetRatel.API.Security.Local;
 using NetRatel.Infrastructure.Identity;
 using NetRatel.Infrastructure.Identity.Authorization;
 using NetRatel.Infrastructure.Persistence;
+using NetRatel.Application.Operations;
 using Xunit;
 
 namespace NetRatel.Tests.API;
@@ -58,6 +59,59 @@ public sealed class IntegrationCredentialDeletionEndpointTests
         using var response = await client.DeleteAsync("/api/v2/account/integration-credentials/owned");
         response.StatusCode.Should().Be(expected);
         credentials.Deletions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Admission_reports_linked_policy_identity_and_current_tenant_labels_without_resolving_account_values()
+    {
+        await using var fixture = await ReviewedMcpAccessTests.Fixture.CreateAsync();
+        var id = fixture.Credential.CredentialId;
+        var expiry = fixture.Clock.GetUtcNow().AddMinutes(-1).AddTicks(40);
+        McpOperatorPolicyRecord Linked(int tenant, Guid? parent = null) => new()
+        {
+            Id = Guid.NewGuid(), Name = "Daily review", IntegrationCredentialId = id, ParentPolicyId = parent,
+            PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OAuthClientId, PrincipalSelectorValue = id,
+            TenantId = tenant, Environment = McpOperatorEnvironment.Production, Version = 2,
+            TargetSelectorKind = tenant == 0 ? McpOperatorTargetSelectorKind.ControlPlane : McpOperatorTargetSelectorKind.Tenant,
+            LifecycleState = McpOperatorPolicyLifecycleState.Disabled, Effect = McpOperatorPolicyEffect.Allow
+        };
+        var parent = Linked(17);
+        var child = Linked(17, parent.Id);
+        child.ExpiresAtUtc = expiry;
+        var other = Linked(29);
+        other.PrincipalSelectorKind = McpOperatorPrincipalSelectorKind.OAuthSubject;
+        other.PrincipalSelectorValue = "synthetic-other-subject";
+        var historical = Linked(82);
+        historical.PrincipalSelectorValue = "";
+        historical.LifecycleState = McpOperatorPolicyLifecycleState.Revoked;
+        var unrelated = Linked(29);
+        unrelated.IntegrationCredentialId = "another-credential";
+        fixture.App.McpOperatorPolicies.AddRange(Linked(0), parent, child, other, historical, unrelated);
+        (await fixture.App.Tenants.SingleAsync(t => t.Id == 29)).Name = "Renamed B";
+        await fixture.App.SaveChangesAsync();
+
+        using var app = await BuildAppAsync(fixture.Credentials, fixture.Pairing);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Identity", "local");
+        client.DefaultRequestHeaders.Add("X-Test-Owner", "requester");
+        var response = await client.GetAsync($"/api/v2/account/integration-credentials/{id}/admission");
+        response.EnsureSuccessStatusCode();
+        (await response.Content.ReadAsStringAsync()).Should().NotContain(other.PrincipalSelectorValue);
+        var rows = (await response.Content.ReadFromJsonAsync<CredentialMcpAdmission>())!.LinkedPolicies;
+        rows.Should().HaveCount(5).And.OnlyContain(p => p.Name == "Daily review" && p.BindsExecutionIdentity == false);
+        rows.Single(p => p.TenantId == 0).TenantName.Should().Be("Server / instance");
+        var exception = rows.Single(p => p.PolicyId == child.Id);
+        exception.ParentPolicyId.Should().Be(parent.Id);
+        exception.TenantName.Should().Be("Synthetic A");
+        exception.MatchesCredentialIdentity.Should().BeTrue();
+        exception.ExpiresAtUtc.Should().Be(expiry);
+        var renamed = rows.Single(p => p.PolicyId == other.Id);
+        renamed.TenantName.Should().Be("Renamed B");
+        renamed.MatchesCredentialIdentity.Should().BeFalse();
+        var revoked = rows.Single(p => p.PolicyId == historical.Id);
+        revoked.LifecycleState.Should().Be("Revoked");
+        revoked.MatchesCredentialIdentity.Should().BeNull();
+        revoked.TenantName.Should().BeNull();
     }
 
     [Fact]

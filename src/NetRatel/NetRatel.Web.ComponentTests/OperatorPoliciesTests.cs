@@ -23,10 +23,11 @@ public sealed class OperatorPoliciesTests : AsyncBunitContext
     public void Missing_administration_authority_hides_policy_data_and_mutations()
     {
         var api = new PolicyApi { Authorized = false };
-        var page = RenderPage(api);
+        var page = RenderPage(api, $"/admin/operator-policies?policyId={api.Policy.PolicyId:D}&policyTenant=42");
         page.WaitForAssertion(() => page.FindAll("[data-testid='policy-access-denied']").Should().HaveCount(1));
         page.FindAll("[data-testid='policy-create'], [data-testid='policy-list'], [data-testid='policy-confirm']").Should().BeEmpty();
         api.ListCalls.Should().Be(0);
+        _dialogs.FindAll("[data-testid='selected-policy']").Should().BeEmpty();
         api.Confirmed.Should().BeEmpty();
     }
 

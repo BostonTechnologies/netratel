@@ -23,6 +23,38 @@ public sealed class IntegrationCredentialsStateTests : AsyncBunitContext
 {
     public IntegrationCredentialsStateTests() => Services.AddSingleton<IPairingApiClient>(new NoPairingApi());
 
+    [Fact]
+    public void Linked_policy_rows_keep_duplicate_names_distinct_and_show_historical_binding_and_expiry()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        JSInterop.SetupModule("./js/operator-policy-dialog.js").Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices(options => options.PopoverOptions.CheckForPopoverProvider = false);
+        var now = new DateTimeOffset(2031, 3, 2, 5, 6, 7, TimeSpan.Zero);
+        var policy = new CredentialMcpPolicy(Guid.NewGuid(), "Production", 17, null, null, "Allow",
+            now.AddTicks(-10), null, 2)
+        {
+            Name = "Shared name", TenantName = "Renamed tenant", LifecycleState = "Active",
+            MatchesCredentialIdentity = true, BindsExecutionIdentity = false
+        };
+        var child = policy with
+        {
+            PolicyId = Guid.NewGuid(), ParentPolicyId = policy.PolicyId, TenantId = 82, TenantName = null,
+            LifecycleState = "Revoked", MatchesCredentialIdentity = null, BindsExecutionIdentity = null
+        };
+        var admission = new CredentialMcpAdmission("synthetic", now, "Active", "Ready", "", "", "Production",
+            now.AddDays(1), [], [], [], [], "") { LinkedPolicies = [policy, child] };
+        var view = Render<CredentialLinkedPolicies>(p => p.Add(c => c.Admission, admission));
+        var rows = view.FindAll("tbody tr");
+        rows.Should().HaveCount(2);
+        rows[0].TextContent.Should().Contain("This credential").And.Contain("No execution account bound")
+            .And.Contain("Expired").And.Contain("2031-03-02T05:06:06.999999Z").And.Contain("Renamed tenant");
+        rows[1].TextContent.Should().Contain("Exception").And.Contain("Unavailable tenant (ID 82)")
+            .And.Contain("Revoked").And.Contain("Principal unavailable").And.Contain("Execution binding unknown");
+        rows[0].QuerySelector("a")!.GetAttribute("href").Should().Contain($"policyId={policy.PolicyId}");
+        rows[1].QuerySelector("a")!.GetAttribute("href").Should().EndWith(
+            $"policyId={child.PolicyId}&policyEnvironment=Production&policyTenant=82&policyVersion=2");
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(3)]
