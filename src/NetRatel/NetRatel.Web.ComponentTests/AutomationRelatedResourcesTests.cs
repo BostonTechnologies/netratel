@@ -34,8 +34,32 @@ public sealed class AutomationRelatedResourcesTests : AsyncBunitContext
         Assert.Equal(2, api.Reads);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_association_read_can_be_retried_without_reopening_the_run(bool interrupted)
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices();
+        using var api = new Api { InterruptFirstRead = interrupted };
+        Services.AddSingleton<IHttpClientFactory>(api);
+        var cut = Render<AutomationRelatedResources>(p => p.Add(x => x.TenantId, 17)
+            .Add(x => x.Kind, "job-run").Add(x => x.ResourceId, "639300000000000001"));
+        await cut.WaitForAssertionAsync(() =>
+        {
+            Assert.Contains(interrupted ? "interrupted" : "could not be read", cut.Find("[role=status]").TextContent);
+            Assert.Empty(cut.FindAll("a"));
+        });
+
+        await cut.Find("button").ClickAsync(new());
+        await cut.WaitForAssertionAsync(() => Assert.Single(cut.FindAll("a[href='/flows?tenantId=17&run=demo']")));
+        Assert.Empty(cut.FindAll("button"));
+        Assert.Equal(3, api.Reads);
+    }
+
     private sealed class Api : HttpMessageHandler, IHttpClientFactory
     {
+        public bool? InterruptFirstRead { get; init; }
         public int Reads { get; private set; }
         public HttpClient CreateClient(string name) => new(this, false) { BaseAddress = new("https://net.example.test/") };
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -43,6 +67,11 @@ public sealed class AutomationRelatedResourcesTests : AsyncBunitContext
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.StartsWith("/api/v1/tenants/17/automation-resources/job-run/639300000000000001", request.RequestUri!.AbsolutePath);
             Reads++;
+            if (Reads == 1 && InterruptFirstRead is { } interrupted)
+            {
+                if (interrupted) throw new TaskCanceledException();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<object>()) });
+            }
             var origin = new AutomationOriginContext(AutomationTraceContract.OriginVersion, "demo-desk",
                 new("org", "Demo organization"), new("source", "REQ-DEMO-001", "Directory check", DateTimeOffset.UnixEpoch),
                 new("service", "Directory service"), null, new("task", "List directory"), "attempt", "correlation",

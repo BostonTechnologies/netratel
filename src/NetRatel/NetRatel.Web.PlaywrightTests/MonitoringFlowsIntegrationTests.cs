@@ -57,11 +57,16 @@ public sealed class MonitoringFlowsIntegrationTests(ClientsManagementBrowserFixt
             await Assertions.Expect(disclosure).ToHaveAttributeAsync("aria-expanded", "true");
         }
         var nav = page.GetByTestId("app-navigation-drawer");
-        var signalLinks = await nav.Locator("a[href='/notifications'],a[href='/monitoring'],a[href='/flows']").AllTextContentsAsync();
-        Assert.Equal(new[] { "Notifications", "Monitoring", "Flows" }, signalLinks.Select(text => text.Trim()).ToArray());
+        var signalLinks = nav.Locator("a[href='/notifications'],a[href='/monitoring'],a[href='/flows']");
+        await Assertions.Expect(signalLinks).ToHaveTextAsync(new[] { "Notifications", "Monitoring" });
+        var tabs = page.GetByTestId("signals-workspace-tabs");
+        await Assertions.Expect(tabs.Locator("[aria-current=page]")).ToHaveTextAsync("Monitoring");
+        var flowsTab = tabs.GetByRole(AriaRole.Link, new() { Name = "Flows", Exact = true });
+        await Assertions.Expect(flowsTab).ToHaveAttributeAsync("href", "/flows?tenantId=1");
         var runLink = row.GetByRole(AriaRole.Link, new() { Name = "Flow run and receipt", Exact = true });
         await Assertions.Expect(runLink).ToHaveAttributeAsync("href", $"/flows?tenantId=1&run={flows.SeededRunId:D}");
         await runLink.ClickAsync();
+        await Assertions.Expect(tabs.Locator("[aria-current=page]")).ToHaveTextAsync("Flows");
         await Assertions.Expect(page.GetByTestId("flow-run-result")).ToContainTextAsync("Succeeded");
         await Assertions.Expect(page.GetByTestId("flow-run-result")).ToContainTextAsync(input.RuleName);
         await Assertions.Expect(page.GetByTestId("flow-run-result")).ToContainTextAsync(input.ClientName);
@@ -72,10 +77,13 @@ public sealed class MonitoringFlowsIntegrationTests(ClientsManagementBrowserFixt
         await Assertions.Expect(actionResult.GetByTestId("flow-action-code")).ToHaveTextAsync("incident-created");
         await Assertions.Expect(actionResult.GetByTestId("flow-incident-id")).ToHaveTextAsync(receipt.IncidentId);
         await Assertions.Expect(actionResult.GetByTestId("flow-incident-tracking")).ToHaveTextAsync(receipt.TrackingId!);
-        await Assertions.Expect(actionResult.Locator("dt")).ToHaveTextAsync(new[] { "Incident ID", "Tracking number" });
+        await Assertions.Expect(actionResult.Locator("dt")).ToHaveTextAsync(new[] { "Intended queue", "Incident ID", "Tracking number" });
+        var intendedQueue = actionResult.GetByTestId("flow-intended-queue");
+        await Assertions.Expect(intendedQueue).ToHaveTextAsync("Main Queue");
+        await Assertions.Expect(actionResult.GetByTestId("flow-accepted-queue")).ToHaveCountAsync(0);
         var incidentLink = actionResult.GetByRole(AriaRole.Link, new() { Name = "Open incident", Exact = true });
         await Assertions.Expect(incidentLink).ToHaveAttributeAsync("href", receipt.SafeLink!);
-        foreach (var field in new[] { actionStatus, actionResult.GetByTestId("flow-action-code"), actionResult.GetByTestId("flow-incident-id"), actionResult.GetByTestId("flow-incident-tracking"), incidentLink })
+        foreach (var field in new[] { actionStatus, intendedQueue, actionResult.GetByTestId("flow-action-code"), actionResult.GetByTestId("flow-incident-id"), actionResult.GetByTestId("flow-incident-tracking"), incidentLink })
         {
             await Assertions.Expect(field).ToBeVisibleAsync();
             await field.EvaluateAsync("e => e.scrollIntoView({block:'center',inline:'nearest'})");

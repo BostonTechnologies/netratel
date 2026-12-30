@@ -86,6 +86,14 @@
             if (current == scope) { items = page?.Items ?? []; origins = context ?? []; }
         }
         catch (HttpRequestException) { if (current == scope) error = "Associations could not be loaded for your current access."; }
+        catch (System.Text.Json.JsonException)
+        {
+            if (current == scope) error = "The related resources response could not be read.";
+        }
+        catch (OperationCanceledException)
+        {
+            if (current == scope) error = "Loading related resources was interrupted.";
+        }
         finally { if (current == scope) loading = false; }
     }
     private static bool IsHttps(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo.Length == 0;
