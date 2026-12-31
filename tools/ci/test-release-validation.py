@@ -992,6 +992,8 @@ class MtpCiRunnerSelectionTests(unittest.TestCase):
         self.assertIn("Concurrent_lab_admission_reclaims_reservations", relay)
         self.assertIn("--minimum-expected-tests 5", relay)
         self.assertIn("--expected-executed 5", relay)
+        self.assertIn("--filter-class ClusterOperationsTests", relay)
+        self.assertIn('verify-mtp-trx.py "$results/membership.trx" --expected-executed 2', relay)
         self.assertIn("inputs.suite != 'vault-fixture'", selected)
         self.assertIn("if: inputs.suite == 'vault-fixture'", vault)
         self.assertIn("persist-credentials: false", vault)
@@ -3516,24 +3518,28 @@ class ClientRuntimeContentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Explicit publish runtime graph does not exist"):
                 self.sbom.packages_from_assets(assets, "linux-x64", distribution, root / "missing.deps.json")
 
-    def test_only_the_windows_client_may_include_the_two_local_stream_assemblies(self):
-        document = {"packages": [{"name": "Akka"}, {"name": "Akka.Streams"}],
-                    "files": [{"fileName": "runtime/Akka.Streams.dll"}]}
+    def test_only_the_windows_client_may_include_the_local_stream_assemblies(self):
+        names = ["Akka", "Akka.Streams", "Akka.Serialization.V2"]
+        document = {"packages": [{"name": name} for name in names],
+                    "files": [{"fileName": f"runtime/{name}.dll"} for name in names]}
         target = ".NETCoreApp,Version=v10.0"
         graph = {"runtimeTarget": {"name": target},
-                 "targets": {target: {"Akka/1.5.75": {}, "Akka.Streams/1.5.75": {}}}}
+                 "targets": {target: {f"{name}/1.0.0": {} for name in names}}}
         with self.assertRaisesRegex(ValueError, "removed dependency"):
             self.content.verify(document, graph)
         for rid in ("win-x64", "linux-x64", "linux-musl-x64", "osx-arm64"):
             if rid == "win-x64":
                 self.content.verify(document, graph, runtime_id=rid)
-                with self.assertRaisesRegex(ValueError, "removed engine/server content"):
-                    self.content.verify(document, graph, inputs=["runtime/Akka.Cluster.dll"], runtime_id=rid)
+                for name in ("Akka.Remote", "Akka.Cluster", "Akka.Serialization.Tools"):
+                    with self.subTest(package=name), self.assertRaisesRegex(ValueError, "removed engine/server content"):
+                        self.content.verify(document, graph, inputs=[f"runtime/{name}.dll"], runtime_id=rid)
                 with self.assertRaisesRegex(ValueError, "removed dependency"):
                     self.content.verify({**document, "packages": [{"name": "NetRatel.Akka"}]}, graph, runtime_id=rid)
             else:
                 with self.subTest(runtime=rid), self.assertRaisesRegex(ValueError, "removed dependency"):
                     self.content.verify(document, graph, runtime_id=rid)
+                with self.subTest(runtime=rid), self.assertRaisesRegex(ValueError, "removed engine/server content"):
+                    self.content.verify({"packages": [], "files": []}, inputs=["Akka.Serialization.V2.dll"], runtime_id=rid)
 
 
 class StackImageReceiptTests(unittest.TestCase):

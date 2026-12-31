@@ -98,7 +98,21 @@ The Web adapter still contains calls to removed unversioned support routes. Do n
 
 ## Package decision and observations
 
-The baseline references Akka.Hosting and Akka.Cluster.Hosting 1.5.75 on the server, and no Akka package on the Client. NuGet lists stable 1.5.76 for Akka, Hosting, Cluster.Hosting, Streams and Streams.TestKit. Use that aligned patch when adding Streams. The package metadata declares Apache-2.0 for these Akka packages. Hosting already brings Streams transitively on the server. Streams directly depends on Akka, Reactive.Streams 1.0.4 and a Google.Protobuf lower bound satisfied by the existing version. The Client media graph uses a local materializer created on demand with no server Akka project reference. Measure the restored runtime graph and distribution impact before enabling the canary. Use the existing gRPC and protobuf packages (gRPC 2.85.0, Google.Protobuf 3.36.2). Begin with Windows `System.Drawing.Common` 10.0.15, which is already shipped, for the bounded JPEG baseline and benchmark native DXGI against the baseline on the approved desktop host. Keep the shipping self-contained untrimmed JIT mode. No codec dependencies are added before measurement.
+The server and Windows capture client share the exact Akka.NET version in `Directory.Build.props`. The server uses Akka.Hosting, Cluster.Hosting and Streams. Only Windows ships the local capture graph and its Akka, Akka.Streams and Akka.Serialization.V2 runtimes. The other client distributions exclude Akka. Keep the existing gRPC and Protobuf contracts and the self-contained untrimmed client.
+
+The Remote Support session region uses DData for shard coordination with remembered entities off. PostgreSQL retains session state, route epochs and audit history. The API binds the generated MessagePack serializer to a closed set of internal request and reply records. Classic TCP and the built-in serializer settings stay independent of this application protocol. Media, input payloads and voice audio stay outside of the shard messages. See the [coordinated upgrade procedure](../operations/cluster.md#upgrading-an-akka-cluster).
+
+Review field numbers, manifests and enum values as part of every protocol change. Run these commands in a terminal at the repository root with the .NET SDK pinned by `global.json`. The local tool manifest supplies the matching `akka-wire` version.
+
+```sh
+dotnet tool restore
+dotnet build src/NetRatel/NetRatel.Akka --configuration Debug
+dotnet akka-wire check src/NetRatel/NetRatel.Akka/NetRatel.Akka.csproj --configuration Debug --all
+```
+
+Use `update --dry-run` to inspect new entries, then `update` to record reviewed additions in Unshipped. Before a release use `promote` and commit both baseline files. Preserve previously shipped contracts. Roll out readers before emitting new messages. See the [upstream wire format guide](https://github.com/akkadotnet/akka.net/blob/1.6.0-rc.2/docs/articles/serialization/source-generated-serialization.md#opt-in-to-wire-baselines).
+
+### Historical distribution measurements
 
 Published `0.1.7-beta.12` baseline from `35bf7eb2a492087db8782cc164c47891605f2756`. Archive and SPDX file hashes were compared with the release's `SHA256SUMS`. Expanded bytes count file content in the original archive. They do not include single-file extraction at runtime. [Release](https://github.com/BostonTechnologies/netratel/releases/tag/v0.1.7-beta.12)
 

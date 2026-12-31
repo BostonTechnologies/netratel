@@ -148,6 +148,16 @@ jobs:
               NetRatel.Tests.Infrastructure.RemoteSupportV3AuthorityPostgresTests.Concurrent_lab_admission_reclaims_reservations \
             --minimum-expected-tests 5 --results-directory "$results" --report-trx
           python3 tools/ci/verify-mtp-trx.py "$results"/*.trx --expected-executed 5
+      - name: Verify API cluster readiness, rejoin and access control
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=src/NetRatel/NetRatel.API.IntegrationTests/NetRatel.API.IntegrationTests.csproj
+          results=TestResults/remote-support-ha
+          dotnet test --project "$project" --configuration Release \
+            --filter-class ClusterOperationsTests --minimum-expected-tests 2 \
+            --results-directory "$results" --report-trx --report-trx-filename membership.trx
+          python3 tools/ci/verify-mtp-trx.py "$results/membership.trx" --expected-executed 2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

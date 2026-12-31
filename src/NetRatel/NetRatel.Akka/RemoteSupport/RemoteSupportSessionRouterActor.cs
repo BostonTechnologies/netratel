@@ -7,7 +7,7 @@ public sealed class RemoteSupportSessionRouterActor : ReceiveActor
 {
     public RemoteSupportSessionRouterActor(IActorRef? shardRegion, Props entity)
     {
-        Receive<RemoteSupportV3Envelope>(message =>
+        Receive<RemoteSupportWire.IRequest>(message =>
         {
             if (shardRegion is not null)
             {

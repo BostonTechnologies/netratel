@@ -28,7 +28,17 @@ internal sealed class RemoteSupportV3MessageExtractor : IMessageExtractor
 {
     internal const string RegionName = "remote-support-v3-session";
 
-    public string EntityId(object message) => message is RemoteSupportV3Envelope envelope
+    internal static IActorRef StartRegion(ActorSystem system, Props props)
+    {
+        // Loading the extension installs the sharding fallback configuration used by Create.
+        var sharding = ClusterSharding.Get(system);
+        var settings = ClusterShardingSettings.Create(system)
+            .WithStateStoreMode(StateStoreMode.DData)
+            .WithRememberEntities(false);
+        return sharding.Start(RegionName, props, settings, new RemoteSupportV3MessageExtractor());
+    }
+
+    public string EntityId(object message) => message is RemoteSupportWire.IRequest envelope
         ? $"{envelope.Session.TenantId}:{envelope.Session.AgentId:N}:{envelope.Session.RemoteSupportSessionId:N}"
         : string.Empty;
 
@@ -84,7 +94,7 @@ internal sealed class AkkaRemoteSupportV3Authority(
             return new(RemoteSupportV3Disposition.Rejected);
 
         var actor = await router.GetAsync(cancellationToken).ConfigureAwait(false);
-        return await actor.Ask<RemoteSupportV3Result>(message, timeout, cancellationToken).ConfigureAwait(false);
+        return await RemoteSupportWire.AskAsync(actor, message, timeout, cancellationToken).ConfigureAwait(false);
     }
 
     internal static Guid SessionId(OpenRemoteSupportV3 request)

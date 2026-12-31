@@ -86,7 +86,7 @@ internal sealed class RemoteSupportV3Relay(ActorSystem system, RemoteSupportV3Ru
             }
         }
         catch (Exception exception) when (exception is IOException or WebSocketException or OperationCanceledException or
-            Grpc.Core.RpcException or TimeoutException)
+            Grpc.Core.RpcException or TimeoutException or global::Akka.Remote.RemoteException)
         {
             logger.LogDebug("Remote Support V3 relay ended ({FailureType}).", exception.GetType().Name);
         }

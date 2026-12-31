@@ -20,7 +20,7 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
         await using var services = await CreateStoreAsync(token);
         var store = services.GetRequiredService<RemoteSupportLifecycleStore>();
         // Use the remoting serializer in a local ActorSystem to check the sharding message contracts.
-        var system = ActorSystem.Create("remote-support-v3-test",
+        var system = RemoteSupportTestSystem.Create("remote-support-v3-test",
             ConfigurationFactory.ParseString("akka.actor.serialize-messages = on"));
         try
         {
@@ -31,7 +31,7 @@ public sealed class RemoteSupportV3AuthorityPostgresTests(PostgreSqlPersistenceF
             var authority = system.ActorOf(RemoteSupportSessionRouterActor.V3Props(null, props));
             var start = new OpenRemoteSupportV3ByKey(key, open);
             Task<RemoteSupportV3Result> Ask(RemoteSupportV3Envelope message) =>
-                authority.Ask<RemoteSupportV3Result>(message, TimeSpan.FromSeconds(8), token);
+                RemoteSupportWire.AskAsync(authority, message, TimeSpan.FromSeconds(8), token);
 
             Assert.Equal(RemoteSupportV3Disposition.Rejected, (await Ask(start)).Disposition);
             policy = new(RemoteSupportAccessMode.AttendedControl);

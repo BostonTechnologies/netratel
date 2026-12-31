@@ -24,15 +24,17 @@ public sealed class RemoteSupportSessionActor : ReceiveActor, IWithTimers
         TimeSpan operationTimeout, bool clustered)
     {
         Context.SetReceiveTimeout(TimeSpan.FromMinutes(2));
-        ReceiveAsync<RemoteSupportV3Envelope>(async message =>
+        ReceiveAsync<RemoteSupportWire.IRequest>(async request =>
         {
             var replyTo = Sender;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
             deadline.CancelAfter(operationTimeout);
             try
             {
+                var message = request.ToDomain();
                 var access = await policy.ReadAsync(message.Session.TenantId, message.Session.AgentId, deadline.Token);
-                replyTo.Tell(await HandleV3Async(message, store, access, deadline.Token));
+                var result = await HandleV3Async(message, store, access, deadline.Token);
+                replyTo.Tell(RemoteSupportWire.Reply.From(result));
             }
             catch (Exception exception)
             {

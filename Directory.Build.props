@@ -16,6 +16,9 @@
     <FileVersion>$(VersionPrefix).0</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
 
+    <!-- Akka.NET core, hosting and streams ship together. -->
+    <AkkaVersion>1.6.0-rc.2</AkkaVersion>
+
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>

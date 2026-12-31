@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using Akka.Actor;
 using Akka.Cluster;
-using Akka.Cluster.Sharding;
 using Akka.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -102,17 +101,15 @@ public sealed class RemoteSupportV3ClusterAuthorityPostgresTests(PostgreSqlPersi
               cluster.seed-nodes = ["akka.tcp://{{name}}@127.0.0.1:{{seedPort ?? port}}"]
               cluster.downing-provider-class = "Akka.Cluster.SBR.SplitBrainResolverProvider, Akka.Cluster"
               cluster.split-brain-resolver.stable-after = 5s
-              cluster.sharding.state-store-mode = ddata
               loglevel = WARNING
             }
             """);
         var services = new ServiceCollection().AddDbContext<OrchestratorDbContext>(options => options.UseNpgsql(connection))
             .AddNetRatelRemoteSupportLifecycle().BuildServiceProvider();
         var store = services.GetRequiredService<IRemoteSupportV3LifecycleStore>();
-        var system = ActorSystem.Create(name, config);
+        var system = RemoteSupportTestSystem.Create(name, config);
         var entity = RemoteSupportSessionActor.V3Props(store, new Policy(), TimeSpan.FromSeconds(5), clustered: true);
-        var region = ClusterSharding.Get(system).Start(RemoteSupportV3MessageExtractor.RegionName, entity,
-            ClusterShardingSettings.Create(system), new RemoteSupportV3MessageExtractor());
+        var region = RemoteSupportV3MessageExtractor.StartRegion(system, entity);
         return new Node(system, services, system.ActorOf(RemoteSupportSessionRouterActor.V3Props(region, entity)), store, port);
     }
 
@@ -129,7 +126,7 @@ public sealed class RemoteSupportV3ClusterAuthorityPostgresTests(PostgreSqlPersi
         int Port) : IAsyncDisposable
     {
         public Task<RemoteSupportV3Result> AskAsync(RemoteSupportV3Envelope change, CancellationToken ct) =>
-            Router.Ask<RemoteSupportV3Result>(change, TimeSpan.FromSeconds(25), ct);
+            RemoteSupportWire.AskAsync(Router, change, TimeSpan.FromSeconds(25), ct);
 
         public async ValueTask DisposeAsync()
         {

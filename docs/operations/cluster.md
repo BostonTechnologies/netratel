@@ -124,6 +124,16 @@ observer-local 15, 60 or 1440 minute history as the chart, chosen by start
 time. Review the oldest retained time and source limits before comparing.
 Never sum database bytes or shared counts across replicas.
 
+## Upgrading an Akka cluster
+
+The first upgrade from Akka.NET 1.5 to 1.6 changes the Remote Support session wire format. Schedule downtime for the API pool. A rolling upgrade that mixes these two API generations in one cluster is unsupported. Local mode needs only the normal single-instance restart. Existing Clients use the same gateway protocol.
+
+1. Record the running image digests, actor system name, seed addresses and roles. Obtain the new and prior verified bundles using [release installation](../../release/INSTALL.md). Check the supported database rollback path and take a consistent backup of PostgreSQL, configuration and keys.
+2. Stop new admissions, drain jobs and end Remote Support sessions. Remove the API nodes from ingress and stop every old API. Keep remoting on the private network with the existing `akka.tcp` seed addresses.
+3. Follow the [self-hosted upgrade steps](../deployment/SELF_HOSTING.md#6-restart-upgrade-and-troubleshoot). Start the new seed nodes and remaining APIs on the same version. The Akka change itself requires no database migration or durable DData store conversion in the supplied topology.
+4. Before restoring traffic, verify a single leader, all expected members reachable and Up, fresh ready API reports, and database connectivity. Check logs for serializer, shard and join failures. Verify a test Client heartbeat and telemetry, then open and close a synthetic Remote Support session through separate replicas. A normal leave exits with code 0, a downed member with 3 and a failed cluster join with 4. Check supervisor restart policies accordingly.
+5. If membership fails to converge, remote asks fail, or ownership is inconsistent, keep ingress drained. Stop every new API, restore the prior matched bundle and configuration, and restore the consistent database backup if schema compatibility requires it. Reconcile any writes since the backup before admitting traffic. Repeat the same checks on the restored pool.
+
 ## Two-node gateway acceptance for the next beta
 
 Run this exercise in a disposable two-API cluster with a shared PostgreSQL
@@ -135,7 +145,7 @@ and the [Client retry contract](../client/CLIENT_OUTAGE_RESILIENCE.md#retry-cont
 Record the candidate commit, image digests, Client versions, platform, UTC
 timestamps and restart counts. Use Windows x64, glibc Linux x64 and Alpine
 musl x64 with the [supported prerequisites](../deployment/SUPPORTED_PLATFORMS.md).
-Keep one previous-beta Client during the rolling upgrade. Repeat the healthy
+Keep one previous-beta Client during the coordinated upgrade. Exercise rolling restarts only within the same API generation. Repeat the healthy
 case with an upgraded Client on the previous API in a separate fixture.
 Keep TLS, token validation, enrollment and tenant permissions enabled.
 

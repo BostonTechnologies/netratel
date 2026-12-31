@@ -15,7 +15,7 @@ FORBIDDEN_FILES = re.compile(
     r"(?:^|/)(?:powershell\.config\.json|"
     r"(?:System\.Management\.Automation|Microsoft\.PowerShell[^/]*|Microsoft\.WSMan\.Management|"
     r"NetRatel\.Infrastructure|Microsoft\.EntityFrameworkCore[^/]*|Npgsql[^/]*|NJsonSchema[^/]*)\.dll)$", re.I)
-WINDOWS_STREAM_PACKAGES = {"akka", "akka.streams"}
+WINDOWS_STREAM_PACKAGES = {"akka", "akka.streams", "akka.serialization.v2"}
 
 
 def forbidden_package(name, windows_client):
