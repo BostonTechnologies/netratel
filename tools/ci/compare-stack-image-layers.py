@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,11 +16,16 @@ ROLES = {'api', 'web', 'migrations', 'mcp-http', 'client'}
 FORMAT = 'Docker-save layers normalized to gzip level 6, mtime 0, no filename; excludes image config/manifests; not registry pull bytes'
 
 
-def inventory(root):
-    root = root.resolve(strict=True)
+def image_scanner():
     spec = importlib.util.spec_from_file_location('scanner', Path(__file__).with_name('scan-saved-image.py'))
     scanner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(scanner)
+    return scanner
+
+
+def inventory(root):
+    root = root.resolve(strict=True)
+    scanner = image_scanner()
     layers, images, configs, verified = {}, {}, {}, {}
     for image in json.loads((root / 'manifest.json').read_text()):
         content = scanner.contained(root, image['Config']).read_bytes()
@@ -75,19 +81,55 @@ def compare(root, candidate_name, control_name, companion_names):
     }
 
 
+def platform_config(root, image, configs, scanner):
+    """Resolve Docker's config, manifest or image index ID for the linux/amd64 stack."""
+    missing = 'An inspected image/config identity is missing from the export'
+    if image in configs:
+        return image
+
+    def document(digest):
+        if not isinstance(digest, str) or not re.fullmatch('sha256:[a-f0-9]{64}', digest):
+            raise ValueError(missing)
+        reference = 'blobs/sha256/' + digest[7:]
+        if not (root / reference).is_file():
+            raise ValueError(missing)
+        path = scanner.contained(root, reference)
+        scanner.verify_digest(path, digest)
+        value = json.loads(path.read_bytes())
+        if value.get('schemaVersion') != 2:
+            raise ValueError('Unsupported image manifest version')
+        return value
+
+    manifest = document(image)
+    if 'manifests' in manifest:
+        matches = [item for item in manifest['manifests']
+                   if item.get('platform', {}).get('os') == 'linux'
+                   and item['platform'].get('architecture') == 'amd64']
+        if len(matches) != 1:
+            raise ValueError('Expected one linux/amd64 manifest per inspected image index')
+        manifest = document(matches[0]['digest'])
+    config = manifest.get('config', {}).get('digest')
+    if config not in configs:
+        raise ValueError(missing)
+    return config
+
+
 def compare_stacks(root, candidate, control):
     """Compare complete role maps of inspected image/config IDs, without retagging."""
     for images in (candidate, control):
         if set(images) != ROLES or len(set(images.values())) != 5:
             raise ValueError('Exactly five distinct role-keyed images are required per stack')
+    root = root.resolve(strict=True)
+    scanner = image_scanner()
     layers, _, configs = inventory(root)
     result = {'format': FORMAT, 'registryTransferBytes': None, 'layers': layers}
     for side, images in (('candidate', candidate), ('control', control)):
-        if any(image not in configs for image in images.values()):
-            raise ValueError('An inspected image/config identity is missing from the export')
-        selected = {role: configs[image] for role, image in images.items()}
+        resolved = {role: platform_config(root, image, configs, scanner) for role, image in images.items()}
+        if len(set(resolved.values())) != len(ROLES):
+            raise ValueError('Exactly five distinct role-keyed image configurations are required per stack')
+        selected = {role: configs[config] for role, config in resolved.items()}
         result[side] = {
-            'images': images,
+            'images': images, 'configIds': resolved,
             'standaloneLayerGzipBytes': {role: total(layers, ids) for role, ids in selected.items()},
             'fiveImageUniqueLayerGzipBytes': total(layers, set().union(*map(set, selected.values()))),
         }
