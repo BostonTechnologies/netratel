@@ -1190,6 +1190,7 @@ public sealed class McpCoreIsolationTests
     [Theory]
     [InlineData(HttpStatusCode.BadRequest, "script_invalid", "script_content_invalid", "content")]
     [InlineData(HttpStatusCode.BadRequest, "job_invalid", "job_name_invalid", "job.name")]
+    [InlineData(HttpStatusCode.BadRequest, "job_invalid", "job_parameter_type_invalid", "parameter.type")]
     [InlineData(HttpStatusCode.BadRequest, "target_runtime_client_id_invalid", null, "runtimeTarget.values")]
     [InlineData(HttpStatusCode.BadRequest, "job_invalid", "unknown", null)]
     [InlineData(HttpStatusCode.Forbidden, "script_invalid", "script_content_invalid", null)]

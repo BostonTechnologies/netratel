@@ -193,8 +193,10 @@ public static partial class ManagedOperationEndpoints
                     break;
                 case AddJobDefinitionParameterRequest add:
                     var addition = add.Parameter;
-                    if (!ValidParameter(addition.Name, addition.Type, addition.Default, addition.OptionsJson) ||
-                        addition.DefaultSecretReference is not null && (addition.Type != "secret" || addition.Default is not null)) return InvalidDefinition();
+                    if (ParameterError(addition.Name, addition.Type, addition.Default, addition.OptionsJson) is { } addError)
+                        return InvalidParameter(addError);
+                    if (addition.DefaultSecretReference is not null && (addition.Type != "secret" || addition.Default is not null))
+                        return InvalidParameter("job_parameter_reference_invalid");
                     var protectsDefault = addition.DefaultSecretReference is not null || addition.Type == "secret" && addition.Default is not null;
                     if (protectsDefault && !await HasParameterSecretAuthorityAsync(services, user, tenant, ct)) return new(null, Failure: Results.Forbid());
                     apply = async token =>
@@ -213,10 +215,12 @@ public static partial class ManagedOperationEndpoints
                     if (currentParameter is null) return MissingDefinition();
                     var parameterEdit = changeParameter.Parameter;
                     var nextType = parameterEdit.Type ?? currentParameter.Type;
-                    if (!ValidParameter(parameterEdit.Name ?? currentParameter.Name, nextType, parameterEdit.Default ?? currentParameter.DefaultValue,
-                        parameterEdit.OptionsJson ?? currentParameter.OptionsJson) || parameterEdit.ClearProtectedDefault && parameterEdit.Default is not null ||
-                        parameterEdit.DefaultSecretReference is not null && (nextType != "secret" || parameterEdit.ClearProtectedDefault || parameterEdit.Default is not null))
-                        return InvalidDefinition();
+                    if (ParameterError(parameterEdit.Name ?? currentParameter.Name, nextType, parameterEdit.Default ?? currentParameter.DefaultValue,
+                        parameterEdit.OptionsJson ?? currentParameter.OptionsJson) is { } editError) return InvalidParameter(editError);
+                    if (parameterEdit.ClearProtectedDefault && parameterEdit.Default is not null)
+                        return InvalidParameter("job_parameter_default_invalid");
+                    if (parameterEdit.DefaultSecretReference is not null && (nextType != "secret" || parameterEdit.ClearProtectedDefault || parameterEdit.Default is not null))
+                        return InvalidParameter("job_parameter_reference_invalid");
                     var requiresSecret = parameterEdit.DefaultSecretReference is not null || nextType == "secret" && parameterEdit.Default is not null;
                     if (requiresSecret && !await HasParameterSecretAuthorityAsync(services, user, tenant, ct)) return new(null, Failure: Results.Forbid());
                     apply = async token =>
@@ -297,6 +301,14 @@ public static partial class ManagedOperationEndpoints
         return new(async token => ScriptReceipt(await scripts.UpdateAsync(new UpdateScriptCommand(scriptId, newName, newFolder,
                 change.Description, change.Content, scriptType, null, observed), token)), identifier, revision, contentHash);
 
+        PreparedDefinitionMutation InvalidParameter(string code) => new(null, Failure: Results.Problem(
+            statusCode: StatusCodes.Status400BadRequest, title: "Job parameter validation failed.",
+            extensions: new Dictionary<string, object?>
+            {
+                ["code"] = "job_invalid",
+                ["correlationId"] = decision.Request.CorrelationId,
+                ["validation"] = McpDefinitionValidationIssue.FromCode(code)
+            }));
         PreparedDefinitionMutation InvalidDefinition() => new(null, Failure: DefinitionFailure("definition_invalid", decision, StatusCodes.Status400BadRequest));
         PreparedDefinitionMutation MissingDefinition() => new(null, Failure: DefinitionFailure("definition_not_found", decision, StatusCodes.Status404NotFound));
         PreparedDefinitionMutation StaleDefinition() => new(null, Failure: DefinitionFailure("definition_revision_conflict", decision, StatusCodes.Status409Conflict));
@@ -325,11 +337,13 @@ public static partial class ManagedOperationEndpoints
         return await jobs.GetAsync(copy.Id, ct);
     }
 
-    private static bool ValidParameter(string name, string type, string? value, string? options) =>
-        name.Length is > 0 and <= 96 && !string.IsNullOrWhiteSpace(name) && !name.Any(char.IsControl) &&
-        (type is "string" or "int" or "bool" or "json" or "select" or "secret") &&
-        JobParameterValue.Validate(type, value, required: false, options) is null &&
-        (type != "select" || JobParameterValue.SelectOptions(options).Count > 0);
+    private static string? ParameterError(string name, string type, string? value, string? options)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 96 || name.Any(char.IsControl)) return "job_parameter_name_invalid";
+        if (type is not ("string" or "int" or "bool" or "json" or "select" or "secret")) return "job_parameter_type_invalid";
+        if (type == "select" && JobParameterValue.SelectOptions(options).Count == 0) return "job_parameter_options_invalid";
+        return JobParameterValue.Validate(type, value, required: false, options) is null ? null : "job_parameter_default_invalid";
+    }
 
     private static Task<bool> HasParameterSecretAuthorityAsync(IServiceProvider services, ClaimsPrincipal user, int tenant, CancellationToken ct) =>
         services.GetRequiredService<IEffectiveAccessService>().AuthorizeAsync(user, NetRatelPermissions.SecretUse, tenant, ct);

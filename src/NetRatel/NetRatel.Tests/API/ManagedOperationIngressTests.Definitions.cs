@@ -236,6 +236,17 @@ public sealed partial class ManagedOperationIngressTests
         var disabledStep = await scenario.ConfirmDefinitionAsync("definition_step_update",
             new { jobId, expectedRevision = changedRevision, stepId, enabled = false });
         changedRevision = disabledStep.GetProperty("revision").GetString();
+        using var invalidAddition = await scenario.DefinitionAsync("netratel_jobs", "definition_parameter_add", new
+        {
+            tenantId = 7,
+            data = new
+            {
+                jobId, expectedRevision = changedRevision,
+                parameter = new AddJobParamRequest("count", "unsupported", false, "synthetic-unpublished", null, null)
+            }
+        });
+        await AssertParameterFailureAsync(invalidAddition, "job_parameter_type_invalid", "parameter.type");
+
         var withParameter = await scenario.ConfirmDefinitionAsync("definition_parameter_add", new
         {
             jobId, expectedRevision = changedRevision, parameter = new AddJobParamRequest("count", "int", false, "2", null, null)
@@ -247,6 +258,30 @@ public sealed partial class ManagedOperationIngressTests
         var parameter = Assert.Single(current.Params);
         Assert.Equal("2", parameter.Default);
         var parameterId = parameter.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using var invalidUpdate = await scenario.DefinitionAsync("netratel_jobs", "definition_parameter_update", new
+        {
+            tenantId = 7,
+            data = new
+            {
+                jobId, expectedRevision = changedRevision, parameterId,
+                parameter = new UpdateJobParamRequest(null, null, null, "synthetic-unpublished", null, null)
+            }
+        });
+        await AssertParameterFailureAsync(invalidUpdate, "job_parameter_default_invalid", "parameter.default");
+
+        static async Task AssertParameterFailureAsync(HttpResponseMessage response, string code, string field)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.DoesNotContain("synthetic-unpublished", error.GetRawText());
+            Assert.Equal("job_invalid", error.GetProperty("code").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("correlationId").GetString()));
+            var issue = error.GetProperty("validation");
+            Assert.Equal(code, issue.GetProperty("code").GetString());
+            Assert.Equal(field, issue.GetProperty("field").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(issue.GetProperty("remediation").GetString()));
+        }
+
         using var otherParameter = await scenario.DefinitionAsync("netratel_jobs", "definition_parameter_delete", new
         {
             tenantId = 7,
