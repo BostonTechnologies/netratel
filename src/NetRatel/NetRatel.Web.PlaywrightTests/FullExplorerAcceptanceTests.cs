@@ -340,6 +340,7 @@ public sealed class FullExplorerAcceptanceTests(ClientsManagementBrowserFixture 
         services.AddScoped<FileSystemApiService>();
         services.AddScoped<ExplorerPreferenceService>();
         services.AddScoped<FileBrowserContentService>();
+        services.AddScoped<FileBrowserContentClassifier>();
         services.AddScoped<FileBrowserCircuitLifetime>();
         services.AddScoped<Microsoft.AspNetCore.Components.Server.Circuits.CircuitHandler>(provider => provider.GetRequiredService<FileBrowserCircuitLifetime>());
         services.AddSingleton(TimeProvider.System);
@@ -347,6 +348,51 @@ public sealed class FullExplorerAcceptanceTests(ClientsManagementBrowserFixture 
         services.AddSingleton<IFileBrowserDownloadTransferRegistry, FileBrowserDownloadTransferRegistry>();
         services.AddOptions<FileBrowserOptions>();
     });
+
+    [Theory]
+    [InlineData("card")]
+    [InlineData("disk")]
+    [InlineData("table")]
+    public async Task BasicExplorerCanOpenReadOnlyFilesFromFleet(string launcher)
+    {
+        await using var fixture = await StartExplorerAsync(remote => remote.ReadOnly = true);
+        await using var context = await browser.Browser.NewContextAsync(new() { ViewportSize = new() { Width = 1440, Height = 1000 } });
+        await context.RouteAsync("https://**/*", route => route.AbortAsync());
+        var page = await context.NewPageAsync();
+        await page.GotoAsync(fixture.BaseAddress + (launcher == "table" ? "/clients?view=table" : "/clients"));
+        await page.GetByTestId("clients-page-interactive").WaitForAsync(new() { State = WaitForSelectorState.Attached });
+
+        if (launcher == "disk")
+            await page.Locator("button.telemetry-row-button").First.ClickAsync();
+        else
+        {
+            var folder = page.GetByRole(AriaRole.Button, new() { Name = "Open file browser", Exact = true }).First;
+            if (launcher == "card")
+            {
+                // A pointer resting on the icon used to leave its tooltip over the first choice.
+                await folder.HoverAsync();
+                await page.GetByText("Browse files", new() { Exact = true }).First.WaitForAsync();
+            }
+            await folder.ClickAsync();
+            if (launcher == "card")
+                await page.GetByText("Basic Explorer", new() { Exact = true }).ClickAsync();
+        }
+
+        var rows = page.GetByTestId("file-explorer-entry");
+        await rows.First.WaitForAsync();
+        if (await rows.CountAsync() == 1)
+            await rows.First.GetByRole(AriaRole.Button, new() { Name = "Open folder" }).ClickAsync();
+        var notes = rows.Filter(new() { HasText = "notes.txt" });
+        await notes.WaitForAsync();
+        await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Upload", Exact = true })).ToBeDisabledAsync();
+        await Assertions.Expect(page.GetByTestId("file-explorer-new-folder")).ToHaveCountAsync(0);
+        await Assertions.Expect(rows.GetByRole(AriaRole.Button, new() { Name = "Delete empty folder" })).ToHaveCountAsync(0);
+        var download = await page.RunAndWaitForDownloadAsync(() =>
+            notes.GetByRole(AriaRole.Button, new() { Name = "Download file", Exact = true }).ClickAsync());
+        Assert.Equal("Synthetic remote text", await File.ReadAllTextAsync((await download.PathAsync())!));
+        await notes.GetByRole(AriaRole.Button, new() { Name = "Open file viewer", Exact = true }).ClickAsync();
+        await page.GetByText("Synthetic remote text", new() { Exact = true }).First.WaitForAsync();
+    }
 
     [Theory]
     [InlineData(1440, 1000)]
@@ -373,6 +419,7 @@ public sealed class FullExplorerAcceptanceTests(ClientsManagementBrowserFixture 
             await folder.FocusAsync();
             await page.Keyboard.PressAsync("Enter");
             await Assertions.Expect(folder).ToHaveAttributeAsync("aria-expanded", "true");
+            await page.GetByText("Full Explorer", new() { Exact = true }).WaitForAsync();
             await page.Keyboard.PressAsync("Escape");
             await Assertions.Expect(folder).ToHaveAttributeAsync("aria-expanded", "false");
             await Assertions.Expect(folder).ToBeFocusedAsync();
@@ -537,6 +584,7 @@ public sealed class FullExplorerAcceptanceTests(ClientsManagementBrowserFixture 
     private sealed class ExplorerFixtureFactory(ClientDirectoryFixtureData directory) : IHttpClientFactory
     {
         public ConcurrentQueue<string> Listings { get; } = new();
+        public bool ReadOnly { get; set; }
         public bool DelayAlpha { get; set; }
         public TaskCompletionSource AlphaStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseAlpha { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -633,8 +681,12 @@ public sealed class FullExplorerAcceptanceTests(ClientsManagementBrowserFixture 
                     entries = entries.Concat(owner.Created.Values.Where(entry => RemoteFilePath.TryGetDirectoryParent(entry.FullPath, out var parent) && parent == path)).ToArray();
                     body = new GatewayFileSystemListResponse(tenant, agent, path, "akka", entries)
                     {
-                        CanCreateDirectory = true, CanDeleteDirectory = true, CanWriteFiles = true,
-                        Capabilities = new() { Stat = true, CreateFile = true, MoveEntry = true, DeleteFile = true, DeleteRecursive = true, ConditionalUpload = true }
+                        CanCreateDirectory = !owner.ReadOnly,
+                        CanDeleteDirectory = !owner.ReadOnly,
+                        CanWriteFiles = !owner.ReadOnly,
+                        Capabilities = owner.ReadOnly
+                            ? new() { Stat = true }
+                            : new() { Stat = true, CreateFile = true, MoveEntry = true, DeleteFile = true, DeleteRecursive = true, ConditionalUpload = true }
                     };
                     if (path == "/alpha" && owner.DelayAlpha)
                     {

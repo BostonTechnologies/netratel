@@ -132,7 +132,7 @@
                                     }
                                     @if (client.Actions?.Files != false)
                                     {
-                                    <MudTooltip Text="@client.FilesystemUnavailableReason">
+                                    <MudTooltip Text="@client.FilesystemUnavailableReason" Placement="Placement.Top" ShowOnClick="false">
                                     <MudMenu Dense="true" Disabled="@(!client.CanUseFilesystem)"
                                              Icon="@Icons.Material.Filled.FolderOpen" Color="Color.Secondary" Size="Size.Small" AriaLabel="Open file browser"
                                              AnchorOrigin="Origin.BottomCenter" TransformOrigin="Origin.TopCenter">
