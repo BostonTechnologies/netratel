@@ -30,10 +30,12 @@ internal sealed class RemoteSupportV3MessageExtractor : IMessageExtractor
 
     internal static IActorRef StartRegion(ActorSystem system, Props props)
     {
+        // Loading the extension installs the sharding fallback configuration used by Create.
+        var sharding = ClusterSharding.Get(system);
         var settings = ClusterShardingSettings.Create(system)
             .WithStateStoreMode(StateStoreMode.DData)
             .WithRememberEntities(false);
-        return ClusterSharding.Get(system).Start(RegionName, props, settings, new RemoteSupportV3MessageExtractor());
+        return sharding.Start(RegionName, props, settings, new RemoteSupportV3MessageExtractor());
     }
 
     public string EntityId(object message) => message is RemoteSupportWire.IRequest envelope

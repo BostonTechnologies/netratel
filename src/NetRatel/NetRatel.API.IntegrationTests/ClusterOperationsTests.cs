@@ -126,7 +126,7 @@ public sealed class ClusterOperationsTests(ApiFactory factory)
                         current.Replicas.Any(r => r.Id == m.Id && r.Fresh(current.At) && r.DatabaseConnected && r.Cpu.HasValue &&
                             r.Ready == true && r.Incarnation != retired?.Incarnation)))
                     {
-                        Assert.Single(current.Members.Where(m => m.Leader));
+                        Assert.Single(current.Members, m => m.Leader);
                         Assert.NotNull(current.Database);
                         return current;
                     }
