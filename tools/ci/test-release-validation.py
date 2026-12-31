@@ -3905,6 +3905,42 @@ class SavedImageCredentialScanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'identity is missing'):
             comparator.compare_stacks(self.root, changed, maps['control'])
 
+        # Docker's containerd image store inspects an OCI image index or manifest
+        # instead of its platform-specific configuration.
+        def blob(value):
+            data = json.dumps(value).encode()
+            digest = hashlib.sha256(data).hexdigest()
+            path = self.root / 'blobs' / 'sha256' / digest
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return {'digest': 'sha256:' + digest, 'size': len(data)}
+
+        platform = {'os': 'linux', 'architecture': 'amd64'}
+        api = blob({'schemaVersion': 2, 'config': {'digest': maps['candidate']['api']}})
+        selected = api | {'platform': platform}
+        attestation = {'platform': {'os': 'unknown', 'architecture': 'unknown'}}
+        index = blob({'schemaVersion': 2, 'manifests': [attestation, selected]})
+        for descriptor in [api, index]:
+            changed = dict(maps['candidate'], api=descriptor['digest'])
+            actual = comparator.compare_stacks(self.root, changed, maps['control'])
+            self.assertEqual(changed, actual['candidate']['images'])
+            self.assertEqual(maps['candidate'], actual['candidate']['configIds'])
+            self.assertEqual(result['candidate']['fiveImageUniqueLayerGzipBytes'],
+                             actual['candidate']['fiveImageUniqueLayerGzipBytes'])
+        duplicate = blob({'schemaVersion': 2, 'config': {'digest': maps['candidate']['web']}})
+        with self.assertRaisesRegex(ValueError, 'distinct role-keyed'):
+            comparator.compare_stacks(self.root, dict(changed, api=duplicate['digest']), maps['control'])
+        absent = blob({'schemaVersion': 2, 'config': {'digest': 'sha256:' + '1' * 64}})
+        with self.assertRaisesRegex(ValueError, 'identity is missing'):
+            comparator.compare_stacks(self.root, dict(changed, api=absent['digest']), maps['control'])
+        for variants in [[attestation], [selected, selected]]:
+            ambiguous = blob({'schemaVersion': 2, 'manifests': variants})
+            with self.assertRaisesRegex(ValueError, 'one linux/amd64'):
+                comparator.compare_stacks(self.root, dict(changed, api=ambiguous['digest']), maps['control'])
+        (self.root / 'blobs' / 'sha256' / api['digest'][7:]).write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            comparator.compare_stacks(self.root, changed, maps['control'])
+
     def test_html_payload_comparison_rejects_unrelated_file_and_package_changes(self):
         comparator = module("compare-migrations-html-payload")
         for comparison, removed_files, removed_packages in (
