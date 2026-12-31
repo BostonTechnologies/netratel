@@ -201,8 +201,9 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
         using var ready = CancellationTokenSource.CreateLinkedTokenSource(ct);
         ready.CancelAfter(TimeSpan.FromSeconds(30));
         using var interval = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        var enrolledEpoch = checked((ulong)presence.ConnectionEpoch!.Value);
         GatewayFileGatewayAvailability? session;
-        while ((session = files.GetAvailability(client)) is null || session.ConnectionEpoch != presence.ConnectionEpoch)
+        while ((session = files.GetAvailability(client)) is null || session.ConnectionEpoch != enrolledEpoch)
             await interval.WaitForNextTickAsync(ready.Token);
         Assert.Contains("file-move-entry-v1", session.NegotiatedCapabilities);
 
