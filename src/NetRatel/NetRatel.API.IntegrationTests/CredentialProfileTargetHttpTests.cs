@@ -72,7 +72,8 @@ public sealed class CredentialProfileTargetHttpTests(ApiFactory factory)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var authority = await CurrentPermissionApiFixture.CreateAsync(factory,
-            [NetRatelPermissions.CredentialProfileManagement], [NetRatelPermissions.SecretBrowse], ct: ct);
+            [NetRatelPermissions.CredentialProfileManagement, NetRatelPermissions.SecretBrowse],
+            [NetRatelPermissions.SecretBrowse], ct: ct);
         await using var scope = authority.Host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
         var linux = Client(authority.TenantId, "profile-test", "Linux");
