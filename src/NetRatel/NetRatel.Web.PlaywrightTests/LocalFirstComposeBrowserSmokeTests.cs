@@ -1504,10 +1504,29 @@ public sealed class LocalFirstComposeBrowserSmokeTests
 
         await SignInLocallyAsync(page, tenantAdministratorEmail, tenantAdministratorPassword);
         await AssertLocalTenantScopeAsync(page, webUrl, "Browser smoke tenant");
-        await OidcComposeBrowserSmokeTests.VerifyClientDirectoryDeniedCircuitAsync(
+        var tenantOption = await page.Locator("[data-testid^='access-scope-tenant-']").GetAttributeAsync("data-testid");
+        Assert.NotNull(tenantOption);
+        var tenantId = tenantOption["access-scope-tenant-".Length..];
+        Assert.True(int.TryParse(tenantId, out var id) && id > 0);
+
+        // TenantAdministrator includes client management in this tenant. The
+        // separate account without a role below exercises the denied circuit.
+        await OidcComposeBrowserSmokeTests.VerifyClientDirectoryCircuitAsync(
             page,
             webUrl,
-            "Local tenant administrator scoped to Browser smoke tenant");
+            "Local tenant administrator scoped to Browser smoke tenant",
+            returnToOriginalPage: false);
+        var cards = page.GetByTestId("client-card");
+        if (Environment.GetEnvironmentVariable("NETRATEL_LOCAL_FIRST_NATIVE_INSTALL") == "true")
+        {
+            await Assertions.Expect(cards).ToHaveCountAsync(1);
+            await Assertions.Expect(cards).ToHaveAttributeAsync("data-tenant-id", tenantId);
+        }
+        else
+        {
+            await Assertions.Expect(cards).ToHaveCountAsync(0);
+            await Assertions.Expect(page.GetByText("No registered clients yet.", new() { Exact = false })).ToBeVisibleAsync();
+        }
 
         await using var unprivilegedContext = await browser.NewContextAsync(new BrowserNewContextOptions
         {
