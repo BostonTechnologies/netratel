@@ -70,6 +70,7 @@ internal static partial class SecretVaultEndpoints
             var profile = await vault.GetProfileAsync(tenantId, request.Id, ct);
             if (request.Revision != profile.Revision)
                 throw ReviewConflict();
+            await vault.EnsureProfileRemovableAsync(tenantId, request.Id, ct);
             return (profile.DisplayName, null);
         }
 

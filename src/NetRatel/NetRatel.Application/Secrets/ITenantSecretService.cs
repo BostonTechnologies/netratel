@@ -20,6 +20,7 @@ public interface ITenantSecretService
     Task<CredentialProfile[]> ListProfilesAsync(int tenantId, CancellationToken ct);
     Task<CredentialProfile> GetProfileAsync(int tenantId, Guid profileId, CancellationToken ct);
     Task<CredentialProfile> SaveProfileAsync(int tenantId, Guid? profileId, SaveCredentialProfileRequest request, CancellationToken ct);
+    Task EnsureProfileRemovableAsync(int tenantId, Guid profileId, CancellationToken ct);
     Task DeleteProfileAsync(int tenantId, Guid profileId, long expectedRevision, CancellationToken ct);
 }
 

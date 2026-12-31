@@ -39,6 +39,8 @@ For deployment and recovery, see [API key-ring protection](../deployment/CONFIGU
 
 Local provider metadata and the new REST operations live under `/api/v1/tenants/{tenantId}/secret-vault`. In the generated API reference, use the **Secret vault** group. To remove a secret, profile or provider connection, preview the exact current revision and confirm with the returned token. The browser shows provider-specific deletion behavior before confirmation.
 
+If a profile removal returns `409 InUse`, change the saved **Run as** selection on any Jobs that use the profile, including unscheduled Jobs and fallback accounts. In **Fleet → Clients → Edit client**, check the default accounts for both Jobs and Terminals. After changing those assignments, request a new preview. Confirmation checks current usage again.
+
 ## Running jobs and terminals as saved accounts
 
 Select **Run as** in the job's **Execution** tab. **Client default** uses the job account set in **Fleet → Clients → Edit client**. A saved job account applies to clients without a job default. Select **Override each client's default job account** to use the saved job account across the job's eligible nodes. An HA Group uses the selected worker's default unless the job overrides it. With no selected profile or client default, the job uses the agent service account.
