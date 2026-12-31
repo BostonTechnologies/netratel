@@ -210,6 +210,7 @@ public sealed partial class AlpineOpenRcAcceptanceTests(ApiFactory fixture)
         const string source = "/tmp/source.txt";
         const string destination = "/tmp/destination.txt";
         await Docker(["exec", container, "sh", "-ec", "printf original > /tmp/source.txt"], ct);
+        admin.DefaultRequestHeaders.Add("X-NetRatel-Account-Request", "1");
         var move = new GatewayFileSystemMutationRequest("move", [new(source, destination)]);
         using var moved = await admin.PostAsJsonAsync(route + "/entries", move, ct);
         moved.EnsureSuccessStatusCode();
